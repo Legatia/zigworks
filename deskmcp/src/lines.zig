@@ -25,6 +25,8 @@ pub const Window = struct {
     rect: Rect,
     keyboard: bool = false,
     title: []const u8 = "",
+    /// headsight: the app the window is of.
+    app: []const u8 = "",
 };
 
 pub fn parseWindows(a: Allocator, text: []const u8) ![]Window {
@@ -50,10 +52,15 @@ pub fn parseWindows(a: Allocator, text: []const u8) ![]Window {
                     w.rect.y = p[1];
                 }
             }
-            if (std.mem.indexOf(u8, line, " title=\"")) |t| {
-                const rest = line[t + 8 ..];
-                w.title = rest[0 .. std.mem.lastIndexOf(u8, rest, "\" size=") orelse rest.len];
+            // the app and the title stand in quotes, as headsight escapes
+            // them: \" for a quote, \\ for a backslash
+            var from: usize = sp;
+            if (std.mem.startsWith(u8, line[from..], " app=\"")) {
+                const q = try unquote(a, line[from + 6 ..]);
+                w.app = q.text;
+                from += 6 + q.len;
             }
+            if (std.mem.startsWith(u8, line[from..], " title=\"")) w.title = (try unquote(a, line[from + 8 ..])).text;
             try out.append(a, w);
             continue;
         }
@@ -80,6 +87,34 @@ pub fn parseWindows(a: Allocator, text: []const u8) ![]Window {
         try out.append(a, w);
     }
     return out.items;
+}
+
+/// The quoted text that starts at `s` (just after its opening quote), with
+/// headsight's escapes undone, and how many bytes of `s` it took, closing
+/// quote included. A text that never closes runs to the end.
+fn unquote(a: Allocator, s: []const u8) !struct { text: []const u8, len: usize } {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c == '"') return .{ .text = out.items, .len = i + 1 };
+        if (c != '\\' or i + 1 == s.len) {
+            try out.append(a, c);
+            continue;
+        }
+        i += 1;
+        switch (s[i]) {
+            // a line end or a tab in a name is a blank here
+            'n', 'r', 't' => try out.append(a, ' '),
+            'u' => {
+                // \u00XX, a control character: a blank too
+                try out.append(a, ' ');
+                i += @min(4, s.len - 1 - i);
+            },
+            else => |x| try out.append(a, x),
+        }
+    }
+    return .{ .text = out.items, .len = s.len };
 }
 
 pub fn findWindow(ws: []const Window, n: u32) ?Window {
@@ -193,10 +228,21 @@ pub fn parseThings(a: Allocator, text: []const u8) ![]Thing {
     return out.items;
 }
 
-/// Roles a person acts on. A label inside a button is the button.
-fn isControl(role: []const u8) bool {
-    const kinds = [_][]const u8{ "button", "menu item", "link", "tab", "check", "radio", "toggle", "combo box", "switch", "slider", "spin" };
-    for (kinds) |k| if (std.mem.indexOf(u8, role, k) != null) return true;
+/// The roles a person acts on, each a whole role as the backends write
+/// it: AT-SPI's names as GTK 3, GTK 4, Qt and the browsers give them
+/// (headdesk), and macOS's roles in words (headsight). A role that only
+/// holds other things is not among them, whatever word it shares with one:
+/// "tab panel", "page tab list", "tab group", "table", "radio group".
+const control_roles = [_][]const u8{
+    "button",    "push button",     "toggle button",   "radio button",      "spin button",        "pop up button",   "menu button",   "split button", "push button menu", "disclosure triangle",
+    "menu item", "check menu item", "radio menu item", "tearoff menu item", "menu item checkbox", "menu item radio", "menu bar item", "check box",    "checkbox",         "radio",
+    "switch",    "toggle",          "link",            "tab",               "page tab",           "combo box",       "slider",        "spin box",     "incrementor",
+};
+
+/// Whether a role is one a person acts on. A label inside a button is the
+/// button.
+pub fn isControl(role: []const u8) bool {
+    for (control_roles) |k| if (std.ascii.eqlIgnoreCase(role, k)) return true;
     return false;
 }
 
@@ -209,6 +255,16 @@ pub const At = struct {
     /// What a click there is on: the control, else the named thing.
     pub fn target(x: At) ?Thing {
         return x.control orelse x.named;
+    }
+
+    /// The smallest named thing, when a control was found and it is not
+    /// that control. A click there is on both: what may not be undone is
+    /// asked of each, so that the one around never hides the one inside.
+    pub fn inside(x: At) ?Thing {
+        const c = x.control orelse return null;
+        const n = x.named orelse return null;
+        if (std.mem.eql(u8, c.role, n.role) and std.mem.eql(u8, c.name, n.name) and std.meta.eql(c.rect, n.rect)) return null;
+        return n;
     }
 };
 
@@ -314,12 +370,76 @@ test "at_a_point_is_the_smallest_named_thing_and_the_control_around_it" {
     const x = at(things, 50, 420);
     try testing.expectEqualStrings("label \"checkbutton\"", try x.named.?.describe(a));
     try testing.expectEqualStrings("checkbox \"checkbutton\"", try x.target().?.describe(a));
+    // a label in a check box: both are looked at
+    try testing.expectEqualStrings("label \"checkbutton\"", try x.inside().?.describe(a));
     // over the empty text box: the nearest named thing is the page's tab panel
     const y = at(things, 100, 70);
     try testing.expectEqualStrings("Page _1", y.named.?.name);
     try testing.expectEqualStrings("combo box", y.control.?.role);
+    try testing.expectEqualStrings("tab panel \"Page _1\"", try y.inside().?.describe(a));
     try testing.expect(at(things, 5000, 5000).target() == null);
     try testing.expectEqualStrings("text box", focused(things).?.role);
+    // GTK puts a whole page in a tab panel: it holds things and is no
+    // control, so a point on the page and on nothing else is on the page
+    const z = at(things, 700, 300);
+    try testing.expect(z.control == null);
+    try testing.expectEqualStrings("tab panel \"Page _1\"", try z.target().?.describe(a));
+    try testing.expect(z.inside() == null);
+}
+
+test "a_control_is_a_whole_role_and_never_a_part_of_one" {
+    for ([_][]const u8{ "button", "push button", "toggle button", "radio button", "pop up button", "menu button", "menu item", "check menu item", "menu item checkbox", "menu bar item", "check box", "checkbox", "radio", "switch", "link", "tab", "page tab", "combo box", "slider", "spin button", "Push Button" }) |r| {
+        if (!isControl(r)) {
+            std.debug.print("{s} is a control\n", .{r});
+            return error.TestUnexpectedResult;
+        }
+    }
+    for ([_][]const u8{ "tab panel", "table", "table cell", "table row", "page tab list", "tab list", "tab group", "radio group", "menu", "menu bar", "tool bar", "button bar", "label", "text box", "text field", "application", "panel", "link bar", "" }) |r| {
+        if (isControl(r)) {
+            std.debug.print("{s} is not a control\n", .{r});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+// Roles as GTK 3 and Qt write them (AT-SPI's own names).
+const files_sample =
+    \\app "files"
+    \\  application "Files" at=0,0 size=800x600 window=1
+    \\    page tab list "" at=0,0 size=800x40 window=1
+    \\      page tab "Trash" at=0,0 size=100x40 window=1
+    \\    tab panel "Trash" at=0,40 size=800x560 window=1
+    \\      table "Files" at=0,40 size=800x400 window=1
+    \\        table cell "Delete forever" at=10,50 size=200x30 window=1
+    \\      label "Empty the trash" at=10,460 size=200x30 window=1
+    \\      push button "Restore" at=300,460 size=100x30 window=1
+    \\        image "Delete icon" at=310,465 size=20x20 window=1
+    \\
+;
+
+test "a_tab_panel_or_a_table_around_a_point_is_not_what_is_clicked" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const things = try parseThings(a, files_sample);
+    // a cell of a table in a tab panel: none of the three is a control
+    const cell = at(things, 20, 60);
+    try testing.expect(cell.control == null);
+    try testing.expectEqualStrings("table cell \"Delete forever\"", try cell.target().?.describe(a));
+    // a label on the page
+    const label = at(things, 20, 470);
+    try testing.expect(label.control == null);
+    try testing.expectEqualStrings("label \"Empty the trash\"", try label.target().?.describe(a));
+    // the table where it has no cell
+    try testing.expectEqualStrings("table \"Files\"", try at(things, 500, 300).target().?.describe(a));
+    // a tab itself is a control, and it is the named thing too
+    const tab = at(things, 50, 20);
+    try testing.expectEqualStrings("page tab \"Trash\"", try tab.target().?.describe(a));
+    try testing.expect(tab.inside() == null);
+    // a picture with a name of its own in a button: the button, and the picture
+    const icon = at(things, 315, 470);
+    try testing.expectEqualStrings("push button \"Restore\"", try icon.target().?.describe(a));
+    try testing.expectEqualStrings("image \"Delete icon\"", try icon.inside().?.describe(a));
 }
 
 test "window_lines_are_read" {
@@ -337,11 +457,31 @@ test "window_lines_are_read" {
     try testing.expectEqual(@as(i32, 60), findWindow(ws, 2).?.rect.y);
     try testing.expect(findWindow(ws, 3) == null);
     // headsight's own format
-    const mac = try parseWindows(arena.allocator(), "id=4211 app=\"Safari\" title=\"Start \"Page\"\" size=1440x900 at=0,25\n");
+    const mac = try parseWindows(arena.allocator(), "id=4211 app=\"Safari\" title=\"Start Page\" size=1440x900 at=0,25\n");
+    try testing.expectEqualStrings("Safari", mac[0].app);
     try testing.expectEqual(@as(u32, 4211), mac[0].n);
-    try testing.expectEqualStrings("Start \"Page\"", mac[0].title);
+    try testing.expectEqualStrings("Start Page", mac[0].title);
     try testing.expectEqual(@as(i32, 25), mac[0].rect.y);
     try testing.expectEqual(@as(i32, 1440), mac[0].rect.w);
+}
+
+test "headsight's_quotes_and_backslashes_in_an_app's_name_and_a_title_are_undone" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // as headsight 0.3.0 writes an app called `Say "hi"` with a window called `C:\new "one" size=1x1`
+    const ws = try parseWindows(arena.allocator(), "id=12 app=\"Say \\\"hi\\\"\" title=\"C:\\\\new \\\"one\\\" size=1x1\" size=640x400 at=-5,30\n" ++
+        "id=13 app=\"Notes\" title=\"two\\nlines\\u0007\" size=300x200 at=0,0\n" ++
+        "id=14 app=\"title=\\\"x\\\"\" title=\"\" size=10x20 at=1,2\n");
+    try testing.expectEqual(@as(usize, 3), ws.len);
+    try testing.expectEqualStrings("Say \"hi\"", ws[0].app);
+    try testing.expectEqualStrings("C:\\new \"one\" size=1x1", ws[0].title);
+    try testing.expectEqual(@as(i32, 640), ws[0].rect.w);
+    try testing.expectEqual(@as(i32, -5), ws[0].rect.x);
+    try testing.expectEqualStrings("two lines ", ws[1].title);
+    // an app's name that looks like a title is its name
+    try testing.expectEqualStrings("title=\"x\"", ws[2].app);
+    try testing.expectEqualStrings("", ws[2].title);
+    try testing.expectEqual(@as(i32, 20), ws[2].rect.h);
 }
 
 test "a_hash_is_sixteen_hex_digits" {

@@ -18,7 +18,8 @@ const usage =
     \\
     \\The token comes from the environment, never from the file: X_BEARER_TOKEN,
     \\the app's bearer token from the X developer portal. It can read public
-    \\posts and can't post. X bills reading by the post: [x] daily_posts caps it.
+    \\posts and can't post. X bills reading by the post and by the profile: [x]
+    \\daily_posts caps the two together.
     \\
 ;
 
@@ -74,7 +75,7 @@ pub fn main(init: std.process.Init) !u8 {
     const text = jv.str(jv.at(v, &.{ "result", "content", "0", "text" })) orelse "";
     const is_error = jv.boolean(jv.at(v, &.{ "result", "isError" })) orelse false;
     if (is_error) return fail(io, try std.fmt.allocPrint(a, "xmcp: {s}\n", .{text}), 1);
-    if (cmd == .check) try out(io, try std.fmt.allocPrint(a, "{s}: account @{s}, {d} posts a read, at most {d} posts a day, drafts in {s}.\n", .{ path, cfg.account, cfg.max_results, cfg.daily_posts, cfg.drafts_path }));
+    if (cmd == .check) try out(io, try std.fmt.allocPrint(a, "{s}: account @{s}, {d} posts a read, at most {d} reads a day (posts, and profiles looked up), drafts in {s}.\n", .{ path, cfg.account, cfg.max_results, cfg.daily_posts, cfg.drafts_path }));
     try out(io, text);
     try out(io, "\n");
     return 0;

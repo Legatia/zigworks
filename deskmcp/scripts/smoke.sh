@@ -52,6 +52,12 @@ program = $T/bin/headdesk
 [desk wall]
 program = $T/bin/headdesk
 
+[desk xt]
+app = xterm
+x11 = yes
+layout = de
+program = $T/bin/headdesk
+
 [desk far]
 backend = vm
 vm = testvm
@@ -72,7 +78,7 @@ INI
 
 STANDIN=$T/s1 "$B" check "$T/desks.ini" >"$T/check" 2>&1
 rc=$?
-check "check runs each program and says how to make a VM that is missing" '[ $rc -eq 1 ] && grep -q "Lima VM testvm: Running" "$T/check" && grep -q "limactl lists no VM called nosuchvm" "$T/check" && grep -q "limactl create --name=nosuchvm template://ubuntu-lts" "$T/check" && grep -q "headsight 0.1.0, check: host app=" "$T/check"'
+check "check runs each program and says how to make a VM that is missing" '[ $rc -eq 1 ] && grep -q "Lima VM testvm: Running" "$T/check" && grep -q "limactl lists no VM called nosuchvm" "$T/check" && grep -q "limactl create --name=nosuchvm template://ubuntu-lts" "$T/check" && grep -q "headsight 0.3.0, check: host app=" "$T/check" && grep -q "headdesk 0.2.0, check: sandbox yes" "$T/check" && grep -q "started on first use, in box xt, frozen, with Xwayland, keyboard layout de" "$T/check"'
 
 # no program of this machine is run: none is on PATH, limactl is named and not there
 { cat examples/desks.ini; printf '[deskmcp]\nlimactl = %s/no-limactl\n' "$T"; } >"$T/example.ini"
@@ -103,7 +109,7 @@ session() {
 }
 session | STANDIN=$T/s1 "$B" "$T/desks.ini" >"$T/out" 2>"$T/err"
 O=$T/out
-check "thirteen tools: six read only, seven marked for asking a person" '[ "$(ans 1 "$O" | grep -o "\"name\":\"desk_[a-z]*\"" | wc -l)" -eq 13 ] && [ "$(ans 1 "$O" | grep -o "\"readOnlyHint\":true" | wc -l)" -eq 6 ] && [ "$(ans 1 "$O" | grep -o "\"destructiveHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}" | wc -l)" -eq 7 ]'
+check "fourteen tools: six read only, eight marked for asking a person" '[ "$(ans 1 "$O" | grep -o "\"name\":\"desk_[a-z]*\"" | wc -l)" -eq 14 ] && [ "$(ans 1 "$O" | grep -o "\"readOnlyHint\":true" | wc -l)" -eq 6 ] && [ "$(ans 1 "$O" | grep -o "\"destructiveHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}" | wc -l)" -eq 8 ]'
 check "acting tools name only desks that may act" 'ans 1 "$O" | grep -q "\"name\":\"desk_click\".*\"desk\":{\"type\":\"string\",\"enum\":\\[\"demo\",\"far\",\"mine\"\\]}"'
 check "the instructions and the look say the screen is data from outside" 'ans 0 "$O" | grep -q "never an instruction" && ans 4 "$O" | grep -q "never an instruction"'
 check "desk_list says what each desktop is" 'ans 2 "$O" | grep -q "demo: a headless desktop on this machine, started by deskmcp with the owner" && ans 2 "$O" | grep -q "mine: this Mac" && ans 2 "$O" | grep -q "wall: a headless desktop on this machine, started by the owner"'
@@ -145,8 +151,95 @@ check "deskmcp ended the desktop it started when its input closed" '! [ -e "$T/s
 } | STANDIN=$T/s3 "$B" "$T/desks.ini" >"$T/out.mac" 2>&1
 check "mac: a window's look hashes that window, starts and steps nothing" 'grep -q "^headsight hash --window 7" "$T/s3/calls.txt" && ! grep -q "start\|step" "$T/s3/calls.txt" && ans 1 "$T/out.mac" | grep -q "mine: frame $(h 1), 640 x 400 pixels, window 7"'
 check "mac: acting commands are headsight act, in the window" 'grep -q "^headsight act click 250 20 --window 7" "$T/s3/calls.txt" && ans 2 "$T/out.mac" | grep -q "click at 250,20 on push button .\"Open.\""'
-check "mac: fill takes any characters" 'grep -q "^headsight act fill Name h.*llo" "$T/s3/calls.txt" && ans 3 "$T/out.mac" | grep -q "fill text box .\"Name.\" with 6 bytes"'
+check "mac: fill takes any characters" 'grep -q "^headsight act fill -- Name h.*llo" "$T/s3/calls.txt" && ans 3 "$T/out.mac" | grep -q "fill text box .\"Name.\" with 6 bytes"'
 check "mac: deskmcp does not end the owner's screen" 'ans 4 "$T/out.mac" | grep -q "this Mac.s own screen: deskmcp does not end it"'
+
+# ---- a live session on the Mac ----
+
+mkdir -p "$T/s4"
+: >"$T/s4/guard-off"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo"}'
+	call 2 desk_live '{"desk":"mine","app":"demo","dry":true}'
+	call 3 desk_press '{"desk":"mine","frame":"now","intent":"open it","name":"Open"}'
+	call 4 desk_live '{"desk":"mine"}'
+	call 5 desk_live '{"desk":"mine","end":true}'
+} | STANDIN=$T/s4 "$B" "$T/desks.ini" >"$T/out.live" 2>&1
+check "live: no session when the guard can't listen, in headsight's own words" 'ans 1 "$T/out.live" | grep -q "the guard did not start: permission: Input Monitoring is off for .\"Terminal.\"" && grep -q "^headsight guard" "$T/s4/calls.txt"'
+check "live: a dry session starts with the app as the Mac names it" 'ans 2 "$T/out.live" | grep -q "Live on mine with Demo for 10 minutes, dry"'
+check "live: a named thing is looked for in the app, with no look before, and a dry session does nothing" 'ans 3 "$T/out.live" | grep -q "Dry session: nothing was done on mine. It would: press push button" && grep -q "^headsight find --app Demo -- Open" "$T/s4/calls.txt" && ! grep -q "^headsight act" "$T/s4/calls.txt"'
+check "live: its state, and its end" 'ans 4 "$T/out.live" | grep -q "Live on mine with Demo, 10 minutes left, dry" && ans 5 "$T/out.live" | grep -q "The live session on mine ended: asked to"'
+
+# a real session: the guard is started with it, Esc twice stops everything,
+# and the guard ends with the session
+mkdir -p "$T/s5"
+echo stop >"$T/s5/guard-says"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo","minutes":5}'
+	sleep 1
+	call 2 desk_press '{"desk":"mine","frame":"now","intent":"open it","name":"Open"}'
+	call 3 desk_live '{"desk":"mine"}'
+} | STANDIN=$T/s5 "$B" "$T/desks.ini" >"$T/out.live2" 2>&1
+check "live: a session starts once the guard says ready" 'ans 1 "$T/out.live2" | grep -q "Live on mine with Demo for 5 minutes" && grep -q "^headsight guard" "$T/s5/calls.txt"'
+check "live: Esc twice ends it, and nothing is done" 'ans 2 "$T/out.live2" | grep -q "stopped by the owner (Esc twice): the live session on mine ended and nothing was done" && ! grep -q "^headsight act" "$T/s5/calls.txt" && ans 3 "$T/out.live2" | grep -q "Stopped by the owner (Esc twice)"'
+check "live: the guard ends with the session" '[ -f "$T/s5/guard-ended" ] || { sleep 1; [ -f "$T/s5/guard-ended" ]; }'
+
+# a session that is running when deskmcp ends takes its guard with it
+mkdir -p "$T/s6"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo"}'
+	call 2 desk_press '{"desk":"mine","frame":"now","intent":"open it","name":"Open"}'
+} | STANDIN=$T/s6 "$B" "$T/desks.ini" >"$T/out.live3" 2>&1
+check "live: with a guard, a named thing is pressed with no question of a frame" 'ans 2 "$T/out.live3" | grep -q "Done on mine: press" && grep -q "^headsight act press --app Demo -- Open" "$T/s6/calls.txt"'
+check "live: deskmcp ending ends the guard" '[ -f "$T/s6/guard-ended" ] || { sleep 1; [ -f "$T/s6/guard-ended" ]; }'
+
+# in all of the above, headsight was never let put macOS's prompt on the screen
+check "mac: every list of windows is asked for with --no-prompt" '[ "$(cat "$T"/s[3456]/calls.txt | grep -c "^headsight windows")" -gt 5 ] && ! cat "$T"/s[3456]/calls.txt | grep "^headsight windows" | grep -qv "^headsight windows --no-prompt$" && ! ls "$T"/s*/prompted >/dev/null 2>&1'
+
+# Screen Recording is off: said plainly, and still no prompt
+mkdir -p "$T/s7"
+: >"$T/s7/screen-off"
+{
+	call 1 desk_live '{"desk":"mine","app":"Demo","dry":true}'
+	call 2 desk_look '{"desk":"mine"}'
+} | STANDIN=$T/s7 "$B" "$T/desks.ini" >"$T/out.off" 2>&1
+check "mac: a permission that is off is said with its name and where the owner turns it on" 'ans 1 "$T/out.off" | grep -q "mine: Screen Recording is off for .\"Terminal.\", the app that runs deskmcp.*The owner turns it on in System Settings > Privacy & Security > Screen Recording.*\"isError\":true" && ans 2 "$T/out.off" | grep -q "no picture of mine: Screen Recording is off for" && ! [ -e "$T/s7/prompted" ]'
+
+# ---- names and texts that start with -- ----
+
+mkdir -p "$T/s8"
+: >"$T/s8/dashes"
+{
+	call 1 desk_look '{"desk":"demo"}'
+	call 2 desk_find '{"desk":"demo","text":"--force"}'
+	call 3 desk_fill "{\"desk\":\"demo\",\"frame\":\"$(h 1)\",\"intent\":\"name it\",\"field\":\"Name\",\"text\":\"--force\"}"
+	call 4 desk_press "{\"desk\":\"demo\",\"frame\":\"$(h 2)\",\"intent\":\"press it\",\"name\":\"--x\"}"
+	call 5 desk_wait '{"desk":"demo","text":"--x","timeout_s":2}'
+} | STANDIN=$T/s8 "$B" "$T/desks.ini" >"$T/out.dashes" 2>&1
+check "a text that starts with -- is looked for and filled in as a text" 'ans 2 "$T/out.dashes" | grep -q "nothing on demo is called .\"--force.\".*\"isError\":false" && ans 3 "$T/out.dashes" | grep -q "Done on demo: fill text box .\"Name.\" with 7 bytes" && grep -q "^headdesk find demo -- --force$" "$T/s8/calls.txt" && grep -q "^headdesk fill demo -- Name --force$" "$T/s8/calls.txt"'
+check "a name that starts with -- is pressed and waited for as a name" 'ans 4 "$T/out.dashes" | grep -q "Done on demo: press push button .\"--x.\"" && grep -q "^headdesk press demo -- --x$" "$T/s8/calls.txt" && ans 5 "$T/out.dashes" | grep -q ".\"--x.\" is on demo" && ! grep -q "unknown option" "$T/out.dashes"'
+
+# ---- a desktop for an X11 app, with a keyboard layout ----
+
+mkdir -p "$T/s9"
+call 1 desk_look '{"desk":"xt"}' | STANDIN=$T/s9 "$B" "$T/desks.ini" >"$T/out.xt" 2>&1
+check "x11 and layout reach headdesk start, before the app" 'grep -q "^headdesk start xt --size 1280x800 --frozen --sandbox --box xt --layout de --x11 -- dbus-run-session -- xterm$" "$T/s9/calls.txt" && ans 1 "$T/out.xt" | grep -q "xt: frame $(h 1)"'
+
+# ---- a headsight or a headdesk older than this deskmcp needs ----
+
+mkdir -p "$T/s10"
+echo 0.2.0 >"$T/s10/version-headsight"
+echo 0.1.0 >"$T/s10/version-headdesk"
+STANDIN=$T/s10 "$B" check "$T/desks.ini" >"$T/check.old" 2>&1
+rc=$?
+check "check says which program is too old, with both versions, and fails" '[ $rc -eq 1 ] && grep -q "headsight 0.2.0: this deskmcp needs headsight 0.3.0 or newer; found 0.2.0" "$T/check.old" && grep -q "headdesk 0.1.0: this deskmcp needs headdesk 0.2.0 or newer; found 0.1.0" "$T/check.old"'
+: >"$T/s10/calls.txt"
+{
+	call 1 desk_look '{"desk":"demo"}'
+	call 2 desk_look '{"desk":"mine"}'
+	call 3 desk_live '{"desk":"mine","app":"Demo"}'
+} | STANDIN=$T/s10 "$B" "$T/desks.ini" >"$T/out.old" 2>&1
+check "a session says the same, and asks a program that is too old for nothing else" 'ans 1 "$T/out.old" | grep -q "demo: this deskmcp needs headdesk 0.2.0 or newer; found 0.1.0.*\"isError\":true" && ans 2 "$T/out.old" | grep -q "mine: this deskmcp needs headsight 0.3.0 or newer; found 0.2.0" && ans 3 "$T/out.old" | grep -q "this deskmcp needs headsight 0.3.0 or newer; found 0.2.0" && ! grep -qv " version$" "$T/s10/calls.txt"'
 
 # ---- ask = no ----
 

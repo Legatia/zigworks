@@ -43,7 +43,7 @@ pub const max_embed = 64;
 
 const index_name = "index.txt";
 // 2: runs of letters written without spaces are their pairs of letters
-const index_head = "harness memory index 2\n";
+const index_head = "harness memory index 3\n";
 const vectors_name = "vectors.txt";
 const vectors_head = "harness memory vectors 1 ";
 const note_name = "last-prompt.txt";
@@ -115,6 +115,33 @@ fn lowerCp(cp: u21) u21 {
         0x391...0x3A1, 0x3A3...0x3A9 => cp + 0x20,
         0x410...0x42F => cp + 0x20,
         0x400...0x40F => cp + 0x50,
+        else => cp,
+    };
+}
+
+/// A lower-case Latin letter without its accent ("ó" is "o", "ł" is "l"),
+/// so that "kraków" and "krakow" are one word; others as they are.
+fn foldCp(cp: u21) u21 {
+    return switch (cp) {
+        0xE0...0xE5, 0x100...0x105 => 'a',
+        0xE7, 0x106...0x10D => 'c',
+        0x10E...0x111 => 'd',
+        0xE8...0xEB, 0x112...0x11B => 'e',
+        0x11C...0x123 => 'g',
+        0x124...0x127 => 'h',
+        0xEC...0xEF, 0x128...0x131 => 'i',
+        0x134...0x135 => 'j',
+        0x136...0x137 => 'k',
+        0x139...0x142 => 'l',
+        0xF1, 0x143...0x148 => 'n',
+        0xF2...0xF6, 0xF8, 0x14C...0x151 => 'o',
+        0x154...0x159 => 'r',
+        0x15A...0x161 => 's',
+        0x162...0x167 => 't',
+        0xF9...0xFC, 0x168...0x173 => 'u',
+        0x174...0x175 => 'w',
+        0xFD, 0xFF, 0x176...0x177 => 'y',
+        0x179...0x17E => 'z',
         else => cp,
     };
 }
@@ -252,7 +279,7 @@ pub const Words = struct {
                 if (lc < '0' or lc > '9') digits = false;
                 letters += 1;
                 var enc: [4]u8 = undefined;
-                const el = std.unicode.utf8Encode(lc, &enc) catch continue;
+                const el = std.unicode.utf8Encode(foldCp(lc), &enc) catch continue;
                 if (n + el > w.buf.len) {
                     too_long = true;
                     continue;
@@ -831,9 +858,16 @@ pub const Picked = struct {
     /// For a relevant item: the message's words it has.
     words: []const []const []const u8,
     left_out: usize,
+    /// Items of other matters than the one in front, not considered.
+    apart: usize = 0,
 
-    pub fn shown(p: Picked) memory.Shown {
-        return .{ .items = p.items, .left_out = p.left_out };
+    /// The stable part (lessons and the items touched last), and the
+    /// items that go with the message.
+    pub fn shown(p: Picked, a: std.mem.Allocator) !memory.Shown {
+        var core: std.ArrayList(*memory.Item) = .empty;
+        var tail: std.ArrayList(*memory.Item) = .empty;
+        for (p.items, p.why) |it, why| try (if (why == .relevant) &tail else &core).append(a, it);
+        return .{ .items = core.items, .left_out = p.left_out + tail.items.len, .tail = tail.items, .apart = p.apart };
     }
 };
 
@@ -845,15 +879,29 @@ fn touchedFirst(items: []const *memory.Item, x: usize, y: usize) bool {
     return std.mem.order(u8, a.id, c.id) == .gt;
 }
 
+/// The share of `max_bytes` kept for the items a message is about, once
+/// the items no longer all fit: a quarter.
+pub fn tailBytes(max_bytes: usize) usize {
+    return max_bytes / 4;
+}
+
 /// The pick, from what is known of each item: every pinned one, outside
-/// `max_bytes`; then the relevant ones best first, each that fits in
-/// `max_bytes` (an item counts its text and 3 bytes); then those touched
-/// last, up to the first that does not fit.
+/// `max_bytes`. While all the others fit in `max_bytes` (an item counts
+/// its text and 3 bytes) they are all in, as `recent`: the prompt's stable
+/// part, which no message changes. Past that the stable part is those
+/// touched last, up to the first that does not fit in three quarters of
+/// `max_bytes`, and the last quarter is for the relevant ones among the
+/// rest, best first, each that fits: they go with the message.
 pub fn choose(a: std.mem.Allocator, items: []const *memory.Item, pinned: []const bool, rels: []const Rel, max_bytes: usize) !Picked {
     const n = items.len;
     const taken = try a.alloc(?Why, n);
     @memset(taken, null);
     var size: usize = 0;
+    var all: usize = 0;
+    for (items, pinned) |it, p| {
+        if (!p) all += it.body.len + 3;
+    }
+    const core_max = if (all <= max_bytes) max_bytes else max_bytes - tailBytes(max_bytes);
     const Ctx = struct { items: []const *memory.Item, rels: []const Rel };
     const ctx: Ctx = .{ .items = items, .rels = rels };
     const order = try a.alloc(usize, n);
@@ -867,7 +915,14 @@ pub fn choose(a: std.mem.Allocator, items: []const *memory.Item, pinned: []const
     for (order) |i| if (pinned[i]) {
         taken[i] = .pinned;
     };
-    // relevant, best first
+    // the stable part: touched last first
+    for (order) |i| if (taken[i] == null) {
+        const need = items[i].body.len + 3;
+        if (size + need > core_max) break;
+        size += need;
+        taken[i] = .recent;
+    };
+    // of the rest, the relevant, best first
     const rel_order = try a.dupe(usize, order);
     std.mem.sort(usize, rel_order, ctx, struct {
         fn lt(c: Ctx, x: usize, y: usize) bool {
@@ -881,13 +936,6 @@ pub fn choose(a: std.mem.Allocator, items: []const *memory.Item, pinned: []const
             size += need;
             taken[i] = .relevant;
         }
-    };
-    // the room left: touched last first, as before
-    for (order) |i| if (taken[i] == null) {
-        const need = items[i].body.len + 3;
-        if (size + need > max_bytes) break;
-        size += need;
-        taken[i] = .recent;
     };
     var kept: std.ArrayList(usize) = .empty;
     for (taken, 0..) |w, i| if (w != null) try kept.append(a, i);
@@ -913,6 +961,10 @@ pub const PickOptions = struct {
     /// What the turn is about: the message.
     message: []const u8 = "",
     near: ?*const Near = null,
+    /// The title of the matter in front where memory follows the matters
+    /// (`[memory] by_matter`): items saved on another matter are left
+    /// out, lessons aside. "": every item counts.
+    front: []const u8 = "",
     /// Write what was picked and why to `last-prompt.txt` (not for a
     /// private run: the words of its message would be kept).
     note: bool = false,
@@ -921,7 +973,15 @@ pub const PickOptions = struct {
 /// The items for a prompt (see `choose`), by what `o.message` is about.
 /// The caller holds the memory lock.
 pub fn inPrompt(a: std.mem.Allocator, s: *memory.Store, o: PickOptions) !Picked {
-    const docs = try itemDocs(a, s);
+    var docs = try itemDocs(a, s);
+    var apart: usize = 0;
+    if (o.front.len > 0) {
+        var mine: std.ArrayList(ItemDoc) = .empty;
+        for (docs) |d| {
+            if (!pinnedOf(d.item) and d.item.ofOtherMatter(o.front)) apart += 1 else try mine.append(a, d);
+        }
+        docs = mine.items;
+    }
     const rels = try relevance(a, docs, o.message, o.near);
     const items = try a.alloc(*memory.Item, docs.len);
     const pinned = try a.alloc(bool, docs.len);
@@ -929,7 +989,8 @@ pub fn inPrompt(a: std.mem.Allocator, s: *memory.Store, o: PickOptions) !Picked 
         it.* = d.item;
         p.* = pinnedOf(d.item);
     }
-    const p = try choose(a, items, pinned, rels, o.max_bytes);
+    var p = try choose(a, items, pinned, rels, o.max_bytes);
+    p.apart = apart;
     if (o.note and !s.isNone()) writeNote(a, s, p) catch {};
     return p;
 }
@@ -951,10 +1012,16 @@ fn writeNote(a: std.mem.Allocator, s: *memory.Store, p: Picked) !void {
 /// The `recall` tool: the items most relevant to `text`, best first, at
 /// most `memory.max_recalled`. The caller holds the memory lock.
 pub fn search(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*const Near) ![]*memory.Item {
+    return searchFront(a, s, text, near, "");
+}
+
+/// `search`, without the items saved on another matter than the one
+/// titled `front` ("": all), where matters are kept apart.
+pub fn searchFront(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*const Near, front: []const u8) ![]*memory.Item {
     const docs = try itemDocs(a, s);
     const rels = try relevance(a, docs, text, near);
     var found: std.ArrayList(usize) = .empty;
-    for (rels, 0..) |r, i| if (r.relevant) try found.append(a, i);
+    for (rels, 0..) |r, i| if (r.relevant and !docs[i].item.ofOtherMatter(front)) try found.append(a, i);
     const Ctx = struct { docs: []const ItemDoc, rels: []const Rel };
     std.mem.sort(usize, found.items, Ctx{ .docs = docs, .rels = rels }, struct {
         fn lt(c: Ctx, x: usize, y: usize) bool {
@@ -973,11 +1040,19 @@ pub fn search(a: std.mem.Allocator, s: *memory.Store, text: []const u8, near: ?*
 
 /// What `recall` answers: each item with its id and the day it was saved.
 pub fn recallText(a: std.mem.Allocator, found: []const *memory.Item) ![]const u8 {
+    return recallTextWith(a, found, false);
+}
+
+/// `recallText`; with `matters`, an item saved on a matter names it.
+pub fn recallTextWith(a: std.mem.Allocator, found: []const *memory.Item, matters: bool) ![]const u8 {
     if (found.len == 0) return "nothing found";
     var out: std.ArrayList(u8) = .empty;
     for (found) |it| {
         var tb: [20]u8 = undefined;
-        try out.print(a, "- [{s}, memory, saved {s}] {s}\n", .{ it.id, util.isoTime(&tb, it.created_s)[0..10], it.body });
+        const on: []const u8 = if (matters and it.matter.len > 0) try std.fmt.allocPrint(a, ", on the matter \"{s}\"", .{it.matter}) else "";
+        try out.print(a, "- [{s}, memory, saved {s}{s}{s}] {s}\n", .{ it.id, util.isoTime(&tb, it.writtenAt())[0..10], on, if (it.fromOutside()) ", from text the owner did not type" else "", it.body });
+        var was = std.mem.tokenizeScalar(u8, it.was, '\n');
+        while (was.next()) |l| if (l.len > 11) try out.print(a, "  (until {s} it said: {s})\n", .{ l[0..10], l[11..] });
     }
     return out.items;
 }
@@ -1004,18 +1079,21 @@ pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const
         n += 1;
         switch (why) {
             .pinned => try body.print(a, "{s}  a lesson: in every prompt\n", .{id}),
-            .recent => try body.print(a, "{s}  touched lately\n", .{id}),
+            .recent => try body.print(a, "{s}  touched lately: in the part that stays\n", .{id}),
             .relevant => {
                 const ws = f.next() orelse "";
-                if (ws.len == 0) try body.print(a, "{s}  close in meaning to the message\n", .{id}) else {
+                if (ws.len == 0) try body.print(a, "{s}  with the message: close in meaning to it\n", .{id}) else {
                     const list = try std.mem.replaceOwned(u8, a, ws, " ", ", ");
-                    try body.print(a, "{s}  the message's words: {s}\n", .{ id, list });
+                    try body.print(a, "{s}  with the message, for its words: {s}\n", .{ id, list });
                 }
             },
         }
     }
     var tb: [20]u8 = undefined;
-    try out.print(a, "\nThe last prompt ({s} UTC) had {d} item{s}:\n{s}", .{ util.isoTime(&tb, when)[0..16], n, if (n == 1) "" else "s", body.items });
+    if (n == 0)
+        try out.print(a, "\nThe last prompt ({s} UTC) had no items.\n", .{util.isoTime(&tb, when)[0..16]})
+    else
+        try out.print(a, "\nThe last prompt ({s} UTC) had {d} item{s}:\n{s}", .{ util.isoTime(&tb, when)[0..16], n, if (n == 1) "" else "s", body.items });
     return out.items;
 }
 
@@ -1072,7 +1150,9 @@ fn expectWords(text: []const u8, want: []const []const u8) !void {
 
 test "recall_words_are_lowered_stemmed_and_keep_polish_letters" {
     try expectWords("The owner's FLIGHTS to Oslo, (two parties!) boxes & classes.", &.{ "owner", "flight", "oslo", "two", "party", "box", "class" });
-    try expectWords("Zażółć gęślą jaźń — ŁÓDŹ, Kraków; “Spotkanie” w Łodzi…", &.{ "zażółć", "gęślą", "jaźń", "łódź", "kraków", "spotkanie", "łodzi" });
+    try expectWords("Zażółć gęślą jaźń — ŁÓDŹ, Kraków; “Spotkanie” w Łodzi…", &.{ "zazolc", "gesla", "jazn", "lodz", "krakow", "spotkanie", "lodzi" });
+    // an accent or none: one word ("ß", "æ" and other scripts as they are)
+    try expectWords("Kraków krakow CAFÉ Zürich straße", &.{ "krakow", "krakow", "cafe", "zurich", "straße" });
     try expectWords("Standup at 9:30, room 7 🎉 don't", &.{ "standup", "9", "30", "room", "7" });
     // a hash or a key is not a word
     try expectWords("id 0123456789abcdef0123456789abcdef0123456789abcdef0123 end", &.{ "id", "end" });
@@ -1110,10 +1190,16 @@ test "recall_finds_polish_words" {
     try t.expectEqual(mama, (try search(a, &f.store, "pierogi z kapustą", null))[0]);
     try t.expectEqual(lodz, (try search(a, &f.store, "ŁODZI", null))[0]);
     try t.expectEqual(lodz, (try search(a, &f.store, "piątek", null))[0]);
-    // and in the prompt, picked for the message
-    const p = try inPrompt(a, &f.store, .{ .max_bytes = mama.body.len + 3, .message = "co z kapustą?" });
-    try t.expectEqual(1, p.items.len);
-    try t.expectEqual(mama, p.items[0]);
+    // and in the prompt past the cap, picked for the message
+    for (0..4) |i| _ = try f.add(try std.fmt.allocPrint(a, "Filler note {d} on nothing in particular at all", .{i}), now + @as(i64, @intCast(i)));
+    const p = try inPrompt(a, &f.store, .{ .max_bytes = 200, .message = "co z kapustą?" });
+    var found = false;
+    for (p.items, p.why) |it, w| if (it == mama) {
+        try t.expectEqual(Why.relevant, w);
+        found = true;
+    };
+    try t.expect(found);
+    for (p.items) |it| try t.expect(it != lodz);
 }
 
 test "recall_prompt_picks_by_relevance_within_the_cap" {
@@ -1124,18 +1210,22 @@ test "recall_prompt_picks_by_relevance_within_the_cap" {
     const kayak = try f.add("Kayak trip planning in the Norway fjords next summer", now - 300 * day);
     const tea = try f.add("Prefers tea to coffee in the morning", now - day);
     const order = try f.add("Standing order: ask before deleting anything", now - 2 * day);
-    // without a message: the two touched last
+    // while all fit they are all in, whatever the message: the part that stays
+    const all = kayak.body.len + tea.body.len + order.body.len + 9;
+    var p = try inPrompt(a, &f.store, .{ .max_bytes = all, .message = "Is the kayak booked?" });
+    try t.expectEqual(3, p.items.len);
+    try t.expectEqual(0, p.left_out);
+    for (p.why) |w| try t.expectEqual(Why.recent, w);
+    try t.expectEqualSlices(*memory.Item, (try f.store.inPrompt(a, all)).items, p.items);
+    // past the cap: three quarters for those touched last, and the same
+    // as memory.Store.inPrompt without a message
     const room = kayak.body.len + tea.body.len + 6;
-    var p = try inPrompt(a, &f.store, .{ .max_bytes = room });
-    try t.expectEqual(2, p.items.len);
-    try t.expectEqual(1, p.left_out);
-    for (p.items) |it| try t.expect(it != kayak);
-    try t.expect(p.items[0] == order or p.items[1] == order);
-    // the same as memory.Store.inPrompt then
-    const plain = try f.store.inPrompt(a, room);
-    try t.expectEqualSlices(*memory.Item, plain.items, p.items);
-    // a message about the kayak: the old item comes in first, the room
-    // left goes to the one touched last
+    p = try inPrompt(a, &f.store, .{ .max_bytes = room });
+    try t.expectEqual(1, p.items.len);
+    try t.expectEqual(tea, p.items[0]);
+    try t.expectEqual(2, p.left_out);
+    try t.expectEqualSlices(*memory.Item, (try f.store.inPrompt(a, room)).items, p.items);
+    // a message about the kayak: the old item comes with it, in the last quarter
     p = try inPrompt(a, &f.store, .{ .max_bytes = room, .message = "Is the kayak booked?" });
     try t.expectEqual(2, p.items.len);
     try t.expectEqual(kayak, p.items[0]);
@@ -1143,10 +1233,14 @@ test "recall_prompt_picks_by_relevance_within_the_cap" {
     try t.expectEqualStrings("kayak", p.words[0][0]);
     try t.expectEqual(tea, p.items[1]);
     try t.expectEqual(Why.recent, p.why[1]);
+    const sh = try p.shown(a);
+    try t.expectEqual(1, sh.items.len);
+    try t.expectEqual(1, sh.tail.len);
+    try t.expectEqual(kayak, sh.tail[0]);
+    try t.expectEqual(2, sh.left_out);
     // the cap holds: a relevant item that does not fit stays out
     p = try inPrompt(a, &f.store, .{ .max_bytes = tea.body.len + 3, .message = "kayak" });
-    try t.expectEqual(1, p.items.len);
-    try t.expectEqual(tea, p.items[0]);
+    try t.expectEqual(0, p.items.len);
     var size: usize = 0;
     p = try inPrompt(a, &f.store, .{ .max_bytes = 600, .message = "kayak norway tea order" });
     for (p.items) |it| size += it.body.len + 3;
@@ -1160,6 +1254,9 @@ test "recall_prompt_picks_by_relevance_within_the_cap" {
         kept = true;
     };
     try t.expect(kept);
+    // the part that stays is the same for another message
+    const other = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "what is for dinner" });
+    try t.expectEqualSlices(*memory.Item, (try other.shown(a)).items, (try p.shown(a)).items);
 }
 
 test "recall_pinned_items_are_in_outside_the_cap" {
@@ -1183,12 +1280,11 @@ test "recall_pinned_items_are_in_outside_the_cap" {
     try t.expectEqual(1, p.items.len);
     try t.expectEqual(order, p.items[0]);
     try t.expectEqual(Why.pinned, p.why[0]);
-    // room for one: pinned, then relevant; the recent one is out
-    p = try choose(a, items, pinned, rels, kayak.body.len + 3);
-    try t.expectEqual(2, p.items.len);
-    try t.expectEqual(1, p.left_out);
-    for (p.items, p.why) |it, w| try t.expect((it == order and w == .pinned) or (it == kayak and w == .relevant));
-    try t.expect(tea != p.items[0] and tea != p.items[1]);
+    // room for both others: pinned, and they in the part that stays
+    p = try choose(a, items, pinned, rels, kayak.body.len + tea.body.len + 6);
+    try t.expectEqual(3, p.items.len);
+    try t.expectEqual(0, p.left_out);
+    for (p.items, p.why) |it, w| try t.expect((it == order and w == .pinned) or (it != order and w == .recent));
 }
 
 test "every_lesson_is_in_the_prompt_whole_and_first_outside_the_cap_in_a_stable_order" {
@@ -1221,7 +1317,7 @@ test "every_lesson_is_in_the_prompt_whole_and_first_outside_the_cap_in_a_stable_
     try t.expectEqual(memory.max_lessons + facts.len, p.items.len);
     try t.expectEqual(0, p.left_out);
     // a small cap: every lesson still, the facts within it
-    const one = facts[9].body.len + 3;
+    const one = (facts[9].body.len + 3) * 4 / 3 + 2;
     p = try inPrompt(a, &f.store, .{ .max_bytes = one });
     try t.expectEqual(memory.max_lessons + 1, p.items.len);
     try t.expectEqual(facts.len - 1, p.left_out);
@@ -1317,8 +1413,22 @@ test "recall_memory_command_says_what_the_last_prompt_got" {
     _ = try inPrompt(a, &f.store, .{ .max_bytes = kayak.body.len + tea.body.len + 6, .message = "kayak norway", .note = true });
     const shown = try render(a, &f.store, 8000);
     try t.expect(std.mem.indexOf(u8, shown, " UTC) had 2 items:\n") != null);
-    try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  the message's words: kayak, norway\n", .{kayak.id})) != null);
-    try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  touched lately\n", .{tea.id})) != null);
+    try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  with the message, for its words: kayak, norway\n", .{kayak.id})) != null);
+    try t.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{s}  touched lately: in the part that stays\n", .{tea.id})) != null);
+}
+
+test "recall_memory_command_says_so_when_the_last_prompt_had_no_item" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // a prompt made while memory was empty, then an item saved
+    _ = try inPrompt(a, &f.store, .{ .max_bytes = 8000, .message = "hello", .note = true });
+    _ = try f.add("Prefers tea to coffee in the morning", now - day);
+    const shown = try render(a, &f.store, 8000);
+    // a sentence, not a heading with nothing under it
+    try t.expect(std.mem.endsWith(u8, shown, " UTC) had no items.\n"));
+    try t.expect(std.mem.indexOf(u8, shown, "had 0 items") == null);
 }
 
 /// A stand-in for an OpenAI-compatible /v1/embeddings service: a text's

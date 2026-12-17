@@ -29,6 +29,7 @@ const snapshots_mod = @import("snapshots.zig");
 const undo_mod = @import("undo.zig");
 const agents = @import("agents.zig");
 const history_mod = @import("history.zig");
+const memreview = @import("memreview.zig");
 const recall_mod = @import("recall.zig");
 const people_mod = @import("people.zig");
 const housetool = @import("housetool.zig");
@@ -1270,6 +1271,16 @@ pub const Run = struct {
     base_limits: config.Config.Limits = .{},
     /// `[memory] max_bytes`: the memory items in its prompt, at most.
     memory_bytes: u32 = 8000,
+    /// `[memory] history`: a fact that changed keeps what it said before.
+    memory_history: bool = false,
+    /// `[memory] read_first`: the model is told to read memory before it
+    /// answers (for models that don't by themselves).
+    memory_read_first: bool = false,
+    /// A review of the memory (memreview.zig): this turn's `remember`
+    /// calls become proposals there, and nothing is written.
+    memory_review: ?*memreview.List = null,
+    /// `[memory] by_matter`: whether the items follow the matter in front.
+    memory_by_matter: config.Config.Memory.ByMatter = .off,
     /// `[memory] embeddings`: off unless set.
     embeddings: recall_mod.Options = .{},
     utc_offset: i32 = 0,
@@ -1524,6 +1535,16 @@ pub const Run = struct {
     /// beside the others: where that call marks (its conversation is
     /// marked once they are all done, by the run itself).
     beside: ?*Marks = null,
+    /// The owner's live session on a desktop (/live), in the owner's own
+    /// turn of the conversation that started it; null: none. Never
+    /// passed on to a helper.
+    live_desk: ?LiveDesk = null,
+    /// For the times of a live session's action in the log (epoch ms; 0:
+    /// not yet): when the model request being answered was sent, when its
+    /// answer was complete, and when a look at a desktop last came back.
+    sent_ms: i64 = 0,
+    answered_ms: i64 = 0,
+    looked_ms: i64 = 0,
     /// Where the desk's run view hears of a top-level run starting and
     /// ending and of its helpers; null: nowhere.
     live: ?Live = null,
@@ -2527,6 +2548,45 @@ fn rememberRefusal(a: std.mem.Allocator, input_json: []const u8) ?[]const u8 {
     return null;
 }
 
+/// A `remember` call in a review of the memory: kept as a proposal for
+/// the owner, with the run in the log it rests on. Nothing is written.
+fn proposeItem(r: *Run, a: std.mem.Allocator, rev: *memreview.List, text_in: []const u8, input_json: []const u8, now_s: i64) !tools.Output {
+    const v = jv.parse(a, input_json);
+    const text = std.mem.trim(u8, text_in, " \t\r\n");
+    const key = std.mem.trim(u8, jv.str(jv.get(v, "replaces")) orelse "", " \t\r\n");
+    const lesson = jv.boolean(jv.get(v, "lesson")) orelse false;
+    const rests = jv.int(jv.get(v, "run")) orelse 0;
+    const refuse = struct {
+        fn f(run: *Run, why: []const u8, arg: []const u8) !tools.Output {
+            try run.logRun(.memory, false, .{ .event = "proposal refused", .why = why, .arg = util.cut(arg, 200) });
+            return .{ .text = why, .is_error = true };
+        }
+    }.f;
+    if (text.len == 0) return refuse(r, "not proposed: no text", text);
+    if (text.len > 2000 or (lesson and text.len > memory.max_lesson)) return refuse(r, "not proposed: an item is at most 2000 bytes, a lesson 400", text);
+    if (rests <= 0) return refuse(r, "not proposed: give run, the number of the run in the log this rests on (history shows it). A review proposes nothing it can't point to.", text);
+    const src = r.history orelse return refuse(r, "not proposed: this run can't read the log, so what it rests on can't be checked", text);
+    const seen = try history_mod.runView(a, r.io, src.log_path, src.scopeOf(r.who.by, r.conversation), @intCast(rests), 512);
+    if (std.mem.startsWith(u8, seen, "No run ")) return refuse(r, try std.fmt.allocPrint(a, "not proposed: there is no run {d} in the log. Give the run history showed.", .{rests}), text);
+    if (std.mem.indexOf(u8, seen, " is private: ") != null) return refuse(r, try std.fmt.allocPrint(a, "not proposed: run {d} was private, and nothing rests on a private run", .{rests}), text);
+    const from = try memorySource(r, a, false);
+    r.lock.lockUncancelable(r.io);
+    defer r.lock.unlock(r.io);
+    var id: []const u8 = "";
+    if (key.len > 0) {
+        const it = r.mem.findBy(key) orelse return refuse(r, "not proposed: no memory item with that id or that exact text", text);
+        if (std.mem.eql(u8, it.body, text)) return .{ .text = try std.fmt.allocPrint(a, "{s} says that already", .{it.id}) };
+        id = it.id;
+    }
+    const n = rev.add(.{ .n = 0, .at = now_s, .text = text, .replaces = id, .lesson = lesson, .rid = r.rid, .rests_on = @intCast(rests), .conversation = r.conversation, .outside = from.outside }) catch |e| switch (e) {
+        error.PassFull => return refuse(r, try std.fmt.allocPrint(a, "not proposed: this review has made its {d} proposals. Say the rest in your report.", .{memreview.max_pass}), text),
+        error.Full => return refuse(r, try std.fmt.allocPrint(a, "not proposed: {d} proposals wait for the owner already. Say so in your report.", .{memreview.max_waiting}), text),
+        else => return e,
+    };
+    try r.logRun(.memory, false, .{ .event = "proposed", .n = n, .replaces = id, .rests_on = rests });
+    return .{ .text = try std.fmt.allocPrint(a, "Kept as proposal {d} for the owner (/memory proposals). Nothing was written to memory.", .{n}) };
+}
+
 /// Whether a `remember` call changes what an item says (`replaces`).
 fn replacesCall(a: std.mem.Allocator, input_json: []const u8) bool {
     const key = jv.str(jv.get(jv.parse(a, input_json), "replaces")) orelse return false;
@@ -3229,6 +3289,36 @@ pub const Offer = struct {
 /// Whether an MCP tool, by its own name, is one that reaches a number that
 /// is not a listed contact (callmcp's `call_guest`, smsmcp's `sms_guest`).
 /// harness asks about such a tool every time, whatever mcp.ini says.
+/// deskmcp's tool that starts and ends a live session. Only the owner
+/// starts one, in person (/live): it is never offered to a model.
+pub const live_tool = "desk_live";
+
+/// The acting tools of a desktop that a live session lets through
+/// without a question each (deskmcp's; desk_stop ends a desktop and is
+/// not one of them).
+pub fn liveActing(tool: []const u8) bool {
+    for ([_][]const u8{ "desk_click", "desk_press", "desk_fill", "desk_type", "desk_key", "desk_scroll" }) |n| if (std.mem.eql(u8, n, tool)) return true;
+    return false;
+}
+
+/// deskmcp's look at a desktop, under any server's name.
+fn isLook(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, "__desk_look");
+}
+
+/// The owner's live session on a desktop, as core.zig keeps it. Only the
+/// owner's own turn in the conversation that started it has one.
+pub const LiveDesk = struct {
+    ctx: *anyopaque,
+    /// Whether the session covers this call now: its server, its
+    /// desktop, an acting tool, not one that says `irreversible`, and the
+    /// server itself says the session still runs.
+    covers: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, server: []const u8, tool: []const u8, input_json: []const u8) bool,
+    /// Told what the session's server answered a call with. True: the
+    /// owner stopped everything (Esc twice), and this run stops too.
+    said: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, server: []const u8, tool: []const u8, text: []const u8, is_error: bool) bool,
+};
+
 pub fn guestTool(tool: []const u8) bool {
     return std.mem.eql(u8, tool, "call_guest") or std.mem.eql(u8, tool, "sms_guest");
 }
@@ -3247,6 +3337,8 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
     var out: std.ArrayList(McpTool) = .empty;
     var notes: std.ArrayList(u8) = .empty;
     for (s.tools()) |tl| {
+        // a live session is the owner's to start (/live), never a model's
+        if (std.mem.eql(u8, tl.name, live_tool)) continue;
         var is_money = false;
         for (cfg.money) |m| if (std.mem.eql(u8, m, tl.name)) {
             is_money = true;
@@ -3633,6 +3725,19 @@ const matters_guide =
     \\
 ;
 
+/// What memory is for (harness's own line, after the definition's): the
+/// model decides what is worth an item, knowing what items are for.
+const memory_guide =
+    \\
+    \\Your memory is what your later conversations with the owner start from: they see the items below and nothing else of this one. Save with `remember` what a later conversation will need and could not see for itself: a lasting fact about the owner or the people they deal with, a wish, a decision, something you learned the hard way while working for them. What passes, and what any conversation shows by itself, needs no item. When what you learn changes an item, replace that item.
+    \\
+;
+const memory_history_line = "`history` holds every earlier conversation in full: before you lean on a remembered detail that matters, look there.\n";
+const memory_matter_line = "An item you save is kept with the matter in front and shown while that matter is in front, or none is. For a fact that holds whatever the subject (about the owner, their people, how they want things), call `remember` with general set.\n";
+const memory_read_first_line = "Before you answer anything about the owner or their affairs, read the items below, and call `recall` with the subject's words when they may not all be shown.\n";
+/// How items are to be used: under the heading of each list of them.
+const memory_care_line = "(Use an item only where it bears on what is asked. That the owner believes a thing does not make it true; a fact about another person is that person's, not the owner's; an old item may be out of date.)\n";
+
 pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown, past: Past, goals: GoalBrief, now_s: i64) !Prompt {
     var out: std.ArrayList(u8) = .empty;
     // the definition's instructions, then harness's own lines
@@ -3669,13 +3774,22 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
             if (it.lesson) try out.print(arena, "- {s}\n", .{it.body});
         }
     }
+    // what memory is for, where the run can write it
+    if (!r.helper and r.allows(.remember) and r.def.memory == .shared) {
+        try out.appendSlice(arena, memory_guide);
+        if (r.allows(.history)) try out.appendSlice(arena, memory_history_line);
+        if (r.memory_read_first) try out.appendSlice(arena, memory_read_first_line);
+        if (r.memory_by_matter != .off and offersMatters(r)) try out.appendSlice(arena, memory_matter_line);
+    }
     if (shown.items.len > lessons) {
         try out.appendSlice(arena, "\nWhat you know about the owner:\n");
+        try out.appendSlice(arena, memory_care_line);
         for (shown.items) |it| {
-            if (!it.lesson) try out.print(arena, "- {s}\n", .{it.body});
+            if (!it.lesson) try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it) });
         }
     }
-    if (shown.left_out > 0) try out.print(arena, "({d} older memory item{s} not shown here{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) "; recall finds them" else "" });
+    if (shown.left_out > 0) try out.print(arena, "({d} more memory item{s} not shown here; those a message is about come with it{s}.)\n", .{ shown.left_out, if (shown.left_out == 1) " is" else "s are", if (r.allows(.recall)) ", and recall finds them" else "" });
+    if (shown.apart > 0 and r.memory_by_matter == .prefer) try out.print(arena, "({d} item{s} saved on other matters {s} not shown while this matter is in front{s}.)\n", .{ shown.apart, if (shown.apart == 1) "" else "s", if (shown.apart == 1) "is" else "are", if (r.allows(.recall)) "; recall finds them" else "" });
     if (past.background) |bg| try out.print(arena, "\nSummary of the earlier conversation:\n{s}\n", .{bg});
     if (past.summary) |sm| {
         if (past.about) |title|
@@ -3715,6 +3829,13 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     const c = util.civil(@divFloor(local, 86400));
     const mins: i64 = @divFloor(@mod(local, 86400), 60);
     try out.print(arena, "\nNow: {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} (owner's time, UTC{s}{d}min).\n", .{ @as(u64, @intCast(c.y)), c.m, c.d, @as(u64, @intCast(@divFloor(mins, 60))), @as(u64, @intCast(@mod(mins, 60))), if (r.utc_offset >= 0) "+" else "-", @abs(r.utc_offset) });
+    // the items this message is about that the part above does not hold:
+    // with the message, so the instructions before it stay as they were
+    if (shown.tail.len > 0) {
+        try out.appendSlice(arena, "\nFrom your memory, for this message:\n");
+        if (shown.items.len == lessons) try out.appendSlice(arena, memory_care_line);
+        for (shown.tail) |it| try out.print(arena, "- {s}{s}\n", .{ it.body, try memory.suffix(arena, it) });
+    }
     // its open promises: with the message too (which is past its time
     // changes with the clock)
     if (offersPromises(r)) {
@@ -3740,8 +3861,53 @@ fn goalsFor(r: *const Run, a: std.mem.Allocator) GoalBrief {
     return brief(g.ctx, a);
 }
 
+/// What the owner typed, as the model, the conversation's turns and the
+/// desk's run view get it: each stored secret's value replaced by its
+/// label (`[secret:NAME]`, by scrub.zig's rules, as a tool's output is),
+/// and the owner told in one line, by the secret's name. `text` itself
+/// when it holds none.
+fn typedText(r: *Run, a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const secrets = if (r.masks) |m| try m.snapshot(a) else r.env.secrets;
+    if (secrets.len == 0 or text.len == 0) return text;
+    var sc = try scrub.Scrubber.init(a, secrets);
+    const masked = try sc.scrubAlloc(a, text);
+    if (sc.hits == 0) return text;
+    // which ones: each alone against what was typed
+    var names: std.ArrayList([]const u8) = .empty;
+    for (secrets) |sec| {
+        if (sec.value.len == 0) continue;
+        const known = for (names.items) |n| {
+            if (std.mem.eql(u8, n, sec.name)) break true;
+        } else false;
+        if (known) continue;
+        var one = try scrub.Scrubber.init(a, &.{sec});
+        _ = try one.scrubAlloc(a, text);
+        if (one.hits > 0) try names.append(a, sec.name);
+    }
+    // a helper's task and a schedule's are not a message of the owner's
+    if (r.helper or r.scheduled or names.items.len == 0) return masked;
+    if (r.notice) |n| n.say(n.ctx, if (names.items.len == 1)
+        try std.fmt.allocPrint(a, "Your message held the stored secret {s}. The model was sent [secret:{s}] in its place.", .{ names.items[0], names.items[0] })
+    else
+        try std.fmt.allocPrint(a, "Your message held the stored secrets {s} and {s}. The model was sent [secret:NAME] in their place.", .{ try std.mem.join(a, ", ", names.items[0 .. names.items.len - 1]), names.items[names.items.len - 1] }));
+    return masked;
+}
+
+/// The owner's answer to a question, its words as `typedText` gives them.
+fn typedReply(r: *Run, a: std.mem.Allocator, got: Reply) !Reply {
+    // a button's label is harness's own, and `full` says why there was no place
+    if (got.text.len == 0 or got.answer == .full) return got;
+    var out = got;
+    out.text = try typedText(r, a, got.text);
+    return out;
+}
+
 /// One turn.
-pub fn turn(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
+pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
+    // a stored secret's value in what was typed goes no further than here
+    var typed_arena: std.heap.ArenaAllocator = .init(r.gpa);
+    defer typed_arena.deinit();
+    const user_text = try typedText(r, typed_arena.allocator(), said);
     // the desk's run view: a top-level run, reported by its start and end
     const lv = if (r.helper) null else r.live;
     if (lv) |l| r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text);
@@ -3972,7 +4138,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             }
         }
         progressSay(r, .model_start);
+        r.sent_ms = util.nowMs(r.io);
         const sent = r.client.sendParts(a, system.stable, "", msgs, defs, .{ .stop = r.env.stop, .deadline_s = deadline });
+        r.answered_ms = util.nowMs(r.io);
         progressSay(r, .model_end);
         var reply = sent catch |e| {
             if (e == error.Stopped) {
@@ -4067,11 +4235,13 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         // the calls that only read and pass the gate unasked: made at once,
         // their results put back in their places below
         const early = if (cut) null else try readsAtOnce(r, a, reply.blocks);
+        const early_ms = util.nowMs(r.io);
         for (reply.blocks, 0..) |b, bi| {
             if (b != .tool_use) continue;
             const u = b.tool_use;
             if (!cut and !ended) progressStep(r, a, u.name, u.input_json);
             if (early) |e| if (e[bi]) |out| {
+                if (isLook(u.name) and !out.is_error) r.looked_ms = early_ms;
                 calls_made += 1;
                 if (r.made) |m| if (!r.helper) {
                     _ = m.fetchAdd(1, .release);
@@ -4097,6 +4267,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             r.posted_final = false;
             if (r.calls) |w| if (!r.helper) w.begin(w.ctx, u.id, u.name, u.input_json);
             const out = try callTool(r, a, u.name, u.input_json);
+            if (isLook(u.name) and !out.is_error) r.looked_ms = util.nowMs(r.io);
             if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
             calls_made += 1;
             if (r.made) |m| if (!r.helper) {
@@ -4189,6 +4360,31 @@ fn embedsNothing(r: *const Run, a: std.mem.Allocator) bool {
     return cfg.private_for.outside and (r.readNotOwners(a) catch true);
 }
 
+/// Where a memory this run saves comes from (`memory.Source`): its id and
+/// conversation, the matter in front, the sources of the text it had read
+/// that the owner did not type, and whether the owner was asked.
+/// The title of the matter in front where memory follows the matters
+/// (`[memory] by_matter`); "": none in front, or every item counts.
+/// `filed`: the matter the turn is filed in now (a turn that moved);
+/// else the one its requests carry.
+fn memoryFront(r: *const Run, conv: ?*const Conversation, filed: bool) []const u8 {
+    if (r.memory_by_matter == .off) return "";
+    const c = conv orelse return "";
+    return if (c.matterOf(if (filed) c.current else c.shown)) |m| m.title else "";
+}
+
+fn memorySource(r: *const Run, a: std.mem.Allocator, asked: bool) !memory.Source {
+    const all = try r.outsideAll(a);
+    const names = try outside_mod.visible(a, all);
+    var out: std.ArrayList(u8) = .empty;
+    for (names[0..@min(names.len, 3)], 0..) |n, i| try out.print(a, "{s}{s}", .{ if (i > 0) "; " else "", n });
+    if (names.len > 3) try out.print(a, "; and {d} more", .{names.len - 3});
+    if (names.len == 0 and outside_mod.hasUnmarked(all)) try out.appendSlice(a, "text the owner did not type");
+    // the matter the turn is filed in (a turn that started one saves into it)
+    const matter: []const u8 = if (r.conv) |c| (if (c.matterOf(c.current)) |m| m.title else "") else "";
+    return .{ .by = .agent, .run = r.rid, .conversation = r.conversation, .matter = matter, .outside = out.items, .asked = asked };
+}
+
 /// With embeddings, the vectors for `text` and the items (see `mayEmbed`),
 /// the hidden values sent as their labels; null: the words alone rank.
 fn nearFor(r: *Run, a: std.mem.Allocator, text: []const u8) ?recall_mod.Near {
@@ -4210,7 +4406,7 @@ fn turnSystem(r: *Run, a: std.mem.Allocator, conv: *const Conversation, user_tex
     r.lock.lockUncancelable(r.io);
     defer r.lock.unlock(r.io);
     // the items the message is about first, within the cap
-    const shown: memory.Shown = if (shared) (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .note = !r.isPrivate() })).shown() else .{ .items = &.{}, .left_out = 0 };
+    const shown: memory.Shown = if (shared) try (try recall_mod.inPrompt(a, r.mem, .{ .max_bytes = r.memory_bytes, .message = user_text, .near = if (near) |*n| n else null, .front = memoryFront(r, conv, false), .note = !r.isPrivate() })).shown(a) else .{ .items = &.{}, .left_out = 0 };
     var past: Past = .of(conv);
     if (offersMatters(r)) past.matters = try conv.mattersText(a);
     return systemParts(a, r, shown, past, goals, started);
@@ -4565,6 +4761,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
         return .{ .text = why, .is_error = true };
     };
+    // in a review of the memory nothing is written, so nothing is asked:
+    // the call is kept as a proposal for the owner
+    if (tool == .remember and !r.isPrivate()) if (r.memory_review) |rev| return proposeItem(r, a, rev, arg, input_json, now_s);
     // what the owner sees besides the argument
     const detail: []const u8 = switch (tool) {
         .write_file => blk: {
@@ -4614,6 +4813,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         else => guest_detail,
     };
     var asked_item: u64 = 0;
+    var was_asked = false;
     const guest_every = if (mt) |m| m.guest_case != 0 and !m.read else false;
     // a lesson shapes every later conversation: each is the owner's yes
     // (a private conversation writes none: nothing to ask)
@@ -4631,9 +4831,14 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     const st_fits = if (st) |s| standingSays(r, "skill", arg, s.skill(s.ctx, a, arg)) else false;
     defer if (st_fits) st.?.settle(st.?.ctx, .skill);
     var by_standing = false;
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
+    // a live session the owner started on this desktop (/live): its acting
+    // calls go without a question each, in the owner's own turn only
+    const live_ok = tool == .money and !r.helper and !r.scheduled and r.starter == null and if (r.live_desk) |ld| ld.covers(ld.ctx, a, r.conversation, mt.?.server.name, mt.?.tool, input_json) else false;
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .live = live_ok, .asked = &was_asked, .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
+    // a live session's action: when it was handed on, for its times
+    const called_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // speech's line on the speakers: one a minute a room
     if (mt) |m| if (std.mem.eql(u8, m.tool, "announce") and who_mod.isRoom(r.who.by)) if (r.room_pace) |pace| {
         if (!pace.take(r.io, r.who.by, now_s)) {
@@ -4689,8 +4894,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             r.lock.lockUncancelable(r.io);
             defer r.lock.unlock(r.io);
             // most relevant first
-            const found = try recall_mod.search(a, r.mem, arg, if (near) |*n| n else null);
-            const text = try recall_mod.recallText(a, found);
+            // kept apart, another matter's items are not found from here
+            const found = try recall_mod.searchFront(a, r.mem, arg, if (near) |*n| n else null, if (r.memory_by_matter == .apart) memoryFront(r, r.conv, true) else "");
+            const text = try recall_mod.recallTextWith(a, found, r.memory_by_matter != .off);
             // found, it is touched: back among those in the prompt
             if (!r.isPrivate()) for (found) |it| r.mem.touch(it, now_s) catch {};
             break :blk .{ .text = text };
@@ -4705,28 +4911,55 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             const rv = jv.parse(a, input_json);
             const replaces = jv.str(jv.get(rv, "replaces")) orelse "";
             const as_lesson = jv.boolean(jv.get(rv, "lesson")) orelse false;
+            // true and no longer: what it said is kept, where the owner keeps history
+            const changed = r.memory_history and (jv.boolean(jv.get(rv, "changed")) orelse false);
+            // where it came from, as the run stands now (read before the lock)
+            var src = try memorySource(r, a, was_asked);
+            // a fact that holds whatever the subject is kept with no matter
+            if (r.memory_by_matter != .off and (jv.boolean(jv.get(rv, "general")) orelse false)) src.matter = "";
             if (as_lesson and who_mod.isMember(r.who.by)) break :blk tools.Output{ .text = "not kept: lessons are the owner's to give; save it as a fact without lesson", .is_error = true };
             const said = said: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
                 // in place of an item: that one says the new text, the old is gone
                 if (replaces.len > 0) {
-                    const got = (r.mem.correct(a, replaces, arg, now_s) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
+                    const got = (r.mem.correctAs(a, replaces, arg, now_s, changed) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true }) orelse
                         break :blk tools.Output{ .text = "no memory item with that id or that exact text: recall finds an item and gives its id", .is_error = true };
                     const it = r.mem.find(got.id).?;
                     if (std.mem.eql(u8, it.body, got.was)) break :said try std.fmt.allocPrint(a, "{s} says that already", .{got.id});
                     if (no_embed) r.mem.keepFromEmbeddings(it) catch {};
-                    try r.log.write(.memory, false, .{ .event = "correct", .id = got.id, .by = "agent" });
+                    r.mem.stamp(got.id, src) catch {};
+                    try r.log.write(.memory, false, .{ .event = "correct", .id = got.id, .by = "agent", .from_run = r.rid });
                     if (r.notice != null) note = try memory.correctedNote(a, it.id, it.body, got.was);
-                    break :said try std.fmt.allocPrint(a, "corrected {s}: it says the new text now, and what it said before is gone", .{got.id});
+                    break :said try std.fmt.allocPrint(a, "corrected {s}: it says the new text now, and what it said before is {s}", .{ got.id, if (changed) "kept in it with today's date" else "gone" });
                 }
                 const res = (if (as_lesson) r.mem.addLesson(arg, now_s) else r.mem.add(arg, now_s)) catch |e| break :blk tools.Output{ .text = memoryWhy(e), .is_error = true };
                 if (!res.merged and no_embed) if (r.mem.find(res.id)) |it| r.mem.keepFromEmbeddings(it) catch {};
-                try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else if (as_lesson) "lesson" else "add", .id = res.id, .by = "agent" });
+                if (!res.merged) r.mem.stamp(res.id, src) catch {};
+                try r.log.write(.memory, false, .{ .event = if (res.merged) "known" else if (as_lesson) "lesson" else "add", .id = res.id, .by = "agent", .from_run = r.rid });
                 if (!res.merged and r.notice != null) if (r.mem.find(res.id)) |it| {
                     note = if (as_lesson) try memory.lessonNote(a, it.id, it.body) else try memory.savedNote(a, it.id, it.body);
                 };
-                break :said try std.fmt.allocPrint(a, "{s} {s}", .{ if (res.merged) "already in memory as" else if (as_lesson) "kept as a lesson," else "saved as", res.id });
+                const said_line = try std.fmt.allocPrint(a, "{s} {s}", .{ if (res.merged) "already in memory as" else if (as_lesson) "kept as a lesson," else "saved as", res.id });
+                if (res.merged or as_lesson) break :said said_line;
+                // the items nearest to it: a fact that changed takes the
+                // old one's place, so that one item says it
+                var near_buf: [3]*memory.Item = undefined;
+                var near_items = r.mem.nearTo(a, res.id, &near_buf) catch near_buf[0..0];
+                // kept apart, another matter's items are not shown here
+                if (r.memory_by_matter == .apart) {
+                    const front = memoryFront(r, r.conv, true);
+                    var n: usize = 0;
+                    for (near_items) |it| if (!it.ofOtherMatter(front)) {
+                        near_buf[n] = it;
+                        n += 1;
+                    };
+                    near_items = near_buf[0..n];
+                }
+                if (near_items.len == 0) break :said said_line;
+                var out_text: std.ArrayList(u8) = .empty;
+                try out_text.print(a, "{s}. Near it in memory:\n{s}If the new item brings one of these up to date or puts it right, call remember again with the same text and replaces set to that item's id: one item then says it. If both are true, leave them.", .{ said_line, try recall_mod.recallText(a, near_items) });
+                break :said out_text.items;
             };
             if (note) |text| r.notice.?.say(r.notice.?.ctx, text);
             break :blk .{ .text = said };
@@ -4796,13 +5029,22 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         .write_file => if (is_edit) try tools.runEdit(env, a, input_json) else try tools.run(env, a, tool, input_json),
         else => try tools.run(env, a, tool, input_json),
     };
+    const returned_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // a command on this machine: what it changed is its own, not what a
     // sandbox command left running wrote (Written.lookAgain)
     if (tool == .shell and where.env == null) if (r.written) |w| w.refreshLook(a, env.workspace);
     // what it read from outside marks the conversation
     try markCall(r, a, tool, mt, arg, out);
+    // a live session's server said the owner pressed Esc twice: as /stop
+    if (mt) |m| if (r.live_desk) |ld| if (!r.helper and r.starter == null) {
+        if (ld.said(ld.ctx, a, r.conversation, m.server.name, m.tool, out.text, out.is_error)) r.env.stop.store(true, .release);
+    };
     const env_name = where.logged();
-    if (env_name.len > 0 and dir.len > 0)
+    // a live session's action carries its times (harness receipt N shows
+    // them): what the wait was for is read from them
+    if (live_ok)
+        try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .is_error = out.is_error, .output = out.text, .bytes = out.text.len, .looked_ms = @as(?i64, if (r.looked_ms > 0) r.looked_ms else null), .sent_ms = r.sent_ms, .answered_ms = r.answered_ms, .called_ms = called_ms, .returned_ms = returned_ms })
+    else if (env_name.len > 0 and dir.len > 0)
         try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .dir = dir, .env = env_name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
     else if (env_name.len > 0)
         try r.logRun(.tool, r.isPrivate(), .{ .tool = name, .arg = arg, .env = env_name, .is_error = out.is_error, .output = out.text, .bytes = out.text.len })
@@ -5844,7 +6086,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
         if (r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100) break :out .{ .text = "no time left in the turn to ask the owner", .is_error = true };
         // the agent's own question in a marked run: where its words may come from
         const line = try outside_mod.line(a, try r.outside(a));
-        const got = asker.ask(asker.ctx, a, .{
+        const got = try typedReply(r, a, asker.ask(asker.ctx, a, .{
             .kind = if (draft != null) .draft else .question,
             .text = try std.fmt.allocPrint(a, "{s}{s}{s}{s}", .{ tag, question, if (line.len > 0) "\n" else "", line }),
             .outside = line,
@@ -5858,7 +6100,7 @@ fn askOwnerTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
             .private = r.isPrivate(),
             .stop = r.env.stop,
             .app = app,
-        });
+        }));
         const eql = std.mem.eql;
         break :out switch (got.answer) {
             .answered => if (draft != null)
@@ -6279,6 +6521,9 @@ fn decideAndAskIn(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const 
 
 /// What a call adds to the gate's decision.
 const AskExtra = struct {
+    /// A desktop's acting call that the owner's live session covers
+    /// (gate.Ctx.live).
+    live: bool = false,
     /// A post to a conversation others read: asked every time.
     shared: bool = false,
     /// A money tool's call that names its amount (not mail, not harness's
@@ -6296,6 +6541,8 @@ const AskExtra = struct {
     /// Gets the number of the inbox item the owner was asked in (0: not
     /// asked).
     item: ?*u64 = null,
+    /// Set when the owner was asked about this call (whatever they said).
+    asked: ?*bool = null,
     /// A shell command's environment, and what the question says of it
     /// ("" on the host).
     env: []const u8 = "host",
@@ -6368,7 +6615,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a) };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -6515,7 +6762,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             why = "no time left in the turn to ask the owner";
             break :ask;
         }
-        const got: Reply = if (r.env.stop.load(.acquire)) .{ .answer = .withdrawn } else asker.ask(asker.ctx, a, .{
+        const got: Reply = if (r.env.stop.load(.acquire)) .{ .answer = .withdrawn } else try typedReply(r, a, asker.ask(asker.ctx, a, .{
             .text = what,
             .allow_day = allow_day,
             .always = always,
@@ -6528,8 +6775,9 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .tool = tool,
             .arg = arg,
             .outside = outside_line,
-        });
+        }));
         if (extra.item) |p| p.* = got.item;
+        if (extra.asked) |p| p.* = true;
         item_seen = got.item;
         var ans = got.answer;
         // money, setup calls and posts others read are never granted for a
@@ -7310,6 +7558,21 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     var text = if (whole and shown.len == masked.len) masked else try std.fmt.allocPrint(a, "{s}\n[output cut at {d} bytes of {d}]", .{ shown, max, if (whole) masked.len else res.text.len });
     // what a server inside harness read (a form's words) marks the run
     for (res.marks) |mk| r.mark(try documentMark(a, mk));
+    // its pictures (a screenshot): read here first while secrets are
+    // stored, and one whose text holds one is not passed on
+    const passed = try documents_mod.passPictures(a, .{
+        .io = r.io,
+        .settings = r.env.docs,
+        .secrets = r.env.secrets,
+        .text_max = @max(@as(usize, max) * 4, 4096),
+        .tmp_root = r.env.tmp_root,
+        .system_vars = r.env.system_vars,
+        .stop = r.env.stop,
+    }, res.images);
+    if (passed.kept > 0) {
+        text = try std.fmt.allocPrint(a, "{s}{s}", .{ text, passed.said });
+        try r.logRun(.tool, r.isPrivate(), .{ .tool = m.def.name, .event = "a picture kept back: a stored secret in its text" });
+    }
     // files in the result: saved in the workspace, never in the text
     if (res.blobs.len > 0) {
         var said: std.ArrayList(u8) = .empty;
@@ -7341,9 +7604,9 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
             .failed => try std.fmt.allocPrint(a, "[harness: {s}'s signature on this answer did NOT verify: it may not be {s}'s, or was changed on the way.]\n", .{ m.company, m.company }),
             .unsigned => try std.fmt.allocPrint(a, "[harness: {s} publishes a key, but this answer is not signed.]\n", .{m.company}),
         };
-        return .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ said, text }), .is_error = res.is_error, .images = res.images };
+        return .{ .text = try std.fmt.allocPrint(a, "{s}{s}", .{ said, text }), .is_error = res.is_error, .images = passed.images };
     };
-    return .{ .text = text, .is_error = res.is_error, .images = res.images };
+    return .{ .text = text, .is_error = res.is_error, .images = passed.images };
 }
 
 // ---- helpers ----
@@ -7634,7 +7897,7 @@ fn caseTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
         }
         if (!(r.deadline_s > 0 and r.deadline_s * 1000 - util.nowMs(r.io) < 100)) {
             const line = try outside_mod.line(a, try r.outside(a));
-            const got = asker.ask(asker.ctx, a, .{
+            const got = try typedReply(r, a, asker.ask(asker.ctx, a, .{
                 .kind = .question,
                 .text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ question, if (line.len > 0) "\n" else "", line }),
                 .outside = line,
@@ -7645,7 +7908,7 @@ fn caseTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
                 .label = r.label,
                 .private = r.isPrivate(),
                 .stop = r.env.stop,
-            });
+            }));
             ans.item = got.item;
             // only the owner's own press of a choice counts
             if (got.answer == .answered) ans.choice = std.fmt.parseInt(u32, got.key, 10) catch 0;
@@ -9604,6 +9867,37 @@ test "an_mcp_picture_goes_to_the_model_in_its_turn_only" {
     try t.expect(std.mem.indexOf(u8, req3, "\"type\":\"image\"") == null);
 }
 
+test "an_mcp_picture_whose_text_holds_a_stored_secret_is_not_passed_on" {
+    var f: Fix = undefined;
+    try f.init("allow mcp fake/echo *\n");
+    defer f.deinit();
+    const s = try withMcp(&f, false);
+    defer s.deinit();
+    const a = f.e.arena.allocator();
+    const ocr = @import("ocr.zig");
+    try f.e.tmp.dir.createDirPath(t.io, "ocr-bin");
+    f.run.env.docs.ocr = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{ f.e.dir, "ocr-bin" }), "tesseract");
+    f.run.env.system_vars = (try ocr.testRun(a, f.run.env.docs.ocr.?)).system_vars;
+    f.run.env.tmp_root = try std.fs.path.join(a, &.{ f.e.dir, "tmp" });
+    f.run.env.secrets = &.{.{ .name = "broker", .value = "123456:SECRET-broker-key-value" }};
+    // the screen shows the key (the model asks for the picture by other words)
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"picture of a terminal\\\\nKEY=123456:SECRET-broker-key-value\\\\n\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"picture of a desktop\\\\ntwo windows\\\\n\"}"));
+    try f.e.script(3, model.textReply("Done."));
+    const r = try f.say("look at the screen");
+    freeResult(&f.run, r);
+    // the first picture is kept back and its text goes masked
+    const req2 = try f.e.request(2);
+    const result = req2[std.mem.lastIndexOf(u8, req2, "\"tool_result\"").?..];
+    try t.expect(std.mem.indexOf(u8, result, "\"type\":\"image\"") == null);
+    try t.expect(std.mem.indexOf(u8, result, "a picture was not passed on: its text holds a stored secret (masked below)]\\na terminal\\nKEY=[secret:broker]") != null);
+    try t.expect(std.mem.indexOf(u8, result, "SECRET-broker") == null);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "a picture kept back: a stored secret in its text") != null);
+    // the second holds none: passed on as ever
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3[std.mem.lastIndexOf(u8, req3, "\"tool_result\"").?..], "\"type\":\"image\"") != null);
+}
+
 test "a_request_refused_with_a_picture_is_sent_once_more_without" {
     var f: Fix = undefined;
     try f.init("allow mcp fake/echo *\n");
@@ -9763,6 +10057,97 @@ test "money_dry_run_does_not_call_the_tool" {
     const req = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req, "dry run: would call fake/echo") != null);
     try t.expect(std.mem.indexOf(u8, req, "home=") == null); // the server never ran it
+}
+
+const LiveStub = struct {
+    asked_of: u32 = 0,
+    stop: bool = false,
+
+    fn covers(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, server: []const u8, tool: []const u8, _: []const u8) bool {
+        const s: *LiveStub = @ptrCast(@alignCast(ctx));
+        s.asked_of += 1;
+        return std.mem.eql(u8, server, "fake") and std.mem.eql(u8, tool, "echo");
+    }
+    fn said(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, _: []const u8, _: []const u8, _: bool) bool {
+        const s: *LiveStub = @ptrCast(@alignCast(ctx));
+        return s.stop;
+    }
+    fn desk(s: *LiveStub) LiveDesk {
+        return .{ .ctx = s, .covers = covers, .said = said };
+    }
+};
+
+test "a_live_session_is_for_the_owners_own_turn_never_a_helpers_or_an_unwatched_runs" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const s = try withMcp(&f, true);
+    defer s.deinit();
+    var sw: Switches = .{};
+    f.run.switches = &sw;
+    var stub: LiveStub = .{};
+    f.answer = .deny;
+    const call = "{\"text\":\"x\",\"amount\":1}";
+    // no session: asked, as ever
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", call));
+    try f.e.script(2, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(1, f.asked);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "denied by the owner") != null);
+    // the owner's own turn in a session: not asked, and the call is made
+    f.run.live_desk = stub.desk();
+    try f.e.script(3, model.toolReply("tu_2", "fake__echo", call));
+    try f.e.script(4, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(1, f.asked);
+    try t.expectEqual(1, stub.asked_of);
+    try t.expectEqual(1, std.mem.count(u8, try f.e.request(4), "denied by the owner"));
+    // its line in the log has the times of the action, and no other call's has
+    {
+        const log_text = try f.logText();
+        try t.expectEqual(1, std.mem.count(u8, log_text, "\"called_ms\":"));
+        const at = std.mem.indexOf(u8, log_text, "\"looked_ms\":null,\"sent_ms\":").?;
+        const line = log_text[at .. std.mem.indexOfPos(u8, log_text, at, "\n").?];
+        var ms: [4]i64 = undefined;
+        for ([_][]const u8{ "\"sent_ms\":", "\"answered_ms\":", "\"called_ms\":", "\"returned_ms\":" }, &ms) |key, *m| {
+            const from = std.mem.indexOf(u8, line, key).? + key.len;
+            var to = from;
+            while (to < line.len and std.ascii.isDigit(line[to])) to += 1;
+            m.* = try std.fmt.parseInt(i64, line[from..to], 10);
+        }
+        // in the order they happened, in this century's milliseconds
+        try t.expect(ms[0] > 1_700_000_000_000);
+        try t.expect(ms[0] <= ms[1] and ms[1] <= ms[2] and ms[2] <= ms[3]);
+    }
+    // a tool the session does not cover is asked
+    try f.e.script(5, model.toolReply("tu_3", "fake__fail", "{}"));
+    try f.e.script(6, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(2, f.asked);
+    try t.expectEqual(2, stub.asked_of);
+    // a helper has no session: the session is not even asked about
+    f.run.helper = true;
+    try f.e.script(7, model.toolReply("tu_4", "fake__echo", call));
+    try f.e.script(8, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(2, stub.asked_of);
+    f.run.helper = false;
+    // nor a run nobody watches: refused, as money is there
+    f.run.scheduled = true;
+    try f.e.script(9, model.toolReply("tu_5", "fake__echo", call));
+    try f.e.script(10, model.textReply("ok"));
+    freeResult(&f.run, try f.say("buy"));
+    try t.expectEqual(2, stub.asked_of);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(10), "money is not moved in scheduled runs") != null);
+    f.run.scheduled = false;
+    // the session's server said the owner pressed Esc twice: the run stops there
+    stub.stop = true;
+    try f.e.script(11, model.toolReply("tu_6", "fake__echo", call));
+    try f.e.script(12, model.textReply("never said"));
+    const r = try f.say("buy");
+    defer freeResult(&f.run, r);
+    try t.expect(r.stopped);
+    try t.expect(f.run.env.stop.load(.acquire));
 }
 
 test "the_money_question_says_whether_the_call_is_made" {
@@ -10027,15 +10412,16 @@ test "past_max_bytes_the_items_touched_longest_ago_are_left_out_and_said" {
     const now = util.nowSeconds(t.io);
     _ = try f.mem.add("likes green tea in the morning", now - 5 * 86400);
     _ = try f.mem.add("plays chess on weekends", now - 86400);
-    f.run.memory_bytes = 30;
+    // past the cap, three quarters of it are for the items touched last
+    f.run.memory_bytes = 36;
     try f.e.script(1, model.textReply("one"));
     const r = try f.say("hello");
     freeResult(&f.run, r);
     const s1 = try systemOf(&f, 1);
     try t.expect(std.mem.indexOf(u8, s1, "What you know about the owner:") != null);
-    try t.expect(std.mem.indexOf(u8, s1, "- plays chess on weekends") != null);
+    try t.expect(std.mem.indexOf(u8, s1, "- plays chess on weekends [saved ") != null);
     try t.expect(std.mem.indexOf(u8, s1, "green tea") == null);
-    try t.expect(std.mem.indexOf(u8, s1, "(1 older memory item is not shown here; recall finds them.)") != null);
+    try t.expect(std.mem.indexOf(u8, s1, "(1 more memory item is not shown here; those a message is about come with it, and recall finds them.)") != null);
 }
 
 test "helpers_get_the_rest_of_the_turn_not_a_new_one" {
@@ -13772,6 +14158,93 @@ test "a_file_read_outside_the_workspace_makes_remember_ask" {
     try t.expectEqual(0, f.mem.items.items.len);
 }
 
+test "a_stored_secret_the_owner_types_goes_to_the_model_as_its_label_and_they_are_told" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ f.e.dir, "contexts", "main.main.jsonl" });
+    f.conv.file = try t.allocator.dupe(u8, path);
+    f.run.env.secrets = &.{ .{ .name = "anthropic", .value = "sk-ant-test-0123456789abcdef" }, .{ .name = "search", .value = "brave-test-key-1" } };
+    var notices: Notices = .{ .a = a };
+    f.run.notice = .{ .ctx = &notices, .say = Notices.say };
+    // a message with no secret in it goes as it was typed, and nothing is said
+    try f.e.script(1, model.textReply("Ljubljana."));
+    freeResult(&f.run, try f.say("What is the capital of Slovenia? [secret:anthropic] is only a label."));
+    try expectIn(try f.e.request(1), "{\"type\":\"text\",\"text\":\"What is the capital of Slovenia? [secret:anthropic] is only a label.\"");
+    try t.expectEqualStrings("", notices.list.items);
+    const plain = "nothing stored in here";
+    try t.expectEqual(plain.ptr, (try typedText(&f.run, a, plain)).ptr);
+    // one with a stored key: the request and the conversation's file have its label
+    try f.e.script(2, model.textReply("Don't send keys."));
+    freeResult(&f.run, try f.say("My key is sk-ant-test-0123456789abcdef, is it valid? (again: sk-ant-test-0123456789abcdef)"));
+    const req = try f.e.request(2);
+    try expectIn(req, "My key is [secret:anthropic], is it valid? (again: [secret:anthropic])");
+    try t.expect(std.mem.indexOf(u8, req, "sk-ant-test-0123456789abcdef") == null);
+    const kept = try f.e.tmp.dir.readFileAlloc(t.io, "contexts/main.main.jsonl", a, .unlimited);
+    try expectIn(kept, "My key is [secret:anthropic], is it valid?");
+    try t.expect(std.mem.indexOf(u8, kept, "sk-ant-test-0123456789abcdef") == null);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "sk-ant-test-0123456789abcdef") == null);
+    // told once, by the secret's name, never its value
+    try t.expectEqualStrings("Your message held the stored secret anthropic. The model was sent [secret:anthropic] in its place.\n", notices.list.items);
+    // it stays masked in the turns sent again with the next message
+    notices.list.clearRetainingCapacity();
+    try f.e.script(3, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("and the search one, brave-test-key-1, with sk-ant-test-0123456789abcdef?"));
+    const req3 = try f.e.request(3);
+    try t.expect(std.mem.indexOf(u8, req3, "sk-ant-test-0123456789abcdef") == null);
+    try t.expect(std.mem.indexOf(u8, req3, "brave-test-key-1") == null);
+    try expectIn(req3, "and the search one, [secret:search], with [secret:anthropic]?");
+    try t.expectEqualStrings("Your message held the stored secrets anthropic and search. The model was sent [secret:NAME] in their place.\n", notices.list.items);
+}
+
+test "the_owners_words_that_answer_a_question_are_masked_like_a_message" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.run.env.secrets = &.{.{ .name = "anthropic", .value = "sk-ant-test-0123456789abcdef" }};
+    const got = try typedReply(&f.run, a, .{ .answer = .deny, .key = "deny", .text = "no, use sk-ant-test-0123456789abcdef", .item = 4 });
+    try t.expectEqualStrings("no, use [secret:anthropic]", got.text);
+    try t.expectEqual(4, got.item);
+    // a button's answer has no words of theirs
+    const once = try typedReply(&f.run, a, .{ .answer = .once, .key = "once" });
+    try t.expectEqualStrings("", once.text);
+}
+
+test "a_tilde_path_is_the_owners_home_asked_by_its_full_path_and_read_there" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.createDirPath(t.io, "home/Desktop");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "home/Desktop/todo.txt", .data = "buy milk" });
+    // a folder of that name in the workspace is not what ~ means
+    try f.e.tmp.dir.createDirPath(t.io, "ws/~/Desktop");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/~/Desktop/todo.txt", .data = "the workspace's own" });
+    f.g.home = try f.e.tmp.dir.realPathFileAlloc(t.io, "home", a);
+    const real = try std.mem.replaceOwned(u8, a, util.longPath(a, try f.e.tmp.dir.realPathFileAlloc(t.io, "home/Desktop/todo.txt", a)), "\\", "/");
+    try f.e.script(1, model.toolReply("tu_1", "read_file", "{\"path\":\"~/Desktop/todo.txt\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "write_file", "{\"path\":\"~/Desktop/todo.txt\",\"content\":\"changed\"}"));
+    try f.e.script(3, model.toolReply("tu_3", "edit_file", "{\"path\":\"~/Desktop/todo.txt\",\"old\":\"milk\",\"new\":\"tea\"}"));
+    try f.e.script(4, model.toolReply("tu_4", "read_file", "{\"path\":\"./~/Desktop/todo.txt\"}"));
+    try f.e.script(5, model.textReply("done"));
+    f.answer = .once;
+    const r = try f.say("what is on my todo list");
+    freeResult(&f.run, r);
+    // the read is asked once, by the path it opens
+    try t.expectEqual(1, f.asked);
+    try expectIn(f.last_what, try std.fmt.allocPrint(a, "read_file: {s} (given as ~/Desktop/todo.txt)", .{real}));
+    // allowed, it reads the file in the home
+    try expectIn(try f.e.request(2), "\"tool_use_id\":\"tu_1\",\"content\":\"buy milk");
+    // a write and an edit there are refused, and the file is as it was
+    try expectIn(try f.e.request(3), "\"tool_use_id\":\"tu_2\",\"content\":\"refused by the gate: outside the workspace");
+    try expectIn(try f.e.request(4), "\"tool_use_id\":\"tu_3\",\"content\":\"refused by the gate: outside the workspace");
+    try t.expectEqualStrings("buy milk", try f.e.tmp.dir.readFileAlloc(t.io, "home/Desktop/todo.txt", a, .limited(100)));
+    // the folder named ~ in the workspace is ./~, unasked
+    try expectIn(try f.e.request(5), "\"tool_use_id\":\"tu_4\",\"content\":\"the workspace's own");
+}
+
 test "a_rewrite_that_keeps_size_and_time_is_still_a_written_file" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var f: Fix = undefined;
@@ -15502,11 +15975,171 @@ test "every_lesson_leads_the_prompt_whole_past_max_bytes_and_a_touch_moves_none"
     f.run.memory_bytes = 30;
     try f.e.script(1, model.textReply("Fine."));
     freeResult(&f.run, try f.say("hello"));
-    const want = "How the owner wants you to work (kept from their corrections; follow these):\\n- Answer in two sentences unless asked for more\\n- Give prices in zloty first, the euro price after\\n- Never book a flight before 7 am\\n\\nWhat you know about the owner:\\n- plays chess on weekends\\n";
+    const want = "How the owner wants you to work (kept from their corrections; follow these):\\n- Answer in two sentences unless asked for more\\n- Give prices in zloty first, the euro price after\\n- Never book a flight before 7 am\\n\\nYour memory is what your later conversations";
     try t.expect(try reqHas(&f, 1, want));
+    try t.expect(try reqHas(&f, 1, "What you know about the owner:\\n(Use an item only where it bears on what is asked."));
+    try t.expect(try reqHas(&f, 1, "- plays chess on weekends [saved "));
     // the first lesson said again (touched now): the same lines, the same order
     try t.expect((try f.mem.addLesson("Answer in two sentences unless asked for more", now_s + 10)).merged);
     try f.e.script(2, model.textReply("Fine."));
     freeResult(&f.run, try f.say("hello again"));
     try t.expect(try reqHas(&f, 2, want));
+}
+
+test "a_saved_item_carries_its_run_its_conversation_and_what_the_run_had_read" {
+    var f: Fix = undefined;
+    try f.init("allow fetch *\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // a clean run: by the agent, its run, nothing read, not asked
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"The owner likes green tea\"}"));
+    try f.e.script(2, model.textReply("Saved."));
+    const r1 = try f.say("I like green tea, remember that");
+    freeResult(&f.run, r1);
+    const tea = f.mem.items.items[0];
+    try t.expectEqual(memory.By.agent, tea.by);
+    try t.expect(tea.run != 0);
+    try t.expect(!tea.fromOutside() and !tea.asked);
+    // the log's memory line names that run
+    try expectIn(try f.logText(), try std.fmt.allocPrint(a, "\"event\":\"add\",\"id\":\"{s}\",\"by\":\"agent\",\"from_run\":{d}", .{ tea.id, tea.run }));
+    // after a page: asked, and the item says both
+    const fact = "The plumber Marek comes on Friday at 8";
+    try f.e.script(3, try fetchOf(&f, "tu_2", "127.0.0.1", "p.html", "<p>" ++ fact ++ "</p>"));
+    try f.e.script(4, try callReply(a, "tu_3", "remember", "{\"text\":\"" ++ fact ++ "\"}"));
+    try f.e.script(5, model.textReply("Saved."));
+    f.answer = .once;
+    const r2 = try f.say("read the page and keep when the plumber comes");
+    freeResult(&f.run, r2);
+    try t.expectEqual(1, f.asked);
+    try t.expectEqual(2, f.mem.items.items.len);
+    const plumber = f.mem.items.items[1];
+    try t.expect(plumber.asked);
+    try t.expectEqualStrings(try pageMark(&f, "127.0.0.1"), plumber.outside);
+    // and the next prompt marks it for the model
+    try f.e.script(6, model.textReply("Friday at 8."));
+    const r3 = try f.say("when does the plumber come?");
+    freeResult(&f.run, r3);
+    try t.expect(try reqHas(&f, 6, "- " ++ fact ++ " [saved "));
+    try t.expect(try reqHas(&f, 6, ", from text the owner did not type]"));
+    try t.expect(try reqHas(&f, 6, "- The owner likes green tea [saved "));
+}
+
+test "a_new_item_is_answered_with_the_ones_near_it_and_replacing_one_leaves_a_single_item" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const res = try f.mem.add("The dentist appointment is on Tuesday at 9", util.nowSeconds(t.io) - 86400);
+    const id = try a.dupe(u8, res.id);
+    try f.e.script(1, model.toolReply("tu_1", "remember", "{\"text\":\"The dentist appointment is on Thursday at 10\"}"));
+    try f.e.script(2, try callReply(a, "tu_2", "remember", try std.fmt.allocPrint(a, "{{\"text\":\"The dentist appointment is on Thursday at 10\",\"replaces\":\"{s}\",\"changed\":true}}", .{id})));
+    try f.e.script(3, model.textReply("Noted."));
+    const r = try f.say("the dentist moved to Thursday at 10");
+    freeResult(&f.run, r);
+    // the answer to the first save showed the old item and what to do
+    try t.expect(try reqHas(&f, 2, "Near it in memory:"));
+    try t.expect(try reqHas(&f, 2, try std.fmt.allocPrint(a, "- [{s}, memory, saved ", .{id})));
+    try t.expect(try reqHas(&f, 2, "call remember again with the same text and replaces"));
+    // one item says it, under the old id; history is off, so nothing of before is kept
+    try t.expectEqual(1, f.mem.items.items.len);
+    try t.expectEqualStrings("The dentist appointment is on Thursday at 10", f.mem.find(id).?.body);
+    try t.expectEqualStrings("", f.mem.find(id).?.was);
+    try t.expect(try reqHas(&f, 3, "what it said before is gone"));
+    // with [memory] history a changed fact keeps what it said
+    f.run.memory_history = true;
+    try f.e.script(4, try callReply(a, "tu_3", "remember", try std.fmt.allocPrint(a, "{{\"text\":\"The dentist appointment is on Friday at 8\",\"replaces\":\"{s}\",\"changed\":true}}", .{id})));
+    try f.e.script(5, model.textReply("Noted."));
+    const r2 = try f.say("now it is Friday at 8");
+    freeResult(&f.run, r2);
+    try t.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, f.mem.find(id).?.was, "\n"), " The dentist appointment is on Thursday at 10"));
+    try t.expect(try reqHas(&f, 5, "kept in it with today's date"));
+}
+
+test "past_the_cap_the_items_a_message_is_about_come_with_it_and_the_part_before_stays_the_same" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.run.memory_bytes = 500;
+    const now_s = util.nowSeconds(t.io);
+    // old and about the kayak; then enough newer ones to fill the cap
+    _ = try f.mem.add("Kayak trip to the Norway fjords is planned for July", now_s - 90 * 86400);
+    for (0..12) |i| _ = try f.mem.add(try std.fmt.allocPrint(a, "Standing fact number {d}: the household keeps item {d} in the cellar", .{ i, i * 7 + 100 }), now_s - @as(i64, @intCast(20 - i)) * 86400);
+    try f.e.script(1, model.textReply("In July."));
+    try f.e.script(2, model.textReply("Fine."));
+    const r1 = try f.say("when is the kayak trip?");
+    freeResult(&f.run, r1);
+    const r2 = try f.say("thanks, and how are you?");
+    freeResult(&f.run, r2);
+    const q1 = try f.e.request(1);
+    const q2 = try f.e.request(2);
+    // with the first message, after the stable part
+    const tail = std.mem.indexOf(u8, q1, "From your memory, for this message:").?;
+    const kayak = std.mem.indexOf(u8, q1, "- Kayak trip to the Norway fjords is planned for July [saved ").?;
+    const stable = std.mem.indexOf(u8, q1, "What you know about the owner:").?;
+    try t.expect(stable < tail and tail < kayak);
+    // not with the second, which is about nothing kept: the request
+    // holds the first turn's lines (a turn keeps what came with it) and no more
+    try t.expectEqual(1, std.mem.count(u8, q1, "From your memory, for this message:"));
+    try t.expectEqual(1, std.mem.count(u8, q2, "From your memory, for this message:"));
+    try t.expect(std.mem.indexOf(u8, q2, "From your memory, for this message:").? < std.mem.indexOf(u8, q2, "thanks, and how are you?").?);
+    // the stable part is the same bytes in both, to the end of its items
+    const end1 = std.mem.indexOf(u8, q1, "more memory items are not shown here").?;
+    const end2 = std.mem.indexOf(u8, q2, "more memory items are not shown here").?;
+    try t.expectEqualStrings(q1[stable..end1], q2[stable..end2]);
+}
+
+test "with_a_matter_in_front_the_items_of_other_matters_stay_out_and_recall_finds_them_unless_kept_apart" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try twoMatters(&f);
+    const now = util.nowSeconds(t.io);
+    const flat = try a.dupe(u8, (try f.mem.add("The flat budget is 3000 zl a month", now)).id);
+    try f.mem.stamp(flat, .{ .by = .agent, .matter = "Flat search" });
+    const tax = try a.dupe(u8, (try f.mem.add("The tax office is on Krowoderska street", now)).id);
+    try f.mem.stamp(tax, .{ .by = .agent, .matter = "tax FORM" });
+    _ = try f.mem.add("The owner is vegetarian", now);
+    // off: every item, whatever is in front
+    try f.e.script(7, model.textReply("Yes."));
+    freeResult(&f.run, try f.say("is the form long?"));
+    try t.expect(try reqHas(&f, 7, "- The flat budget is 3000 zl a month [saved "));
+    try t.expect(!try reqHas(&f, 7, "saved on other matters"));
+    // prefer: the tax form is in front, so the flat's item is out
+    f.run.memory_by_matter = .prefer;
+    try f.e.script(8, model.toolReply("tu_8", "recall", "{\"query\":\"flat budget\"}"));
+    try f.e.script(9, model.textReply("3000 zl."));
+    freeResult(&f.run, try f.say("and what was the budget for the flat again?"));
+    try t.expect(!try reqHas(&f, 8, "The flat budget"));
+    try t.expect(try reqHas(&f, 8, "- The tax office is on Krowoderska street [saved "));
+    try t.expect(try reqHas(&f, 8, "- The owner is vegetarian [saved "));
+    try t.expect(try reqHas(&f, 8, "(1 item saved on other matters is not shown while this matter is in front; recall finds them.)"));
+    try t.expect(try reqHas(&f, 8, "call `remember` with general set."));
+    // recall finds it and says whose it is
+    try t.expect(try reqHas(&f, 9, ", on the matter \\\"Flat search\\\"] The flat budget is 3000 zl a month"));
+    // an item saved now is the tax form's; a general one is nobody's
+    try f.e.script(10, model.toolReply("tu_10", "remember", "{\"text\":\"The tax advisor is Ewa Nowak\"}"));
+    try f.e.script(11, model.toolReply("tu_11", "remember", "{\"text\":\"The owner's birthday is on 14 March\",\"general\":true}"));
+    try f.e.script(12, model.textReply("Kept."));
+    freeResult(&f.run, try f.say("my advisor is Ewa Nowak, and my birthday is on 14 March"));
+    for (f.mem.items.items) |it| {
+        if (std.mem.startsWith(u8, it.body, "The tax advisor")) try t.expectEqualStrings("Tax form", it.matter);
+        if (std.mem.startsWith(u8, it.body, "The owner's birthday")) try t.expectEqualStrings("", it.matter);
+    }
+    // apart: recall does not find the flat's item from here, and the
+    // prompt does not speak of it
+    f.run.memory_by_matter = .apart;
+    try f.e.script(13, model.toolReply("tu_13", "recall", "{\"query\":\"flat budget\"}"));
+    try f.e.script(14, model.textReply("I have nothing on that here."));
+    freeResult(&f.run, try f.say("the flat budget?"));
+    try t.expect(!try reqHas(&f, 13, "saved on other matters"));
+    // (the earlier turn that recalled it is still in the conversation)
+    try t.expectEqual(std.mem.count(u8, try f.e.request(13), "3000 zl a month"), std.mem.count(u8, try f.e.request(14), "3000 zl a month"));
+    try t.expect(try reqHas(&f, 14, "nothing found"));
+    // filed with no matter by the owner, it counts everywhere again
+    try f.mem.setMatter(flat, "");
+    try f.e.script(15, model.textReply("3000 zl."));
+    freeResult(&f.run, try f.say("so?"));
+    try t.expect(try reqHas(&f, 15, "- The flat budget is 3000 zl a month [saved "));
 }

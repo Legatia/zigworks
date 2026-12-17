@@ -12,7 +12,8 @@ const a11y = @import("a11y.zig");
 const keymap = @import("keymap.zig");
 const xkb = @import("xkb.zig");
 
-pub const version = "0.1.0";
+/// build.zig.zon's version.
+pub const version = @import("build_options").version;
 
 const usage =
     \\usage: headdesk <command> [options]
@@ -90,7 +91,7 @@ const usage =
     \\  hash NAME             a number for how the desktop looks now: the same
     \\                        picture, the same number
     \\  log NAME [--since N]  every input and every drawing, in order
-    \\  output NAME           what the apps printed
+    \\  output NAME           what the apps printed since this desktop started
     \\
     \\  record NAME DIR [--fps N]
     \\                        from now on keep the log, every input, and a picture
@@ -109,6 +110,7 @@ const usage =
     \\  box diff BOX          what was added, changed or deleted in the box
     \\                        since its last snapshot
     \\  box snapshot BOX LABEL   keep the box as it is now under LABEL
+    \\  box snapshots BOX     its snapshots, oldest first
     \\  box restore BOX LABEL    back to that snapshot; what came after is gone
     \\  box reset BOX         empty the box, snapshots included
     \\  box delete BOX        remove the box
@@ -117,8 +119,11 @@ const usage =
     \\  help, version
     \\
     \\X and Y are desktop pixels from the top left, or with --window pixels
-    \\of that window. Exit: 0 done, 1 not reached (a wait timed out), 2 a
-    \\wrong command, 4 no such desktop.
+    \\of that window. A lone -- ends the options: what follows is taken as it
+    \\is, so a TEXT or FIELD may start with -- (find NAME --role button --
+    \\--force). In start and exec it comes before CMD; type and key take every
+    \\word as it is. Exit: 0 done, 1 not reached (a wait timed out), 2 a wrong
+    \\command or a number that is not one, 4 no such desktop.
     \\
 ;
 
@@ -271,6 +276,8 @@ const Parsed = struct {
     as_root: bool = false,
     shares: [16]box.Share = undefined,
     share_count: usize = 0,
+    /// The argument a ParseError is about.
+    bad: []const u8 = "",
 
     fn pos(p: *const Parsed, i: usize, what: []const u8) []const u8 {
         if (i >= p.count) die(2, "{s} is missing (see `headdesk help`)", .{what});
@@ -278,21 +285,34 @@ const Parsed = struct {
     }
 };
 
-fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
-    var p: Parsed = .{};
+const ParseError = error{ UnknownOption, NeedsValue, TooManyArguments, TooManyShares };
+
+/// What follows a lone `--`: more arguments, each taken as it is (a text
+/// or a name may start with `--`), or for start and exec the program to run.
+const After = enum { arguments, program };
+
+/// Reads a command's arguments into `p`: the options named in `flags`, and
+/// everything else in order. On an error `p.bad` is the argument at fault.
+fn parseInto(p: *Parsed, args: []const [:0]const u8, flags: []const []const u8, after: After) ParseError!void {
+    var options = true;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a: []const u8 = args[i];
-        if (std.mem.eql(u8, a, "--")) {
-            p.rest = args[i + 1 ..];
-            break;
+        if (options and std.mem.eql(u8, a, "--")) {
+            if (after == .program) {
+                p.rest = args[i + 1 ..];
+                return;
+            }
+            options = false;
+            continue;
         }
         // a negative number is not an option
-        if (a.len > 2 and std.mem.startsWith(u8, a, "--")) {
+        if (options and a.len > 2 and std.mem.startsWith(u8, a, "--")) {
+            p.bad = a;
             const known = for (flags) |f| {
                 if (std.mem.eql(u8, f, a)) break true;
             } else false;
-            if (!known) die(2, "unknown option {s}", .{a});
+            if (!known) return error.UnknownOption;
             const switches = [_]struct { name: []const u8, at: *bool }{
                 .{ .name = "--double", .at = &p.double },
                 .{ .name = "--stop", .at = &p.stop },
@@ -315,8 +335,9 @@ fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
                 }
             }
             if (was_switch) continue;
-            if (i + 1 >= args.len) die(2, "{s} needs a value", .{a});
+            if (i + 1 >= args.len) return error.NeedsValue;
             i += 1;
+            // the value as it is, whatever it starts with
             const v: []const u8 = args[i];
             if (std.mem.eql(u8, a, "--size")) p.size = v;
             if (std.mem.eql(u8, a, "--cwd")) p.cwd = v;
@@ -337,17 +358,40 @@ fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
             if (std.mem.eql(u8, a, "--mime")) p.mime = v;
             if (std.mem.eql(u8, a, "--steps")) p.steps = v;
             if (std.mem.eql(u8, a, "--share") or std.mem.eql(u8, a, "--share-ro")) {
-                if (p.share_count == p.shares.len) die(2, "too many shared directories", .{});
+                if (p.share_count == p.shares.len) return error.TooManyShares;
                 p.shares[p.share_count] = .{ .path = v, .read_only = std.mem.eql(u8, a, "--share-ro") };
                 p.share_count += 1;
             }
             continue;
         }
-        if (p.count == p.positional.len) die(2, "too many arguments", .{});
+        if (p.count == p.positional.len) {
+            p.bad = a;
+            return error.TooManyArguments;
+        }
         p.positional[p.count] = a;
         p.count += 1;
     }
+}
+
+fn parseOrDie(args: []const [:0]const u8, flags: []const []const u8, after: After) Parsed {
+    var p: Parsed = .{};
+    parseInto(&p, args, flags, after) catch |err| switch (err) {
+        error.UnknownOption => die(2, "unknown option {s} (text that starts with -- goes after a lone --)", .{p.bad}),
+        error.NeedsValue => die(2, "{s} needs a value", .{p.bad}),
+        error.TooManyArguments => die(2, "too many arguments", .{}),
+        error.TooManyShares => die(2, "too many shared directories", .{}),
+    };
     return p;
+}
+
+/// A command's arguments; after a lone `--` nothing is an option.
+fn parse(args: []const [:0]const u8, flags: []const []const u8) Parsed {
+    return parseOrDie(args, flags, .arguments);
+}
+
+/// The arguments of start and exec: after a lone `--` comes the program.
+fn parseProgram(args: []const [:0]const u8, flags: []const []const u8) Parsed {
+    return parseOrDie(args, flags, .program);
 }
 
 /// Where boxes are kept: $HEADDESK_BOXES, else $XDG_DATA_HOME/headdesk/boxes,
@@ -370,7 +414,7 @@ fn boxDir(gpa: std.mem.Allocator, name: []const u8) []const u8 {
 }
 
 fn boxCommand(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
-    if (args.len == 0) die(2, "box needs list, diff, snapshot, restore, reset or delete", .{});
+    if (args.len == 0) die(2, "box needs list, diff, snapshot, snapshots, restore, reset or delete", .{});
     const sub_cmd: []const u8 = args[0];
     if (std.mem.eql(u8, sub_cmd, "list")) {
         var buf: [512]u8 = undefined;
@@ -412,7 +456,7 @@ fn boxCommand(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
 }
 
 fn start(gpa: std.mem.Allocator, args: []const [:0]const u8) u8 {
-    const p = parse(args, &.{ "--size", "--cwd", "--layout", "--frozen", "--x11", "--sandbox", "--box", "--share", "--share-ro", "--no-network", "--as-root" });
+    const p = parseProgram(args, &.{ "--size", "--cwd", "--layout", "--frozen", "--x11", "--sandbox", "--box", "--share", "--share-ro", "--no-network", "--as-root" });
     const name = p.pos(0, "the desktop's name");
     if (p.rest.len == 0) die(2, "start needs a program after --", .{});
     const boxed = p.sandbox or p.box != null;
@@ -892,11 +936,13 @@ fn list(gpa: std.mem.Allocator) u8 {
     return 0;
 }
 
-fn output(name: []const u8) u8 {
+fn output(gpa: std.mem.Allocator, name: []const u8) u8 {
     var dir_buf: [512]u8 = undefined;
     var z_buf: [600]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&z_buf, "{s}/app.log", .{deskDir(&dir_buf, name)}, 0) catch return 2;
-    const fd = sys.openRead(path) catch die(4, "no desktop named {s} (see `headdesk list`)", .{name});
+    // the file outlives its desktop: only a desktop that answers has output
+    if (ask(gpa, name, &.{"ping"}) == null) die(4, "no desktop named {s} (see `headdesk list`)", .{name});
+    const fd = sys.openRead(path) catch die(2, "desktop {s} could not keep what its apps print", .{name});
     defer sys.close(fd);
     var chunk: [8192]u8 = undefined;
     while (true) {
@@ -941,7 +987,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (std.mem.eql(u8, cmd, "list")) return list(gpa);
 
     if (std.mem.eql(u8, cmd, "exec")) {
-        const p = parse(rest, &.{"--x11"});
+        const p = parseProgram(rest, &.{"--x11"});
         const name = p.pos(0, "the desktop's name");
         if (p.rest.len == 0) die(2, "exec needs a program after --", .{});
         var fields: std.ArrayList([]const u8) = .empty;
@@ -993,12 +1039,13 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             return 0;
         }
         const text = p.pos(2, "the text to put in");
-        if (a11y.setText(&s.conn, n, text)) {
+        // asked only of a thing that says it takes text (EditableText)
+        if (n.editable_text and a11y.setText(&s.conn, n, text)) {
             out("filled {s} \"{s}\"\n", .{ n.role, n.name });
             return 0;
         }
-        // The app does not take text directly: click the field, select what
-        // it holds and type over it.
+        // The thing does not take text directly, or the app refused: click
+        // the field, select what it holds and type over it.
         const w = s.window(n, index) orelse die(1, "{s} \"{s}\" does not take text directly, and its window can't be told", .{ n.role, n.name });
         if (!n.has_rect) die(1, "{s} \"{s}\" does not take text directly, and the app does not say where it is", .{ n.role, n.name });
         var xb: [16]u8 = undefined;
@@ -1009,7 +1056,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             const answer = request(gpa, name, fields) catch die(2, "desktop {s} went away", .{name});
             if (!std.mem.startsWith(u8, answer, "ok")) die(1, "{s} \"{s}\" could not be typed into: {s}", .{ n.role, n.name, std.mem.trim(u8, answer, "\n") });
         }
-        out("typed into {s} \"{s}\"\n", .{ n.role, n.name });
+        out("typed into {s} \"{s}\"{s}\n", .{ n.role, n.name, if (n.editable_text) "" else " (it does not offer EditableText)" });
         return 0;
     }
     if (std.mem.eql(u8, cmd, "click") or std.mem.eql(u8, cmd, "move")) {
@@ -1055,7 +1102,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
     if (std.mem.eql(u8, cmd, "output")) {
         const p = parse(rest, &.{});
-        return output(p.pos(0, "the desktop's name"));
+        return output(gpa, p.pos(0, "the desktop's name"));
     }
     if (std.mem.eql(u8, cmd, "key")) {
         // keys such as "-" are not options
@@ -1147,4 +1194,182 @@ test "desktop names" {
     try std.testing.expect(!validName("a/b"));
     try std.testing.expect(!validName("-x"));
     try std.testing.expect(!validName("abcdefghijklmnopqrstuvwxyz0123456"));
+}
+
+fn testParse(args: []const [:0]const u8, flags: []const []const u8, after: After) ParseError!Parsed {
+    var p: Parsed = .{};
+    try parseInto(&p, args, flags, after);
+    return p;
+}
+
+test "arguments: after a lone -- nothing is an option" {
+    const t = std.testing;
+    // find NAME --role button -- --force
+    var p = try testParse(&.{ "desk", "--role", "button", "--", "--force" }, &.{"--role"}, .arguments);
+    try t.expectEqual(2, p.count);
+    try t.expectEqualStrings("desk", p.positional[0]);
+    try t.expectEqualStrings("--force", p.positional[1]);
+    try t.expectEqualStrings("button", p.role.?);
+    try t.expectEqual(0, p.rest.len);
+    // fill NAME --nth 2 -- FIELD TEXT, both starting with --, and an option's name as text
+    p = try testParse(&.{ "desk", "--nth", "2", "--", "--field", "--role" }, &.{ "--role", "--nth" }, .arguments);
+    try t.expectEqual(3, p.count);
+    try t.expectEqualStrings("--field", p.positional[1]);
+    try t.expectEqualStrings("--role", p.positional[2]);
+    try t.expectEqualStrings("2", p.nth.?);
+    try t.expect(p.role == null);
+    // a second -- is text
+    p = try testParse(&.{ "desk", "--", "--", "--x" }, &.{}, .arguments);
+    try t.expectEqual(3, p.count);
+    try t.expectEqualStrings("--", p.positional[1]);
+    try t.expectEqualStrings("--x", p.positional[2]);
+    // nothing after it: nothing more
+    p = try testParse(&.{ "desk", "--" }, &.{}, .arguments);
+    try t.expectEqual(1, p.count);
+}
+
+test "arguments: options before --, their values as they are" {
+    const t = std.testing;
+    // without --, text that starts with -- is an option, and an unknown one
+    var p: Parsed = .{};
+    try t.expectError(error.UnknownOption, parseInto(&p, &.{ "desk", "--force" }, &.{"--role"}, .arguments));
+    try t.expectEqualStrings("--force", p.bad);
+    p = .{};
+    try t.expectError(error.NeedsValue, parseInto(&p, &.{ "desk", "--role" }, &.{"--role"}, .arguments));
+    try t.expectEqualStrings("--role", p.bad);
+    // click NAME --name --save: a value is not looked at
+    p = try testParse(&.{ "desk", "--name", "--save", "--double" }, &.{ "--name", "--double" }, .arguments);
+    try t.expectEqualStrings("--save", p.name.?);
+    try t.expect(p.double);
+    try t.expectEqual(1, p.count);
+    p = try testParse(&.{ "desk", "--role", "--", "x" }, &.{"--role"}, .arguments);
+    try t.expectEqualStrings("--", p.role.?);
+    try t.expectEqual(2, p.count);
+    // options may come after the arguments, as before
+    p = try testParse(&.{ "desk", "Save", "--role", "button" }, &.{"--role"}, .arguments);
+    try t.expectEqual(2, p.count);
+    try t.expectEqualStrings("button", p.role.?);
+    // a negative number and a single dash are arguments
+    p = try testParse(&.{ "desk", "-3", "-" }, &.{}, .arguments);
+    try t.expectEqual(3, p.count);
+    try t.expectEqualStrings("-3", p.positional[1]);
+    p = .{};
+    try t.expectError(error.TooManyArguments, parseInto(&p, &.{ "1", "2", "3", "4", "5", "6", "7", "8", "9" }, &.{}, .arguments));
+}
+
+test "arguments: for start and exec the program comes after --" {
+    const t = std.testing;
+    const p = try testParse(&.{ "desk", "--size", "640x400", "--x11", "--", "app", "--flag", "--", "x" }, &.{ "--size", "--x11" }, .program);
+    try t.expectEqual(1, p.count);
+    try t.expectEqualStrings("640x400", p.size.?);
+    try t.expect(p.x11);
+    try t.expectEqual(4, p.rest.len);
+    try t.expectEqualStrings("app", p.rest[0]);
+    try t.expectEqualStrings("--flag", p.rest[1]);
+    try t.expectEqualStrings("--", p.rest[2]);
+    // no --: no program
+    const none = try testParse(&.{"desk"}, &.{}, .program);
+    try t.expectEqual(0, none.rest.len);
+}
+
+const test_shown: u64 = (1 << a11y.State.showing) | (1 << a11y.State.visible);
+
+fn testThing(role: []const u8, name: []const u8, depth: u32, top: usize, x: i32, y: i32, w: i32, h: i32) a11y.Node {
+    return .{ .bus = "", .path = "", .role = role, .name = name, .depth = depth, .top = top, .rect = .{ .x = x, .y = y, .w = w, .h = h }, .has_rect = true, .states = test_shown };
+}
+
+/// An app with a main window (a button with its label inside, two more
+/// buttons, one of them listed twice, a menu entry that is not on screen, a
+/// field) and an open menu, as a toolkit would describe them.
+fn testSeen(arena: std.mem.Allocator, wins: []Win) !Seen {
+    var tree: a11y.Tree = .{ .arena = std.heap.ArenaAllocator.init(arena) };
+    var hidden = testThing("menu item", "Save", 3, 1, 0, 0, 80, 20);
+    hidden.states = 0;
+    var field = testThing("text box", "", 3, 1, 10, 50, 200, 30);
+    field.text = "save me";
+    try tree.nodes.appendSlice(arena, &.{
+        .{ .bus = "", .path = "", .role = "application", .name = "demo", .depth = 1, .top = 0 },
+        testThing("frame", "Editor", 2, 1, 0, 0, 640, 400),
+        testThing("push button", "Save", 3, 1, 10, 10, 50, 20),
+        testThing("label", "Save", 4, 1, 12, 12, 40, 16),
+        testThing("push button", "Save As...", 3, 1, 70, 10, 80, 20),
+        testThing("push button", "save", 3, 1, 160, 10, 50, 20),
+        hidden,
+        field,
+        testThing("push button", "Save As...", 3, 1, 70, 10, 80, 20),
+        testThing("window", "", 2, 9, 0, 0, 120, 80),
+        testThing("menu item", "Copy", 3, 9, 5, 5, 100, 20),
+    });
+    return .{ .conn = undefined, .tree = tree, .wins = wins };
+}
+
+test "names: the best fits first, a label inside its button is the button" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const s = try testSeen(arena, &.{});
+    // the same, then the same but for case, then what holds it (by name or by text);
+    // not the label in the button, not what is off screen, not a thing twice
+    const all = pick(arena, &s, "Save", null);
+    try t.expectEqual(4, all.len);
+    try t.expectEqual(Pick{ .index = 2, .fit = .same }, all[0]);
+    try t.expectEqual(Pick{ .index = 5, .fit = .same_but_case }, all[1]);
+    try t.expectEqual(Pick{ .index = 4, .fit = .holds }, all[2]);
+    try t.expectEqual(Pick{ .index = 7, .fit = .holds }, all[3]);
+    // a role narrows, and fits in part too ("button" for "push button")
+    const buttons = pick(arena, &s, "Save", "button");
+    try t.expectEqual(3, buttons.len);
+    try t.expectEqual(2, buttons[0].index);
+    try t.expectEqual(5, buttons[1].index);
+    try t.expectEqual(4, buttons[2].index);
+    // asked for by its own role, the label is found
+    const labels = pick(arena, &s, "Save", "label");
+    try t.expectEqual(1, labels.len);
+    try t.expectEqual(3, labels[0].index);
+    // no text: everything of the role that is on screen
+    const fields = pick(arena, &s, "", "text box");
+    try t.expectEqual(1, fields.len);
+    try t.expectEqual(7, fields[0].index);
+    // (the menu's entry, and not the one that is off screen)
+    const entries = pick(arena, &s, "", "menu item");
+    try t.expectEqual(1, entries.len);
+    try t.expectEqual(10, entries[0].index);
+    // no text and no role: nothing; a name nothing has: nothing
+    try t.expectEqual(0, pick(arena, &s, "", null).len);
+    try t.expectEqual(0, pick(arena, &s, "Print", null).len);
+}
+
+test "names: the window a thing is in, by size and then by title" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // the main window and an open menu, as `windows` lists them
+    var wins = [_]Win{
+        .{ .n = 1, .x = 0, .y = 0, .w = 640, .h = 400, .title = "Editor" },
+        .{ .n = 2, .x = 20, .y = 60, .w = 120, .h = 80, .title = "" },
+    };
+    var s = try testSeen(arena, &wins);
+    const nodes = s.tree.nodes.items;
+    // a button: its frame sits at 0,0 with the main window's size
+    try t.expectEqual(1, s.window(nodes[2], 2).?.n);
+    // a menu entry: its own window is the menu's
+    try t.expectEqual(2, s.window(nodes[10], 10).?.n);
+    // no window of the frame's size (shadows, another size): the one with its title
+    var others = [_]Win{
+        .{ .n = 3, .x = 0, .y = 0, .w = 300, .h = 200, .title = "Other" },
+        .{ .n = 4, .x = 0, .y = 0, .w = 800, .h = 600, .title = "Editor" },
+    };
+    s.wins = &others;
+    try t.expectEqual(4, s.window(nodes[2], 2).?.n);
+    // a window of the frame's size with another title is not it
+    others[0] = .{ .n = 3, .x = 0, .y = 0, .w = 640, .h = 400, .title = "Other" };
+    try t.expectEqual(4, s.window(nodes[2], 2).?.n);
+    // neither size nor title: not known, unless there is only one window
+    others[1].title = "Renamed";
+    others[0].w = 300;
+    try t.expect(s.window(nodes[2], 2) == null);
+    s.wins = others[0..1];
+    try t.expectEqual(3, s.window(nodes[2], 2).?.n);
 }

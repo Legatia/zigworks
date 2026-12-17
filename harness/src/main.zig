@@ -29,6 +29,8 @@ const mcp_add = @import("mcp_add.zig");
 const scrub = @import("scrub.zig");
 const undo_mod = @import("undo.zig");
 const doctor = @import("doctor.zig");
+const ocr = @import("ocr.zig");
+const documents = @import("documents.zig");
 const audit = @import("audit.zig");
 const receipt = @import("receipt.zig");
 const cases_mod = @import("cases.zig");
@@ -157,6 +159,10 @@ const usage =
     \\                             a receipt for each call it names
     \\  case verify FILE [--key HEX]
     \\                             check a case record's signature and its receipts
+    \\  ocr FILE [--lang LANG]     the text of an image or a PDF as this computer reads it
+    \\                             (a scanned PDF by its pages' pictures): no model,
+    \\                             nothing sent; by tesseract, headsight on macOS, or
+    \\                             Windows's own text recognition
     \\  health                     exit 0 if `harness run` is running and recent
     \\  doctor                     a line per piece (harness run, the bot, the model, the
     \\                             home, the car, triggers, voice, quiet hours, what your
@@ -600,6 +606,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "stop")) return stopCmd(app);
     if (eql(cmd, "open")) return openCmd(app);
     if (eql(cmd, "autostart")) return autostartCmd(app, if (rest.len == 0) "" else rest[0]);
+    if (eql(cmd, "ocr")) return ocrCmd(app, rest);
     if (eql(cmd, "doctor")) return doctorCmd(app);
     if (eql(cmd, "report")) return reportCmd(app);
     if (eql(cmd, "import")) return importCmd(app, rest);
@@ -957,6 +964,18 @@ fn initText(a: std.mem.Allocator, home: []const u8, butler_on: bool, asked: bool
     return o.items;
 }
 
+/// `harness secret list`'s first lines: omnigate's key, the bot's token
+/// and the search key (`have`: whether each is stored). omnigate's is
+/// listed where omnigate is a provider in use, or a key is stored for it;
+/// the other two say they are optional while nothing is stored.
+fn ownSecretLines(a: std.mem.Allocator, cfg: config.Config, omnigate_used: bool, have: [3]bool) ![]const u8 {
+    var o: std.ArrayList(u8) = .empty;
+    if (omnigate_used or have[0]) try o.print(a, "{s} (model key): {s}\n", .{ cfg.model.key, if (have[0]) "stored" else "not stored" });
+    try o.print(a, "{s} (bot token): {s}\n", .{ cfg.chat.token, if (have[1]) "stored" else "not stored (optional: Telegram, for your phone)" });
+    try o.print(a, "{s} (search key): {s}\n", .{ cfg.search.key, if (have[2]) "stored" else "not stored (optional: web search)" });
+    return o.items;
+}
+
 /// a-z, 0-9, - and _, starting with a letter or digit (so an option like
 /// `--stdin` is never taken for a name).
 fn validName(n: []const u8) bool {
@@ -974,14 +993,16 @@ fn secretCmd(app: *App, args: []const []const u8) !Exit {
     const s = app.store();
     if (sa.op == .list) {
         const cfg = try app.settings();
-        for ([_][2][]const u8{ .{ "model key", cfg.model.key }, .{ "bot token", cfg.chat.token }, .{ "search key", cfg.search.key } }) |pair| {
-            const v = s.get(app.io, app.arena, pair[1]) catch null;
-            try outPrint(app.io, "{s} ({s}): {s}\n", .{ pair[1], pair[0], if (v != null) "stored" else "not stored" });
-        }
-        // the keys of the other providers in use or with a section
         const set = try model.Providers.resolve(app.arena, config.providerSettings(cfg), model.no_keys);
         var model_values: [4][]const u8 = undefined;
         const used = try set.used(app.arena, config.modelValues(cfg, &model_values));
+        const omnigate_used = for (used) |p| {
+            if (std.mem.eql(u8, p.name, "omnigate")) break true;
+        } else false;
+        var have: [3]bool = undefined;
+        for ([_][]const u8{ cfg.model.key, cfg.chat.token, cfg.search.key }, &have) |name, *h| h.* = (s.get(app.io, app.arena, name) catch null) != null;
+        try outAll(app.io, try ownSecretLines(app.arena, cfg, omnigate_used, have));
+        // the keys of the other providers in use or with a section
         const voice_service = set.find(cfg.voice.provider);
         // the desk's voice too
         const desk_voice = set.find(cfg.desk.speak);
@@ -3546,6 +3567,62 @@ fn doctorCmd(app: *App) !Exit {
     return if (doctor.allOk(lines)) .ok else .failed;
 }
 
+/// `harness ocr FILE [--lang LANG]`: the text of an image or a PDF as this
+/// computer reads it (ocr.zig), on stdout. No model and nothing sent; no
+/// lock, so it works while harness runs, and with no data folder
+/// ([documents] of config.ini is read where there is one). Stored secrets
+/// are not masked: the owner reads their own file.
+fn ocrCmd(app: *App, args: []const []const u8) !Exit {
+    var file: []const u8 = "";
+    var lang: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (eql(args[i], "--lang") and i + 1 < args.len) {
+            i += 1;
+            lang = args[i];
+        } else if (file.len == 0 and args[i].len > 0 and args[i][0] != '-') {
+            file = args[i];
+        } else {
+            file = "";
+            break;
+        }
+    }
+    if (file.len == 0 or (lang != null and !ocr.validLang(lang.?))) {
+        complain("usage: harness ocr FILE [--lang LANG]  (LANG: tesseract's names, + between them: eng, pol+eng; with Windows's own recognition a language as Windows names it: pl, en-GB)", .{});
+        return .usage;
+    }
+    const p = try core_mod.Paths.init(app.arena, app.home);
+    var dc: config.Config.Documents = .{};
+    if (Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20))) |text| {
+        if (config.parse(app.arena, text)) |cfg| {
+            dc = cfg.documents;
+        } else |_| {}
+    } else |_| {}
+    const path_var = app.env.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin";
+    const exe_dir = std.process.executableDirPathAlloc(app.io, app.arena) catch "";
+    const data = Io.Dir.cwd().readFileAlloc(app.io, file, app.arena, .limited(documents.read_max)) catch |e| {
+        if (e == error.StreamTooLong) complain("{s} is larger than 20 MiB", .{file}) else complain("{s} could not be read ({s})", .{ file, @errorName(e) });
+        return .failed;
+    };
+    // a scanned page's picture is written for the program that reads it:
+    // in the data folder where there is one, else the system's own place
+    const tmp_root = if (Io.Dir.cwd().statFile(app.io, p.state, .{})) |_| p.state else |_| app.env.get("TMPDIR") orelse app.env.get("TEMP") orelse "/tmp";
+    const env: documents.ReadEnv = .{
+        .io = app.io,
+        .settings = .{ .pdftotext = dc.pdftotext, .path_var = path_var, .ocr = ocr.find(app.io, app.arena, dc.ocr, exe_dir, path_var), .ocr_lang = lang orelse dc.ocr_lang, .pdftoppm = dc.pdftoppm },
+        .text_max = 4 << 20,
+        .path = file,
+        .tmp_root = tmp_root,
+        .system_vars = util.pickVars(app.arena, app.env, util.system_var_names) catch &.{},
+    };
+    var why: []const u8 = "";
+    const text = try documents.plainText(app.arena, env, data, &why);
+    if (why.len > 0) complain("{s}: {s}", .{ file, why });
+    if (text.len == 0) return .failed;
+    try outAll(app.io, if (std.mem.endsWith(u8, text, "\n")) text else try std.fmt.allocPrint(app.arena, "{s}\n", .{text}));
+    return .ok;
+}
+
 /// `harness report`: one masked file for a bug report, in the folder it is
 /// run from (else the data folder), its path said.
 fn reportCmd(app: *App) !Exit {
@@ -3561,7 +3638,7 @@ fn reportCmd(app: *App) !Exit {
         path = try std.fs.path.join(app.arena, &.{ app.home, name });
         try util.writeReplace(app.io, path, text);
     };
-    try outPrint(app.io, "Wrote {s} ({d} KB): the version, the settings files and the log's last 200 lines, every stored secret masked, and harness doctor's lines.\nRead it before you send it: the log has what you and harness said in conversations that are not private. Send it as TESTERS.md says.\n", .{ path, (text.len + 1023) / 1024 });
+    try outAll(app.io, try doctor.reportNote(app.arena, env, path, (text.len + 1023) / 1024));
     return .ok;
 }
 
@@ -4132,6 +4209,19 @@ fn absolute(io: Io, a: std.mem.Allocator, p: []const u8) ?[]const u8 {
 
 const t = std.testing;
 
+test "secret_list_names_omnigates_key_only_where_omnigate_is_used_and_says_what_is_optional" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = try config.parse(a, "[model]\nprovider = anthropic\nmodel = claude-haiku-5-5\n");
+    // another provider in use, nothing stored: no line for omnigate's key
+    try std.testing.expectEqualStrings("telegram (bot token): not stored (optional: Telegram, for your phone)\nsearch (search key): not stored (optional: web search)\n", try ownSecretLines(a, cfg, false, .{ false, false, false }));
+    // a key stored for it is listed all the same (it is there to remove)
+    try std.testing.expectEqualStrings("omnigate (model key): stored\ntelegram (bot token): stored\nsearch (search key): stored\n", try ownSecretLines(a, cfg, false, .{ true, true, true }));
+    // omnigate in use: its key is asked for
+    try std.testing.expectEqualStrings("omnigate (model key): not stored\ntelegram (bot token): stored\nsearch (search key): not stored (optional: web search)\n", try ownSecretLines(a, try config.parse(a, "[model]\nurl = https://omnigate.example.com\n"), true, .{ false, true, false }));
+}
+
 test "a_data_folder_that_is_a_junction_is_the_folder_it_leads_to_windows" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
@@ -4632,6 +4722,11 @@ test "login_add_and_rm_say_exactly_what_they_stored_and_removed" {
 }
 
 test {
+    _ = @import("ws.zig");
+    _ = @import("relay.zig");
+    _ = @import("phone.zig");
+    _ = @import("twilio.zig");
+    _ = @import("ring.zig");
     _ = @import("config.zig");
     _ = @import("ini.zig");
     _ = @import("config_cmd.zig");
@@ -4663,6 +4758,8 @@ test {
     _ = @import("who.zig");
     _ = @import("conversations.zig");
     _ = @import("inbox.zig");
+    _ = @import("live.zig");
+    _ = @import("talkkey.zig");
     _ = @import("deskwin.zig");
     _ = @import("autostart.zig");
     _ = @import("session.zig");
@@ -4738,6 +4835,7 @@ test {
     _ = @import("setupfile.zig");
     _ = @import("pdf.zig");
     _ = @import("documents.zig");
+    _ = @import("ocr.zig");
 }
 
 test "harness_people_takes_list_show_and_import" {

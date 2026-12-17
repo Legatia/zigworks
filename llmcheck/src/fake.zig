@@ -9,6 +9,7 @@
 const std = @import("std");
 const jv = @import("jv.zig");
 const sock = @import("sock.zig");
+const tls_server = @import("tls_server.zig");
 const Value = jv.Value;
 
 pub const Faults = struct {
@@ -40,6 +41,9 @@ pub const Faults = struct {
     key: ?[]const u8 = null,
     /// Tokens the model can take in.
     context: u32 = 512,
+    /// Serve https (TLS 1.3) with a self-signed certificate for "localhost",
+    /// made at start. Not a fault: a server as many internal ones are.
+    tls: bool = false,
 
     pub const names = [_][]const u8{
         "drops_grammar",    "tool_in_content", "truncate_context", "ignore_max_tokens",
@@ -244,6 +248,8 @@ pub const Server = struct {
     peak_generating: std.atomic.Value(u32) = .init(0),
     mutex: std.Io.Mutex = .init,
     open: std.ArrayList(sock.Handle) = .empty,
+    /// Set when serving https.
+    identity: ?tls_server.Identity = null,
 
     const gpa = std.heap.page_allocator;
     /// How long a connection may sit without a request before it is closed.
@@ -256,6 +262,7 @@ pub const Server = struct {
         const s = try gpa.create(Server);
         errdefer gpa.destroy(s);
         s.* = .{ .io = io, .faults = faults, .listener = listener, .port = listener.port };
+        if (faults.tls) s.identity = try tls_server.Identity.generate(io);
         s.thread = try std.Thread.spawn(.{}, acceptLoop, .{s});
         return s;
     }
@@ -325,7 +332,18 @@ pub const Server = struct {
         var wbuf: [16 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(s.io, conn, &rbuf, &wbuf, idle_ms);
-        var http_server = std.http.Server.init(&sk.reader, &sk.writer);
+        var in = &sk.reader;
+        var out = &sk.writer;
+        var secure: tls_server.Conn = undefined;
+        var plain_in: [32 * 1024]u8 = undefined;
+        var plain_out: [16 * 1024]u8 = undefined;
+        if (s.identity) |*identity| {
+            // a client that turns the certificate down just goes away
+            secure.accept(s.io, in, out, identity, &plain_in, &plain_out) catch return;
+            in = &secure.reader;
+            out = &secure.writer;
+        }
+        var http_server = std.http.Server.init(in, out);
         while (!s.stopping.load(.acquire)) {
             var req = http_server.receiveHead() catch return;
             var arena_state = std.heap.ArenaAllocator.init(gpa);

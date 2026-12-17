@@ -46,6 +46,8 @@
 //! - Telegram: see `telegram` below.
 //! - WhatsApp (the Graph API): `POST /graph/VERSION/ID/messages`, see
 //!   `whatsapp` below.
+//! - Twilio (placing a call): `POST /2010-04-01/Accounts/SID/Calls.json`,
+//!   see `twilio` below.
 //! - MCP servers over HTTP and an authorization server: `/mcp/FLAVOR`,
 //!   `/.well-known/…`, `/auth/…` (fake_mcp.zig's `Http`, steered by tests
 //!   through `mcp`); each such request is appended to `mcp-requests.jsonl`
@@ -87,6 +89,9 @@ pub const Server = struct {
     /// WhatsApp messages sent, and calls answered with `whatsapp/fail.json`.
     wa_n: std.atomic.Value(u32) = .init(0),
     wa_failed: std.atomic.Value(i64) = .init(0),
+    /// Calls Twilio was asked to place, and those answered with `twilio/fail.json`.
+    tw_n: std.atomic.Value(u32) = .init(0),
+    tw_failed: std.atomic.Value(i64) = .init(0),
     mutex: Io.Mutex = .init,
     open: std.ArrayList(sock.Handle) = .empty,
     /// The MCP servers over HTTP.
@@ -101,7 +106,7 @@ pub const Server = struct {
         const s = try gpa.create(Server);
         errdefer gpa.destroy(s);
         s.* = .{ .io = io, .dir = try gpa.dupe(u8, dir), .listener = listener, .port = listener.port, .mcp = .{ .io = io } };
-        inline for (.{ "requests", "model", "pages", "telegram/in", "telegram/files", "transcribe", "transcribe-requests", "speech-requests", "gemini", "gemini-requests", "whatsapp" }) |sub| {
+        inline for (.{ "requests", "model", "pages", "telegram/in", "telegram/files", "transcribe", "transcribe-requests", "speech-requests", "gemini", "gemini-requests", "whatsapp", "twilio" }) |sub| {
             const p = try std.fs.path.join(gpa, &.{ dir, sub });
             defer gpa.free(p);
             try Io.Dir.cwd().createDirPath(io, p);
@@ -261,6 +266,7 @@ pub const Server = struct {
 
         // before the models' `…/messages`
         if (std.mem.startsWith(u8, route, "/graph/")) return s.whatsapp(a, req, method, route, body, key);
+        if (std.mem.startsWith(u8, route, "/2010-04-01/Accounts/")) return s.twilio(a, req, method, route, body, all.items);
         if (method == .POST and !std.mem.startsWith(u8, route, "/page/") and !std.mem.startsWith(u8, route, "/bot")) {
             if (std.mem.endsWith(u8, route, "/messages")) return s.model(a, req, .anthropic, target, body, headers.items, key);
             if (std.mem.endsWith(u8, route, "/chat/completions")) return s.model(a, req, .openai, target, body, headers.items, key);
@@ -679,6 +685,42 @@ pub const Server = struct {
             break :blk id;
         };
         return json(req, .ok, try std.fmt.allocPrint(a, "{{\"messaging_product\":\"whatsapp\",\"contacts\":[{{\"input\":{f},\"wa_id\":{f}}}],\"messages\":[{{\"id\":\"wamid.fake{d}\"}}]}}", .{ std.json.fmt(to, .{}), std.json.fmt(to, .{}), n }));
+    }
+
+    /// Twilio's call resource (`POST /2010-04-01/Accounts/SID/Calls.json`):
+    /// each call asked for is appended to `twilio/calls.jsonl` with its
+    /// target, its Authorization header, the id it is answered with
+    /// (`CAfakeN`) and its form body as a string
+    /// (`{"target":…,"auth":…,"sid":…,"body":"To=…"}`). No call is placed.
+    /// With `twilio/fail.json` (`{"status":400,"code":21219,"message":…,
+    /// "count":N}`) the first N calls of the server's life answer that
+    /// error instead, in Twilio's shape, and are not recorded.
+    fn twilio(s: *Server, a: std.mem.Allocator, req: *std.http.Server.Request, method: std.http.Method, route: []const u8, body: []const u8, headers: []const fake_mcp.Header) !void {
+        if (method != .POST or !std.mem.endsWith(u8, route, "/Calls.json"))
+            return json(req, .not_found, "{\"code\":20404,\"message\":\"The requested resource was not found\",\"status\":404}");
+        var auth: []const u8 = "";
+        for (headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "authorization")) {
+            auth = h.value;
+        };
+        if (s.readScript(a, &.{ "twilio", "fail.json" })) |script| {
+            const v = jv.parse(a, script);
+            const count = jv.int(jv.get(v, "count")) orelse 1;
+            if (s.tw_failed.fetchAdd(1, .acq_rel) < count) {
+                const st = jv.int(jv.get(v, "status")) orelse 400;
+                const code = jv.int(jv.get(v, "code")) orelse 21219;
+                const message = jv.str(jv.get(v, "message")) orelse "scripted";
+                return json(req, @fromBackingInt(@as(u10, @intCast(st))), try std.fmt.allocPrint(a, "{{\"code\":{d},\"message\":{f},\"status\":{d}}}", .{ code, std.json.fmt(message, .{}), st }));
+            }
+        }
+        const n = blk: {
+            s.mutex.lockUncancelable(s.io);
+            defer s.mutex.unlock(s.io);
+            const id = s.tw_n.fetchAdd(1, .acq_rel) + 1;
+            const line = try std.fmt.allocPrint(a, "{{\"target\":{f},\"auth\":{f},\"sid\":\"CAfake{d}\",\"body\":{f}}}\n", .{ std.json.fmt(route, .{}), std.json.fmt(auth, .{}), id, std.json.fmt(body, .{}) });
+            try s.appendRecord(a, try s.path(a, &.{ "twilio", "calls.jsonl" }), line);
+            break :blk id;
+        };
+        return json(req, .created, try std.fmt.allocPrint(a, "{{\"sid\":\"CAfake{d}\",\"status\":\"queued\",\"direction\":\"outbound-api\"}}", .{n}));
     }
 
     /// Updates with id ≥ offset, as a JSON list body (no brackets).

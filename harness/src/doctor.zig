@@ -22,6 +22,7 @@ const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
 const audit = @import("audit.zig");
 const util = @import("util.zig");
+const ocr = @import("ocr.zig");
 const imessage = @import("imessage.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -121,8 +122,12 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     } else try out.append(a, .{ .name = "Settings", .text = "every file reads", .ok = true });
     try out.append(a, try bot(a, env, cfg, p));
     try out.append(a, try modelLine(a, env, cfg));
-    try out.append(a, try program(a, env, p, "home"));
-    try out.append(a, try program(a, env, p, "car"));
+    // the home and the car: where either is connected, or the folder is a
+    // home butler's; an install with neither has nothing to connect
+    if (butlerFolder(a, env, cfg, p)) {
+        try out.append(a, try program(a, env, p, "home"));
+        try out.append(a, try program(a, env, p, "car"));
+    }
     try out.append(a, try sandboxLine(a, env, p));
     try out.append(a, try auditLine(a, env, p));
     try out.appendSlice(a, try triggerLines(a, env, p));
@@ -131,6 +136,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try mcpLine(a, env, p));
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
+    try out.append(a, try picturesLine(a, env, cfg));
     try out.append(a, try photoLine(a, env, cfg));
     try out.append(a, try mediaBoxLine(a, env, cfg));
     if (try imessageLine(a, env, cfg, p)) |l| try out.append(a, l);
@@ -183,6 +189,40 @@ fn mediaBoxLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     if (m.cookies_from_browser.len > 0) return .{ .name = name, .text = as_you ++ ": cookies_from_browser has them read the browser's cookie store (and on macOS the Keychain), which a sandbox refuses", .ok = true };
     if (try sandbox.unavailable(env.io, a)) |why| return .{ .name = name, .text = try std.fmt.allocPrint(a, as_you ++ ": no sandbox can be made here ({s})", .{why}), .ok = true };
     return .{ .name = name, .text = "yt-dlp and gallery-dl run in a sandbox: the media folder, a home of their own, outside hosts through harness (each connection logged); [media] sandbox = off runs them as you", .ok = true };
+}
+
+/// What reads the text in pictures on this computer (ocr.zig), and what
+/// is not read without it: a stored secret in a photo is seen only where
+/// a program reads the photo first.
+fn picturesLine(a: Allocator, env: Env, cfg: config.Config) !Line {
+    const name = "Text in pictures";
+    const d = cfg.documents;
+    const without = "a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text";
+    if (std.mem.eql(u8, d.ocr, ocr.off)) return .{ .name = name, .text = "off ([documents] ocr = off in config.ini): " ++ without, .ok = true };
+    if (d.pdftoppm.len > 0) {
+        _ = Io.Dir.cwd().statFile(env.io, d.pdftoppm, .{}) catch return .{ .name = name, .text = try std.fmt.allocPrint(a, "[documents] pdftoppm = {s} in config.ini is not there. Set where pdftoppm is, or take the line out", .{d.pdftoppm}), .ok = false };
+    }
+    const e = ocr.find(env.io, a, d.ocr, env.exe_dir, env.path_var) orelse {
+        if (d.ocr.len > 0) return .{ .name = name, .text = try std.fmt.allocPrint(a, "[documents] ocr = {s} in config.ini is not there. Set where the program is, or take the line out", .{d.ocr}), .ok = false };
+        // macOS: a headsight from before it read files
+        if (builtin.os.tag == .macos) if (util.findProgram(env.io, a, "headsight", "", env.exe_dir, env.path_var)) |hs|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "no program for it: headsight at {s} does not read files yet (a newer one does: headsight help text names --file). Until then " ++ without ++ ". Or install tesseract", .{hs}), .ok = true };
+        return .{ .name = name, .text = "no program for it: " ++ without ++ ". Install tesseract" ++ (if (builtin.os.tag == .macos) ", or headsight (Apple's text recognition)" else "") ++ ", or set [documents] ocr in config.ini", .ok = true };
+    };
+    // Windows's own: whether it has a language to read with
+    if (e.kind == .windows) {
+        if (try ocr.windowsGap(a, .{ .io = env.io, .engine = e, .lang = d.ocr_lang, .path_var = env.path_var, .system_vars = env.system_vars })) |why|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s}: until then " ++ without ++ ". In Windows's settings add text recognition (OCR) for one of your languages, under the language's features; or install tesseract", .{why}), .ok = true };
+    }
+    // tesseract: whether it has the data of the language it is to read
+    // with (the one set, else English). A language set that is not there
+    // is a fault of the settings.
+    if (e.kind == .tesseract) {
+        if (try ocr.tesseractGap(a, .{ .io = env.io, .engine = e, .lang = d.ocr_lang, .path_var = env.path_var, .system_vars = env.system_vars })) |why|
+            return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s}: until then " ++ without ++ ". Install tesseract's data for it, or change [documents] ocr_lang in config.ini", .{why}), .ok = d.ocr_lang.len == 0 };
+    }
+    const rest = if (d.pdftoppm.len > 0) try std.fmt.allocPrint(a, "; pdftoppm at {s}", .{d.pdftoppm}) else "; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)";
+    return .{ .name = name, .text = try std.fmt.allocPrint(a, "{s} at {s}, on this computer only{s}", .{ e.label(), e.path, rest }), .ok = true };
 }
 
 fn mediaLine(a: Allocator, env: Env, cfg: config.Config) !Line {
@@ -257,6 +297,22 @@ fn modelLine(a: Allocator, env: Env, cfg: config.Config) !Line {
     };
     const ms = util.nowMs(env.io) - started;
     return .{ .name = "Model", .text = try std.fmt.allocPrint(a, "{s} at {s} answers ({d}.{d} s; doctor's one short request)", .{ choice.model, choice.provider.name, @divFloor(ms, 1000), @divFloor(@mod(ms, 1000), 100) }), .ok = true };
+}
+
+/// Whether the folder is a home butler's: `harness init --butler` was run
+/// (quiet hours on in config.ini, or the errands skill it writes), the
+/// home or the car is in mcp.ini, `/setup` wrote a file for one, or a
+/// token for one is stored.
+fn butlerFolder(a: Allocator, env: Env, cfg: config.Config, p: core.Paths) bool {
+    if (cfg.butler.quiet != null) return true;
+    for (mcp.parseConfig(a, read(env, a, p.mcp)) catch &.{}) |sc| {
+        if (std.mem.eql(u8, sc.name, "home") or std.mem.eql(u8, sc.name, "car")) return true;
+    }
+    for ([_][]const []const u8{ &.{ env.home, "home.ini" }, &.{ env.home, "car.ini" }, &.{ p.skills, "errands", "SKILL.md" } }) |parts| {
+        const path = std.fs.path.join(a, parts) catch continue;
+        if (Io.Dir.cwd().statFile(env.io, path, .{})) |_| return true else |_| {}
+    }
+    return stored(env, a, "ha") != null or stored(env, a, "smartcar") != null;
 }
 
 /// The home (`home`, homemcp) or the car (`car`, carcloud): mcp.ini's
@@ -515,6 +571,15 @@ pub fn report(a: Allocator, env: Env, version: []const u8, doctor_text: []const 
     return redact(a, try mask.scrubAlloc(a, o.items));
 }
 
+/// What `harness report` prints: where the file is, what it holds, and
+/// where sending it is described (a home butler's folder: TESTERS.md).
+pub fn reportNote(a: Allocator, env: Env, path: []const u8, kb: usize) ![]const u8 {
+    const p = try core.Paths.init(a, env.home);
+    // a config.ini that does not read is told by what else the folder holds
+    const butler = butlerFolder(a, env, config.parse(a, read(env, a, p.config)) catch .{}, p);
+    return std.fmt.allocPrint(a, "Wrote {s} ({d} KB): the version, the settings files and the log's last 200 lines, every stored secret masked, and harness doctor's lines.\nRead it before you send it: the log has what you and harness said in conversations that are not private. How to send it: {s} (Sending a report) or CONTRIBUTING.md, at https://github.com/Legatia/zigworks.\n", .{ path, kb, if (butler) "harness/TESTERS.md" else "harness/docs/trying-it.md" });
+}
+
 /// What looks like a secret no store names: a Telegram bot token
 /// (digits:35 more), a password in an address (`://user:pass@`).
 fn redact(a: Allocator, s: []const u8) ![]const u8 {
@@ -595,6 +660,27 @@ fn expectLine(lines: []const Line, name: []const u8, ok: bool, has: []const u8) 
     std.debug.print("no line {s} with {s} in:\n", .{ name, has });
     for (lines) |l| std.debug.print("  {s}: {s}\n", .{ l.name, l.text });
     return error.TestUnexpectedResult;
+}
+
+test "doctor_has_no_line_for_a_home_or_a_car_where_no_butler_is_set_up" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // a folder as harness init leaves it: neither is anyone's to connect
+    for (try check(a, f.env)) |l| try t.expect(!std.mem.eql(u8, l.name, "Home") and !std.mem.eql(u8, l.name, "Car"));
+    // a home butler's (init --butler turns the quiet hours on): both, with what to do
+    var b: Fold = undefined;
+    try b.init("[butler]\nquiet = 22:00-07:00\n");
+    defer b.deinit();
+    const lines = try check(b.e.arena.allocator(), b.env);
+    try expectLine(lines, "Home", true, "not connected. In the chat: /setup home");
+    try expectLine(lines, "Car", true, "not connected. In the chat: /setup car, if your car is on Smartcar");
+    // one connected, and nothing else of a butler: the other is said too
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.mcp, .data = "[car]\ncommand = carcloud car.ini extra\n" });
+    const one = try check(a, f.env);
+    try expectLine(one, "Car", true, "is not as /setup writes it");
+    try expectLine(one, "Home", true, "not connected. In the chat: /setup home");
 }
 
 test "doctor_names_each_broken_piece" {
@@ -800,6 +886,51 @@ test "photo_posts_line_says_whether_gallery_dl_is_there" {
     try expectLine(try check(a, f.env), "Photo posts", false, try std.fmt.allocPrint(a, "[media] gallerydl = {s}/gone/gallery-dl in config.ini is not there. Set where gallery-dl is, or take the line out", .{f.e.dir}));
 }
 
+test "doctor_says_what_reads_the_text_in_pictures" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const bin = try std.fs.path.join(a, &.{ f.e.dir, "bin" });
+    try Io.Dir.cwd().createDirPath(t.io, bin);
+    f.env.path_var = bin;
+    f.env.exe_dir = "";
+    const base = try Io.Dir.cwd().readFileAlloc(t.io, f.p.config, a, .limited(1 << 20));
+    const set = struct {
+        fn docs(fold: *Fold, al: Allocator, before: []const u8, lines: []const u8) !void {
+            try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = fold.p.config, .data = try std.fmt.allocPrint(al, "{s}\n[documents]\n{s}", .{ before, lines }) });
+        }
+    }.docs;
+    // no program: said, with what is not read then (Windows always has its own)
+    if (builtin.os.tag != .windows) try expectLine(try check(a, f.env), "Text in pictures", true, "no program for it: a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text. Install tesseract");
+    // tesseract on PATH
+    const tess = try ocr.testEngine(a, t.io, bin, "tesseract");
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "tesseract at {s}, on this computer only; a scanned page whose picture is not a JPEG is not read (set [documents] pdftoppm in config.ini)", .{tess.path}));
+    // a language tesseract has no data for: said, and counted as a fault
+    // of the settings
+    try set(&f, a, base, "ocr_lang = pol+deu\n");
+    try expectLine(try check(a, f.env), "Text in pictures", false, "tesseract has no data for the language deu (it has eng, osd, pol): until then a photo or a scan is not read on this computer: a stored secret in one is not seen, and a scanned PDF gives no text. Install tesseract's data for it, or change [documents] ocr_lang in config.ini");
+    try set(&f, a, base, "ocr_lang = pol\n");
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "tesseract at {s}, on this computer only", .{tess.path}));
+    // turned off, a program set that is not there, and pdftoppm likewise
+    try set(&f, a, base, "ocr = off\n");
+    try expectLine(try check(a, f.env), "Text in pictures", true, "off ([documents] ocr = off in config.ini): a photo or a scan is not read");
+    try set(&f, a, base, "ocr = /nowhere/tesseract\n");
+    try expectLine(try check(a, f.env), "Text in pictures", false, "[documents] ocr = /nowhere/tesseract in config.ini is not there.");
+    try set(&f, a, base, "pdftoppm = /nowhere/pdftoppm\n");
+    try expectLine(try check(a, f.env), "Text in pictures", false, "[documents] pdftoppm = /nowhere/pdftoppm in config.ini is not there.");
+    // headsight set by its path: named as what it is
+    const hs = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{f.e.dir}), "headsight");
+    try set(&f, a, base, try std.fmt.allocPrint(a, "ocr = {s}\npdftoppm = {s}\n", .{ hs.path, tess.path }));
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "headsight (Apple's text recognition) at {s}, on this computer only; pdftoppm at {s}", .{ hs.path, tess.path }));
+    // Windows's own, by Windows PowerShell: used when it has a language to read with
+    const ps = try ocr.testEngine(a, t.io, try std.fs.path.join(a, &.{f.e.dir}), "powershell");
+    try set(&f, a, base, try std.fmt.allocPrint(a, "ocr = {s}\n", .{ps.path}));
+    try expectLine(try check(a, f.env), "Text in pictures", true, try std.fmt.allocPrint(a, "Windows's own text recognition (through Windows PowerShell) at {s}, on this computer only", .{ps.path}));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.e.dir, "no-ocr-language" }), .data = "" });
+    try expectLine(try check(a, f.env), "Text in pictures", true, "Windows has no language installed for text recognition: until then a photo or a scan is not read on this computer");
+}
+
 test "media_sandbox_line_says_where_yt_dlp_runs" {
     var f: Fold = undefined;
     try f.init("");
@@ -816,6 +947,32 @@ test "media_sandbox_line_says_where_yt_dlp_runs" {
     try expectLine(try check(a, f.env), "Media sandbox", true, if (builtin.os.tag == .windows) "their sandbox is not built on Windows yet" else "cookies_from_browser has them read the browser's cookie store");
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.p.config, .data = try std.fmt.allocPrint(a, "{s}[media]\nsandbox = off\n", .{cfg_text}) });
     try expectLine(try check(a, f.env), "Media sandbox", true, "([media] sandbox = off)");
+}
+
+test "report_says_where_sending_it_is_described" {
+    var f: Fold = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // no home set up: the page for testers, and the repository's own
+    const plain = try reportNote(a, f.env, "/tmp/harness-report-1.txt", 46);
+    try t.expect(std.mem.startsWith(u8, plain, "Wrote /tmp/harness-report-1.txt (46 KB): "));
+    try t.expect(std.mem.indexOf(u8, plain, "Read it before you send it") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "docs/trying-it.md") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "CONTRIBUTING.md") != null);
+    try t.expect(std.mem.indexOf(u8, plain, "TESTERS.md") == null);
+    try t.expect(std.mem.endsWith(u8, plain, "\n"));
+    // a home butler's folder (here home.ini, which /setup home writes): its own page
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.env.home, "home.ini" }), .data = "[home]\nurl = http://192.168.1.5:8123\n" });
+    const butler = try reportNote(a, f.env, "/tmp/harness-report-1.txt", 46);
+    try t.expect(std.mem.indexOf(u8, butler, "TESTERS.md") != null);
+    try t.expect(std.mem.indexOf(u8, butler, "CONTRIBUTING.md") != null);
+    try t.expect(std.mem.indexOf(u8, butler, "docs/trying-it.md") == null);
+    // and one harness init --butler made, before any home is connected
+    var b: Fold = undefined;
+    try b.init("[butler]\nquiet = 22:00-07:00\n");
+    defer b.deinit();
+    try t.expect(std.mem.indexOf(u8, try reportNote(b.e.arena.allocator(), b.env, "r.txt", 1), "harness/TESTERS.md (Sending a report)") != null);
 }
 
 test "report_holds_no_secret" {

@@ -1,5 +1,5 @@
-//! Times as hubs write them (ISO 8601) and as homemcp writes them (UTC,
-//! to the second).
+//! Times as the log has them (ISO 8601, UTC, to the second), and such a
+//! time read back.
 const std = @import("std");
 
 /// "2026-11-22T10:01:02Z" for seconds since 1970.

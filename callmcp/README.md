@@ -60,16 +60,20 @@ to place real ones and has only ever met stand-ins:
 - **The stand-in carrier (`carrier = http://127.0.0.1:PORT`) places no
   call.** `scripts/carrier.py` plays the other side from a script, as text.
   Its HTTP interface is its own; no provider speaks it.
-- 140 unit tests and a smoke script of 178 checks, run on macOS (arm64).
-  The program and its tests compile for Linux and Windows; neither was run
-  there by me. Since 2026-12-03 the Windows session runs the whole smoke
-  script on Windows 11 under Git for Windows, all 178 checks: calls
-  placed and calls answered over SIP on 127.0.0.1, against the two
-  stand-ins. The script no longer skips anything there. What it changed
-  for that: callmcp's input in the three runs that answer the phone is a
-  file fed through a pipe, not a fifo (a program built for Windows reads
-  one of Git for Windows' fifos as ended at once, and left before it
-  signed in). Against a real provider no call was tried on Windows either.
+- **What was run, and where.** 142 unit tests and a smoke script of 178
+  checks: the refusals, whole calls against the stand-in carrier, and
+  calls placed and answered over SIP on 127.0.0.1 against
+  `scripts/sipd.py` and `scripts/speechd.py`. CI runs the unit tests and
+  the smoke script on Linux and Windows on every push. On 2026-12-16 the
+  full `zig build test` passed on macOS 15 (Apple silicon): 142 unit
+  tests and 178 smoke checks.
+  On Windows the script runs under Git for Windows and skips nothing;
+  callmcp's input in the three runs that answer the phone is a file fed
+  through a pipe there, not a fifo (a program built for Windows reads one
+  of Git for Windows' fifos as ended at once). In CI a missing python3
+  fails the smoke script; elsewhere the whole calls are skipped without
+  it, and the script says so. Against a real provider no call was tried
+  on any of the three.
 
 How the SIP carrier was decided and built, every choice with its cost, and
 what was read for it:
@@ -181,7 +185,7 @@ secret = CALLMCP_SIP_SECRET          ; the NAME of an environment variable that 
 caller_id = +386 1 000 01 99         ; the number the person called sees
 ring_s = 45                          ; how long it may ring (5 to 120)
 max_minutes = 10                     ; the longest a call may last (1 to 60)
-trace = sip-trace.txt                ; optional: every SIP message, into the state folder
+trace = sip-trace.txt                ; optional: every SIP message, into the state folder, without the answers to digest challenges
 
 [speech]
 tts = http://127.0.0.1:8880          ; text to speech
@@ -271,6 +275,22 @@ With `[answer] on = yes` there are up to two more, and a resource:
 |---|---|
 | `call_messages` | The last calls that came in: who, when, whether it was answered, and what the caller said where it was written down. Only reads. |
 | `call_take` | Only with `agent = yes`: takes the call that came in and waits, in the seconds after the opening. Then `call_listen`, `call_say`, `call_stop_notes` and `call_end` work in it as in a call that was placed. |
+
+What each tool declares to the client:
+
+| Tool | Declares |
+|---|---|
+| `call_contacts`, `call_log`, `call_messages` | `readOnlyHint: true`. |
+| `call_start`, `call_guest` | `destructiveHint: true`, and the mark that makes the client ask every time. |
+| `call_say` | `readOnlyHint: false`, `destructiveHint: true`, `openWorldHint: true`: what was said to a person cannot be taken back. |
+| `call_stop_notes` | `readOnlyHint: false`, `destructiveHint: true`: the notes that were dropped cannot be brought back. |
+| `call_never_again` | `readOnlyHint: false`, `destructiveHint: true`: no tool takes a number off the list. |
+| `call_end`, `call_take` | `readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`. |
+| `call_listen` | Nothing. It is not read-only: it may say the tool's own "yes" to "are you a robot?". |
+
+Only `call_start` and `call_guest` carry the ask-every-time mark. About the
+others a client asks as it asks about any tool that is not read-only, and
+may let you allow one for good.
 
 `call://incoming` is a resource a client can subscribe to, as with
 `smsmcp`'s texts and `mailmcp`'s mail. `notifications/resources/updated` is
@@ -537,7 +557,7 @@ Not handled:
 | `open.json` | The call that is open now. Removed when it ends. |
 | `lock` | Held by the callmcp that has a call open. |
 | `sip.json` | Over SIP: the names both sides have for the open call, so that it can be ended after a crash. No password, no sound. Removed when the call ends. |
-| the `trace` file | Over SIP, when the file names one: every SIP message sent and received, with numbers in them. Not the password, not the sound. It only grows. |
+| the `trace` file | Over SIP, when the file names one: every SIP message sent and received, with numbers in them. Not the password, and not the hash made from it: the value of an `Authorization`, `Proxy-Authorization`, `Authentication-Info` or `Proxy-Authentication-Info` header, and the password of an address written `sip:user:password@host`, are written as `[not kept in the trace]`. Not the sound. It only grows. |
 
 These are your files. They hold numbers and what people said to you: keep
 them where you keep such things.
@@ -660,6 +680,11 @@ For calls coming in:
   call ends**, with that time.
 - **If text-to-speech is down, nothing is answered**: the caller gets 480
   and the log says why.
+- **A client that asks about `call_take` has `agent_s` seconds for the
+  question and your answer** (2 to 30). `call_take` is not marked
+  read-only, so a client that asks about such tools asks about it unless
+  you allowed it for good; a call not taken in time gets the tool's own
+  script. Taking a call through harness has not been tried.
 - **An agent that takes a call and goes quiet holds the line** until
   `max_minutes`. The caller hears nothing in that time; then the tool says
   that it can't continue, and hangs up.

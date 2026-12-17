@@ -15,15 +15,35 @@ beyond the Zig standard library (and the system's Security framework on
 macOS). Values live in the macOS Keychain, the Windows Credential Manager,
 or on Linux in files only you can read.
 
-**State: 0.1.0, tested by its own tests (unit tests, and an end-to-end
-script against a stand-in service) on macOS, and by hand over https against
-httpbin.org with a dummy key. Not yet used with an agent day to day, and the
-Windows store has only been compiled, not run.** See [Limits](#limits).
+**State: 0.1.0. Its unit tests and an end-to-end script against a stand-in
+service run in CI on Linux, Windows and macOS. Not yet used with an agent
+day to day.** What those tests leave out:
+
+- **https against a real service.** The unit tests put a stand-in https
+  service behind the gateway (TLS 1.3, a certificate of its own making for
+  `localhost`; `src/tls_server.zig`, which is in the tests only) and check
+  that a request goes through when that certificate is trusted, and is
+  refused when it is not or when it is for another name. The tests hand the
+  gateway that one certificate, so reading the system's certificates is
+  covered by no test, nor is TLS 1.2; the end-to-end script uses plain
+  http. Against a real service https has been run by hand only, on macOS
+  (httpbin.org, with a dummy key); never on Linux or Windows.
+- **The system stores.** The tests keep their values in a temporary
+  directory. The macOS Keychain and the Windows Credential Manager are used
+  by one test that runs only when asked for (see [Build](#build)); the
+  Windows store has been compiled, not run.
+- **Typing a value.** `keygate add` reading a value at a terminal with the
+  echo off has no test (the tests use `--stdin`); its Windows console
+  branch has never run.
+
+See also [Limits](#limits).
 
 ## Quick start
 
 1. Write the rules, `~/.config/keygate/rules` (`%APPDATA%\keygate\rules` on
-   Windows), and make sure only you can change it (`chmod 600`):
+   Windows), and make sure only you can change it (`chmod 600`). keygate
+   refuses a rules file that other users can write to, except on Windows,
+   where it does not check (see [Limits](#limits)):
 
    ```ini
    [github]
@@ -65,7 +85,8 @@ Windows store has only been compiled, not run.** See [Limits](#limits).
 
 ## Rules
 
-One section per secret. Nothing is sent that no `allow` line names.
+One section per secret; its name is lowercase letters, digits, `-` and `_`,
+at most 64 characters. Nothing is sent that no `allow` line names.
 
 | Key | Meaning |
 |---|---|
@@ -142,12 +163,30 @@ example). Use the gateway where the service has an HTTP API.
 - **Linux store.** Files in `~/.local/share/keygate/secrets`, mode 600 in a
   700 directory; not encrypted. The Secret Service (GNOME Keyring, KWallet)
   is not used yet.
+- **Windows: no permission checks.** On Windows keygate does not check
+  whether other users can change the rules file, and it sets no permissions
+  on what it writes: the `--env-file`, the log, and the files of a
+  `KEYGATE_STORE` directory get whatever their folder gives them (elsewhere
+  they are mode 600, the directory 700). Keep them in a folder only you can
+  open, such as your profile.
 
 ## Build
 
 ```
 zig build                     # zig-out/bin/keygate
 zig build test --summary all  # unit tests, then scripts/smoke.sh end to end
+zig build unit --summary all  # unit tests only
 ```
 
-Zig 0.17.1.
+Zig 0.17.1. No release has been published yet; build it from source.
+
+The tests use a temporary directory and a stand-in service on 127.0.0.1,
+never the system's store. To try the store of the machine you are on (the
+Keychain on macOS, the Credential Manager on Windows):
+
+```
+zig build unit -Dsystem-store-tests --summary all
+```
+
+That stores, reads, replaces and removes one entry, `keygate-selftest-entry`
+under the service `keygate`. On macOS the Keychain may ask for permission.

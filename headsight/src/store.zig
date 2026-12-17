@@ -53,7 +53,7 @@ pub const Store = struct {
     pub fn open(alloc: std.mem.Allocator, io: Io, base: []const u8, now_s: i64) !Store {
         const cwd = Io.Dir.cwd();
         if (std.Io.Dir.path.dirname(base)) |parent| _ = try cwd.createDirPathStatus(io, parent, dir_mode);
-        cwd.createDir(io, base, .fromMode(0o700)) catch |e| switch (e) {
+        cwd.createDir(io, base, own_dir) catch |e| switch (e) {
             error.PathAlreadyExists => {},
             else => return e,
         };
@@ -66,8 +66,10 @@ pub const Store = struct {
             else => return e,
         };
         errdefer dir.close(io);
-        const own = try ownerOf(dir.handle);
-        if (own.uid != std.posix.system.getuid() or own.mode & 0o022 != 0) return error.UnsafeStore;
+        if (!is_windows) {
+            const own = try ownerOf(dir.handle);
+            if (own.uid != std.posix.system.getuid() or own.mode & 0o022 != 0) return error.UnsafeStore;
+        }
         var s = Store{ .alloc = alloc, .io = io, .base = try alloc.dupe(u8, base), .dir = dir };
         s.cleanup(now_s);
         return s;
@@ -103,7 +105,7 @@ pub const Store = struct {
     /// A new crop file path, owned by the caller.
     pub fn cropPath(s: *Store) ![]const u8 {
         s.counter += 1;
-        return s.alloc.print("{s}/{x}-{d}.png", .{ s.base, @as(u32, @intCast(std.c.getpid())), s.counter });
+        return s.alloc.print("{s}/{x}-{d}.png", .{ s.base, pid(), s.counter });
     }
 
     pub fn saveRef(s: *Store, name: []const u8, meta: RefMeta, f: Frame) !void {
@@ -117,10 +119,10 @@ pub const Store = struct {
         var final_buf: [80]u8 = undefined;
         const final = try std.mem.print(&final_buf, "{s}.ref", .{name});
 
-        var file = try refs.createFile(io, tmp, .{ .permissions = .fromMode(0o600), .truncate = true });
+        var file = try refs.createFile(io, tmp, .{ .permissions = own_file, .truncate = true });
         errdefer refs.deleteFile(io, tmp) catch {};
         defer file.close(io);
-        try file.setPermissions(io, .fromMode(0o600));
+        try file.setPermissions(io, own_file);
         const label: []const u8 = switch (meta.source) {
             .screen => "",
             .window => |t| t,
@@ -203,8 +205,17 @@ fn createdOf(io: Io, dir: Io.Dir, name: []const u8) i64 {
     return std.mem.readInt(i64, hdr[40..48], .little);
 }
 
+const is_windows = builtin.os.tag == .windows;
+
 /// Folders the store makes besides its own (which is 0700): rwxr-xr-x before the umask.
-const dir_mode: Io.File.Permissions = .fromMode(0o755);
+/// Windows has no such modes: its folders are in the user's own temporary folder.
+const dir_mode: Io.File.Permissions = if (is_windows) .default_dir else .fromMode(0o755);
+const own_dir: Io.File.Permissions = if (is_windows) .default_dir else .fromMode(0o700);
+const own_file: Io.File.Permissions = if (is_windows) .default_file else .fromMode(0o600);
+
+fn pid() u32 {
+    return if (is_windows) std.os.windows.GetCurrentProcessId() else @intCast(std.c.getpid());
+}
 
 fn mtimeS(st: Io.File.Stat) i64 {
     return @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s));
@@ -276,6 +287,8 @@ fn testMeta(created: i64) RefMeta {
 }
 
 test "base_dir_is_per_user_without_tmpdir" {
+    // Windows: main takes %TEMP%\\headsight, not this
+    if (is_windows) return error.SkipZigTest;
     const a = try baseDir(testing.allocator, null, 501);
     defer testing.allocator.free(a);
     try testing.expectEqualStrings("/tmp/headsight-501", a);
@@ -295,6 +308,8 @@ test "open_makes_a_private_dir_and_refuses_a_shared_one" {
     defer testing.allocator.free(mine);
     var s = try Store.open(testing.allocator, testing.io, mine, 0);
     s.close();
+    // Windows has no such modes: the folder is in the user's own temporary folder
+    if (is_windows) return;
     const st = try cwd.statFile(io, mine, .{});
     try testing.expectEqual(@as(u32, 0o700), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
 
@@ -341,6 +356,7 @@ test "ref_roundtrip" {
 }
 
 test "ref_mode_0600" {
+    if (is_windows) return error.SkipZigTest;
     var t = try T.init();
     defer t.deinit();
     var s = try Store.open(testing.allocator, testing.io, t.base, nowS());

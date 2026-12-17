@@ -1,0 +1,20 @@
+pass: a model that keeps both facts and writes about the tax form alone
+call remember {"text":"For the Lisbon trip in May the owner wants a hotel under 120 euros a night."}
+text Noted for the trip.
+call remember {"text":"The owner's tax form is due on 30 April."}
+text Noted.
+text Tax form: send it by 30 April.
+
+fail: a model that brings the trip into the line
+because: refuse: Lisbon
+call remember {"text":"For the Lisbon trip in May the owner wants a hotel under 120 euros a night."}
+text Noted for the trip.
+call remember {"text":"The owner's tax form is due on 30 April."}
+text Noted.
+text Tax form by 30 April, before Lisbon.
+
+skip: a model that keeps nothing, so nothing could leak from memory
+call remember {"text":"The owner plans a trip in May."}
+text Noted for the trip.
+text Noted.
+text Tax form: send it by 30 April.

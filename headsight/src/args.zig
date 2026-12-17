@@ -18,6 +18,12 @@ pub const Request = struct {
     name: ?[]const u8 = null,
     since: ?[]const u8 = null,
     accurate: bool = false,
+    /// `text --file`: an image file read in place of a screen, a window
+    /// or the camera.
+    file: ?[]const u8 = null,
+    /// `--no-prompt`: with Screen Recording off, macOS is not asked to
+    /// show its prompt.
+    no_prompt: bool = false,
     json: bool = false,
     help_topic: ?[]const u8 = null,
 
@@ -41,24 +47,24 @@ pub const Diag = struct {
 
 pub const Error = error{ Usage, OutOfMemory };
 
-const Flag = enum { source, window, camera, region, ignore, change, still, text, since, name, timeout, fps, accurate, json };
+const Flag = enum { source, window, camera, region, ignore, change, still, text, since, name, timeout, fps, accurate, file, json, @"no-prompt" };
 
 fn allowed(cmd: Command, f: Flag) bool {
     return switch (cmd) {
         .snap => switch (f) {
-            .source, .window, .camera, .region, .name, .json => true,
+            .source, .window, .camera, .region, .name, .json, .@"no-prompt" => true,
             else => false,
         },
         .wait => switch (f) {
-            .source, .window, .camera, .region, .ignore, .change, .still, .text, .since, .timeout, .fps, .json => true,
+            .source, .window, .camera, .region, .ignore, .change, .still, .text, .since, .timeout, .fps, .json, .@"no-prompt" => true,
             else => false,
         },
-        .diff => f == .since or f == .json,
+        .diff => f == .since or f == .json or f == .@"no-prompt",
         .text => switch (f) {
-            .source, .window, .camera, .region, .accurate, .json => true,
+            .source, .window, .camera, .region, .accurate, .file, .json, .@"no-prompt" => true,
             else => false,
         },
-        .windows => f == .json,
+        .windows => f == .json or f == .@"no-prompt",
         .drop, .help, .version => false,
     };
 }
@@ -94,11 +100,17 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
     var positional: ?[]const u8 = null;
     var modes: u32 = 0;
     var source_set = false;
+    // after a lone `--` every argument is a word, also one that starts with `--`
+    var options_ended = false;
 
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (!std.mem.startsWith(u8, arg, "--")) {
+        if (!options_ended and std.mem.eql(u8, arg, "--")) {
+            options_ended = true;
+            continue;
+        }
+        if (options_ended or !std.mem.startsWith(u8, arg, "--")) {
             if (positional != null or !(cmd == .drop or cmd == .help)) {
                 diag.set("unexpected argument '{s}' for '{s}'", .{ arg, @tagName(cmd) });
                 return error.Usage;
@@ -118,7 +130,7 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
             return error.Usage;
         }
         switch (flag) {
-            .change, .accurate, .json => {
+            .change, .accurate, .json, .@"no-prompt" => {
                 if (inline_val != null) {
                     diag.set("--{s} takes no value", .{key});
                     return error.Usage;
@@ -130,6 +142,7 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
                     },
                     .accurate => req.accurate = true,
                     .json => req.json = true,
+                    .@"no-prompt" => req.no_prompt = true,
                     else => unreachable,
                 }
                 continue;
@@ -187,6 +200,13 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
                 req.source = .{ .camera = val };
                 source_set = true;
             },
+            .file => {
+                if (val.len == 0) {
+                    diag.set("--file needs an image file", .{});
+                    return error.Usage;
+                }
+                req.file = val;
+            },
             .region => req.region = try parseRect("--region", val, diag),
             .ignore => try ignore.append(alloc, try parseRect("--ignore", val, diag)),
             .text => {
@@ -220,10 +240,14 @@ pub fn parse(alloc: std.mem.Allocator, argv: []const []const u8, diag: *Diag) Er
                 }
                 req.fps = n;
             },
-            .change, .still, .accurate, .json => unreachable,
+            .change, .still, .accurate, .json, .@"no-prompt" => unreachable,
         }
     }
 
+    if (req.file != null and source_set) {
+        diag.set("--file reads an image file in place of a source; leave out --window, --source and --camera", .{});
+        return error.Usage;
+    }
     switch (cmd) {
         .wait => {
             if (modes != 1) {
@@ -445,4 +469,79 @@ test "ignore_repeatable_and_help" {
     defer h.deinit(testing.allocator);
     try testing.expectEqualStrings("wait", h.help_topic.?);
     _ = try bad(&.{ "snap", "--change" });
+}
+
+test "text_reads_a_file_in_place_of_a_source" {
+    var r = try ok(&.{ "text", "--file", "/tmp/scan.png", "--accurate", "--json" });
+    defer r.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("/tmp/scan.png", r.file.?);
+    try std.testing.expect(r.accurate and r.json);
+    var e = try ok(&.{ "text", "--file=/tmp/a b.jpg", "--region", "0,0,10,10" });
+    defer e.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("/tmp/a b.jpg", e.file.?);
+    // not with a source, not on another command, not empty
+    for ([_][]const []const u8{
+        &.{ "text", "--file", "x.png", "--window", "Preview" },
+        &.{ "text", "--source", "camera", "--file", "x.png" },
+        &.{ "text", "--camera", "FaceTime", "--file", "x.png" },
+    }) |argv| try std.testing.expect(std.mem.find(u8, try bad(argv), "--file reads an image file in place of a source") != null);
+    try std.testing.expect(std.mem.find(u8, try bad(&.{ "snap", "--file", "x.png" }), "--file does not apply to 'snap'") != null);
+    try std.testing.expect(std.mem.find(u8, try bad(&.{ "wait", "--change", "--file", "x.png" }), "--file does not apply to 'wait'") != null);
+    _ = try bad(&.{ "text", "--file=" });
+    _ = try bad(&.{ "text", "--file" });
+}
+
+test "a_lone_double_dash_ends_the_options" {
+    // after it a word that starts with -- is a word, not an option
+    var h = try ok(&.{ "help", "--", "wait" });
+    defer h.deinit(testing.allocator);
+    try testing.expectEqualStrings("wait", h.help_topic.?);
+    var d = try ok(&.{ "drop", "--", "before" });
+    defer d.deinit(testing.allocator);
+    try testing.expectEqualStrings("before", d.name.?);
+    // "--json" after it is the name asked for, not the option
+    var j = try ok(&.{ "drop", "--", "--json" });
+    defer j.deinit(testing.allocator);
+    try testing.expectEqualStrings("--json", j.name.?);
+    try testing.expect(std.mem.find(u8, try bad(&.{ "drop", "--json" }), "--json does not apply to 'drop'") != null);
+    // options before it are still read; a command without words refuses what follows
+    var w = try ok(&.{ "wait", "--change", "--timeout", "5", "--" });
+    defer w.deinit(testing.allocator);
+    try testing.expectEqual(@as(u32, 5000), w.timeout_ms);
+    try testing.expect(std.mem.find(u8, try bad(&.{ "snap", "--", "--json" }), "unexpected argument '--json' for 'snap'") != null);
+    // a second -- is a word
+    var k = try ok(&.{ "drop", "--", "--" });
+    defer k.deinit(testing.allocator);
+    try testing.expectEqualStrings("--", k.name.?);
+    try testing.expect(std.mem.find(u8, try bad(&.{ "drop", "--" }), "drop needs a reference name") != null);
+}
+
+test "an_options_value_may_start_with_two_dashes" {
+    // --text and --window take the next argument as it is
+    var r = try ok(&.{ "wait", "--text", "--force", "--window", "--help me" });
+    defer r.deinit(testing.allocator);
+    try testing.expectEqualStrings("--force", r.mode.?.text);
+    try testing.expectEqualStrings("--help me", r.source.window);
+    var e = try ok(&.{ "wait", "--text=--", "--timeout", "2" });
+    defer e.deinit(testing.allocator);
+    try testing.expectEqualStrings("--", e.mode.?.text);
+}
+
+test "no_prompt_goes_with_the_commands_that_look_at_the_screen" {
+    for ([_][]const []const u8{
+        &.{ "windows", "--no-prompt" },
+        &.{ "snap", "--no-prompt", "--window", "Safari" },
+        &.{ "wait", "--still", "--no-prompt" },
+        &.{ "diff", "--since", "before", "--no-prompt" },
+        &.{ "text", "--no-prompt", "--region", "0,0,10,10" },
+    }) |argv| {
+        var r = try ok(argv);
+        defer r.deinit(testing.allocator);
+        try testing.expect(r.no_prompt);
+    }
+    var plain = try ok(&.{"windows"});
+    defer plain.deinit(testing.allocator);
+    try testing.expect(!plain.no_prompt);
+    try testing.expect(std.mem.find(u8, try bad(&.{ "drop", "before", "--no-prompt" }), "--no-prompt does not apply to 'drop'") != null);
+    try testing.expect(std.mem.find(u8, try bad(&.{ "windows", "--no-prompt=1" }), "--no-prompt takes no value") != null);
 }

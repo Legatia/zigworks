@@ -24,6 +24,11 @@ check() {
 	fi
 }
 if ! command -v python3 >/dev/null; then
+	# on a CI machine a skipped script would read as a passed one
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for this script, and is missing"
+		exit 1
+	fi
 	echo "# python3 missing: skipped"
 	exit 0
 fi
@@ -45,6 +50,8 @@ awk -v port="$PORT" -v logf="$T/actions.jsonl" '
 /^commands_per_day = 10/ { print "commands_per_day = 5"; next }
 { print }' examples/sim.ini >"$T/car.ini"
 sed -e "s|allow = charge_start, charge_stop, charge_limit, lock|allow = unlock|" "$T/car.ini" >"$T/unlock.ini"
+# the example's own 60 s between two commands, with a log of its own
+sed -e "s|^min_seconds_between = 0|min_seconds_between = 60|" -e "s|^log = .*|log = $T/gap.jsonl|" "$T/car.ini" >"$T/gap.ini"
 export SMARTCAR_CLIENT_SECRET=smoke-secret
 
 check "version" '"$B" version | grep -q "^carcloud "'
@@ -54,12 +61,14 @@ check "no secret, no start" '! env -u SMARTCAR_CLIENT_SECRET "$B" check "$T/car.
 check "a wrong secret is named" '! SMARTCAR_CLIENT_SECRET=wrong "$B" check "$T/car.ini" 2>"$T/err" && grep -q "Smartcar refused the credentials" "$T/err"'
 check "check shows the car, and how old its data is" '"$B" check "$T/car.ini" >"$T/c" && grep -q "battery: 64%" "$T/c" && grep -q "data: from 30 minutes ago" "$T/c"'
 sed -e "s|^log = .*|log = nowhere/actions.jsonl|" "$T/car.ini" >"$T/badlog.ini"
+sed -e "s|^api = .*|api = http://vehicle.example.com/v3|" "$T/car.ini" >"$T/clear.ini"
+check "an address that would send the token in the clear is refused" '! "$B" check "$T/clear.ini" 2>"$T/err" && grep -q "api is https://..., or http:// on this computer only" "$T/err"'
 check "a log that can't be opened is named" '! "$B" check "$T/badlog.ini" 2>"$T/err" && grep -q "can.t open the log .*nowhere" "$T/err"'
 
 cat >"$T/mcp.py" <<'EOF'
 import json, os, queue, subprocess, sys, threading, time, urllib.request
 
-binary, car, unlock_car, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+binary, car, unlock_car, port, gap_car = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 n = 0
 failed = False
 
@@ -115,8 +124,11 @@ def sim(**state):
     urllib.request.urlopen(req, timeout=5).read()
 
 m = Mcp(car)
-names = [t["name"] for t in m.tools()]
+tools = m.tools()
+names = [t["name"] for t in tools]
 check("tools: status and command, no unlock", names == ["car_status", "car_command"], str(names))
+hints = {t["name"]: t.get("annotations", {}).get("readOnlyHint") for t in tools}
+check("status says it reads, a command that it does not", hints == {"car_status": True, "car_command": False}, str(hints))
 text, err = m.call("car_status")
 check("status", not err and "battery: 64%" in text and "plugged in: yes" in text and "locked: yes" in text and "location" not in text, text)
 text, err = m.call("car_command", {"command": "charge_limit", "percent": 95})
@@ -158,11 +170,23 @@ check("the plan's limit, said plainly", err and "the Smartcar plan does not allo
 sim(commands_left=100)
 text, err = u.call("car_unlock")
 check("unlocked", not err and text == "done: unlock, confirmed by the car", text)
+sim(lock_ends="expired")
+text, err = u.call("car_unlock")
+check("a command Smartcar gives up on: whether it happened is unknown", err and text == "unlock: Smartcar gave up waiting for the car; whether it happened is unknown (check car_status)", text)
+sim(lock_ends="success")
 u.close()
+
+g = Mcp(gap_car)
+text, err = g.call("car_command", {"command": "charge_stop"})
+check("with 60 s between commands: the first is sent", not err and "done: charge_stop" in text, text)
+text, err = g.call("car_command", {"command": "charge_stop"})
+check("... and a second at once is refused by carcloud itself", err and text.startswith("not sent: wait ") and "(at least 60 s between commands)" in text, text)
+g.close()
 sys.exit(1 if failed else 0)
 EOF
-python3 -I "$T/mcp.py" "$B" "$T/car.ini" "$T/unlock.ini" "$PORT" || fail=1
+python3 -I "$T/mcp.py" "$B" "$T/car.ini" "$T/unlock.ini" "$PORT" "$T/gap.ini" || fail=1
 check "the log: one line per command, refusals too" '[ "$(grep -c "\"result\":\"done\"" "$T/actions.jsonl")" = 4 ] && grep -q "\"result\":\"refused\"" "$T/actions.jsonl" && grep -q "\"result\":\"failed\"" "$T/actions.jsonl"'
+check "each command is on record before it is sent, and one of unknown outcome as that" '[ "$(grep -c "\"result\":\"sending\",\"message\":\"about to be sent\"" "$T/actions.jsonl")" = 8 ] && grep -q "\"command\":\"unlock\",\"percent\":null,\"result\":\"unknown\"" "$T/actions.jsonl" && grep -q "\"result\":\"refused\",\"message\":\"not sent: wait " "$T/gap.jsonl"'
 check "... the agent's attempts too: a limit out of range, an unlock" 'grep -q "\"command\":\"charge_limit\",\"percent\":95,\"result\":\"refused\"" "$T/actions.jsonl" && grep -q "\"command\":\"unlock\",\"percent\":null,\"result\":\"refused\",\"message\":\"unlocking is not done through car_command\"" "$T/actions.jsonl"'
 
 # ---- a Tesla, through carcloud-sim's stand-ins for Tesla's sign-in, its
@@ -298,8 +322,11 @@ class Mcp:
         return self.p.wait(timeout=10)
 
 m = Mcp(car)
-names = [t["name"] for t in m.tools()]
+tools = m.tools()
+names = [t["name"] for t in tools]
 check("tools: only what the car file allows", names == ["car_status", "car_command", "car_climate", "car_seat_heat"], names)
+hints = [t.get("annotations", {}).get("readOnlyHint") for t in tools]
+check("no tool is declared read-only: car_status can wake the car", hints == [False, False, False, False], hints)
 text, err = m.call("car_status")
 check("status: a sleeping car isn't woken unasked", not err and "asleep: yes" in text and "2 of 2 wakes left" in text and counters()["wakes"] == 0, text)
 text, err = m.call("car_status", {"wake": True})
@@ -343,7 +370,7 @@ check("no token in anything carcloud said", not any(tok in t for tok in tokens f
 sys.exit(1 if failed else 0)
 EOF2
 python3 -I "$T/tesla.py" "$B" "$TC" "$T/tesla" || fail=1
-check "tesla: the log names each command, refusals and wakes too" 'grep -q "\"command\":\"climate\",\"percent\":null,\"result\":\"done\",\"message\":\"Climate on, set to 21.5 °C; inside 4.5 °C, outside -3 °C.\",\"state\":\"on\",\"temperature\":21.5" "$T/tesla.jsonl" && grep -q "\"command\":\"climate\",\"percent\":null,\"result\":\"refused\",\"message\":\"car_climate has no field temp" "$T/tesla.jsonl" && grep -q "\"command\":\"wake\",\"percent\":null,\"result\":\"refused\"" "$T/tesla.jsonl" && grep -q "\"vehicle\":\"5YJ3SIM0000000001\"" "$T/tesla.jsonl"'
+check "tesla: the log names each command, refusals and wakes too" 'grep -q "\"command\":\"climate\",\"percent\":null,\"result\":\"done\",\"message\":\"Climate on, set to 21.5 °C; inside 4.5 °C, outside -3 °C.\",\"state\":\"on\",\"temperature\":21.5" "$T/tesla.jsonl" && grep -q "\"command\":\"climate\",\"percent\":null,\"result\":\"refused\",\"message\":\"car_climate has no field temp" "$T/tesla.jsonl" && grep -q "\"command\":\"wake\",\"percent\":null,\"result\":\"refused\"" "$T/tesla.jsonl" && [ "$(grep -c "\"command\":\"wake\",\"percent\":null,\"result\":\"sending\"" "$T/tesla.jsonl")" = 2 ] && grep -q "\"vehicle\":\"5YJ3SIM0000000001\"" "$T/tesla.jsonl"'
 
 
 if [ $fail = 0 ]; then echo "smoke: all ok"; else

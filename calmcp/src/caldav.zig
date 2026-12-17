@@ -4,7 +4,8 @@
 //! deleted the same way; a calendar's own properties; and discovery from
 //! the server's address (current-user-principal, calendar-home-set, the
 //! calendars). Basic auth with an app password, or a bearer token renewed
-//! with a refresh token.
+//! with a refresh token; either goes to the account's server only, over
+//! https (http on this computer), whatever address an answer names.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -56,6 +57,11 @@ pub const Error = error{
     NotFound,
     /// 412: it changed meanwhile (or exists, for a new one).
     Changed,
+    /// The address is another server than the account's, or plain http on
+    /// another computer: the password or token was not sent there.
+    NotSent,
+    /// A change to an event the server gave no ETag for: not made.
+    NoEtag,
     /// No connection, a time-out, a broken answer.
     Unreachable,
     BadAnswer,
@@ -118,6 +124,10 @@ pub const Client = struct {
         if (c.cfg.token_url.len == 0 or c.secret.refresh.len == 0) return c.secret.token;
         if (!renew and c.token.len > 0 and sock.nowNs(c.io) < c.token_until_ns) return c.token;
         const origin = config.originOf(c.cfg.token_url) orelse return error.Unreachable;
+        if (!config.secretMayGo(origin)) {
+            c.say("{s} is plain http on another computer: the refresh token isn't sent in the clear", .{origin});
+            return error.NotSent;
+        }
         const hc = try c.conn(origin);
         const body = try std.fmt.allocPrint(a, "grant_type=refresh_token&refresh_token={f}&client_id={f}&client_secret={f}", .{ form(c.secret.refresh), form(c.cfg.client_id), form(c.secret.client_secret) });
         const ans = http.fetch(hc, a, .{ .path = c.cfg.token_url[origin.len..], .body = body, .content_type = "application/x-www-form-urlencoded", .limits = .{ .idle_ms = 15_000, .total_ms = 30_000 } }) catch {
@@ -140,9 +150,21 @@ pub const Client = struct {
     const Extra = struct { depth: ?[]const u8 = null, if_match: ?[]const u8 = null, create: bool = false, ctype: []const u8 = "application/xml; charset=utf-8" };
 
     /// One request with the account's credentials; a 401 on a renewable
-    /// token is tried once more with a new one.
+    /// token is tried once more with a new one. The credentials go to the
+    /// account's server only ([account] url), and never in the clear to
+    /// another computer: an address elsewhere, from the file or from a
+    /// server's answer, gets no request at all.
     fn send(c: *Client, a: Allocator, method: @FieldType(http.Request, "method"), url: []const u8, body: ?[]const u8, extra: Extra) Error!http.Answer {
         const origin = config.originOf(url) orelse return error.Unreachable;
+        const secret_name: []const u8 = if (c.cfg.auth == .password) "password" else "token";
+        if (!config.sameOrigin(origin, c.cfg.url)) {
+            c.say("{s} is another server than the account's ({s}): calmcp doesn't send the {s} there. If that server is the account's, give its address as the account's", .{ origin, c.cfg.url, secret_name });
+            return error.NotSent;
+        }
+        if (!config.secretMayGo(origin)) {
+            c.say("{s} is plain http on another computer: the {s} isn't sent in the clear (https, or http on this computer only)", .{ origin, secret_name });
+            return error.NotSent;
+        }
         const path = if (url.len > origin.len) url[origin.len..] else "/";
         var attempt: u32 = 0;
         while (true) : (attempt += 1) {
@@ -177,6 +199,13 @@ pub const Client = struct {
             }
             return ans;
         }
+    }
+
+    /// Without an ETag a write or a delete would be unconditional: a
+    /// change made meanwhile would be lost. Not sent.
+    fn noEtag(c: *Client) error{NoEtag} {
+        c.say("the server gave no ETag for the event, so calmcp can't tell whether it changed meanwhile", .{});
+        return error.NoEtag;
     }
 
     fn status(c: *Client, ans: http.Answer, url: []const u8, comptime what: []const u8) Error!void {
@@ -251,6 +280,7 @@ pub const Client = struct {
     /// Writes `data` to `url` if `cond` holds; the new ETag ("" when the
     /// server gives none).
     pub fn put(c: *Client, a: Allocator, url: []const u8, data: []const u8, cond: Cond) Error![]const u8 {
+        if (cond == .match and cond.match.len == 0) return c.noEtag();
         const ans = try c.send(a, .PUT, url, data, .{ .ctype = "text/calendar; charset=utf-8", .if_match = if (cond == .match) cond.match else null, .create = cond == .create });
         if (ans.status == 403) {
             c.say("the server refused the change: the calendar is read only (HTTP 403)", .{});
@@ -260,8 +290,10 @@ pub const Client = struct {
         return ans.etag;
     }
 
+    /// Deletes `url` if it is still `etag`.
     pub fn delete(c: *Client, a: Allocator, url: []const u8, etag: []const u8) Error!void {
-        const ans = try c.send(a, .DELETE, url, null, .{ .if_match = if (etag.len > 0) etag else null });
+        if (etag.len == 0) return c.noEtag();
+        const ans = try c.send(a, .DELETE, url, null, .{ .if_match = etag });
         if (ans.status == 403) {
             c.say("the server refused to delete it: the calendar is read only (HTTP 403)", .{});
             return error.ReadOnly;
@@ -426,7 +458,8 @@ fn form(s: []const u8) Form {
     return .{ .s = s };
 }
 
-/// `href` (a path or a whole address) against `base`'s origin.
+/// `href` (a path or a whole address) against `base`'s origin. A whole
+/// address stays as it is; `send` refuses one on another server.
 pub fn resolve(a: Allocator, base: []const u8, href: []const u8) ![]const u8 {
     if (config.originOf(href) != null) return href;
     const origin = config.originOf(base) orelse return href;
@@ -443,6 +476,23 @@ pub fn stamp(buf: *[16]u8, t: i64) []const u8 {
     const d = tz_.civil(@divFloor(t, 86400));
     const sod: u64 = @intCast(@mod(t, 86400));
     return std.fmt.bufPrint(buf, "{d:0>4}{d:0>2}{d:0>2}T{d:0>2}{d:0>2}{d:0>2}Z", .{ @as(u64, @intCast(d.y)), d.m, d.d, sod / 3600, sod / 60 % 60, sod % 60 }) catch unreachable;
+}
+
+/// The time of "20261123T093000Z" (as `stamp` writes it), or null.
+pub fn unstamp(v: []const u8) ?i64 {
+    const tz_ = @import("tz.zig");
+    if (v.len != 16 or v[8] != 'T' or v[15] != 'Z') return null;
+    for (v[0..8]) |ch| if (!std.ascii.isDigit(ch)) return null;
+    for (v[9..15]) |ch| if (!std.ascii.isDigit(ch)) return null;
+    const n = struct {
+        fn of(d: []const u8) i64 {
+            return std.fmt.parseInt(i64, d, 10) catch unreachable;
+        }
+    }.of;
+    const m = n(v[4..6]);
+    const d = n(v[6..8]);
+    if (m < 1 or m > 12 or d < 1 or d > 31 or n(v[9..11]) > 23 or n(v[11..13]) > 59 or n(v[13..15]) > 60) return null;
+    return tz_.daysFromCivil(n(v[0..4]), @intCast(m), @intCast(d)) * 86400 + n(v[9..11]) * 3600 + n(v[11..13]) * 60 + n(v[13..15]);
 }
 
 // ---- tests ----
@@ -468,6 +518,8 @@ test "resolve_and_stamp" {
     try tt.expectEqualStrings("https://h.example.com/dav/cal/z.ics", try resolve(a, "https://h.example.com/dav/cal/", "z.ics"));
     var b: [16]u8 = undefined;
     try tt.expectEqualStrings("20261123T093000Z", stamp(&b, day * 86400 + 9 * 3600 + 30 * 60));
+    try tt.expectEqual(day * 86400 + 9 * 3600 + 30 * 60, unstamp("20261123T093000Z").?);
+    try tt.expect(unstamp("2026-11-23T09:30Z") == null and unstamp("20261323T093000Z") == null);
 }
 
 test "discover_finds_the_calendars_through_the_principal" {
@@ -550,4 +602,62 @@ test "a_token_is_renewed_with_the_refresh_token" {
     defer bad.deinit();
     try tt.expectError(error.Refused, bad.query(a, cfg.find("personal").?.url, day * 86400, day * 86400 + 86400));
     try tt.expect(std.mem.indexOf(u8, bad.why, "refused the token (HTTP 401)") != null);
+}
+
+test "the_password_goes_to_the_accounts_server_only" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // another server, with the same password: it must never be shown it
+    const other = try sim.start(std.heap.page_allocator, tt.io, .{ .user = "owner", .password = "app-pass-1", .day = day });
+    const other_origin = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{other.port});
+    const s = try sim.start(std.heap.page_allocator, tt.io, .{ .user = "owner", .password = "app-pass-1", .day = day, .foreign = other_origin });
+    const cfg = try simConfig(a, s.port, .password, false);
+    var c: Client = .init(tt.allocator, tt.io, &cfg, .{ .password = "app-pass-1" });
+    defer c.deinit();
+    // an event whose address the answer puts on the other server: read
+    // from the answer, never fetched or written there
+    const objs = try c.query(a, cfg.find("personal").?.url, day * 86400 - 3600, day * 86400 + 23 * 3600);
+    try tt.expect(objs.len > 0);
+    try tt.expect(std.mem.startsWith(u8, objs[0].href, other_origin));
+    try tt.expectError(error.NotSent, c.get(a, objs[0].href));
+    try tt.expect(std.mem.indexOf(u8, c.why, "is another server than the account's") != null);
+    try tt.expectError(error.NotSent, c.put(a, objs[0].href, objs[0].data, .{ .match = objs[0].etag }));
+    try tt.expectError(error.NotSent, c.delete(a, objs[0].href, objs[0].etag));
+    // discovery told to go on at the other server: it stops and names it
+    try tt.expectError(error.NotSent, c.discover(a, try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/", .{s.port})));
+    try tt.expect(std.mem.indexOf(u8, c.why, other_origin) != null);
+    try tt.expectEqual(@as(u32, 0), other.authed);
+    try tt.expect(s.authed > 0);
+}
+
+test "the_password_is_not_sent_in_the_clear_to_another_computer" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // (the file refuses such an address; discover takes one from the command line)
+    const cfg: config.Config = .{ .url = "http://192.0.2.1:8008", .user = "owner" };
+    var c: Client = .init(tt.allocator, tt.io, &cfg, .{ .password = "app-pass-1" });
+    defer c.deinit();
+    try tt.expectError(error.NotSent, c.discover(a, "http://192.0.2.1:8008/"));
+    try tt.expect(std.mem.indexOf(u8, c.why, "in the clear") != null);
+    // nothing was connected to
+    try tt.expectEqual(@as(usize, 0), c.conns.items.len);
+}
+
+test "without_an_etag_nothing_is_written_or_deleted" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = try sim.start(std.heap.page_allocator, tt.io, .{ .user = "owner", .password = "app-pass-1", .day = day, .etags = false });
+    const cfg = try simConfig(a, s.port, .password, false);
+    var c: Client = .init(tt.allocator, tt.io, &cfg, .{ .password = "app-pass-1" });
+    defer c.deinit();
+    const personal = cfg.find("personal").?.url;
+    const d = (try c.byUid(a, personal, "dentist-1@calmcp-sim")).?;
+    try tt.expectEqualStrings("", d.etag);
+    try tt.expectError(error.NoEtag, c.delete(a, d.href, d.etag));
+    try tt.expect(std.mem.indexOf(u8, c.why, "gave no ETag") != null);
+    try tt.expectError(error.NoEtag, c.put(a, d.href, d.data, .{ .match = d.etag }));
+    try tt.expect((try c.get(a, d.href)) != null);
 }

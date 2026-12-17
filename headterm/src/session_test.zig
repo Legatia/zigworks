@@ -363,3 +363,124 @@ test "start --record writes a valid asciicast v2 file" {
     try testing.expect(input_seen);
     try testing.expect(std.mem.find(u8, output.items, "got:hi") != null);
 }
+
+test "start --log appends the raw output to a file, and fails when the file cannot be opened" {
+    var dir: SessionDir = .{};
+    try dir.init("log");
+    defer dir.deinit();
+    var path_buf: [256]u8 = undefined;
+    const log = try std.fmt.bufPrint(&path_buf, "{s}" ++ std.fs.path.sep_str ++ "out.log", .{dir.path});
+
+    try start("log", programs.echo_line, .{ .cols = 30, .rows = 5, .log_path = log });
+    defer kill("log");
+    const sent = try call("log", &.{ "send", "hi", "<Enter>" });
+    gpa.free(sent.body);
+    const waited = try call("log", &.{ "wait", "--exit" });
+    gpa.free(waited.body);
+    kill("log");
+
+    const data = try std.Io.Dir.cwd().readFileAlloc(testing.io, log, gpa, .limited(1 << 20));
+    defer gpa.free(data);
+    try testing.expect(std.mem.find(u8, data, "got:hi") != null);
+
+    // A log in a directory that does not exist: the start fails and says
+    // why, as for a recording, and leaves no session.
+    var bad_buf: [300]u8 = undefined;
+    const bad = try std.fmt.bufPrint(&bad_buf, "{s}" ++ std.fs.path.sep_str ++ "no-such-dir" ++ std.fs.path.sep_str ++ "out.log", .{dir.path});
+    defer kill("nolog");
+    var msg: [256]u8 = undefined;
+    try testing.expectError(error.StartFailed, client.startSession(gpa, "nolog", programs.idle, .{ .log_path = bad }, &msg));
+    try testing.expect(std.mem.find(u8, std.mem.sliceTo(&msg, 0), "cannot write log") != null);
+    try testing.expectError(error.NoSuchSession, call("nolog", &.{"info"}));
+}
+
+test "send --esc-delay pauses after a lone Esc that more input follows" {
+    var dir: SessionDir = .{};
+    try dir.init("esc");
+    defer dir.deinit();
+    try start("esc", programs.one_two, .{ .cols = 20, .rows = 4 });
+    defer kill("esc");
+    const ready = try call("esc", &.{ "wait", "--text", "one" });
+    gpa.free(ready.body);
+
+    // `send` answers once the keys are out, so the pause shows in how long
+    // it takes.
+    var t0 = sys.milliTimestamp();
+    const slow = try call("esc", &.{ "send", "--esc-delay", "1000", "<Esc>", "x" });
+    defer gpa.free(slow.body);
+    try testing.expectEqual(client.Status.ok, slow.status);
+    try testing.expect(sys.milliTimestamp() - t0 >= 1000);
+
+    t0 = sys.milliTimestamp();
+    const fast = try call("esc", &.{ "send", "--esc-delay", "0", "<Esc>", "x" });
+    defer gpa.free(fast.body);
+    try testing.expectEqual(client.Status.ok, fast.status);
+    try testing.expect(sys.milliTimestamp() - t0 < 1000);
+
+    const bad = try call("esc", &.{ "send", "--esc-delay", "soon", "<Esc>", "x" });
+    defer gpa.free(bad.body);
+    try testing.expectEqual(client.Status.@"error", bad.status);
+    try testing.expect(std.mem.find(u8, bad.body, "--esc-delay needs milliseconds") != null);
+}
+
+test "a wait that is pending when the session is killed fails with reason killed" {
+    var dir: SessionDir = .{};
+    try dir.init("killed");
+    defer dir.deinit();
+    try start("killed", programs.idle, .{});
+    defer kill("killed");
+
+    // Two clients wait, one for text and one for quiet; then a third
+    // kills the session. The server takes the three in this order.
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const sock = try client.sessionSocket(&path_buf, "killed");
+    const waits = [_][]const []const u8{
+        &.{ "wait", "--text", "never", "--timeout", "30000" },
+        &.{ "wait", "--idle", "30000", "--timeout", "30000" },
+    };
+    var fds: [waits.len]sys.fd_t = undefined;
+    var open: usize = 0;
+    defer for (fds[0..open]) |fd| sys.close(fd);
+    for (waits) |args| {
+        fds[open] = try client.connect(sock);
+        open += 1;
+        try client.sendRequest(gpa, fds[open - 1], args);
+    }
+    kill("killed");
+    for (fds) |fd| {
+        const resp = try client.readResponse(gpa, fd);
+        defer gpa.free(resp.body);
+        // `timeout` is what the CLI turns into exit code 1.
+        try testing.expectEqual(client.Status.timeout, resp.status);
+        if (std.mem.find(u8, resp.body, "wait=failed(killed)") == null) std.debug.print("a wait pending at the kill: no 'wait=failed(killed)' in [{s}]\n", .{resp.body});
+        try testing.expect(std.mem.find(u8, resp.body, "wait=failed(killed)") != null);
+    }
+}
+
+test "a socket left by a server that is gone is removed by list and taken over by start" {
+    var dir: SessionDir = .{};
+    try dir.init("stale");
+    defer dir.deinit();
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const sessions = try client.sessionDir(&dir_buf);
+    try sys.ensureSessionDir(sessions);
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const sock = try client.socketPath(&path_buf, sessions, "stale");
+
+    // Bound, then closed: the file stays and nobody listens on it.
+    sys.close(try sys.listenUnix(sock));
+    try testing.expectError(error.StaleSession, call("stale", &.{"info"}));
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const listed = try client.listSessions(testing.io, arena_state.allocator());
+    try testing.expectEqual(@as(usize, 0), listed.infos.len);
+    // The file is gone: there is nothing to be refused by any more.
+    try testing.expectError(error.NoSuchSession, call("stale", &.{"info"}));
+
+    sys.close(try sys.listenUnix(sock));
+    try start("stale", programs.idle, .{});
+    defer kill("stale");
+    const info = try call("stale", &.{"info"});
+    defer gpa.free(info.body);
+    try testing.expectEqual(client.Status.ok, info.status);
+}

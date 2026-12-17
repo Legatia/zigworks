@@ -439,6 +439,52 @@ test "decide: refusals" {
     }
 }
 
+test "decide: upgrades and CONNECT are refused" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const es = try testEntries(arena.allocator());
+    const h = hdrs("127.0.0.1:7311", "Bearer kg-gh-00112233445566778899aabbccddeeff");
+    // allowed as a plain GET; the same request as CONNECT is not
+    try t.expect(decide(es, 7311, "GET", "/gh/repos/me/scratch/x", &h, 0) == .forward);
+    const connect = decide(es, 7311, "CONNECT", "/gh/repos/me/scratch/x", &h, 0);
+    try t.expectEqual(std.http.Status.bad_request, connect.deny.status);
+    try t.expectEqualStrings("upgrades and CONNECT are not passed on", connect.deny.reason);
+    const ws = [_]std.http.Header{ h[0], h[1], .{ .name = "Connection", .value = "Upgrade" }, .{ .name = "Upgrade", .value = "websocket" } };
+    const upgrade = decide(es, 7311, "GET", "/gh/repos/me/scratch/x", &ws, 0);
+    try t.expectEqual(std.http.Status.bad_request, upgrade.deny.status);
+    try t.expectEqualStrings("upgrades and CONNECT are not passed on", upgrade.deny.reason);
+    // without the placeholder it is refused as any other request is
+    const anon = [_]std.http.Header{ h[0], .{ .name = "Upgrade", .value = "websocket" } };
+    try t.expectEqual(std.http.Status.unauthorized, decide(es, 7311, "GET", "/gh/repos/me/scratch/x", &anon, 0).deny.status);
+}
+
+test "upstream head: a request with a body carries its length" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const es = try testEntries(a);
+    const in = [_]std.http.Header{
+        .{ .name = "Host", .value = "127.0.0.1:7311" },
+        .{ .name = "Authorization", .value = "Bearer kg-gh-00112233445566778899aabbccddeeff" },
+        .{ .name = "Content-Type", .value = "application/json" },
+        .{ .name = "Content-Length", .value = "999" },
+        .{ .name = "Transfer-Encoding", .value = "chunked" },
+    };
+    const head = try upstreamHead(a, es[0], "POST", "/repos/me/scratch/issues", &in, 17);
+    try t.expectEqualStrings(
+        "POST /repos/me/scratch/issues HTTP/1.1\r\n" ++
+            "Host: api.github.com\r\n" ++
+            "Content-Type: application/json\r\n" ++
+            "Authorization: Bearer ghp_realvalue1234567890\r\n" ++
+            "Accept-Encoding: identity\r\nConnection: close\r\n" ++
+            "Content-Length: 17\r\n\r\n",
+        head,
+    );
+    // a POST without a body still says so; a GET says nothing
+    try t.expect(std.mem.endsWith(u8, try upstreamHead(a, es[0], "POST", "/x", &in, 0), "Content-Length: 0\r\n\r\n"));
+    try t.expect(std.mem.indexOf(u8, try upstreamHead(a, es[0], "GET", "/x", &in, 0), "Content-Length") == null);
+}
+
 test "upstream head: real value in the rule's header, placeholder and hop headers gone" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -478,44 +524,102 @@ test "isoTime" {
 // End to end: a stand-in service that echoes what it got, including the
 // real value; the gateway in front of it.
 
+// The https side of the stand-in; compiled into the tests only.
+const tls_server = @import("tls_server.zig");
+
 const Echo = struct {
     listener: sock.Listener,
     thread: std.Thread,
+    secure: ?*Secure = null,
+
+    /// What the stand-in needs to answer over https.
+    const Secure = struct {
+        identity: tls_server.Identity,
+        stopping: std.atomic.Value(bool) = .init(false),
+    };
 
     fn start() !Echo {
         const l = try sock.Listener.open(0);
-        return .{ .listener = l, .thread = try std.Thread.spawn(.{}, run, .{l}) };
+        return .{ .listener = l, .thread = try std.Thread.spawn(.{}, run, .{ l, null }) };
     }
 
-    fn run(l: sock.Listener) void {
+    /// The same service over https, with a certificate of its own making
+    /// for the name "localhost".
+    fn startSecure() !Echo {
+        const secure = try t.allocator.create(Secure);
+        errdefer t.allocator.destroy(secure);
+        secure.* = .{ .identity = try tls_server.Identity.generate(t.io) };
+        const l = try sock.Listener.open(0);
+        return .{ .listener = l, .thread = try std.Thread.spawn(.{}, run, .{ l, secure }), .secure = secure };
+    }
+
+    fn run(l: sock.Listener, secure: ?*Secure) void {
         const io = t.io;
         while (true) {
             const conn = l.accept() catch return;
             defer sock.closeHandle(conn);
-            var rbuf: [16 * 1024]u8 = undefined;
+            // room for a whole TLS record
+            var rbuf: [64 * 1024]u8 = undefined;
             var wbuf: [16 * 1024]u8 = undefined;
             var sk: sock.Socket = undefined;
             sk.init(io, conn, &rbuf, &wbuf, 5000);
-            var server = std.http.Server.init(&sk.reader, &sk.writer);
+            var in = &sk.reader;
+            var out_w = &sk.writer;
+            var tls_conn: tls_server.Conn = undefined;
+            var plain_in: [32 * 1024]u8 = undefined;
+            var plain_out: [16 * 1024]u8 = undefined;
+            if (secure) |x| {
+                if (x.stopping.load(.acquire)) return;
+                // a client that turns the certificate down just goes away
+                tls_conn.accept(io, in, out_w, &x.identity, &plain_in, &plain_out) catch continue;
+                in = &tls_conn.reader;
+                out_w = &tls_conn.writer;
+            }
+            var server = std.http.Server.init(in, out_w);
             var req = server.receiveHead() catch continue;
             if (std.mem.eql(u8, req.head.target, "/quit")) {
                 req.respond("", .{ .keep_alive = false }) catch {};
                 return;
             }
-            var out: [4096]u8 = undefined;
+            var out: [80 * 1024]u8 = undefined;
             var w: Io.Writer = .fixed(&out);
             w.print("{s} {s}\n", .{ @tagName(req.head.method), req.head.target }) catch {};
             var it = req.iterateHeaders();
+            // copied: reading the body reuses the buffer the head is in
+            var auth_buf: [256]u8 = undefined;
             var auth: []const u8 = "";
             while (it.next()) |h| {
                 w.print("{s}: {s}\n", .{ h.name, h.value }) catch {};
-                if (std.ascii.eqlIgnoreCase(h.name, "authorization")) auth = h.value;
+                if (std.ascii.eqlIgnoreCase(h.name, "authorization")) auth = std.fmt.bufPrint(&auth_buf, "{s}", .{h.value}) catch "";
             }
-            req.respond(w.buffered(), .{ .keep_alive = false, .extra_headers = &.{.{ .name = "x-echo-auth", .value = auth }} }) catch {};
+            // paths that make it answer the way a service shouldn't
+            const compressed = std.mem.indexOf(u8, req.head.target, "/compressed") != null;
+            const slow = std.mem.indexOf(u8, req.head.target, "/slow") != null;
+            if (req.head.content_length != null or req.head.transfer_encoding == .chunked) {
+                var bbuf: [1024]u8 = undefined;
+                if (req.readerExpectContinue(&bbuf)) |r| {
+                    if (r.allocRemaining(t.allocator, .limited(64 * 1024))) |body| {
+                        defer t.allocator.free(body);
+                        w.print("\n{s}", .{body}) catch {};
+                    } else |_| {}
+                } else |_| {}
+            }
+            if (slow) io.sleep(.fromMilliseconds(700), .awake) catch {};
+            const extra = [_]std.http.Header{ .{ .name = "x-echo-auth", .value = auth }, .{ .name = "content-encoding", .value = "gzip" } };
+            req.respond(w.buffered(), .{ .keep_alive = false, .extra_headers = extra[0..if (compressed) 2 else 1] }) catch {};
         }
     }
 
     fn stop(e: *Echo) void {
+        if (e.secure) |x| {
+            // it looks at `stopping` when a connection arrives
+            x.stopping.store(true, .release);
+            if (sock.connect(t.io, "127.0.0.1", e.listener.port, 1000)) |c| sock.closeHandle(c) else |_| {}
+            e.thread.join();
+            e.listener.close();
+            t.allocator.destroy(x);
+            return;
+        }
         if (sock.connect(t.io, "127.0.0.1", e.listener.port, 1000)) |c| {
             var rb: [256]u8 = undefined;
             var wb: [256]u8 = undefined;
@@ -591,4 +695,218 @@ test "end to end: the service gets the value, the caller never sees it" {
     try t.expect(std.mem.indexOf(u8, logged, "\"result\":\"allowed\",\"status\":200,\"masked\":") != null);
     try t.expect(std.mem.indexOf(u8, logged, "sk_live") == null);
     try t.expect(std.mem.indexOf(u8, logged, ph) == null);
+}
+
+/// A gateway in front of the stand-in, with a log in a temporary folder.
+const Rig = struct {
+    echo: Echo,
+    arena: std.heap.ArenaAllocator,
+    tmp: std.testing.TmpDir,
+    log: Log,
+    log_path: []const u8,
+    gate: *Gate,
+
+    const ph = "kg-svc-ffeeddccbbaa99887766554433221100";
+    const value = "sk_live_realvalue_abcdef123456";
+
+    fn init(r: *Rig, allow: []const u8) !void {
+        return r.initWith(allow, "http://127.0.0.1");
+    }
+
+    /// `service` is the stand-in's scheme and host; https makes it answer
+    /// over TLS. `r` must not move afterwards: the gateway points at its log.
+    fn initWith(r: *Rig, allow: []const u8, service: []const u8) !void {
+        r.echo = if (std.mem.startsWith(u8, service, "https://")) try Echo.startSecure() else try Echo.start();
+        errdefer r.echo.stop();
+        r.arena = .init(t.allocator);
+        errdefer r.arena.deinit();
+        const a = r.arena.allocator();
+        // a port nothing listens on, for the secret whose service is down
+        const closed = try sock.Listener.open(0);
+        closed.close();
+        const text = try std.fmt.allocPrint(a,
+            \\[svc]
+            \\upstream = {s}:{d}/base
+            \\header = Authorization: Bearer {{secret}}
+            \\{s}
+            \\[down]
+            \\upstream = http://127.0.0.1:{d}
+            \\header = Authorization: Bearer {{secret}}
+            \\allow = GET /
+        , .{ service, r.echo.listener.port, allow, closed.port });
+        const rs = (try rules.parse(a, text)).ok;
+        const es = try a.alloc(Entry, 2);
+        es[0] = .{ .rule = rs[0], .value = value, .placeholder = ph };
+        es[1] = .{ .rule = rs[1], .value = "down_realvalue_0123456789", .placeholder = "kg-down-00112233445566778899aabbccddeeff" };
+        r.tmp = t.tmpDir(.{});
+        errdefer r.tmp.cleanup();
+        const dir = try r.tmp.dir.realPathFileAlloc(t.io, ".", a);
+        r.log_path = try std.fs.path.join(a, &.{ dir, "log.jsonl" });
+        r.log = try Log.open(t.io, r.log_path);
+        errdefer r.log.close(t.io);
+        r.gate = try Gate.start(t.allocator, t.io, es, 0, &r.log);
+    }
+
+    fn deinit(r: *Rig) void {
+        r.gate.stop();
+        r.log.close(t.io);
+        r.tmp.cleanup();
+        r.arena.deinit();
+        r.echo.stop();
+    }
+
+    /// Sends `METHOD /path` with the placeholder, `extra` header lines and
+    /// `body`; the whole answer, freed with the rig.
+    fn send(r: *Rig, method: []const u8, path: []const u8, extra: []const u8, body: []const u8) ![]const u8 {
+        const a = r.arena.allocator();
+        const secret = if (std.mem.startsWith(u8, path, "/down")) "kg-down-00112233445566778899aabbccddeeff" else ph;
+        const got = try ask(r.gate.port, try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nAuthorization: Bearer {s}\r\nConnection: close\r\n{s}\r\n{s}", .{ method, path, r.gate.port, secret, extra, body }));
+        defer t.allocator.free(got);
+        return a.dupe(u8, got);
+    }
+
+    fn logged(r: *Rig) ![]const u8 {
+        return Io.Dir.cwd().readFileAlloc(t.io, r.log_path, r.arena.allocator(), .limited(64 * 1024));
+    }
+};
+
+fn has(text: []const u8, part: []const u8) bool {
+    return std.mem.indexOf(u8, text, part) != null;
+}
+
+test "end to end: a request body reaches the service whole, with its length" {
+    var r: Rig = undefined;
+    try r.init("allow = POST /items/\nallow = PUT /items/");
+    defer r.deinit();
+
+    const json = "{\"title\":\"hello\"}";
+    const post = try r.send("POST", "/svc/items/1?draft=1", "Content-Type: application/json\r\nContent-Length: 17\r\n", json);
+    try t.expect(std.mem.startsWith(u8, post, "HTTP/1.1 200"));
+    try t.expect(has(post, "POST /base/items/1?draft=1\n"));
+    try t.expect(has(post, "Content-Type: application/json\n"));
+    try t.expect(has(post, "Content-Length: 17\n"));
+    try t.expect(std.mem.endsWith(u8, post, "\n" ++ json));
+    try t.expect(has(post, "Authorization: Bearer [keygate:svc]\n"));
+    try t.expect(!has(post, Rig.value));
+
+    // sent in chunks: the service gets it in one piece, with a length
+    const chunked = try r.send("PUT", "/svc/items/2", "Transfer-Encoding: chunked\r\n", "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n");
+    try t.expect(std.mem.startsWith(u8, chunked, "HTTP/1.1 200"));
+    try t.expect(has(chunked, "PUT /base/items/2\n"));
+    try t.expect(has(chunked, "Content-Length: 11\n"));
+    try t.expect(!has(chunked, "Transfer-Encoding"));
+    try t.expect(std.mem.endsWith(u8, chunked, "\nhello world"));
+
+    // a POST without a body
+    const empty = try r.send("POST", "/svc/items/3", "Content-Length: 0\r\n", "");
+    try t.expect(std.mem.startsWith(u8, empty, "HTTP/1.1 200"));
+    try t.expect(has(empty, "Content-Length: 0\n"));
+
+    // the value in a body the service sends back is masked there too
+    const echoed = try r.send("POST", "/svc/items/4", "Content-Length: 30\r\n", Rig.value);
+    try t.expect(std.mem.endsWith(u8, echoed, "\n[keygate:svc]"));
+
+    const log = try r.logged();
+    try t.expectEqual(4, std.mem.count(u8, log, "\"result\":\"allowed\",\"status\":200"));
+    try t.expect(has(log, "\"method\":\"POST\",\"path\":\"/items/1\""));
+    try t.expect(!has(log, "hello"));
+}
+
+test "end to end: a request too large, and answers that can't be passed on" {
+    var r: Rig = undefined;
+    try r.init("allow = * /items/");
+    defer r.deinit();
+
+    const compressed = try r.send("GET", "/svc/items/compressed", "", "");
+    try t.expect(std.mem.startsWith(u8, compressed, "HTTP/1.1 502"));
+    try t.expect(has(compressed, "keygate: the service answered compressed, so the answer can't be checked for the secret"));
+    try t.expect(!has(compressed, Rig.value));
+
+    const down = try r.send("GET", "/down/x", "", "");
+    try t.expect(std.mem.startsWith(u8, down, "HTTP/1.1 502"));
+    try t.expect(has(down, "keygate: could not connect to the service"));
+
+    r.gate.max_request = 8;
+    const big_request = try r.send("POST", "/svc/items/1", "Content-Length: 20\r\n", "01234567890123456789");
+    try t.expect(std.mem.startsWith(u8, big_request, "HTTP/1.1 413"));
+    try t.expect(has(big_request, "keygate: request body too large"));
+
+    r.gate.limits.max_body = 16;
+    const big_answer = try r.send("GET", "/svc/items/1", "", "");
+    try t.expect(std.mem.startsWith(u8, big_answer, "HTTP/1.1 502"));
+    try t.expect(has(big_answer, "keygate: the answer is too large"));
+
+    r.gate.limits = .{ .idle_ms = 150 };
+    const slow = try r.send("GET", "/svc/items/slow", "", "");
+    try t.expect(std.mem.startsWith(u8, slow, "HTTP/1.1 502"));
+    try t.expect(has(slow, "keygate: the service did not answer in time"));
+
+    const log = try r.logged();
+    try t.expectEqual(5, std.mem.count(u8, log, "\n"));
+    try t.expectEqual(4, std.mem.count(u8, log, "\"result\":\"failed\""));
+    try t.expect(has(log, "\"result\":\"denied\",\"reason\":\"request body too large\",\"status\":413"));
+    try t.expect(has(log, "\"secret\":\"down\",\"method\":\"GET\",\"path\":\"/x\",\"result\":\"failed\",\"reason\":\"could not connect to the service\",\"status\":502"));
+    try t.expect(!has(log, Rig.value));
+}
+
+/// A bundle that holds the stand-in's certificate and nothing else, in
+/// place of the system's certificates. The gateway frees it when it stops.
+fn trustOnly(r: *Rig, der: []const u8) !void {
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    errdefer bundle.deinit(t.allocator);
+    const now = Io.Clock.real.now(t.io).toSeconds();
+    if (der.len > 0) {
+        const start: u32 = @intCast(bundle.bytes.items.len);
+        try bundle.bytes.appendSlice(t.allocator, der);
+        try bundle.parseCert(t.allocator, start, now);
+    }
+    if (r.gate.certs.bundle) |*old| old.deinit(t.allocator);
+    r.gate.certs.bundle = bundle;
+}
+
+test "end to end over https: a certificate the gateway trusts, one it doesn't, and a wrong name" {
+    var r: Rig = undefined;
+    try r.initWith("allow = * /items/", "https://localhost");
+    defer r.deinit();
+    const cert = r.echo.secure.?.identity.cert();
+
+    // nothing vouches for the service's certificate: refused, nothing sent
+    try trustOnly(&r, "");
+    const unknown = try r.send("GET", "/svc/items/1", "", "");
+    try t.expect(std.mem.startsWith(u8, unknown, "HTTP/1.1 502"));
+    try t.expect(has(unknown, "keygate: the service's https certificate was not accepted"));
+
+    // with its certificate among the trusted ones the request goes through
+    try trustOnly(&r, cert);
+    const ok = try r.send("GET", "/svc/items/1?x=2", "", "");
+    try t.expect(std.mem.startsWith(u8, ok, "HTTP/1.1 200"));
+    try t.expect(has(ok, "GET /base/items/1?x=2\n"));
+    try t.expect(has(ok, "Authorization: Bearer [keygate:svc]\n"));
+    try t.expect(has(ok, "x-echo-auth: Bearer [keygate:svc]"));
+    try t.expect(!has(ok, Rig.value));
+
+    // a body, larger than one TLS record, both ways
+    const big = try r.arena.allocator().alloc(u8, 40_000);
+    for (big, 0..) |*b, i| b.* = "abcdefghijklmnopqrstuvwxyz"[i % 26];
+    const post = try r.send("POST", "/svc/items/2", "Content-Length: 40000\r\n", big);
+    try t.expect(std.mem.startsWith(u8, post, "HTTP/1.1 200"));
+    try t.expect(has(post, "Content-Length: 40000\n"));
+    try t.expect(std.mem.endsWith(u8, post, big));
+
+    const log = try r.logged();
+    try t.expectEqual(2, std.mem.count(u8, log, "\"result\":\"allowed\",\"status\":200"));
+    try t.expect(has(log, "\"result\":\"failed\",\"reason\":\"the service's https certificate was not accepted\",\"status\":502"));
+    try t.expect(!has(log, Rig.value));
+}
+
+test "end to end over https: a certificate for another name is refused" {
+    // the stand-in's certificate is for "localhost", not for 127.0.0.1
+    var r: Rig = undefined;
+    try r.initWith("allow = * /items/", "https://127.0.0.1");
+    defer r.deinit();
+    try trustOnly(&r, r.echo.secure.?.identity.cert());
+    const wrong_name = try r.send("GET", "/svc/items/1", "", "");
+    try t.expect(std.mem.startsWith(u8, wrong_name, "HTTP/1.1 502"));
+    try t.expect(has(wrong_name, "keygate: the service's https certificate was not accepted"));
+    try t.expect(!has(wrong_name, Rig.value));
 }

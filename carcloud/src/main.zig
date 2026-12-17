@@ -147,7 +147,7 @@ fn teslaLogin(init: std.process.Init, cfg: *const config.Config, tc: *tesla.Clie
     }, 1);
     tc.exchangeCode(a, code) catch |e| return fail(io, try std.fmt.allocPrint(a, "carcloud: {s}\n", .{tc.problem orelse @errorName(e)}), 1);
     var o: std.ArrayList(u8) = .empty;
-    try o.print(a, "Signed in. The sign-in is kept in {s} (readable by you only; carcloud renews it).\n", .{cfg.token_path});
+    try o.print(a, "Signed in. The sign-in is kept in {s} ({s}; carcloud renews it).\n", .{ cfg.token_path, tesla.token_file_who });
     if (tc.vehicles(a)) |list| {
         var listed = false;
         try o.appendSlice(a, "The account's cars:\n");

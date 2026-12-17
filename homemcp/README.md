@@ -13,7 +13,7 @@ nothing acts on them. A doorbell pushes `ring` at each press.
 ```
 agent ◀─MCP, stdio─▶ homemcp ──MQTT──────────▶ Zigbee2MQTT ──▶ devices
                         │    └─REST, WebSocket─▶ Home Assistant ──▶ devices
-       allowlist, limits, read-back, one log line per call, changes pushed
+       allowlist, limits, read-back, every call logged, changes pushed
 ```
 
 macOS, Linux and Windows. One binary, nothing beyond the Zig standard
@@ -22,19 +22,23 @@ the home file.
 
 **State: 0.2.0, `announce`, smoke and CO alarms watched (kind `smoke`) and
 doorbells (kind `doorbell`), an Echo as a speaker (kind `notify`,
-2026-12-03), tested against its own stand-in,
-`homemcp-sim`, and never with a real hub, device, speaker or doorbell: 46
-unit tests and a smoke script of 72 checks on macOS (the Zigbee2MQTT ones
-skipped without Mosquitto; a Zigbee2MQTT doorbell is covered by the unit
-tests only).** The tests
-cover Home Assistant's REST and WebSocket APIs (`announce` against the
-stand-in's voice satellite and media player), and Zigbee2MQTT over MQTT. 0.2.0 ran on macOS, where the
-Zigbee2MQTT checks ran against a small stand-in broker, not Mosquitto; it is
-built for Linux and Windows but not yet run there. 0.1.0 passed on Linux and
-on Windows with Mosquitto. homemcp 0.1.0 has also been run under
-[harness](../harness/) with a real model (see [With harness](#with-harness)),
-and harness's own tests fire a trigger from a change homemcp pushes. See
-[Limits](#limits).
+2026-12-03), tested against its own stand-in, `homemcp-sim`, and never
+with a real hub, device, speaker or doorbell.** CI runs the unit tests and
+the smoke script on Linux and Windows on every push. On Linux the script's
+Zigbee2MQTT part runs against Mosquitto; CI's Windows machine has no
+Mosquitto, so there the Zigbee2MQTT path gets the unit tests only. On
+2026-12-16 the full `zig build test` (52 unit tests, 78 smoke
+checks) passed on macOS 15, Apple silicon, without Mosquitto: the script's
+Zigbee2MQTT checks were skipped there too, and a Zigbee2MQTT doorbell is
+covered by the unit tests only. The tests cover Home Assistant's REST and
+WebSocket APIs (`announce` against the stand-in's voice satellite and media
+player) and Zigbee2MQTT over MQTT; `MQTT_USER` and `MQTT_PASSWORD` are
+covered by unit tests against a stand-in broker of the tests' own (no smoke
+check uses a broker that asks for them), and https to Home Assistant by
+none. 0.1.0 passed on Linux and on Windows with Mosquitto, by hand. homemcp
+0.1.0 has also been run under [harness](../harness/) with a real model (see
+[With harness](#with-harness)), and harness's own tests fire a trigger from
+a change homemcp pushes. See [Limits](#limits).
 
 ## Quick start, without a home
 
@@ -98,8 +102,15 @@ person `home`.
 | `home_state` | Every device (or one): its state now, its room, what it is also called, and what may be done with it; and who is home. Only reads. |
 | `home_set` | One action on an ordinary device: a light (on, off, brightness, colour, colour temperature), switch, plug, thermostat, cover, fan, scene, speaker. |
 | `home_guarded` | One action on a guarded device: locks, alarms, valves, and anything else marked `guarded = yes`. It carries `_meta["anthropic/requiresUserInteraction"]: true` and `destructiveHint`, so clients that honour them ask a person every time. |
-| `home_wait` | Waits until a device's property changes or meets a condition (`open == yes`, `temperature > 21`, `lock == unlocked`), for at most `timeout_s` seconds (default 60, at most 300). Only reads. |
+| `home_wait` | Waits until a device's property changes or meets a condition (`open == yes`, `temperature > 21`, `lock == unlocked`), for at most `timeout_s` seconds (default 60, at most 300). Other calls are answered while it waits, and `notifications/cancelled` ends it. Only reads. |
 | `announce` | Says a short message aloud on the speakers that may (see Speakers): one by name, a room's, or every one. Offered when the home file has one. |
+
+What each tool declares of itself, for a client that decides by it:
+`home_state` and `home_wait` are reads (`readOnlyHint: true`). `home_set`
+and `announce` act: `readOnlyHint: false`, `destructiveHint: false` (what
+they do can be set back) and `openWorldHint: false` (only the home file's
+devices). `home_guarded` carries `destructiveHint: true` and the mark that
+asks a person every time.
 
 A device can be named by its name in the home file or by one of its
 aliases; case, spaces, `_` and a leading "the" don't matter. What the agent
@@ -236,14 +247,16 @@ text only: no < or > (no markup, no sound files)
   one that was playing already can't show it, and says so. An offline
   speaker gets nothing. The limits count on the machine's own clock,
   which setting the time never moves.
-- **On record:** each message is a line of the log (`"tool":"announce"`,
-  the speaker, the message, done, unconfirmed, refused or failed).
+- **On record:** each message is in the log (`"tool":"announce"`, the
+  speaker, the message): a line before it is sent, and one saying done,
+  unconfirmed, refused or failed.
 - **Listed:** the resource `home://speakers` (each speaker, its room and
   kind) and `check`'s "Speakers that may announce" line.
 
-It is not guarded: a message changes nothing that stays. A client should
-still decide when the house may speak (harness: only urgent things during
-quiet hours).
+It is not guarded: a message changes nothing that stays. It is declared as
+a tool that acts, not as a read, so a client that asks before such tools
+asks before the house speaks. A client should still decide when the house
+may speak (harness: only urgent things during quiet hours).
 
 ## Writing the home file: discover
 
@@ -303,7 +316,7 @@ mqtt = 127.0.0.1:1883          ; zigbee2mqtt: the broker
 base = zigbee2mqtt             ; zigbee2mqtt: its base topic
 url = http://127.0.0.1:8123    ; homeassistant: its address (http or https)
 tts = tts.piper                ; homeassistant: the text-to-speech a media player announces with
-log = actions.jsonl            ; optional: one line per call
+log = actions.jsonl            ; optional: every call on record
 
 [limits]                       ; the values the agent may choose
 temperature = 16 24            ; °C
@@ -372,6 +385,18 @@ Security), and `MQTT_USER` and `MQTT_PASSWORD` for the broker.
   always guarded, and `guarded = yes` adds any other device (the examples'
   garage door and the scene that locks the front door). They answer only to
   `home_guarded`.
+- **Reach a lock, an alarm, a valve or a scene under another kind.** Home
+  Assistant is asked for the service of the entity id's domain
+  (`lock.front_door` is a lock whatever the file calls it), so a home file
+  is refused when it is read, by `check` and at start, if a `lock.`,
+  `alarm_control_panel.`, `valve.` or `scene.` entity has another kind
+  than `lock`, `alarm`, `valve` or `scene` ("lock.front_door is a lock:
+  kind = lock (locks, alarms and valves are always guarded)"), or if a
+  `script.` or `automation.` entity may act without `guarded = yes`:
+  homemcp can't read what one sets, so it runs only through
+  `home_guarded`. With Zigbee2MQTT there are no domains and the kind in
+  the file is all homemcp has: a valve written there as `kind = switch` is
+  not guarded.
 - **Get round the guard with a scene.** Before a scene runs through
   `home_set`, homemcp reads which entities it sets; one that sets a lock, an
   alarm, a valve, a garage door or gate, or a guarded device is refused
@@ -385,10 +410,15 @@ Security), and `MQTT_USER` and `MQTT_PASSWORD` for the broker.
   reads the device back for up to 5 seconds. It says `done` only when the
   device reports the new state. Otherwise it answers "sent, but ... has not
   confirmed".
-- **Act off the record.** With `log =`, every `home_set` and `home_guarded`
-  call that names a device is one JSON line: what was asked, and whether it
-  was done, unconfirmed, refused or failed. Refusals are logged too, so an
-  attempt to unlock a door shows up:
+- **Act off the record.** With `log =`, every `home_set`, `home_guarded`
+  and `announce` call that names a device is on record as JSON lines: one
+  written before an action is sent (`"result":"sending"`), and one with
+  what came of it: done, unconfirmed, refused or failed. When the line
+  before can't be written (a full disk, a file that was taken away),
+  nothing is sent and the answer says so; when the line after can't be,
+  the answer says that it is not in the log. A log that can't be opened
+  stops homemcp at start. Refusals are logged too, so an attempt to unlock
+  a door shows up:
 
   ```json
   {"time":"2026-11-22T11:17:23Z","tool":"home_guarded","device":"front_door","id":"lock.front_door","action":"unlock","value":null,"result":"refused","message":"front_door may not unlock; it may: lock"}
@@ -503,7 +533,8 @@ zig build test                       # unit tests, then scripts/smoke.sh
 
 `scripts/smoke.sh` runs the binary over MCP against `homemcp-sim`, as Home
 Assistant, and as Zigbee2MQTT when `mosquitto` is installed. It needs
-python3, and runs under Git Bash on Windows. harness's smoke test runs
+python3 (without it the script is skipped, or fails when `CI` is set), and
+runs under Git Bash on Windows. harness's smoke test runs
 homemcp too when it is built here (or `HOMEMCP_BIN` says where): a trigger
 fired by a pushed change.
 
@@ -516,7 +547,11 @@ fired by a pushed change.
 - A resource holds a device's last change, not a history: two changes
   closer together than the client reads may read as one.
 - `home_state`, `home_wait` and the read-back after an action ask Home
-  Assistant over REST; `home_wait` checks twice a second.
+  Assistant over REST. Open waits are looked at together twice a second,
+  beside the requests, at most 16 at once. A wait is not looked at while
+  another call is being carried out (an action's read-back takes up to
+  5 s), and one still open when the client closes the connection is
+  dropped without an answer.
 - Presence only from Home Assistant's person entities.
 - `announce` only through Home Assistant; how often each speaker spoke is
   kept in memory, so a restart starts its counts again.

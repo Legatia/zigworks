@@ -310,14 +310,30 @@ What these showed:
   through the slow bridge to the Windows disk. With
   `PATH=/usr/bin:/bin` the same start to exit took about 20 ms, against
   about 230 ms. A Linux machine without such folders on `PATH` was not
-  measured.
+  measured. Later the search was made one pass: seven names were each
+  looked for in every folder in turn, about 1 ms a look there; now each
+  distinct folder is gone through once, on up to 8 threads
+  (`util.pathFolders`), and it finds what it found before. `harness
+  chat` with nothing to read, start to exit, ten times in a row: about
+  280 ms before and 140 ms after (21 ms with `PATH=/usr/bin:/bin`). The
+  table's 286 ms is from before. The rest would go only by not looking
+  in Windows's folders at all, which would no longer find a Linux
+  program kept there.
 - **Windows is slower where a process starts or a file is opened.**
   `harness version` takes 23 ms, a turn with a shell call 95 ms (the
   shell is a new process), reading 1,000 memory files
   104 ms (one run took 4.9 s, the 10,000-file one 50 s once: the
   maximum, likely the system's virus scanner at the files' first read).
-- `gate_decision` is 29 µs on Windows against 1 to 2 µs elsewhere. Why
-  was not looked into.
+- `gate_decision` is 29 µs on Windows against 1 to 2 µs elsewhere
+  because of two of the twelve calls. Timed one by one on Windows, the
+  shell, fetch, mcp, remember and search decisions take 0.2 to 2.1 µs
+  each, as elsewhere; `read_file notes/todo.md` takes about 170 µs and
+  `write_file notes/today.md` about 200 µs. Those two ask the system
+  for the path's real name, to see that no symbolic link leads out of
+  the workspace (`confined` in src/gate.zig), and that opens files,
+  which is what is slow on Windows. It is left as it is: the answer
+  must be the disk's at the moment of the decision, and 0.2 ms is
+  little beside the file tool's own work.
 
 What is still as found:
 

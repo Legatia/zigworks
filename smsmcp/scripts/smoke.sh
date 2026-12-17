@@ -40,6 +40,19 @@ printf '[contact mum]\nnumber = 600100200\n' >"$T/bad.ini"
 "$B" check "$T/bad.ini" --sim "$T/sim.ini" >"$T/bad" 2>&1
 rc=$?
 check "a wrong file says the line and why" '[ $rc -eq 1 ] && grep -q "line 2: a number is written with its country code" "$T/bad"'
+grep -v '^log = ' "$T/contacts.ini" >"$T/nolog.ini"
+"$B" "$T/nolog.ini" --sim "$T/sim.ini" </dev/null >"$T/nolog" 2>&1
+rc=$?
+check "a file without a log is not served: the limits are counted from it" '[ $rc -eq 1 ] && grep -q "nolog.ini: the file needs \[smsmcp\] log = FILE: the limits are counted from it, so that a restart does not reset them" "$T/nolog"'
+# refused when the file is read, before any phone is looked for; the two
+# variables keep even a mistake here away from the real Messages
+{
+	printf '[smsmcp]\nphone = messages\nlog = ownmac.log\n\n[contact mum]\nnumber = +48 600 100 200\n\n'
+	printf '[owner]\nnumber = +386 40 123 456\n'
+} >"$T/ownmac.ini"
+SMSMCP_MESSAGES_DB="$T/none.db" SMSMCP_OSASCRIPT="$T/no-osascript" "$B" "$T/ownmac.ini" </dev/null >"$T/ownmac" 2>&1
+rc=$?
+check "the owner's own phone is refused when the phone is this Mac's Messages" '[ $rc -eq 1 ] && grep -q "line 9: \[owner\] is not offered with phone = messages" "$T/ownmac" && [ ! -e "$T/ownmac.log" ]'
 
 {
 	printf '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
@@ -59,6 +72,8 @@ check "one answer per request" '[ "$(wc -l <"$T/out" | tr -d " ")" -eq 10 ]'
 check "what became of a text is asked of the phone" 'grep -q "plumber, sent just now: delivered" "$T/out"'
 check "the log keeps the phone.s name for a text, to ask again after a restart" 'grep -q "\"contact\":\"plumber\",\"result\":\"sent\",\"id\":\"s1\"" "$T/sms.log"'
 check "six tools, the guarded one asking a person" 'grep -q "\"name\":\"sms_guarded\".*requiresUserInteraction" "$T/out"'
+sed -n 's/.*\("name":"sms_send".*\)"name":"sms_guarded".*/\1/p' "$T/out" >"$T/send-tool"
+check "sms_send says that it is no read and that a text cannot be taken back, and is not marked to ask every time" 'grep -q "cannot be taken back.*\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"openWorldHint\":true}" "$T/send-tool" && ! grep -q "requiresUserInteraction" "$T/send-tool"'
 check "no number reaches the agent" '! grep -q "+48600100200\|+48601222333\|+48225550011" "$T/out"'
 check "a listed contact's text is shown" 'grep -q "mum, 2026-12-01 10:02: \\\\\"See you at 5\\\\\"" "$T/out"'
 check "a login code is hidden" 'grep -q "plumber, 2026-11-30 16:20: \[a login code or password: hidden\]" "$T/out"'
@@ -263,6 +278,12 @@ OSA
 fi
 
 if ! command -v python3 >/dev/null; then
+	# where a green run is taken as proof, a skip is a failure
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for the checks against the stand-in phone and the stand-in for signal-cli, and it is missing"
+		echo "# $n checks, and the rest not run"
+		exit 1
+	fi
 	echo "# python3 missing: the checks against the stand-in phone were skipped"
 	echo "# $n checks"
 	exit $fail
@@ -398,7 +419,7 @@ sed "s|^daemon = .*|daemon = 192.168.1.50:7583|" "$T/signal.ini" >"$T/saway.ini"
 "$B" check "$T/saway.ini" --sim "$T/sim.ini" >"$T/saway" 2>&1
 rc=$?
 check "Signal: a daemon on another machine is refused" '[ $rc -eq 1 ] && grep -q "line 5: daemon is signal-cli.s daemon on this machine, written 127.0.0.1:PORT; no other host is taken" "$T/saway"'
-printf '[signal]\ndaemon = 127.0.0.1:%s\n[contact anna]\nnumber = +48 604 555 666\nvia = signal\n' "$sport" >"$T/sonly.ini"
+printf '[smsmcp]\nlog = sonly.log\n[signal]\ndaemon = 127.0.0.1:%s\n[contact anna]\nnumber = +48 604 555 666\nvia = signal\n' "$sport" >"$T/sonly.ini"
 "$B" check "$T/sonly.ini" >"$T/sonly" 2>&1
 rc=$?
 check "Signal: a file whose contacts are all on Signal needs no phone" '[ $rc -eq 0 ] && grep -q "^1 contact, at most 20 texts a day. The phone: none; every contact is on Signal." "$T/sonly" && grep -q "^Signal: .* answers" "$T/sonly"'

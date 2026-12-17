@@ -14,10 +14,15 @@ Wayland wire protocol itself. Linux only (x86_64, arm64). On Windows it runs
 inside WSL2, on macOS inside a Linux VM or container; it does not control the
 host's own apps.
 
-**State: 0.1.0, an experiment.** The tests in this folder use a small test
-client that ships with it (`headdesk-testclient`). Real apps have each been
+**State: 0.2.0, an experiment.** [CHANGELOG.md](CHANGELOG.md) says what it
+has that the released 0.1.0 did not. The tests in this folder use a small
+test client that ships with it (`headdesk-testclient`). Real apps were each
 started by hand, see [Apps tried](#apps-tried): GTK 4, Qt 6, Chrome and
-Firefox drew correctly and opened a menu. See [Limits](#limits).
+Firefox drew correctly and opened a menu on 19 November 2026, on the code
+released as 0.1.0. The keyboard, clipboard, drag and drop, X11 and dma-buf
+code written since was tried by hand on 6 December 2026 with GTK, foot and
+X11 apps, and not with Qt, Chrome or Firefox. See
+[What was run when](#what-was-run-when) and [Limits](#limits).
 
 ## Using it from an agent
 
@@ -78,7 +83,16 @@ on the button, exactly the menu's rectangle.
 
 `NAME` is the desktop's name. Every answer is a line of `key=value` words
 (or a list of lines) and an exit code: 0 done, 1 not reached (a wait timed
-out), 2 a wrong command, 4 no such desktop.
+out), 2 a wrong command (a number that is not one included: `--timeout 5s`),
+4 no such desktop.
+
+A lone `--` ends the options: every argument after it is taken as it is, so
+a `TEXT`, `FIELD` or name may start with `--`
+(`headdesk find NAME --role button -- --force`,
+`headdesk fill NAME -- FIELD --text`, `headdesk copy NAME -- --x`). An
+option's own value is always taken as it is (`click NAME --name --force`).
+In `start` and `exec` the `--` comes before `CMD`. `type` and `key` have no
+options and take every word as it is: `type NAME --` types two dashes.
 
 | Command | |
 |---|---|
@@ -94,7 +108,7 @@ out), 2 a wrong command, 4 no such desktop.
 | `find NAME TEXT [--role ROLE]` | The things whose name (or text) holds `TEXT`, best fits first, each with the point to click. Exit 1 if there are none. |
 | `click NAME --name TEXT [--role ROLE] [--nth N]` | Clicks the one thing called `TEXT`. If several fit equally well it lists them and does nothing; `--role` narrows, `--nth` takes the Nth as `find` lists them. |
 | `press NAME TEXT [--role ROLE] [--nth N]` | Does what a click on it would, without the pointer (the app's own action). |
-| `fill NAME FIELD TEXT [--role ROLE] [--nth N]` | Puts `TEXT` into the field called `FIELD`: handed to the app as text. An app that refuses gets the field clicked, its content selected and the text typed. |
+| `fill NAME FIELD TEXT [--role ROLE] [--nth N]` | Puts `TEXT` into the field called `FIELD`: handed to the app as text (`filled ...`) when the field says it offers AT-SPI's EditableText. A field that does not say so is not asked, and one whose app refuses is left as it was: either gets clicked, its content selected and the text typed (`typed into ...`, with `(it does not offer EditableText)` in the first case). |
 | `click NAME X Y [--window N] [--button left\|right\|middle] [--double]` | Moves the pointer there and clicks. `X Y` are desktop pixels from the top left, or with `--window` pixels of that window. |
 | `move NAME X Y [--window N]` | Moves the pointer only. |
 | `scroll NAME STEPS` | Wheel notches down (negative: up) where the pointer is. |
@@ -110,7 +124,7 @@ out), 2 a wrong command, 4 no such desktop.
 | `thaw NAME` | Back to normal. |
 | `hash NAME` | A number for how the desktop looks now: the same picture, the same number. |
 | `log NAME [--since N]` | One numbered record of every input and every drawing, in order, with the area each drawing changed. |
-| `output NAME` | What the apps printed (stdout and stderr). |
+| `output NAME` | What the apps printed (stdout and stderr) since this desktop was started: `start` begins the file empty, so nothing of an earlier desktop of the same name is in it. Exit 4 once the desktop is gone. |
 | `record NAME DIR [--fps N]` | From now on, keeps a [recording](#recordings) in `DIR`: the log, every input, and a picture whenever the desktop changed (at most `N` a second, default 10). |
 | `record NAME --stop` | Ends the recording and writes its page. `kill` ends it too. |
 | `replay NAME DIR [--settle \| --frozen] [--speed X]` | Sends a recording's inputs to this desktop again, at the recorded times (`X` times as fast), or with `--settle` each one once the desktop has been quiet for 200 ms, or with `--frozen` on a [frozen desktop](#frozen-desktops), stepping until the apps are quiet after each. Then says whether the desktop ends up looking the same: `picture=same`, or `picture=differs` and exit 1. |
@@ -244,10 +258,15 @@ What to know:
   takes a moment (`--max`, default 1500 things for `tree`). It is read by
   the `headdesk` command itself, not by the desktop's process, so a slow app
   holds nothing else up.
-- headdesk asks each thing only about what it says it offers. Asked about
-  more, GTK 4.14 crashed.
-- The tests can't cover this (the test client does not describe itself);
-  everything above was done by hand, once.
+- headdesk asks each thing only about what it says it offers: its place
+  of a thing with Component, its text with Text, `press` with Action, and
+  `fill`'s direct way with EditableText. Asked about more, GTK 4.14 crashed.
+- The tests can't cover this (the test client does not describe itself):
+  they check how names are matched and that `tree`, `find`, `click --name`,
+  `press` and `fill` say "no accessibility bus" without one, and no more.
+  Everything above was done by hand, once, by 19 November 2026 (GTK 3 under
+  X on 6 December). `fill` has asked for EditableText before using it only
+  since 16 December 2026, and that has not been run with any app.
 
 ## Keyboard, clipboard, drag and drop
 
@@ -525,8 +544,9 @@ pictures were looked at.
 | wl-clipboard 2.2 (`wl-copy`, `wl-paste`) | | `wl-copy` then `paste`, and `copy` then `wl-paste`: the text, both ways. | |
 
 Also checked: the keymap headdesk sends for us (with spare keys), de, fr,
-si and de(nodeadkeys) compiles with libxkbcommon 1.6 (`xkbcli`, in the
-tests). Compared key by key with libxkbcommon's own compile of 13 layouts
+si and de(nodeadkeys) compiles with libxkbcommon 1.6 (`xkbcli`; the tests
+do this too where `xkbcli` is installed, and their last line says so where
+it is not). Compared key by key with libxkbcommon's own compile of 13 layouts
 (us, de, fr, si, gb, es, it, ru, ch, pl, de(nodeadkeys), se, cz), the main
 block is the same but for other names of the same keysym (`guillemot` and
 `guillemet`, `masculine` and `ordmasculine`), US's key between left Shift
@@ -561,6 +581,19 @@ shared memory.
 
 Not tried under X: Qt, Firefox and Chrome with `--ozone-platform=x11`, OpenGL
 apps, and the clipboard.
+
+### What was run when
+
+| When | Code | By hand | Not run |
+|---|---|---|---|
+| 19 November 2026 | what was released as 0.1.0 | GTK 4.14, Qt 6.4, Chrome 158, Firefox 160, Qt 5.15: each started and drew, and all but Qt 5.15 opened a menu; `tree`, `find`, `click --name`, `press`, `fill` as the table under [Names instead of pixels](#names-instead-of-pixels) says | |
+| 6 December 2026 | the keyboard as rewritten, clipboard, drag and drop, X11, dma-bufs | GTK 4.14, GTK 3.24, foot, wl-clipboard; under X xterm, xeyes, xclock, GTK 3.24 | Qt 6, Chrome, Firefox (not installed in that VM); a real GPU driver's dma-bufs |
+| 16 December 2026 (0.2.0) | `--` before text, `fill` asking for EditableText first, numbers checked, `output` | nothing: these were compiled for Linux and are run by the tests only | every real app; `fill` on GTK 4 and Chrome again |
+
+So Qt 6, Chrome and Firefox have not been started on the keyboard, clipboard
+or dma-buf code at all, and nothing has been started by hand on 0.2.0 as it
+is. A container (the first paragraph names one for macOS) has not been
+tried either: every run above was in WSL2 or a Lima VM.
 
 - **Boxes** are the namespaces above, set up by hand with system calls (no
   bubblewrap, no container runtime). A directory that has other file systems
@@ -621,6 +654,21 @@ zig build -Doptimize=ReleaseSafe      # zig-out/bin/headdesk and headdesk-testcl
 zig build test                        # unit tests, then scripts/smoke.sh with the test client
 ```
 
+On another system `zig build` stops with one line saying that headdesk needs
+Linux; `zig build -Dtarget=x86_64-linux-musl` (or `aarch64-linux-musl`)
+builds the Linux binaries there, and the tests can't run. The version is
+`build.zig.zon`'s.
+
+`scripts/smoke.sh` skips what the system can't do and ends with one line
+that counts the groups of checks it skipped and says why, so a run that
+passed shows what it did not check. For none to be skipped it needs:
+`xwayland` (the X11 checks), `libxkbcommon-tools` (`xkbcli`, which compiles
+the keymaps headdesk writes), `xkb-data` (the layouts for `--layout`), the
+`udmabuf` kernel module with `/dev/udmabuf` open to the user (a real
+dma-buf), and unprivileged user namespaces (the boxes; on Ubuntu 24.04
+`sysctl kernel.apparmor_restrict_unprivileged_userns=0`). The names of the
+packages are Ubuntu's.
+
 ## Layout
 
 | File | |
@@ -648,7 +696,8 @@ zig build test                        # unit tests, then scripts/smoke.sh with t
 | `src/testclient_x11.zig` | The test client's X11 mode (`--x11`) |
 | `scripts/smoke.sh` | The end-to-end test, run by `zig build test` |
 | `scripts/many.sh` | Starts N desktops and measures what they cost |
-| `HANDOFF.md`, `research/` | Where the project came from |
+| `CHANGELOG.md` | What each version has that the one before did not |
+| `HANDOFF.md`, `research/` | Where the project came from: the question it started with, and the reading done before any code |
 
 ## License
 

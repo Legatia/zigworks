@@ -1788,10 +1788,17 @@ test "imessage_messages_refusing_harness_turns_it_off_and_is_said" {
     try f.e.script(1, model.textReply("You will not see this."));
     try f.s.add(owner_phone, "hi", .{});
     try f.waitLog("\"event\":\"imessage not sent\",\"why\":\"MayNotControlMessages\"");
-    try t.expect(f.bridge.refused.load(.acquire));
-    // tried once (Automation is not given by trying again), kept for doctor
-    const st = try Io.Dir.cwd().readFileAlloc(t.io, f.bridge.automation_path, f.a, .unlimited);
+    // tried once (Automation is not given by trying again), kept for doctor;
+    // the file is written just after the log line this waited for
+    var st: []const u8 = "";
+    var waited: u32 = 0;
+    while (waited < 3000) : (waited += 20) {
+        st = Io.Dir.cwd().readFileAlloc(t.io, f.bridge.automation_path, f.a, .unlimited) catch "";
+        if (st.len > 0) break;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
     try t.expectEqualStrings("refused\n", st);
+    try t.expect(f.bridge.refused.load(.acquire));
     try t.expectEqual(1, std.mem.count(u8, try f.e.tmp.dir.readFileAlloc(t.io, "refused.count", f.a, .unlimited), "x"));
     // nothing more is read or sent
     try t.expectError(error.MayNotControlMessages, f.bridge.queueText(owner_phone, "anything"));

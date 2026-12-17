@@ -2,7 +2,7 @@
 const std = @import("std");
 const Fps = @import("markers.zig").Fps;
 
-pub const Command = enum { info, scan, sounds, speech, voice, transcribe, cut, trim, normalize, convert, declick, dehum, listen, help, version };
+pub const Command = enum { info, scan, sounds, speech, voice, voiceprint, match, transcribe, cut, trim, normalize, convert, declick, dehum, listen, help, version };
 
 pub const Request = struct {
     cmd: Command,
@@ -15,6 +15,7 @@ pub const Request = struct {
     min_pause_ms: u32 = 300,
     pause_ms: u32 = 500,
     pad_ms: u32 = 100,
+    pad_given: bool = false,
     from_s: ?f64 = null,
     to_s: ?f64 = null,
     lufs: f64 = -16,
@@ -52,6 +53,8 @@ pub const Request = struct {
     words: bool = false,
     /// listen: say what was said, too.
     text: bool = false,
+    /// voiceprint, match: only the band a telephone carries.
+    phone: bool = false,
 
     /// Every file named in `argv` (the same argv given to `parse`).
     pub fn files(_: Request, argv: []const []const u8) FileIterator {
@@ -61,7 +64,7 @@ pub const Request = struct {
     /// Several files: the measuring commands, without marker files.
     pub fn manyAllowed(r: Request) bool {
         const measuring = switch (r.cmd) {
-            .info, .scan, .sounds, .speech, .voice, .transcribe => true,
+            .info, .scan, .sounds, .speech, .voice, .voiceprint, .transcribe => true,
             else => false,
         };
         return measuring and r.markers == null and r.labels == null and r.cue == null and
@@ -111,7 +114,7 @@ pub const Diag = struct {
 
 pub const Error = error{Usage};
 
-const Flag = enum { out, json, min_pause, pause, pad, from, to, lufs, peak, rate, mono, bits, timeout, silence, max, input, markers, labels, cue, audition, edl, midi, subtitles, fps, edl_start, sounds, min_confidence, list, freq, lang, words, text };
+const Flag = enum { out, json, min_pause, pause, pad, from, to, lufs, peak, rate, mono, bits, timeout, silence, max, input, markers, labels, cue, audition, edl, midi, subtitles, fps, edl_start, sounds, min_confidence, list, freq, lang, words, text, phone };
 
 fn isMarkerFlag(f: Flag) bool {
     return switch (f) {
@@ -127,6 +130,7 @@ fn allowed(cmd: Command, f: Flag) bool {
         .sounds => f == .json or f == .min_confidence or f == .list or isMarkerFlag(f),
         .speech => f == .json or f == .min_pause or isMarkerFlag(f),
         .voice => f == .json or f == .min_pause,
+        .voiceprint, .match => f == .json or f == .phone,
         .transcribe => f == .json or f == .lang or f == .words or isMarkerFlag(f),
         .declick => f == .out or f == .json,
         .dehum => f == .out or f == .json or f == .freq,
@@ -156,7 +160,7 @@ fn allowed(cmd: Command, f: Flag) bool {
 
 fn takesValue(f: Flag) bool {
     return switch (f) {
-        .json, .mono, .sounds, .list, .words, .text => false,
+        .json, .mono, .sounds, .list, .words, .text, .phone => false,
         else => true,
     };
 }
@@ -260,6 +264,7 @@ pub fn parse(argv: []const []const u8, diag: *Diag) Error!Request {
             .list => r.list = true,
             .words => r.words = true,
             .text => r.text = true,
+            .phone => r.phone = true,
             .lang => {
                 if (!@import("transcript.zig").validLocale(value)) {
                     diag.set("--lang is a language and region, as en-US or en-GB", .{});
@@ -278,7 +283,10 @@ pub fn parse(argv: []const []const u8, diag: *Diag) Error!Request {
             },
             .min_pause => r.min_pause_ms = try int(u32, value, "min-pause", 10, 60_000, "milliseconds", diag),
             .pause => r.pause_ms = try int(u32, value, "pause", 50, 60_000, "milliseconds", diag),
-            .pad => r.pad_ms = try int(u32, value, "pad", 0, 10_000, "milliseconds", diag),
+            .pad => {
+                r.pad_ms = try int(u32, value, "pad", 0, 10_000, "milliseconds", diag);
+                r.pad_given = true;
+            },
             .silence => r.silence_ms = try int(u32, value, "silence", 100, 60_000, "milliseconds", diag),
             .rate => r.rate = try int(u32, value, "rate", 4000, 192_000, "Hz", diag),
             .bits => {
@@ -303,7 +311,7 @@ pub fn parse(argv: []const []const u8, diag: *Diag) Error!Request {
 
 fn check(r: *Request, diag: *Diag) Error!void {
     const needs_file = switch (r.cmd) {
-        .info, .scan, .speech, .voice, .transcribe, .cut, .trim, .normalize, .convert, .declick, .dehum => true,
+        .info, .scan, .speech, .voice, .voiceprint, .transcribe, .cut, .trim, .normalize, .convert, .declick, .dehum => true,
         .sounds => !r.list,
         else => false,
     };
@@ -311,7 +319,12 @@ fn check(r: *Request, diag: *Diag) Error!void {
         diag.set("{s}: which file? (headsound {s} FILE)", .{ @tagName(r.cmd), @tagName(r.cmd) });
         return error.Usage;
     }
-    if (r.file_count > 1 and !r.manyAllowed()) {
+    if (r.cmd == .match) {
+        if (r.file_count != 2) {
+            diag.set("match: which two files? (headsound match A B)", .{});
+            return error.Usage;
+        }
+    } else if (r.file_count > 1 and !r.manyAllowed()) {
         if (r.cmd == .listen) {
             diag.set("listen takes no file; to listen to a recording use --input FILE", .{});
         } else if (r.cmd == .help or r.cmd == .version or r.out != null or r.cmd == .cut or r.cmd == .trim or r.cmd == .normalize or r.cmd == .convert or r.cmd == .declick or r.cmd == .dehum) {
@@ -393,6 +406,10 @@ fn check(r: *Request, diag: *Diag) Error!void {
         diag.set("--to must be after --from", .{});
         return error.Usage;
     }
+    if (r.pad_given and (r.from_s != null or r.to_s != null)) {
+        diag.set("--pad goes with cutting the silence at the ends, not with --from or --to: they keep the span as given", .{});
+        return error.Usage;
+    }
     if (r.cmd == .convert and r.rate == null and !r.mono and r.bits == null) {
         diag.set("convert: nothing to change (--rate HZ, --mono, --bits 16|24)", .{});
         return error.Usage;
@@ -456,6 +473,16 @@ fn bad(argv: []const []const u8, want: []const u8) !void {
         std.debug.print("message '{s}' lacks '{s}'\n", .{ d.msg(), want });
         return error.TestUnexpectedResult;
     }
+}
+
+test "out_has_a_long_name_and_help_takes_no_json" {
+    // -o and --out are one option
+    try testing.expectEqualStrings("b.wav", (try ok(&.{ "cut", "a.wav", "--out", "b.wav" })).out.?);
+    try testing.expectEqualStrings("b.wav", (try ok(&.{ "cut", "a.wav", "--out=b.wav" })).out.?);
+    // scan takes --min-confidence, for --sounds
+    try testing.expectEqual(@as(f64, 0.8), (try ok(&.{ "scan", "a.wav", "--sounds", "--min-confidence", "0.8" })).min_confidence);
+    // what follows help is the topic, whatever it is
+    try testing.expectEqualStrings("--json", (try ok(&.{ "help", "--json" })).help_topic.?);
 }
 
 test "commands_and_files" {
@@ -558,7 +585,25 @@ test "transcribe_options" {
     try bad(&.{ "scan", "a.wav", "--words" }, "doesn't take --words");
 }
 
+test "a_voiceprint_takes_files_and_a_match_exactly_two" {
+    try testing.expect((try ok(&.{ "voiceprint", "a.wav", "--phone" })).phone);
+    try testing.expectEqual(@as(usize, 2), (try ok(&.{ "voiceprint", "a.wav", "b.wav" })).file_count);
+    const r = try ok(&.{ "match", "a.wav", "--json", "b.wav" });
+    try testing.expectEqualStrings("a.wav", r.file.?);
+    try testing.expectEqualStrings("b.wav", r.second_file);
+    try bad(&.{"voiceprint"}, "which file?");
+    try bad(&.{"match"}, "which two files?");
+    try bad(&.{ "match", "a.wav" }, "which two files?");
+    try bad(&.{ "match", "a.wav", "b.wav", "c.wav" }, "which two files?");
+    try bad(&.{ "match", "a.wav", "b.wav", "-o", "c.wav" }, "doesn't take --out");
+    try bad(&.{ "voice", "a.wav", "--phone" }, "doesn't take --phone");
+}
+
 test "options_that_would_be_ignored_are_refused" {
+    try bad(&.{ "trim", "a.wav", "-o", "b.wav", "--from", "1", "--pad", "50" }, "--pad goes with cutting the silence");
+    try bad(&.{ "trim", "a.wav", "-o", "b.wav", "--pad=0", "--to", "3" }, "not with --from or --to");
+    try testing.expectEqual(@as(u32, 50), (try ok(&.{ "trim", "a.wav", "-o", "b.wav", "--pad", "50" })).pad_ms);
+    try testing.expectEqual(@as(f64, 1), (try ok(&.{ "trim", "a.wav", "-o", "b.wav", "--from", "1" })).from_s.?);
     try bad(&.{ "listen", "--lang", "en-US" }, "only with --text");
     try bad(&.{ "scan", "a.wav", "--edl-start", "01:00:00:00" }, "only with --edl");
     try bad(&.{ "scan", "a.wav", "--edl", "m.edl", "--fps", "29.97", "--edl-start", "01:00:00;00" }, "HH:MM:SS:FF");

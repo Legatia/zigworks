@@ -37,6 +37,10 @@ pub const Desk = struct {
     frozen: bool = true,
     /// Start the app under dbus-run-session, so that it can describe itself.
     names: bool = true,
+    /// Start Xwayland first, for an app that speaks X11 (`headdesk start --x11`).
+    x11: bool = false,
+    /// The keyboard layout the apps get, an XKB name ("": headdesk's own, us).
+    layout: []const u8 = "",
     /// Where headdesk keeps its own recording ("": none), as the headdesk
     /// program sees it (inside the VM for backend vm).
     record: []const u8 = "",
@@ -92,6 +96,12 @@ pub const Config = struct {
 
     pub fn anyAct(c: *const Config) bool {
         for (c.desks) |d| if (d.act) return true;
+        return false;
+    }
+
+    /// Whether this Mac's own screen may be acted on: live sessions are there.
+    pub fn anyMacAct(c: *const Config) bool {
+        for (c.desks) |d| if (d.act and d.backend == .mac) return true;
         return false;
     }
 };
@@ -169,6 +179,11 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
             d.frozen = yesNo(e.value) orelse return fail(diag, e.line, "frozen is yes or no");
         } else if (eql(e.key, "names")) {
             d.names = yesNo(e.value) orelse return fail(diag, e.line, "names is yes or no");
+        } else if (eql(e.key, "x11")) {
+            d.x11 = yesNo(e.value) orelse return fail(diag, e.line, "x11 is yes or no");
+        } else if (eql(e.key, "layout")) {
+            if (!layoutName(e.value)) return fail(diag, e.line, "layout is an XKB layout name, such as us, de or de(nodeadkeys)");
+            d.layout = e.value;
         } else if (eql(e.key, "record")) {
             if (e.value.len == 0 or e.value[0] != '/') return fail(diag, e.line, "record is a folder, written from the root (/...)");
             d.record = e.value;
@@ -203,6 +218,9 @@ pub fn parse(a: Allocator, body: []const u8, diag: *Diag) !Config {
         if (d.backend == .mac and d.app.len > 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is this Mac's own screen: deskmcp starts no app there", .{d.name}));
         if (d.backend == .mac and d.record.len > 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s} is this Mac's own screen: headsight keeps no recording", .{d.name}));
         if (d.record.len > 0 and d.app.len == 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s}: record is for a desktop deskmcp starts (app =)", .{d.name}));
+        // headdesk takes both when it starts a desktop, and not after
+        if (d.x11 and d.app.len == 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s}: x11 is for a desktop deskmcp starts (app =)", .{d.name}));
+        if (d.layout.len > 0 and d.app.len == 0) return fail(diag, line, try std.fmt.allocPrint(a, "{s}: layout is for a desktop deskmcp starts (app =)", .{d.name}));
     }
     if (desks.items.len == 0) return fail(diag, 0, "the file lists no desk");
     cfg.desks = desks.items;
@@ -256,6 +274,13 @@ fn headdeskName(s: []const u8) bool {
     return true;
 }
 
+/// An XKB layout as headdesk's --layout takes it: us, de, de(nodeadkeys).
+fn layoutName(s: []const u8) bool {
+    if (s.len == 0 or s.len > 40 or !std.ascii.isAlphabetic(s[0])) return false;
+    for (s) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '(' or c == ')')) return false;
+    return true;
+}
+
 fn eql(x: []const u8, y: []const u8) bool {
     return std.mem.eql(u8, x, y);
 }
@@ -281,6 +306,8 @@ pub const example =
     \\backend = vm
     \\vm = zigtest
     \\app = xterm
+    \\x11 = yes
+    \\layout = de(nodeadkeys)
     \\network = no
     \\program = /opt/headdesk/bin/headdesk
     \\
@@ -310,6 +337,10 @@ test "the_example_reads_as_three_desks" {
     const work = c.desk("work").?;
     try testing.expect(!work.act);
     try testing.expect(!work.network);
+    // xterm speaks X11: the desktop is started with Xwayland
+    try testing.expect(work.x11 and !gtk.x11);
+    try testing.expectEqualStrings("de(nodeadkeys)", work.layout);
+    try testing.expectEqualStrings("", gtk.layout);
     try testing.expectEqualStrings("zigtest", work.vm);
     try testing.expectEqualStrings("/opt/headdesk/bin/headdesk", work.prog());
     const mine = c.desk("mine").?;
@@ -365,4 +396,9 @@ test "a_wrong_file_says_where_and_why" {
     try expectBad("[deskmcp]\nshell = yes\n", 2, "no key called shell");
     try expectBad("[hosts]\nx = y\n", 1, "sections are");
     try expectBad("[desk a]\nbox = a/b\n", 2, "a box is named");
+    try expectBad("[desk a]\napp = xterm\nx11 = maybe\n", 3, "x11 is yes or no");
+    try expectBad("[desk a]\nx11 = yes\n", 1, "x11 is for a desktop deskmcp starts");
+    try expectBad("[desk a]\nbackend = mac\nlayout = de\n", 1, "layout is for a desktop deskmcp starts");
+    try expectBad("[desk a]\napp = xterm\nlayout = --x11\n", 3, "layout is an XKB layout name");
+    try expectBad("[desk a]\napp = xterm\nlayout = de us\n", 3, "layout is an XKB layout name");
 }

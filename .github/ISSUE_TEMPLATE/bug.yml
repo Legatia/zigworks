@@ -52,8 +52,10 @@ body:
     attributes:
       label: Report file (harness)
       description: >
-        `harness report` writes one file with the version, your settings, the
-        log's last 200 lines and `harness doctor`'s lines, stored secrets
-        masked. The log holds what was said in conversations that are not
-        private: read the file and take out what you would rather not share
+        `harness report` writes one file with the version, the data folder's
+        path, your settings files whole, the log's last 200 lines and `harness
+        doctor`'s lines, stored secrets masked. The log holds what was said in
+        conversations that are not private, and the settings hold what you
+        wrote in them (numbers, addresses, names). CONTRIBUTING.md lists
+        everything: read the file and take out what you would rather not share
         before you attach it.

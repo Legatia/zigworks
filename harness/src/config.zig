@@ -12,12 +12,13 @@ const triggers = @import("triggers.zig");
 const alerts = @import("alerts.zig");
 const route = @import("route.zig");
 const ini = @import("ini.zig");
+const talkkey = @import("talkkey.zig");
 
 pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp, BadIMessage, IMessageNotMac };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp, BadIMessage, IMessageNotMac, BadPhone };
 
 pub const Config = struct {
     model: Model = .{},
@@ -41,6 +42,7 @@ pub const Config = struct {
     mail: Mail = .{},
     whatsapp: WhatsApp = .{},
     imessage: IMessage = .{},
+    phone: Phone = .{},
     desk: Desk = .{},
     proxy: Proxy = .{},
     /// The `[client NAME]` sections, in the order their names first
@@ -175,6 +177,23 @@ pub const Config = struct {
         /// "URL MODEL": an OpenAI-compatible /v1/embeddings service whose
         /// vectors help rank the items; "" (or off): none is called.
         embeddings: []const u8 = "",
+        /// A fact the agent replaces as changed (true then, no longer)
+        /// keeps what it said before, with the day, in its item.
+        history: bool = false,
+        /// The model is told to read its memory, and to recall, before it
+        /// answers about the owner: for models that don't by themselves.
+        read_first: bool = false,
+        /// Whether memory follows the conversation's matters: off (every
+        /// item counts whatever is talked about); prefer (with a matter
+        /// in front, items saved on other matters are not in the prompt,
+        /// and recall finds them); apart (recall does not find them
+        /// either).
+        by_matter: ByMatter = .off,
+        /// Every so many days the agent goes over its memory and proposes
+        /// changes for the owner to accept (memreview.zig); 0: only on
+        /// /memory review.
+        review_days: u32 = 0,
+        pub const ByMatter = enum { off, prefer, apart };
     };
     /// Helpers started with `delegate`.
     pub const Agents = struct {
@@ -247,6 +266,16 @@ pub const Config = struct {
         turn_mb: u32 = 20,
         /// pdftotext, for a PDF's text; empty: harness's own reader.
         pdftotext: []const u8 = "",
+        /// The program that reads the text in pictures (ocr.zig): empty:
+        /// headsight on macOS or tesseract, where found; a path: that
+        /// program; `off`: none.
+        ocr: []const u8 = "",
+        /// tesseract's language (`eng`, `pol+eng`), or for Windows's own
+        /// recognition a language tag (`pl`); empty: the program's default.
+        ocr_lang: []const u8 = "",
+        /// pdftoppm, for a scanned page whose picture is not a JPEG;
+        /// empty: such pages are not read.
+        pdftoppm: []const u8 = "",
     };
     /// The app server (gap 8): apps shown in your browser.
     pub const Apps = struct {
@@ -403,6 +432,59 @@ pub const Config = struct {
         app_secret: []const u8 = "whatsapp-app-secret",
         verify_token: []const u8 = "whatsapp-verify",
     };
+    /// The owner's phone, rung through Twilio when an urgent alert's
+    /// `escalate` comes to its `call` step (docs/phone.md). The auth token
+    /// is stored with `harness secret add`.
+    pub const Phone = struct {
+        /// The Twilio account's id (AC and 32 hex digits); "": no calls.
+        account: []const u8 = "",
+        /// The stored secret's name: the account's auth token.
+        token: []const u8 = "twilio",
+        /// The Twilio number calls come from, and the owner's own number
+        /// they go to: + and digits. No other number is ever called,
+        /// unless `try_calls` is on.
+        from: []const u8 = "",
+        owner: []const u8 = "",
+        /// The public address Twilio dials for a call's WebSocket:
+        /// wss://HOST/PATH, the owner's tunnel or reverse proxy in front
+        /// of `listen`.
+        url: []const u8 = "",
+        /// Where the call's WebSocket listens (`parseListen`'s rules).
+        listen: []const u8 = "127.0.0.1:8772",
+        /// The language spoken and heard, as Twilio takes it (en-US, pl-PL).
+        language: []const u8 = "en-US",
+        /// How long the phone rings, 10 to 60 s, and how long a call may
+        /// last, 30 to 600 s.
+        ring_seconds: u32 = 30,
+        max_seconds: u32 = 120,
+        /// Twilio's API.
+        api: []const u8 = "https://api.twilio.com",
+        /// Calls to the Twilio number are answered: a caller leaves a
+        /// message, and one who keys the PIN talks to the agent as a voice
+        /// in the house does. Off: only calls harness placed are served.
+        dial_in: bool = false,
+        /// The stored secrets' names: the key the number's TwiML carries,
+        /// and the PIN (6 to 8 digits; not stored: messages only).
+        dial_key: []const u8 = "twilio-dial-in",
+        pin: []const u8 = "phone-pin",
+        /// The longest a call to harness may last, 30 to 900 s.
+        dial_seconds: u32 = 300,
+        /// Try calls: a page at the calls' address with /try added rings
+        /// the number typed there, for whoever gives the code. For a home
+        /// made up for showing harness, never the owner's own: whoever is
+        /// rung talks to the agent as a guest. Off: only `owner` is rung.
+        try_calls: bool = false,
+        /// The stored secret's name: the code the page asks for.
+        try_code: []const u8 = "phone-try",
+        /// The numbers that may be rung begin with one of these (`+1, +48`).
+        try_prefixes: []const u8 = "+1",
+        /// Try calls placed a day at most, 1 to 200, and the longest one
+        /// may last, 30 to 600 s.
+        try_per_day: u32 = 20,
+        try_seconds: u32 = 180,
+        /// The practice alert a try call opens with.
+        try_alert: []const u8 = "Water under the kitchen sink.",
+    };
     /// iMessage, through this Mac's own Messages app (docs/imessage.md):
     /// its database is read, and Messages is told to send. macOS only.
     pub const IMessage = struct {
@@ -453,6 +535,9 @@ pub const Config = struct {
         /// The avatar: large above the chat, or small in the window's
         /// lower right corner, the chat taking the room.
         avatar_size: Size = .large,
+        /// The key held to talk in a live session, for the whole system
+        /// (the Mac desk app; talkkey.zig).
+        hold_to_talk: []const u8 = talkkey.default,
 
         pub const Theme = enum { system, bright, dark };
         pub const Size = enum { large, small };
@@ -1214,13 +1299,17 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     for ([_][]const u8{ md.ytdlp, md.gallerydl, md.ffmpeg, md.cookies }) |p| if (p.len > 0 and p[0] == '-') return error.BadMedia;
     const dc = cfg.documents;
     if (!mediaDir(dc.dir) or dc.max_mb < 1 or dc.max_mb > 20 or dc.turn_mb < 1 or dc.turn_mb > 24) return error.BadDocuments;
-    if (dc.pdftotext.len > 0 and dc.pdftotext[0] == '-') return error.BadDocuments;
+    for ([_][]const u8{ dc.pdftotext, dc.pdftoppm, dc.ocr }) |p| if (p.len > 0 and p[0] == '-') return error.BadDocuments;
+    if (dc.ocr_lang.len > 32) return error.BadDocuments;
+    for (dc.ocr_lang, 0..) |ch, i| if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '_' and !(ch == '-' and i > 0)) return error.BadDocuments;
     if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
     if (!validIMessage(cfg.imessage)) return error.BadIMessage;
+    if (!validPhone(cfg.phone)) return error.BadPhone;
     // Messages and its database are on a Mac only
     if (cfg.imessage.on and builtin.os.tag != .macos) return error.IMessageNotMac;
     const dk = cfg.desk;
     if (!avatarName(dk.avatar)) return error.BadDesk;
+    if (talkkey.parse(dk.hold_to_talk) == null) return error.BadDesk;
     if (!std.mem.eql(u8, dk.speak, "off") and !std.mem.eql(u8, dk.speak, "browser")) {
         const kind = speakApi(cfg, dk.speak) orelse return error.BadDesk;
         // OpenAI's names, as harness init wrote them until 2026-11-25:
@@ -1292,6 +1381,55 @@ fn validWhatsApp(w: Config.WhatsApp) bool {
     if (!std.mem.startsWith(u8, w.api, "https://") and !std.mem.startsWith(u8, w.api, "http://")) return false;
     if (std.mem.indexOfAny(u8, w.api, " ?#@\r\n") != null) return false;
     return secretName(w.token) and secretName(w.app_secret) and secretName(w.verify_token);
+}
+
+/// A phone number as Twilio takes it: + and 8 to 15 digits, no spaces.
+pub fn e164(text: []const u8) bool {
+    if (text.len < 9 or text.len > 16 or text[0] != '+' or text[1] == '0') return false;
+    for (text[1..]) |ch| if (!std.ascii.isDigit(ch)) return false;
+    return true;
+}
+
+/// The path of a `wss://HOST/PATH` address; null when it isn't one.
+pub fn wssPath(url: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, url, "wss://") or url.len > 200) return null;
+    const rest = url["wss://".len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+    if (slash == 0) return null;
+    for (rest[0..slash]) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '-' or ch == ':')) return null;
+    const path = rest[slash..];
+    if (path.len < 2 or path.len > 64 or std.mem.indexOf(u8, path, "..") != null) return null;
+    for (path) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '/' or ch == '-' or ch == '_' or ch == '.')) return null;
+    return path;
+}
+
+/// `[phone]`: off (no account) with its other lines well formed, or on
+/// with the account's id, both numbers (two different ones) and the
+/// public address.
+fn validPhone(p: Config.Phone) bool {
+    if (p.account.len > 0) {
+        if (p.account.len != 34 or !std.mem.startsWith(u8, p.account, "AC")) return false;
+        for (p.account[2..]) |ch| if (!std.ascii.isHex(ch)) return false;
+        if (!e164(p.from) or !e164(p.owner) or std.mem.eql(u8, p.from, p.owner)) return false;
+        if (wssPath(p.url) == null) return false;
+    }
+    if (p.from.len > 0 and !e164(p.from)) return false;
+    if (p.owner.len > 0 and !e164(p.owner)) return false;
+    if (p.url.len > 0 and wssPath(p.url) == null) return false;
+    if (parseListen(p.listen) == null) return false;
+    if (p.language.len < 2 or p.language.len > 12) return false;
+    for (p.language) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-')) return false;
+    if (p.ring_seconds < 10 or p.ring_seconds > 60 or p.max_seconds < 30 or p.max_seconds > 600) return false;
+    if (p.dial_seconds < 30 or p.dial_seconds > 900 or !secretName(p.dial_key) or !secretName(p.pin)) return false;
+    // calls are answered where calls are served: the account's settings
+    if (p.dial_in and p.account.len == 0) return false;
+    if (p.try_calls and p.account.len == 0) return false;
+    if (!secretName(p.try_code) or !@import("ring.zig").validPrefixes(p.try_prefixes)) return false;
+    if (p.try_per_day < 1 or p.try_per_day > 200 or p.try_seconds < 30 or p.try_seconds > 600) return false;
+    if (p.try_alert.len == 0 or p.try_alert.len > 200 or std.mem.indexOfAny(u8, p.try_alert, "\r\n<>") != null) return false;
+    if (!std.mem.startsWith(u8, p.api, "https://") and !std.mem.startsWith(u8, p.api, "http://")) return false;
+    if (std.mem.indexOfAny(u8, p.api, " ?#@\r\n") != null) return false;
+    return secretName(p.token);
 }
 
 /// The most handles `[imessage] owner` and `members` each name.
@@ -1508,7 +1646,7 @@ pub const starters = [_]Starter{
     .{ .label = "omnigate", .provider = "omnigate", .model = "claude-sonnet", .worker_model = "claude-haiku", .memory_model = "claude-haiku" },
     // Venice's own "private" models, which keep no prompt by Venice's
     // word; its other models are third parties' (docs/models.md)
-    .{ .label = "Venice", .provider = "venice", .model = "deepseek-v4-1-flash-1017", .worker_model = "deepseek-v4-1-flash-1017", .memory_model = "mistral-small-3-2-24b-instruct", .env_key = "VENICE_API_KEY", .key_page = "https://venice.ai/settings/api" },
+    .{ .label = "Venice", .provider = "venice", .model = "deepseek-v4-1-flash-1017", .worker_model = "mistral-small-3-2-24b-instruct", .memory_model = "mistral-small-3-2-24b-instruct", .env_key = "VENICE_API_KEY", .key_page = "https://venice.ai/settings/api" },
 };
 
 /// The `[provider local]` init writes for Ollama.
@@ -1577,12 +1715,13 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.SpeechOnlyModel => "api = gemini is for speech only for now ([desk] speak); a model needs a provider with api = anthropic or openai",
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
-        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext is a path (not starting with -)",
+        error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext, pdftoppm and ocr are paths (not starting with -; ocr may be off); ocr_lang = tesseract's language names with + between them (eng, pol+eng), or for Windows's own recognition a language tag (pl, en-US)",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
+        error.BadPhone => "[phone] account = the Twilio account's id (AC and 32 hex digits), or not set (off); from = your Twilio number and owner = your own number, each like +15550100001 with no spaces (both, and not the same, when it is on); url = the public address Twilio dials, like wss://calls.example.com/phone; listen = an IP address of this machine and a port, like 127.0.0.1:8772; language = like en-US or pl-PL; ring_seconds = 10 to 60; max_seconds = 30 to 600; api = http(s)://...; dial_in = on or off (on needs the account's lines); dial_seconds = 30 to 900; try_calls = on or off (on needs the account's lines); try_prefixes = like +1, +48 (one to eight); try_per_day = 1 to 200; try_seconds = 30 to 600; try_alert = one line of up to 200 letters, no < or >; token, dial_key, pin and try_code = stored secrets' names (a-z, 0-9, - and _)",
         error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
-        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default)",
+        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default); hold_to_talk = modifiers (control, option, shift, command) and one key (space, or f1 to f19) with + between them, like control+option+space",
         else => null,
     };
 }
@@ -1825,7 +1964,7 @@ fn setField(sec: anytype, l: Line) Error!void {
                 },
                 u32 => @field(sec.*, fname) = std.fmt.parseInt(u32, l.value, 10) catch return error.BadConfig,
                 bool => @field(sec.*, fname) = parseBool(l.value) orelse return error.BadConfig,
-                Config.Desk.Theme, Config.Desk.Size => @field(sec.*, fname) = std.meta.stringToEnum(ftype, l.value) orelse return error.BadConfig,
+                Config.Desk.Theme, Config.Desk.Size, Config.Memory.ByMatter => @field(sec.*, fname) = std.meta.stringToEnum(ftype, l.value) orelse return error.BadConfig,
                 else => @compileError("no parser for " ++ @typeName(ftype)),
             }
             return;
@@ -2111,6 +2250,10 @@ pub const defaults_ini =
     \\[memory]
     \\max_bytes = 8000                   ; memory items in every prompt, at most: those the message is about first, then the most recently touched (lessons come on top)
     \\; embeddings = URL MODEL            ; an OpenAI-compatible /v1/embeddings service whose vectors help rank the items (off unless set)
+    \\; by_matter = prefer                ; with a matter in front, items saved on other matters stay out of the prompt (recall finds them); apart: recall does not either
+    \\; review_days = 14                  ; every 14 days the agent goes over its memory against the log and proposes changes; you accept each (/memory proposals)
+    \\; read_first = on                   ; tell the model to read its memory and recall before answering about you (for smaller models; the large ones do)
+    \\; history = on                      ; a fact that changed keeps what it said before, with the day, in its item (off: the old text is gone; /forget drops both)
     \\
     \\[agents]                            ; helpers started with delegate
     \\parallel = 4                        ; most running at once
@@ -2140,6 +2283,9 @@ pub const defaults_ini =
     \\max_mb = 10                         ; per PDF shown to the model, 1 to 20
     \\turn_mb = 20                        ; files shown in one turn, 1 to 24
     \\; pdftotext = /opt/homebrew/bin/pdftotext ; a PDF's text for a model that takes no PDFs; default: harness's own reader
+    \\; ocr = off                         ; the program that reads text in pictures: default headsight (macOS), tesseract where found, else Windows's own; a path; off
+    \\; ocr_lang = pol+eng                ; tesseract's language (default: its own, eng); for Windows's own a tag such as pl (default: your languages)
+    \\; pdftoppm = /opt/homebrew/bin/pdftoppm ; renders a scanned page whose picture is not a JPEG; default: such pages are not read
     \\
     \\[apps]                              ; apps in your browser, on this machine only
     \\on = on
@@ -2180,6 +2326,7 @@ pub const defaults_ini =
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)
     \\; theme = system                    ; the window's colours: system, bright or dark
     \\; avatar_size = large               ; large above the chat, or small in the lower right corner
+    \\; hold_to_talk = control+option+space ; the Mac desk app: held to talk in a live session; modifiers and space or f1 to f19
     \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound
@@ -2217,6 +2364,23 @@ pub const defaults_ini =
     \\; path = /whatsapp
     \\; version = v27.0                     ; the Graph API's
     \\
+    \\[phone]                             ; your phone rung for an urgent alert nobody answers, through Twilio (docs/phone.md)
+    \\; account = AC...                     ; the Twilio account's id (AC and 32 hex digits); not set: off. Its auth token: harness secret add twilio
+    \\; from = +15550100002                 ; your Twilio number
+    \\; owner = +15550100001                ; your own number: no other is ever called (unless try_calls is on)
+    \\; url = wss://calls.example.com/phone ; the public address Twilio dials: your tunnel or reverse proxy, in front of listen
+    \\; listen = 127.0.0.1:8772            ; where a call's WebSocket listens (default: this machine only, port 8772)
+    \\; language = en-US                    ; spoken and heard (pl-PL)
+    \\; ring_seconds = 30                   ; how long it rings
+    \\; max_seconds = 120                   ; a call's longest
+    \\; dial_in = on                        ; calls to your Twilio number are answered: a message is taken; with the PIN (harness secret add phone-pin) the agent answers
+    \\; dial_seconds = 300                  ; the longest a call to harness may last
+    \\; try_calls = on                      ; for a made-up home only: a page at url's address with /try rings the number typed there, for whoever has the code (harness secret add phone-try)
+    \\; try_prefixes = +1                   ; the numbers that may be rung begin with one of these
+    \\; try_per_day = 20                    ; try calls a day at most
+    \\; try_seconds = 180                   ; a try call's longest
+    \\; try_alert = Water under the kitchen sink. ; the practice alert a try call opens with
+    \\
     \\[imessage]                          ; iMessage through this Mac's Messages app, macOS only (docs/imessage.md)
     \\; on = yes                           ; needs an Apple ID of harness's own signed in to Messages, Full Disk Access and Automation
     \\; owner = +15550100001, owner@example.com ; your own handles: no other is answered
@@ -2242,8 +2406,9 @@ pub const rules_example =
     \\# (.git/config, .npmrc: programs read those as settings) ask; read_file
     \\# outside the workspace asks (allow read_file ~/Downloads/* lets those
     \\# through); fetch and browse read unasked, but once the run read outside
-    \\# text an address with a path or query asks; money tools are asked every
-    \\# time, whatever the rules; household asks for a medicine's reminders
+    \\# text, or any text you did not type, every page read asks (its address
+    \\# could carry what was read); money tools are asked every time,
+    \\# whatever the rules; household asks for a medicine's reminders
     \\# every time, whatever the rules (meds_add, meds_remove: they write a
     \\# workflow and its schedules); the others are allowed.
     \\# send (a post) to a conversation others read is asked every time
@@ -2331,7 +2496,9 @@ test "venice_is_an_init_choice_with_its_key_page_and_variable_and_private_models
     // Venice's own models (no prompt kept), with tools; none of the
     // third-party ones Venice passes on
     try t.expectEqualStrings("deepseek-v4-1-flash-1017", s.model);
-    try t.expectEqualStrings("deepseek-v4-1-flash-1017", s.worker_model);
+    // the smaller one for helpers and memory, as the desk app's Set up
+    // writes (desk-app/src/setup.zig) and docs/models.md says
+    try t.expectEqualStrings("mistral-small-3-2-24b-instruct", s.worker_model);
     try t.expectEqualStrings("mistral-small-3-2-24b-instruct", s.memory_model);
     // after the earlier choices, so their numbers in init's question stay
     try t.expectEqualStrings("venice", starters[starters.len - 1].provider);
@@ -2388,8 +2555,9 @@ test "config_defaults_when_empty" {
     // no omnigate address until the owner sets one: a default could hand the key to whatever listens there
     try t.expectEqualStrings("", c.model.url);
     try t.expectEqualStrings("", (try parse(arena.allocator(), "[model]\nurl =\n")).model.url);
-    // (the one 127.0.0.1 is WhatsApp's webhook's own default, where it listens)
-    try t.expectEqual(1, std.mem.count(u8, defaults_ini, "127.0.0.1"));
+    // (the two 127.0.0.1 are where WhatsApp's webhook and a phone call's socket listen by default)
+    try t.expectEqual(2, std.mem.count(u8, defaults_ini, "127.0.0.1"));
+    try t.expect(std.mem.indexOf(u8, defaults_ini, "; listen = 127.0.0.1:8772 ") != null);
     try t.expect(std.mem.indexOf(u8, defaults_ini, "; listen = 127.0.0.1:8771 ") != null);
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[model]\nmodel =\n"));
     try t.expectError(error.BadConfig, parse(arena.allocator(), "[search]\nurl =\n"));
@@ -2793,6 +2961,15 @@ test "documents_section_and_a_providers_files_are_read_and_checked" {
     const c = try parse(a, "[documents]\ndir = case/papers\nmax_mb = 20\nturn_mb = 1\npdftotext = /opt/bin/pdftotext\n");
     try t.expectEqualStrings("case/papers", c.documents.dir);
     try t.expectEqualStrings("/opt/bin/pdftotext", c.documents.pdftotext);
+    // the program that reads pictures: found unless set or off
+    try t.expectEqualStrings("", d.documents.ocr);
+    const o = try parse(a, "[documents]\nocr = off\nocr_lang = pol+eng\npdftoppm = /opt/bin/pdftoppm\n");
+    try t.expectEqualStrings("off", o.documents.ocr);
+    try t.expectEqualStrings("pol+eng", o.documents.ocr_lang);
+    try t.expectEqualStrings("/opt/bin/pdftoppm", o.documents.pdftoppm);
+    try t.expectEqualStrings("en-US", (try parse(a, "[documents]\nocr_lang = en-US\n")).documents.ocr_lang);
+    for ([_][]const u8{ "[documents]\nocr = -x\n", "[documents]\npdftoppm = -r\n", "[documents]\nocr_lang = eng -c x\n", "[documents]\nocr_lang = ../x\n", "[documents]\nocr_lang = -l\n" }) |bad|
+        try t.expectError(error.BadDocuments, parse(a, bad));
     for ([_][]const u8{ "[documents]\nmax_mb = 21\n", "[documents]\nturn_mb = 0\n", "[documents]\ndir = ../x\n", "[documents]\npdftotext = -x\n" }) |bad|
         try t.expectError(error.BadDocuments, parse(a, bad));
     const p = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nauth = none\nfiles = none\n");
@@ -3006,7 +3183,16 @@ test "desk_section_reads_and_checks" {
         "[provider proxy]\napi = anthropic\nurl = https://p.example.com/v1\n[desk]\nspeak = proxy\n",
         "[desk]\navatar = Bad Name\n",
         "[desk]\navatar = ../x\n",
+        // the talk key: a modifier and a key that sits the same on every keyboard
+        "[desk]\nhold_to_talk = space\n",
+        "[desk]\nhold_to_talk = control+a\n",
+        "[desk]\nhold_to_talk = control+option\n",
     }) |text| try t.expectError(error.BadDesk, parse(a, text));
+    try t.expectEqualStrings("control+option+space", d.desk.hold_to_talk);
+    // its name is not one harness takes for the place of a secret (a
+    // setup file would leave it out)
+    try t.expect(!ini.secretKey("hold_to_talk"));
+    try t.expectEqualStrings("cmd+shift+f5", (try parse(a, "[desk]\nhold_to_talk = cmd+shift+f5\n")).desk.hold_to_talk);
     // an empty value is any section's error
     try t.expectError(error.BadConfig, parse(a, "[desk]\navatar = \n"));
     try t.expect(reason(error.BadDesk) != null);
@@ -3334,6 +3520,68 @@ test "voice_agent_settings_read_and_checked" {
     }
     const why = (try @import("core.zig").parseProblem(a, "config.ini", "[voice_agent]\nlisten = 0.0.0.0:8765\n", parse)).?;
     try t.expect(std.mem.indexOf(u8, why, "an IP address of this machine and a port") != null);
+}
+
+/// 32 hex digits, for a made-up Twilio account id in the tests.
+const hex32 = "0123456789abcdef" ++ "0123456789abcdef";
+
+test "phone_settings_read_and_checked" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // off until an account is named
+    const d = try parse(a, "");
+    try t.expectEqualStrings("", d.phone.account);
+    try t.expectEqualStrings("twilio", d.phone.token);
+    try t.expectEqualStrings("127.0.0.1:8772", d.phone.listen);
+    try t.expectEqual(30, d.phone.ring_seconds);
+    try t.expectEqual(120, d.phone.max_seconds);
+    try t.expectEqualDeep(d.phone, (try parse(a, defaults_ini)).phone);
+    const on = "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100002\nowner = +15550100001\nurl = wss://calls.example.com/phone\n";
+    const p = (try parse(a, on)).phone;
+    try t.expectEqualStrings("+15550100001", p.owner);
+    try t.expectEqualStrings("/phone", wssPath(p.url).?);
+    try t.expectEqualStrings("pl-PL", (try parse(a, on ++ "language = pl-PL\n")).phone.language);
+    // answering calls is off until asked for, and needs the account
+    try t.expect(!d.phone.dial_in and !p.dial_in);
+    try t.expectEqual(300, d.phone.dial_seconds);
+    try t.expect((try parse(a, on ++ "dial_in = on\ndial_seconds = 600\n")).phone.dial_in);
+    try t.expectError(error.BadPhone, parse(a, "[phone]\ndial_in = on\n"));
+    try t.expectError(error.BadPhone, parse(a, on ++ "dial_seconds = 1000\n"));
+    // try calls: off as it comes, and on only with the account's lines
+    try t.expect(!d.phone.try_calls and !p.try_calls);
+    try t.expectEqualStrings("+1", d.phone.try_prefixes);
+    const tr = (try parse(a, on ++ "try_calls = on\ntry_prefixes = +1, +48\ntry_per_day = 5\ntry_seconds = 60\ntry_alert = Smoke in the hall.\n")).phone;
+    try t.expect(tr.try_calls and tr.try_per_day == 5 and tr.try_seconds == 60);
+    try t.expectEqualStrings("Smoke in the hall.", tr.try_alert);
+    try t.expectError(error.BadPhone, parse(a, "[phone]\ntry_calls = on\n"));
+    inline for ([_][]const u8{ "try_prefixes = 1\n", "try_prefixes = +1 +\n", "try_per_day = 0\n", "try_per_day = 201\n", "try_seconds = 20\n", "try_alert = <b>\n", "try_code = No Name\n" }) |bad|
+        try t.expectError(error.BadPhone, parse(a, on ++ bad));
+    // an account with no numbers or no address, a number with spaces, the
+    // same number twice, an address that is not wss: refused
+    for ([_][]const u8{
+        "[phone]\naccount = AC" ++ hex32 ++ "\n",
+        "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100002\nowner = +15550100001\n",
+        "[phone]\naccount = AC" ++ hex32 ++ "\nfrom = +15550100001\nowner = +15550100001\nurl = wss://calls.example.com/phone\n",
+        "[phone]\naccount = AC123\n",
+        "[phone]\nowner = +1 555 0100 001\n",
+        "[phone]\nowner = 15550100001\n",
+        "[phone]\nurl = https://calls.example.com/phone\n",
+        "[phone]\nurl = wss://calls.example.com\n",
+        "[phone]\nurl = wss://calls.example.com/phone?x=1\n",
+        "[phone]\nlisten = 0.0.0.0:8772\n",
+        "[phone]\nring_seconds = 5\n",
+        "[phone]\nmax_seconds = 900\n",
+        "[phone]\ntoken = Bad Name\n",
+        "[phone]\nlanguage = en US\n",
+    }) |text| {
+        if (parse(a, text)) |_| {
+            std.debug.print("read: {s}\n", .{text});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+    const why = (try @import("core.zig").parseProblem(a, "config.ini", "[phone]\nowner = 15550100001\n", parse)).?;
+    try t.expect(std.mem.indexOf(u8, why, "your own number") != null);
 }
 
 test "butler_away_and_travel_read" {

@@ -96,9 +96,10 @@ pub fn create(path: [:0]const u8) Error!fd_t {
     return @intCast(try check(linux.open(path.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o644)));
 }
 
-/// Opens `path` for appending, creating it.
-pub fn openAppend(path: [:0]const u8) Error!fd_t {
-    return @intCast(try check(linux.open(path.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o644)));
+/// Opens `path` empty, creating it; every write goes to its end, so that
+/// several programs can write to it.
+pub fn createAppend(path: [:0]const u8) Error!fd_t {
+    return @intCast(try check(linux.open(path.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .APPEND = true, .CLOEXEC = true }, 0o644)));
 }
 
 fn unixAddr(path: []const u8) Error!linux.sockaddr.un {

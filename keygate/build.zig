@@ -4,6 +4,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const strip = b.option(bool, "strip", "Strip debug info (for release binaries)") orelse false;
+    const system_store_tests = b.option(bool, "system-store-tests", "Also test this machine's own store (Keychain, Credential Manager): stores and removes one test entry") orelse false;
 
     const options = b.addOptions();
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
@@ -46,6 +47,9 @@ pub fn build(b: *std.Build) void {
 
     const unit = b.addTest(.{ .root_module = mod });
     const run_unit = b.addRunArtifact(unit);
+    // Off unless asked for: the system's store is the user's own. The test
+    // looks for this variable.
+    if (system_store_tests) run_unit.setEnvironmentVariable("KEYGATE_SYSTEM_STORE_TESTS", "1");
 
     // The CLI end to end against a local stand-in upstream; no real keys.
     const sh = if (@import("builtin").os.tag == .windows) "sh" else "/bin/sh";

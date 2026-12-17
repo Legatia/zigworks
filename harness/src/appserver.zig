@@ -17,6 +17,9 @@ const log_mod = @import("log.zig");
 const deskwin = @import("deskwin.zig");
 const config = @import("config.zig");
 
+/// The desk loop's pause between two looks (tests make it long).
+pub var desk_pause_ms: u32 = 200;
+
 pub const Options = struct {
     /// DATA/apps.
     apps_dir: []const u8,
@@ -286,7 +289,7 @@ pub const Server = struct {
             s.codes.expire(s.io, code, @intCast(now));
             // in steps, so a stop doesn't wait out the whole 200 ms
             var slept: u32 = 0;
-            while (slept < 200 and !s.stopping.load(.acquire)) : (slept += 10) s.io.sleep(.fromMilliseconds(10), .awake) catch {};
+            while (slept < desk_pause_ms and !s.stopping.load(.acquire)) : (slept += 10) s.io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
         // a code nobody took goes with this start
         s.codes.expire(s.io, code, std.math.maxInt(i64));
@@ -1582,6 +1585,10 @@ test "a_stop_does_not_wait_out_the_desk_loops_pause" {
     try f.init();
     defer f.deinit();
     var fh: FakeHost = .{};
+    // a pause of 2 s here (200 ms as harness runs), so that a slow machine
+    // can't be taken for the wait: waited out, a stop takes some 2 s
+    desk_pause_ms = 2000;
+    defer desk_pause_ms = 200;
     try withDesk(&f, &fh);
     // the desk loop is in its pause between two looks
     t.io.sleep(.fromMilliseconds(50), .awake) catch {};
@@ -1590,8 +1597,8 @@ test "a_stop_does_not_wait_out_the_desk_loops_pause" {
     const took = Io.Clock.awake.now(t.io).toMilliseconds() - t0;
     // (deinit stops the one it finds)
     f.s = try Server.start(t.allocator, t.io, .{ .apps_dir = f.apps_dir, .state_dir = f.state_dir, .version = "0.3.0" });
-    // harness's every exit waited up to 200 ms here
-    try t.expect(took < 100);
+    // harness's every exit waited the pause out here
+    try t.expect(took < 1000);
 }
 
 test "a_request_left_before_the_start_gets_no_code" {

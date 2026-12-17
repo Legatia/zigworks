@@ -1,10 +1,11 @@
-//! Runs headsight's hands: shot, tree, find, act, hash, check. What
+//! Runs headsight's hands: shot, tree, find, act, hash, check, guard. What
 //! decides anything is in cli.zig, ax.zig and keys.zig (and tested there);
 //! this file asks macOS and prints.
 const std = @import("std");
 const cli = @import("cli.zig");
 const ax = @import("ax.zig");
 const keys = @import("keys.zig");
+const ears = @import("guard.zig");
 const sys = @import("sys.zig");
 const platform = @import("../platform.zig");
 const Writer = std.Io.Writer;
@@ -19,7 +20,7 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, out: *
         return @intFromEnum(Exit.usage);
     };
     if (!sys.supported) {
-        err.writeAll("headsight: shot, tree, find, act, hash and check work on macOS only; on this system headsight watches cameras\n") catch {};
+        err.writeAll("headsight: shot, tree, find, act, hash, check and guard work on macOS only; on this system headsight watches and reads (snap, wait, diff, text, windows)\n") catch {};
         return @intFromEnum(Exit.failed);
     }
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -81,12 +82,14 @@ const Run = struct {
             .check => return r.check(),
             .shot, .hash => if (!sys.screenPreflight()) return r.permissionLine("Screen Recording"),
             .tree, .find => if (!sys.axTrusted()) return r.permissionLine("Accessibility"),
+            .guard => if (!sys.listenAccess()) return r.permissionLine("Input Monitoring"),
             else => if (!sys.axTrusted() or !sys.postAccess()) return r.permissionLine("Accessibility"),
         }
         if (cmd.isInput() and platform.screenLocked())
             return r.fail(.failed, "the screen is locked: input would go to the login window, so nothing was sent", .{});
         return switch (cmd) {
             .check => unreachable,
+            .guard => r.guard(),
             .shot => |s| r.shot(s.file, s.window),
             .hash => |h| r.hash(h.window),
             .tree => |t| r.tree(t.app, t.all, t.max),
@@ -104,8 +107,53 @@ const Run = struct {
     }
 
     fn check(r: *Run) !Exit {
-        const ok = try cli.writeCheck(r.out, .{ .host = r.host(), .ax = sys.axTrusted(), .post = sys.postAccess(), .screen = sys.screenPreflight(), .locked = platform.screenLocked() });
+        const ok = try cli.writeCheck(r.out, .{ .host = r.host(), .ax = sys.axTrusted(), .post = sys.postAccess(), .screen = sys.screenPreflight(), .listen = sys.listenAccess(), .locked = platform.screenLocked() });
         return if (ok) .ok else .not_reached;
+    }
+
+    // ---- the guard ----
+
+    const Listening = struct {
+        ears: ears.Ears = .{},
+        out: *Writer,
+        lost: bool = false,
+
+        fn heard(ctx: ?*anyopaque, what: c_int, ms: i64) callconv(.c) void {
+            const l: *Listening = @ptrCast(@alignCast(ctx.?));
+            const line = switch (@as(sys.Heard, @enumFromInt(what))) {
+                .ready => ears.ready_line,
+                .key => l.ears.hear(.key, ms),
+                .escape => l.ears.hear(.escape, ms),
+                .mouse => l.ears.hear(.mouse, ms),
+                .secure_on => l.ears.hear(.secure_on, ms),
+                .secure_off => l.ears.hear(.secure_off, ms),
+                .lost => blk: {
+                    l.lost = true;
+                    break :blk l.ears.hear(.lost, ms);
+                },
+                _ => null,
+            } orelse return;
+            // a line nobody can read any more: the reader is gone, so is the guard
+            l.say(line) catch sys.guardStop();
+        }
+
+        fn say(l: *Listening, line: []const u8) !void {
+            try l.out.writeAll(line);
+            try l.out.writeAll("\n");
+            try l.out.flush();
+        }
+    };
+
+    fn guard(r: *Run) !Exit {
+        var l = Listening{ .out = r.out };
+        sys.guardRun(Listening.heard, &l) catch |e| switch (e) {
+            error.Permission => return r.permissionLine("Input Monitoring"),
+            else => {
+                if (l.lost) return r.fail(.failed, "macOS turned the listening off, and it did not come back", .{});
+                return r.fail(.failed, "macOS did not let the keyboard and the mouse be listened to, though Input Monitoring is on", .{});
+            },
+        };
+        return .ok;
     }
 
     // ---- pictures ----

@@ -26,13 +26,17 @@ name: Release
 # desk-assets/ beside the app, the fit files packed strictly (DESK_ASSETS
 # unset).
 # Builds static Linux binaries (x86_64, arm64) and an Apple Silicon macOS binary, and
-# attaches them to a GitHub release for that tag. headsight's Linux binaries
-# capture the camera only (V4L2); the screen, windows and text need macOS.
-# All but headsight also get a Windows x86_64 binary (a zip); llmcheck's
-# packages also hold its stand-in server, llmcheck-fake.
+# attaches them to a GitHub release for that tag. headsight's hands (shot,
+# tree, find, act, check, guard) are macOS only; its screen, windows and
+# text are in every binary.
+# Each also gets a Windows x86_64 binary (a zip), but deskmcp (no backend
+# for Windows) and the Linux-only headdesk and canmcp. llmcheck's packages
+# also hold its stand-in server, llmcheck-fake; a server that has a
+# stand-in (NAME-sim) has it in its packages.
+# The servers and keygate are built ReleaseSafe, as harness is.
 on:
   push:
-    tags: ["trigrep-v*", "headterm-v*", "headsight-v*", "headsound-v*", "llmcheck-v*", "headdesk-v*", "harness-v*", "homemcp-v*", "carcloud-v*"]
+    tags: ["trigrep-v*", "headterm-v*", "headsight-v*", "headsound-v*", "llmcheck-v*", "headdesk-v*", "harness-v*", "homemcp-v*", "carcloud-v*", "keygate-v*", "deskmcp-v*", "kvmmcp-v*", "calmcp-v*", "mailmcp-v*", "smsmcp-v*", "callmcp-v*", "xmcp-v*", "planmcp-v*", "blemcp-v*", "paymcp-v*", "canmcp-v*"]
 
 permissions:
   contents: read
@@ -54,11 +58,12 @@ jobs:
           # build and not find the SDK frameworks trigrep links (CoreServices).
           # -Dcpu=apple_m1 keeps the binary runnable on every Apple Silicon Mac.
           - { os: macos-15, target: native, name: aarch64-macos }
-          # not headsight (it skips this below)
+          # not deskmcp, headdesk or canmcp (they skip this below)
           - { os: windows-latest, target: x86_64-windows-gnu, name: x86_64-windows }
-    # headdesk is Linux only: its macOS and Windows jobs have nothing to do,
-    # so they do it on a Linux runner instead of waiting for a scarce one
-    runs-on: ${{ startsWith(github.ref_name, 'headdesk-') && 'ubuntu-latest' || matrix.os }}
+    # headdesk and canmcp are Linux only: their macOS and Windows jobs have
+    # nothing to do, so they do it on a Linux runner instead of waiting for a
+    # scarce one
+    runs-on: ${{ (startsWith(github.ref_name, 'headdesk-') || startsWith(github.ref_name, 'canmcp-')) && 'ubuntu-latest' || matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
@@ -76,11 +81,11 @@ jobs:
         run: |
           project="${GITHUB_REF_NAME%%-v*}"
           version="${GITHUB_REF_NAME#*-v}"
-          case "$project" in trigrep|headterm|headsight|headsound|llmcheck|headdesk|harness|homemcp|carcloud) ;; *) echo "unknown project in tag: $project"; exit 1 ;; esac
-          if [ "${{ matrix.name }}" = x86_64-windows ] && [ "$project" = headsight ]; then
+          case "$project" in trigrep|headterm|headsight|headsound|llmcheck|headdesk|harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp) ;; *) echo "unknown project in tag: $project"; exit 1 ;; esac
+          if [ "${{ matrix.name }}" = x86_64-windows ] && [ "$project" = deskmcp ]; then
             echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
           fi
-          if [ "$project" = headdesk ] && [ "${{ matrix.name }}" != x86_64-linux ] && [ "${{ matrix.name }}" != aarch64-linux ]; then
+          if { [ "$project" = headdesk ] || [ "$project" = canmcp ]; } && [ "${{ matrix.name }}" != x86_64-linux ] && [ "${{ matrix.name }}" != aarch64-linux ]; then
             echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
           fi
           echo "PKG_DIR=$project" >> "$GITHUB_ENV"
@@ -94,7 +99,7 @@ jobs:
           zig build test $test_flags
           if [ "${{ matrix.target }}" = native ]; then target_flag=-Dcpu=apple_m1; else target_flag=-Dtarget=${{ matrix.target }}; fi
           optimize=ReleaseFast
-          case "$project" in harness|homemcp|carcloud) optimize=ReleaseSafe ;; esac
+          case "$project" in harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp) optimize=ReleaseSafe ;; esac
           zig build -Doptimize=$optimize -Dstrip=true $target_flag --prefix out
           pkg="$project-$version-${{ matrix.name }}"
           mkdir "$pkg"
@@ -107,7 +112,7 @@ jobs:
             cp out/bin/"$project".exe README.md LICENSE "$pkg"/
             if [ "$project" = llmcheck ]; then cp out/bin/llmcheck-fake.exe "$pkg"/; fi
             if [ "$project" = harness ]; then cp -r TESTERS.md CHANGELOG.md examples docs "$pkg"/; fi
-            if [ "$project" = homemcp ] || [ "$project" = carcloud ]; then cp out/bin/"$project"-sim.exe "$pkg"/; fi
+            if [ -f out/bin/"$project"-sim.exe ]; then cp out/bin/"$project"-sim.exe "$pkg"/; fi
             7z a "$pkg.zip" "$pkg" > /dev/null
             sha256sum "$pkg.zip" > "$pkg.zip.sha256"
             exit 0
@@ -118,7 +123,7 @@ jobs:
           cp out/bin/"$project" README.md LICENSE "$pkg"/
           if [ "$project" = llmcheck ]; then cp out/bin/llmcheck-fake "$pkg"/; fi
           if [ "$project" = harness ]; then cp -r TESTERS.md CHANGELOG.md examples docs "$pkg"/; fi
-          if [ "$project" = homemcp ] || [ "$project" = carcloud ]; then cp out/bin/"$project"-sim "$pkg"/; fi
+          if [ -f out/bin/"$project"-sim ]; then cp out/bin/"$project"-sim "$pkg"/; fi
           if [ "$project" = headdesk ]; then cp out/bin/headdesk-testclient "$pkg"/; fi
           tar czf "$pkg.tar.gz" "$pkg"
           shasum -a 256 "$pkg.tar.gz" > "$pkg.tar.gz.sha256"

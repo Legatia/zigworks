@@ -24,6 +24,11 @@ check() {
 	fi
 }
 if ! command -v python3 >/dev/null; then
+	# in CI a skip would pass for a run that checked nothing
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for these checks and was not found (CI is set)"
+		exit 1
+	fi
 	echo "# python3 missing: skipped"
 	exit 0
 fi
@@ -47,10 +52,13 @@ check "role = mine with smtp is refused" '! "$B" check "$T/sim/sends.ini" 2>"$T/
 grep -v "^ca = " "$T/sim/mail.ini" >"$T/sim/noca.ini"
 check "without the sim's CA its certificate is refused" '! "$B" check "$T/sim/noca.ini" >"$T/c" && grep -q "certificate was not accepted" "$T/c"'
 
+# the same mailboxes with a log, for the day's limit after a restart
+awk '/^utc_offset = / { print; print "log = sends.jsonl"; next } { print }' "$T/sim/mail.ini" >"$T/sim/log.ini"
+
 cat >"$T/mcp.py" <<'EOF'
 import json, os, queue, subprocess, sys, threading, time
 
-binary, mail_ini, simdir = sys.argv[1], sys.argv[2], sys.argv[3]
+binary, mail_ini, simdir, log_ini = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 n = 0
 failed = False
 
@@ -110,8 +118,12 @@ def flags():
 
 before = flags()
 m = Mcp(mail_ini)
-tools = [t["name"] for t in m.rpc("tools/list", {})["result"]["tools"]]
+listed = m.rpc("tools/list", {})["result"]["tools"]
+tools = [t["name"] for t in listed]
 check("the five tools", tools == ["mail_list", "mail_read", "mail_attachment", "mail_draft", "mail_send"])
+ann = [t.get("annotations", {}) for t in listed]
+check("the three reads say read-only; a draft and a send don't", all(a.get("readOnlyHint") is True for a in ann[:3]) and ann[3] == {"readOnlyHint": False, "destructiveHint": False} and ann[4].get("readOnlyHint") is False)
+check("mail_send alone asks for a person every time, and says it goes out", [t["name"] for t in listed if t.get("_meta", {}).get("anthropic/requiresUserInteraction")] == ["mail_send"] and ann[4].get("destructiveHint") is True and ann[4].get("openWorldHint") is True)
 text, err = m.call("mail_list", {"mailbox": "mine"})
 items = json.loads(text)
 check("mail_list lists the owner's seven, the bill first", not err and len(items) == 7 and items[0]["kind"] == "bill" and items[0]["amount"] == "249.99 PLN")
@@ -149,9 +161,18 @@ check("new mail to the butler is pushed (IDLE)", "mail://butler/new" in m.pushed
 new = json.loads(m.rpc("resources/read", {"uri": "mail://butler/new"})["result"]["contents"][0]["text"])
 check("mail://butler/new holds it", new[-1]["subject"] == "Dentist")
 m.close()
+
+# a log that holds thirty sends of the last hour, as an earlier run left it
+stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+with open(os.path.join(simdir, "sends.jsonl"), "w", encoding="utf-8") as f:
+    f.write(30 * ('{"time":"%s","tool":"mail_send","mailbox":"butler","to":["me@sim.test"],"result":"done"}\n' % stamp))
+m = Mcp(log_ini)
+text, err = m.call("mail_send", {"mailbox": "butler", "to": "me@sim.test", "subject": "One more", "text": "x"})
+check("the day's thirty sends are counted from the log after a restart", err and text == "not sent: 30 mails from butler in 24 hours is the limit")
+m.close()
 sys.exit(1 if failed else 0)
 EOF
-python3 "$T/mcp.py" "$B" "$T/sim/mail.ini" "$T/sim" >"$T/py.raw" 2>&1
+python3 "$T/mcp.py" "$B" "$T/sim/mail.ini" "$T/sim" "$T/sim/log.ini" >"$T/py.raw" 2>&1
 pyrc=$?
 sed "s/^ok [0-9]*/ok/; s/^not ok [0-9]*/not ok/" "$T/py.raw" >"$T/py.out"
 while IFS= read -r line; do

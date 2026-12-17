@@ -6,7 +6,7 @@
 //!   POST /v3/vehicles/{id}/commands/...    charge/start, charge/stop,
 //!                                          charge/set-limit, security/lock, security/unlock
 //!   GET  /v3/command-executions/{id}
-//!   POST /sim/state  {"plugged","soc","asleep","commands_left","locked"}   (tests)
+//!   POST /sim/state  {"plugged","soc","asleep","commands_left","locked","lock_ends"}   (tests)
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -18,7 +18,11 @@ pub const vehicle_id = "0c5f52b4-6a39-4a66-b2bd-6fdc1a5c8b11";
 pub const user_id = "5a2b7c1e-sim-user";
 pub const client_id = "sim-client";
 
-const Exec = struct { id: [27]u8, kind: []const u8, done_ns: i128, apply: enum { lock, unlock } };
+/// How a lock or unlock command ends: done after 2 s, given up by Smartcar
+/// after 2 s (EXPIRED, nothing applied), or never (PENDING for ever).
+pub const Ends = enum { success, expired, never };
+
+const Exec = struct { id: [27]u8, kind: []const u8, done_ns: i128, apply: enum { lock, unlock }, ends: Ends };
 
 const Car = struct {
     soc: f64 = 64,
@@ -30,30 +34,53 @@ const Car = struct {
     cabin: f64 = 14.5,
     asleep: bool = false,
     commands_left: i64 = 100,
+    lock_ends: Ends = .success,
     /// when the carmaker last reported, seconds since the epoch
     reported_s: i64 = 0,
 };
 
-const Sim = struct {
+pub const Sim = struct {
     gpa: Allocator,
     io: Io,
     secret: []const u8,
+    port: u16 = 0,
     lock: Io.Mutex = .init,
     car: Car = .{},
     tokens: std.ArrayList([]u8) = .empty,
     execs: std.ArrayList(Exec) = .empty,
     next_exec: u32 = 1,
+
+    /// Tests: how the lock and unlock commands sent from now on end.
+    pub fn lockEnds(s: *Sim, e: Ends) void {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        s.car.lock_ends = e;
+    }
 };
 
 pub fn run(gpa: Allocator, io: Io, port: u16, secret: []const u8) !void {
+    const s = try start(gpa, io, port, secret);
+    std.log.info("Smartcar stand-in on 127.0.0.1:{d}", .{s.port});
+    while (true) io.sleep(.fromSeconds(3600), .awake) catch {};
+}
+
+/// Starts the stand-in on threads of its own (`port` 0: a free one); it
+/// runs until the process ends.
+pub fn start(gpa: Allocator, io: Io, port: u16, secret: []const u8) !*Sim {
     const l = try sock.Listener.open(port);
-    defer l.close();
+    errdefer l.close();
     const s = try gpa.create(Sim);
-    s.* = .{ .gpa = gpa, .io = io, .secret = secret };
+    errdefer gpa.destroy(s);
+    s.* = .{ .gpa = gpa, .io = io, .secret = secret, .port = l.port };
     s.car.reported_s = nowS(io) - 30 * 60; // the carmaker's last report: half an hour ago
     const th = try std.Thread.spawn(.{}, charger, .{s});
     th.detach();
-    std.log.info("Smartcar stand-in on 127.0.0.1:{d}", .{l.port});
+    const acc = try std.Thread.spawn(.{}, acceptLoop, .{ s, l });
+    acc.detach();
+    return s;
+}
+
+fn acceptLoop(s: *Sim, l: sock.Listener) void {
     while (true) {
         const conn = l.accept() catch continue;
         const t = std.Thread.spawn(.{}, serve, .{ s, conn }) catch {
@@ -133,6 +160,7 @@ fn handle(s: *Sim, a: Allocator, req: *std.http.Server.Request) !void {
         if (jv.boolean(jv.get(v, "locked"))) |x| s.car.locked = x;
         if (jv.num(jv.get(v, "soc"))) |x| s.car.soc = x;
         if (jv.int(jv.get(v, "commands_left"))) |x| s.car.commands_left = x;
+        if (jv.str(jv.get(v, "lock_ends"))) |x| s.car.lock_ends = std.meta.stringToEnum(Ends, x) orelse return json(req, .bad_request, "{}");
         return json(req, .ok, "{}");
     }
 
@@ -181,7 +209,7 @@ fn handle(s: *Sim, a: Allocator, req: *std.http.Server.Request) !void {
         if (std.mem.eql(u8, cmd, "security/lock") or std.mem.eql(u8, cmd, "security/unlock")) {
             // locks take a moment: answered at once with PENDING, done 2 s later
             const lock = std.mem.eql(u8, cmd, "security/lock");
-            var e: Exec = .{ .id = undefined, .kind = if (lock) "security-lock" else "security-unlock", .done_ns = sock.nowNs(s.io) + 2 * std.time.ns_per_s, .apply = if (lock) .lock else .unlock };
+            var e: Exec = .{ .id = undefined, .kind = if (lock) "security-lock" else "security-unlock", .done_ns = sock.nowNs(s.io) + 2 * std.time.ns_per_s, .apply = if (lock) .lock else .unlock, .ends = c.lock_ends };
             _ = try std.fmt.bufPrint(&e.id, "exec_{d:0>22}", .{s.next_exec});
             s.next_exec += 1;
             try s.execs.append(s.gpa, e);
@@ -197,12 +225,13 @@ fn handle(s: *Sim, a: Allocator, req: *std.http.Server.Request) !void {
 }
 
 fn execJson(s: *Sim, a: Allocator, e: *Exec) ![]u8 {
-    const done = sock.nowNs(s.io) >= e.done_ns;
+    const over = e.ends != .never and sock.nowNs(s.io) >= e.done_ns;
+    const done = over and e.ends == .success;
     if (done) {
         s.car.locked = e.apply == .lock;
         s.car.reported_s = nowS(s.io);
     }
-    return std.fmt.allocPrint(a, "{{\"data\":{{\"id\":\"{s}\",\"type\":\"command-execution\",\"attributes\":{{\"commandType\":\"{s}\",\"status\":{{\"value\":\"{s}\"}},\"executionMode\":\"async\",\"userId\":\"{s}\",\"vehicleId\":\"{s}\"}}}}}}", .{ e.id, e.kind, if (done) "SUCCESS" else "PENDING", user_id, vehicle_id });
+    return std.fmt.allocPrint(a, "{{\"data\":{{\"id\":\"{s}\",\"type\":\"command-execution\",\"attributes\":{{\"commandType\":\"{s}\",\"status\":{{\"value\":\"{s}\"}},\"executionMode\":\"async\",\"userId\":\"{s}\",\"vehicleId\":\"{s}\"}}}}}}", .{ e.id, e.kind, if (done) "SUCCESS" else if (over) "EXPIRED" else "PENDING", user_id, vehicle_id });
 }
 
 fn doneJson(s: *Sim, a: Allocator, kind: []const u8) ![]u8 {

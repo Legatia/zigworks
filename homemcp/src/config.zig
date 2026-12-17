@@ -8,7 +8,7 @@
 //!   base = zigbee2mqtt             ; zigbee2mqtt: its base topic
 //!   url = http://127.0.0.1:8123    ; homeassistant: its address
 //!   tts = tts.piper                ; homeassistant: the text-to-speech a media player announces with
-//!   log = actions.jsonl            ; optional: one line per action (relative: to this file)
+//!   log = actions.jsonl            ; optional: every action on record (relative: to this file)
 //!
 //!   [limits]                       ; what the agent may choose
 //!   temperature = 16 24            ; °C
@@ -295,6 +295,22 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
             return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: a satellite is an assist_satellite entity, such as assist_satellite.hall", .{d.name}));
         if (kind == .notify and !std.mem.startsWith(u8, d.id, "notify."))
             return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: a notify speaker is a notify entity, such as notify.study_echo_announce (an Echo's, from Home Assistant's Alexa Devices integration)", .{d.name}));
+        // Home Assistant is asked for the service of the id's domain,
+        // whatever the kind says: what is guarded is so by the id too
+        if (c.hub == .homeassistant) {
+            const domain = d.id[0..std.mem.indexOfScalar(u8, d.id, '.').?];
+            const Fixed = struct { domain: []const u8, kind: model.Kind, what: []const u8, why: []const u8 };
+            for ([_]Fixed{
+                .{ .domain = "lock", .kind = .lock, .what = "a lock", .why = "locks, alarms and valves are always guarded" },
+                .{ .domain = "alarm_control_panel", .kind = .alarm, .what = "an alarm panel", .why = "locks, alarms and valves are always guarded" },
+                .{ .domain = "valve", .kind = .valve, .what = "a valve", .why = "locks, alarms and valves are always guarded" },
+                .{ .domain = "scene", .kind = .scene, .what = "a scene", .why = "what a scene sets is read before it runs" },
+            }) |x| if (eql(domain, x.domain) and kind != x.kind)
+                return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: {s} is {s}: kind = {s} ({s})", .{ d.name, d.id, x.what, @tagName(x.kind), x.why }));
+            const acts = std.mem.trim(u8, d.allow, " \t").len > 0;
+            if ((eql(domain, "script") or eql(domain, "automation")) and acts and !(d.guarded orelse false))
+                return fail(diag, d.line, try std.fmt.allocPrint(a, "[device {s}]: {s} is {s}: homemcp can't read what it sets, so it runs only through home_guarded (guarded = yes)", .{ d.name, d.id, if (eql(domain, "script")) "a script" else "an automation" }));
+        }
         var allow: std.ArrayList(model.Action) = .empty;
         var it = std.mem.tokenizeAny(u8, d.allow, ", \t");
         while (it.next()) |w| {
@@ -591,4 +607,36 @@ test "an echo is a notify entity that only announces" {
     try t.expectEqualStrings("[device e]: a notify can't play", d.what);
     try t.expectError(error.BadConfig, parse(a, "[device e]\nid = Echo\nkind = notify\nallow = announce\n", &d));
     try t.expectEqualStrings("[device e]: notify speakers need hub = homeassistant", d.what);
+}
+
+test "a_kind_that_would_take_an_entity_out_of_the_guard_is_refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    const head = "[home]\nhub = homeassistant\nurl = http://h\n";
+    const Case = struct { text: []const u8, says: []const u8 };
+    // Home Assistant is asked for <the id's domain>/turn_on: a lock, an
+    // alarm panel, a valve or a scene written as a switch would be reached
+    // through home_set, and a scene without the look at what it sets
+    for ([_]Case{
+        .{ .text = "[device door]\nid = lock.front_door\nkind = switch\nallow = on, off\n", .says = "[device door]: lock.front_door is a lock: kind = lock (locks, alarms and valves are always guarded)" },
+        .{ .text = "[device panel]\nid = alarm_control_panel.home\nkind = switch\nallow = off\n", .says = "[device panel]: alarm_control_panel.home is an alarm panel: kind = alarm (locks, alarms and valves are always guarded)" },
+        .{ .text = "[device water]\nid = valve.water_main\nkind = cover\nallow = open\n", .says = "[device water]: valve.water_main is a valve: kind = valve (locks, alarms and valves are always guarded)" },
+        // guarded = yes does not make the kind right
+        .{ .text = "[device door]\nid = lock.front_door\nkind = switch\nallow = on\nguarded = yes\n", .says = "[device door]: lock.front_door is a lock: kind = lock (locks, alarms and valves are always guarded)" },
+        .{ .text = "[device leaving]\nid = scene.leaving\nkind = switch\nallow = on\n", .says = "[device leaving]: scene.leaving is a scene: kind = scene (what a scene sets is read before it runs)" },
+        .{ .text = "[device leave]\nid = script.leave\nkind = switch\nallow = on\n", .says = "[device leave]: script.leave is a script: homemcp can't read what it sets, so it runs only through home_guarded (guarded = yes)" },
+        .{ .text = "[device leave]\nid = script.leave\nkind = scene\nallow = activate\n", .says = "[device leave]: script.leave is a script: homemcp can't read what it sets, so it runs only through home_guarded (guarded = yes)" },
+        .{ .text = "[device night]\nid = automation.night\nkind = switch\nallow = on\nguarded = no\n", .says = "[device night]: automation.night is an automation: homemcp can't read what it sets, so it runs only through home_guarded (guarded = yes)" },
+    }) |cs| {
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "{s}{s}", .{ head, cs.text }), &d));
+        try t.expectEqualStrings(cs.says, d.what);
+    }
+    // the right kinds, a guarded script, and one only seen, are taken
+    const c = try parse(a, head ++ "[device door]\nid = lock.front_door\nkind = lock\nallow = lock\n[device leaving]\nid = scene.leaving\nkind = scene\nallow = activate\n[device leave]\nid = script.leave\nkind = switch\nallow = on\nguarded = yes\n[device night]\nid = automation.night\nkind = switch\n", &d);
+    try t.expect(c.devices[0].guarded and !c.devices[1].guarded and c.devices[2].guarded);
+    try t.expectEqual(0, c.devices[3].allow.len);
+    // Zigbee2MQTT has friendly names, no domains: nothing to compare
+    _ = try parse(a, "[device door]\nid = lock.front_door\nkind = switch\nallow = on\n", &d);
 }

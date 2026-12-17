@@ -3,6 +3,9 @@
 # The morning reading: it may read the mentions and the posts they answer,
 # and draft replies into xmcp's own file. It posts nothing (xmcp can't),
 # and it never marks a draft posted or dropped: that is yours to say.
+# The three reads allowed here (x_mentions, x_post, x_user) are billed by X
+# on every call, and nobody is asked: the x file's daily_posts, which counts
+# posts read and profiles looked up, is what bounds a day's bill.
 [schedule:x-mentions]
 allow mcp x/x_mentions *
 allow mcp x/x_post *

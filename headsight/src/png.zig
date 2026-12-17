@@ -78,7 +78,7 @@ pub fn write(alloc: std.mem.Allocator, io: std.Io, path: []const u8, f: Frame, r
     try chunk(alloc, &out, "IDAT", z.items);
     try chunk(alloc, &out, "IEND", "");
 
-    var file = try std.Io.Dir.cwd().createFile(io, path, .{ .permissions = .fromMode(0o600) });
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{ .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
     defer file.close(io);
     try file.writeStreamingAll(io, out.items);
     return fit.scale;

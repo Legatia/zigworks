@@ -106,8 +106,14 @@ NAME` do the same for the agent's own logins. Do that before deleting the
 folder. A secret stored for a setting you have since removed is not
 listed: remove it by its name, or find it in the Keychain (service
 `harness` or `harness-…`) or the Credential Manager (`harness:NAME` or
-`harness-…:NAME`). What a provider, Telegram or a connected service
-received is theirs to delete, under their own terms.
+`harness-…:NAME`). On macOS the desk app keeps its window's size and
+place in its preferences, outside the data folder: `defaults delete
+io.github.legatia.harness-desk` removes them
+(`~/Library/Preferences/io.github.legatia.harness-desk.plist`). If you
+turned on Open at login, turn it off first (`harness autostart off`): it
+is a file or a registry value outside the data folder ([The
+desk](desk.md) names it). What a provider, Telegram or a connected
+service received is theirs to delete, under their own terms.
 
 ## What we have not checked
 
@@ -117,9 +123,10 @@ received is theirs to delete, under their own terms.
   whatever they send on their own account is outside what we tested.
 - With `[desk] speak = browser`, the voice is one your system offers.
   Some systems offer voices that are computed online.
-- The companion programs (mailmcp, calmcp, homemcp, carcloud, planmcp)
-  and the download programs (yt-dlp, gallery-dl) contact the services
-  they are for.
+- The companion programs (mailmcp, calmcp, homemcp, carcloud, planmcp,
+  xmcp, smsmcp, callmcp, paymcp) and the download programs (yt-dlp,
+  gallery-dl) contact the services they are for. With callmcp and a
+  hosted speech service, both voices of a call go to that service.
 
 ## The website
 

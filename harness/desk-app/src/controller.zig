@@ -87,6 +87,8 @@ pub const Effect = union(enum) {
     attention,
     /// The window takes the desk's theme.
     theme: bridge.Theme,
+    /// The talk key is taken for the desk's page, or given back (null).
+    talk: ?bridge.TalkKey,
     menu: Menu,
     alert: struct { title: []const u8, text: []const u8 },
     /// Run a setup step to its end; answer `stepped`. `path`: PATH for it
@@ -218,6 +220,7 @@ pub const Controller = struct {
                 .desk => {
                     if (m.msg.badge) |n| try fx.add(.{ .badge = n });
                     if (m.msg.theme) |th| try fx.add(.{ .theme = th });
+                    if (m.msg.talk) |on| try fx.add(.{ .talk = if (on) m.msg.talk_key else null });
                     // a page that keeps asking gets one of each in
                     // `page_ask_every_ms`: no check, entry and reload, and
                     // no bounce, for every message
@@ -1038,6 +1041,24 @@ test "stale_results_are_dropped" {
     const e = try Rig.enterGen(try r.ev(.{ .checked = .{ .gen = g, .result = .{ .alive = d1 } } }));
     try t.expect(loaded(try r.ev(.{ .entered = .{ .gen = e +% 7, .code = "x" } })) == null);
     try t.expectEqual(State.connecting, r.c.state);
+}
+
+test "the_talk_key_is_taken_for_the_desk_page_only" {
+    var r: Rig = .init();
+    defer r.deinit();
+    try r.getIn(d1, "c1");
+    const fx = try r.ev(.{ .message = .{ .msg = .{ .talk = true }, .source = .desk } });
+    try t.expectEqual(@as(usize, 1), count(fx, .talk));
+    // the key the page named, and none when it gives the key back
+    for (fx) |e| if (e == .talk) try t.expectEqual(bridge.TalkKey{ .mods = 3, .code = 0 }, e.talk.?);
+    for (try r.ev(.{ .message = .{ .msg = .{ .talk = true, .talk_key = .{ .mods = 12, .code = 5 } }, .source = .desk } })) |e| if (e == .talk) try t.expectEqual(bridge.TalkKey{ .mods = 12, .code = 5 }, e.talk.?);
+    const back = try r.ev(.{ .message = .{ .msg = .{ .talk = false }, .source = .desk } });
+    try t.expectEqual(@as(usize, 1), count(back, .talk));
+    for (back) |e| if (e == .talk) try t.expect(e.talk == null);
+    // an app framed in the desk, or the built-in pages, never get a key of the whole system
+    for ([_]bridge.Source{ .builtin, .other }) |src| {
+        try t.expectEqual(@as(usize, 0), count(try r.ev(.{ .message = .{ .msg = .{ .talk = true }, .source = src } }), .talk));
+    }
 }
 
 test "the_window_takes_the_theme_from_the_desk_page_only" {

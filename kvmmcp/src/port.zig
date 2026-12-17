@@ -117,6 +117,8 @@ pub const Fake = struct {
     mute_from: ?usize = null,
     /// Answers this frame (counted from 0) with an error reply.
     refuse_at: ?usize = null,
+    /// Writing fails from this frame on (counted from 0): the cable was pulled.
+    break_from: ?usize = null,
     frames: usize = 0,
     opens: usize = 0,
     closes: usize = 0,
@@ -147,6 +149,7 @@ pub const Fake = struct {
 
     fn writeFn(ctx: *anyopaque, bytes: []const u8) anyerror!void {
         const f: *Fake = @ptrCast(@alignCast(ctx));
+        if (f.break_from) |n| if (f.frames >= n) return error.BrokenPipe;
         try f.sent.appendSlice(f.gpa, bytes);
         for (bytes) |b| {
             const got = f.parser.feed(b) orelse continue;

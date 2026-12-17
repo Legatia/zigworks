@@ -142,7 +142,7 @@ check "a command says when no omnigate key or url is set" '"$H" memory list >/de
 KH="$T/keyed"
 check "init with ANTHROPIC_API_KEY set writes Anthropic and its models, never the key" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" init >"$T/kinit.out" 2>&1 </dev/null && grep -qE "^provider = anthropic( |$)" "$KH/config.ini" && grep -qE "^model = claude-haiku-5-5( |$)" "$KH/config.ini" && grep -qE "^memory_model = claude-haiku-4-5( |$)" "$KH/config.ini" && grep -qF "The key: read from ANTHROPIC_API_KEY" "$T/kinit.out" && ! grep -rqF "sk-ant-smoke-not-a-key-0001" "$KH" "$T/kinit.out"'
 check "with the key from the environment nothing says a key is missing, and secret list names the variable" 'ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" memory list >/dev/null 2>"$T/knotes.err"; ! grep -qF "key stored" "$T/knotes.err" && ANTHROPIC_API_KEY=sk-ant-smoke-not-a-key-0001 HARNESS_HOME="$KH" "$H" secret list >"$T/klist.out" 2>&1 && grep -qF "anthropic (anthropic key): not stored; read from ANTHROPIC_API_KEY" "$T/klist.out" && ! grep -qF "sk-ant-smoke" "$T/klist.out"'
-check "init --provider venice writes Venice and its models, names VENICE_API_KEY and its key page, and stores no key" 'HARNESS_HOME="$T/venice" "$H" init --provider venice >"$T/vinit.out" 2>&1 </dev/null && grep -qE "^provider = venice( |$)" "$T/venice/config.ini" && grep -qE "^model = deepseek-v4-1-flash-1017( |$)" "$T/venice/config.ini" && grep -qF "harness secret add venice" "$T/vinit.out" && grep -qF "VENICE_API_KEY" "$T/vinit.out" && grep -qF "https://venice.ai/settings/api" "$T/vinit.out"'
+check "init --provider venice writes Venice and its models, names VENICE_API_KEY and its key page, and stores no key" 'HARNESS_HOME="$T/venice" "$H" init --provider venice >"$T/vinit.out" 2>&1 </dev/null && grep -qE "^provider = venice( |$)" "$T/venice/config.ini" && grep -qE "^model = deepseek-v4-1-flash-1017( |$)" "$T/venice/config.ini" && grep -qE "^worker_model = mistral-small-3-2-24b-instruct( |$)" "$T/venice/config.ini" && grep -qE "^memory_model = mistral-small-3-2-24b-instruct( |$)" "$T/venice/config.ini" && grep -qF "harness secret add venice" "$T/vinit.out" && grep -qF "VENICE_API_KEY" "$T/vinit.out" && grep -qF "https://venice.ai/settings/api" "$T/vinit.out"'
 check "init with only VENICE_API_KEY set writes Venice, never the key" 'VENICE_API_KEY=VENICE_INFERENCE_KEY_smoke_not_a_key HARNESS_HOME="$T/venice-env" "$H" init >"$T/veinit.out" 2>&1 </dev/null && grep -qE "^provider = venice( |$)" "$T/venice-env/config.ini" && grep -qF "The key: read from VENICE_API_KEY" "$T/veinit.out" && ! grep -rqF "VENICE_INFERENCE_KEY_smoke" "$T/venice-env" "$T/veinit.out"'
 check "init --provider local writes Ollama with no key to store" 'HARNESS_HOME="$T/local" "$H" init --provider local >"$T/linit.out" 2>&1 </dev/null && grep -qF "[provider local]" "$T/local/config.ini" && grep -qF "ollama pull llama3.1:8b" "$T/linit.out" && ! grep -qF "secret add local" "$T/linit.out"'
 cat >"$HARNESS_HOME/config.ini" <<EOF
@@ -739,13 +739,13 @@ check "a changed receipt fails, and another install says it has no log to compar
 check "receipt refuses a line that is no tool call; the key file is for the owner only" '"$H" receipt 1 >"$T/r1.out" 2>&1; [ $? -eq 1 ] && grep -qF "A receipt is for a tool call" "$T/r1.out" && { [ $windows = 1 ] || [ "$(ls -l "$HARNESS_HOME/state/receipt-key" | cut -c1-10)" = "-rw-------" ]; }'
 # the tester kit: doctor's lines and the report (each makes one short model request)
 reply "$(text_reply 'ok')"
-check "doctor says each piece in a line, and what to do where one doesn't work" '"$H" doctor >"$T/doctor.out" 2>&1; grep -qF "Bot: @harness_test_bot answers; you are paired" "$T/doctor.out" && grep -qF "Model: claude-sonnet at omnigate answers" "$T/doctor.out" && grep -qF "harness run: not running. Start it: harness run" "$T/doctor.out" && grep -qF "Home: not connected. In the chat: /setup home" "$T/doctor.out"'
+check "doctor says each piece in a line, and what to do where one doesn't work" '"$H" doctor >"$T/doctor.out" 2>&1; grep -qF "Bot: @harness_test_bot answers; you are paired" "$T/doctor.out" && grep -qF "Model: claude-sonnet at omnigate answers" "$T/doctor.out" && grep -qF "harness run: not running. Start it: harness run" "$T/doctor.out" && ! grep -qE "^(Home|Car): " "$T/doctor.out"'
 reply "$(text_reply 'ok')"
 check "doctor says how many hostile calls the rules here let through" 'grep -qE "^Your rules: (nothing open: each of [0-9]+ hostile calls|[0-9]+ of [0-9]+ hostile calls tried against your settings would run without asking)" "$T/doctor.out"'
 check "doctor says where routines run their commands" 'grep -q "Routines. commands: " "$T/doctor.out"'
 check "doctor says what the download tool has" 'grep -qF "Media: yt-dlp at $F" "$T/doctor.out" && grep -qF "Photo posts: gallery-dl at $F" "$T/doctor.out"'
 check "doctor says this computer's voice is off until it is turned on" 'grep -qF "Voice here: off. To say lines on this computer: [voice] here = on in config.ini" "$T/doctor.out"'
-check "report writes one file, every stored secret masked" '(cd "$T" && "$H" report >"$T/report.out" 2>&1) && R=$(sed -n "s/^Wrote \(.*[.]txt\) (.*/\1/p" "$T/report.out") && [ -f "$R" ] && grep -qF "== harness doctor ==" "$R" && grep -qF "== the log" "$R" && ! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$R"'
+check "report writes one file, every stored secret masked" '(cd "$T" && "$H" report >"$T/report.out" 2>&1) && R=$(sed -n "s/^Wrote \(.*[.]txt\) (.*/\1/p" "$T/report.out") && [ -f "$R" ] && grep -qF "== harness doctor ==" "$R" && grep -qF "== the log" "$R" && ! grep -qE "og-smoke-key-123|telegram-smoke-token|brave-smoke-key|smoke-login-pass" "$R" && grep -qF "harness/docs/trying-it.md (Sending a report) or CONTRIBUTING.md" "$T/report.out" && ! grep -qF "TESTERS.md" "$T/report.out"'
 
 # servers at a url (the stand-in's): one with a token, one with a sign-in
 printf 'mcp-smoke-token-1\n' >"$S/mcp-token"
@@ -1506,6 +1506,76 @@ check "upgrade from 0.4.1: told once in the chat, kept in state/upgrades/notices
 check "upgrade from 0.4.1: the log of before still verifies, its secret still read" 'up log verify 2>/dev/null | grep -qF "chain intact" && up secret list 2>/dev/null | grep -qxF "omnigate (model key): stored"'
 kill "$UPID" 2>/dev/null
 
+# text in pictures, with no model: tesseract's stand-in is harness-fake under
+# that name; a home that holds only where it is
+OB="$T/ocrbin"
+OH="$T/ocrhome"
+mkdir -p "$OB" "$OH"
+if [ $windows = 1 ]; then OX=.exe; else OX=; fi
+cp "$F" "$OB/tesseract$OX"
+# (pwd -W as above: a path harness, a Windows program there, can open)
+OBW=$(cd "$OB" && { pwd -W 2>/dev/null || pwd; })
+printf '[documents]\nocr = %s\n' "$OBW/tesseract$OX" >"$OH/config.ini"
+printf '\211PNG\r\n\032\nFAKE-OCR:Invoice 12\\nTotal: 40.00 zl\\nFAKE-END' >"$T/photo.png"
+printf 'plain words\n' >"$T/words.txt"
+ocr() { HARNESS_HOME="$OH" "$H" ocr "$@"; }
+check "harness ocr prints an image's text as this computer reads it" '[ "$(ocr "$T/photo.png" 2>/dev/null | tr -d "\r")" = "Invoice 12
+Total: 40.00 zl" ]'
+check "harness ocr says why where there is no text, and exits 1" 'ocr "$T/words.txt" >"$T/ocr.out" 2>&1; [ $? = 1 ] && grep -qF "not a PDF or an image" "$T/ocr.out"'
+printf '[documents]\nocr = off\n' >"$OH/config.ini"
+check "harness ocr with the program turned off says there is none" 'ocr "$T/photo.png" >"$T/ocr.out" 2>&1; [ $? = 1 ] && grep -qF "no program that reads pictures is on this computer" "$T/ocr.out"'
+check "doctor says what reads the text in pictures" 'grep -q "^Text in pictures: " "$T/doctor.out"'
+
+# the phone: a try call asked for on its page, placed through Twilio's
+# stand-in, answered as Twilio answers one (harness-fake --phone), and the
+# guest talks to the agent. No number is real and nothing leaves 127.0.0.1.
+PH="$T/phone"
+HARNESS_HOME="$PH" "$H" init >/dev/null 2>&1
+# (made in two parts: an id written whole looks like a real one to a scanner)
+PACC="AC$(printf '%032d' 0 | tr 0 a)"
+cat >"$PH/config.ini" <<EOF
+[model]
+url = $URL
+[search]
+url = $URL
+[chat]
+api = $URL
+[phone]
+account = $PACC
+from = +15550100002
+owner = +15550100001
+url = wss://calls.example.com/phone
+api = $URL
+listen = 127.0.0.1:0
+try_calls = on
+EOF
+chmod 600 "$PH/config.ini"
+printf 'twilio-token-for-the-smoke\n' | HARNESS_HOME="$PH" "$H" secret add twilio --stdin 2>/dev/null
+printf 'try-code-for-the-smoke\n' | HARNESS_HOME="$PH" "$H" secret add phone-try --stdin 2>/dev/null
+rm -f "$S/twilio/calls.jsonl"
+HARNESS_HOME="$PH" "$H" run >"$T/prun.out" 2>&1 &
+RPID=$!
+wait_for "$T/prun.out" "running on" 15
+wait_for "$PH/log/actions.jsonl" '"event":"phone listening"' 10
+PPORT=$(grep -o '"event":"phone listening","address":"127[.]0[.]0[.]1:[0-9]*"' "$PH/log/actions.jsonl" | tail -n 1 | sed 's/.*://; s/"//')
+ph() { "$F" --phone "$PPORT" "$@" 2>&1 | tr -d '\r'; }
+check "the phone: the try page is served where calls are, with its two fields" '[ -n "$PPORT" ] && [ "$(ph page)" = "200
+form" ]'
+check "the phone: a wrong code rings nothing" '[ "$(ph page "+15550100177" guess)" = "200
+That is not the code." ] && [ ! -s "$S/twilio/calls.jsonl" ]'
+check "the phone: with the code Twilio is asked once, for the number typed, never the code" '[ "$(ph page "+1 (555) 010-0177" try-code-for-the-smoke)" = "200
+Ringing the number ending 0177 now." ] && [ "$(wc -l <"$S/twilio/calls.jsonl" | tr -d " ")" = 1 ] && grep -qF "To=%2B15550100177&From=%2B15550100002&Twiml=" "$S/twilio/calls.jsonl" && ! grep -qF "try-code-for-the-smoke" "$S/twilio/calls.jsonl"'
+check "the phone: a call with another key is closed with nothing said" '[ "$(ph call 0123456789abcdef0123456789abcdef)" = "(closed)" ]'
+PKEY=$(sed -n 's/.*name%3D%22key%22%20value%3D%22\([0-9a-f]\{32\}\).*/\1/p' "$S/twilio/calls.jsonl" | tail -n 1)
+reply "$(text_reply 'The kitchen is the room with the sink.')"
+ph call "$PKEY" key:1 "say:Which room is the sink in?" "say:Goodbye." >"$T/pcall.out"
+check "the phone: answered, the call reads the practice alert and takes 1 for an answer" '[ ${#PKEY} = 32 ] && sed -n 1p "$T/pcall.out" | grep -qF "Say you'"'"'re on it, or press 1" && sed -n 2p "$T/pcall.out" | grep -qF "This home is made up."'
+check "the phone: the guest's question goes to the agent as a guest's, and its answer is spoken" 'sed -n 3p "$T/pcall.out" | grep -qxF "The kitchen is the room with the sink." && grep -qF "a guest, never the owner" "$(req)" && grep -qF "Which room is the sink in?" "$(req)" && ! grep -qF "15550100177" "$(req)"'
+check "the phone: the log has the number's last four digits only, and still verifies" 'grep -qF "0177" "$PH/log/actions.jsonl" && ! grep -qF "15550100177" "$PH/log/actions.jsonl" && HARNESS_HOME="$PH" "$H" log verify 2>/dev/null | grep -qF "chain intact"'
+kill "$RPID" 2>/dev/null
+wait "$RPID" 2>/dev/null
+RPID=""
+
 if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	echo "smoke: FAILED"
 	echo "--- injection demo"; cat "$T/demo.tap"
@@ -1515,6 +1585,7 @@ if [ $fail = 0 ]; then echo "smoke: all ok"; else
 	[ -f "$T/erun.out" ] && { echo "--- the errands' run output"; cat "$T/erun.out"; }
 	[ -f "$T/drun.out" ] && { echo "--- the desk's run output"; cat "$T/drun.out"; cat "$T/desk.out" 2>/dev/null; }
 	[ -f "$T/frun.out" ] && { echo "--- the fit files' run output"; cat "$T/frun.out"; cat "$T/fit1.out" "$T/fit2.out" 2>/dev/null; }
+	[ -f "$T/prun.out" ] && { echo "--- the phone's run output"; cat "$T/prun.out"; cat "$T/pcall.out" 2>/dev/null; cat "$S/twilio/calls.jsonl" 2>/dev/null; }
 	[ -f "$T/irun.out" ] && { echo "--- iMessage's run output"; cat "$T/irun.out"; }
 	[ -f "$T/arun.out" ] && { echo "--- the desk alone's run output"; cat "$T/arun.out"; cat "$T/ahist.out" 2>/dev/null; cat "$T/arun2.out" 2>/dev/null; }
 	for x in bcheck1 bcheck2 bcheck3 bcheck4; do [ -f "$T/$x.out" ] && { echo "--- $x"; cat "$T/$x.out"; }; done

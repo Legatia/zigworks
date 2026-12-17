@@ -50,6 +50,41 @@ const Seat = struct {
     frames: std.ArrayList(Frame) = .empty,
     recent: std.ArrayList(i64) = .empty,
     shots: u32 = 0,
+    /// The owner pressed Esc twice: nothing is done here until they
+    /// start a live session or say to go on.
+    halted: bool = false,
+    /// Its program answered `version`, and is not too old.
+    checked: bool = false,
+    /// Its program said a version deskmcp could read. A headdesk that did
+    /// types any text; one that did not is typed on in ASCII.
+    version_read: bool = false,
+};
+
+/// Without anything asked of it for this long a live session ends.
+pub const live_quiet_ms: i64 = 2 * minute_ms;
+pub const live_minutes_default = 10;
+pub const live_minutes_max = 60;
+
+/// A live session: the owner's yes for one desktop and one app, for a
+/// while. Acting calls on that desktop reach that app only.
+const Live = struct {
+    desk: usize,
+    app_buf: [128]u8 = undefined,
+    app_len: usize = 0,
+    minutes: u32,
+    until_ms: i64,
+    /// When something was last asked of it.
+    asked_ms: i64,
+    /// Everything but the action itself.
+    dry: bool,
+    /// The owner used the keyboard or the mouse: what posts input waits.
+    paused: bool = false,
+    /// A password field had the keyboard when the guard was last asked.
+    deaf: bool = false,
+
+    fn app(l: *const Live) []const u8 {
+        return l.app_buf[0..l.app_len];
+    }
 };
 
 pub const Server = struct {
@@ -65,6 +100,13 @@ pub const Server = struct {
     clock_ms: ?i64 = null,
     /// tests: no pauses
     no_pause: bool = false,
+    /// What listens for the owner's Esc and input during a live session;
+    /// null: nothing does, and only dry sessions start.
+    guard: ?backend.Guard = null,
+    live: ?Live = null,
+    /// Why the last live session ended.
+    ended_buf: [200]u8 = undefined,
+    ended_len: usize = 0,
 
     pub fn init(gpa: Allocator, io: Io, cfg: *const config.Config, runner: backend.Runner) !Server {
         const seats = try gpa.alloc(Seat, cfg.desks.len);
@@ -73,6 +115,7 @@ pub const Server = struct {
     }
 
     pub fn deinit(s: *Server) void {
+        if (s.live) |l| if (!l.dry) if (s.guard) |g| g.end();
         for (s.seats) |*seat| {
             for (seat.frames.items) |f| s.gpa.free(f.file);
             seat.frames.deinit(s.gpa);
@@ -131,6 +174,7 @@ pub const Server = struct {
             if (act and eql(name, "desk_key")) return s.keyTool(a, id, args);
             if (act and eql(name, "desk_scroll")) return s.scrollTool(a, id, args);
             if (act and eql(name, "desk_stop")) return s.stopTool(a, id, args);
+            if (s.cfg.anyMacAct() and eql(name, "desk_live")) return s.liveTool(a, id, args);
             return s.text(a, id, try std.fmt.allocPrint(a, "no tool called {s}", .{try shown(a, name)}), true);
         }
         return s.send(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id}));
@@ -169,8 +213,31 @@ pub const Server = struct {
 
     fn lookTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
         const d = (try s.deskOf(a, id, args, false)) orelse return;
-        const window: ?u32 = if (jv.int(jv.get(args, "window"))) |n| (if (n > 0 and n < 1 << 31) @intCast(n) else return s.text(a, id, "window is a window's number, as desk_look lists them", true)) else null;
+        const asked_window: ?u32 = if (jv.int(jv.get(args, "window"))) |n| (if (n > 0 and n < 1 << 31) @intCast(n) else return s.text(a, id, "window is a window's number, as desk_look lists them", true)) else null;
         if (try s.ready(a, d)) |why| return s.text(a, id, why, true);
+        // a look is something asked of a live session; one that has ended says so when acted on
+        _ = try s.liveCheck(a, d, false);
+        // in a live session a look is of the app's own window: the rest of
+        // the screen goes to nobody
+        var window = asked_window;
+        var live_app: ?[]const u8 = null;
+        if (s.liveOn(d)) |l| {
+            const app = try a.dupe(u8, l.app());
+            const mine = try s.appWindows(a, d, app);
+            if (mine.len > 0) {
+                live_app = app;
+                if (window) |n| {
+                    const one_of = for (mine) |w| {
+                        if (w.n == n) break true;
+                    } else false;
+                    if (!one_of) {
+                        var o: std.ArrayList(u8) = .empty;
+                        for (mine, 0..) |w, i| try o.print(a, "{s}{d}", .{ if (i > 0) ", " else "", w.n });
+                        return s.text(a, id, try std.fmt.allocPrint(a, "in a live session a look is of one of {s}'s windows ({s}): the rest of the screen is not shown. Leave window out for its front one", .{ app, o.items }), true);
+                    }
+                } else window = mine[0].n;
+            }
+        }
         try s.settle(a, d);
         const got = try s.takeFrame(a, d, window);
         const f = switch (got) {
@@ -182,11 +249,19 @@ pub const Server = struct {
         };
         const ws = s.run(a, d, "windows", &.{}, 15_000) catch null;
         var about: std.ArrayList(u8) = .empty;
-        try about.print(a, "{s}: frame {s}, {d} x {d} pixels, {s}", .{ d.name, &f.frame.hash, f.frame.width, f.frame.height, if (window) |n| try std.fmt.allocPrint(a, "window {d}", .{n}) else "the whole desktop" });
+        try about.print(a, "{s}: frame {s}, {d} x {d} pixels, {s}", .{ d.name, &f.frame.hash, f.frame.width, f.frame.height, if (window) |n| try std.fmt.allocPrint(a, "window {d}{s}{s}", .{ n, if (live_app != null and asked_window == null) ", the front window of " else "", if (live_app != null and asked_window == null) live_app.? else "" }) else "the whole desktop" });
         try about.appendSlice(a, ". Name this frame in acting calls; their points are pixels of this picture, x from the left edge and y from the top, from 0.");
         if (f.changing) try about.appendSlice(a, " The desktop was still changing while it was taken, so an action may be refused as stale.");
         if (ws) |r| if (r.ok()) {
-            if (std.mem.trim(u8, r.out, " \n").len > 0) {
+            if (live_app) |app| {
+                // the app's own windows; the others' titles are not passed on
+                try about.appendSlice(a, "\nWindows:");
+                var it = std.mem.tokenizeScalar(u8, r.out, '\n');
+                while (it.next()) |line| {
+                    const one = try lines.parseWindows(a, line);
+                    if (one.len == 1 and std.ascii.eqlIgnoreCase(one[0].app, app)) try about.print(a, "\n{s}", .{line});
+                }
+            } else if (std.mem.trim(u8, r.out, " \n").len > 0) {
                 try about.print(a, "\nWindows:\n{s}", .{std.mem.trimEnd(u8, r.out, "\n")});
             } else if (d.backend != .mac) {
                 // an app that could not start leaves an empty desktop: say what became of it
@@ -291,6 +366,42 @@ pub const Server = struct {
             try s.text(a, id, try std.fmt.allocPrint(a, "say which frame this was decided on (frame): the hash desk_look returned for {s}", .{d.name}), true);
             return null;
         };
+        if (seat.halted) {
+            try s.refuse(a, d, tool, intent, try std.fmt.allocPrint(a, "stopped by the owner (Esc twice): nothing is done on {s} until the owner starts a live session or says to go on (desk_live with resume)", .{d.name}), id);
+            return null;
+        }
+        if (try s.liveCheck(a, d, true)) |why| {
+            try s.refuse(a, d, tool, intent, why, id);
+            return null;
+        }
+        const posts = eql(tool, "desk_click") or eql(tool, "desk_type") or eql(tool, "desk_key") or eql(tool, "desk_scroll");
+        if (s.liveOn(d)) |l| if (l.paused and posts) {
+            const it: []const u8 = if (eql(tool, "desk_type")) "typing" else if (eql(tool, "desk_key")) "keys" else if (eql(tool, "desk_click")) "a click" else "the wheel";
+            try s.refuse(a, d, tool, intent, try std.fmt.allocPrint(a, "paused: the owner is using the keyboard or the mouse, and {s} would mix with it. Nothing was done. desk_press and desk_fill go on; the rest waits until the owner says to go on (desk_live with resume)", .{it}), id);
+            return null;
+        };
+        if (eql(frame_name, "now")) {
+            const l = s.liveOn(d) orelse {
+                try s.refuse(a, d, tool, intent, try std.fmt.allocPrint(a, "frame now is for a live session, and none runs on {s}: name the frame of a look (desk_look)", .{d.name}), id);
+                return null;
+            };
+            const by_name = eql(tool, "desk_press") or eql(tool, "desk_fill") or (eql(tool, "desk_click") and jv.get(args, "name") != null);
+            if (!by_name) {
+                try s.refuse(a, d, tool, intent, "frame now is for a thing named by the app (desk_press, desk_fill, desk_click with a name): a point, keys and typing need the frame of a look, since nothing but the picture says where they go. Nothing was done", id);
+                return null;
+            }
+            // the thing is looked up in the app as it is now; the picture
+            // before is taken now too, of the app's front window, for the log
+            const ws = try s.appWindows(a, d, l.app());
+            const taken = try s.takeFrame(a, d, if (ws.len > 0) ws[0].n else null);
+            switch (taken) {
+                .frame => |f| return .{ .d = d, .seat = seat, .frame = f.frame, .intent = intent, .tool = tool },
+                .problem => |why| {
+                    try s.refuse(a, d, tool, intent, try std.fmt.allocPrint(a, "nothing was done on {s}: no picture of it could be taken ({s})", .{ d.name, why }), id);
+                    return null;
+                },
+            }
+        }
         var frame = for (seat.frames.items) |f| {
             if (eql(&f.hash, frame_name)) break f;
         } else {
@@ -314,12 +425,16 @@ pub const Server = struct {
     }
 
     /// Whether the call may go on given its target: the owner's
-    /// irreversible words, `irreversible: true`, `ask`. Null when the call
-    /// was answered with why not; else the word that matched, or "".
-    fn gate(s: *Server, a: Allocator, id: []const u8, x: Act, args: ?jv.Value, target: ?lines.Thing) !?[]const u8 {
+    /// irreversible words, `irreversible: true`, `ask`. At a point there
+    /// may be two things to ask it of, a control and a named thing
+    /// `inside` it (or around it): both are. Null when the call was
+    /// answered with why not; else the word that matched, or "".
+    fn gate(s: *Server, a: Allocator, id: []const u8, x: Act, args: ?jv.Value, target: ?lines.Thing, inside: ?lines.Thing) !?[]const u8 {
         var hit: ?words.Word = null;
         var where: []const u8 = "";
-        if (target) |t| {
+        for ([_]?lines.Thing{ target, inside }) |maybe| {
+            const t = maybe orelse continue;
+            if (hit != null) break;
             hit = words.match(s.cfg.irreversible, t.name) orelse words.match(s.cfg.irreversible, t.text);
             if (hit != null) where = try t.describe(a);
         }
@@ -347,17 +462,22 @@ pub const Server = struct {
         const double = jv.boolean(jv.get(args, "double")) orelse false;
         var rest: std.ArrayList([]const u8) = .empty;
         var target: ?lines.Thing = null;
+        var inside: ?lines.Thing = null;
         var what: []const u8 = "";
         if (jv.str(jv.get(args, "name"))) |name| {
             if (jv.get(args, "x") != null or jv.get(args, "y") != null) return s.text(a, id, "give a name or a point (x and y), not both", true);
             const t = (try s.named(a, id, x, name, args)) orelse return;
             target = t;
+            // the value of an option: taken as it is, whatever it starts with
             try rest.appendSlice(a, &.{ "--name", name });
-            try s.narrow(a, &rest, args);
+            try s.narrow(a, x.d, &rest, args);
             what = try std.fmt.allocPrint(a, "{s}click on {s}", .{ if (double) "double " else "", try t.describe(a) });
         } else {
             const p = (try s.pointOf(a, id, x, args)) orelse return;
-            target = try s.thingAt(a, x, p);
+            if (!try s.pointInApp(a, id, x)) return;
+            const here = try s.thingsAt(a, x, p);
+            target = here.target();
+            inside = here.inside();
             try rest.appendSlice(a, &.{ try std.fmt.allocPrint(a, "{d}", .{p[0]}), try std.fmt.allocPrint(a, "{d}", .{p[1]}) });
             if (x.frame.window) |w| try rest.appendSlice(a, &.{ "--window", try std.fmt.allocPrint(a, "{d}", .{w}) });
             what = try std.fmt.allocPrint(a, "{s}click at {d},{d} on {s}", .{ if (double) "double " else "", p[0], p[1], if (target) |t| try t.describe(a) else "nothing the app names" });
@@ -367,7 +487,7 @@ pub const Server = struct {
             what = try std.fmt.allocPrint(a, "{s} {s}", .{ bname, what });
         }
         if (double) try rest.append(a, "--double");
-        const word = (try s.gate(a, id, x, args, target)) orelse return;
+        const word = (try s.gate(a, id, x, args, target, inside)) orelse return;
         return s.perform(a, id, x, args, "click", rest.items, what, target, word);
     }
 
@@ -376,18 +496,20 @@ pub const Server = struct {
         const key = if (fill) "field" else "name";
         const name = jv.str(jv.get(args, key)) orelse return s.text(a, id, try std.fmt.allocPrint(a, "say which thing ({s}), by its name as desk_find shows it; \"\" with a role for one without a name", .{key}), true);
         if (name.len == 0 and jv.str(jv.get(args, "role")) == null) return s.text(a, id, "an empty name needs a role", true);
-        var rest: std.ArrayList([]const u8) = .empty;
-        try rest.append(a, name);
         var value: []const u8 = "";
         if (fill) {
             value = jv.str(jv.get(args, "text")) orelse return s.text(a, id, "say what to put in the field (text)", true);
             if (value.len > x.d.max_type) return s.refuse(a, x.d, x.tool, x.intent, try std.fmt.allocPrint(a, "the text is {d} bytes long and at most {d} may go into {s} in one call; nothing was done", .{ value.len, x.d.max_type, x.d.name }), id);
-            try rest.append(a, value);
         }
-        try s.narrow(a, &rest, args);
+        // the options first, then `--`: a name or a text that starts with
+        // `--` is a name or a text
+        var rest: std.ArrayList([]const u8) = .empty;
+        try s.narrow(a, x.d, &rest, args);
+        try rest.appendSlice(a, &.{ "--", name });
+        if (fill) try rest.append(a, value);
         const t = (try s.named(a, id, x, name, args)) orelse return;
         const what = if (fill) try std.fmt.allocPrint(a, "fill {s} with {d} bytes", .{ try t.describe(a), value.len }) else try std.fmt.allocPrint(a, "press {s}", .{try t.describe(a)});
-        const word = (try s.gate(a, id, x, args, t)) orelse return;
+        const word = (try s.gate(a, id, x, args, t, null)) orelse return;
         return s.perform(a, id, x, args, if (fill) "fill" else "press", rest.items, what, t, word);
     }
 
@@ -396,15 +518,19 @@ pub const Server = struct {
         const what = jv.str(jv.get(args, "text")) orelse return s.text(a, id, "say what to type (text)", true);
         if (what.len == 0) return s.text(a, id, "there is nothing to type", true);
         if (what.len > x.d.max_type) return s.refuse(a, x.d, x.tool, x.intent, try std.fmt.allocPrint(a, "the text is {d} bytes long and at most {d} may be typed on {s} in one call; nothing was typed", .{ what.len, x.d.max_type, x.d.name }), id);
-        if (x.d.backend != .mac) for (what, 0..) |c, i| {
+        // headdesk types any text from 0.2.0 on; one whose version could
+        // not be read is typed on as the first headdesk was
+        if (x.d.backend != .mac and !x.seat.version_read) for (what, 0..) |c, i| {
             if (!(c == '\n' or c == '\t' or (c >= 0x20 and c < 0x7F)))
-                return s.refuse(a, x.d, x.tool, x.intent, try std.fmt.allocPrint(a, "byte {d} of the text (0x{x:0>2}) has no key: a Linux desktop is typed on in ASCII, as a US keyboard would; desk_fill puts any characters into a named field. Nothing was typed.", .{ i + 1, c }), id);
+                return s.refuse(a, x.d, x.tool, x.intent, try std.fmt.allocPrint(a, "byte {d} of the text (0x{x:0>2}) has no key: the headdesk of {s} did not say its version, and such a desktop is typed on in ASCII, as a US keyboard would; desk_fill puts any characters into a named field. Nothing was typed.", .{ i + 1, c, x.d.name }), id);
         };
+        if (!try s.appInFront(a, id, x, "typing goes to whatever is in front")) return;
         const focus = try s.focusedThing(a, x);
         // what has the keyboard counts when the text ends a line: Return
         const target: ?lines.Thing = if (std.mem.indexOfScalar(u8, what, '\n') != null) focus else null;
-        const word = (try s.gate(a, id, x, args, target)) orelse return;
-        return s.perform(a, id, x, args, "type", &.{what}, try std.fmt.allocPrint(a, "type {d} characters into {s}", .{ what.len, if (focus) |t| try t.describe(a) else "whatever has the keyboard" }), focus, word);
+        const word = (try s.gate(a, id, x, args, target, null)) orelse return;
+        // one word, never read as an option: both backends take it as it is
+        return s.perform(a, id, x, args, "type", &.{what}, try std.fmt.allocPrint(a, "type {d} characters into {s}", .{ std.unicode.utf8CountCodepoints(what) catch what.len, if (focus) |t| try t.describe(a) else "whatever has the keyboard" }), focus, word);
     }
 
     fn keyTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
@@ -419,8 +545,9 @@ pub const Server = struct {
         }
         if (list.items.len == 0) return s.text(a, id, "keys names no key", true);
         if (list.items.len > max_keys) return s.text(a, id, try std.fmt.allocPrint(a, "at most {d} keys in one call", .{max_keys}), true);
+        if (!try s.appInFront(a, id, x, "keys go to whatever is in front")) return;
         const focus = try s.focusedThing(a, x);
-        const word = (try s.gate(a, id, x, args, focus)) orelse return;
+        const word = (try s.gate(a, id, x, args, focus, null)) orelse return;
         return s.perform(a, id, x, args, "key", list.items, try std.fmt.allocPrint(a, "press {s} in {s}", .{ asked, if (focus) |t| try t.describe(a) else "whatever has the keyboard" }), focus, word);
     }
 
@@ -429,12 +556,16 @@ pub const Server = struct {
         const steps = jv.int(jv.get(args, "steps")) orelse return s.text(a, id, "say how far (steps): wheel notches, positive for down", true);
         if (steps == 0 or @abs(steps) > max_scroll) return s.text(a, id, try std.fmt.allocPrint(a, "steps is from -{d} to {d} and not 0", .{ max_scroll, max_scroll }), true);
         var target: ?lines.Thing = null;
+        var inside: ?lines.Thing = null;
         var point: ?[2]i32 = null;
         if (jv.get(args, "x") != null or jv.get(args, "y") != null) {
             point = (try s.pointOf(a, id, x, args)) orelse return;
-            target = try s.thingAt(a, x, point.?);
-        }
-        const word = (try s.gate(a, id, x, args, target)) orelse return;
+            if (!try s.pointInApp(a, id, x)) return;
+            const here = try s.thingsAt(a, x, point.?);
+            target = here.target();
+            inside = here.inside();
+        } else if (!try s.appInFront(a, id, x, "the wheel turns where the pointer is")) return;
+        const word = (try s.gate(a, id, x, args, target, inside)) orelse return;
         if (point) |p| {
             var mv: std.ArrayList([]const u8) = .empty;
             try mv.appendSlice(a, &.{ try std.fmt.allocPrint(a, "{d}", .{p[0]}), try std.fmt.allocPrint(a, "{d}", .{p[1]}) });
@@ -473,6 +604,10 @@ pub const Server = struct {
     /// and says both frames.
     fn perform(s: *Server, a: Allocator, id: []const u8, x: Act, args: ?jv.Value, cmd: []const u8, rest: []const []const u8, what: []const u8, target: ?lines.Thing, word: []const u8) !void {
         if (try s.overLimit(a, x)) |why| return s.refuse(a, x.d, x.tool, x.intent, why, id);
+        if (s.liveOn(x.d)) |l| if (l.dry) {
+            s.log(a, x.d, x.tool, .{ .intent = x.intent, .target = if (target) |t| try t.describe(a) else "", .what = what, .before = &x.frame, .irreversible = word, .not_done = "dry session" });
+            return s.text(a, id, try std.fmt.allocPrint(a, "Dry session: nothing was done on {s}. It would: {s}. Intent: {s}{s}", .{ x.d.name, what, x.intent, if (word.len > 0) " (marked irreversible, and the call said irreversible: true)" else "" }), false);
+        };
         const r = try s.run(a, x.d, cmd, rest, 60_000);
         if (!r.ok()) return s.failed(a, id, x, what, r);
         try s.settle(a, x.d);
@@ -535,10 +670,12 @@ pub const Server = struct {
     }
 
     /// `--role` and `--nth` as the call gives them.
-    fn narrow(s: *Server, a: Allocator, rest: *std.ArrayList([]const u8), args: ?jv.Value) !void {
-        _ = s;
+    /// In a live session the app is named too: the thing is looked for
+    /// there and nowhere else.
+    fn narrow(s: *Server, a: Allocator, d: *const config.Desk, rest: *std.ArrayList([]const u8), args: ?jv.Value) !void {
         if (jv.str(jv.get(args, "role"))) |r| try rest.appendSlice(a, &.{ "--role", r });
         if (jv.int(jv.get(args, "nth"))) |n| try rest.appendSlice(a, &.{ "--nth", try std.fmt.allocPrint(a, "{d}", .{n}) });
+        if (s.liveOn(d)) |l| try rest.appendSlice(a, &.{ "--app", try a.dupe(u8, l.app()) });
     }
 
     /// The thing a name means, as `find` lists it (the nth, else the
@@ -583,11 +720,11 @@ pub const Server = struct {
         return .{ @intCast(px.?), @intCast(py.?) };
     }
 
-    /// What the apps name at a point of the frame; null when nothing, or
-    /// when the apps name nothing.
-    fn thingAt(s: *Server, a: Allocator, x: Act, p: [2]i32) !?lines.Thing {
-        const things = (try s.tree(a, x.d)) orelse return null;
-        return lines.at(things, x.frame.origin[0] + p[0], x.frame.origin[1] + p[1]).target();
+    /// What the apps name at a point of the frame: the control there and
+    /// the smallest named thing. Neither when the apps name nothing.
+    fn thingsAt(s: *Server, a: Allocator, x: Act, p: [2]i32) !lines.At {
+        const things = (try s.tree(a, x.d)) orelse return .{};
+        return lines.at(things, x.frame.origin[0] + p[0], x.frame.origin[1] + p[1]);
     }
 
     fn focusedThing(s: *Server, a: Allocator, x: Act) !?lines.Thing {
@@ -596,26 +733,240 @@ pub const Server = struct {
     }
 
     fn tree(s: *Server, a: Allocator, d: *const config.Desk) !?[]lines.Thing {
-        const r = try s.run(a, d, "tree", &.{ "--max", "1500" }, 60_000);
+        const r = if (s.liveOn(d)) |l|
+            try s.run(a, d, "tree", &.{ "--app", try a.dupe(u8, l.app()), "--max", "1500" }, 60_000)
+        else
+            try s.run(a, d, "tree", &.{ "--max", "1500" }, 60_000);
         if (!r.ok()) return null;
         return try lines.parseThings(a, r.out);
     }
 
     fn find(s: *Server, a: Allocator, d: *const config.Desk, what: []const u8, role: ?[]const u8) !backend.Ran {
-        if (role) |r| return s.run(a, d, "find", &.{ what, "--role", r }, 60_000);
-        return s.run(a, d, "find", &.{what}, 60_000);
+        var rest: std.ArrayList([]const u8) = .empty;
+        if (role) |r| try rest.appendSlice(a, &.{ "--role", r });
+        if (s.liveOn(d)) |l| try rest.appendSlice(a, &.{ "--app", try a.dupe(u8, l.app()) });
+        // after `--` the text is the text, whatever it starts with
+        try rest.appendSlice(a, &.{ "--", what });
+        return s.run(a, d, "find", rest.items, 60_000);
+    }
+
+    // ---- live sessions ----
+
+    fn liveOn(s: *Server, d: *const config.Desk) ?*Live {
+        if (s.live) |*l| if (l.desk == s.cfg.index(d)) return l;
+        return null;
+    }
+
+    /// The windows of `app` on a Mac desktop, front to back (the app's
+    /// name whatever its capitals).
+    fn appWindows(s: *Server, a: Allocator, d: *const config.Desk, app: []const u8) ![]lines.Window {
+        const r = try s.run(a, d, "windows", &.{}, 15_000);
+        if (!r.ok()) return &.{};
+        var out: std.ArrayList(lines.Window) = .empty;
+        for (try lines.parseWindows(a, r.out)) |w| if (std.ascii.eqlIgnoreCase(w.app, app)) try out.append(a, w);
+        return out.items;
+    }
+
+    /// Why a live session's app can no longer be acted on: it has no
+    /// window left, or the windows could not be listed (a permission that
+    /// was turned off says so here). Null when it has one.
+    fn appGone(s: *Server, a: Allocator, d: *const config.Desk, app: []const u8) !?[]const u8 {
+        const r = try s.run(a, d, "windows", &.{}, 15_000);
+        if (!r.ok()) return try std.fmt.allocPrint(a, "the windows of this Mac could not be listed ({s})", .{r.why()});
+        for (try lines.parseWindows(a, r.out)) |w| if (std.ascii.eqlIgnoreCase(w.app, app)) return null;
+        return try std.fmt.allocPrint(a, "{s} has no window any more", .{app});
+    }
+
+    /// Whether the Mac's screen is locked, as `headsight check` says. A
+    /// check that does not answer counts as not locked: headsight itself
+    /// sends no input to a locked screen.
+    fn screenLocked(s: *Server, a: Allocator, d: *const config.Desk) !bool {
+        const r = try s.runner.run(a, try backend.plainArgv(a, s.cfg, d, "check"), 15_000);
+        var it = std.mem.splitScalar(u8, r.out, '\n');
+        while (it.next()) |line| if (std.mem.startsWith(u8, line, "screen locked")) return true;
+        return false;
+    }
+
+    fn endLive(s: *Server, a: Allocator, d: *const config.Desk, why: []const u8) void {
+        const l = s.live orelse return;
+        if (!l.dry) if (s.guard) |g| g.end();
+        s.ended_len = @min(why.len, s.ended_buf.len);
+        @memcpy(s.ended_buf[0..s.ended_len], why[0..s.ended_len]);
+        s.live = null;
+        s.log(a, d, "desk_live", .{ .what = std.fmt.allocPrint(a, "ended: {s}", .{why}) catch "ended" });
+    }
+
+    /// Whether a live session on `d` still holds, asked before anything
+    /// is done there: the guard is heard, then its time, its quiet and
+    /// its app. Null when it holds (or none runs); else what to answer an
+    /// acting call with. `acting` is false for a look, which goes on
+    /// whatever became of the session.
+    fn liveCheck(s: *Server, a: Allocator, d: *const config.Desk, acting: bool) !?[]const u8 {
+        const l = s.liveOn(d) orelse return null;
+        const now = s.nowMs();
+        if (!l.dry) if (s.guard) |g| switch (g.poll()) {
+            .stop => {
+                s.endLive(a, d, "the owner pressed Esc twice");
+                s.seats[s.cfg.index(d)].halted = true;
+                return try std.fmt.allocPrint(a, "stopped by the owner (Esc twice): the live session on {s} ended and nothing was done. Do nothing more on it; tell the owner what was done so far.", .{d.name});
+            },
+            .gone => {
+                s.endLive(a, d, "the guard stopped listening");
+                return try std.fmt.allocPrint(a, "The live session on {s} ended: the guard stopped listening (headsight guard ended), and without it the owner's Esc is not heard. Nothing was done; from here an acting call is an ordinary one, decided on the frame of a look.", .{d.name});
+            },
+            .deaf => {
+                l.deaf = true;
+                l.asked_ms = now;
+                if (acting) return try std.fmt.allocPrint(a, "a password field has the keyboard on this Mac, and while it does the owner's Esc is not heard: nothing is done on {s} until the field is left (Secure Keyboard Entry in Terminal does the same while Terminal is in front). Nothing was done; the live session goes on.", .{d.name});
+                return null;
+            },
+            .touched => {
+                l.deaf = false;
+                l.paused = true;
+            },
+            .none => l.deaf = false,
+        };
+        var why: ?[]const u8 = null;
+        if (now >= l.until_ms) {
+            why = try std.fmt.allocPrint(a, "its {d} minute{s} are over", .{ l.minutes, if (l.minutes == 1) "" else "s" });
+        } else if (now - l.asked_ms > live_quiet_ms) {
+            why = "nothing was asked of it for 2 minutes";
+        } else if (try s.appGone(a, d, l.app())) |gone| {
+            why = gone;
+        } else if (try s.screenLocked(a, d)) {
+            why = "the screen is locked";
+        }
+        if (why) |w| {
+            s.endLive(a, d, w);
+            return try std.fmt.allocPrint(a, "The live session on {s} ended: {s}. Nothing was done; from here an acting call is an ordinary one, decided on the frame of a look.", .{ d.name, w });
+        }
+        l.asked_ms = now;
+        return null;
+    }
+
+    /// In a live session a point must be in a frame of one of the app's
+    /// windows. False when the call was answered.
+    fn pointInApp(s: *Server, a: Allocator, id: []const u8, x: Act) !bool {
+        const l = s.liveOn(x.d) orelse return true;
+        const ws = try s.appWindows(a, x.d, l.app());
+        if (x.frame.window) |n| for (ws) |w| if (w.n == n) return true;
+        var o: std.ArrayList(u8) = .empty;
+        for (ws, 0..) |w, i| try o.print(a, "{s}{d}", .{ if (i > 0) ", " else "", w.n });
+        try s.refuse(a, x.d, x.tool, x.intent, try std.fmt.allocPrint(a, "in a live session a point is in a frame of one of {s}'s windows ({s}): look at one with desk_look and its window. Nothing was done", .{ l.app(), o.items }), id);
+        return false;
+    }
+
+    /// In a live session keys, typing and the wheel need the app in
+    /// front. False when the call was answered.
+    fn appInFront(s: *Server, a: Allocator, id: []const u8, x: Act, because: []const u8) !bool {
+        const l = s.liveOn(x.d) orelse return true;
+        const r = try s.run(a, x.d, "windows", &.{}, 15_000);
+        const ws = if (r.ok()) try lines.parseWindows(a, r.out) else &[_]lines.Window{};
+        if (ws.len > 0 and std.ascii.eqlIgnoreCase(ws[0].app, l.app())) return true;
+        const front = if (ws.len > 0) ws[0].app else "nothing";
+        try s.refuse(a, x.d, x.tool, x.intent, try std.fmt.allocPrint(a, "{s} is not in front on {s} ({s} is), and {s}: nothing was done. desk_press and desk_fill reach {s} without it; the owner brings it forward if keys are needed", .{ l.app(), x.d.name, front, because, l.app() }), id);
+        return false;
+    }
+
+    /// `desk_live`: starts, ends, resumes or says the state of a live
+    /// session on a Mac desktop.
+    fn liveTool(s: *Server, a: Allocator, id: []const u8, args: ?jv.Value) !void {
+        const d = (try s.deskOf(a, id, args, true)) orelse return;
+        if (d.backend != .mac) return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "a live session is on this Mac's own screen (backend = mac); {s} is a headless desktop, which nobody sits at", .{d.name}), id);
+        const seat = &s.seats[s.cfg.index(d)];
+        if (jv.boolean(jv.get(args, "end")) orelse false) {
+            if (s.liveOn(d) == null) return s.text(a, id, try std.fmt.allocPrint(a, "No live session on {s}.", .{d.name}), false);
+            s.endLive(a, d, "asked to");
+            return s.text(a, id, try std.fmt.allocPrint(a, "The live session on {s} ended: asked to.", .{d.name}), false);
+        }
+        if (jv.boolean(jv.get(args, "resume")) orelse false) {
+            if (seat.halted) {
+                seat.halted = false;
+                s.log(a, d, "desk_live", .{ .what = "no longer stopped" });
+                return s.text(a, id, try std.fmt.allocPrint(a, "{s} is no longer stopped: acting calls are taken again.", .{d.name}), false);
+            }
+            if (s.liveOn(d)) |l| if (l.paused) {
+                l.paused = false;
+                l.asked_ms = s.nowMs();
+                s.log(a, d, "desk_live", .{ .what = "goes on" });
+                return s.text(a, id, try std.fmt.allocPrint(a, "The live session on {s} goes on.", .{d.name}), false);
+            };
+            return s.text(a, id, try std.fmt.allocPrint(a, "Nothing on {s} is paused or stopped.", .{d.name}), false);
+        }
+        const app_asked = jv.str(jv.get(args, "app")) orelse {
+            // no app: the state
+            _ = try s.liveCheck(a, d, false);
+            if (s.liveOn(d)) |l| {
+                const left = @divFloor(l.until_ms - s.nowMs() + minute_ms - 1, minute_ms);
+                return s.text(a, id, try std.fmt.allocPrint(a, "Live on {s} with {s}, {d} minute{s} left{s}{s}.", .{ d.name, l.app(), left, if (left == 1) "" else "s", if (l.paused) ", paused: the owner is using the keyboard or the mouse" else "", if (l.deaf) ", not acting while a password field has the keyboard" else if (l.dry) ", dry" else "" }), false);
+            }
+            return s.text(a, id, try std.fmt.allocPrint(a, "No live session on {s}.{s}{s}", .{ d.name, if (s.ended_len > 0) try std.fmt.allocPrint(a, " The last one ended: {s}.", .{s.ended_buf[0..s.ended_len]}) else "", if (seat.halted) " Stopped by the owner (Esc twice)." else "" }), false);
+        };
+        _ = try s.liveCheck(a, d, false);
+        if (s.live) |l| {
+            const on = s.cfg.desks[l.desk].name;
+            return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "a live session with {s} is running on {s}: one at a time. End it first (end: true)", .{ l.app(), on }), id);
+        }
+        const minutes = jv.int(jv.get(args, "minutes")) orelse live_minutes_default;
+        if (minutes < 1 or minutes > live_minutes_max) return s.text(a, id, try std.fmt.allocPrint(a, "minutes is from 1 to {d}", .{live_minutes_max}), true);
+        const dry = jv.boolean(jv.get(args, "dry")) orelse false;
+        // a headsight too old for this deskmcp is said before anything is asked of it
+        if (try s.ready(a, d)) |why| return s.refuse(a, d, "desk_live", "", why, id);
+        // the app, by the name the Mac gives it
+        const r = try s.run(a, d, "windows", &.{}, 15_000);
+        if (!r.ok()) return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "{s}: {s}", .{ d.name, r.why() }), id);
+        const ws = try lines.parseWindows(a, r.out);
+        var app: []const u8 = "";
+        var have: std.ArrayList(u8) = .empty;
+        for (ws) |w| {
+            if (w.app.len == 0) continue;
+            if (app.len == 0 and std.ascii.eqlIgnoreCase(w.app, app_asked)) app = w.app;
+            if (std.mem.indexOf(u8, have.items, w.app) == null) try have.print(a, "{s}{s}", .{ if (have.items.len > 0) ", " else "", w.app });
+        }
+        if (app.len == 0 or app.len > 128) return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "{s} has no window on {s}; the apps with one: {s}", .{ try shown(a, app_asked), d.name, if (have.items.len > 0) have.items else "none" }), id);
+        if (try s.screenLocked(a, d)) return s.refuse(a, d, "desk_live", "", "the screen of this Mac is locked: a live session is for a person at the screen", id);
+        if (!dry) {
+            const g = s.guard orelse return s.refuse(a, d, "desk_live", "", "no live session without a guard: nothing here can tell the owner's Esc from the agent's own keys. headsight guard listens for it, and this deskmcp has none. A dry session (dry: true) needs none: it does nothing", id);
+            if (try g.start(a, try backend.plainArgv(a, s.cfg, d, "guard"))) |why| return s.refuse(a, d, "desk_live", "", try std.fmt.allocPrint(a, "the guard did not start: {s}. No live session without it; a dry session (dry: true) needs none", .{why}), id);
+        }
+        const now = s.nowMs();
+        var l: Live = .{ .desk = s.cfg.index(d), .minutes = @intCast(minutes), .until_ms = now + minutes * minute_ms, .asked_ms = now, .dry = dry };
+        @memcpy(l.app_buf[0..app.len], app);
+        l.app_len = app.len;
+        s.live = l;
+        seat.halted = false;
+        s.ended_len = 0;
+        s.log(a, d, "desk_live", .{ .what = try std.fmt.allocPrint(a, "started with {s} for {d} minute{s}{s}", .{ app, minutes, if (minutes == 1) "" else "s", if (dry) ", dry" else "" }) });
+        var tb: [20]u8 = undefined;
+        const until = when.isoTime(&tb, @divFloor(l.until_ms, 1000));
+        var o: std.ArrayList(u8) = .empty;
+        try o.print(a, "Live on {s} with {s} for {d} minute{s}", .{ d.name, app, minutes, if (minutes == 1) "" else "s" });
+        if (dry) try o.appendSlice(a, ", dry: every call is checked and answered, and nothing is clicked, typed or pressed");
+        try o.print(a, " (until {s} UTC), or until nothing is asked of it for 2 minutes or {s} has no window left", .{ until[11..19], app });
+        if (!dry) try o.appendSlice(a, ". The owner pressing Esc twice stops everything; their own key or click pauses what posts input");
+        try o.print(a, ". While it runs, acting calls on {s} reach {s} only: a named thing is looked for in {s}, a point must be in a frame of one of {s}'s windows, and keys, typing and the wheel need {s} in front. A call on a named thing (desk_press, desk_fill, desk_click with a name) may say frame \"now\" in place of a look's frame: the thing is looked up in the app as it is then. Prefer those.", .{ d.name, app, app, app, app });
+        return s.text(a, id, o.items, false);
     }
 
     // ---- desktops and frames ----
 
     fn run(s: *Server, a: Allocator, d: *const config.Desk, cmd: []const u8, rest: []const []const u8, timeout_ms: u32) !backend.Ran {
-        return s.runner.run(a, try backend.argv(a, s.cfg, d, cmd, rest), timeout_ms);
+        return plain(a, d, cmd, try s.runner.run(a, try backend.argv(a, s.cfg, d, cmd, rest), timeout_ms));
     }
 
     /// Makes sure the desktop is there: started if deskmcp starts it.
     /// Null when it is; else why not.
     fn ready(s: *Server, a: Allocator, d: *const config.Desk) !?[]const u8 {
         const seat = &s.seats[s.cfg.index(d)];
+        if (!seat.checked) {
+            // one that does not answer is said by the command that follows
+            const v = try s.runner.run(a, try backend.plainArgv(a, s.cfg, d, "version"), 30_000);
+            if (v.ok()) {
+                if (try backend.tooOld(a, d.backend, v.out)) |why| return try std.fmt.allocPrint(a, "{s}: {s}. Nothing was asked of it; `deskmcp check` shows each desktop's program", .{ d.name, why });
+                seat.checked = true;
+                seat.version_read = backend.parseVersion(v.out) != null;
+            }
+        }
         if (d.backend == .mac or seat.running) return null;
         const st = try s.run(a, d, "status", &.{}, 30_000);
         if (st.ok()) {
@@ -700,7 +1051,7 @@ pub const Server = struct {
             };
             seat.shots += 1;
             const tmp = try std.fmt.allocPrint(a, "{s}/.shot-{d}.png", .{ dir, seat.shots });
-            const r = try s.runner.run(a, try backend.shotArgv(a, s.cfg, d, window, tmp), 60_000);
+            const r = try plain(a, d, "shot", try s.runner.run(a, try backend.shotArgv(a, s.cfg, d, window, tmp), 60_000));
             if (!r.ok()) {
                 Io.Dir.cwd().deleteFile(s.io, tmp) catch {};
                 return .{ .problem = r.why() };
@@ -859,8 +1210,9 @@ pub const Server = struct {
 
 /// Serves MCP on stdin and stdout until stdin closes; then ends the
 /// desktops it started.
-pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, runner: backend.Runner) !void {
+pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, runner: backend.Runner, guard: ?backend.Guard) !void {
     var s = try Server.init(gpa, io, cfg, runner);
+    s.guard = guard;
     defer s.deinit();
     defer s.endStarted();
     const buf = try gpa.alloc(u8, 1 << 20);
@@ -869,6 +1221,15 @@ pub fn run(gpa: Allocator, io: Io, cfg: *const config.Config, runner: backend.Ru
     while (r.interface.takeDelimiter('\n') catch return) |line| {
         try s.handleLine(line);
     }
+}
+
+/// What a command of the desktop's program did, with a permission that is
+/// off on the Mac said plainly: which one, and where the owner turns it on.
+fn plain(a: Allocator, d: *const config.Desk, cmd: []const u8, r: backend.Ran) !backend.Ran {
+    if (d.backend != .mac) return r;
+    var said = r;
+    if (try backend.permissionOff(a, r, cmd)) |why| said.err = why;
+    return said;
 }
 
 /// Something the agent sent, as text about it: in quotes, at most 40
@@ -916,9 +1277,17 @@ fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
         try o.print(a, ",{{\"name\":\"desk_click\",\"description\":\"Click a thing on a desktop. Prefer its name (name, with role and nth from desk_find), which survives a window that moved; else a point (x and y, pixels of the frame's picture). {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"name\":{{\"type\":\"string\"}},\"role\":{{\"type\":\"string\"}},\"nth\":{{\"type\":\"integer\",\"minimum\":1}},\"x\":{{\"type\":\"integer\"}},\"y\":{{\"type\":\"integer\"}},\"button\":{{\"type\":\"string\",\"enum\":[\"left\",\"right\",\"middle\"]}},\"double\":{{\"type\":\"boolean\"}}}},\"required\":[{s}]}},{s}}}", .{ common_desc, asked, common, req, marks });
         try o.print(a, ",{{\"name\":\"desk_press\",\"description\":\"Do what a click on a named thing would, through the app's own action, without the pointer. The surest way to press a button. {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"name\":{{\"type\":\"string\"}},\"role\":{{\"type\":\"string\"}},\"nth\":{{\"type\":\"integer\",\"minimum\":1}}}},\"required\":[{s},\"name\"]}},{s}}}", .{ common_desc, asked, common, req, marks });
         try o.print(a, ",{{\"name\":\"desk_fill\",\"description\":\"Put text into a named field, handed to the app as text: any characters, whatever the keyboard layout. Prefer it to desk_type. {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"field\":{{\"type\":\"string\"}},\"text\":{{\"type\":\"string\"}},\"role\":{{\"type\":\"string\"}},\"nth\":{{\"type\":\"integer\",\"minimum\":1}}}},\"required\":[{s},\"field\",\"text\"]}},{s}}}", .{ common_desc, asked, common, req, marks });
-        try o.print(a, ",{{\"name\":\"desk_type\",\"description\":\"Type text where the keyboard is, key by key: on Linux printable ASCII, a line feed for Return and a tab, as a US keyboard would. {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"text\":{{\"type\":\"string\"}}}},\"required\":[{s},\"text\"]}},{s}}}", .{ common_desc, asked, common, req, marks });
+        try o.print(a, ",{{\"name\":\"desk_type\",\"description\":\"Type text where the keyboard is, key by key; a line feed is Return and a tab is Tab. Prefer desk_fill for a named field. {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"text\":{{\"type\":\"string\"}}}},\"required\":[{s},\"text\"]}},{s}}}", .{ common_desc, asked, common, req, marks });
         try o.print(a, ",{{\"name\":\"desk_key\",\"description\":\"Press keys one after the other, each a chord: ctrl+s, Return, Escape, alt+F4, cmd+w on a Mac. Chords that end a session or leave the screen are refused unless the owner's file lists them. {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"keys\":{{\"type\":\"string\",\"description\":\"Chords with blanks between.\"}}}},\"required\":[{s},\"keys\"]}},{s}}}", .{ common_desc, asked, common, req, marks });
         try o.print(a, ",{{\"name\":\"desk_scroll\",\"description\":\"Turn the mouse wheel: steps in notches, positive for down, -{d} to {d}; at a point of the frame if x and y are given. {s}{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"steps\":{{\"type\":\"integer\"}},\"x\":{{\"type\":\"integer\"}},\"y\":{{\"type\":\"integer\"}}}},\"required\":[{s},\"steps\"]}},{s}}}", .{ max_scroll, max_scroll, common_desc, asked, common, req, marks });
+        var mac_acting: std.ArrayList(u8) = .empty;
+        for (cfg.desks) |d| {
+            if (!d.act or d.backend != .mac) continue;
+            if (mac_acting.items.len > 0) try mac_acting.append(a, ',');
+            try mac_acting.print(a, "{f}", .{std.json.fmt(d.name, .{})});
+        }
+        if (mac_acting.items.len > 0)
+            try o.print(a, ",{{\"name\":\"desk_live\",\"description\":\"A live session on this Mac's own screen: for some minutes, acting calls on the desktop reach one app only, and a named thing may be acted on with frame now, without a look between. It is the owner's to start, sitting at the screen; Esc twice from them stops everything. With app: start one (dry: true checks every call and does nothing). With end: true, end it. With resume: true, go on after a pause or a stop, when the owner said so. With the desktop alone: its state.{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"desk\":{{\"type\":\"string\",\"enum\":[{s}]}},\"app\":{{\"type\":\"string\",\"description\":\"The app's name as desk_look lists it with its windows.\"}},\"minutes\":{{\"type\":\"integer\",\"minimum\":1,\"maximum\":{d}}},\"dry\":{{\"type\":\"boolean\"}},\"end\":{{\"type\":\"boolean\"}},\"resume\":{{\"type\":\"boolean\"}}}},\"required\":[\"desk\"]}},{s}}}", .{ asked, mac_acting.items, live_minutes_max, marks });
         try o.print(a, ",{{\"name\":\"desk_stop\",\"description\":\"End a desktop deskmcp started. Its box keeps what its apps wrote, unless discard is true: then that is thrown away.{s}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{s},\"discard\":{{\"type\":\"boolean\"}}}},\"required\":[\"desk\"]}},{s}}}", .{ asked, adesk, marks });
     }
     try o.appendSlice(a, "]}");

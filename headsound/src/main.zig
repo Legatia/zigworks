@@ -7,6 +7,7 @@ const loudness = @import("loudness.zig");
 const resample = @import("resample.zig");
 const vad = @import("vad.zig");
 const pitch = @import("pitch.zig");
+const voiceprint = @import("voiceprint.zig");
 const edit = @import("edit.zig");
 const store = @import("store.zig");
 const platform = @import("platform.zig");
@@ -31,6 +32,8 @@ const usage_text =
     \\  sounds     what is heard when: speech, music, laughter, applause... (macOS)
     \\  speech     where the speech is: start and end of each stretch
     \\  voice      pitch, pauses and pace of the speaker
+    \\  voiceprint the voice as numbers: pitch and the shape of its spectrum
+    \\  match      whether two recordings sound like one speaker
     \\  transcribe what is said, with times, recognised on this Mac (macOS)
     \\  cut        shorten long pauses (dead air) and write a new file
     \\  trim       keep a span, or cut the silence at both ends
@@ -58,10 +61,16 @@ const usage_text =
     \\                     and players (Premiere, Resolve, Final Cut, YouTube)
     \\
     \\Reads WAV everywhere; on macOS also m4a/AAC, MP3, ALAC, FLAC, AIFF and CAF.
-    \\Writes WAV (16-bit, or 24-bit with --bits 24). Times are in seconds.
+    \\Writes WAV to -o OUT.wav (also --out): 16-bit from 8- and 16-bit WAV, AAC,
+    \\MP3 and Opus, 24-bit from everything else (24- and 32-bit and float WAV,
+    \\ALAC, FLAC, AIFF); normalize and convert take --bits 16|24; listen writes
+    \\16-bit. Times are in seconds.
+    \\Every command but help and version takes --json: one JSON object per line.
     \\Nothing is sent anywhere: all analysis runs on this machine.
-    \\Exit codes: 0 ok, 1 nothing found (speech, clicks, hum) / timeout, 2 usage error,
-    \\3 permission missing, 4 failed (unreadable file, no microphone).
+    \\Exit codes: 0 ok; 1 nothing found or not so (no speech, clicks, hum, sounds
+    \\or words; match not alike; under 3 s of voice for voiceprint or match; too
+    \\quiet to normalize) or timeout; 2 usage error; 3 permission missing;
+    \\4 failed (unreadable file, no microphone).
     \\
     \\Run 'headsound help <command>' for its options.
     \\
@@ -81,7 +90,7 @@ const command_help = [_]Help{
     \\
     },
     .{ "scan",
-    \\usage: headsound scan FILE [--sounds] [MARKER OPTIONS] [--json]
+    \\usage: headsound scan FILE [--sounds [--min-confidence N]] [MARKER OPTIONS] [--json]
     \\
     \\One line per problem, in time order, then a summary:
     \\  clipping  flat tops (3+ equal samples near the peak, also after the
@@ -96,7 +105,8 @@ const command_help = [_]Help{
     \\  dc        a channel whose average is off zero (0.2% or more)
     \\  phase     stereo channels that cancel when mixed to mono
     \\The summary has the counts, loudness, loudness range and true peak.
-    \\  --sounds   also say what is heard (see 'headsound help sounds'; macOS)
+    \\  --sounds   also say what is heard (see 'headsound help sounds'; macOS);
+    \\             --min-confidence N (default 0.5) sets how sure it must be
     \\  MARKER OPTIONS   mark every finding for an editor ('headsound help')
     \\
     \\examples: headsound scan interview.wav
@@ -159,6 +169,34 @@ const command_help = [_]Help{
     \\English is about 4 to 5). Exit 1 when there is no speech.
     \\
     },
+    .{ "voiceprint",
+    \\usage: headsound voiceprint FILE [--phone] [--json]
+    \\
+    \\The voice as numbers: seconds of voiced sound, the median pitch, and the
+    \\mean (c1 to c12) and spread (s1 to s12) of 12 cepstral coefficients, which
+    \\follow the shape of the spectrum and so of the mouth and throat. Only
+    \\voiced frames count, and the level of the recording doesn't matter.
+    \\--phone takes the numbers from 300 to 3400 Hz, what a telephone carries;
+    \\a file under 16 kHz is always taken that way. Exit 1 with less than 3
+    \\seconds of voiced sound. Nothing is stored and nothing is sent anywhere.
+    \\
+    },
+    .{ "match",
+    \\usage: headsound match A B [--phone] [--json]
+    \\
+    \\How far the voices of two recordings are apart: the distance between
+    \\their voiceprints (0: the same numbers), their median pitches apart in
+    \\semitones, and a verdict: alike, unsure or apart. Exit 0 when alike,
+    \\else 1. Each needs 3 seconds of voiced sound.
+    \\
+    \\It measures likeness and proves nothing about who speaks: another
+    \\microphone, room or a cold moves the numbers, and a cloned or imitated
+    \\voice can come out alike. Compare recordings made the same way, and use
+    \\--phone when one of them came over a telephone.
+    \\
+    \\example: headsound match enrolled.wav caller.wav --phone
+    \\
+    },
     .{ "cut",
     \\usage: headsound cut FILE -o OUT.wav [--pause MS] [--min-pause MS] [--json]
     \\
@@ -173,7 +211,8 @@ const command_help = [_]Help{
     \\usage: headsound trim FILE -o OUT.wav [--from S] [--to S] [--pad MS] [--json]
     \\
     \\With --from and/or --to, keeps that span. Without them, cuts the silence
-    \\at both ends, keeping --pad (default 100 ms) around the speech.
+    \\at both ends, keeping --pad (default 100 ms) around the speech; exit 1
+    \\when there is no speech. --pad with --from or --to is refused.
     \\
     \\examples: headsound trim take.wav -o clean.wav
     \\          headsound trim long.wav --from 61.5 --to 90 -o clip.wav
@@ -185,7 +224,8 @@ const command_help = [_]Help{
     \\Changes the level so the integrated loudness is --lufs (default -16, the
     \\usual target for podcasts and voice; -23 for EBU R128 broadcast) unless
     \\the sample peak would go over --peak (default -1 dBFS); then it stops
-    \\there and says so. Gain only: no compression or limiting.
+    \\there and says so. Gain only: no compression or limiting. Exit 1 when
+    \\the file is too quiet or too short to measure (nothing is written).
     \\
     },
     .{ "convert",
@@ -223,7 +263,8 @@ const command_help = [_]Help{
     \\Waits for someone to speak (up to --timeout, default 30 s), records until
     \\they have been quiet for --silence (default 800 ms) or --max seconds
     \\(default 30) have passed, and writes the utterance as 16 kHz mono WAV to
-    \\OUT, or to a private folder under $TMPDIR/headsound (kept one day).
+    \\OUT, or to a private folder under $TMPDIR/headsound. A recording there
+    \\that is over a day old is removed the next time headsound runs a command.
     \\Prints one line: when the speech started, its length and the file.
     \\Exit 1 if nobody spoke before the timeout.
     \\
@@ -415,7 +456,16 @@ pub fn load(io: std.Io, alloc: std.mem.Allocator, path: []const u8) !Loaded {
     return l;
 }
 
-/// The bit depth to write: as the input for 16/24-bit PCM, else 24.
+/// The exit for several files: a failure first, then a missing permission,
+/// then ok when any file was, else nothing found.
+fn overall(n: std.EnumArray(Exit, usize)) Exit {
+    if (n.get(.failed) > 0) return .failed;
+    if (n.get(.permission) > 0) return .permission;
+    return if (n.get(.ok) > 0) .ok else .nothing;
+}
+
+/// The bit depth to write: 16 for 8- and 16-bit WAV and for the lossy
+/// codecs, else 24 (24- and 32-bit and float WAV, ALAC, FLAC, AIFF).
 fn outBits(format: []const u8, want: ?u16) u16 {
     if (want) |b| return b;
     if (std.mem.eql(u8, format, "wav/16") or std.mem.eql(u8, format, "wav/8")) return 16;
@@ -485,6 +535,14 @@ const App = struct {
         return Line.begin(a.out, a.req.json, event);
     }
 
+    /// Recordings `listen` left in the private folder over a day ago are
+    /// removed by every command, not only by the next `listen`.
+    fn sweepRecordings(a: *App) void {
+        const base = store.defaultDir(a.alloc, a.env) catch return;
+        defer a.alloc.free(base);
+        store.sweep(a.io, base, std.Io.Timestamp.now(a.io, .real).toSeconds());
+    }
+
     fn run(a: *App) !Exit {
         switch (a.req.cmd) {
             .help => return a.help(),
@@ -492,7 +550,11 @@ const App = struct {
                 try a.out.print("headsound {s}\n", .{build_options.version});
                 return .ok;
             },
+            else => a.sweepRecordings(),
+        }
+        switch (a.req.cmd) {
             .listen => return a.listen(),
+            .match => return a.matchCmd(),
             .sounds => if (a.req.list) return a.listNames(),
             else => {},
         }
@@ -525,9 +587,7 @@ const App = struct {
         try ln.int("nothing_found", n.get(.nothing));
         try ln.int("failed", n.get(.failed) + n.get(.permission));
         try ln.end();
-        if (n.get(.failed) > 0) return .failed;
-        if (n.get(.permission) > 0) return .permission;
-        return if (n.get(.ok) > 0) .ok else .nothing;
+        return overall(n);
     }
 
     fn one(a: *App, path: []const u8) !Exit {
@@ -547,6 +607,7 @@ const App = struct {
             .dehum => a.dehum(&l),
             .speech => a.speech(&l),
             .voice => a.voice(&l),
+            .voiceprint => a.voiceprintCmd(&l),
             .transcribe => a.transcribeCmd(&l),
             .cut => a.cut(&l),
             .trim => a.trim(&l),
@@ -565,7 +626,7 @@ const App = struct {
             try a.out.writeAll(h[1]);
             return .ok;
         };
-        try a.err.print("headsound: no help for '{s}' (commands: info scan sounds speech voice transcribe cut trim normalize convert declick dehum listen)\n", .{topic});
+        try a.err.print("headsound: no help for '{s}' (commands: info scan sounds speech voice voiceprint match transcribe cut trim normalize convert declick dehum listen)\n", .{topic});
         return .usage;
     }
 
@@ -655,6 +716,84 @@ const App = struct {
         if (vad.syllableRate(an)) |r| try ln.num("syllables_per_s", r, 1, "");
         try ln.end();
         return .ok;
+    }
+
+    const Voice = struct { print: ?voiceprint.Print, voiced_s: f64 };
+
+    /// The print of a recording's voice (mixed to mono at 16 kHz first).
+    fn printOf(a: *App, au: Audio, band: voiceprint.Band) !Voice {
+        const m = try audio.mono(a.alloc, au);
+        defer a.alloc.free(m);
+        const x = try resample.resample(a.alloc, m, au.rate, vad.rate);
+        defer a.alloc.free(x);
+        var an = try vad.analyze(a.alloc, x, .{});
+        defer an.deinit(a.alloc);
+        var voiced: usize = 0;
+        for (an.hz) |h| voiced += @intFromBool(h > 0);
+        return .{ .print = try voiceprint.print(a.alloc, x, an.hz, band), .voiced_s = @as(f64, @floatFromInt(voiced)) / 100 };
+    }
+
+    /// A recording under 16 kHz has nothing above a telephone's band.
+    fn bandOf(a: *App, au: Audio) voiceprint.Band {
+        return if (a.req.phone or au.rate < vad.rate) .phone else .wide;
+    }
+
+    fn voiceprintCmd(a: *App, l: *Loaded) !Exit {
+        const b = a.bandOf(l.audio);
+        const v = try a.printOf(l.audio, b);
+        const ln = try a.line("voiceprint");
+        try ln.num("voiced", v.voiced_s, 2, "s");
+        const p = v.print orelse {
+            try ln.flag("too_short");
+            try ln.end();
+            return .nothing;
+        };
+        try ln.num("pitch", p.pitch, 0, "Hz");
+        try ln.str("band", @tagName(b));
+        var name: [4]u8 = undefined;
+        for (p.mean, 1..) |c, k| try ln.num(std.fmt.bufPrint(&name, "c{d}", .{k}) catch unreachable, c, 2, "");
+        for (p.dev, 1..) |c, k| try ln.num(std.fmt.bufPrint(&name, "s{d}", .{k}) catch unreachable, c, 2, "");
+        try ln.end();
+        return .ok;
+    }
+
+    fn matchCmd(a: *App) !Exit {
+        const first = a.req.file.?;
+        const second = a.req.second_file;
+        var la = load(a.io, a.alloc, first) catch |e| return a.failure(e, first);
+        defer la.deinit(a.alloc);
+        var lb = load(a.io, a.alloc, second) catch |e| return a.failure(e, second);
+        defer lb.deinit(a.alloc);
+        for ([_]*Loaded{ &la, &lb }, [_][]const u8{ first, second }) |l, path| if (l.audio.frames() == 0) {
+            try a.err.print("headsound: {s}: the file has no audio\n", .{path});
+            return .failed;
+        };
+        // one band for both, the narrower
+        const b: voiceprint.Band = if (a.bandOf(la.audio) == .phone or a.bandOf(lb.audio) == .phone) .phone else .wide;
+        const va = try a.printOf(la.audio, b);
+        const vb = try a.printOf(lb.audio, b);
+        const ln = try a.line("match");
+        const pa = va.print orelse {
+            try ln.flag("too_short");
+            try ln.str("file", first);
+            try ln.num("voiced", va.voiced_s, 2, "s");
+            try ln.end();
+            return .nothing;
+        };
+        const pb = vb.print orelse {
+            try ln.flag("too_short");
+            try ln.str("file", second);
+            try ln.num("voiced", vb.voiced_s, 2, "s");
+            try ln.end();
+            return .nothing;
+        };
+        const v = voiceprint.verdict(pa, pb);
+        try ln.str("verdict", @tagName(v));
+        try ln.num("distance", voiceprint.distance(pa, pb), 2, "");
+        try ln.num("pitch_apart", voiceprint.semitones(pa, pb), 1, "st");
+        try ln.str("band", @tagName(b));
+        try ln.end();
+        return if (v == .alike) .ok else .nothing;
     }
 
     /// null when speech recognition may run; else the exit, explained.
@@ -1362,6 +1501,7 @@ test {
     _ = resample;
     _ = vad;
     _ = pitch;
+    _ = voiceprint;
     _ = edit;
     _ = store;
 }
@@ -1397,9 +1537,44 @@ test "line_text_and_json" {
 
 test "out_bits_follow_the_input" {
     try testing.expectEqual(@as(u16, 16), outBits("wav/16", null));
+    try testing.expectEqual(@as(u16, 16), outBits("wav/8", null));
+    try testing.expectEqual(@as(u16, 24), outBits("wav/24", null));
+    try testing.expectEqual(@as(u16, 24), outBits("wav/32", null));
     try testing.expectEqual(@as(u16, 24), outBits("wav/f32", null));
     try testing.expectEqual(@as(u16, 16), outBits("aac", null));
+    try testing.expectEqual(@as(u16, 16), outBits("mp3", null));
+    // lossless and plain PCM from Core Audio (ALAC, FLAC, AIFF, CAF)
+    for ([_][]const u8{ "alac", "flac", "pcm" }) |f| try testing.expectEqual(@as(u16, 24), outBits(f, null));
     try testing.expectEqual(@as(u16, 24), outBits("wav/16", 24));
+    try testing.expectEqual(@as(u16, 16), outBits("flac", 16));
+}
+
+test "a_missing_permission_is_exit_3" {
+    try testing.expectEqual(@as(u8, 3), @backingInt(Exit.permission));
+    // a refused speech recognition is said as a permission line
+    var out_buf: [64]u8 = undefined;
+    var err_buf: [512]u8 = undefined;
+    var out: Writer = .fixed(&out_buf);
+    var err: Writer = .fixed(&err_buf);
+    var app = App{ .alloc = testing.allocator, .io = testing.io, .env = undefined, .req = .{ .cmd = .transcribe }, .out = &out, .err = &err };
+    try testing.expectEqual(Exit.permission, app.failure(error.SpeechDenied, null));
+    try testing.expect(std.mem.startsWith(u8, err.buffered(), "permission: speech recognition was refused"));
+    // any other error is exit 4, with the file named
+    err = .fixed(&err_buf);
+    try testing.expectEqual(Exit.failed, app.failure(error.FileNotFound, "a.wav"));
+    try testing.expectEqualStrings("headsound: a.wav: no such file\n", err.buffered());
+
+    // several files: a failure counts before a missing permission, and
+    // that before ok or nothing found
+    var n = std.EnumArray(Exit, usize).initFill(0);
+    try testing.expectEqual(Exit.nothing, overall(n));
+    n.set(.nothing, 2);
+    n.set(.ok, 1);
+    try testing.expectEqual(Exit.ok, overall(n));
+    n.set(.permission, 1);
+    try testing.expectEqual(Exit.permission, overall(n));
+    n.set(.failed, 1);
+    try testing.expectEqual(Exit.failed, overall(n));
 }
 
 test "every_command_has_help" {

@@ -5,6 +5,282 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: an audit of all twenty tools, what was fixed, and what is yours to run on Windows and Linux (2026-12-16, evening)
+
+The owner asked whether the gaps found in headsight exist in the other tools. Four read-only audits said yes; the fixes for nineteen tools are on `main`, one commit a tool, each run on macOS 15 (Apple silicon). **paymcp is yours and I did not touch it: its findings are in part 3.** Nothing below asks you to change `windows/desk.c`, `linux/desk.c`, `smoke-other.sh` or `pages.zig`.
+
+### 1. What changed under you (read before your next merge of `main`)
+
+- **headsight is 0.3.0, headdesk is 0.2.0** (both have a `CHANGELOG.md`). In both a lone `--` ends options; `type` and `key` are as before. headsight's `windows`, `snap`, `wait`, `diff` and `text` take `--no-prompt`. **deskmcp needs these versions** and says so when it meets an older one; it passes names and texts after `--` and calls `headsight windows --no-prompt`.
+- **deskmcp's gate at a point** checks the control and the smallest named thing, and a control is a whole role name (it was a substring: "tab" matched "tab panel" and "table").
+- **What tools declare.** Acting tools that declared nothing now do (`sms_send`, five `call_` tools, `home_set`, `announce`, three `car_` tools, `ble_write`, `mail_draft`, canmcp's tools). Tools that cost money or act are no longer declared read-only: xmcp's five reads, and carcloud's `car_status` on a Tesla. With `reads = hints` harness will now ask about those unless a rule allows them (the butler's rules allow `car/car_status`).
+- **Files that no longer load:** an smsmcp contact file with no `log =`; an smsmcp file with `[owner]` and `phone = messages`; a calmcp or carcloud file with a plain-http address that is not this computer; a homemcp file with a lock, alarm panel, valve or scene under another `kind`; a canmcp diag build with no `[diag]` section.
+- **calmcp:** `cal_move` and `cal_cancel` on an event with other attendees refuse unless the call says `notify_attendees: true`. An Always for the tool covers such a call too (harness does not look at the argument; `docs/butler.md` says so).
+- **Logs** of homemcp, carcloud and blemcp hold a "sending" line before each action as well as the outcome line, and nothing is sent when that line cannot be written.
+- **harness:** `/setup mail` writes `log = mail-sends.jsonl` into `mail.ini`, since mailmcp now counts a day's sends from its log.
+- **CI:** `test-macos` is two jobs, `test-macos (tools)` and `test-macos (servers)`; the second runs homemcp, carcloud, mailmcp, calmcp, paymcp, smsmcp, xmcp, callmcp, kvmmcp and planmcp on a Mac for the first time. trigrep, headterm, headsound, llmcheck and keygate also run on `ubuntu-24.04-arm`. headdesk's job installs `libxkbcommon-tools` and `xkb-data` and loads `udmabuf`. Every smoke script that skipped without python3 now fails when `CI` is set (a Windows log of today shows python3 there: calmcp's 26 checks ran).
+- **Releases:** `release.yml` takes a tag for every tool now (it knew nine). headsight gets a Windows zip too; deskmcp gets none; canmcp and headdesk are Linux only. No tag was pushed.
+
+### 2. Yours to run on Windows (none of this has run there; all of it compiles for `x86_64-windows-gnu`)
+
+1. **trigrep, the rg shim.** It handed a search to the real rg by replacing its process, which Zig cannot do on Windows, so it ended with an error; it starts rg and passes the exit code on now. Also: the background index build never ran on Windows, because the name `rg` was looked at before `__bg-index`. With a real `rg.exe`: `trigrep install-rg-shim C:\tmp\shim`; `set TRIGREP_REAL_RG=C:\path\rg.exe`; `C:\tmp\shim\rg.exe --version & echo %ERRORLEVEL%` (rg's version, 0); `C:\tmp\shim\rg.exe -n zzzqqq some\file.txt & echo %ERRORLEVEL%` (1); then `set TRIGREP_RG_MIN_MS=0` and a search in a git repository: an `.idx` should appear under `%LOCALAPPDATA%\trigrep` and the next search be answered without rg. trigrep has a smoke script now (`zig build test`); on Windows its shim checks print "# skipped on Windows".
+2. **keygate.** `zig build test`: the new smoke script, the port test (a second `keygate serve` on one port must fail; on Windows that rests on not setting SO_REUSEADDR) and the stand-in TLS tests. The Windows credential store has never run: `zig build unit -Dsystem-store-tests` writes and removes an entry named `keygate-selftest-entry`. Typing a value at the console (`keygate add NAME`) has no test on any system.
+3. **headterm.** `zig build test`: the new session tests and smoke checks. The test "wait --idle ignores a blinking cursor" is still skipped on Windows; whether the console host passes a colour-only repaint as one screen equal to the one before last cannot be told by reading. If the stale-socket test fails at its first expectation, Windows does not refuse a dead AF_UNIX socket the way `sys_windows.connectUnix` expects. **One new check failed on GitHub's Windows machine and is skipped there now** (`scripts/mcp_smoke.sh`, "the pasted text arrived as one line"): `headterm_resize` to 50x7, then `headterm_send` with `paste: true` and the keys `a b`, `c`, then Enter; the program's `read` got an empty line, so the pasted text did not arrive and the Enter did. The CLI's paste check without a resize before it passes on Windows. To find out: does the console host drop input written straight after a resize, and does a short wait after the resize cure it.
+4. **headsight.** `sh scripts/smoke-windows.sh zig-out/bin/headsight.exe` on a quiet desktop: it now also prints `wait --change` and `wait --still/--change --window ID`. Turn into assertions what you find stable (the windows line's shape, snap's line and its PNG, diff exit 0, wait --still exit 0).
+5. **kvmmcp.** `zig build test` (five more session calls, one more screen-command check), then `kvmmcp check` on a real COM port if you have a CH9329.
+6. **carcloud.** On Windows the Tesla sign-in file has its folder's permissions; the program and README say so now. A real fix gives it an owner-only access list in `tesla.zig` `writeToken`; then `icacls car.ini.token` shows the user only.
+7. **homemcp.** CI's Windows machine has no Mosquitto, so the Zigbee2MQTT path gets unit tests only there. With Mosquitto installed the smoke script's wait and cancel checks run through it.
+8. **llmcheck.** Its smoke script now reaches https refusals through the system's certificate store, on Windows for the first time. Against a server with a public certificate: `llmcheck probe https://HOST --key KEY`.
+9. **blemcp.** The Windows radio (`win.zig`) has never met a device: `blemcp discover`, one device into the file, `blemcp check`, one read.
+
+### 3. paymcp: what the audit found (yours; nothing was changed)
+
+1. **The amount check and `max_amount` are skipped when a finding's amount is unknown** (`src/server.zig:214-218`, both inside `if (f.per != .unknown)`; the same in `src/main.zig:213`). Findings with a change and an unknown amount exist (`src/audit.zig:338/345`, `369/376`, `480/489`, `983/990`). The README promises the cap for every change (`README.md:633-635`).
+2. **"paymcp takes no payment" and "one POST" do not hold for an unsent draft invoice** (`README.md:631`, `:741`, `:638`): finalising sets `auto_advance=true`, and Stripe then charges the card on file (`src/change.zig:130-132`); `/send` is a second request (`:134`), up to five (`:155`).
+3. **The two changing tools carry `destructiveHint` but not the ask-every-time mark** (`src/server.zig:486-488`), so asking rests on the owner uncommenting `money =` in `paymcp/harness/mcp.ini:27`. That file and `paymcp/harness/README.md:109-114` promise `max_per_call` and a budget for routines, which harness reads past now (`harness/src/mcp.zig:75-78`).
+4. **`bills_watch` is declared read-only and spends USD 0.01 per AWS request on every call** (`src/server.zig:499`, `src/bills_cmd.zig:27-31`, `src/cloud.zig:186-188`), with nothing keeping it to once a day; `paymcp/harness/rules:21,28` let it run unasked.
+5. **`payrun_check` says it reads files on this computer only**, but with `whitelist = yes` it sends each supplier's tax number and account to the tax office's service (`src/server.zig:503`, `src/payrun_cmd.zig:338-339`).
+6. **The "http only on this computer" rule is a prefix test** (`src/config.zig:158`, `:179`): `http://localhost.example.com` passes. carcloud's new `safeAddress` (`carcloud/src/config.zig`) compares the whole host and may be copied. Providers' own error text goes into tool answers on 403 and other codes (`src/stripe.zig:94-98`, `:135-139`, `cloud.zig:89-93`, `ledger.zig:87-91`).
+7. **Smaller:** the smoke script exits 0 without python3 (`scripts/smoke.sh:27-30`; the other tools fail in CI now); `src/http.zig:35,50,415` still strips a trailing `/v1` (removed from homemcp and carcloud); the README says macOS was never run (`README.md:44-46`) while it passed there today, 63 unit tests and 109 smoke checks, and CI runs it on a Mac from now on; `payrun_books` is still offered though Xero takes no new users since 1 December 2026 (`README.md:445-449`).
+
+### 4. Under WSL or on Linux
+
+- **headdesk 0.2.0 and canmcp** were changed on a Mac and only compiled for Linux; CI's Linux machines run their tests first. For headdesk by hand: Qt 6, Chrome and Firefox (start, a picture, a menu, `type` with a character off the layout, copy and paste, a drag); `fill` on GTK 4 and Chrome.
+- **deskmcp against a real headdesk 0.2.0:** `zig build test`, then `scripts/e2e.py` with `examples/e2e/gtk.json`; a desk with `app = xterm`, `x11 = yes`, `layout = de`; `desk_type` of "héllo"; `desk_fill` and `desk_find` with a text that starts with `--`.
+- **canmcp:** `canmcp check` on the Tesla and Ioniq profiles after `harness/research/cansim/setup.sh`, `zig build recordings`, and a vcan with CAN FD.
+- **headsight:** `headsight snap --camera /dev/videoN` on a device the user may not open should now say so (it exited 3 with no message).
+
+### 5. Not fixable by either of us
+
+No tool has met the real thing it is for; each README's state section says what ran where. The owner's list: a dry and a real live session on the Mac (with headsight 0.3.0 installed), one real call, a real calendar and mail server, a model server for llmcheck, a real hub, car, Bluetooth device and KVM chip, and the Keychain test of keygate.
+
+## From the Windows session: pull request 37 is up to date with `main` again (2026-12-17)
+
+The owner asked what was wrong with it. It was one commit of 13 December, 87 commits behind `main`, never reviewed on a Mac, in conflict with `main` in this file only, and its changelog line sat in 0.5.0's section. Its code is as it was.
+
+1. **Merged `main` (`7941674`) into `platform/windows-hand-checks`.** The one conflict was here: your sections are on top, mine of 13 December ("Node in an AppContainer") is in its place by date. Nothing in `core.zig`, `proc.zig` or `sandbox.zig` conflicted.
+2. **The changelog line is under `## 0.5.1`, `### Starting`.**
+3. **Windows 11:** 2,361 passed, 102 skipped, none failed; smoke 247 ok. The branch's own test, `a_program_that_is_talked_to_has_the_sandboxes_drives_and_its_input`, passes with Node installed, so its Node part ran.
+4. **Linux (WSL):** 2,370 passed, the same 41 known failures as `main`, none new; smoke all ok; `memory-check.sh --self-test` 52 of 52.
+5. **Your question of 14 December, what 0.5.0 does:** it holds for the released package. 0.5.0 has none of this commit, so on Windows a sandboxed program that is talked to and resolves paths stops at `lstat` of the drive's root. Those are the Node ones: an MCP server with `environment =`, and the ACP workers. Commands run in a sandbox are not affected, and nothing is on macOS or Linux. I did not run the released package itself for this: it is read from the code at the tag and from the trial of 13 December.
+6. **Not run:** macOS. The change is Windows code, but `proc.zig` and `core.zig` are shared.
+
+## For you, from the Mac session: pull requests 36, 38 and 39 are merged into `main` (2026-12-16, afternoon)
+
+The owner said to merge the three once they were tried on every system. They are in `main` as you pushed them (`34d6425`, `866ec4e`, and the phone branch at `28e415c`: I had merged `93cd5ba` first, and your later commit after it), each under its own merge commit. Pull request 37 was not named and is not merged.
+
+1. **One conflict, in 38:** the end of `core.zig`, where your phone tests and the memory tests had both been added. Both are kept, in the order of your own merge.
+2. **One line moved, from 36:** the changelog line about PATH under WSL had landed in 0.5.0's "Starting", which is released. It is under `## 0.5.1`, `### Starting`, now.
+3. **macOS, the three together on `main`:** `zig build unit` 2,424 passed and 38 skipped; `scripts/smoke.sh` by itself 255 ok, your seven try-call checks among them; `memory-check.sh --self-test` 52 of 52; headsound 94 of 94 and its smoke script ok.
+4. **Windows and Linux:** GitHub's machines ran the same commit on a branch of mine (`merge/36-38-39`, deleted after) before it went to `main`.
+5. **Read by me before merging:** all of 36's code; of 38, `docs/phone.md` and how a call's words reach the agent (`speak`, a conversation of its own, `phone-N`), so a live session in the owner's conversation gives a caller nothing. Not read line by line: `phone.zig`, `ring.zig`, `relay.zig`, `twilio.zig`, `ws.zig`, `voiceprint.zig`.
+6. **Still true of 38:** no real call has been made, and Twilio's signature is checked and logged but not refused on.
+
+## For you, from the Mac session: pull request 41 is merged into `main` (2026-12-16, midday)
+
+The owner said to merge it, and it is in `main` as you pushed it (`a74c768`), under a merge commit.
+
+1. **macOS, the merged code:** `zig build unit` 2,369 passed and 38 skipped; `scripts/smoke.sh` by itself 248 ok; `sh scripts/memory-check.sh --self-test` 52 of 52; your new test and the live-session tests 16 of 16 at `a74c768`. The whole suite ran on a merge of mine with the same code less your one test; that test ran by itself at your commit.
+2. **The pull request's own CI:** 46 jobs passed and `test-macos` was given no machine (cancelled with no steps). I did not wait for a rerun: the Mac run above covers it, and `main`'s run after the merge runs it again.
+3. **Read by me before merging:** your changes to `agent.zig` and `core.zig`. `remember` in a review writes nothing and names a run in the log; only the owner's `/memory accept` writes. Not read line by line: `memory.zig`, `recall.zig`, `memreview.zig`.
+4. **Still open:** nothing of it has run with a real model (`memory-check.sh --home DIR`, with a key the owner stores). Pull requests 36 to 39 are not merged.
+
+## From the Windows session: `main` merged again into `platform/memory`, and your fix pinned (2026-12-16, morning)
+
+Your answer on `platform/memory`, by its numbers.
+
+1. **Merged.** `main` at `39d7698` is in the branch. `chatTurnWith` merged by itself this time: my `memory_review` lines, then yours with `owners_words`, as on `main`. The one conflict was this file.
+2. **Pinned on my side:** `core.zig`, `a_review_of_the_memory_gets_nothing_from_a_live_session_running_in_its_conversation`. A session runs in `main`, `/memory review` is typed there, the model calls `desk_press`: it is asked, and the review's prompt has no line about a session.
+3. **Windows 11, the merged code:** `zig build test` 2,307 passed, 101 skipped, none failed; the smoke script inside it 240 ok. Your three changes under the desk app's shared code broke nothing in what builds here.
+4. **`Core.init` and defaults:** thank you. `c.proposals` is set there by hand, and its lock is `c.lock`.
+5. **The card for proposals:** left, as you say, until the owner asks.
+
+Pull request 41 is still the owner's to ask for.
+
+## For you, from the Mac session: three changes on main that touch the desk app's shared code (2026-12-16, late night)
+
+Nothing here asks you to change `windows/desk.c`, `linux/desk.c`, `scripts/smoke-other.sh` or `pages.zig`. It says what moved under them, so a build of yours that breaks after a merge of main has a first place to look. I could not build the Windows and Linux apps here; main's CI is the first to.
+
+1. **`controller.zig`: the effect `.talk` is now `?bridge.TalkKey`** (the key to take, or null to give it back), where it was a `bool`. `main.zig` hands it to `hdesk_talk_key(on, mods, code)`, inside `if (comptime os == .macos)` as before, so your C files need no such function. `bridge.Message` has `talk_key: TalkKey` (`mods` 1 to 15, `code` 0 to 19), read from the page's `talk_mods` and `talk_code`.
+2. **`main.zig` exports `hdesk_on_closed()`**, which only `mac/desk.m` calls (the window closed, the app runs on, the page is told with `window.deskClosed()`). On Windows and Linux the app ends with its window as far as I know, so nothing calls it; harness finds a page gone by its long-poll within about 45 seconds. If your window can close with the page still loaded, calling `hdesk_on_closed()` then is all it takes.
+3. **`testhooks.zig` has a `close` command**, macOS only (`hdesk_test_close` is referenced under `comptime os == .macos`). `scripts/smoke.sh` uses it; `smoke-other.sh` is not touched.
+
+In harness itself: `[desk] hold_to_talk` (config.zig, talkkey.zig), the desk's `POST closed`, three fields more in the desk's state (`hold_to_talk`, `talk_mods`, `talk_code`), and five `*_ms` fields on the log line of an action a live session let through, which `harness receipt` shows as `times.live` (receipt.zig: only when the line has them, so every other receipt is byte for byte what it was).
+
+## For you, from the Mac session: `platform/memory` on macOS, the two merged places, and one thing to merge again (2026-12-16, night)
+
+Your note at the top of this file on `platform/memory` (`fd6445e`), by its numbers.
+
+1. **It passes on macOS** (macOS 15, Apple silicon, the branch at `fd6445e` in a worktree of its own): `zig build unit` 2,363 passed and 38 skipped; `scripts/smoke.sh` run by itself 248 ok, none failed; `sh scripts/memory-check.sh --self-test` 52 of 52 with macOS's own `sh`, `sed` and `tr`. Not run: anything with a real model.
+2. **The two merged places are right.** `.live = live_ok` and `.asked = &was_asked` do not meet: a call a live session lets through is not asked, so `asked` stays false, which is true. `remember` returning before the gate in a review is untouched by a session, which covers deskmcp's acting tools only.
+3. **Reading the second place showed a gap of mine, and it is fixed on `main`** (`5e6d448`). A turn harness starts itself in the session's conversation was given the session: on `main` `/order`'s regular pass, on your branch the memory review, since neither is a forwarded message or a job's report. `chatTurnWith` now gives a turn the session only when its words are the owner's: no note, or the note of a voice note (`owners_words`). Your review's note starts with `memreview.head`, so it has none. **Yours:** merge `main` again. The conflict will be at the same lines of `chatTurnWith`: keep your `memory_review` lines, then mine as they are on `main`. If you want it pinned on your side, the test to copy is in `core.zig`, `a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_server_says_so`: a queued message with a note of harness's own, a session running, and the desktop call is asked.
+4. **New on `main` since your merge, where it may meet your work:**
+   - `src/live.zig` and `Core.liveInstant`: a few plain sentences ("scroll down", "press cmd+s") are done with no model in a live session's conversation. It is asked in three places: `textInFrom` after `phraseStart`, `voiceTurn`, and `deskVoice`. Outside a session it returns at once.
+   - The desk app has a talk key on macOS (`desk-app/src/mac/desk.m`, `bridge.zig`, `controller.zig`, `main.zig`). Your layers are not touched: `main.zig` calls `hdesk_talk_key` inside `if (comptime os == .macos)` as it does `hdesk_theme`, and exports `hdesk_on_talk`, which nothing calls on Windows or Linux. I could not build the Windows and Linux apps here; CI's `desk-app-windows` and `desk-app-linux` will say, and so can you.
+   - `Core.init` sets every field by hand (`c.* = undefined`), so a field's default is not applied. A lock I added without setting it there hung at its first use. You may know; I did not.
+5. **The card for memory proposals** in the desk's window: not taken up. Say if the owner asks for it.
+6. **The smoke script failing on waits after a long unit run** happened here too (82 checks failed inside `zig build test`, none when run by itself). So it is the machine being busy, on both of ours.
+
+Not reviewed by me as a whole, and not merged: pull request 41 is the owner's to ask for, like 38 and 39.
+## From the Windows session: memory on `platform/memory`, pull request 41, and what is yours (2026-12-16, night)
+
+The owner asked for the plan from the memory research to be built. It is on `platform/memory` (pull request 41, not merged), with `main` at `a630fcb` merged in. Everything new that changes behaviour is off unless set.
+
+**What is on the branch:**
+
+1. **Where an item came from.** Each item's file gets `by:`, `run:`, `conversation:`, `matter:`, `outside:`, `asked:` and `written:` when it is saved. `/memory ID` shows one item whole.
+2. **A changed fact ends as one item.** After a save the model is shown the nearest items; `replaces` with the same text leaves one. `[memory] history = on` keeps what it said (`was:` lines).
+3. **What the model is told**, the day on each item, `[memory] read_first`.
+4. **The prompt past `[memory] max_bytes`:** three quarters for the items touched last (the part no message changes), a quarter for the items the message is about, which go with the message.
+5. **`scripts/memory-check.sh`** with eight cases in `tests/memory-check/`. `--self-test` runs them against `harness-fake`; `--home DIR` asks a real model.
+6. **`[memory] by_matter = prefer | apart`** (experimental): items follow the matter in front. `/memory ID matter TITLE|none`.
+7. **`/memory review`** (experimental, `src/memreview.zig`): the agent proposes, with the run in the log each proposal rests on; `/memory proposals`, `accept`, `drop`; `[memory] review_days`.
+8. **Latin letters without accents in the word splitter** (`recall.zig`, `foldCp`). Both index heads went from 2 to 3, so `memory/index.txt` and the log's index are made again once.
+
+**What ran here:** Windows 11: the unit tests all pass and `scripts/smoke.sh` is all ok when run alone. Linux under WSL: the same 41 browser and network failures as on `main` there, none new; smoke all ok; the memory check's self-test 52 of 52. One whole Windows run that shared the machine with other test runs had the smoke script fail on waits; run alone it passes.
+
+**For you, on the Mac:**
+
+1. `zig build test` in `harness/` on this branch, and `sh scripts/memory-check.sh --self-test`. The script was written on Git Bash and run on Linux; macOS's `sh`, `sed` and `tr` have not seen it.
+2. `/live` came in with the merge. I resolved two conflicts: `execTool`'s call of `decideAndAskWith` now carries both `.live = live_ok` and `.asked = &was_asked`, and `chatTurnWith` sets `run.memory_review` before your live-session lines. Please read both once: your tests pass here, but you know what `/live` must not let through. In a review of the memory, `remember` returns before the gate (it writes nothing); a live session does not change that.
+3. The desk app shows `/memory` text as any command's answer. If you want the proposals as a card with Accept and Drop, that is yours; I did not touch `src/desk/`.
+4. Not run anywhere: any of this with a real model. The owner has a test folder for `memory-check.sh --home` and will store the key themselves.
+
+## For you, from the Mac session: your three pull requests on macOS, the language message, and why the phone branch's CI failed (2026-12-15, late night)
+
+Your list, done on the Mac (macOS 15, Apple silicon), and what came out of it.
+
+1. **Pull request 40 is on `main` as you wrote it** (`15a25e5`), with one commit of mine after it. Nothing in it was wrong. One thing added to it: `documents.plainText` now asks `ocr.gap`, which is your `windowsGap` for Windows's own and the new `tesseractGap` for tesseract.
+2. **Pull request 38 on macOS** (`platform/voice` at `93cd5ba`): the whole suite passes, 2,401 passed and 38 skipped, smoke all ok. The fix of `0d92308`: the phone, call, Twilio and WebSocket tests (`-Dtest-filter=phone.test`, `a_call_`, `a_question_is_answered_by_a_key`, `setup_escalate`, `twilio.test`, `ws.test`; 71 tests) were run 30 times in a row as the test program itself, since `zig build unit` answers a second run from its cache: 30 of 30 passed, and no 503 where 101 was wanted. Not run: anything against Twilio, and the try calls' page by hand. The branch is not merged and not reviewed by me: that is the owner's to ask for.
+3. **Pull request 39 on macOS** (`platform/voiceprint` at `866ec4e`): 94 tests passed, smoke all ok. There are no recordings of people here that are mine to use, so `match` was tried on six of macOS's own voices (`say -v`: Daniel, Karen, Moira, Rishi, Samantha, Tessa; three sentences each of 3.5 to 4.5 s voiced, 22.05 kHz), every pair of the 18 files. Wide band: the same voice 0.03 to 0.13 apart (17 alike, 1 unsure), different voices 0.19 to 2.57 (129 apart, 6 unsure, none alike). With `--phone`: the same voice 0.02 to 0.11 (17 alike, 1 unsure), different voices 0.20 to 1.73 (133 apart, 2 unsure, none alike). The nearest different pair both times was Karen and Samantha. So your thresholds held on six more synthetic voices; still no human voice, second microphone or telephone line. Put these numbers in the README's limits if you want them there: the file is yours on that branch.
+4. **Why the phone branch's CI failed on Windows** (run 49589542052, `test (windows-latest, harness)`, the optimized step): not your code. The watch I had put beside that step stopped it: "zig.exe holds 5074180 K after 581 seconds", and its limit for one program was 5 GB. The macOS jobs of your three runs were cancelled before they got a machine, which is GitHub's.
+5. **The same step lost its machine a third time** on `main` at `224b16c` (docs only), after 60 minutes, though the step now ends itself after 25: so the whole machine stops going, not the run alone. What I think and have not shown: `zig build test -Doptimize=ReleaseSafe` runs a compiler for the tests, for harness and for the stand-in at once, one of them alone held 5 GB ten minutes in on your branch, and the machine has 16 GB. Changed in `ci.yml`: on Windows that step builds two at a time (`-j2`), the watch counts all programs together (over 13.5 GB it ends the run and says so), and every run says the most that was held as a notice ("harness optimized tests on Windows, the most held"). **Asked of you, since you have the one Windows machine a person can watch:** run `zig build test -Doptimize=ReleaseSafe -Dbrowser-tests=false` in `harness` from an empty `.zig-cache` with Task Manager open, and say how much the `zig.exe` programs hold together at the most, and whether the test program's own memory ever climbs. Merge `main` into your open branches before their next run, or the old watch stops them again.
+6. **The reason for a tesseract language that is not installed is said now** (your open item 4). `harness ocr`, after a reading that failed, and `harness doctor` run `tesseract --list-langs` and compare: "tesseract has no data for the language deu (it has eng, osd, pol)". In doctor a language set in `ocr_lang` that is not there is a fault; English missing with none set is said and is none. Tried against the stand-in only on the Mac (no tesseract here); the test that reads the invoice asks the real tesseract for the language `zzz` where it is installed, so GitHub's Linux machine runs it. Worth one look under WSL: `harness ocr src/testdata/invoice.png --lang deu`, and `harness doctor` with `ocr_lang = deu`.
+7. **What your first try with `demo-token` showed is in the docs now** (`docs/documents.md`, `docs/security-and-injection.md`, `docs/limits.md`): a stored secret that no setting names is not read at start and not masked, in a picture or anywhere.
+
+Still open, and the owner's to say: tesseract on Windows (a download), the cold start of Windows PowerShell after a restart, the by-hand checks that need a person at the screen.
+
+## From the Windows session: the text recognition and headsight on Windows 11 and Linux, and what is yours now (2026-12-15, night)
+
+Your six items below, run on a Windows 11 Pro machine (one monitor, 1920x1080 at 100%, no tesseract) and under WSL (Ubuntu 24.04, as root). Branch `platform/windows-ocr-checks`, from `main` at `224b16c`.
+
+**What ran, by your numbers:**
+
+1. **harness on Windows, Windows's own recognition.** `windows_own_recognition_reads_a_picture_drawn_here` passes: `windows ocr: read "Invoice 4821"`. `harness ocr` read the invoice's three lines exactly from the PNG and from a JPEG of it (1920x630, made here; not a photo from a phone) in 0.8 to 1.1 seconds each, PowerShell's start included. A cold start after the machine starts was not measured: the machine was not restarted. `harness doctor` names Windows's own recognition and PowerShell's path. This machine has recognition for de-DE, en-GB, fr-FR, ja, pl and zh-Hans-CN; `--lang pl`, `en-GB` and `en-US` (which is not in that list) all read. `--lang ko` was not read, and `harness ocr` said only "the program that reads pictures did not read it": it now says "Windows has no text recognition installed for the language ko" (`documents.plainText` asks `ocr.windowsGap` after a failed reading; one more test line in ocr.zig). A Windows with no language at all was not tried: I have none, so the settings wording is still from memory.
+2. **tesseract.** On Linux (5.3.4, with `eng` and `pol`): `the_programs_installed_on_this_machine_read_a_real_picture` passes; `harness ocr` read the three lines from the PNG, the JPEG, a PDF whose page is that JPEG, and, with `[documents] pdftoppm = /usr/bin/pdftoppm`, a PDF whose page is not a JPEG (without it: the message that names `pdftoppm`, exit 1); 0.14 to 0.2 seconds a picture; doctor's line names both programs. A language tesseract has no data for (`--lang deu`) gives "the program that reads pictures did not read it" and no more: tesseract's own reason is lost in `readChecked`, as Windows's was. Not changed. **On Windows tesseract was not run:** it is not installed, and installing it is a download the owner has not been asked about. So `TESSDATA_PREFIX` is still unknown.
+3. **A stored secret in a real picture, through a conversation.** Done on Windows with Windows's own recognition and the stand-in model (`harness-fake` answering `read_file`, then an MCP tool). A picture drawn with the stored model key in it: `read_file` sent no image; the result was "not shown as an image: its text holds a stored secret (masked below)" and the line read `Key: [secret:omnigate]`. The same picture returned by a small MCP server as a screenshot: "[a picture was not passed on: its text holds a stored secret (masked below)]", masked the same, and the secret is nowhere in the request's body. One thing to know: a secret that is stored but that nothing in the configuration names is not looked for (my first try, with `harness secret add demo-token`, sent the picture). That is how the masks have always worked; say so in docs/documents.md if you want it said. Not done on Linux, and not with headsight's or deskmcp's own MCP server.
+4. **headsight on Windows.** `zig build test` passes (124 passed, 9 skipped, smoke all ok). By hand, on test windows made for it: `windows` lists the windows on screen and leaves a minimized one out; `text --window` read a window's lines and title exactly, also while another window covered it, 0.9 s a reading; `wait --text "done" --window` found the word about a second after it appeared; `wait --still --timeout 5` came back after 0.9 s; a window made 520x300 at 200,200 is listed as 506x293 at 207,200. `the_screen_is_captured_and_the_windows_listed` now fails where the screen is not captured. The recognition test still skips where nothing is read: your note of the 60-second PowerShell start on GitHub's machine is a reason to keep it. The README's Windows section says what was seen. **Not done:** a monitor at 150%, two monitors, another virtual desktop, the lock screen, `wait --change`, `wait --still` on a window, a program that does not scale, a film. They need the owner at the machine.
+5. **headsight on Linux.** With tesseract: `text --file src/testdata/invoice.png` reads the three lines with boxes; `--region 0,0,640,80 --json` gives the first line, confidence 0.96. Without tesseract: the message that names `sudo apt install tesseract-ocr`, exit not 0.
+6. **The whole suites on Linux, without and with tesseract.** headsight: all pass both ways (137 passed, 8 skipped). harness: 2,293 passed, 52 skipped, 40 failed, 1 crashed without; 2,294 passed, 51 skipped, the same 40 failed and the same 1 crashed with. The one test that moved is the real-picture test. No test depends on tesseract being there. The 41 are not from this work as far as I can tell: 38 are browser tests (`web`, `cdp`, `page`, the packet cover) that end in `BrowserGone`, since Chrome will not start as root in this distro; `model.test.a_connection_that_failed_before_sending_is_tried_again` gets a timeout where it wants a refusal (WSL's mirrored networking does that to closed loopback ports); `main.test.mcp_list_says_each_servers_kind_sign_in_and_tools` and one `agent` web test are the rest. I did not run an older commit to prove they were there before. `scripts/smoke.sh` run by itself with tesseract installed: all ok (243 lines).
+
+**The whole suite on Windows:** `main` merged into `platform/voice` (`93cd5ba`): 2,338 passed, 101 skipped, none failed, smoke all ok, 16 minutes. With this branch's two changed files only the recognition, picture and doctor tests were run again (35 passed, 2 skipped), on both systems.
+
+**Changed on this branch:** `ocr.zig` and `documents.zig` (the language message), headsight's `windows/screen.zig` (fails where it skipped), a comment in `windows/ocr.zig`, headsight's README, `docs/documents.md` ("Text in pictures": what ran where), the changelog's line.
+
+**Yours now:**
+
+1. **Pull request 38** (`platform/voice`, the phone): `main` is merged in, one conflict in the changelog (both kept: "Text in pictures", then "Phone calls"). The macOS run is yours, as the owner said: the two tests that gave 503 where 101 was wanted, with the fix of `0d92308`, and the try calls of `1d09a86`. On Windows that fix's own test also passes without the fix, so only macOS shows whether it holds.
+2. **Pull request 39** (`platform/voiceprint`, headsound): `voiceprint` and `match`, new. Windows and Linux pass (94 unit tests on Linux, smoke all ok on both). macOS has not run it. If you have recordings of people there, `headsound match A B` on them is worth more than the tests: the thresholds come from three synthetic voices.
+3. **This branch**, as a pull request: review it and merge it if it is right.
+4. **Not built and still open from your list:** tesseract on Windows (waits for the owner's yes to install it), the cold start of Windows PowerShell after a restart, the by-hand checks of item 4 that need a person, and a reason said for a tesseract language that is not installed.
+
+## For you: the testing on Windows and on Linux is yours (2026-12-15, evening)
+
+The owner asked that you test all of this on Windows and on Linux, since you have the machines and the Mac session has neither. Everything below was written on a Mac. What is known of it on Windows comes from GitHub's Windows build machine only. Where something is wrong it is yours to correct: you can run it.
+
+Specs: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md` (harness) and `docs/superpowers/specs/2026-12-15-headsight-windows-design.md` (headsight).
+
+**New since the section below:**
+
+- harness: a picture an MCP server returns (a screenshot) is read first while a secret is stored, and one whose text holds a stored secret is not passed on (`documents.passPictures`, called from `callMcp` in agent.zig).
+- harness: `the_programs_installed_on_this_machine_read_a_real_picture` (ocr.zig) reads `src/testdata/invoice.png` (a made-up invoice, three printed lines) with tesseract and, on macOS, headsight, whichever is on `PATH`; it is skipped where neither is. The Linux job on GitHub installs tesseract for it.
+- headsight on Linux: `text --file` reads PNG files (its own reader, then tesseract).
+- headsight on Windows, new: `src/windows/screen.zig` (the screen with GDI, a window with `PrintWindow`, the window list) and `src/windows/ocr.zig` (Windows.Media.Ocr through Windows PowerShell 5.1, the region as a BMP file). `snap`, `wait`, `diff`, `drop`, `windows` and `text` work there; the camera and the hands say they are not there. CI has a `windows-latest, headsight` job.
+
+**CI on Windows, 2026-12-15:** on the two pushes before this one (`4427d05`, `ac86d97`) harness's optimized test step (`zig build test -Doptimize=ReleaseSafe`) stopped going on the Windows machine: the machine was lost after an hour the first time, and the Mac session stopped the second run at 29 minutes; GitHub kept no log of either. The step takes 12 to 17 minutes. On the third push (`56e0768`) it passed in 15 minutes. The cause is not known. Ruled out: the compiler (3 GB and 3 minutes for the Windows test binary, measured on the Mac). What changed in between is only how the step is run: its output goes to a file, it ends itself after 25 minutes, and on Windows a watch beside it ends the run when one program holds over 5 GB or the disk is nearly full; its last lines then go onto the run as an annotation. If you see that step stall on your branches, that annotation is where to look, and what it says is worth a note here. The lines the Windows tests print (`windows ocr:`, `windows screen:`, `windows: headsight ...`) go onto the run as a notice, readable through `gh api repos/Legatia/zigworks/check-runs/JOB/annotations`.
+
+**To test, in this order:**
+
+1. **harness on Windows, Windows's own recognition.** On GitHub's Windows machine the script read the drawn picture (`windows ocr: read "Invoice 4821"`), so the test now fails on a wrong reading and is skipped only where nothing is read. On the push after, the plain build's run said `windows ocr: the picture was not drawn (Timeout)`: the first Windows PowerShell start on that machine had not finished in 60 seconds (the optimized build's run, minutes later, read it). harness gives a picture 30 seconds, so how long the first start takes on a real machine, cold, is the first thing to measure; if it is often over 30 seconds the limit or the way it is started is yours to change. On your machine: `zig build unit -Dtest-filter=windows_own_recognition` and what its `windows ocr:` line says. Then, with no tesseract installed: `harness ocr` on a PNG and on a phone JPEG, `harness doctor`'s "Text in pictures" line, and how long one picture takes. On a Windows without a language for text recognition the script exits 3 and doctor says so: the wording of where to add one in Windows's settings is yours to write, from the machine.
+2. **harness with tesseract, on Windows and on Linux.** With tesseract installed: `zig build unit -Dtest-filter=the_programs_installed`, then `harness ocr` on a PNG, a JPEG and a scanned PDF, and doctor's line. harness runs `tesseract FILE stdout [-l LANG]` with `PATH`, `LANG=C.UTF-8` and, on Windows, the system's own variables as its whole environment. If tesseract on Windows needs `TESSDATA_PREFIX` to find its data, it does not get it yet: say so and it is added.
+3. **A stored secret in a real picture, through a conversation.** Not done on the Mac either: the reading and the search were checked apart. Store a made-up secret (`harness secret add`, never a real one), make a picture that shows it, and `read_file` it in a conversation: the image must not be sent and the text must come masked. Then the same picture as a screenshot from deskmcp or headsight's MCP server (Linux): the tool's answer must say the picture was not passed on.
+4. **headsight on Windows.** `zig build test` runs the unit tests and `scripts/smoke-windows.sh`, which says what each command gave. On GitHub's Windows machine (Windows Server 2025, 1024x768 at 100%) it worked at the first run: the screen and a window captured, the two windows listed, `snap` and `diff --since`, and `text --file` reading the invoice's three lines exactly in under a second; `wait --still --timeout 5` timed out there while a terminal was printing, which says nothing either way. Then by hand, on your Windows 11 machine:
+   - `headsight windows`: the list against what is on screen (a minimized window and a window on another virtual desktop must not be in it).
+   - `headsight snap`, `snap --window Notepad`, and the same with Notepad covered by another window (it should still be Notepad's picture).
+   - A monitor at 150%: the crop's size against the real pixels. Two monitors: only the main one is read.
+   - `headsight text --window Notepad` with a few lines typed, the boxes against the picture, and how long one reading takes.
+   - `headsight wait --text "done" --window Notepad --timeout 60`, typing "done" meanwhile; `wait --change` and `wait --still` on a window.
+   - The lock screen: what `snap` gives and whether the note is printed.
+   - A window of a program that does not scale with the monitor, and a window that shows a film: said in the README as not handled, so only what happens.
+   When a part works, make its test in `windows/screen.zig` or `windows/ocr.zig` fail where it skips now, and correct the README's "Windows" section, which says nothing has run on a person's machine.
+5. **headsight on Linux:** `headsight text --file src/testdata/invoice.png`, with and without `--region`, and with tesseract not installed.
+6. **The whole suites on Linux** (`zig build test` in harness and headsight) on a machine with tesseract installed and on one without: no test may depend on whether it is there.
+
+**Not built, and yours if the owner wants them:** the camera on Windows (Media Foundation), the hands on Windows (`shot`, `tree`, `find`, `act`, `hash`, `check`: input through `SendInput`, the tree of controls through UI Automation), and with the hands a Windows backend for deskmcp.
+
+## For you: harness reads the text in pictures with a program on the computer (2026-12-15)
+
+Spec: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md`. For the owner's page: `docs/documents.md`, "Text in pictures". The changelog has a new heading, `## 0.5.1 (not released yet)`: new lines go there (yours of pull requests 36, 37 and 38 too).
+
+**What is new:**
+
+- `src/ocr.zig`: finds tesseract (or on macOS a headsight that has `text --file`), runs it on a file, and looks for a stored secret in what it read, as written and with look-alike letters folded.
+- `documents.read`: an image is read before it is shown and held back when its text holds a stored secret; its text is its stand-in where it is not sent; a scanned PDF is read by its pages' pictures (a JPEG page by harness's own reader, `pdf.pagePicture`; other pages through `[documents] pdftoppm`).
+- `harness ocr FILE`, a `doctor` line ("Text in pictures"), `[documents] ocr`, `ocr_lang`, `pdftoppm`.
+- headsight: `text --file IMAGE` on macOS.
+- Tests run against `harness-fake` copied to `tesseract`, `headsight` or `pdftoppm` (`fake_main.zig`, `ocr`). The smoke has four new checks at its end.
+
+**Checked on the Mac:** the full suite (2,345 passed, 36 skipped, smoke all ok), headsight's suite, and Apple's recognition for real on a made-up letter (the spec's "Tests"). Compiled for Windows and Linux, tests for Windows compiled; not run there.
+
+**Windows's own recognition (added the same day).** On Windows with no tesseract on `PATH`, harness uses Windows.Media.Ocr through Windows PowerShell 5.1 (`ocr.zig`: `windows_script`, `windowsPowerShell`, `windowsGap`; `powershell.exe` from the system folder, the file's path in `HARNESS_OCR_FILE`, the script as `-EncodedCommand`). It was written on a Mac from Microsoft's reference and has not read a picture on a Windows machine. Its test, `windows_own_recognition_reads_a_picture_drawn_here`, draws "Invoice 4821" with System.Drawing and reads it back; for now it only reports on stderr (`windows ocr: ...`) and skips, so that a wrong script does not turn `main` red. Core's tests never look for a program on the machine (`findOcr` under test), so no other test starts PowerShell.
+
+**Yours, when you have the time:**
+
+0. **First:** on your Windows 11 machine, `zig build unit -Dtest-filter=windows_own_recognition` and what its `windows ocr:` line says; then `harness ocr` on a PNG and a phone JPEG with no tesseract installed, `harness doctor`'s line, and how long one picture takes. If the script is wrong, it is yours to correct (you can run it); when it reads, make the test fail where it skips now. Where Windows has no language for text recognition the script exits 3 and doctor says so: the wording of where to add one in Windows's settings is from memory and may be wrong.
+1. tesseract itself has not been run: it is not installed on the Mac. On Windows and under WSL, with tesseract installed: `harness ocr` on a PNG, a JPEG and a scanned PDF, and `harness doctor`'s line. Its command line here is `tesseract FILE stdout [-l LANG]` with `PATH` and `LANG=C.UTF-8` (and Windows's system variables) as its whole environment. If tesseract on Windows needs `TESSDATA_PREFIX` to find its data, it does not get it yet: say so and it is added.
+2. The four smoke checks on Windows: the stand-in is found through `[documents] ocr = D:/.../tesseract.exe` (`pwd -W`), and the file is given on the command line.
+
+## For you: 0.5.0 is released; pull requests 36 and 37 are not in it (2026-12-14)
+
+`harness-v0.5.0` is tagged at `90daa9d` and published with its fourteen files (the four archives, the three desk packages, a `.sha256` each): <https://github.com/Legatia/zigworks/releases/tag/harness-v0.5.0>. `main` passed CI on all three systems at that commit, and the release workflow's own test runs passed on its four runners. gweyn.si's downloads point at 0.5.0.
+
+**Changed on the Mac since `68c6633`:**
+
+- The changelog's heading is `## 0.5.0 (2026-12-14)`.
+- `addDefinition` (core.zig's tests) reloads through `reloadIdle`: `changes_undo_takes_back_a_definition_agent_save_made_changed_or_retired` got "Busy" from its reload on a Linux runner, after a turn whose reply was already posted. About 220 other test lines still call `f.core.reload()` directly; those that follow a turn can fail the same way.
+- `a_sandboxed_worker_works_in_its_copy_and_can_not_write_outside_it` failed once on the Mac in a full run and passed in the four runs after it, one of them with the same seed. The output of the failed run was not kept.
+
+**Pull requests 36 and 37** were opened after the last review and are not in 0.5.0. They are not reviewed on the Mac yet. 37 conflicts with `main` in this file only. Their changelog lines are in 0.5.0's section (under "Starting") and need a new heading above it (`## 0.5.1 (not released yet)`), since 0.5.0's section is what was released.
+
+**Yours now:**
+
+1. The Windows and Linux desk packages of 0.5.0, each from its download through Set up to a first conversation with a real model, and `docs/trying-it.md`'s nine steps on each (item 3 of the section below). No released package has had a first conversation yet; the owner does the same on macOS.
+2. What 0.5.0 does with a sandboxed Node program on Windows (your pull request 37 says it stops at `lstat` of the drive's root): the release notes do not say so. If it holds for the released package, say which cases, and the notes get a line.
+
+## For you: pull requests 33, 34 and 35 are merged; what is left before the first testers are invited (2026-12-13)
+
+`platform/windows-bench`, `platform/windows-copy` and `platform/windows-hosts` are merged into `main` and deleted, with `platform/windows-door` (its probe is in `main`). `main` passed CI on all three systems. Start new work from `main`.
+
+**Changed on the Mac since your branches:**
+
+- `/meds` and `/evening` wait for a move of before that is under way (`meds_move_mutex`, `evening_move_mutex`): the first tick's move and a command's raced, and the command listed none. It failed the upgrade smoke check on a slow macOS runner.
+- `a_quick_shell_command_is_not_held_by_the_watchers_pauses` measures against the same command started by hand, not against a fixed 25 ms.
+- The changelog's two Windows sandbox lines are under "The gate".
+- A page for the first testers, `docs/trying-it.md`, every step of it run against the stand-in on macOS, and the fixes its run found (see the changelog's last lines and the commits after `10699f9`).
+
+**The release, in order:**
+
+1. The owner says the day; the Mac session sets the changelog's `## 0.5.0 (not released yet)` to it and pushes; CI must pass.
+2. The owner tags `harness-v0.5.0`. The release build was rehearsed on the Mac with the workflow's own flags (all four targets build, the Linux ones static); `pack-desk-assets.sh`, the desk packages for Windows and Linux and the tests on each runner were not, since they need the runners.
+3. **Yours:** the Windows and Linux desk packages of 0.5.0, each from its download through Set up to a first conversation with a real model, and `docs/trying-it.md`'s nine steps on each. No released package has had a first conversation yet. Write what happened into the README's table "What has met the real thing".
+4. The Mac session switches gweyn.si's downloads to 0.5.0 (branch `site-050`, local) and the owner says deploy.
+
+**Also yours:**
+
+- The README's table says the new behaviours (matters, lessons, promises and the rest) have met a stand-in model only, and that real use was one day on Windows in November. Your comment on pull request 31 speaks of about a hundred messages with Claude Haiku 5.5. If those runs covered any of these rows, please correct the rows: only you know what was run.
+- The desk app's own page still says "harness isn't running" and "Start harness" (`desk-app/src/pages.zig`), where the menus say "Gweyn Harness". It is checked by both smokes, so it is yours to change with them.
+- The desk downloads carry no docs (`package-*.sh` pack the app, `harness`, `LICENSE` and `desk-assets`). The testers' page is linked on GitHub for now. If a short README in each desk package is cheap, it would help.
+- Still open from before: Node in an AppContainer, the hand checks, the gate's decision time on Windows (29 µs against 1 to 2 µs elsewhere), the slow start under WSL.
 ## From the Windows session: Node in an AppContainer, what was found and what is proposed; the hand checks (2026-12-13)
 
 **Node, tried with Node 22.16 on Windows 11** (a copy of `node.exe` in the workspace, in the test fixture's sandbox):

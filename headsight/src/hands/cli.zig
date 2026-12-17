@@ -1,10 +1,10 @@
 //! The command lines of headsight's hands (shot, tree, find, act, hash,
-//! check) to a `Cmd`, their help, and the lines of `check`. Pure.
+//! check, guard) to a `Cmd`, their help, and the lines of `check`. Pure.
 const std = @import("std");
 const keys = @import("keys.zig");
 const Writer = std.Io.Writer;
 
-pub const commands = [_][]const u8{ "shot", "tree", "find", "act", "hash", "check" };
+pub const commands = [_][]const u8{ "shot", "tree", "find", "act", "hash", "check", "guard" };
 
 pub fn isCommand(s: []const u8) bool {
     for (commands) |c| if (std.mem.eql(u8, c, s)) return true;
@@ -37,6 +37,7 @@ pub const Cmd = union(enum) {
     find: struct { text: []const u8, role: ?[]const u8 = null, app: ?[]const u8 = null },
     hash: struct { window: ?u32 = null },
     check,
+    guard,
     click: struct { x: f64, y: f64, window: ?u32 = null, button: Button = .left, double: bool = false },
     click_name: struct { target: Target, button: Button = .left, double: bool = false },
     move: struct { x: f64, y: f64, window: ?u32 = null },
@@ -60,6 +61,7 @@ const Flag = enum { window, app, all, max, role, nth, name, button, double };
 
 /// Options and words of one command, as headdesk reads them: `--x VALUE`,
 /// switches `--all` and `--double`; a negative number is not an option.
+/// A lone `--` ends the options: what follows is a word, also `--x`.
 const Parsed = struct {
     words: [3][]const u8 = undefined,
     count: usize = 0,
@@ -76,10 +78,15 @@ const Parsed = struct {
 
 fn read(what: []const u8, args: []const []const u8, flags: []const Flag, max_words: usize, d: *Diag) error{Usage}!Parsed {
     var p = Parsed{};
+    var options_ended = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (a.len > 2 and std.mem.startsWith(u8, a, "--")) {
+        if (!options_ended and std.mem.eql(u8, a, "--")) {
+            options_ended = true;
+            continue;
+        }
+        if (!options_ended and a.len > 2 and std.mem.startsWith(u8, a, "--")) {
             const f = std.meta.stringToEnum(Flag, a[2..]) orelse {
                 d.set("unknown option {s} for '{s}'", .{ a, what });
                 return error.Usage;
@@ -220,6 +227,10 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
         _ = try read("check", rest, &.{}, 0, d);
         return .check;
     }
+    if (std.mem.eql(u8, cmd, "guard")) {
+        _ = try read("guard", rest, &.{}, 0, d);
+        return .guard;
+    }
     if (std.mem.eql(u8, cmd, "tree")) {
         const p = try read("tree", rest, &.{ .app, .all, .max }, 0, d);
         return .{ .tree = .{ .app = p.app, .all = p.all, .max = (try count("--max", p.max, d)) orelse 1500 } };
@@ -244,7 +255,7 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
     const sub = rest[0];
     const args = rest[1..];
     if (std.mem.eql(u8, sub, "key")) {
-        // every word is a key, "-" and "--x" too
+        // every word is a key, "-" and "--x" too; "--" ends no options here
         if (args.len == 0) {
             d.set("act key needs a key, e.g. act key cmd+s", .{});
             return error.Usage;
@@ -253,6 +264,7 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
         return .{ .key = args };
     }
     if (std.mem.eql(u8, sub, "type")) {
+        // the one word is the text as it is, "--" and "--x" too
         if (args.len != 1) {
             d.set("act type takes one text (quote it)", .{});
             return error.Usage;
@@ -323,9 +335,10 @@ pub fn parse(argv: []const []const u8, d: *Diag) error{Usage}!Cmd {
     return error.Usage;
 }
 
-pub const CheckState = struct { host: ?[]const u8, ax: bool, post: bool, screen: bool, locked: bool };
+pub const CheckState = struct { host: ?[]const u8, ax: bool, post: bool, screen: bool, listen: bool, locked: bool };
 
-/// `check`'s lines. True when both permissions are on.
+/// `check`'s lines. True when Accessibility and Screen Recording are on;
+/// Input Monitoring is for `guard` alone and does not count.
 pub fn writeCheck(w: *Writer, s: CheckState) !bool {
     if (s.host) |h| try w.print("host app=\"{s}\"\n", .{h}) else try w.writeAll("host none: no app on this Mac started this process (ssh or launchd?)\n");
     const ax = s.ax and s.post;
@@ -339,6 +352,11 @@ pub fn writeCheck(w: *Writer, s: CheckState) !bool {
     } else if (s.host) |h| {
         try w.print("screen-recording no: turn on \"{s}\" in System Settings > Privacy & Security > Screen Recording, then quit and reopen \"{s}\" (shot, hash, windows, snap, wait and text need it)\n", .{ h, h });
     } else try w.writeAll("screen-recording no: there is no app to turn on; run the agent from a terminal app on this Mac (shot, hash, windows, snap, wait and text need it)\n");
+    if (s.listen) {
+        try w.writeAll("input-monitoring yes\n");
+    } else if (s.host) |h| {
+        try w.print("input-monitoring no: turn on \"{s}\" in System Settings > Privacy & Security > Input Monitoring, then quit and reopen \"{s}\" if it stays off (only guard needs it)\n", .{ h, h });
+    } else try w.writeAll("input-monitoring no: there is no app to turn on; run the agent from a terminal app on this Mac (only guard needs it)\n");
     if (s.locked) try w.writeAll("screen locked: act sends no pointer or keyboard input until it is unlocked\n") else try w.writeAll("screen unlocked\n");
     return ax and s.screen;
 }
@@ -351,6 +369,7 @@ pub const usage_lines =
     \\  act      click, move, scroll, key, type, press, fill, focus
     \\  hash     a number for how the display or a window looks now
     \\  check    whether Accessibility and Screen Recording are on, and how to turn them on
+    \\  guard    listen for the owner: Esc twice, and their own keys and mouse
     \\
 ;
 
@@ -389,7 +408,9 @@ pub const help_texts = [_]Help{
     \\click:
     \\  click=320,1230 button "Save" at=240,1200 size=160x60 window=4512
     \\Exit 1 and "nothing is called that" if there are none. TEXT "" with
-    \\--role lists every thing of that role. Needs Accessibility.
+    \\--role lists every thing of that role. A TEXT that starts with -- goes
+    \\after a lone --, the options before it: find --role button -- --force.
+    \\Needs Accessibility.
     \\
     },
     .{ "act",
@@ -408,6 +429,10 @@ pub const help_texts = [_]Help{
     \\window=none); press prints "pressed ROLE "NAME"", fill "filled ..." or
     \\"typed into ..."; the rest print nothing. By name: as 'find' lists them;
     \\if several fit equally, they are listed and nothing is done (exit 2).
+    \\A name or a text that starts with -- goes after a lone --, the options
+    \\before it: act fill --role "text field" -- FIELD --text. --name takes
+    \\its TEXT as it is. type and key take their words as they are: -- is
+    \\typed, and is no key.
     \\cmd, command, super, meta mean Command; alt, option, opt mean Option.
     \\Never pressed: cmd+shift+q (log out), ctrl+cmd+q (lock), cmd+alt+escape
     \\(Force Quit), with any further keys. While the screen is locked,
@@ -426,8 +451,30 @@ pub const help_texts = [_]Help{
     \\
     \\Whether Accessibility and Screen Recording are on for the app that runs
     \\this (Terminal, iTerm2, ...), how to turn on what is off, and whether
-    \\the screen is locked. Exit 0 when both are on, 1 when not. Never asks
+    \\the screen is locked. Also whether Input Monitoring is on, which only
+    \\'guard' needs. Exit 0 when the first two are on, 1 when not. Never asks
     \\macOS to show a prompt.
+    \\
+    },
+    .{ "guard",
+    \\usage: headsight guard
+    \\
+    \\Listens to the keyboard and the mouse while an agent uses this Mac, and
+    \\prints a line for what the person at it does:
+    \\  ready           it is listening
+    \\  stop            Esc was pressed twice within one second
+    \\  touched key     a key went down (at most one line in half a second)
+    \\  touched mouse   a button went down or the wheel turned (the same)
+    \\  deaf            a password field has the keyboard: macOS passes no key
+    \\                  on to any listener, so Esc is not heard until 'hearing'
+    \\  hearing         keys are heard again
+    \\  lost            macOS turned the listening off; guard ends (exit 4)
+    \\What 'headsight act' sends is not counted: it is marked when sent.
+    \\Which key was pressed is looked at only to tell Esc; it is not printed
+    \\or kept, and no event is changed or held back. Runs until its standard
+    \\input ends (so it ends with the program that started it) or it is
+    \\interrupted. Needs Input Monitoring; without it guard prints how to
+    \\turn it on and exits 3, and never asks macOS to show a prompt.
     \\
     },
 };
@@ -574,9 +621,59 @@ test "act_press_and_fill" {
     try expectBad(&.{ "act", "fill", "Name", "a\x07" }, "0x07");
 }
 
+test "a_lone_double_dash_ends_the_options" {
+    // names and texts that start with -- go after it
+    const f = try ok(&.{ "find", "--role", "button", "--app", "Notes", "--", "--force" });
+    try testing.expectEqualStrings("--force", f.find.text);
+    try testing.expectEqualStrings("button", f.find.role.?);
+    try testing.expectEqualStrings("Notes", f.find.app.?);
+    try expectBad(&.{ "find", "--force" }, "unknown option --force for 'find'");
+    const p = try ok(&.{ "act", "press", "--role", "button", "--nth", "2", "--", "--all" });
+    try testing.expectEqualStrings("--all", p.press.text);
+    try testing.expectEqual(@as(?usize, 2), p.press.nth);
+    const fl = try ok(&.{ "act", "fill", "--app", "Notes", "--", "--name", "--role x" });
+    try testing.expectEqualStrings("--name", fl.fill.target.text);
+    try testing.expectEqualStrings("--role x", fl.fill.text);
+    try testing.expectEqualStrings("Notes", fl.fill.target.app.?);
+    try testing.expect(fl.fill.target.role == null);
+    // nothing after it is an option
+    try expectBad(&.{ "find", "--", "Save", "--role" }, "unexpected argument '--role' for 'find'");
+    try expectBad(&.{ "act", "press", "--", "OK", "--nth", "2" }, "unexpected argument '--nth'");
+    // a second -- is a word; the first alone is no word
+    try testing.expectEqualStrings("--", (try ok(&.{ "find", "--", "--" })).find.text);
+    try expectBad(&.{ "find", "--" }, "find needs the text");
+    try expectBad(&.{ "act", "press", "--" }, "name");
+    // plain words and numbers after it are read as before
+    const c = try ok(&.{ "act", "click", "--button", "right", "--", "-5", "10" });
+    try testing.expectEqual(@as(f64, -5), c.click.x);
+    try testing.expectEqual(Button.right, c.click.button);
+    try testing.expectEqualStrings("--x.png", (try ok(&.{ "shot", "--window", "7", "--", "--x.png" })).shot.file);
+    try testing.expectEqual(@as(u32, 9), (try ok(&.{ "act", "focus", "--", "9" })).focus);
+    _ = try ok(&.{ "tree", "--all", "--" });
+    try expectBad(&.{ "tree", "--", "--all" }, "unexpected argument '--all' for 'tree'");
+    // click by name: the name is an option's value, taken as it is
+    try testing.expectEqualStrings("--force", (try ok(&.{ "act", "click", "--name", "--force" })).click_name.target.text);
+}
+
+test "type_and_key_take_their_words_as_they_are" {
+    // no end of options here: "--" is typed
+    try testing.expectEqualStrings("--", (try ok(&.{ "act", "type", "--" })).type_text);
+    try testing.expectEqualStrings("--x", (try ok(&.{ "act", "type", "--x" })).type_text);
+    try expectBad(&.{ "act", "type", "--", "x" }, "one text");
+    try expectBad(&.{ "act", "key", "--", "Return" }, "no such key: --");
+}
+
 test "check_takes_nothing" {
     try testing.expect((try ok(&.{"check"})) == .check);
     try expectBad(&.{ "check", "x" }, "unexpected");
+}
+
+test "guard_takes_nothing_and_is_not_input" {
+    try testing.expect((try ok(&.{"guard"})) == .guard);
+    try expectBad(&.{ "guard", "--app", "Notes" }, "--app does not apply to 'guard'");
+    try expectBad(&.{ "guard", "now" }, "unexpected");
+    try testing.expect(!(try ok(&.{"guard"})).isInput());
+    try testing.expect(help("guard") != null);
 }
 
 test "which_commands_are_input" {
@@ -599,24 +696,31 @@ fn checkText(s: CheckState) ![]const u8 {
 test "check_lines" {
     var buf: [2048]u8 = undefined;
     var w: Writer = .fixed(&buf);
-    try testing.expect(try writeCheck(&w, .{ .host = "Terminal", .ax = true, .post = true, .screen = true, .locked = false }));
-    try testing.expectEqualStrings("host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\nscreen unlocked\n", w.buffered());
+    try testing.expect(try writeCheck(&w, .{ .host = "Terminal", .ax = true, .post = true, .screen = true, .listen = true, .locked = false }));
+    try testing.expectEqualStrings("host app=\"Terminal\"\naccessibility yes\nscreen-recording yes\ninput-monitoring yes\nscreen unlocked\n", w.buffered());
 
     w = .fixed(&buf);
-    try testing.expect(!try writeCheck(&w, .{ .host = "iTerm2", .ax = false, .post = false, .screen = false, .locked = true }));
+    try testing.expect(!try writeCheck(&w, .{ .host = "iTerm2", .ax = false, .post = false, .screen = false, .listen = false, .locked = true }));
     try testing.expectEqualStrings(
         \\host app="iTerm2"
         \\accessibility no: turn on "iTerm2" in System Settings > Privacy & Security > Accessibility (tree, find and act need it)
         \\screen-recording no: turn on "iTerm2" in System Settings > Privacy & Security > Screen Recording, then quit and reopen "iTerm2" (shot, hash, windows, snap, wait and text need it)
+        \\input-monitoring no: turn on "iTerm2" in System Settings > Privacy & Security > Input Monitoring, then quit and reopen "iTerm2" if it stays off (only guard needs it)
         \\screen locked: act sends no pointer or keyboard input until it is unlocked
         \\
     , w.buffered());
 
+    // Input Monitoring is guard's alone: off, and the answer is still yes
+    w = .fixed(&buf);
+    try testing.expect(try writeCheck(&w, .{ .host = "Terminal", .ax = true, .post = true, .screen = true, .listen = false, .locked = false }));
+    try testing.expect(std.mem.find(u8, w.buffered(), "input-monitoring no: turn on \"Terminal\"") != null);
+
     // trusted for Accessibility but not for posting input: still off
-    const half = try checkText(.{ .host = "Terminal", .ax = true, .post = false, .screen = true, .locked = false });
+    const half = try checkText(.{ .host = "Terminal", .ax = true, .post = false, .screen = true, .listen = true, .locked = false });
     try testing.expect(std.mem.find(u8, half, "accessibility no:") != null);
 
-    const none = try checkText(.{ .host = null, .ax = false, .post = false, .screen = true, .locked = false });
+    const none = try checkText(.{ .host = null, .ax = false, .post = false, .screen = true, .listen = false, .locked = false });
     try testing.expect(std.mem.startsWith(u8, none, "host none: no app on this Mac started this process (ssh or launchd?)\n"));
     try testing.expect(std.mem.find(u8, none, "accessibility no: there is no app to turn on; run the agent from a terminal app on this Mac") != null);
+    try testing.expect(std.mem.find(u8, none, "input-monitoring no: there is no app to turn on") != null);
 }

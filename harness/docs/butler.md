@@ -128,6 +128,9 @@ of its section allows it. `cal_reply`, which answers others, is a money
 tool there: asked every time, never granted, never given to helpers,
 refused from schedules, triggers and workflows. (An mcp.ini that lists the
 three under `money =`, as earlier setups wrote it, is read as above.)
+An event with other attendees is moved or cancelled only when the call
+says `notify_attendees: true`, and the calendar's server then tells them;
+an Always or a rule for `cal_move` or `cal_cancel` covers such a call too.
 With the morning summary on, it is offered again, to list today's
 events.
 
@@ -154,7 +157,8 @@ events.
   the car server, `car`, has carcloud's `car_climate`, a Tesla, and a
   calendar is connected): 30 minutes before a leave-by before noon, harness
   reads the car once (`car_status` with `wake`: a sleeping Tesla is woken
-  to read it) and, below `[butler] warm_below` outside (5 °C; the car's own
+  to read it, so on a Tesla carcloud does not declare the tool a read, and
+  it runs unasked by the `allow mcp car/car_status *` line setup writes) and, below `[butler] warm_below` outside (5 °C; the car's own
   thermometer), asks "Warm the car for 8:10? It's -3 °C at the car."
   [Warm it] [Not today]. Only the tap makes the call, `car_climate
   {"state": "on"}` as the routine's file has it, and what the car reads
@@ -176,7 +180,8 @@ else on PATH.
 **`harness doctor`** says, a line each, whether `harness run` runs, the
 settings files read, the bot answers and you are paired, the model answers
 (one short request), the home and the car answer (homemcp's and carcloud's
-own `check`), a trigger is paused or failing, voice notes have their key,
+own `check`; these two lines come only for a home butler's folder: `harness
+init --butler` was run, or one of the two is connected), a trigger is paused or failing, voice notes have their key,
 and the quiet hours; each that doesn't work says what to do, like "Bot: no
 bot token stored. Store the one @BotFather gave you: harness secret add
 telegram". It takes no lock, so it works while harness runs. One line,
@@ -186,13 +191,16 @@ are yours to write, so it never counts as a piece that doesn't work.
 
 **`harness report`** writes one file for a bug report,
 `harness-report-YYYYMMDD-HHMMSS.txt` in the folder you run it from (else
-the data folder): the version, doctor's lines, the settings files
-(home.ini, car.ini and the workflows too), `state/status` and the log's
-last 200 lines. Every stored secret the settings name (and, with the file
-store, every one stored) is masked as `[secret:NAME]`; what looks like a
-bot token or a password in an address is taken out. The log holds what
-you and harness said in conversations that are not private: read it
-before you send it.
+the data folder): the version, the data folder's path, doctor's lines,
+the settings files whole (logins.ini, home.ini, car.ini and the workflows
+too), `state/status` and the log's last 200 lines. Every stored secret
+the settings name (and, with the file store, every one stored) is masked
+as `[secret:NAME]`; what looks like a bot token or a password in an
+address is taken out. The log holds what you and harness said in
+conversations that are not private, and the settings hold what you wrote
+in them (numbers, addresses, names, a medicine's name): read it before
+you send it. [TESTERS.md](../TESTERS.md#sending-a-report) lists all it
+holds and leaves out.
 
 ### Away and travel
 
@@ -341,6 +349,11 @@ escalate = 5m anna, 15m piotr      ; members ([Household](household.md)), each t
   isn't about the home (a server down) says `escalate = no` if your
   household shouldn't read it. Up to 5 steps, from 1 minute to 24 hours
   after the alert, each later than the one before.
+- **Your own phone.** A step may be `call` where a member's name would
+  be: `escalate = 3m call, 10m anna` rings your own phone after 3
+  minutes, reads the alert out, and takes your yes or no
+  ([Your phone](phone.md); it needs `[phone]` and a Twilio account, and
+  is off without them).
 - **What they get.** The alert's first line in their own chat with the bot,
   and [I'm on it]: never its buttons. Members approve nothing; their "I'm
   on it" answers it for everyone (no one else is told, nothing is made by

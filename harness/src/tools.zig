@@ -142,7 +142,7 @@ pub fn defs() []const model.ToolDef {
         .{ .name = "search", .description = "Search the web. Returns titles, links and snippets.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
         .{ .name = "download", .description = "Save a media file to the workspace: an image, audio or video file's own address, or a page with a video on it (YouTube, X, TikTok, Instagram, Bilibili, Vimeo, Reddit and many others; needs yt-dlp installed). Returns the path in the workspace of each file saved. audio: the sound alone; height: at most this many lines of picture; count: up to this many files of a playlist, a channel or a gallery (default 1); from: start at this file of the list (default 1); images: true for a photo post or a gallery (needs gallery-dl installed); live: record this many seconds of a stream that is live now (needs ffmpeg).", .schema_json = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"audio\":{\"type\":\"boolean\"},\"height\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\"},\"images\":{\"type\":\"boolean\"},\"live\":{\"type\":\"integer\"}},\"required\":[\"url\"]}" },
         .{ .name = "recall", .description = "Search your memory of the owner for these words.", .schema_json = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}" },
-        .{ .name = "remember", .description = "Save a short fact about the owner, the people they deal with, or their wishes for later conversations. When a fact you know has changed or was wrong, give replaces: the old item is gone and says the new text (never keep both). When the owner corrects how you work or how you write to them (too long, too many lists, a question at the end), or says how they want something done from now on, give lesson: the owner is asked, and it is then in every later conversation.", .schema_json = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"replaces\":{\"type\":\"string\",\"description\":\"the item this takes the place of: its id (recall gives it), or its exact text\"},\"lesson\":{\"type\":\"boolean\",\"description\":\"true: text is one sentence on what to do next time, in general terms, not about this one case\"}},\"required\":[\"text\"]}" },
+        .{ .name = "remember", .description = "Save a short fact about the owner, the people they deal with, or their wishes for later conversations. When a fact you know has changed or was wrong, give replaces: that item says the new text from then on (never keep both). After a save you are shown the items nearest to the new one: when it brings one of them up to date, call again with the same text and replaces. When the owner corrects how you work or how you write to them (too long, too many lists, a question at the end), or says how they want something done from now on, give lesson: the owner is asked, and it is then in every later conversation.", .schema_json = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"replaces\":{\"type\":\"string\",\"description\":\"the item this takes the place of: its id (recall gives it), or its exact text\"},\"run\":{\"type\":\"integer\",\"description\":\"only in a review of the memory: the number of the run in the log the proposal rests on\"},\"general\":{\"type\":\"boolean\",\"description\":\"true: the fact holds whatever the subject, so it is not kept with the matter in front (only where items are kept by matter)\"},\"changed\":{\"type\":\"boolean\",\"description\":\"with replaces. true: the old text was right until now and things changed (a new address, a new job). Leave it out when the old text was wrong\"},\"lesson\":{\"type\":\"boolean\",\"description\":\"true: text is one sentence on what to do next time, in general terms, not about this one case\"}},\"required\":[\"text\"]}" },
     };
 }
 
@@ -221,6 +221,9 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
                     .secrets = env.secrets,
                     .text_max = @max(@as(usize, env.tool_output_bytes) * 4, 4096),
                     .path = p,
+                    .tmp_root = env.tmp_root,
+                    .system_vars = env.system_vars,
+                    .stop = env.stop,
                 }, name, data);
                 return .{ .text = got.text, .media = got.media, .outside = got.outside };
             }
@@ -1783,6 +1786,32 @@ test "system_vars_reach_a_shell_command" {
     const o = try f.call(.shell, cmd);
     try t.expect(!o.is_error);
     try t.expect(std.mem.indexOf(u8, o.text, "from-the-system") != null);
+}
+
+test "read_file_reads_an_image_here_first_and_keeps_one_with_a_stored_secret_back" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ocr = @import("ocr.zig");
+    const dir = try f.e.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    f.env.docs.ocr = try ocr.testEngine(a, t.io, dir, "tesseract");
+    f.env.tmp_root = try std.fs.path.join(a, &.{ dir, "state" });
+    f.env.system_vars = (try ocr.testRun(a, f.env.docs.ocr.?)).system_vars;
+    const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02";
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/list.png", .data = png ++ " FAKE-OCR:milk\\nbread\\nFAKE-END" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/token.png", .data = png ++ " FAKE-OCR:bot token\\n123456:SECRET-bot-token-value\\nFAKE-END" });
+    // shown, its text ready for where it is not
+    const shown = try f.call(.read_file, "{\"path\":\"list.png\"}");
+    try t.expectEqual(1, shown.media.len);
+    try t.expect(std.mem.indexOf(u8, shown.media[0].fallback, "milk\nbread") != null);
+    try t.expectEqualStrings("document list.png", shown.outside);
+    // a stored secret in it: no image, the text masked
+    const held = try f.call(.read_file, "{\"path\":\"token.png\"}");
+    try t.expectEqual(0, held.media.len);
+    try t.expect(std.mem.indexOf(u8, held.text, "not shown as an image: its text holds a stored secret (masked below)") != null);
+    try t.expect(std.mem.indexOf(u8, held.text, "bot token\n[secret:telegram]") != null);
+    try t.expect(std.mem.indexOf(u8, held.text, "SECRET-bot-token-value") == null);
 }
 
 fn stopLater(flag: *std.atomic.Value(bool)) void {

@@ -11,7 +11,7 @@
 //!   commands_per_day = 10         ; at most this many commands in any 24 hours
 //!   min_seconds_between = 60      ; and this long between two
 //!   location = no                 ; yes: car_status shows where the car is
-//!   log = carcloud.jsonl          ; optional: one line per command (relative: to this file)
+//!   log = carcloud.jsonl          ; optional: every command on record (relative: to this file)
 //!   api = https://vehicle.api.smartcar.com/v3      ; (the default)
 //!   token_url = https://iam.smartcar.com/oauth2/token
 //!
@@ -178,8 +178,10 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
         } else if (eql(k, "client_id")) {
             c.client_id = v;
         } else if (eql(k, "api")) {
+            if (!safeAddress(v)) return fail(diag, e.line, "api" ++ address_rule);
             c.api = std.mem.trimEnd(u8, v, "/");
         } else if (eql(k, "token_url")) {
+            if (!safeAddress(v)) return fail(diag, e.line, "token_url" ++ address_rule);
             c.token_url = v;
         } else if (eql(k, "allow")) {
             allow_words = v;
@@ -214,6 +216,7 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
             c.redirect_uri = v;
             tesla_key = e;
         } else if (eql(k, "command_api")) {
+            if (!safeAddress(v)) return fail(diag, e.line, "command_api" ++ address_rule);
             c.command_api = std.mem.trimEnd(u8, v, "/");
             tesla_key = e;
         } else if (eql(k, "command_ca")) {
@@ -283,6 +286,24 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
+}
+
+const address_rule = " is https://..., or http:// on this computer only (127.0.0.1, [::1] or localhost: a stand-in): a token or a secret isn't sent in the clear";
+
+/// An address a token or a secret may be sent to: https (a bare host:port
+/// is taken as https), or http to this computer itself, its host exactly
+/// 127.0.0.1, ::1 or localhost.
+fn safeAddress(v: []const u8) bool {
+    if (std.mem.startsWith(u8, v, "https://")) return true;
+    if (!std.mem.startsWith(u8, v, "http://")) return std.mem.indexOf(u8, v, "://") == null;
+    const rest = v["http://".len..];
+    var host = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    if (std.mem.startsWith(u8, host, "[")) {
+        const close = std.mem.indexOfScalar(u8, host, ']') orelse return false;
+        if (close + 1 < host.len and host[close + 1] != ':') return false;
+        host = host[1..close];
+    } else if (std.mem.lastIndexOfScalar(u8, host, ':')) |colon| host = host[0..colon];
+    return eql(host, "127.0.0.1") or eql(host, "::1") or eql(host, "localhost");
 }
 
 fn fail(diag: *Diag, line: usize, what: []const u8) error{BadConfig} {
@@ -388,4 +409,34 @@ test "the_token_file_sits_beside_the_car_file" {
     var c2 = try parse(a, "[car]\nbackend = tesla\nvin = V\nclient_id = c\nregion = eu\ntoken = /var/lib/carcloud/tesla.token\n", &d);
     try placeFiles(a, &c2, "/etc/carcloud/car.ini");
     try std.testing.expectEqualStrings("/var/lib/carcloud/tesla.token", c2.token_path);
+}
+
+test "a_token_goes_only_to_https_or_to_this_computer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    // https anywhere; http only where nothing leaves this computer; a bare
+    // host:port is https
+    for ([_][]const u8{ "https://fleet.example.com", "https://localhost:4443", "http://127.0.0.1:8740/v3", "http://localhost:4443", "http://localhost", "http://[::1]:4443/", "proxy.example.com:4443", "localhost:4443" }) |ok|
+        try std.testing.expect(safeAddress(ok));
+    // not another computer, and not a name that only begins like this one
+    for ([_][]const u8{ "http://proxy.example.com:4443", "http://10.0.0.5:4443", "http://localhost.example.com", "http://127.0.0.1.example.com:80", "http://localhost@example.com", "http://localhost:80@example.com:4443", "http://127.0.0.10", "http://[::1].example.com", "http://[::10]:4443", "http://", "ftp://localhost" }) |no|
+        try std.testing.expect(!safeAddress(no));
+    const tesla = "[car]\nbackend = tesla\nvin = V\nclient_id = c\nregion = eu\n";
+    const Case = struct { text: []const u8, key: []const u8, line: usize };
+    for ([_]Case{
+        // the signing proxy takes the Tesla token: its certificate check can't be written away
+        .{ .text = tesla ++ "command_api = http://proxy.example.com:4443\nallow = climate\n", .key = "command_api", .line = 6 },
+        .{ .text = tesla ++ "api = http://fleet.example.com\n", .key = "api", .line = 6 },
+        .{ .text = tesla ++ "token_url = http://auth.example.com/oauth2/v3/token\n", .key = "token_url", .line = 6 },
+        .{ .text = "[car]\nvehicle_id = v\nuser_id = u\nclient_id = c\napi = http://localhost.example.com/v3\n", .key = "api", .line = 5 },
+        .{ .text = "[car]\nvehicle_id = v\nuser_id = u\nclient_id = c\ntoken_url = http://iam.example.com/oauth2/token\n", .key = "token_url", .line = 5 },
+    }) |cs| {
+        try std.testing.expectError(error.BadConfig, parse(a, cs.text, &d));
+        try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s} is https://..., or http:// on this computer only (127.0.0.1, [::1] or localhost: a stand-in): a token or a secret isn't sent in the clear", .{cs.key}), d.what);
+        try std.testing.expectEqual(cs.line, d.line);
+    }
+    // the stand-ins' own addresses are on this computer
+    _ = try parse(a, tesla ++ "api = http://127.0.0.1:9\ntoken_url = http://127.0.0.1:9/oauth2/v3/token\ncommand_api = https://localhost:4443\nallow = climate\n", &d);
 }

@@ -13,6 +13,7 @@ const page = @import("page.zig");
 const mcp = @import("mcp.zig");
 const jv = @import("jv.zig");
 const gate = @import("gate.zig");
+const ocr = @import("ocr.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -26,9 +27,21 @@ pub const Settings = struct {
     turn_bytes: u64 = 20 << 20,
     /// pdftotext; empty: harness's own reader.
     pdftotext: []const u8 = "",
-    /// For pdftotext: the only variables it gets.
+    /// For pdftotext and the programs below: the only PATH they get.
     path_var: []const u8 = "/usr/local/bin:/usr/bin:/bin",
+    /// The program that reads pictures here (ocr.zig); null: none.
+    ocr: ?ocr.Engine = null,
+    /// tesseract's language; empty: its own default.
+    ocr_lang: []const u8 = "",
+    /// pdftoppm, for a scanned page whose picture is not a JPEG; empty:
+    /// such pages are counted, not read.
+    pdftoppm: []const u8 = "",
 };
+
+/// Most pages of a PDF are read as pictures.
+pub const scan_pages = 20;
+/// Most seconds a PDF's pages are read as pictures; a page begun is ended.
+pub const scan_seconds = 120;
 
 /// Most an image shown to the model may be (the Anthropic API's own limit).
 pub const image_max = 5 << 20;
@@ -143,8 +156,16 @@ pub const ReadEnv = struct {
     secrets: []const scrub.Secret = &.{},
     /// Most a PDF's text may be where it is sent as text.
     text_max: usize = 64 * 1024,
-    /// For pdftotext: the file's own path.
+    /// For pdftotext, pdftoppm and the program that reads pictures: the
+    /// file's own path. Empty: an image is written to `tmp_root` first.
     path: []const u8 = "",
+    /// Where a picture is written for the program that reads it (a
+    /// scanned page, an image that has no path); empty: such are not read.
+    tmp_root: []const u8 = "",
+    /// Windows: the system's own variables, for the programs run.
+    system_vars: []const util.Var = &.{},
+    /// Set when the owner stops the turn: no further page is read.
+    stop: ?*const std.atomic.Value(bool) = null,
 };
 
 /// A PDF or an image as the model gets it: `name` is the file's base name.
@@ -156,12 +177,20 @@ pub fn read(a: Allocator, env: ReadEnv, name: []const u8, data: []const u8) !Rea
     if (k.image()) {
         const dims = if (imageSize(k, data)) |wh| try std.fmt.allocPrint(a, ", {d}x{d}", .{ wh[0], wh[1] }) else "";
         const head = try std.fmt.allocPrint(a, "document {s}: {s}{s}, {s}, sha256 {s}", .{ name, k.label(), dims, size(&sbuf, data.len), sha[0..16] });
-        if (data.len > image_max) return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown: images are shown up to 5 MB", .{head}) };
+        // read here first, where a program for it is on this computer
+        const seen = try imageText(a, env, k, data, &sha);
+        const said: []const u8 = if (seen) |c|
+            if (c.text.len == 0) "[no text was found in the image by this computer]" else try std.fmt.allocPrint(a, "[the image's text as this computer read it; it may hold misreadings]\n{s}", .{util.cut(c.text, env.text_max)})
+        else
+            "";
+        if (seen) |c| if (c.found)
+            return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown as an image: its text holds a stored secret (masked below)\n{s}", .{ head, said }) };
+        if (data.len > image_max) return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown: images are shown up to 5 MB{s}{s}", .{ head, if (said.len > 0) "\n" else "", said }) };
         return .{ .outside = outside, .text = head, .media = try a.dupe(model.Media, &.{.{
             .mime = k.mime(),
             .data = try base64(a, data),
             .name = name,
-            .fallback = "[an image: this model takes no images, so it was not shown]",
+            .fallback = if (seen == null) "[an image: this model takes no images, so it was not shown]" else try std.fmt.allocPrint(a, "[an image, not shown here]\n{s}", .{said}),
         }}) };
     }
     // a PDF
@@ -169,13 +198,15 @@ pub fn read(a: Allocator, env: ReadEnv, name: []const u8, data: []const u8) !Rea
     var encrypted = false;
     var extracted: []const u8 = "";
     var fields_text: []const u8 = "";
+    var doc_opt: ?pdf.Doc = null;
     if (pdf.Doc.open(a, data)) |doc_v| {
-        var doc = doc_v;
+        doc_opt = doc_v;
+        const doc = &doc_opt.?;
         encrypted = doc.encrypted();
-        pages = pageCount(&doc);
+        pages = pageCount(doc);
         if (!encrypted) {
-            extracted = pdf.text(a, &doc, env.text_max) catch "";
-            if (pdf.form(a, &doc)) |f| {
+            extracted = pdf.text(a, doc, env.text_max) catch "";
+            if (pdf.form(a, doc)) |f| {
                 var o: std.ArrayList(u8) = .empty;
                 for (f.fields) |fld| if (fld.value.len > 0) try o.print(a, "{s}: {s}\n", .{ fld.name, fld.value });
                 if (o.items.len > 0) fields_text = try std.fmt.allocPrint(a, "--- form fields ---\n{s}", .{o.items});
@@ -190,22 +221,41 @@ pub fn read(a: Allocator, env: ReadEnv, name: []const u8, data: []const u8) !Rea
     var body: std.ArrayList(u8) = .empty;
     try body.appendSlice(a, extracted);
     try body.appendSlice(a, fields_text);
+    // no text of its own: its pages as pictures, where a program reads them
+    var scan: ?Scan = null;
+    if (!encrypted and onlyPageLines(body.items)) if (doc_opt) |*doc| {
+        scan = try scanText(a, env, doc, &sha);
+        if (scan) |sc| if (sc.text.len > 0) {
+            body.clearRetainingCapacity();
+            try body.appendSlice(a, sc.text);
+        };
+    };
+    const from_pictures = scan != null and scan.?.text.len > 0;
     const raw_text = util.cut(body.items, env.text_max);
     var masked: []const u8 = raw_text;
     if (env.secrets.len > 0) {
-        var s = try scrub.Scrubber.init(a, env.secrets);
-        masked = try s.scrubAlloc(a, raw_text);
+        if (from_pictures) {
+            masked = (try ocr.check(a, env.secrets, raw_text)).text;
+        } else {
+            var s = try scrub.Scrubber.init(a, env.secrets);
+            masked = try s.scrubAlloc(a, raw_text);
+        }
     }
     const has_text = !onlyPageLines(masked);
+    const scan_said = if (scan) |sc| sc.said else "";
     const fallback = if (encrypted)
         "[the PDF is encrypted: no text could be taken from it]"
-    else if (!has_text)
+    else if (!has_text and scan == null)
         "[no text could be taken from the PDF; pictures in it were not read]"
+    else if (!has_text)
+        try std.fmt.allocPrint(a, "[no text could be taken from the PDF: it has none of its own, and none was found in its pages' pictures{s}]", .{scan_said})
+    else if (from_pictures)
+        try std.fmt.allocPrint(a, "[the PDF has no text of its own: this is its pages' pictures as this computer read them, and may hold misreadings{s}]\n{s}", .{ scan_said, masked })
     else
         try std.fmt.allocPrint(a, "[the PDF's text; pictures in it were not read]\n{s}", .{masked});
     const pages_said = if (pages > 0) try std.fmt.allocPrint(a, ", {d} page{s}", .{ pages, if (pages == 1) "" else "s" }) else "";
     const head = try std.fmt.allocPrint(a, "document {s}: PDF{s}{s}, {s}, sha256 {s}", .{ name, pages_said, if (encrypted) ", encrypted" else "", size(&sbuf, data.len), sha[0..16] });
-    if (!std.mem.eql(u8, masked, raw_text))
+    if (!std.mem.eql(u8, masked, raw_text) or (scan != null and scan.?.secret))
         return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown as a PDF: its text holds a stored secret (masked below)\n{s}", .{ head, fallback }) };
     if (data.len > env.settings.max_bytes)
         return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown as a PDF: it is over [documents] max_mb ({d} MB)\n{s}", .{ head, env.settings.max_bytes >> 20, fallback }) };
@@ -215,6 +265,251 @@ pub fn read(a: Allocator, env: ReadEnv, name: []const u8, data: []const u8) !Rea
         .name = name,
         .fallback = fallback,
     }}) };
+}
+
+/// What `harness ocr` prints for a PDF or an image: its text as this
+/// computer takes it, with no model. `why` says what stood in the way
+/// when there is none.
+pub fn plainText(a: Allocator, env: ReadEnv, data: []const u8, why: *[]const u8) ![]const u8 {
+    const k = sniff(data);
+    const sha = sha256Hex(data);
+    why.* = "";
+    if (k == .none) {
+        why.* = "not a PDF or an image (PNG, JPEG, GIF, WebP)";
+        return "";
+    }
+    if (k.image()) {
+        if (env.settings.ocr == null) {
+            why.* = no_program;
+            return "";
+        }
+        const seen = (try imageText(a, env, k, data, &sha)) orelse {
+            why.* = "the program that reads pictures did not read it";
+            // what the program can say of it itself: a language it has
+            // no recognition or no data for is the usual reason
+            if (try ocr.gap(a, ocrRun(env, env.settings.ocr.?))) |gap| why.* = gap;
+            return "";
+        };
+        if (seen.text.len == 0) why.* = "no text was found in the image";
+        return seen.text;
+    }
+    var doc = pdf.Doc.open(a, data) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        why.* = "the PDF could not be read";
+        return "";
+    };
+    if (doc.encrypted()) {
+        why.* = "the PDF is encrypted";
+        return "";
+    }
+    var own: []const u8 = pdf.text(a, &doc, env.text_max) catch "";
+    if (env.settings.pdftotext.len > 0 and env.path.len > 0) {
+        if (pdftotext(a, env, env.path)) |x| {
+            own = x;
+        } else |_| {}
+    }
+    if (!onlyPageLines(own)) return own;
+    if (env.settings.ocr == null) {
+        why.* = "the PDF has no text of its own, and " ++ no_program;
+        return "";
+    }
+    const sc = (try scanText(a, env, &doc, &sha)) orelse return "";
+    if (sc.text.len == 0) why.* = try std.fmt.allocPrint(a, "the PDF has no text of its own, and none was found in its pages' pictures{s}", .{sc.said});
+    if (sc.text.len > 0 and sc.said.len > 0) why.* = try std.fmt.allocPrint(a, "read from its pages' pictures{s}", .{sc.said});
+    return sc.text;
+}
+
+pub const no_program = "no program that reads pictures is on this computer (tesseract, headsight on macOS, or Windows's own; harness doctor says more)";
+
+/// Names for the pictures written for the program that reads them.
+var picture_seq: std.atomic.Value(u32) = .init(0);
+
+fn ocrRun(env: ReadEnv, engine: ocr.Engine) ocr.Run {
+    return .{ .io = env.io, .engine = engine, .lang = env.settings.ocr_lang, .path_var = env.settings.path_var, .system_vars = env.system_vars };
+}
+
+/// `data` written to `tmp_root`/ocr as a file of its own, private; the
+/// caller deletes it.
+fn pictureFile(a: Allocator, env: ReadEnv, sha: []const u8, ext: []const u8, data: []const u8) ![]const u8 {
+    const dir = try std.fs.path.join(a, &.{ env.tmp_root, "ocr" });
+    try Io.Dir.cwd().createDirPath(env.io, dir);
+    const p = try std.fmt.allocPrint(a, "{s}{c}{s}-{d}{s}", .{ dir, std.fs.path.sep, sha[0..16], picture_seq.fetchAdd(1, .monotonic), ext });
+    try Io.Dir.cwd().writeFile(env.io, .{ .sub_path = p, .data = data, .flags = .{ .permissions = util.private_file } });
+    return p;
+}
+
+/// An image's text as the program on this computer reads it, searched
+/// for the stored secrets. null: no program, or it did not read this one
+/// (the image then goes as it did before there was one).
+fn imageText(a: Allocator, env: ReadEnv, k: Kind, data: []const u8, sha: []const u8) !?ocr.Checked {
+    const engine = env.settings.ocr orelse return null;
+    var path = env.path;
+    var made = false;
+    if (path.len == 0) {
+        if (env.tmp_root.len == 0) return null;
+        const ext: []const u8 = switch (k) {
+            .png => ".png",
+            .jpeg => ".jpg",
+            .gif => ".gif",
+            .webp => ".webp",
+            else => ".img",
+        };
+        path = pictureFile(a, env, sha, ext, data) catch return null;
+        made = true;
+    }
+    defer if (made) Io.Dir.cwd().deleteFile(env.io, path) catch {};
+    return ocr.readChecked(a, ocrRun(env, engine), env.secrets, path);
+}
+
+/// What the pictures a tool gave come to once read here.
+pub const Passed = struct {
+    /// The ones passed on.
+    images: []const model.Media,
+    /// What is added to the tool's text for the ones that are not; empty:
+    /// all were passed on.
+    said: []const u8 = "",
+    /// How many were kept back.
+    kept: usize = 0,
+};
+
+/// What a kept-back picture's text is headed with.
+pub const kept_back = "[a picture was not passed on: its text holds a stored secret (masked below)]";
+
+/// The pictures a tool gave (a screenshot from an MCP server), read on
+/// this computer before they are passed on. One whose text holds a stored
+/// secret is not passed on; its text goes in its place, masked. Nothing is
+/// read where no secret is stored: there is nothing to look for, and a
+/// desktop loop takes many pictures.
+pub fn passPictures(a: Allocator, env: ReadEnv, images: []const model.Media) !Passed {
+    if (images.len == 0 or env.secrets.len == 0 or env.settings.ocr == null or env.tmp_root.len == 0) return .{ .images = images };
+    var keep: std.ArrayList(model.Media) = .empty;
+    var said: std.ArrayList(u8) = .empty;
+    var kept: usize = 0;
+    var here = env;
+    here.path = "";
+    for (images) |m| {
+        if (env.stop) |st| if (st.load(.acquire)) {
+            try keep.append(a, m);
+            continue;
+        };
+        const dec = std.base64.standard.Decoder;
+        const n = dec.calcSizeForSlice(m.data) catch {
+            try keep.append(a, m);
+            continue;
+        };
+        const data = try a.alloc(u8, n);
+        dec.decode(data, m.data) catch {
+            try keep.append(a, m);
+            continue;
+        };
+        const k = sniff(data);
+        if (!k.image()) {
+            try keep.append(a, m);
+            continue;
+        }
+        const sha = sha256Hex(data);
+        const c = (try imageText(a, here, k, data, &sha)) orelse {
+            try keep.append(a, m);
+            continue;
+        };
+        if (!c.found) {
+            try keep.append(a, m);
+            continue;
+        }
+        kept += 1;
+        try said.print(a, "\n{s}\n{s}", .{ kept_back, util.cut(c.text, env.text_max) });
+    }
+    return .{ .images = keep.items, .said = said.items, .kept = kept };
+}
+
+const Scan = struct {
+    /// The pages' text under `--- page N ---` lines; empty: none found.
+    text: []const u8,
+    /// What was left unread, to go after "…as this computer read them".
+    said: []const u8,
+    /// A page held a stored secret: masked or left out in `text`.
+    secret: bool = false,
+};
+
+/// A PDF's pages read as pictures: a page's JPEG as the file it is, any
+/// other page through pdftoppm where it is set. null: no program reads
+/// pictures here, or there is nowhere to write one.
+fn scanText(a: Allocator, env: ReadEnv, doc: *pdf.Doc, sha: []const u8) !?Scan {
+    const engine = env.settings.ocr orelse return null;
+    if (env.tmp_root.len == 0) return null;
+    const ps = doc.pages() catch return null;
+    const render = env.settings.pdftoppm.len > 0 and env.path.len > 0;
+    var out: std.ArrayList(u8) = .empty;
+    var not_taken: usize = 0;
+    var unread: usize = 0;
+    var reached: usize = 0;
+    var held = false;
+    const started = util.nowMs(env.io);
+    for (ps[0..@min(ps.len, scan_pages)], 1..) |p, n| {
+        if (env.stop) |st| if (st.load(.acquire)) break;
+        if (util.nowMs(env.io) - started > scan_seconds * 1000) break;
+        reached = n;
+        const pic = pdf.pagePicture(doc, p) catch pdf.Picture.none;
+        var file: []const u8 = "";
+        switch (pic) {
+            .jpeg => |bytes| file = pictureFile(a, env, sha, ".jpg", bytes) catch "",
+            .other, .none => if (render) {
+                file = renderPage(a, env, sha, n) catch "";
+            } else if (pic == .other) {
+                not_taken += 1;
+                continue;
+            } else continue,
+        }
+        if (file.len == 0) {
+            unread += 1;
+            continue;
+        }
+        defer Io.Dir.cwd().deleteFile(env.io, file) catch {};
+        // (the whole text is searched again where it is put together: a
+        // value that runs over a page's end is found there)
+        const seen = (try ocr.readChecked(a, ocrRun(env, engine), env.secrets, file)) orelse {
+            unread += 1;
+            continue;
+        };
+        if (seen.text.len == 0) continue;
+        if (seen.found) held = true;
+        try out.print(a, "--- page {d} ---\n{s}\n", .{ n, seen.text });
+    }
+    var said: std.ArrayList(u8) = .empty;
+    if (reached < ps.len) try said.print(a, "; the first {d} of its {d} pages were read", .{ reached, ps.len });
+    if (not_taken > 0) try said.print(a, "; {d} page{s} hold{s} a picture this reader does not take (a JPEG it takes; [documents] pdftoppm in config.ini renders the rest)", .{ not_taken, if (not_taken == 1) "" else "s", if (not_taken == 1) "s" else "" });
+    if (unread > 0) try said.print(a, "; {d} page{s} could not be read", .{ unread, if (unread == 1) "" else "s" });
+    return .{ .text = out.items, .said = said.items, .secret = held };
+}
+
+/// Page `n` of the PDF at `env.path` as a PNG at 200 dpi, by pdftoppm.
+fn renderPage(a: Allocator, env: ReadEnv, sha: []const u8, n: usize) ![]const u8 {
+    const dir = try std.fs.path.join(a, &.{ env.tmp_root, "ocr" });
+    try Io.Dir.cwd().createDirPath(env.io, dir);
+    const prefix = try std.fmt.allocPrint(a, "{s}{c}{s}-{d}", .{ dir, std.fs.path.sep, sha[0..16], picture_seq.fetchAdd(1, .monotonic) });
+    var vars = std.process.Environ.Map.init(a);
+    for (env.system_vars) |v| try vars.put(v.name, v.value);
+    try vars.put("PATH", env.settings.path_var);
+    try vars.put("LANG", "C.UTF-8");
+    const page_n = try std.fmt.allocPrint(a, "{d}", .{n});
+    const r = try std.process.run(a, env.io, .{
+        .argv = &.{ env.settings.pdftoppm, "-q", "-r", "200", "-png", "-singlefile", "-f", page_n, "-l", page_n, env.path, prefix },
+        .environ_map = &vars,
+        .stdout_limit = .limited(1 << 14),
+        .stderr_limit = .limited(1 << 14),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },
+    });
+    const file = try std.fmt.allocPrint(a, "{s}.png", .{prefix});
+    const ok = switch (r.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) {
+        Io.Dir.cwd().deleteFile(env.io, file) catch {};
+        return error.Failed;
+    }
+    _ = try Io.Dir.cwd().statFile(env.io, file, .{});
+    return file;
 }
 
 fn pageCount(doc: *pdf.Doc) usize {
@@ -843,6 +1138,232 @@ test "a_pdf_read_carries_its_text_as_the_fallback_and_a_secret_keeps_it_text_onl
     try tt.expectEqual(0, big.media.len);
     try tt.expect(std.mem.indexOf(u8, big.text, "over [documents] max_mb") != null);
     try tt.expect(std.mem.indexOf(u8, big.text, "Transfer form") != null);
+}
+
+/// A reader's env with the stand-in for `program` ("tesseract" or
+/// "headsight") in `tmp`, and `tmp`/state for the pictures it writes.
+fn ocrEnv(a: Allocator, tmp: *std.testing.TmpDir, program: []const u8) !ReadEnv {
+    const dir = try tmp.dir.realPathFileAlloc(tt.io, ".", a);
+    const e = try ocr.testEngine(a, tt.io, dir, program);
+    const run = try ocr.testRun(a, e);
+    return .{ .io = tt.io, .settings = .{ .ocr = e }, .tmp_root = try std.fs.path.join(a, &.{ dir, "state" }), .system_vars = run.system_vars };
+}
+
+/// Whether the folder the pictures are written to holds none now.
+fn noPicturesLeft(a: Allocator, env: ReadEnv) !bool {
+    var d = Io.Dir.cwd().openDir(tt.io, try std.fs.path.join(a, &.{ env.tmp_root, "ocr" }), .{ .iterate = true }) catch return true;
+    defer d.close(tt.io);
+    var it = d.iterate();
+    return (try it.next(tt.io)) == null;
+}
+
+test "an_image_is_read_on_this_computer_first_and_its_text_stands_in_for_it" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const photo = png_1x1 ++ "FAKE-OCR:Invoice 12\\nTotal: 40.00 zl\\nFAKE-END";
+    for ([_][]const u8{ "tesseract", "headsight", "powershell" }) |program| {
+        const env = try ocrEnv(a, &tmp, program);
+        // the image goes as before; where it is not sent, its text does
+        const r = try read(a, env, "photo.png", photo);
+        try tt.expectEqual(1, r.media.len);
+        try tt.expect(std.mem.startsWith(u8, r.text, "document photo.png: PNG image, 3x2, "));
+        try tt.expect(std.mem.indexOf(u8, r.text, "Invoice") == null);
+        try tt.expectEqualStrings("[an image, not shown here]\n[the image's text as this computer read it; it may hold misreadings]\nInvoice 12\nTotal: 40.00 zl", r.media[0].fallback);
+        // an image with no text says so
+        const blank = try read(a, env, "blank.png", png_1x1);
+        try tt.expectEqual(1, blank.media.len);
+        try tt.expectEqualStrings("[an image, not shown here]\n[no text was found in the image by this computer]", blank.media[0].fallback);
+        // the picture written for the program is gone again
+        try tt.expect(try noPicturesLeft(a, env));
+    }
+    // the file's own path is given to the program when there is one
+    var env = try ocrEnv(a, &tmp, "tesseract");
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "there.png", .data = photo });
+    env.path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(tt.io, ".", a), "there.png" });
+    env.tmp_root = "";
+    try tt.expect(std.mem.indexOf(u8, (try read(a, env, "there.png", photo)).media[0].fallback, "Total: 40.00 zl") != null);
+    // a program that fails: the image goes as it did before there was one
+    env.path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(tt.io, ".", a), "gone.png" });
+    const not_read = try read(a, env, "gone.png", photo);
+    try tt.expectEqual(1, not_read.media.len);
+    try tt.expectEqualStrings("[an image: this model takes no images, so it was not shown]", not_read.media[0].fallback);
+    // too large to show: its text all the same
+    const big = try a.alloc(u8, image_max + 1);
+    @memset(big, ' ');
+    @memcpy(big[0..photo.len], photo);
+    env = try ocrEnv(a, &tmp, "tesseract");
+    const over = try read(a, env, "big.png", big);
+    try tt.expectEqual(0, over.media.len);
+    try tt.expect(std.mem.indexOf(u8, over.text, "not shown: images are shown up to 5 MB\n[the image's text as this computer read it; it may hold misreadings]\nInvoice 12") != null);
+}
+
+test "an_image_whose_text_holds_a_stored_secret_is_not_shown_and_its_text_goes_masked" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = try ocrEnv(a, &tmp, "tesseract");
+    env.secrets = &.{.{ .name = "bank", .value = "Zx0lI5-Qb81OsS2k" }};
+    // as written
+    const exact = try read(a, env, "note.png", png_1x1 ++ "FAKE-OCR:my key\\nZx0lI5-Qb81OsS2k\\nkeep safe\\nFAKE-END");
+    try tt.expectEqual(0, exact.media.len);
+    try tt.expect(std.mem.indexOf(u8, exact.text, "not shown as an image: its text holds a stored secret (masked below)") != null);
+    try tt.expect(std.mem.indexOf(u8, exact.text, "my key\n[secret:bank]\nkeep safe") != null);
+    try tt.expect(std.mem.indexOf(u8, exact.text, "Zx0lI5") == null);
+    // as recognition misreads it: the line is left out
+    const misread = try read(a, env, "note.png", png_1x1 ++ "FAKE-OCR:my key\\nZxOl15-Qb8 l0sS2k\\nkeep safe\\nFAKE-END");
+    try tt.expectEqual(0, misread.media.len);
+    try tt.expect(std.mem.indexOf(u8, misread.text, "my key\n[a line left out: it reads like the stored secret bank]\nkeep safe") != null);
+    try tt.expect(std.mem.indexOf(u8, misread.text, "Qb8") == null);
+    // no such text: shown
+    try tt.expectEqual(1, (try read(a, env, "note.png", png_1x1 ++ "FAKE-OCR:my shopping list\\nFAKE-END")).media.len);
+    // headsight reads a second way: a secret only that reading shows keeps the image back too
+    var hs = try ocrEnv(a, &tmp, "headsight");
+    hs.secrets = env.secrets;
+    const twice = try read(a, hs, "note.png", png_1x1 ++ "FAKE-OCR:my key\\nkeep safe\\nFAKE-END FAKE-2ND:my key\\nZx0lI5-Qb81OsS2k\\nFAKE-END");
+    try tt.expectEqual(0, twice.media.len);
+    try tt.expect(std.mem.indexOf(u8, twice.text, "not shown as an image: its text holds a stored secret (masked below)\n[the image's text as this computer read it; it may hold misreadings]\n" ++ ocr.second_said) != null);
+    try tt.expect(std.mem.indexOf(u8, twice.text, "keep safe") == null);
+    try tt.expectEqual(1, (try read(a, hs, "list.png", png_1x1 ++ "FAKE-OCR:milk\\nFAKE-END FAKE-2ND:mi1k\\nFAKE-END")).media.len);
+    // no program: shown as ever (docs/limits.md says so)
+    env.settings.ocr = null;
+    try tt.expectEqual(1, (try read(a, env, "note.png", png_1x1 ++ "FAKE-OCR:Zx0lI5-Qb81OsS2k\\nFAKE-END")).media.len);
+}
+
+test "a_picture_a_tool_gave_is_read_first_and_one_with_a_stored_secret_is_not_passed_on" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = try ocrEnv(a, &tmp, "tesseract");
+    env.secrets = &.{.{ .name = "bank", .value = "Zx0lI5-Qb81OsS2k" }};
+    const plain: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:a terminal\\nls -la\\nFAKE-END") };
+    const shows: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:export KEY=\\nZx0lI5-Qb81OsS2k\\ndone\\nFAKE-END") };
+    const misread: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:ZxOl15-Qb8 l0sS2k\\nFAKE-END") };
+    const got = try passPictures(a, env, &.{ plain, shows, misread });
+    try tt.expectEqual(1, got.images.len);
+    try tt.expectEqualStrings(plain.data, got.images[0].data);
+    try tt.expectEqual(2, got.kept);
+    try tt.expectEqualStrings("\n" ++ kept_back ++ "\nexport KEY=\n[secret:bank]\ndone\n" ++ kept_back ++ "\n[a line left out: it reads like the stored secret bank]", got.said);
+    try tt.expect(try noPicturesLeft(a, env));
+    // what is not a picture this reads, or not base64 at all, goes as it came
+    const odd: model.Media = .{ .mime = "image/png", .data = "AAAA" };
+    const bad: model.Media = .{ .mime = "image/png", .data = "not base64!" };
+    try tt.expectEqual(2, (try passPictures(a, env, &.{ odd, bad })).images.len);
+    // no secret stored: nothing is read (the program is not even run)
+    var none = env;
+    none.secrets = &.{};
+    none.settings.ocr = .{ .path = "/no/such/program", .kind = .tesseract };
+    try tt.expectEqual(1, (try passPictures(a, none, &.{shows})).images.len);
+    // no program: passed on as ever
+    var bare = env;
+    bare.settings.ocr = null;
+    try tt.expectEqual(1, (try passPictures(a, bare, &.{shows})).images.len);
+}
+
+test "a_scanned_pdf_is_read_from_its_pages_pictures" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const p1 = "\xff\xd8\xff\xe0 FAKE-OCR:Dear holder,\\nyour account C0001234 is open.\\nFAKE-END \xff\xd9";
+    const p3 = "\xff\xd8\xff\xe0 FAKE-OCR:Yours, the bank\\nFAKE-END \xff\xd9";
+    const data = try pdf.testScan(a, &.{ p1, "", p3 });
+    // no program: as before
+    const before = try read(a, .{ .io = tt.io }, "letter.pdf", data);
+    try tt.expectEqualStrings("[no text could be taken from the PDF; pictures in it were not read]", before.media[0].fallback);
+    // a program: the JPEG pages are read, the other one is counted
+    var env = try ocrEnv(a, &tmp, "tesseract");
+    const r = try read(a, env, "letter.pdf", data);
+    try tt.expectEqual(1, r.media.len);
+    try tt.expectEqualStrings("[the PDF has no text of its own: this is its pages' pictures as this computer read them, and may hold misreadings; 1 page holds a picture this reader does not take (a JPEG it takes; [documents] pdftoppm in config.ini renders the rest)]\n" ++
+        "--- page 1 ---\nDear holder,\nyour account C0001234 is open.\n--- page 3 ---\nYours, the bank\n", r.media[0].fallback);
+    try tt.expect(try noPicturesLeft(a, env));
+    // with pdftoppm that page is rendered and read too
+    const dir = try tmp.dir.realPathFileAlloc(tt.io, ".", a);
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "letter.pdf", .data = data });
+    env.path = try std.fs.path.join(a, &.{ dir, "letter.pdf" });
+    env.settings.pdftoppm = (try ocr.testEngine(a, tt.io, dir, "pdftoppm")).path;
+    const all = try read(a, env, "letter.pdf", data);
+    try tt.expect(std.mem.indexOf(u8, all.media[0].fallback, "may hold misreadings]\n--- page 1 ---\nDear holder,") != null);
+    try tt.expect(std.mem.indexOf(u8, all.media[0].fallback, "--- page 2 ---\nrendered page 2\n--- page 3 ---\nYours, the bank\n") != null);
+    try tt.expect(try noPicturesLeft(a, env));
+    // a stored secret in the read text: the text, masked, and no file
+    env.secrets = &.{.{ .name = "acct", .value = "C0001234" }};
+    const s = try read(a, env, "letter.pdf", data);
+    try tt.expectEqual(0, s.media.len);
+    try tt.expect(std.mem.indexOf(u8, s.text, "not shown as a PDF: its text holds a stored secret (masked below)") != null);
+    try tt.expect(std.mem.indexOf(u8, s.text, "your account [secret:acct] is open.") != null);
+    try tt.expect(std.mem.indexOf(u8, s.text, "C0001234") == null);
+    // a page whose second reading alone shows it: that page's text is left out
+    var hs = try ocrEnv(a, &tmp, "headsight");
+    hs.secrets = env.secrets;
+    const p2 = "\xff\xd8\xff\xe0 FAKE-OCR:Dear holder\\nFAKE-END FAKE-2ND:account C0001234\\nFAKE-END \xff\xd9";
+    const two = try read(a, hs, "letter.pdf", try pdf.testScan(a, &.{ p3, p2 }));
+    try tt.expectEqual(0, two.media.len);
+    try tt.expect(std.mem.indexOf(u8, two.text, "--- page 1 ---\nYours, the bank\n--- page 2 ---\n" ++ ocr.second_said ++ "\n") != null);
+    try tt.expect(std.mem.indexOf(u8, two.text, "Dear holder") == null);
+    env.secrets = &.{};
+    // a PDF with text of its own is not read as pictures
+    const form = try pdf.testForm(a, "");
+    try tt.expect(std.mem.startsWith(u8, (try read(a, env, "form.pdf", form)).media[0].fallback, "[the PDF's text; pictures in it were not read]\n"));
+    // pictures with no text in them
+    env.settings.pdftoppm = "";
+    const empty = try read(a, env, "empty.pdf", try pdf.testScan(a, &.{"\xff\xd8\xff\xd9"}));
+    try tt.expectEqualStrings("[no text could be taken from the PDF: it has none of its own, and none was found in its pages' pictures]", empty.media[0].fallback);
+    // more pages than are read: said
+    const many = try a.alloc([]const u8, scan_pages + 2);
+    for (many) |*m| m.* = p3;
+    const long = try read(a, env, "long.pdf", try pdf.testScan(a, many));
+    try tt.expect(std.mem.indexOf(u8, long.media[0].fallback, "; the first 20 of its 22 pages were read]") != null);
+    try tt.expect(std.mem.indexOf(u8, long.media[0].fallback, "--- page 20 ---") != null);
+    try tt.expect(std.mem.indexOf(u8, long.media[0].fallback, "--- page 21 ---") == null);
+    // stopped by the owner: no page is begun
+    var stop: std.atomic.Value(bool) = .init(true);
+    env.stop = &stop;
+    const stopped = try read(a, env, "letter.pdf", data);
+    try tt.expect(std.mem.indexOf(u8, stopped.media[0].fallback, "; the first 0 of its 3 pages were read]") != null);
+}
+
+test "the_text_of_a_file_without_a_model" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const env = try ocrEnv(a, &tmp, "headsight");
+    var why: []const u8 = "";
+    try tt.expectEqualStrings("Invoice 12\nTotal: 40.00 zl", try plainText(a, env, png_1x1 ++ "FAKE-OCR:Invoice 12\\nTotal: 40.00 zl\\nFAKE-END", &why));
+    try tt.expectEqualStrings("", why);
+    // a PDF's own text, and a scan's pages
+    const own = try plainText(a, env, try pdf.testForm(a, ""), &why);
+    try tt.expect(std.mem.indexOf(u8, own, "Transfer form") != null);
+    try tt.expectEqualStrings("", why);
+    const scan = try pdf.testScan(a, &.{ "\xff\xd8\xff\xe0 FAKE-OCR:Dear holder\\nFAKE-END \xff\xd9", "" });
+    try tt.expectEqualStrings("--- page 1 ---\nDear holder\n", try plainText(a, env, scan, &why));
+    try tt.expect(std.mem.startsWith(u8, why, "read from its pages' pictures; 1 page holds a picture this reader does not take"));
+    // what stands in the way is said
+    try tt.expectEqualStrings("", try plainText(a, env, png_1x1, &why));
+    try tt.expectEqualStrings("no text was found in the image", why);
+    // a language the program has no data for is said by name
+    var tess = try ocrEnv(a, &tmp, "tesseract");
+    tess.settings.ocr_lang = "deu";
+    try tt.expectEqualStrings("", try plainText(a, tess, png_1x1 ++ "FAKE-OCR:Rechnung\\nFAKE-END", &why));
+    try tt.expectEqualStrings("tesseract has no data for the language deu (it has eng, osd, pol)", why);
+    tess.settings.ocr_lang = "pol";
+    try tt.expectEqualStrings("Rechnung", try plainText(a, tess, png_1x1 ++ "FAKE-OCR:Rechnung\\nFAKE-END", &why));
+    try tt.expectEqualStrings("", try plainText(a, env, "plain words", &why));
+    try tt.expectEqualStrings("not a PDF or an image (PNG, JPEG, GIF, WebP)", why);
+    try tt.expectEqualStrings("", try plainText(a, .{ .io = tt.io }, png_1x1, &why));
+    try tt.expectEqualStrings(no_program, why);
+    try tt.expectEqualStrings("", try plainText(a, .{ .io = tt.io }, scan, &why));
+    try tt.expectEqualStrings("the PDF has no text of its own, and " ++ no_program, why);
 }
 
 test "a_received_file_is_saved_under_a_safe_new_name_with_its_sha256_recorded" {

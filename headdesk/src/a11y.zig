@@ -38,6 +38,8 @@ pub const Node = struct {
     top: usize,
     /// Whether it can be acted on without the pointer.
     actions: bool = false,
+    /// Whether it says it takes text directly (EditableText).
+    editable_text: bool = false,
 
     pub fn is(n: Node, bit: u6) bool {
         return n.states & (@as(u64, 1) << bit) != 0;
@@ -62,6 +64,21 @@ pub const Tree = struct {
 
     pub fn deinit(t: *Tree) void {
         t.arena.deinit();
+    }
+};
+
+/// Which of the interfaces asked about here a thing says it offers.
+const Offers = struct {
+    component: bool = false,
+    text: bool = false,
+    action: bool = false,
+    editable_text: bool = false,
+
+    fn note(o: *Offers, iface: []const u8) void {
+        if (std.mem.eql(u8, iface, "org.a11y.atspi.Component")) o.component = true;
+        if (std.mem.eql(u8, iface, "org.a11y.atspi.Text")) o.text = true;
+        if (std.mem.eql(u8, iface, "org.a11y.atspi.Action")) o.action = true;
+        if (std.mem.eql(u8, iface, "org.a11y.atspi.EditableText")) o.editable_text = true;
     }
 };
 
@@ -122,19 +139,12 @@ fn visit(w: *Walk, bus: []const u8, path: []const u8, depth: u32, top: ?usize) v
     node.name = property(w, bus, path, "Name");
     // Ask only for what the object says it has: an app need not take a
     // question about an interface it does not offer well.
-    var has_component = false;
-    var has_text = false;
-    var has_action = false;
+    var has: Offers = .{};
     if (w.conn.call(bus, path, iface_accessible, "GetInterfaces", "", "")) |rep| {
         defer rep.deinit(gpa);
         var r = rep.reader();
         const end = r.array(4) catch 0;
-        while (r.pos < end) {
-            const iface = r.string() catch break;
-            if (std.mem.eql(u8, iface, "org.a11y.atspi.Component")) has_component = true;
-            if (std.mem.eql(u8, iface, "org.a11y.atspi.Text")) has_text = true;
-            if (std.mem.eql(u8, iface, "org.a11y.atspi.Action")) has_action = true;
-        }
+        while (r.pos < end) has.note(r.string() catch break);
     } else |_| {}
     if (w.conn.call(bus, path, iface_accessible, "GetState", "", "")) |rep| {
         defer rep.deinit(gpa);
@@ -145,7 +155,7 @@ fn visit(w: *Walk, bus: []const u8, path: []const u8, depth: u32, top: ?usize) v
             node.states = (@as(u64, hi) << 32) | lo;
         } else |_| {}
     } else |_| {}
-    if (has_component) {
+    if (has.component) {
         var args: dbus.Writer = .{ .gpa = gpa };
         defer args.deinit();
         args.u32_(1) catch {}; // relative to the window
@@ -157,7 +167,7 @@ fn visit(w: *Walk, bus: []const u8, path: []const u8, depth: u32, top: ?usize) v
             node.has_rect = node.rect.w > 0 and node.rect.h > 0;
         } else |_| {}
     }
-    if (has_text and w.texts) {
+    if (has.text and w.texts) {
         var args: dbus.Writer = .{ .gpa = gpa };
         defer args.deinit();
         args.i32_(0) catch {};
@@ -168,7 +178,8 @@ fn visit(w: *Walk, bus: []const u8, path: []const u8, depth: u32, top: ?usize) v
             node.text = cleanText(arena, r.string() catch "", node.name);
         } else |_| {}
     }
-    node.actions = has_action;
+    node.actions = has.action;
+    node.editable_text = has.editable_text;
     w.tree.nodes.append(arena, node) catch return;
     for (children(w, bus, path)) |child| {
         // depth 0 is the bus's root, 1 an app, 2 a window of it
@@ -217,7 +228,8 @@ pub fn press(conn: *dbus.Conn, node: Node) bool {
     return (r.uint() catch 0) != 0;
 }
 
-/// Puts `text` into an editable field, whatever the keyboard layout.
+/// Puts `text` into an editable field, whatever the keyboard layout. Only
+/// for a node with `editable_text`: nothing else is asked this.
 pub fn setText(conn: *dbus.Conn, node: Node, text: []const u8) bool {
     var args: dbus.Writer = .{ .gpa = conn.gpa };
     defer args.deinit();
@@ -293,6 +305,24 @@ test "the node a node is in" {
     try std.testing.expectEqual(@as(?usize, 1), parentOf(&n, 2));
     try std.testing.expectEqual(@as(?usize, 2), parentOf(&n, 3));
     try std.testing.expectEqual(@as(?usize, 1), parentOf(&n, 4));
+}
+
+test "a thing offers only the interfaces it names" {
+    var none: Offers = .{};
+    none.note("org.a11y.atspi.Accessible");
+    none.note("org.a11y.atspi.Value");
+    try std.testing.expectEqual(Offers{}, none);
+    // a label has Text and is not for that a field to fill
+    var label: Offers = .{};
+    label.note("org.a11y.atspi.Component");
+    label.note("org.a11y.atspi.Text");
+    try std.testing.expectEqual(Offers{ .component = true, .text = true }, label);
+    var field: Offers = .{};
+    field.note("org.a11y.atspi.EditableText");
+    try std.testing.expectEqual(Offers{ .editable_text = true }, field);
+    var button: Offers = .{};
+    button.note("org.a11y.atspi.Action");
+    try std.testing.expectEqual(Offers{ .action = true }, button);
 }
 
 test "containers are told from things" {

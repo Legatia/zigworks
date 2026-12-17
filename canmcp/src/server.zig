@@ -1,7 +1,8 @@
 //! The MCP server: JSON-RPC over stdio, the tools, and one loop that reads
 //! the buses and the requests together, so a wait never holds up other
-//! requests. Every tool only reads; the one that can put a frame on a bus,
-//! car_diag, exists only in builds with a diagnostic table (diag.zig).
+//! requests. Four tools only listen and say so (readOnlyHint true). The one
+//! that puts frames on a bus, car_diag, exists only in builds with a
+//! diagnostic table (diag.zig) and says that too (readOnlyHint false).
 const std = @import("std");
 const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
@@ -184,7 +185,7 @@ pub const Server = struct {
             const version = for (supported_versions) |sv| {
                 if (asked != null and std.mem.eql(u8, asked.?, sv)) break sv;
             } else supported_versions[0];
-            const instructions = try std.fmt.allocPrint(a, "canmcp reads the CAN bus of {s}. Values come only from frames seen on the bus. None of these tools can drive, unlock or change anything on the car.", .{s.prof.name});
+            const instructions = try std.fmt.allocPrint(a, instructions_fmt, .{s.prof.name});
             return s.reply(a, id, try std.fmt.allocPrint(a, "{{\"protocolVersion\":\"{s}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"canmcp\",\"version\":\"{s}\"}},\"instructions\":{s}}}", .{ version, build_options.version, try jsonStr(a, instructions) }));
         }
         if (std.mem.eql(u8, method, "ping")) return s.reply(a, id, "{}");
@@ -387,7 +388,10 @@ pub const Server = struct {
             if (std.mem.eql(u8, e.name, name)) break e;
         } else return s.toolText(a, id, try std.fmt.allocPrint(a, "no request called {s}", .{name}), true);
         if (s.poller == null) {
-            const ifname = if (s.prof.diag_interface.len > 0) s.prof.diag_interface else s.prof.buses[0].interface;
+            // only on the interface the profile's [diag] section names: never
+            // on a bus picked for it
+            const ifname = s.prof.diag_interface;
+            if (ifname.len == 0) return s.toolText(a, id, "the profile has no [diag] section with an interface, so nothing is sent", true);
             s.poller = diag.Poller.open(ifname, .{ .pad = s.prof.diag_pad }) catch |e|
                 return s.toolText(a, id, try std.fmt.allocPrint(a, "can't open {s} for diagnostics: {s}", .{ ifname, @errorName(e) }), true);
         }
@@ -464,8 +468,9 @@ pub fn run(gpa: Allocator, io: Io, prof: *const profile.Profile) !void {
     s.reopen(s.now());
     var chunk: [1 << 16]u8 = undefined;
     while (true) {
-        var fds: [1 + 16]linux.pollfd = undefined;
-        var which: [16]usize = undefined;
+        // a profile has at most profile.max_buses buses, so each has a place
+        var fds: [1 + profile.max_buses]linux.pollfd = undefined;
+        var which: [profile.max_buses]usize = undefined;
         fds[0] = .{ .fd = 0, .events = linux.POLL.IN };
         var n: usize = 1;
         for (s.taps, 0..) |maybe, i| if (maybe) |tap| if (n < fds.len) {
@@ -515,12 +520,12 @@ fn toolsJson(gpa: Allocator, prof: *const profile.Profile) ![]u8 {
     var list: std.ArrayList(u8) = .empty;
     try list.appendSlice(a, "{\"tools\":[");
     try list.appendSlice(a,
-        \\{"name":"car_readings","description":"The car's named readings (such as speed, gear, doors and indicators), decoded from its CAN bus just now, and whether each bus is awake. Read-only: nothing is sent to the car.","inputSchema":{"type":"object","properties":{}}},
-        \\{"name":"bus_status","description":"For each CAN bus: frames a second, ids seen, how long since the last frame (a silent bus means the car is asleep), and error counts. Read-only.","inputSchema":{"type":"object","properties":{}}},
-        \\{"name":"car_signals","description":"Find signals by part of their name (such as door, speed or temp) among everything the car's DBC files define, with the current value of each one seen on the bus. Read-only.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"part of a signal or message name"}},"required":["query"]}},
+        \\{"name":"car_readings","description":"The car's named readings (such as speed, gear, doors and indicators), decoded from its CAN bus just now, and whether each bus is awake. Read-only: nothing is sent to the car.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"bus_status","description":"For each CAN bus: frames a second, ids seen, how long since the last frame (a silent bus means the car is asleep), and error counts. Read-only.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"car_signals","description":"Find signals by part of their name (such as door, speed or temp) among everything the car's DBC files define, with the current value of each one seen on the bus. Read-only.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"part of a signal or message name"}},"required":["query"]},"annotations":{"readOnlyHint":true}},
     );
     try list.appendSlice(a, try std.fmt.allocPrint(a,
-        \\{{"name":"car_wait","description":"Wait until a reading changes or meets a condition (such as speed > 30), for at most timeout_s seconds (default 60, at most {d}). Read-only.","inputSchema":{{"type":"object","properties":{{"reading":{{"type":"string","enum":[{s}]}},"condition":{{"type":"string","enum":["changes","==","!=",">","<",">=","<="]}},"value":{{"type":"string","description":"a number, or a value's name such as DI_GEAR_P"}},"timeout_s":{{"type":"number"}}}},"required":["reading"]}}}}
+        \\{{"name":"car_wait","description":"Wait until a reading changes or meets a condition (such as speed > 30), for at most timeout_s seconds (default 60, at most {d}). Read-only.","inputSchema":{{"type":"object","properties":{{"reading":{{"type":"string","enum":[{s}]}},"condition":{{"type":"string","enum":["changes","==","!=",">","<",">=","<="]}},"value":{{"type":"string","description":"a number, or a value's name such as DI_GEAR_P"}},"timeout_s":{{"type":"number"}}}},"required":["reading"]}},"annotations":{{"readOnlyHint":true}}}}
     , .{ server_max_wait, names.items }));
     if (diag.enabled) {
         var reqs: std.ArrayList(u8) = .empty;
@@ -533,9 +538,9 @@ fn toolsJson(gpa: Allocator, prof: *const profile.Profile) ![]u8 {
             try reqs.appendSlice(a, try jsonStr(a, e.name));
             try about.appendSlice(a, try std.fmt.allocPrint(a, "{s}: {s}", .{ e.name, e.about }));
         }
-        const desc = try std.fmt.allocPrint(a, "Sends one fixed, read-only diagnostic request compiled into this program to the car and returns the answer. This is the one tool that puts a frame on the bus. Requests: {s}.", .{about.items});
+        const desc = try std.fmt.allocPrint(a, "Sends one fixed, read-only diagnostic request compiled into this program to the car and returns the answer. This tool puts frames on the bus (the request, and flow control for a long answer); it is the only one that does. Requests: {s}.", .{about.items});
         try list.appendSlice(a, try std.fmt.allocPrint(a,
-            \\,{{"name":"car_diag","description":{s},"inputSchema":{{"type":"object","properties":{{"request":{{"type":"string","enum":[{s}]}}}},"required":["request"]}}}}
+            \\,{{"name":"car_diag","description":{s},"inputSchema":{{"type":"object","properties":{{"request":{{"type":"string","enum":[{s}]}}}},"required":["request"]}},"annotations":{{"readOnlyHint":false}}}}
         , .{ try jsonStr(a, desc), reqs.items }));
     }
     try list.appendSlice(a, "]}");
@@ -550,6 +555,13 @@ fn toolsJson(gpa: Allocator, prof: *const profile.Profile) ![]u8 {
 }
 
 const server_max_wait = max_wait_s;
+
+/// What a client is told at initialize. A build with diagnostic reads does
+/// not say that it only listens.
+const instructions_fmt = if (diag.enabled)
+    "canmcp reads the CAN bus of {s}. car_readings, bus_status, car_signals and car_wait only listen: their values come from frames seen on the bus. car_diag puts frames on the bus: it sends one read-only diagnostic request from a table fixed in this program and returns the answer. No tool takes bytes to send, and none can drive or unlock the car."
+else
+    "canmcp reads the CAN bus of {s}. Values come only from frames seen on the bus. None of these tools can drive, unlock or change anything on the car.";
 
 fn freeWait(gpa: Allocator, w: Wait) void {
     gpa.free(w.id_json);
@@ -742,6 +754,9 @@ test "initialize answers the client's protocol version; tools list the readings"
     const init_out = f.took();
     defer T.allocator.free(init_out);
     try T.expect(std.mem.indexOf(u8, init_out, "\"protocolVersion\":\"2025-03-26\"") != null);
+    // only a build that cannot transmit says that it only listens
+    try T.expect((std.mem.indexOf(u8, init_out, "Values come only from frames seen on the bus") != null) == !diag.enabled);
+    try T.expect((std.mem.indexOf(u8, init_out, "car_diag puts frames on the bus") != null) == diag.enabled);
     try f.line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
     try T.expectEqual(0, f.out.items.len);
     try f.line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
@@ -754,7 +769,16 @@ test "initialize answers the client's protocol version; tools list the readings"
     try T.expectEqual(1, std.mem.count(u8, list, "\n"));
     try T.expect(list[list.len - 1] == '\n');
     const parsed = try std.json.parseFromSlice(std.json.Value, T.allocator, list, .{});
-    parsed.deinit();
+    defer parsed.deinit();
+    // every tool says whether it only reads: all do but car_diag
+    const tools = parsed.value.object.get("result").?.object.get("tools").?.array.items;
+    try T.expectEqual(@as(usize, if (diag.enabled) 5 else 4), tools.len);
+    for (tools) |tool| {
+        const name = tool.object.get("name").?.string;
+        const read_only = tool.object.get("annotations").?.object.get("readOnlyHint").?.bool;
+        try T.expectEqual(!std.mem.eql(u8, name, "car_diag"), read_only);
+        if (!read_only) try T.expect(std.mem.indexOf(u8, tool.object.get("description").?.string, "puts frames on the bus") != null);
+    }
 }
 
 test "readings: not seen, then decoded with units and names" {
@@ -787,6 +811,98 @@ test "signals: found by part of a name" {
     defer T.allocator.free(out);
     try T.expect(std.mem.indexOf(u8, out, "2 signals contain") != null);
     try T.expect(std.mem.indexOf(u8, out, "DOORS.door2_locked = 1") != null);
+}
+
+test "signals: an empty query is refused" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.line("{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"car_signals\",\"arguments\":{\"query\":\"  \"}}}");
+    const blank = f.took();
+    defer T.allocator.free(blank);
+    try T.expect(std.mem.indexOf(u8, blank, "give part of a signal or message name") != null);
+    try T.expect(std.mem.indexOf(u8, blank, "\"isError\":true") != null);
+    try f.line("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"car_signals\"}}");
+    const none = f.took();
+    defer T.allocator.free(none);
+    try T.expect(std.mem.indexOf(u8, none, "give part of a signal or message name") != null);
+    try T.expect(std.mem.indexOf(u8, none, "\"isError\":true") != null);
+}
+
+test "signals: more than 40 are counted, and the first 40 shown" {
+    var arena = std.heap.ArenaAllocator.init(T.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // one message with 45 one-bit signals
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "BO_ 100 MANY: 8 X\n");
+    for (1..46) |i| try text.appendSlice(a, try std.fmt.allocPrint(a, " SG_ bit{d} : {d}|1@1+ (1,0) [0|1] \"\" X\n", .{ i, i }));
+    var d: dbc.Diag = .{};
+    const db = try dbc.parse(a, text.items, &d);
+    try T.expectEqual(45, db.byName("MANY").?.signals.len);
+    const buses = try a.alloc(profile.Bus, 1);
+    buses[0] = .{ .name = "can", .interface = "vcan0", .log = "can0", .dbc_path = "many.dbc", .fd = false, .db = &db };
+    const prof: profile.Profile = .{ .name = "many", .buses = buses, .readings = &.{} };
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(T.allocator);
+    var s = try Server.init(T.allocator, T.io, &prof);
+    defer s.deinit();
+    s.captured = &out;
+    s.now_override = 1_000 * std.time.ns_per_s;
+    try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"car_signals\",\"arguments\":{\"query\":\"many.BIT\"}}}");
+    try T.expect(std.mem.indexOf(u8, out.items, "45 signals contain") != null);
+    try T.expect(std.mem.indexOf(u8, out.items, ", the first 40:") != null);
+    try T.expectEqual(40, std.mem.count(u8, out.items, "MANY.bit"));
+    try T.expect(std.mem.indexOf(u8, out.items, "\"isError\":false") != null);
+    // 40 or fewer: all of them, and no such note
+    out.clearRetainingCapacity();
+    try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"tools/call\",\"params\":{\"name\":\"car_signals\",\"arguments\":{\"query\":\"bit4\"}}}");
+    try T.expect(std.mem.indexOf(u8, out.items, "7 signals contain") != null);
+    try T.expect(std.mem.indexOf(u8, out.items, "the first") == null);
+    try T.expectEqual(7, std.mem.count(u8, out.items, "MANY.bit"));
+}
+
+test "wait: a timeout above the limit is the limit" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.line("{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"tools/call\",\"params\":{\"name\":\"car_wait\",\"arguments\":{\"reading\":\"speed\",\"timeout_s\":100000}}}");
+    try T.expectEqual(1, f.s.waits.items.len);
+    try T.expectEqual(@as(i128, max_wait_s) * std.time.ns_per_s, f.s.waits.items[0].deadline_ns - f.s.waits.items[0].began_ns);
+    // one second before the limit: still waiting
+    f.s.now_override.? += (max_wait_s - 1) * std.time.ns_per_s;
+    try f.s.checkWaits(f.s.now());
+    try T.expectEqual(0, f.out.items.len);
+    f.s.now_override.? += 2 * std.time.ns_per_s;
+    try f.s.checkWaits(f.s.now());
+    const late = f.took();
+    defer T.allocator.free(late);
+    try T.expect(std.mem.indexOf(u8, late, "\"id\":24") != null);
+    try T.expect(std.mem.indexOf(u8, late, "speed did not change within 300 s (it is not seen)") != null);
+    try T.expectEqual(0, f.s.waits.items.len);
+}
+
+test "car_diag: without a [diag] interface nothing is opened or sent" {
+    if (!diag.enabled) return error.SkipZigTest;
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    // the fixture's profile has buses and no [diag] section
+    try T.expectEqual(0, f.prof.diag_interface.len);
+    const call = try std.fmt.allocPrint(T.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"tools/call\",\"params\":{{\"name\":\"car_diag\",\"arguments\":{{\"request\":\"{s}\"}}}}}}", .{diag.table[0].name});
+    defer T.allocator.free(call);
+    try f.line(call);
+    const refused = f.took();
+    defer T.allocator.free(refused);
+    try T.expect(std.mem.indexOf(u8, refused, "no [diag] section") != null);
+    try T.expect(std.mem.indexOf(u8, refused, "\"isError\":true") != null);
+    try T.expect(f.s.poller == null);
+    // a request that is not in the table is refused by name
+    try f.line("{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"tools/call\",\"params\":{\"name\":\"car_diag\",\"arguments\":{\"request\":\"reset\"}}}");
+    const unknown = f.took();
+    defer T.allocator.free(unknown);
+    try T.expect(std.mem.indexOf(u8, unknown, "no request called reset") != null);
+    try T.expect(f.s.poller == null);
 }
 
 test "wait: met at once, met later, out of time, cancelled" {

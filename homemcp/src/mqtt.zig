@@ -199,6 +199,89 @@ pub fn matches(filter: []const u8, topic: []const u8) bool {
     return ti.next() == null;
 }
 
+/// A stand-in broker for tests: it answers each CONNECT with 0 when it
+/// carries `user` and `pass`, else with 5 (not authorised), and closes.
+pub const TestBroker = struct {
+    io: Io,
+    l: sock.Listener,
+    user: []const u8,
+    pass: []const u8,
+    let_in: std.atomic.Value(u32) = .init(0),
+    turned_away: std.atomic.Value(u32) = .init(0),
+    stopping: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+
+    /// `b` must not move afterwards.
+    pub fn start(b: *TestBroker, io: Io, user: []const u8, pass: []const u8) !void {
+        b.* = .{ .io = io, .l = try sock.Listener.open(0), .user = user, .pass = pass };
+        b.thread = try std.Thread.spawn(.{}, run, .{b});
+    }
+
+    pub fn stop(b: *TestBroker) void {
+        b.stopping.store(true, .release);
+        // one more connection wakes the accept
+        if (sock.connect(b.io, "127.0.0.1", b.l.port, 1000)) |h| sock.closeHandle(h) else |_| {}
+        if (b.thread) |t| t.join();
+        b.l.close();
+    }
+
+    fn run(b: *TestBroker) void {
+        while (true) {
+            const h = b.l.accept() catch return;
+            if (b.stopping.load(.acquire)) return sock.closeHandle(h);
+            b.serve(h);
+        }
+    }
+
+    fn serve(b: *TestBroker, h: sock.Handle) void {
+        var rbuf: [1024]u8 = undefined;
+        var wbuf: [16]u8 = undefined;
+        var s: sock.Socket = undefined;
+        s.init(b.io, h, &rbuf, &wbuf, 5000);
+        defer s.close();
+        const head = s.reader.takeByte() catch return;
+        // a CONNECT here is under 128 bytes: its length is one byte
+        const len = s.reader.takeByte() catch return;
+        const body = s.reader.take(len) catch return;
+        const ok = head == 0x10 and len < 0x80 and carries(body, b.user, b.pass);
+        _ = (if (ok) &b.let_in else &b.turned_away).fetchAdd(1, .monotonic);
+        s.writer.writeAll(&.{ 0x20, 0x02, 0x00, if (ok) 0 else 5 }) catch return;
+        s.writer.flush() catch return;
+    }
+
+    /// Whether a CONNECT's body has the user and password flags and these two.
+    fn carries(body: []const u8, user: []const u8, pass: []const u8) bool {
+        // "MQTT", level, flags, keep-alive, then the client id
+        if (body.len < 10 or !std.mem.eql(u8, body[0..7], "\x00\x04MQTT\x04")) return false;
+        if (body[7] & 0xC0 != 0xC0) return false;
+        var rest = body[10..];
+        var parts: [3][]const u8 = undefined;
+        for (&parts) |*p| {
+            if (rest.len < 2) return false;
+            const n = std.mem.readInt(u16, rest[0..2], .big);
+            if (rest.len < 2 + n) return false;
+            p.* = rest[2 .. 2 + n];
+            rest = rest[2 + n ..];
+        }
+        return rest.len == 0 and std.mem.eql(u8, parts[1], user) and std.mem.eql(u8, parts[2], pass);
+    }
+};
+
+test "a_broker_is_given_the_user_and_password_and_its_no_is_named" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var broker: TestBroker = undefined;
+    try broker.start(io, "anna", "s3cret");
+    defer broker.stop();
+    var c: Client = undefined;
+    try c.connect(gpa, io, "127.0.0.1", broker.l.port, "homemcp-test", "anna", "s3cret", 30);
+    c.close();
+    try std.testing.expectEqual(1, broker.let_in.load(.monotonic));
+    try std.testing.expectError(error.NotAuthorized, c.connect(gpa, io, "127.0.0.1", broker.l.port, "homemcp-test", "anna", "wrong", 30));
+    try std.testing.expectError(error.NotAuthorized, c.connect(gpa, io, "127.0.0.1", broker.l.port, "homemcp-test", null, null, 30));
+    try std.testing.expectEqual(2, broker.turned_away.load(.monotonic));
+}
+
 test "remaining length, as in the MQTT spec's examples" {
     var b: [4]u8 = undefined;
     try std.testing.expectEqualSlices(u8, &.{0x00}, b[0..encodeLength(&b, 0)]);

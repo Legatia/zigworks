@@ -2,7 +2,8 @@
 # canmcp's readings on two real cars' recordings, checked against each other:
 # a minute each of a Tesla Model 3 and a Hyundai Ioniq 5, from comma.ai's
 # commaCarSegments, as ../harness/research/cansim/setup.sh puts them into
-# /opt/cansim (or $CANSIM). Skipped without them. Needs python3.
+# /opt/cansim (or $CANSIM). Skipped without them. Needs python3 (without it:
+# skipped, or with CI set a failure).
 # Usage: recordings.sh CANMCP
 set -u
 B=$1
@@ -15,6 +16,10 @@ for f in data/model3.log data/ioniq5.log dbc/tesla_model3_party.dbc dbc/hyundai_
 	fi
 done
 if ! command -v python3 >/dev/null; then
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed to check the recordings and is missing (CI is set, so this is a failure)"
+		exit 1
+	fi
 	echo "# python3 missing: skipped"
 	exit 0
 fi

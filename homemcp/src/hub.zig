@@ -758,3 +758,33 @@ test "online and offline, in both of Zigbee2MQTT's forms" {
     try std.testing.expectEqual(false, Z2m.online("offline").?);
     try std.testing.expect(Z2m.online("{}") == null);
 }
+
+test "the_broker_gets_the_user_and_password_from_the_secrets" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var broker: mqtt.TestBroker = undefined;
+    try broker.start(io, "anna", "s3cret");
+    defer broker.stop();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: config.Diag = .{};
+    const cfg = try config.parse(a, try std.fmt.allocPrint(a, "[home]\nmqtt = 127.0.0.1:{d}\n[device lamp]\nid = Lamp\nkind = light\n", .{broker.l.port}), &d);
+    {
+        // MQTT_USER and MQTT_PASSWORD, as main hands them over
+        const hub = try Hub.start(gpa, io, &cfg, .{ .mqtt_user = "anna", .mqtt_password = "s3cret" });
+        defer hub.stop();
+        var waited: u32 = 0;
+        while (broker.let_in.load(.monotonic) == 0 and waited < 5000) : (waited += 20) io.sleep(.fromMilliseconds(20), .awake) catch {};
+        try std.testing.expect(broker.let_in.load(.monotonic) >= 1);
+        try std.testing.expectEqual(0, broker.turned_away.load(.monotonic));
+    }
+    {
+        // a wrong password: the broker's no is what the status says
+        const hub = try Hub.start(gpa, io, &cfg, .{ .mqtt_user = "anna", .mqtt_password = "wrong" });
+        defer hub.stop();
+        var waited: u32 = 0;
+        while (waited < 5000 and std.mem.indexOf(u8, try hub.status(a), "NotAuthorized") == null) : (waited += 20) io.sleep(.fromMilliseconds(20), .awake) catch {};
+        try std.testing.expect(std.mem.indexOf(u8, try hub.status(a), "not connected (NotAuthorized), trying again") != null);
+    }
+}

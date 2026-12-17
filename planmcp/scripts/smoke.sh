@@ -27,6 +27,11 @@ check() {
 	fi
 }
 if ! command -v python3 >/dev/null; then
+	# in CI a skip would pass for a run that checked nothing
+	if [ -n "${CI:-}" ]; then
+		echo "not ok - python3 is needed for these checks and was not found (CI is set)"
+		exit 1
+	fi
 	echo "# python3 missing: skipped"
 	exit 0
 fi

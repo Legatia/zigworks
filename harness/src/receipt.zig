@@ -215,6 +215,17 @@ pub fn render(a: std.mem.Allocator, m: Meta, entries: []const Entry, sig_hex: []
     try putField(&out, a, decision, "time");
     try out.appendSlice(a, ",\"done\":");
     try putField(&out, a, result, "time");
+    // an action in a live session (/live): when the look it could go by
+    // came back, the model was asked and had answered, and the desktop's
+    // server was called and had answered, in milliseconds since 1970
+    if (result) |r| if (jv.get(r.v, "called_ms") != null) {
+        try out.appendSlice(a, ",\"live\":{");
+        inline for (.{ "looked", "sent", "answered", "called", "returned" }, 0..) |name, i| {
+            try out.appendSlice(a, (if (i > 0) "," else "") ++ "\"" ++ name ++ "\":");
+            try putField(&out, a, r, name ++ "_ms");
+        }
+        try out.append(a, '}');
+    };
     try out.appendSlice(a, "},\n\"lines\":[");
     for (entries, lines, 0..) |e, l, i| {
         try out.print(a, "{s}\n{{\"role\":\"{s}\",\"seq\":{d},\"hash\":\"{s}\",\"line\":", .{ if (i > 0) "," else "", @tagName(e.role), l.seq, &log_mod.hashLine(e.line) });
@@ -778,6 +789,33 @@ test "a_receipt_of_an_allowed_call_has_its_lines_and_verifies" {
     // re-indented and reordered, it still verifies
     const other = try std.mem.replaceOwned(u8, a, text, "\n", "\n   ");
     try t.expect((try f.check(other, null, false)).ok);
+}
+
+test "a_live_sessions_action_has_its_times_in_the_receipt_and_another_call_has_none" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const plain = try f.call(false, "main");
+    try t.expect(std.mem.indexOf(u8, try f.receipt(plain[2]), "\"live\"") == null);
+    const rid = try f.l.writeRun(.turn, false, .{ .run = "chat", .by = "owner", .agent = "main", .conversation = "main" }, .{ .text = "save it" });
+    _ = try f.l.writeRun(.gate, false, .{ .rid = rid, .run = "chat", .agent = "main", .conversation = "main" }, .{ .tool = "desk__desk_press", .decision = "allow", .why = "a live session on that desktop, started by the owner (/live)", .arg = "desk/desk_press {}" });
+    const done = try f.l.writeRun(.tool, false, .{ .rid = rid, .run = "chat", .agent = "main", .conversation = "main" }, .{ .tool = "desk__desk_press", .arg = "desk/desk_press {}", .is_error = false, .output = "Done on mine: press push button \"Save\".", .bytes = @as(usize, 40), .looked_ms = @as(?i64, null), .sent_ms = @as(i64, 1796292000100), .answered_ms = @as(i64, 1796292002300), .called_ms = @as(i64, 1796292002310), .returned_ms = @as(i64, 1796292002900) });
+    const text = try f.receipt(done);
+    const v = jv.parse(a, text).?;
+    try t.expectEqualStrings("owner", jv.str(jv.get(v, "basis")).?);
+    // no look in that run: said as null
+    try has(text, "\"live\":{\"looked\":null,\"sent\":1796292000100,");
+    try t.expectEqual(1796292000100, jv.int(jv.at(v, &.{ "times", "live", "sent" })).?);
+    try t.expectEqual(1796292002300, jv.int(jv.at(v, &.{ "times", "live", "answered" })).?);
+    try t.expectEqual(1796292002310, jv.int(jv.at(v, &.{ "times", "live", "called" })).?);
+    try t.expectEqual(1796292002900, jv.int(jv.at(v, &.{ "times", "live", "returned" })).?);
+    const here = try f.check(text, null, true);
+    if (!here.ok) std.debug.print("{s}\n", .{here.text});
+    try t.expect(here.ok);
+    // a time changed after signing is found
+    const changed = try std.mem.replaceOwned(u8, a, text, "\"answered\":1796292002300", "\"answered\":1796292000300");
+    try t.expect(!(try f.check(changed, null, false)).ok);
 }
 
 test "a_refused_call_has_no_result_and_is_not_claimed_by_a_later_one" {

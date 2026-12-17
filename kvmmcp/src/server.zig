@@ -168,8 +168,11 @@ pub const Server = struct {
         var it = view.iterator();
         while (it.nextCodepoint()) |cp| {
             n += 1;
-            if (layouts.strokes(m.layout, cp) == null)
-                return s.refuse(a, id, m, "kvm_type", try std.fmt.allocPrint(a, "character {d} of the text, {s}, has no key on the {s} layout of {s}; nothing was typed. Text is typed with the layout the machine's file names; a line feed is Enter and a tab is Tab.", .{ n, try showChar(a, cp), m.layout.name, m.name }));
+            if (layouts.strokes(m.layout, cp) == null) {
+                // the agent is told which character; the log is not: it may be one of a password
+                s.log(a, m, "kvm_type", null, try std.fmt.allocPrint(a, "the text has a {s} with no key on the {s} layout of {s}; nothing was typed", .{ if (isControl(cp)) "control character" else "character", m.layout.name, m.name }), .{});
+                return s.text(a, id, try std.fmt.allocPrint(a, "character {d} of the text, {s}, has no key on the {s} layout of {s}; nothing was typed. Text is typed with the layout the machine's file names; a line feed is Enter and a tab is Tab.", .{ n, try showChar(a, cp), m.layout.name, m.name }), true);
+            }
         }
         if (n > m.max_type) return s.refuse(a, id, m, "kvm_type", try std.fmt.allocPrint(a, "the text is {d} characters long and at most {d} characters may be typed on {s} in one call; nothing was typed", .{ n, m.max_type, m.name }));
         const last = (try s.namedFrame(a, id, m, "kvm_type", args)) orelse return;
@@ -601,7 +604,8 @@ pub const Server = struct {
     }
 
     /// One line into the owner's log, when the file names one. Typed text
-    /// is never in `what`: only its length.
+    /// is never in `what` or `problem`: only its length, and no character
+    /// of it.
     fn log(s: *Server, a: Allocator, m: *const config.Machine, tool: []const u8, what: ?[]const u8, problem: ?[]const u8, ids: Ids) void {
         if (s.cfg.log_path.len == 0) return;
         var tbuf: [20]u8 = undefined;
@@ -674,9 +678,12 @@ fn shown(a: Allocator, s: []const u8) ![]const u8 {
 /// A character of a text, for a message: "U+00E9 (é)", or "U+000D" for a
 /// control character.
 fn showChar(a: Allocator, cp: u21) ![]const u8 {
-    const control = cp < 0x20 or (cp >= 0x7F and cp < 0xA0) or (cp >= 0xD800 and cp < 0xE000);
-    if (control) return std.fmt.allocPrint(a, "U+{X:0>4}", .{cp});
+    if (isControl(cp)) return std.fmt.allocPrint(a, "U+{X:0>4}", .{cp});
     return std.fmt.allocPrint(a, "U+{X:0>4} ({u})", .{ cp, cp });
+}
+
+fn isControl(cp: u21) bool {
+    return cp < 0x20 or (cp >= 0x7F and cp < 0xA0) or (cp >= 0xD800 and cp < 0xE000);
 }
 
 fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
@@ -1235,6 +1242,39 @@ test "an_error_reply_from_the_chip_is_reported_with_its_status" {
     try r.expect("kvm_click", "{\"machine\":\"desk\",\"x\":1,\"y\":1}", true, "left click at 1,1 on desk did not go through: the chip answered with status 0xe5");
 }
 
+test "a_port_that_fails_in_the_middle_stops_the_action_and_is_closed" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    _ = try r.look("desk");
+    // frame 0 is the info, 1 the move: the cable is pulled before the press
+    r.chip.break_from = 2;
+    try r.expect("kvm_click", "{\"machine\":\"desk\",\"x\":128,\"y\":75}", true, "left click at 128,75 on desk did not go through: the port failed. Part of it may have arrived; look at the screen.");
+    try r.expectRecord("info\nmove to 514,515\n");
+    try testing.expectEqual(@as(usize, 1), r.chip.closes);
+    // a port that fails at the first frame gets nothing
+    r.chip.break_from = 0;
+    r.chip.frames = 0;
+    try r.expect("kvm_key", "{\"machine\":\"desk\",\"keys\":\"a\"}", true, "nothing was sent to desk: the port failed");
+    try r.expectRecord("");
+    try testing.expectEqual(@as(usize, 2), r.chip.closes);
+    // plugged in again, the next action opens it
+    r.chip.break_from = null;
+    try r.expect("kvm_key", "{\"machine\":\"desk\",\"keys\":\"a\"}", false, "Pressed a");
+    try testing.expectEqual(@as(usize, 3), r.chip.opens);
+}
+
+test "a_triple_click_is_three_presses_in_one_call" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    _ = try r.look("desk");
+    try r.expect("kvm_click", "{\"machine\":\"desk\",\"x\":512,\"y\":300,\"count\":3}", false, "Sent a triple left click at 512,300 on desk");
+    // the last report lets the button go
+    try testing.expectEqualSlices(u8, &.{ 0x57, 0xAB, 0x00, 0x04, 0x07, 0x02, 0x00 }, r.chip.sent.items[r.chip.sent.items.len - 13 ..][0..7]);
+    try r.expectRecord("info\nmove to 2050,2051\nclick at 2050,2051\nclick at 2050,2051\nclick at 2050,2051\n");
+}
+
 test "a_target_that_has_not_recognised_the_chip_gets_nothing" {
     var r: Rig = undefined;
     try r.make();
@@ -1279,6 +1319,32 @@ test "the_log_holds_what_was_done_and_never_the_typed_text" {
     try testing.expect(std.mem.indexOf(u8, log, "\"machine\":\"wall\",\"tool\":\"act\",\"not_done\":\"wall may only be looked at") != null);
     try testing.expect(std.mem.indexOf(u8, log, "hunter2") == null);
     try testing.expectEqual(@as(usize, 5), std.mem.count(u8, log, "\n"));
+}
+
+test "a_refused_text_leaves_none_of_its_characters_in_the_log" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    const a = r.arena.allocator();
+    const dir = try r.tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    r.cfg.log_path = try std.fs.path.join(a, &.{ dir, "kvm.log" });
+    // a password with one character the us layout has no key for, and
+    // one with a control character
+    const typed = "QWXJ%\u{e9}K&";
+    const got = try r.call("kvm_type", "{\"machine\":\"desk\",\"text\":\"QWXJ%\\u00e9K&\"}");
+    try testing.expect(got.is_error);
+    // the agent is told which character it was
+    try testing.expect(std.mem.indexOf(u8, got.text, "character 6 of the text, U+00E9 (\u{e9}), has no key on the us layout of desk") != null);
+    try r.expect("kvm_type", "{\"machine\":\"desk\",\"text\":\"QWXJ\\r%K&\"}", true, "character 5 of the text, U+000D, has no key");
+    const log = try r.tmp.dir.readFileAlloc(testing.io, "kvm.log", a, .unlimited);
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, log, "\n"));
+    try testing.expect(std.mem.indexOf(u8, log, "\"tool\":\"kvm_type\",\"not_done\":\"the text has a character with no key on the us layout of desk; nothing was typed\"}") != null);
+    try testing.expect(std.mem.indexOf(u8, log, "\"not_done\":\"the text has a control character with no key on the us layout of desk; nothing was typed\"}") != null);
+    // no character of the text, in no spelling, and not where in the text it was
+    var it = (try std.unicode.Utf8View.init(typed)).iterator();
+    while (it.nextCodepointSlice()) |c| try testing.expect(std.mem.indexOf(u8, log, c) == null);
+    for ([_][]const u8{ "U+", "00E9", "00e9", "000D", "000d", "\\r", "character 6", "character 5" }) |x| try testing.expect(std.mem.indexOf(u8, log, x) == null);
+    try testing.expectEqual(@as(usize, 0), r.chip.sent.items.len);
 }
 
 test "kvm_machines_says_what_may_be_done_on_each" {

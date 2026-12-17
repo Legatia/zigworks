@@ -71,7 +71,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (cfg.limactl.len == 0) cfg.limactl = findLimactl(io);
     var proc: backend.Process = .{ .io = io };
     if (check) return checkFile(a, io, &cfg, proc.runner());
-    try server.run(init.gpa, io, &cfg, proc.runner());
+    var listener: backend.Listener = .{ .io = io };
+    defer listener.end();
+    try server.run(init.gpa, io, &cfg, proc.runner(), listener.guard());
     return 0;
 }
 
@@ -140,6 +142,15 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, runner: ba
             continue;
         }
         try o.print(a, "  {s}", .{std.mem.trim(u8, v.out, " \n")});
+        if (try backend.tooOld(a, d.backend, v.out)) |why| {
+            bad = true;
+            try o.print(a, ": {s}\n", .{why});
+            continue;
+        }
+        if (backend.parseVersion(v.out) == null) {
+            const min = if (d.backend == .mac) backend.min_headsight else backend.min_headdesk;
+            try o.print(a, " (no version in that: this deskmcp needs {d}.{d}.{d} or newer)", .{ min[0], min[1], min[2] });
+        }
         const c = try runner.run(a, try backend.plainArgv(a, cfg, d, "check"), 30_000);
         const said = try std.mem.replaceOwned(u8, a, std.mem.trim(u8, if (c.out.len > 0) c.out else c.why(), " \n"), "\n", "; ");
         try o.print(a, ", check: {s}\n", .{said});
@@ -148,7 +159,7 @@ fn checkFile(a: std.mem.Allocator, io: Io, cfg: *const config.Config, runner: ba
         if (d.starts()) {
             try o.appendSlice(a, "  app:");
             for (d.app) |w| try o.print(a, " [{s}]", .{w});
-            try o.print(a, "\n  started on first use{s}{s}{s}\n", .{ if (d.sandbox) ", in box " else ", not in a box", if (d.sandbox) d.boxName() else "", if (d.isFrozen()) ", frozen" else "" });
+            try o.print(a, "\n  started on first use{s}{s}{s}{s}{s}{s}\n", .{ if (d.sandbox) ", in box " else ", not in a box", if (d.sandbox) d.boxName() else "", if (d.isFrozen()) ", frozen" else "", if (d.x11) ", with Xwayland" else "", if (d.layout.len > 0) ", keyboard layout " else "", d.layout });
         }
     }
     try out(io, o.items);

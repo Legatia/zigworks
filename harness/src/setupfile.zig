@@ -282,6 +282,9 @@ const personal = [_][3][]const u8{
     .{ "whatsapp", "phone_number_id", "your WhatsApp number's id" },
     .{ "whatsapp", "owner", "phone numbers" },
     .{ "whatsapp", "members", "phone numbers" },
+    .{ "phone", "account", "your Twilio account's id" },
+    .{ "phone", "from", "phone numbers" },
+    .{ "phone", "owner", "phone numbers" },
     .{ "imessage", "owner", "phone numbers and addresses" },
     .{ "imessage", "members", "phone numbers and addresses" },
     .{ "mail", "owner", "mail addresses" },
@@ -2226,7 +2229,7 @@ test "a_setup_export_holds_no_secret_value_and_no_personal_line" {
         \\url = https://user:hunter2pass@search.example.com
         \\key = search
         \\
-    );
+    ++ "[phone]\naccount = AC" ++ "0011223344556677" ++ "8899aabbccddeeff\nfrom = +15550100003\nowner = +15550100004\nurl = wss://calls.example.com/phone\n");
     try f.put("a/mcp.ini",
         \\[github]
         \\url = https://mcp.example.com/github
@@ -2255,7 +2258,7 @@ test "a_setup_export_holds_no_secret_value_and_no_personal_line" {
     try t.expect(!contains(text, "feedsecrettokenvalue1234") and !f.said("feedsecrettokenvalue1234"));
     try t.expect(contains(text, "; left out of the setup file: [private]\\n; left out of the setup file: feed\\n; left out of the setup file: every\\n; left out of the setup file: say\\n[open]\\nfeed = https://ziglang.org/news/index.xml\\nevery = 1h\\nsay = {title}; done #1\\n"));
     try t.expect(f.said("  triggers.ini line 1: [private], the whole section (its feed: an address with what looks like a key: its token value)\n"));
-    for ([_][]const u8{ "Kowalska", "Mokra", "KEY0123456789abcdef", "not-a-name-but-a-Token", "another-old-Token", "123456789012345", "15550100001", "15550100002", "anna@example.com", "piotr", "/home/anna", "hunter2pass", "header-secret-value", "header-bearer-value", "env-token-value", "0123456789abcdefABCDEF", stored_value, "address: Anna" }) |no| {
+    for ([_][]const u8{ "Kowalska", "Mokra", "KEY0123456789abcdef", "not-a-name-but-a-Token", "another-old-Token", "123456789012345", "15550100001", "15550100002", "15550100003", "15550100004", "AC" ++ "0011223344556677" ++ "8899aabbccddeeff", "anna@example.com", "piotr", "/home/anna", "hunter2pass", "header-secret-value", "header-bearer-value", "env-token-value", "0123456789abcdefABCDEF", stored_value, "address: Anna" }) |no| {
         if (contains(text, no)) std.debug.print("in the setup file: {s}\n", .{no});
         try t.expect(!contains(text, no));
         try t.expect(!f.said(no));
@@ -2283,6 +2286,8 @@ test "a_setup_export_holds_no_secret_value_and_no_personal_line" {
         "config.ini line 19: [browser] path (a path on this computer)",
         "config.ini line 23: [provider local] header (a header's value)",
         "config.ini line 25: [search] url (a password in an address)",
+        "config.ini line 28: [phone] account (your Twilio account's id)",
+        "config.ini line 30: [phone] owner (phone numbers)",
         "mcp.ini line 4: [github] header (a header's value)",
         "mcp.ini line 7: [files] env (a variable whose name says secret)",
         "mcp.ini line 10: [leaky], the whole section (its command holds what looks like a key)",

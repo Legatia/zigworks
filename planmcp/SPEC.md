@@ -3487,9 +3487,9 @@ slogans; see calmcp/README.md and xmcp/README.md):
 2. The arrow diagram of section 0.
 3. Platforms: macOS, Linux and Windows; nothing beyond the Zig standard
    library (and libc on macOS).
-4. **State:** "0.1.0 is tested against recorded answers of the services
-   (src/testdata) and was checked by hand against the live services with
-   scripts/live.sh on DATE; not yet on a Mac." (fill in what is true).
+4. **State:** what 0.1.0 was tested against and where: the recorded
+   answers of the services (src/testdata), the date and system of the
+   live check by hand (scripts/live.sh), and which systems ran the tests.
 5. "Quick start, without the network": `zig build`, then
    `PLANMCP_FIXTURES=src/testdata PLANMCP_NOW=2026-12-07T07:30:00+01:00 zig-out/bin/planmcp call commute_check '{"from":"pl-Polish-Trains_80416","to":"pl-Polish-Trains_241960","depart":"07:42","line":"SKA1"}'`
    and its answer.
@@ -3504,9 +3504,9 @@ slogans; see calmcp/README.md and xmcp/README.md):
    stop or home's lat,lon rounded to 3 decimals, never the street
    address. The Overpass list includes a mirror run by VK; the config
    can drop it. The commute watch is automated use of Transitous (a
-   schedule asks each weekday morning); the project asks Transitous
-   about it before announcing it, and commute_check allows 20 checks a
-   day.
+   schedule asks each weekday morning); whether Transitous was asked
+   about it is said as it is known, and commute_check allows 20 checks
+   a day.
 8. "The config file": examples/plan.ini, commented.
 9. "What it can't do": book, buy, message, change a calendar; events
    and recipes (no free service; the skills use harness's search and
@@ -4025,27 +4025,22 @@ fn module(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, opt
     .name = .planmcp,
     .version = "0.1.0",
     .minimum_zig_version = "0.17.1",
-    .paths = .{ "build.zig", "build.zig.zon", "src", "scripts", "examples", "skills", "README.md", "SPEC.md", "LICENSE" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "scripts", "examples", "skills", "README.md", "LICENSE" },
 }
 ```
+
+This file (SPEC.md) and LIVE-CHECK.md are working papers: kept in the
+folder, not part of the package.
 
 Leave `.fingerprint` out on the first `zig build`; Zig prints the value
 to add. Never invent or copy one.
 
 ### 15.3 Monorepo
 
-- Root README.md, the projects table, among the MCP rows before
-  `harness`: `| [planmcp](planmcp/) | Planning for an agent: public transport with live delays, walking, cycling and driving times, sights and offices with their opening hours, travel guides, the weather and public holidays, from free public services with no key (Transitous, OpenStreetMap, Wikivoyage, Wikipedia, Open-Meteo, Nager.Date). Only reads. With harness, six planner skills and a morning commute watch with no model call. MCP server and command line; Linux and Windows. 0.1.0 is tested against recorded answers; scripts/live.sh checks the live services by hand. |`
-- Root README install paragraph: add planmcp to "(canmcp, homemcp,
-  carcloud, mailmcp, calmcp, paymcp and xmcp: from source only, so far)".
-  Building paragraph: add planmcp to "homemcp, carcloud, mailmcp,
-  calmcp, paymcp and xmcp on Linux and Windows", and change "all but
-  xmcp checked on a Mac by hand" to "all but xmcp and planmcp checked on
-  a Mac by hand".
-- `.github/workflows/ci.yml`: add `planmcp` to the ubuntu `project`
-  list and `- { os: windows-latest, project: planmcp }` to `include`.
-  Not in the macOS job. Not in release.yml.
-- No `.gitignore` change: planmcp writes no files beside itself.
+planmcp has a row in the root README's projects table and is named in
+its install and building paragraphs, and it is in the Linux and Windows
+jobs of `.github/workflows/ci.yml`. Those files are the record of what
+they say; the wording is not repeated here.
 
 
 ## 16. Decisions

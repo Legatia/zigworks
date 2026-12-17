@@ -149,8 +149,10 @@ pub const Desk = struct {
             spec.rt_dir = rt_dir;
             boxes.lock(spec.box_dir, spec.home);
         }
+        // what the apps print, from this start on: not an earlier desktop's
+        // of the same name
         const log_path = try std.fmt.bufPrintSentinel(&buf, "{s}/app.log", .{opts.dir}, 0);
-        d.log_fd = sys.openAppend(log_path) catch null;
+        d.log_fd = sys.createAppend(log_path) catch null;
         try d.buildEnv();
         return d;
     }
@@ -727,7 +729,7 @@ pub const Desk = struct {
             }
             if (args.len < 1) return fail(d, reply, "record needs a directory");
             if (d.rec != null) return fail(d, reply, "a recording is already running; stop it first");
-            const fps = if (args.len >= 2) (std.fmt.parseInt(u32, args[1], 10) catch 10) else 10;
+            const fps = if (args.len >= 2) (std.fmt.parseInt(u32, args[1], 10) catch return fail(d, reply, "--fps is not a number")) else 10;
             d.rec = Recorder.start(d.gpa, args[0], fps, s) catch return fail(d, reply, "can't write to that directory");
             try reply.print(d.gpa, "ok recording dir={s} fps={d}\n", .{ args[0], @max(1, @min(fps, 60)) });
         } else if (std.mem.eql(u8, cmd, "a11y")) {
@@ -920,10 +922,11 @@ pub const Desk = struct {
         } else if (std.mem.eql(u8, cmd, "wait")) {
             // idle_ms timeout_ms windows
             const now = sys.nowMs();
-            const idle = if (args.len >= 1) (std.fmt.parseInt(u64, args[0], 10) catch 300) else 300;
-            const timeout = if (args.len >= 2) (std.fmt.parseInt(u64, args[1], 10) catch 10000) else 10000;
-            const windows = if (args.len >= 3) (std.fmt.parseInt(u32, args[2], 10) catch 0) else 0;
-            c.wait = .{ .start_ms = now, .idle_ms = idle, .deadline_ms = now + timeout, .windows = windows };
+            // a number that is not one is refused, not replaced by the default
+            const idle = if (args.len >= 1) (std.fmt.parseInt(u64, args[0], 10) catch return fail(d, reply, "--idle is not a number of milliseconds")) else 300;
+            const timeout = if (args.len >= 2) (std.fmt.parseInt(u64, args[1], 10) catch return fail(d, reply, "--timeout is not a number of milliseconds")) else 10000;
+            const windows = if (args.len >= 3) (std.fmt.parseInt(u32, args[2], 10) catch return fail(d, reply, "--windows is not a number")) else 0;
+            c.wait = .{ .start_ms = now, .idle_ms = idle, .deadline_ms = now +| timeout, .windows = windows };
             return false;
         } else if (std.mem.eql(u8, cmd, "freeze")) {
             s.freeze();
@@ -933,7 +936,7 @@ pub const Desk = struct {
             try reply.appendSlice(d.gpa, "ok running\n");
         } else if (std.mem.eql(u8, cmd, "step")) {
             if (!s.frozen) return fail(d, reply, "step needs a frozen desktop: run freeze first");
-            const n = if (args.len >= 1) (std.fmt.parseInt(u32, args[0], 10) catch 1) else 1;
+            const n = if (args.len >= 1) (std.fmt.parseInt(u32, args[0], 10) catch return fail(d, reply, "the number of frames is not a number")) else 1;
             if (args.len >= 2 and std.mem.eql(u8, args[1], "quiet")) {
                 c.stepping = .{ .max = @max(1, n), .last_ms = sys.nowMs() };
                 return false;
@@ -941,7 +944,7 @@ pub const Desk = struct {
             s.step_budget += @max(1, n);
             try reply.print(d.gpa, "ok {d} waiting={s}\n", .{ @max(1, n), if (s.framesWaiting()) "yes" else "no" });
         } else if (std.mem.eql(u8, cmd, "log")) {
-            const since = if (args.len >= 1) (std.fmt.parseInt(u64, args[0], 10) catch 0) else 0;
+            const since = if (args.len >= 1) (std.fmt.parseInt(u64, args[0], 10) catch return fail(d, reply, "--since is not a number")) else 0;
             try reply.appendSlice(d.gpa, "ok\n");
             for (s.log.items, 0..) |l, i| {
                 if (s.log_base + i + 1 > since) {

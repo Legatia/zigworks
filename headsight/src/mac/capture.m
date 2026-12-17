@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <unistd.h>
 #include "capture.h"
 
 // ---- host app ----
@@ -471,6 +472,46 @@ int hs_write_png(const char *path, const hs_frame *f, int x, int y, int w, int h
         CGImageRelease(img);
         if (scale_out) *scale_out = scale;
         return rc;
+    }
+}
+
+// An image file as BGRA rows, top row first. The picture is turned
+// upright (a phone's photo records how it was held) and its long side is
+// at most 8000 pixels; a see-through picture stands on white.
+int hs_load_image(const char *path, uint8_t **px, int *w, int *h, int *stride) {
+    @autoreleasepool {
+        if (access(path, R_OK) != 0) return HS_NOT_FOUND;
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+        if (!url) return HS_FAIL;
+        CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
+        CFRelease(url);
+        if (!src) return HS_FAIL;
+        NSDictionary *opts = @{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @8000,
+        };
+        CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+        CFRelease(src);
+        if (!img) return HS_FAIL;
+        size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
+        if (iw < 1 || ih < 1) { CGImageRelease(img); return HS_FAIL; }
+        uint8_t *buf = calloc(iw * ih, 4);
+        if (!buf) { CGImageRelease(img); return HS_FAIL; }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef c = CGBitmapContextCreate(buf, iw, ih, 8, iw * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(cs);
+        if (!c) { free(buf); CGImageRelease(img); return HS_FAIL; }
+        CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+        CGContextFillRect(c, CGRectMake(0, 0, iw, ih));
+        CGContextDrawImage(c, CGRectMake(0, 0, iw, ih), img);
+        CGContextRelease(c);
+        CGImageRelease(img);
+        *px = buf;
+        *w = (int)iw;
+        *h = (int)ih;
+        *stride = (int)(iw * 4);
+        return HS_OK;
     }
 }
 

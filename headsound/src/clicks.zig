@@ -315,6 +315,24 @@ test "clicks_are_found_where_they_are" {
     }
 }
 
+test "a_small_click_counts_in_pcm_and_not_in_a_lossy_file" {
+    const rate = 44100;
+    // quiet music, as in a pause, with a click at -46 dBFS and one at -20
+    const x = try music(testing.allocator, rate, 2, 4);
+    defer testing.allocator.free(x);
+    for (x) |*v| v.* *= 0.002;
+    x[30000] += 0.005;
+    x[60000] += 0.1;
+    const pcm = try detect(testing.allocator, x, rate, floor_pcm);
+    defer testing.allocator.free(pcm);
+    try testing.expectEqual(@as(usize, 2), pcm.len);
+    // a codec's own artifacts are that small, so there only the loud one counts
+    const lossy = try detect(testing.allocator, x, rate, floor_lossy);
+    defer testing.allocator.free(lossy);
+    try testing.expectEqual(@as(usize, 1), lossy.len);
+    try testing.expect(lossy[0].start <= 60002 and lossy[0].end > 60000);
+}
+
 test "clean_music_and_drum_hits_are_not_clicks" {
     const rate = 44100;
     const x = try music(testing.allocator, rate, 3, 2);

@@ -327,6 +327,32 @@ test "every_filter_is_undone_and_a_palette_is_looked_up" {
     try testing.expect(decodePng(a, inter) == null);
 }
 
+test "pictures_other_programs_wrote_decode_to_the_pixels_they_were_given" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 12 x 9, red green blue, made from the same raw pixels by ffmpeg
+    // (-pred mixed: its rows use all five filters) and by macOS's sips
+    // (with sRGB, eXIf and pHYs chunks before the data). 0x338EBA71 is the
+    // CRC-32 of those raw pixels.
+    for ([_][]const u8{ @embedFile("testdata/ffmpeg-rgb.png"), @embedFile("testdata/sips-rgb.png") }) |file| {
+        const px = decodePng(a, file).?;
+        try testing.expectEqual(@as(u32, 12), px.width);
+        try testing.expectEqual(@as(u32, 9), px.height);
+        try testing.expectEqual(@as(u8, 3), px.channels);
+        try testing.expectEqualSlices(u8, &.{ 10, 20, 30, 10, 20, 30 }, px.data[0..6]);
+        try testing.expectEqualSlices(u8, &.{ 113, 5, 53 }, px.data[5 * 36 ..][0..3]);
+        try testing.expectEqualSlices(u8, &.{ 184, 221, 49 }, px.data[8 * 36 + 11 * 3 ..][0..3]);
+        try testing.expectEqual(@as(u32, 0x338EBA71), std.hash.Crc32.hash(px.data));
+    }
+    // 16 bits a sample with alpha, by ffmpeg: the high byte of each
+    // sample is kept (their CRC-32 is 0xCF93C7C6)
+    const deep = decodePng(a, @embedFile("testdata/ffmpeg-rgba16.png")).?;
+    try testing.expectEqual(@as(u8, 4), deep.channels);
+    try testing.expectEqualSlices(u8, &.{ 10, 20, 30, 255, 10, 20, 30, 254 }, deep.data[0..8]);
+    try testing.expectEqual(@as(u32, 0xCF93C7C6), std.hash.Crc32.hash(deep.data));
+}
+
 /// A PNG of 8 bits a sample with the given rows (filter bytes included),
 /// for tests.
 fn pngOf(a: Allocator, w: u32, h: u32, color: u8, palette: []const u8, raw: []const u8) ![]u8 {

@@ -131,17 +131,23 @@ pub const Server = struct {
         if (s.log) |f| f.close(s.io);
     }
 
-    /// Takes the texts sent in the last day from an earlier log.
+    /// Takes the texts sent in the last day from an earlier log, and the
+    /// codes sent to the owner's phone in the last hour.
     pub fn remember(s: *Server, log_text: []const u8) !void {
         const now = s.nowMs();
         var arena_state = std.heap.ArenaAllocator.init(s.gpa);
         defer arena_state.deinit();
         var it = std.mem.splitScalar(u8, log_text, '\n');
         while (it.next()) |line| {
-            if (std.mem.indexOf(u8, line, "\"result\":\"sent\"") == null) continue;
+            const code = std.mem.indexOf(u8, line, "\"tool\":\"owner\",\"contact\":\"owner\",\"result\":\"asked\"") != null;
+            if (!code and std.mem.indexOf(u8, line, "\"result\":\"sent\"") == null) continue;
             _ = arena_state.reset(.retain_capacity);
             const v = jv.parse(arena_state.allocator(), line) orelse continue;
             const at = when.parseMs(jv.str(jv.get(v, "time")) orelse continue) orelse continue;
+            if (code) {
+                if (at <= now and now - at < hour_ms) try s.asked.append(s.gpa, at);
+                continue;
+            }
             // a text to a guest: kept for thirty days, for its caps and its replies
             if (eql(jv.str(jv.get(v, "tool")) orelse "", "sms_guest") and at <= now and now - at < month_ms) keep: {
                 const num = (try numbers.full(arena_state.allocator(), jv.str(jv.get(v, "guest")) orelse break :keep)) orelse break :keep;
@@ -913,8 +919,9 @@ fn toolsJson(gpa: Allocator, cfg: *const config.Config) ![]u8 {
     if (cfg.owner != null)
         try o.appendSlice(a, ",{\"name\":\"sms_commands\",\"description\":\"The last texts the owner sent from their own phone and confirmed with a code sent back to it, newest first. Only reads.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true}}");
     try o.print(a, ",{{\"name\":\"sms_wait\",\"description\":\"Wait for a new text from a contact, for at most timeout_s seconds (default 120, at most {d}). Only reads.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"contact\":{{\"type\":\"string\",\"enum\":[{s}]}},\"timeout_s\":{{\"type\":\"number\"}}}},\"required\":[\"contact\"]}},\"annotations\":{{\"readOnlyHint\":true}}}}", .{ max_wait_s, all.items });
+    // Not marked to ask every time: its contacts are the ones the file says need no asking.
     if (plain.items.len > 0)
-        try o.print(a, ",{{\"name\":\"sms_send\",\"description\":\"Text a contact who needs no asking, from the owner's own number. At most 480 bytes.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"contact\":{{\"type\":\"string\",\"enum\":[{s}]}},\"text\":{{\"type\":\"string\"}}}},\"required\":[\"contact\",\"text\"]}}}}", .{plain.items});
+        try o.print(a, ",{{\"name\":\"sms_send\",\"description\":\"Text a contact who needs no asking, from the owner's own number. A text that was sent cannot be taken back. The owner's file lists these contacts as needing no asking (ask = false, or the owner's own phone), so this tool is not marked to ask before every text; every other contact goes through sms_guarded. At most 480 bytes.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"contact\":{{\"type\":\"string\",\"enum\":[{s}]}},\"text\":{{\"type\":\"string\"}}}},\"required\":[\"contact\",\"text\"]}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":true,\"openWorldHint\":true}}}}", .{plain.items});
     if (guarded.items.len > 0)
         try o.print(a, ",{{\"name\":\"sms_guarded\",\"description\":\"Text a contact, from the owner's own number. The owner should be shown the text and asked before every call. At most 480 bytes.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"contact\":{{\"type\":\"string\",\"enum\":[{s}]}},\"text\":{{\"type\":\"string\"}}}},\"required\":[\"contact\",\"text\"]}},\"annotations\":{{\"destructiveHint\":true}},\"_meta\":{{\"anthropic/requiresUserInteraction\":true}}}}", .{guarded.items});
     // Listed only when the file says guests = ask. The marking is not a setting.
@@ -946,6 +953,8 @@ const Rig = struct {
         r.arena = std.heap.ArenaAllocator.init(testing.allocator);
         var d: config.Diag = .{};
         r.cfg = try config.parse(r.arena.allocator(), config.example, &d);
+        // no log file here: what was sent before is given to remember()
+        r.cfg.log_path = "";
         var bad: usize = 0;
         r.sim = try backend_mod.Sim.init(testing.allocator, backend_mod.example_sim, &bad);
         r.out = .empty;
@@ -1102,6 +1111,35 @@ test "the_handshake_and_the_tool_list" {
     try testing.expect(jv.boolean(jv.at(tools[5], &.{ "_meta", "anthropic/requiresUserInteraction" })).?);
 }
 
+test "every_tool_says_whether_it_only_reads_and_sms_send_says_that_a_text_cannot_be_taken_back" {
+    var r: Rig = undefined;
+    try r.make();
+    defer r.done();
+    try r.server.handleLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+    const a = r.arena.allocator();
+    const tools = jv.arr(jv.at(jv.parse(a, try a.dupe(u8, r.out.items)).?, &.{ "result", "tools" })).?;
+    var sends: usize = 0;
+    for (tools) |t| {
+        const name = jv.str(jv.get(t, "name")).?;
+        const reads = jv.boolean(jv.at(t, &.{ "annotations", "readOnlyHint" }));
+        if (eql(name, "sms_send") or eql(name, "sms_guarded")) {
+            sends += 1;
+            // never read-only: a client that lets reads run unasked does not let these
+            try testing.expect(reads == null or !reads.?);
+            try testing.expect(jv.boolean(jv.at(t, &.{ "annotations", "destructiveHint" })).?);
+        } else try testing.expect(reads.?);
+        if (!eql(name, "sms_send")) continue;
+        try testing.expectEqual(@as(?bool, false), reads);
+        try testing.expect(jv.boolean(jv.at(t, &.{ "annotations", "openWorldHint" })).?);
+        // its contacts are the ones the owner listed as needing no asking
+        try testing.expect(jv.get(t, "_meta") == null);
+        const about = jv.str(jv.get(t, "description")).?;
+        try testing.expect(std.mem.indexOf(u8, about, "cannot be taken back") != null);
+        try testing.expect(std.mem.indexOf(u8, about, "ask = false") != null);
+    }
+    try testing.expectEqual(@as(usize, 2), sends);
+}
+
 test "what_became_of_a_text_is_asked_of_the_phone" {
     var r: Rig = undefined;
     try r.make();
@@ -1124,6 +1162,9 @@ test "what_became_of_a_text_is_asked_of_the_phone" {
 }
 
 const owner_file =
+    \\[smsmcp]
+    \\log = sms.log
+    \\
     \\[contact mum]
     \\number = +48 600 100 200
     \\
@@ -1141,6 +1182,7 @@ const OwnerRig = struct {
         r.arena = std.heap.ArenaAllocator.init(testing.allocator);
         var d: config.Diag = .{};
         r.cfg = try config.parse(r.arena.allocator(), owner_file, &d);
+        r.cfg.log_path = "";
         var bad: usize = 0;
         r.sim = try backend_mod.Sim.init(testing.allocator, "[in 1]\nfrom = +38640123456\nat = 2026-12-01T08:00:00+01:00\ntext = an old text of mine\n", &bad);
         r.out = .empty;
@@ -1265,10 +1307,33 @@ test "codes_run_out_expire_and_are_limited" {
     try plain.expect("sms_commands", "{}", true, "no tool called sms_commands");
 }
 
+test "codes_sent_before_a_restart_still_count_against_the_hour" {
+    var o: OwnerRig = undefined;
+    try o.make();
+    const r = &o.r;
+    defer r.done();
+    var tbuf: [20]u8 = undefined;
+    const a = r.arena.allocator();
+    const now_s = @divFloor(r.server.clock_ms.?, 1000);
+    // two codes an hour in this file: one from 50 minutes ago, one from 70
+    try r.server.remember(try std.fmt.allocPrint(a, "{{\"time\":\"{s}\",\"tool\":\"owner\",\"contact\":\"owner\",\"result\":\"asked\"}}\n{{\"time\":\"{s}\",\"tool\":\"owner\",\"contact\":\"owner\",\"result\":\"asked\"}}\n{{\"time\":\"{s}\",\"tool\":\"owner\",\"contact\":\"owner\",\"result\":\"confirmed\"}}\n", .{
+        try a.dupe(u8, when.isoTime(&tbuf, now_s - 70 * 60)), try a.dupe(u8, when.isoTime(&tbuf, now_s - 50 * 60)), try a.dupe(u8, when.isoTime(&tbuf, now_s - 49 * 60)),
+    }));
+    try r.sim.arrive("2", "+38640123456", "first");
+    r.server.pump();
+    try testing.expectEqual(@as(usize, 1), r.sim.sent.items.len);
+    try r.sim.arrive("3", "+38640123456", "second");
+    r.server.pump();
+    try testing.expectEqual(@as(usize, 1), r.sim.sent.items.len);
+    // a code is not a text: the day's count is as it was
+    try r.expect("sms_contacts", "{}", false, "0 sent in the last 24 hours");
+}
+
 // ---- Signal as a second line ----
 
 const signal_file =
     \\[smsmcp]
+    \\log = sms.log
     \\max_per_day = 6
     \\
     \\[signal]
@@ -1300,6 +1365,7 @@ const SignalRig = struct {
         r.arena = std.heap.ArenaAllocator.init(testing.allocator);
         var d: config.Diag = .{};
         r.cfg = try config.parse(r.arena.allocator(), signal_file, &d);
+        r.cfg.log_path = "";
         var bad: usize = 0;
         r.sim = try backend_mod.Sim.init(testing.allocator, backend_mod.example_sim, &bad);
         o.sig = try backend_mod.Sim.init(testing.allocator, "", &bad);

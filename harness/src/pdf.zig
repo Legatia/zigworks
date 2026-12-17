@@ -873,6 +873,66 @@ pub const Doc = struct {
 
 pub const Page = struct { dict: Value, ref: ?Ref, resources: ?Value };
 
+// ---- a page's picture ----
+
+/// What a page shows as a picture, for reading it as one (a scan).
+pub const Picture = union(enum) {
+    /// The page draws no image.
+    none,
+    /// A JPEG: the stream as it is in the file is the picture's file.
+    jpeg: []const u8,
+    /// An image in an encoding this reader does not turn into a file
+    /// (JBIG2, CCITT, JPEG 2000, Flate).
+    other,
+};
+
+/// The largest image a page draws from its resources (a stencil mask is
+/// not one), looked for two forms deep.
+pub fn pagePicture(d: *Doc, p: Page) Error!Picture {
+    var best: Best = .{};
+    if (p.resources) |r| try picturesIn(d, r, &best, 0);
+    return best.pic;
+}
+
+const Best = struct { area: f64 = 0, pic: Picture = .none };
+
+fn picturesIn(d: *Doc, res_v: Value, best: *Best, depth: u32) Error!void {
+    if (depth > 2) return;
+    const res = try d.resolve(res_v);
+    const xo = (try d.get(res, "XObject")) orelse return;
+    if (xo != .dict) return;
+    for (xo.dict) |pair| {
+        const v = d.resolve(pair.value) catch continue;
+        if (v != .stream) continue;
+        const sub = (try d.get(v, "Subtype")) orelse continue;
+        if (sub.isName("Form")) {
+            if (try d.get(v, "Resources")) |r| try picturesIn(d, r, best, depth + 1);
+            continue;
+        }
+        if (!sub.isName("Image")) continue;
+        if (try d.get(v, "ImageMask")) |m| if (m == .boolean and m.boolean) continue;
+        const w = if (try d.get(v, "Width")) |x| x.number() orelse 0 else 0;
+        const h = if (try d.get(v, "Height")) |x| x.number() orelse 0 else 0;
+        if (w * h <= best.area) continue;
+        best.area = w * h;
+        best.pic = if (try onlyJpeg(d, v.stream)) .{ .jpeg = v.stream.raw } else .other;
+    }
+}
+
+/// Whether a stream's one filter is DCTDecode and its bytes start as a
+/// JPEG file does.
+fn onlyJpeg(d: *Doc, s: Stream) Error!bool {
+    const f0 = lookup(s.dict, "Filter") orelse return false;
+    const f = try d.resolve(f0);
+    const one: Value = switch (f) {
+        .name => f,
+        .array => |x| if (x.len == 1) try d.resolve(x[0]) else return false,
+        else => return false,
+    };
+    if (!one.isName("DCTDecode") and !one.isName("DCT")) return false;
+    return std.mem.startsWith(u8, s.raw, "\xff\xd8");
+}
+
 // ---- text strings ----
 
 /// PDFDocEncoding's 0x80 to 0xA0, as code points (0 for none).
@@ -2447,4 +2507,49 @@ test "text_strings_decode_and_encode_both_ways" {
     var buf: std.ArrayList(u8) = .empty;
     try write(a, &buf, .{ .dict = &.{ .{ .key = "A B", .value = .{ .real = 1.5 } }, .{ .key = "S", .value = .{ .string = "(x)\\" } } } });
     try tt.expectEqualStrings("<</A#20B 1.5/S (\\(x\\)\\\\)>>", buf.items);
+}
+
+/// A scan: `pages` pages with no text, each drawing one image. `jpeg[i]`
+/// is page i's picture as a JPEG file's bytes; an empty one makes that
+/// page's image a Flate one instead.
+pub fn testScan(a: Allocator, jpegs: []const []const u8) ![]u8 {
+    var objs: std.ArrayList([]const u8) = .empty;
+    try objs.append(a, "<</Type /Catalog /Pages 2 0 R>>");
+    var kids: std.ArrayList(u8) = .empty;
+    for (jpegs, 0..) |_, i| try kids.print(a, "{d} 0 R ", .{3 + i * 4});
+    try objs.append(a, try std.fmt.allocPrint(a, "<</Type /Pages /Count {d} /Kids [{s}]>>", .{ jpegs.len, kids.items }));
+    for (jpegs, 0..) |j, i| {
+        const n = 3 + i * 4;
+        try objs.append(a, try std.fmt.allocPrint(a, "<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources <</XObject <</Im0 {d} 0 R /Stamp {d} 0 R>>>> /Contents {d} 0 R>>", .{ n + 1, n + 2, n + 3 }));
+        if (j.len > 0)
+            try objs.append(a, try std.fmt.allocPrint(a, "<</Type /XObject /Subtype /Image /Width 1700 /Height 2200 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Length {d}>>\nstream\n{s}\nendstream", .{ j.len, j }))
+        else
+            try objs.append(a, "<</Type /XObject /Subtype /Image /Width 1700 /Height 2200 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode /Length 2>>\nstream\nxx\nendstream");
+        // a small JPEG stamp beside it: not the page's picture
+        try objs.append(a, "<</Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/DCTDecode] /Length 4>>\nstream\n\xff\xd8\xff\xd9\nendstream");
+        try objs.append(a, "<</Length 0>>\nstream\n\nendstream");
+    }
+    return testPdf(a, objs.items, "");
+}
+
+test "a_pages_picture_is_its_largest_image_a_jpeg_as_the_file_it_is" {
+    var arena_state: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const jpeg = "\xff\xd8\xff\xe0 a scan FAKE-OCR:page one\\nFAKE-END \xff\xd9";
+    const data = try testScan(a, &.{ jpeg, "" });
+    var doc = try Doc.open(a, data);
+    const ps = try doc.pages();
+    try tt.expectEqual(2, ps.len);
+    const first = try pagePicture(&doc, ps[0]);
+    try tt.expectEqualStrings(jpeg, first.jpeg);
+    try tt.expect((try pagePicture(&doc, ps[1])) == .other);
+    // a page with text and no image has none
+    const with_text = try testForm(a, "");
+    var fdoc = try Doc.open(a, with_text);
+    const fps = try fdoc.pages();
+    try tt.expect((try pagePicture(&fdoc, fps[0])) == .none);
+    // the scan has no text of its own
+    const txt = try text(a, &doc, 4096);
+    for ([_][]const u8{ "page one", "scan" }) |w| try tt.expect(std.mem.indexOf(u8, txt, w) == null);
 }

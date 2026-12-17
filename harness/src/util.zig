@@ -215,6 +215,62 @@ pub fn findProgram(io: Io, a: std.mem.Allocator, name: []const u8, set: []const 
     return null;
 }
 
+/// A program looked for on PATH: its file name, and whether a folder of
+/// that name counts (findProgram takes one; the browser search does not).
+pub const Wanted = struct { name: []const u8, folders: bool = true };
+
+/// For each of `wanted`, the first folder of `path_var` (not on Windows:
+/// `:` between them) that has it, or "" when none has: what looking for
+/// each in turn finds, in one pass. A folder named twice is looked at
+/// once, and with 16 or more folders the pass runs on up to 8 threads:
+/// under WSL the Windows folders on PATH (62 on one machine) take about
+/// 1 ms a look, and seven names took 0.3 s at every start.
+pub fn pathFolders(io: Io, a: std.mem.Allocator, wanted: []const Wanted, path_var: []const u8) ![]const []const u8 {
+    var dirs: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, path_var, ':');
+    next: while (it.next()) |d| {
+        for (dirs.items) |seen| if (std.mem.eql(u8, seen, d)) continue :next;
+        try dirs.append(a, d);
+    }
+    const out = try a.alloc([]const u8, wanted.len);
+    @memset(out, "");
+    if (dirs.items.len == 0 or wanted.len == 0) return out;
+    const workers: usize = if (dirs.items.len < 16) 1 else 8;
+    // each worker's own row: the index of the first folder it found each in
+    const none = std.math.maxInt(usize);
+    const rows = try a.alloc(usize, workers * wanted.len);
+    @memset(rows, none);
+    const Pass = struct {
+        fn run(pio: Io, all: []const []const u8, want: []const Wanted, row: []usize, first: usize, step: usize) void {
+            var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+            var i = first;
+            while (i < all.len) : (i += step) {
+                for (want, row) |w, *at| {
+                    if (at.* != none) continue;
+                    const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ all[i], w.name }) catch continue;
+                    const st = Io.Dir.cwd().statFile(pio, p, .{}) catch continue;
+                    if (st.kind == .directory and !w.folders) continue;
+                    at.* = i;
+                }
+            }
+        }
+    };
+    var threads: [8]?std.Thread = @splat(null);
+    for (1..workers) |k| {
+        threads[k] = std.Thread.spawn(.{}, Pass.run, .{ io, dirs.items, wanted, rows[k * wanted.len ..][0..wanted.len], k, workers }) catch null;
+    }
+    Pass.run(io, dirs.items, wanted, rows[0..wanted.len], 0, workers);
+    for (1..workers) |k| {
+        if (threads[k]) |th| th.join() else Pass.run(io, dirs.items, wanted, rows[k * wanted.len ..][0..wanted.len], k, workers);
+    }
+    for (out, 0..) |*o, n| {
+        var best: usize = none;
+        for (0..workers) |k| best = @min(best, rows[k * wanted.len + n]);
+        if (best != none) o.* = dirs.items[best];
+    }
+    return out;
+}
+
 /// Whether the program at `path` runs: null when `path -version` ends
 /// well within 10 s, else why not, in a few words (its first line of
 /// error, or how it ended). For ffmpeg, which can be there and not run
@@ -635,4 +691,45 @@ test "a_replace_waits_for_a_program_that_holds_the_file_windows" {
     var n: usize = 0;
     while (try it.next(t.io)) |_| n += 1;
     try t.expectEqual(1, n);
+}
+
+test "one_pass_over_PATH_finds_what_looking_for_each_program_in_turn_finds" {
+    // (`:` between PATH's folders: a Windows path has one of its own)
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    // 40 folders; a program in a few, one as a folder, one folder missing
+    var path: std.ArrayList(u8) = .empty;
+    for (0..40) |i| {
+        const d = try std.fmt.allocPrint(a, "d{d}", .{i});
+        if (i != 7) try tmp.dir.createDirPath(t.io, d);
+        if (i == 33 or i == 12) try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/yt-dlp", .{d}), .data = "x" });
+        if (i == 9) try tmp.dir.createDirPath(t.io, try std.fmt.allocPrint(a, "{s}/chromium", .{d}));
+        if (i == 9) try tmp.dir.createDirPath(t.io, try std.fmt.allocPrint(a, "{s}/ffmpeg", .{d}));
+        if (i == 30) try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/chromium", .{d}), .data = "x" });
+        if (i == 39) try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/ffmpeg", .{d}), .data = "x" });
+        try path.print(a, "{s}/{s}:", .{ root, d });
+        // a folder named twice, and an empty entry
+        if (i == 12) try path.print(a, "{s}/d33::", .{root});
+    }
+    const wanted = [_]Wanted{ .{ .name = "yt-dlp" }, .{ .name = "ffmpeg" }, .{ .name = "gallery-dl" }, .{ .name = "chromium", .folders = false } };
+    for ([_][]const u8{ path.items, path.items[0 .. (root.len + 4) * 5], "" }) |pv| {
+        const got = try pathFolders(t.io, a, &wanted, pv);
+        for (wanted[0..3], got[0..3]) |w, folder| {
+            const each = findProgram(t.io, a, w.name, "", "", pv);
+            const one = findProgram(t.io, a, w.name, "", "", folder);
+            try t.expectEqualStrings(each orelse "", one orelse "");
+        }
+        if (pv.len == path.items.len) {
+            try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/d12", .{root}), got[0]);
+            // a folder of the name: findProgram takes it, the browser search does not
+            try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/d9", .{root}), got[1]);
+            try t.expectEqualStrings("", got[2]);
+            try t.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/d30", .{root}), got[3]);
+        } else for (got) |g| try t.expectEqualStrings("", g);
+    }
 }

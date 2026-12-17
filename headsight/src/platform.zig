@@ -1,7 +1,8 @@
 //! Zig side of the capture layer: src/mac/capture.m on macOS; on Linux
 //! src/linux/capture.c (the camera) and src/linux/screen.zig (the screen,
-//! windows and text), all behind src/mac/capture.h. Elsewhere every function
-//! reports error.Unsupported.
+//! windows and text); on Windows src/windows/screen.zig (the screen,
+//! windows and text; no camera), all behind src/mac/capture.h. Elsewhere
+//! every function reports error.Unsupported.
 const std = @import("std");
 const builtin = @import("builtin");
 const frame = @import("frame.zig");
@@ -20,15 +21,34 @@ comptime {
     }
 }
 const linux_screen = if (builtin.os.tag == .linux) @import("linux/screen.zig") else struct {};
+const windows_screen = if (builtin.os.tag == .windows) @import("windows/screen.zig") else struct {};
+const windows_ocr = @import("windows/ocr.zig");
+
+comptime {
+    // the C functions of capture.h, exported from windows/screen.zig
+    if (builtin.os.tag == .windows) _ = windows_screen;
+}
 
 const is_mac = builtin.os.tag == .macos;
 const is_linux = builtin.os.tag == .linux;
-/// Some capture works here.
-pub const supported = is_mac or is_linux;
-/// The screen and windows (on Linux: X11, wlroots Wayland, headdesk).
-pub const screen_supported = is_mac or is_linux;
-/// Text recognition (Apple Vision; tesseract on Linux).
-pub const text_supported = is_mac or is_linux;
+const is_windows = builtin.os.tag == .windows;
+/// Capture works here: the screen and windows (on Linux: X11, wlroots
+/// Wayland, headdesk) and text recognition (Apple Vision; tesseract on
+/// Linux; Windows's own).
+pub const supported = is_mac or is_linux or is_windows;
+/// The camera's permission is the host app's (macOS); on Linux it is the
+/// device file's.
+pub const camera_by_host = is_mac;
+
+/// What a program run from here needs (Windows: the text recognition is
+/// another program). Set by main at its start, and by the tests.
+pub const Process = struct { io: std.Io, environ: std.process.Environ };
+pub var process: ?Process = null;
+
+/// Why the camera can't be read here at all, or null.
+pub fn cameraGap() ?[]const u8 {
+    return if (is_windows) "the camera is not read on Windows yet: the screen and windows are" else null;
+}
 /// A captured window includes a title bar that changes with focus (macOS).
 pub const window_title_bar = is_mac;
 
@@ -40,6 +60,7 @@ pub fn screenGap() ?[]const u8 {
 
 /// Why text can't be read here (Linux: no tesseract), or null.
 pub fn textGap() ?[]const u8 {
+    if (is_windows) return windows_ocr.gap();
     return if (is_linux) linux_screen.textGap() else null;
 }
 
@@ -72,6 +93,7 @@ const c = struct {
     extern fn hs_stream(src: *const HsSource, timeout_ms: c_int, cb: FrameCb, ctx: ?*anyopaque) c_int;
     extern fn hs_ocr(f: *const HsFrame, x: c_int, y: c_int, w: c_int, h: c_int, accurate: c_int, cb: TextCb, ctx: ?*anyopaque) c_int;
     extern fn hs_write_png(path: [*:0]const u8, f: *const HsFrame, x: c_int, y: c_int, w: c_int, h: c_int, max_side: c_int, scale_out: *f64) c_int;
+    extern fn hs_load_image(path: [*:0]const u8, px: *?[*]u8, w: *c_int, h: *c_int, stride: *c_int) c_int;
     extern fn hs_free(p: ?*anyopaque) void;
     extern fn hs_test_render_text(w: c_int, h: c_int, text: [*:0]const u8) ?[*]u8;
     extern fn hs_linux_last_device() [*:0]const u8;
@@ -149,6 +171,67 @@ pub fn shot(src: HsSource) Error!Shot {
     const hu: u32 = @intCast(h);
     const su: u32 = @intCast(stride);
     return .{ .frame = .{ .px = p[0 .. @as(usize, su) * hu], .w = wu, .h = hu, .stride = su }, .pixel_scale = scale, .raw = p };
+}
+
+/// Why an image file can't be read here, or null. macOS reads them with
+/// ImageIO; Linux and Windows read a PNG themselves, with tesseract or
+/// Windows's own recognition for the text.
+pub fn fileGap() ?[]const u8 {
+    if (is_mac) return null;
+    if (is_linux or is_windows) return textGap();
+    return "--file is not read on this system; run tesseract on the file: tesseract FILE stdout";
+}
+
+/// The kinds of image file `loadImage` reads here.
+pub const file_kinds = if (is_mac) "PNG, JPEG, GIF, WebP, HEIC, TIFF" else "PNG (8-bit colour, not interlaced)";
+
+/// The most a PNG file may be on Linux.
+const png_file_max = 256 << 20;
+
+/// A whole file, or null where it can't be read. Windows: through
+/// `process`'s io (set by main).
+fn readWhole(alloc: std.mem.Allocator, path: [:0]const u8) ?[]u8 {
+    if (is_linux) return @import("linux/sys.zig").readFile(alloc, path, png_file_max);
+    const p = process orelse return null;
+    return std.Io.Dir.cwd().readFileAlloc(p.io, path, alloc, .limited(png_file_max)) catch null;
+}
+
+/// Linux and Windows: a PNG file as a frame. The pixels are malloc's, as
+/// `hs_free` frees them.
+fn loadPng(path: [:0]const u8) Error!Shot {
+    const pngread = @import("pngread.zig");
+    const alloc = std.heap.c_allocator;
+    const bytes = readWhole(alloc, path) orelse return error.NotFound;
+    defer alloc.free(bytes);
+    const img = pngread.decode(alloc, bytes) catch return error.Failed;
+    defer img.deinit(alloc);
+    if (img.w == 0 or img.h == 0) return error.Failed;
+    const raw: [*]u8 = @ptrCast(std.c.malloc(img.px.len) orelse return error.Failed);
+    @memcpy(raw[0..img.px.len], img.px);
+    return .{ .frame = .{ .px = raw[0..img.px.len], .w = img.w, .h = img.h, .stride = img.w * 4 }, .pixel_scale = 1, .raw = raw };
+}
+
+/// An image file as a frame. macOS: PNG, JPEG, GIF, WebP, HEIC or TIFF,
+/// upright as its camera recorded it, its long side at most 8000 pixels.
+/// Linux and Windows: a PNG (8-bit colour, not interlaced).
+/// error.NotFound: no such file; error.Failed: not an image read here.
+pub fn loadImage(path: [:0]const u8) Error!Shot {
+    if (is_linux or is_windows) return loadPng(path);
+    if (!is_mac) return error.Unsupported;
+    var px: ?[*]u8 = null;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var stride: c_int = 0;
+    switch (c.hs_load_image(path.ptr, &px, &w, &h, &stride)) {
+        OK => {},
+        NOT_FOUND => return error.NotFound,
+        else => return error.Failed,
+    }
+    const p = px orelse return error.Failed;
+    const wu: u32 = @intCast(w);
+    const hu: u32 = @intCast(h);
+    const su: u32 = @intCast(stride);
+    return .{ .frame = .{ .px = p[0 .. @as(usize, su) * hu], .w = wu, .h = hu, .stride = su }, .pixel_scale = 1, .raw = p };
 }
 
 /// Runs the source until `cb` returns 1, the timeout passes, or the source goes away.
@@ -262,6 +345,90 @@ test "ocr_synthetic" {
     lines.clearRetainingCapacity();
     try ocr(testing.allocator, f, .{ .x = 0, .y = 0, .w = 100, .h = 40 }, false, &lines);
     try testing.expectEqual(@as(usize, 0), lines.items.len);
+}
+
+/// A made-up invoice as a picture (640x210): "Invoice 4821", "Total due:
+/// 40.00", "Pay by 14 January".
+const invoice_png = @embedFile("testdata/invoice.png");
+
+test "a_png_file_is_loaded_and_its_text_read_on_linux_and_windows" {
+    if (!is_linux and !is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    process = .{ .io = io, .environ = testing.environ };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "invoice.png", .data = invoice_png });
+    try tmp.dir.writeFile(io, .{ .sub_path = "words.png", .data = "plain words, not a picture" });
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/invoice.png", .{dir}, 0);
+    defer testing.allocator.free(path);
+    var img = try loadImage(path);
+    defer img.deinit();
+    try testing.expectEqual(640, img.frame.w);
+    try testing.expectEqual(210, img.frame.h);
+    // white paper, black letters: the corner is white (BGRA)
+    try testing.expectEqualSlices(u8, &.{ 255, 255, 255 }, img.frame.px[0..3]);
+    const missing = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/missing.png", .{dir}, 0);
+    defer testing.allocator.free(missing);
+    try testing.expectError(error.NotFound, loadImage(missing));
+    const words = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/words.png", .{dir}, 0);
+    defer testing.allocator.free(words);
+    try testing.expectError(error.Failed, loadImage(words));
+    // the text, where tesseract is installed (Windows's own recognition
+    // has its test in windows/ocr.zig)
+    if (is_windows or fileGap() != null) return;
+    var lines: std.ArrayList(watch.TextLine) = .empty;
+    defer {
+        for (lines.items) |l| testing.allocator.free(l.text);
+        lines.deinit(testing.allocator);
+    }
+    try ocr(testing.allocator, img.frame, img.frame.full(), false, &lines);
+    var found = false;
+    for (lines.items) |l| {
+        if (std.ascii.findIgnoreCase(l.text, "Invoice 4821") != null) found = true;
+    }
+    if (!found) for (lines.items) |l| std.debug.print("read: \"{s}\"\n", .{l.text});
+    try testing.expect(found);
+}
+
+test "an_image_file_is_loaded_and_its_text_read" {
+    if (!is_mac) return error.SkipZigTest;
+    const io = testing.io;
+    const w: u32 = 1200;
+    const h: u32 = 300;
+    const raw = c.hs_test_render_text(ci(w), ci(h), "Invoice 4821") orelse return error.TestUnexpectedResult;
+    defer c.hs_free(raw);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/scan.png", .{dir}, 0);
+    defer testing.allocator.free(path);
+    _ = try writePng(io, path, .{ .px = raw[0 .. w * h * 4], .w = w, .h = h, .stride = w * 4 }, .{ .x = 0, .y = 0, .w = w, .h = h }, 0);
+    var img = try loadImage(path);
+    defer img.deinit();
+    try testing.expectEqual(w, img.frame.w);
+    try testing.expectEqual(h, img.frame.h);
+    var lines: std.ArrayList(watch.TextLine) = .empty;
+    defer {
+        for (lines.items) |l| testing.allocator.free(l.text);
+        lines.deinit(testing.allocator);
+    }
+    try ocr(testing.allocator, img.frame, img.frame.full(), true, &lines);
+    var found = false;
+    for (lines.items) |l| {
+        if (std.ascii.findIgnoreCase(l.text, "Invoice 4821") != null) found = true;
+    }
+    try testing.expect(found);
+    // no such file, and a file that is no image
+    const missing = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/missing.png", .{dir}, 0);
+    defer testing.allocator.free(missing);
+    try testing.expectError(error.NotFound, loadImage(missing));
+    try tmp.dir.writeFile(io, .{ .sub_path = "words.png", .data = "plain words, not a picture" });
+    const words = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/words.png", .{dir}, 0);
+    defer testing.allocator.free(words);
+    try testing.expectError(error.Failed, loadImage(words));
 }
 
 test "host_app_found_from_a_terminal" {

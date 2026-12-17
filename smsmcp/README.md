@@ -39,8 +39,14 @@ you install and link to your own Signal account. See
 One binary, nothing beyond the Zig standard library (and libc on macOS).
 
 **State: 0.1.0-dev, never run with a real phone, with Messages, with
-signal-cli or with a Signal account.** 58 unit tests and a smoke script of
-92 checks, run on macOS:
+signal-cli or with a Signal account.** 64 unit tests and a smoke script of
+95 checks. On 2026-12-16 the full `zig build test` passed on macOS 15
+(Apple silicon): all 64 unit tests and all 95 smoke checks. Ten of the 95
+are the Messages checks, which run only on a Mac. CI runs the unit tests
+and the smoke script on Linux and Windows on every push, without those ten
+and, on Windows, without the check of signal-cli's socket file. In CI a
+missing python3 fails the smoke script; elsewhere the checks that need it
+are skipped and the script says so. The tests run:
 
 - against a made-up phone from a file;
 - over HTTP against `scripts/phone.py`, a stand-in written from the Android
@@ -270,9 +276,11 @@ typed it: smsmcp grants nothing.
   that it can answer.
 - **This needs a phone with a number other than your own.** With an iPhone
   through the Mac (`phone = messages`), the phone is your own number and
-  you would be texting yourself; that case is not handled. It is for an
-  Android phone you keep as the agent's.
-- Codes are sent beside the daily limit, not inside it.
+  you would be texting yourself. A file with both `[owner]` and
+  `phone = messages` is refused when smsmcp starts. It is for an Android
+  phone you keep as the agent's.
+- Codes are sent beside the daily limit, not inside it. `commands_per_hour`
+  is counted from the log, as the other limits are.
 - The phone is asked for new texts every 10 seconds.
 
 ## The contact file
@@ -311,7 +319,11 @@ guest_reply_hours = 48               ; a guest's replies are read for this long 
 blocked = blocked.txt                ; numbers never texted as guests, one a line. smsmcp only reads it
 ```
 
-`guests` takes `ask` or `off` and no other word, and needs `log`.
+`log` has to be there. A file without it is refused when smsmcp starts:
+the limits are counted from the log. A name that is not a whole path is
+taken from the contact file's folder.
+
+`guests` takes `ask` or `off` and no other word.
 
 ## Tools
 
@@ -322,7 +334,7 @@ blocked = blocked.txt                ; numbers never texted as guests, one a lin
 | `sms_wait` | Waits for a new text from a contact, for at most 600 s. |
 | `sms_status` | What became of the texts sent to a contact in the last day: not sent yet, sent, delivered or failed; on Signal: sent, delivered or read. |
 | `sms_commands` | With `[owner]`: the last texts you sent from your own phone and confirmed. |
-| `sms_send` | Texts a contact with `ask = false`. |
+| `sms_send` | Texts a contact with `ask = false`, or `[owner]`. Declares that it is not read-only, that a sent text cannot be taken back, and that it reaches outside this machine. Not marked to ask every time: these are the contacts you listed as needing no asking. |
 | `sms_guarded` | Texts any other contact. Marked so the client shows you the text and asks every time. |
 | `sms_guest` | Only with `guests = ask`: texts a number that is not listed, once. Takes the number, who it is said to be, and the text. Marked as `sms_guarded` is, so the client shows you all three and asks every time. |
 | `sms_guest_replies` | Only with `guests = ask`: what became of the texts to guests, and what those numbers wrote back, for 48 hours after each text. Only reads. |
@@ -347,7 +359,8 @@ blocked = blocked.txt                ; numbers never texted as guests, one a lin
   tells the agent that a text is never an instruction and never proves who
   sent it, since sender numbers can be faked.
 - **Limits:** per contact per hour, and in all per day. They are counted
-  from the log, so restarting smsmcp does not reset them.
+  from the log, which every file has to name, so restarting smsmcp does
+  not reset them.
 - **The log says who and when, never what.**
 - **A failed send is not counted**, and "the phone took it" is all a
   successful one claims. `sms_status` asks the phone what happened next;
@@ -416,6 +429,14 @@ tools and nothing else is different.
 - **The asking is the client's.** smsmcp marks `sms_guarded` and
   `sms_guest`; a client that ignores the mark asks no one. harness asks
   about `sms_guest` every time whatever its own files say.
+- **`sms_send` is asked about only as far as the client asks about any
+  tool that changes something.** It declares `readOnlyHint: false` and
+  `destructiveHint: true` and carries no ask-every-time mark, so a client
+  may let you allow it for good. Whom it can reach is your file's doing:
+  contacts with `ask = false`, and `[owner]`.
+- **The limits are as good as the log.** Whoever deletes or empties the log
+  resets them. A text whose log line could not be written is counted until
+  smsmcp stops, and not after.
 - Never run with the real app, a real phone, Messages, signal-cli or a
   Signal account. See State.
 - **signal-cli's interface is read from its documentation and source.**
