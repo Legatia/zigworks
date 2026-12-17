@@ -76,7 +76,7 @@ fn formatLine(w: *Io.Writer, now: i64, name: []const u8, l: Line) !void {
     }
     if (l.reason) |r| {
         try w.writeAll(",\"reason\":");
-        try gate.jsonString(w, if (r.len > 600) r[0..600] else r);
+        try gate.jsonString(w, gate.cut(r, 600));
     }
     try w.writeAll("}\n");
 }
@@ -84,10 +84,11 @@ fn formatLine(w: *Io.Writer, now: i64, name: []const u8, l: Line) !void {
 fn logLine(ctx: Ctx, name: []const u8, l: Line) !void {
     var lg = try gate.Log.open(ctx.io, ctx.log_path);
     defer lg.close(ctx.io);
-    var buf: [2048]u8 = undefined;
-    var w: Io.Writer = .fixed(&buf);
-    try formatLine(&w, ctx.now, name, l);
-    try lg.writeBytes(ctx.io, w.buffered());
+    // as long as the line is: escaped, a reason is up to six times its length
+    var w: Io.Writer.Allocating = .init(ctx.gpa);
+    defer w.deinit();
+    try formatLine(&w.writer, ctx.now, name, l);
+    try lg.writeBytes(ctx.io, w.written());
 }
 
 /// The wallet's signatures today (UTC), from the log.
@@ -96,7 +97,8 @@ pub fn countSigned(ctx: Ctx, a: Allocator, name: []const u8) !u32 {
     const day = gate.isoTime(&tb, ctx.now)[0..10];
     const head = try std.fmt.allocPrint(a, "{{\"time\":\"{s}T", .{day});
     const mark = try std.fmt.allocPrint(a, "\"wallet\":\"{s}\",\"action\":\"sign\",\"result\":\"signed\"", .{name});
-    var f = Io.Dir.cwd().openFile(ctx.io, ctx.log_path, .{}) catch |e| switch (e) {
+    // shared: no writer adds a line while it is read
+    var f = Io.Dir.cwd().openFile(ctx.io, ctx.log_path, .{ .lock = .shared }) catch |e| switch (e) {
         error.FileNotFound => return 0,
         else => return e,
     };
@@ -163,6 +165,19 @@ pub fn remove(ctx: Ctx, a: Allocator, name: []const u8) !bool {
     return true;
 }
 
+fn lockSigning(ctx: Ctx) !Io.File {
+    if (std.fs.path.dirname(ctx.log_path)) |d| try Io.Dir.cwd().createDirPath(ctx.io, d);
+    const p = try std.fmt.allocPrint(ctx.gpa, "{s}.sign-lock", .{ctx.log_path});
+    defer ctx.gpa.free(p);
+    return Io.Dir.cwd().createFile(ctx.io, p, .{ .truncate = false, .lock = .exclusive, .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
+}
+
+/// A refusal said before anything was read: logged, then answered.
+pub fn refusedLogged(ctx: Ctx, a: Allocator, name: []const u8, why: []const u8) !Signed {
+    logLine(ctx, name, .{ .action = "sign", .result = "refused", .reason = why }) catch {};
+    return .{ .ok = false, .answer = try wallet.signreq.refusedAnswer(a, why) };
+}
+
 pub const Signed = struct {
     ok: bool,
     /// The answer for standard output (signreq.zig).
@@ -175,6 +190,12 @@ pub const Signed = struct {
 /// log. The key is read only after the request has passed every check
 /// that needs no key.
 pub fn sign(ctx: Ctx, a: Allocator, rule: ?rules.Wallet, name: []const u8, request: []const u8) !Signed {
+    // One sign at a time per log, from counting the day's signatures to
+    // the line of this one: otherwise two at once could both pass per_day.
+    // The lock is a file beside the log, so the gateway's lines aren't
+    // held up while a transaction is checked.
+    var held = lockSigning(ctx) catch |e| return refusedLogged(ctx, a, name, try std.fmt.allocPrint(a, "the log's lock can't be taken ({s}): nothing is signed without it", .{@errorName(e)}));
+    defer held.close(ctx.io);
     var why: []const u8 = "";
     const outcome = signChecked(ctx, a, rule, name, request, &why) catch |e| switch (e) {
         error.Refused => null,
@@ -511,4 +532,45 @@ test "the_key_is_in_no_answer_and_no_log_line" {
     // the address is there
     var ab: [Pubkey.max_text]u8 = undefined;
     try expectIn(seen.items, w.toBase58(&ab));
+}
+
+test "a_reason_is_cut_at_a_characters_boundary_and_the_line_is_kept" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    var why: std.ArrayList(u8) = .empty;
+    // control bytes, escaped six times longer, then a character cut by the limit
+    for (0..599) |_| try why.append(a, 1);
+    for (0..700) |_| try why.appendSlice(a, "\xc3\xa9");
+    try logLine(fx.ctx, "yield", .{ .action = "sign", .result = "refused", .reason = why.items });
+    const log = try fx.logText();
+    try tt.expectEqual(@as(usize, 1), std.mem.count(u8, log, "\n"));
+    try tt.expect(std.unicode.utf8ValidateSlice(log));
+}
+
+const Racer = struct {
+    fn go(fx: *Fx, r: rules.Wallet, req: []const u8, ok: *std.atomic.Value(u32)) void {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const out = sign(fx.ctx, arena.allocator(), r, "yield", req) catch return;
+        if (out.ok) _ = ok.fetchAdd(1, .monotonic);
+    }
+};
+
+test "signs_at_the_same_moment_keep_to_per_day" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    var r = fx.rule;
+    r.per_day = 1;
+    const req = try fx.request(w, .{ .kind = .klend_deposit, .wallet = w });
+    var ok: std.atomic.Value(u32) = .init(0);
+    var threads: [6]std.Thread = undefined;
+    for (&threads) |*th| th.* = try std.Thread.spawn(.{}, Racer.go, .{ &fx, r, req, &ok });
+    for (threads) |th| th.join();
+    try tt.expectEqual(@as(u32, 1), ok.load(.monotonic));
+    try tt.expectEqual(@as(u32, 1), try countSigned(fx.ctx, a, "yield"));
 }

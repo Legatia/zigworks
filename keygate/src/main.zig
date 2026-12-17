@@ -602,9 +602,9 @@ fn walletSign(app: *App, name: []const u8) !Exit {
         try buf.appendSlice(app.arena, chunk[0..got]);
     }
     const answer = blk: {
-        if (too_long) break :blk wallets.Signed{ .ok = false, .answer = try signreq.refusedAnswer(app.arena, "the request is longer than a transaction's request can be") };
+        if (too_long) break :blk try wallets.refusedLogged(try app.walletCtx(), app.arena, name, "the request is longer than a transaction's request can be");
         const rule: ?rules.Wallet = switch (try app.readRulesAt((try app.walletWhere()).rules, true)) {
-            .err => |e| break :blk wallets.Signed{ .ok = false, .answer = try signreq.refusedAnswer(app.arena, try std.fmt.allocPrint(app.arena, "keygate's rules: {s}", .{e})) },
+            .err => |e| break :blk try wallets.refusedLogged(try app.walletCtx(), app.arena, name, try std.fmt.allocPrint(app.arena, "keygate's rules: {s}", .{e})),
             .ok => |rs| for (rs.wallets) |w| {
                 if (eql(w.name, name)) break w;
             } else null,

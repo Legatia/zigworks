@@ -117,16 +117,23 @@ fn methodHasBody(m: []const u8) bool {
     return std.mem.eql(u8, m, "POST") or std.mem.eql(u8, m, "PUT") or std.mem.eql(u8, m, "PATCH");
 }
 
-/// One JSON line per request, appended to a file.
+/// One JSON line per request, added at the end of a file. Every writer
+/// (the gateway, `run`, the wallet commands; several processes at once)
+/// takes an exclusive lock on the file (flock, LockFileEx) and writes at
+/// its length as it is then, so no line is written over another.
 pub const Log = struct {
     file: Io.File,
-    offset: u64,
     mutex: Io.Mutex = .init,
+
+    /// The longest line: every field is cut (at a character's boundary)
+    /// so that, escaped, a line fits.
+    pub const max_line = 8192;
+    const max_field = 512;
 
     pub fn open(io: Io, path: []const u8) !Log {
         if (std.fs.path.dirname(path)) |d| try Io.Dir.cwd().createDirPath(io, d);
-        const f = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
-        return .{ .file = f, .offset = try f.length(io) };
+        const f = try Io.Dir.cwd().createFile(io, path, .{ .read = true, .truncate = false, .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
+        return .{ .file = f };
     }
 
     pub fn close(l: *Log, io: Io) void {
@@ -145,42 +152,49 @@ pub const Log = struct {
     };
 
     pub fn write(l: *Log, io: Io, line: Line) void {
-        var buf: [4096]u8 = undefined;
+        var buf: [max_line]u8 = undefined;
         var w: Io.Writer = .fixed(&buf);
         format(&w, line) catch return;
-        l.mutex.lockUncancelable(io);
-        defer l.mutex.unlock(io);
-        l.file.writePositionalAll(io, w.buffered(), l.offset) catch return;
-        l.offset += w.buffered().len;
+        l.writeBytes(io, w.buffered()) catch return;
     }
 
-    /// One line made elsewhere (a wallet's), ending in a newline.
+    /// One line, ending in a newline, added at the file's end.
     pub fn writeBytes(l: *Log, io: Io, bytes: []const u8) !void {
         l.mutex.lockUncancelable(io);
         defer l.mutex.unlock(io);
-        try l.file.writePositionalAll(io, bytes, l.offset);
-        l.offset += bytes.len;
+        try l.file.lock(io, .exclusive);
+        defer l.file.unlock(io);
+        try l.file.writePositionalAll(io, bytes, try l.file.length(io));
     }
 
     pub fn format(w: *Io.Writer, line: Line) !void {
         var tb: [20]u8 = undefined;
         try w.print("{{\"time\":\"{s}\",\"secret\":", .{isoTime(&tb, line.time)});
-        try jsonString(w, line.secret);
+        try jsonString(w, cut(line.secret, 128));
         try w.writeAll(",\"method\":");
-        try jsonString(w, line.method);
+        try jsonString(w, cut(line.method, 32));
         try w.writeAll(",\"path\":");
-        try jsonString(w, if (line.path.len > 512) line.path[0..512] else line.path);
+        try jsonString(w, cut(line.path, max_field));
         try w.writeAll(",\"result\":");
-        try jsonString(w, line.result);
+        try jsonString(w, cut(line.result, 32));
         if (line.reason) |r| {
             try w.writeAll(",\"reason\":");
-            try jsonString(w, r);
+            try jsonString(w, cut(r, max_field));
         }
         if (line.status) |s| try w.print(",\"status\":{d}", .{s});
         if (line.masked > 0) try w.print(",\"masked\":{d}", .{line.masked});
         try w.writeAll("}\n");
     }
 };
+
+/// `s`, at most `n` bytes, never ending inside a UTF-8 character.
+pub fn cut(s: []const u8, n: usize) []const u8 {
+    if (s.len <= n) return s;
+    var end = n;
+    // back over continuation bytes (10xxxxxx) to the character's start
+    while (end > 0 and s[end] & 0xc0 == 0x80) end -= 1;
+    return s[0..end];
+}
 
 pub fn jsonString(w: *Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
@@ -521,6 +535,48 @@ test "log lines are JSON and hold no value" {
     var w: Io.Writer = .fixed(&buf);
     try Log.format(&w, .{ .time = 1796083200, .secret = "gh", .method = "GET", .path = "/a\"b", .result = "denied", .reason = "no", .status = 403 });
     try t.expectEqualStrings("{\"time\":\"2026-12-01T00:00:00Z\",\"secret\":\"gh\",\"method\":\"GET\",\"path\":\"/a\\\"b\",\"result\":\"denied\",\"reason\":\"no\",\"status\":403}\n", w.buffered());
+}
+
+test "two logs open on one file add lines and never write over each other" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const p = try std.fs.path.join(t.allocator, &.{ dir, "log.jsonl" });
+    defer t.allocator.free(p);
+    // the gateway's, open for its whole run, and a wallet's, beside it
+    var a = try Log.open(t.io, p);
+    defer a.close(t.io);
+    a.write(t.io, .{ .time = 0, .secret = "one", .method = "GET", .path = "/", .result = "allowed" });
+    var b = try Log.open(t.io, p);
+    try b.writeBytes(t.io, "{\"two\":2}\n");
+    b.close(t.io);
+    a.write(t.io, .{ .time = 0, .secret = "three", .method = "GET", .path = "/", .result = "allowed" });
+    const text = try tmp.dir.readFileAlloc(t.io, "log.jsonl", t.allocator, .limited(1 << 16));
+    defer t.allocator.free(text);
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, text, "\n"));
+    for ([_][]const u8{ "\"one\"", "\"two\"", "\"three\"" }) |x| try t.expect(std.mem.indexOf(u8, text, x) != null);
+}
+
+test "a long path or reason is cut at a character's boundary and the line is kept" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const p = try std.fs.path.join(t.allocator, &.{ dir, "log.jsonl" });
+    defer t.allocator.free(p);
+    var l = try Log.open(t.io, p);
+    defer l.close(t.io);
+    const e2: [1024]u8 = @splat(0xc3); // with 0xa9 between: "é" again and again
+    var path: [1025]u8 = undefined;
+    path[0] = 'x';
+    for (e2, 0..) |c, i| path[1 + i] = if (i % 2 == 0) c else 0xa9;
+    const ctl: [4000]u8 = @splat(1);
+    l.write(t.io, .{ .time = 0, .secret = "s", .method = "GET", .path = &path, .result = "denied", .reason = &ctl });
+    const text = try tmp.dir.readFileAlloc(t.io, "log.jsonl", t.allocator, .limited(1 << 20));
+    defer t.allocator.free(text);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\n"));
+    try t.expect(std.unicode.utf8ValidateSlice(text));
 }
 
 test "isoTime" {

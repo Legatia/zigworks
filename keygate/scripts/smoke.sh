@@ -216,6 +216,10 @@ says "wallet sign: per_day says so" "$W/day.out" "per_day: 3 signatures today"
 KEYGATE_RULES="$W/rules" "$KG" wallet sign yield < "$W/req.json" > "$W/nosec.out" 2>&1; code "wallet sign without a [wallet:yield] section fails" $? 1
 says "wallet sign without a section says so" "$W/nosec.out" "no [wallet:yield] section"
 echo 'not json' | "$KG" wallet sign yield > "$W/junk.out" 2>&1; code "wallet sign refuses what isn't a request" $? 1
+printf '[wallet:yield]\nchain = bitcoin\n' > "$W/rules.broken"; chmod 600 "$W/rules.broken"
+KEYGATE_RULES="$W/rules.broken" "$KG" wallet sign yield < "$W/req.json" > "$W/broken.out" 2>&1; code "wallet sign with rules that don't read fails" $? 1
+says "wallet sign says what is wrong with the rules" "$W/broken.out" "keygate's rules: "
+grep -q '"action":"sign","result":"refused","reason":"keygate'"'"'s rules: ' "$W/log.jsonl" && ok "a rules file that doesn't read is logged" || bad "a rules file that doesn't read is logged"
 
 "$KG" wallet export yield < /dev/null > "$W/export.out" 2> "$W/export.err"; code "wallet export refused away from a terminal" $? 1
 says "wallet export says it needs a terminal" "$W/export.err" "only at a terminal"
