@@ -6,10 +6,10 @@ const Io = std.Io;
 const build_options = @import("build_options");
 const config = @import("config.zig");
 const kamino = @import("kamino.zig");
-const rpc = @import("rpc.zig");
+const rpc = @import("wallet").rpc;
 const run = @import("run.zig");
 const server = @import("server.zig");
-const jv = @import("jv.zig");
+const jv = @import("wallet").jv;
 
 const usage =
     \\usage: yieldmcp FILE                serve MCP on stdin and stdout (what an agent starts)
@@ -135,13 +135,7 @@ fn fail(io: Io, msg: []const u8, code: u8) u8 {
 }
 
 test {
-    _ = @import("jv.zig");
     _ = @import("ini.zig");
-    _ = @import("http.zig");
-    _ = @import("sock.zig");
-    _ = @import("solana.zig");
-    _ = @import("verify.zig");
-    _ = @import("rpc.zig");
     _ = @import("config.zig");
     _ = @import("kamino.zig");
     _ = @import("alloc.zig");

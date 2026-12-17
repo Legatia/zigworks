@@ -10,8 +10,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const http = @import("http.zig");
-const jv = @import("jv.zig");
+const http = @import("wallet").http;
+const jv = @import("wallet").jv;
 const alloc = @import("alloc.zig");
 const config = @import("config.zig");
 

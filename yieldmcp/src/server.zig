@@ -11,7 +11,7 @@ const build_options = @import("build_options");
 const run = @import("run.zig");
 const alloc = @import("alloc.zig");
 const kamino = @import("kamino.zig");
-const jv = @import("jv.zig");
+const jv = @import("wallet").jv;
 
 const versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
 

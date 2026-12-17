@@ -16,7 +16,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const jv = @import("jv.zig");
+const jv = @import("wallet").jv;
 const alloc = @import("alloc.zig");
 
 pub const Kind = enum {

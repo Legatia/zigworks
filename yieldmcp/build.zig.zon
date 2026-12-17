@@ -3,6 +3,11 @@
     .version = "0.1.0-dev",
     .fingerprint = 0x2676293e12862779,
     .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // keygate holds the wallet's key; its wallet module is the checking
+        // code both programs run
+        .keygate = .{ .path = "../keygate" },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

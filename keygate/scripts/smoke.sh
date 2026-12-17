@@ -5,6 +5,7 @@
 set -u
 KG=$1
 ECHO=$2
+STANDIN=$3
 W=$(mktemp -d)
 n_ok=0
 n_bad=0
@@ -16,6 +17,7 @@ says() { if grep -q -F -e "$3" "$2"; then ok "$1"; else bad "$1: $(cat "$2")"; f
 cleanup() {
   [ -n "${SERVE_PID:-}" ] && kill "$SERVE_PID" 2>/dev/null
   [ -n "${ECHO_PORT:-}" ] && curl -s "http://127.0.0.1:$ECHO_PORT/quit" >/dev/null 2>&1
+  [ -n "${STANDIN_PID:-}" ] && kill "$STANDIN_PID" 2>/dev/null
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -162,6 +164,77 @@ grep -q -e "$VALUE" -e "$TOKEN" "$W/log.jsonl" && bad "log holds neither value n
 
 grep -q '"method":"RUN","path":"sh","result":"allowed","status":3' "$W/log.jsonl" && ok "run logged with its exit code" || bad "run logged with its exit code"
 grep -q '"result":"failed","reason":"the service answered compressed' "$W/log.jsonl" && ok "refused answer logged" || bad "refused answer logged"
+
+
+# ---- wallets: a key keygate makes and signs with; a stand-in Solana RPC ----
+"$STANDIN" > "$W/standin.port" &
+STANDIN_PID=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$W/standin.port" ] && break; sleep 0.2; done
+SP=$(tr -d '\r\n' < "$W/standin.port")
+cat "$W/rules" > "$W/rules.wallet"
+cat >> "$W/rules.wallet" <<RULES
+
+[wallet:yield]
+chain = solana
+rpc = http://127.0.0.1:$SP/rpc
+per_day = 3
+RULES
+chmod 600 "$W/rules.wallet"
+printf '[wallet:yield]\nchain = solana\nrpc = http://127.0.0.1:%s/rpc\n' "$SP" > "$W/rules.wonly"; chmod 600 "$W/rules.wonly"
+export KEYGATE_RULES="$W/rules.wallet"
+
+"$KG" wallet > /dev/null 2>&1; code "wallet without a command: usage" $? 2
+"$KG" wallet new 'Bad Name' > /dev/null 2> "$W/err"; code "wallet new refuses a name the rules wouldn't take" $? 2
+"$KG" wallet address yield > /dev/null 2> "$W/err"; code "wallet address before new fails" $? 1
+says "wallet address before new says what to run" "$W/err" "keygate wallet new yield"
+"$KG" wallet new yield > "$W/new.out" 2> "$W/new.err"; code "wallet new" $? 0
+ADDR=$(tr -d '\r\n' < "$W/new.out")
+case "$ADDR" in *[!1-9A-HJ-NP-Za-km-z]* | "") bad "wallet new prints the address only: $ADDR" ;; *) [ ${#ADDR} -ge 32 ] && [ ${#ADDR} -le 44 ] && ok "wallet new prints the address only" || bad "wallet new prints the address only: $ADDR" ;; esac
+"$KG" wallet new yield > /dev/null 2> "$W/err"; code "wallet new a second time fails" $? 1
+says "wallet new a second time says one is stored" "$W/err" "a key is stored for wallet yield already"
+[ "$("$KG" wallet address yield | tr -d '\r')" = "$ADDR" ] && ok "wallet address" || bad "wallet address"
+"$KG" list > "$W/list.out" 2>&1; code "list with a wallet section" $? 0
+grep -q "^wallet:yield  solana  $ADDR\$" "$W/list.out" && ok "list shows the wallet and its address" || bad "list shows the wallet and its address: $(cat "$W/list.out")"
+printf 'some_value_0123456789\n' | "$KG" add wallet-yield --stdin 2> "$W/err"; code "add refuses a wallet's store name" $? 2
+"$KG" rm wallet-yield 2> "$W/err"; code "rm refuses a wallet's store name" $? 2
+[ "$("$KG" wallet address yield | tr -d '\r')" = "$ADDR" ] && ok "the wallet's key is still there" || bad "the wallet's key is still there"
+
+tx() { curl -s "http://127.0.0.1:$SP/tx?kind=$1&wallet=$ADDR${2:+&fault=$2}"; }
+tx klend_deposit > "$W/req.json"
+"$KG" wallet sign yield < "$W/req.json" > "$W/sign.out" 2> "$W/sign.err"; code "wallet sign: a lending deposit is signed" $? 0
+says "wallet sign answers the signature and the transaction" "$W/sign.out" '"ok":true,"signature":"'
+tx kvault_withdraw > "$W/req2.json"
+"$KG" wallet sign yield < "$W/req2.json" > "$W/sign2.out" 2>&1; code "wallet sign: a vault withdrawal is signed" $? 0
+for f in token_transfer second_signer other_market cu_price sim_more foreign_table; do
+  tx klend_deposit "$f" > "$W/bad.json"
+  "$KG" wallet sign yield < "$W/bad.json" > "$W/bad-$f.out" 2>&1; code "wallet sign refuses a bad transaction ($f)" $? 1
+  says "wallet sign says why it refused ($f)" "$W/bad-$f.out" '"ok":false,"why":"'
+done
+"$KG" wallet sign yield < "$W/req.json" > /dev/null 2>&1; code "wallet sign: a third signature today" $? 0
+"$KG" wallet sign yield < "$W/req.json" > "$W/day.out" 2>&1; code "wallet sign: per_day refuses a fourth" $? 1
+says "wallet sign: per_day says so" "$W/day.out" "per_day: 3 signatures today"
+KEYGATE_RULES="$W/rules" "$KG" wallet sign yield < "$W/req.json" > "$W/nosec.out" 2>&1; code "wallet sign without a [wallet:yield] section fails" $? 1
+says "wallet sign without a section says so" "$W/nosec.out" "no [wallet:yield] section"
+echo 'not json' | "$KG" wallet sign yield > "$W/junk.out" 2>&1; code "wallet sign refuses what isn't a request" $? 1
+
+"$KG" wallet export yield < /dev/null > "$W/export.out" 2> "$W/export.err"; code "wallet export refused away from a terminal" $? 1
+says "wallet export says it needs a terminal" "$W/export.err" "only at a terminal"
+[ -s "$W/export.out" ] && bad "wallet export printed nothing" || ok "wallet export printed nothing"
+"$KG" wallet remove yield < /dev/null > /dev/null 2> "$W/remove.err"; code "wallet remove refused away from a terminal" $? 1
+says "wallet remove says it needs a terminal" "$W/remove.err" "only at a terminal"
+[ "$("$KG" wallet address yield | tr -d '\r')" = "$ADDR" ] && ok "after a refused remove the key is still there" || bad "after a refused remove the key is still there"
+
+KEYGATE_RULES="$W/rules.wonly" "$KG" serve --port 0 > /dev/null 2> "$W/err"; code "serve with wallets only fails" $? 1
+says "serve with wallets only says why" "$W/err" "names no API keys to serve"
+KEYGATE_RULES="$W/rules.wonly" "$KG" list > "$W/list2.out" 2>&1; code "list with wallets only" $? 0
+
+grep -q '"wallet":"yield","action":"new","address":"'"$ADDR"'"' "$W/log.jsonl" && ok "wallet new logged" || bad "wallet new logged"
+[ "$(grep -c '"wallet":"yield","action":"sign","result":"signed"' "$W/log.jsonl")" -eq 3 ] && ok "three signatures logged" || bad "three signatures logged"
+[ "$(grep -c '"wallet":"yield","action":"sign","result":"refused"' "$W/log.jsonl")" -ge 8 ] && ok "refusals logged with why" || bad "refusals logged with why"
+SEEDHEX=$(od -An -tx1 "$W/store/wallet-yield" | tr -d ' \n')
+[ ${#SEEDHEX} -eq 64 ] && ok "the store keeps a 32-byte key" || bad "the store keeps a 32-byte key: ${#SEEDHEX}"
+if cat "$W"/*.out "$W"/*.err "$W/log.jsonl" | tr -d '\n' | grep -q -i -e "${SEEDHEX%????????????????????????????????????????}"; then bad "the key is in no output and no log line"; else ok "the key is in no output and no log line"; fi
+export KEYGATE_RULES="$W/rules"
 
 "$KG" rm > /dev/null 2> "$W/err"; code "rm without a name: usage" $? 2
 "$KG" rm ../rules 2> "$W/err"; code "rm refuses a name that is a path" $? 2

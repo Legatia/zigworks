@@ -9,7 +9,23 @@
 //!     env = GITHUB_TOKEN
 //!
 //! Nothing is allowed that no `allow` line names.
+//!
+//! A wallet keygate holds (`keygate wallet new NAME`) has a section of its
+//! own, which says what `keygate wallet sign NAME` may sign:
+//!
+//!     [wallet:yield]
+//!     chain = solana
+//!     rpc = https://api.mainnet-beta.solana.com
+//!     markets = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF
+//!     vaults = any
+//!     mints = any
+//!     max_cu_price = 1000000
+//!     rent_cap = 20000000
+//!     per_day = 8
+//!     expires = 2027-06-30
 const std = @import("std");
+const Pubkey = @import("wallet").solana.Pubkey;
+const wallet_rpc = @import("wallet").rpc;
 
 pub const Upstream = struct {
     https: bool,
@@ -77,16 +93,73 @@ pub fn cleanPath(target: []const u8) ?[]const u8 {
     return path;
 }
 
+/// Kamino's main lending market: what a wallet's `markets` is by default.
+pub const main_market = Pubkey.comptimeParse("7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF");
+
+/// A wallet's key is stored as "wallet-NAME", whose length the store's
+/// names bound.
+pub const wallet_prefix = "wallet-";
+pub const max_wallet_name = 64 - wallet_prefix.len;
+
+pub const Wallet = struct {
+    name: []const u8,
+    /// The RPC lookup tables are read from and transactions simulated on.
+    rpc: []const u8,
+    /// Kamino lending markets deposits and withdrawals may be made in;
+    /// null: any.
+    markets: ?[]const Pubkey,
+    /// Kamino Earn vaults; null: any.
+    vaults: ?[]const Pubkey = null,
+    /// Tokens; null: any.
+    mints: ?[]const Pubkey = null,
+    /// The highest compute-unit price, micro-lamports.
+    max_cu_price: u64 = 1_000_000,
+    /// The most lamports of new-account rent a transaction may pay.
+    rent_cap: u64 = 20_000_000,
+    /// Signatures a UTC day.
+    per_day: u32 = 8,
+    /// Seconds since 1970, UTC; null: never.
+    expires: ?i64 = null,
+
+    /// Whether `list` (null: any) has `k`.
+    pub fn allows(list: ?[]const Pubkey, k: Pubkey) bool {
+        const l = list orelse return true;
+        for (l) |x| if (x.eql(k)) return true;
+        return false;
+    }
+};
+
+pub const Rules = struct {
+    /// The API keys' sections.
+    keys: []const Rule,
+    wallets: []const Wallet,
+};
+
 pub const Result = union(enum) {
-    ok: []const Rule,
+    ok: Rules,
     err: struct { line: usize, msg: []const u8 },
 };
+
+pub fn validWalletName(s: []const u8) bool {
+    return s.len <= max_wallet_name and validName(s);
+}
+
+/// "wallet-NAME": the name a wallet's key has in the store.
+pub fn storeName(buf: *[64]u8, name: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, wallet_prefix ++ "{s}", .{name}) catch unreachable;
+}
+
+/// Whether a store name is a wallet's (an API key's may not be).
+pub fn isWalletStoreName(s: []const u8) bool {
+    return std.mem.startsWith(u8, s, wallet_prefix);
+}
 
 /// Parses a rules file. Results point into `text` and `arena`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Result {
     var rules: std.ArrayList(Rule) = .empty;
+    var wallets: std.ArrayList(Wallet) = .empty;
     var allows: std.ArrayList(Allow) = .empty;
-    var cur: ?Draft = null;
+    var cur: ?union(enum) { key: Draft, wallet: WalletDraft } = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (lines.next()) |raw| {
@@ -94,55 +167,152 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
         const line = std.mem.trim(u8, stripComment(raw), " \t\r");
         if (line.len == 0) continue;
         if (line[0] == '[') {
-            if (cur) |d| {
-                if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } };
-            }
+            if (cur) |c| switch (c) {
+                .key => |d| if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+                .wallet => |d| if (try finishWallet(arena, d, &wallets)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+            };
             if (line[line.len - 1] != ']') return bad(n, "a section is written [name]");
             const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
+            if (std.mem.startsWith(u8, name, "wallet:")) {
+                const w = name["wallet:".len..];
+                if (!validName(w)) return bad(n, "a wallet's name uses a-z, 0-9, - and _");
+                if (w.len > max_wallet_name) return bad(n, "a wallet's name is at most 57 characters");
+                for (wallets.items) |x| if (std.mem.eql(u8, x.name, w)) return bad(n, "this wallet already has a section");
+                cur = .{ .wallet = .{ .name = w, .line = n } };
+                continue;
+            }
             if (!validName(name)) return bad(n, "secret names use a-z, 0-9, - and _");
+            if (isWalletStoreName(name)) return bad(n, "names starting with wallet- are kept for wallets' keys; a wallet's section is [wallet:NAME]");
             for (rules.items) |r| if (std.mem.eql(u8, r.name, name)) return bad(n, "this secret already has a section");
-            cur = .{ .name = name, .line = n };
+            cur = .{ .key = .{ .name = name, .line = n } };
             continue;
         }
-        const d = if (cur) |*d| d else return bad(n, "a line before the first [name]");
+        const c = if (cur) |*c| c else return bad(n, "a line before the first [name]");
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse return bad(n, "expected key = value");
         const key = std.mem.trim(u8, line[0..eq], " \t");
         const val = std.mem.trim(u8, line[eq + 1 ..], " \t");
-        if (std.mem.eql(u8, key, "upstream")) {
-            if (d.upstream != null) return bad(n, "upstream is given twice");
-            d.upstream = parseUpstream(val) orelse return bad(n, "upstream is https://host[:port][/path]; http:// only for this machine");
-        } else if (std.mem.eql(u8, key, "header")) {
-            if (d.header_name != null) return bad(n, "header is given twice");
-            const colon = std.mem.indexOfScalar(u8, val, ':') orelse return bad(n, "header is Name: value with {secret} in it");
-            const hn = std.mem.trim(u8, val[0..colon], " \t");
-            const hv = std.mem.trim(u8, val[colon + 1 ..], " \t");
-            if (!validToken(hn)) return bad(n, "not a header name");
-            if (std.mem.count(u8, hv, "{secret}") != 1) return bad(n, "the header value needs {secret} exactly once");
-            d.header_name = hn;
-            d.header_value = hv;
-        } else if (std.mem.eql(u8, key, "allow")) {
-            const sp = std.mem.indexOfAny(u8, val, " \t") orelse return bad(n, "allow is METHOD /path-prefix");
-            const m = val[0..sp];
-            const p = std.mem.trim(u8, val[sp..], " \t");
-            if (!std.mem.eql(u8, m, "*") and !validMethod(m)) return bad(n, "method is GET, POST, ... or *");
-            if (cleanPath(p) == null or std.mem.indexOfAny(u8, p, "?#") != null) return bad(n, "the path prefix starts with / and has no .., // or encoded / and .");
-            if (d.first_allow == null) d.first_allow = allows.items.len;
-            if (d.first_allow.? + d.allow_count != allows.items.len) return bad(n, "allow lines of one secret go together");
-            try allows.append(arena, .{ .method = if (std.mem.eql(u8, m, "*")) null else m, .prefix = p });
-            d.allow_count += 1;
-        } else if (std.mem.eql(u8, key, "expires")) {
-            if (d.expires != null) return bad(n, "expires is given twice");
-            d.expires = parseTime(val) orelse return bad(n, "expires is YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC)");
-        } else if (std.mem.eql(u8, key, "env")) {
-            if (d.env != null) return bad(n, "env is given twice");
-            if (!validEnv(val)) return bad(n, "env is a variable name: A-Z, 0-9, _");
-            d.env = val;
-        } else return bad(n, "unknown key; known: upstream, header, allow, expires, env");
+        switch (c.*) {
+            .wallet => |*w| if (try walletLine(arena, w, key, val)) |msg| return bad(n, msg),
+            .key => |*d| if (try keyLine(arena, d, &allows, key, val)) |msg| return bad(n, msg),
+        }
     }
-    if (cur) |d| {
-        if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } };
+    if (cur) |c| switch (c) {
+        .key => |d| if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+        .wallet => |d| if (try finishWallet(arena, d, &wallets)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+    };
+    return .{ .ok = .{ .keys = try rules.toOwnedSlice(arena), .wallets = try wallets.toOwnedSlice(arena) } };
+}
+
+/// One line of an API key's section; the complaint, or null.
+fn keyLine(arena: std.mem.Allocator, d: *Draft, allows: *std.ArrayList(Allow), key: []const u8, val: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (std.mem.eql(u8, key, "upstream")) {
+        if (d.upstream != null) return "upstream is given twice";
+        d.upstream = parseUpstream(val) orelse return "upstream is https://host[:port][/path]; http:// only for this machine";
+    } else if (std.mem.eql(u8, key, "header")) {
+        if (d.header_name != null) return "header is given twice";
+        const colon = std.mem.indexOfScalar(u8, val, ':') orelse return "header is Name: value with {secret} in it";
+        const hn = std.mem.trim(u8, val[0..colon], " \t");
+        const hv = std.mem.trim(u8, val[colon + 1 ..], " \t");
+        if (!validToken(hn)) return "not a header name";
+        if (std.mem.count(u8, hv, "{secret}") != 1) return "the header value needs {secret} exactly once";
+        d.header_name = hn;
+        d.header_value = hv;
+    } else if (std.mem.eql(u8, key, "allow")) {
+        const sp = std.mem.indexOfAny(u8, val, " \t") orelse return "allow is METHOD /path-prefix";
+        const m = val[0..sp];
+        const p = std.mem.trim(u8, val[sp..], " \t");
+        if (!std.mem.eql(u8, m, "*") and !validMethod(m)) return "method is GET, POST, ... or *";
+        if (cleanPath(p) == null or std.mem.indexOfAny(u8, p, "?#") != null) return "the path prefix starts with / and has no .., // or encoded / and .";
+        if (d.first_allow == null) d.first_allow = allows.items.len;
+        if (d.first_allow.? + d.allow_count != allows.items.len) return "allow lines of one secret go together";
+        try allows.append(arena, .{ .method = if (std.mem.eql(u8, m, "*")) null else m, .prefix = p });
+        d.allow_count += 1;
+    } else if (std.mem.eql(u8, key, "expires")) {
+        if (d.expires != null) return "expires is given twice";
+        d.expires = parseTime(val) orelse return "expires is YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC)";
+    } else if (std.mem.eql(u8, key, "env")) {
+        if (d.env != null) return "env is given twice";
+        if (!validEnv(val)) return "env is a variable name: A-Z, 0-9, _";
+        d.env = val;
+    } else return "unknown key; known: upstream, header, allow, expires, env";
+    return null;
+}
+
+const WalletDraft = struct {
+    name: []const u8,
+    line: usize,
+    chain: bool = false,
+    rpc: ?[]const u8 = null,
+    markets: ?List = null,
+    vaults: ?List = null,
+    mints: ?List = null,
+    max_cu_price: ?u64 = null,
+    rent_cap: ?u64 = null,
+    per_day: ?u32 = null,
+    expires: ?i64 = null,
+
+    /// A list as written: null is `any`.
+    const List = struct { keys: ?[]const Pubkey };
+};
+
+/// One line of a wallet's section; the complaint, or null.
+fn walletLine(arena: std.mem.Allocator, w: *WalletDraft, key: []const u8, val: []const u8) error{OutOfMemory}!?[]const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, key, "chain")) {
+        if (w.chain) return "chain is given twice";
+        if (!eql(u8, val, "solana")) return "chain is solana, the only one keygate signs for";
+        w.chain = true;
+    } else if (eql(u8, key, "rpc")) {
+        if (w.rpc != null) return "rpc is given twice";
+        const split = wallet_rpc.splitUrl(val) orelse return "rpc is https://host[:port][/path][?query]; http:// only for this machine";
+        if (parseUpstream(split.base) == null) return "rpc is https://host[:port][/path][?query]; http:// only for this machine";
+        w.rpc = val;
+    } else if (eql(u8, key, "markets") or eql(u8, key, "vaults") or eql(u8, key, "mints")) {
+        const slot = if (eql(u8, key, "markets")) &w.markets else if (eql(u8, key, "vaults")) &w.vaults else &w.mints;
+        if (slot.* != null) return try std.fmt.allocPrint(arena, "{s} is given twice", .{key});
+        slot.* = (try keyList(arena, val)) orelse return try std.fmt.allocPrint(arena, "{s} is addresses (base58, separated by commas), or any; each once", .{key});
+    } else if (eql(u8, key, "max_cu_price") or eql(u8, key, "rent_cap")) {
+        const slot = if (eql(u8, key, "max_cu_price")) &w.max_cu_price else &w.rent_cap;
+        if (slot.* != null) return try std.fmt.allocPrint(arena, "{s} is given twice", .{key});
+        slot.* = std.fmt.parseInt(u64, val, 10) catch return if (eql(u8, key, "rent_cap")) "rent_cap is a whole number of lamports" else "max_cu_price is a whole number of micro-lamports";
+    } else if (eql(u8, key, "per_day")) {
+        if (w.per_day != null) return "per_day is given twice";
+        w.per_day = std.fmt.parseInt(u32, val, 10) catch return "per_day is a whole number of signatures a day (UTC)";
+    } else if (eql(u8, key, "expires")) {
+        if (w.expires != null) return "expires is given twice";
+        w.expires = parseTime(val) orelse return "expires is YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC)";
+    } else return "unknown key; known in a wallet's section: chain, rpc, markets, vaults, mints, max_cu_price, rent_cap, per_day, expires";
+    return null;
+}
+
+/// "any", or addresses separated by commas, each once; null: neither.
+fn keyList(arena: std.mem.Allocator, val: []const u8) error{OutOfMemory}!?WalletDraft.List {
+    if (std.mem.eql(u8, val, "any")) return .{ .keys = null };
+    var keys: std.ArrayList(Pubkey) = .empty;
+    var it = std.mem.splitScalar(u8, val, ',');
+    while (it.next()) |raw| {
+        const v = std.mem.trim(u8, raw, " \t");
+        const k = Pubkey.parse(v) catch return null;
+        for (keys.items) |x| if (x.eql(k)) return null;
+        try keys.append(arena, k);
     }
-    return .{ .ok = try rules.toOwnedSlice(arena) };
+    if (keys.items.len == 0) return null;
+    return .{ .keys = keys.items };
+}
+
+fn finishWallet(arena: std.mem.Allocator, d: WalletDraft, wallets: *std.ArrayList(Wallet)) !?[]const u8 {
+    if (!d.chain) return "this wallet's chain is missing: chain = solana";
+    const r = d.rpc orelse return "this wallet's rpc is missing: the RPC keygate reads lookup tables from and simulates on";
+    var w: Wallet = .{ .name = d.name, .rpc = r, .markets = &.{main_market} };
+    if (d.markets) |m| w.markets = m.keys;
+    if (d.vaults) |v| w.vaults = v.keys;
+    if (d.mints) |m| w.mints = m.keys;
+    if (d.max_cu_price) |x| w.max_cu_price = x;
+    if (d.rent_cap) |x| w.rent_cap = x;
+    if (d.per_day) |x| w.per_day = x;
+    w.expires = d.expires;
+    try wallets.append(arena, w);
+    return null;
 }
 
 const Draft = struct {
@@ -283,6 +453,118 @@ fn daysFromCivil(y0: i64, m: u8, d: u8) i64 {
 
 const t = std.testing;
 
+// ---- wallets ----
+
+const wallet_sample =
+    \\[github]
+    \\upstream = https://api.github.com
+    \\header = Authorization: Bearer {secret}
+    \\allow = GET /repos/
+    \\
+    \\[wallet:yield]
+    \\chain = solana
+    \\rpc = https://api.mainnet-beta.solana.com
+    \\
+    \\[wallet:all-of-it]
+    \\chain = solana
+    \\rpc = http://127.0.0.1:8899/rpc?x=1
+    \\markets = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF, DxXdAyU3kCjnyggvHmY5nAwg5cRbbmdyX3npfDMjjMek
+    \\vaults = HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E
+    \\mints = EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+    \\max_cu_price = 5000
+    \\rent_cap = 3000000
+    \\per_day = 2
+    \\expires = 2026-12-01
+    \\
+    \\[wallet:open]
+    \\chain = solana
+    \\rpc = https://rpc.example.com
+    \\markets = any
+    \\vaults = any
+    \\mints = any
+;
+
+test "wallet sections are read beside API-key sections, with their defaults" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const r = (try parse(arena.allocator(), wallet_sample)).ok;
+    try t.expectEqual(1, r.keys.len);
+    try t.expectEqualStrings("github", r.keys[0].name);
+    try t.expectEqual(3, r.wallets.len);
+    const y = r.wallets[0];
+    try t.expectEqualStrings("yield", y.name);
+    try t.expectEqualStrings("https://api.mainnet-beta.solana.com", y.rpc);
+    // the main market only, any vault, any mint
+    try t.expectEqual(1, y.markets.?.len);
+    try t.expect(y.markets.?[0].eql(main_market));
+    try t.expect(y.vaults == null and y.mints == null);
+    try t.expectEqual(1_000_000, y.max_cu_price);
+    try t.expectEqual(20_000_000, y.rent_cap);
+    try t.expectEqual(8, y.per_day);
+    try t.expectEqual(null, y.expires);
+    const all = r.wallets[1];
+    try t.expectEqualStrings("all-of-it", all.name);
+    try t.expectEqualStrings("http://127.0.0.1:8899/rpc?x=1", all.rpc);
+    try t.expectEqual(2, all.markets.?.len);
+    try t.expectEqual(1, all.vaults.?.len);
+    try t.expectEqual(1, all.mints.?.len);
+    try t.expectEqual(5000, all.max_cu_price);
+    try t.expectEqual(3_000_000, all.rent_cap);
+    try t.expectEqual(2, all.per_day);
+    try t.expectEqual(1796083200, all.expires.?);
+    const open = r.wallets[2];
+    try t.expect(open.markets == null and open.vaults == null and open.mints == null);
+    try t.expect(Wallet.allows(open.markets, main_market));
+    try t.expect(Wallet.allows(y.markets, main_market));
+    try t.expect(!Wallet.allows(y.markets, all.markets.?[1]));
+}
+
+test "a file of wallets only has no API keys" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const r = (try parse(arena.allocator(), "[wallet:yield]\nchain = solana\nrpc = https://x.example\n")).ok;
+    try t.expectEqual(0, r.keys.len);
+    try t.expectEqual(1, r.wallets.len);
+}
+
+test "what a wallet section can't say is refused with its line" {
+    const head = "[wallet:w]\nchain = solana\nrpc = https://x.example\n";
+    try expectErr("[wallet:w]\nchain = solana\n", 1, "rpc is missing");
+    try expectErr("[wallet:w]\nrpc = https://x.example\n", 1, "chain is missing");
+    try expectErr("[wallet:w]\nchain = ethereum\n", 2, "chain is solana");
+    try expectErr("[wallet:w]\nrpc = http://rpc.example.com\n", 2, "only for this machine");
+    try expectErr("[wallet:w]\nrpc = ftp://x\n", 2, "rpc is");
+    try expectErr(head ++ "markets = nope\n", 4, "markets");
+    try expectErr(head ++ "markets =\n", 4, "markets");
+    try expectErr(head ++ "vaults = any, 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF\n", 4, "vaults");
+    try expectErr(head ++ "mints = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF, 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF\n", 4, "each once");
+    try expectErr(head ++ "max_cu_price = lots\n", 4, "max_cu_price");
+    try expectErr(head ++ "rent_cap = -1\n", 4, "rent_cap");
+    try expectErr(head ++ "per_day = 1.5\n", 4, "per_day");
+    try expectErr(head ++ "expires = soon\n", 4, "expires");
+    try expectErr(head ++ "allow = GET /\n", 4, "unknown key");
+    try expectErr(head ++ "rpc = https://y.example\n", 4, "twice");
+    try expectErr(head ++ "[wallet:w]\n", 4, "already");
+    try expectErr("[wallet:Bad Name]\n", 1, "a wallet's name");
+    try expectErr("[wallet:]\n", 1, "a wallet's name");
+    const long: [58]u8 = @splat('a');
+    try expectErr("[wallet:" ++ long ++ "]\n", 1, "at most 57");
+    // an API key's section may not take a wallet's store name
+    try expectErr("[wallet-yield]\nupstream = https://x.io\n", 1, "[wallet:NAME]");
+}
+
+test "a wallet's name fits the store's names" {
+    var buf: [64]u8 = undefined;
+    const as: [max_wallet_name + 1]u8 = @splat('a');
+    try t.expectEqualStrings("wallet-yield", storeName(&buf, "yield"));
+    try t.expect(validName(storeName(&buf, as[0..max_wallet_name])));
+    try t.expect(validWalletName(as[0..max_wallet_name]));
+    try t.expect(!validWalletName(&as));
+    try t.expect(isWalletStoreName("wallet-yield"));
+    try t.expect(!isWalletStoreName("github"));
+}
+
+
 const sample =
     \\# test rules
     \\[github]
@@ -303,7 +585,8 @@ test "parses a rules file" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const r = try parse(arena.allocator(), sample);
-    const rules = r.ok;
+    const rules = r.ok.keys;
+    try t.expectEqual(0, r.ok.wallets.len);
     try t.expectEqual(2, rules.len);
     try t.expectEqualStrings("github", rules[0].name);
     try t.expect(rules[0].upstream.https);
@@ -362,7 +645,7 @@ test "refuses a second section for one secret" {
 test "method and path prefix decide" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const r = (try parse(arena.allocator(), sample)).ok[0];
+    const r = (try parse(arena.allocator(), sample)).ok.keys[0];
     const before = 1796083199;
     try t.expectEqual(.ok, r.permits("GET", "/repos/me/scratch/contents/a", before));
     try t.expectEqual(.not_allowed, r.permits("DELETE", "/repos/me/scratch/contents/a", before));

@@ -154,6 +154,14 @@ pub const Log = struct {
         l.offset += w.buffered().len;
     }
 
+    /// One line made elsewhere (a wallet's), ending in a newline.
+    pub fn writeBytes(l: *Log, io: Io, bytes: []const u8) !void {
+        l.mutex.lockUncancelable(io);
+        defer l.mutex.unlock(io);
+        try l.file.writePositionalAll(io, bytes, l.offset);
+        l.offset += bytes.len;
+    }
+
     pub fn format(w: *Io.Writer, line: Line) !void {
         var tb: [20]u8 = undefined;
         try w.print("{{\"time\":\"{s}\",\"secret\":", .{isoTime(&tb, line.time)});
@@ -174,7 +182,7 @@ pub const Log = struct {
     }
 };
 
-fn jsonString(w: *Io.Writer, s: []const u8) !void {
+pub fn jsonString(w: *Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
     for (s) |c| switch (c) {
         '"' => try w.writeAll("\\\""),
@@ -399,7 +407,7 @@ fn testEntries(a: std.mem.Allocator) ![]Entry {
         \\expires = 2030-01-01
     );
     const list = try a.alloc(Entry, 1);
-    list[0] = .{ .rule = r.ok[0], .value = "ghp_realvalue1234567890", .placeholder = "kg-gh-00112233445566778899aabbccddeeff" };
+    list[0] = .{ .rule = r.ok.keys[0], .value = "ghp_realvalue1234567890", .placeholder = "kg-gh-00112233445566778899aabbccddeeff" };
     return list;
 }
 
@@ -659,7 +667,7 @@ test "end to end: the service gets the value, the caller never sees it" {
         \\header = Authorization: Bearer {{secret}}
         \\allow = GET /items/
     , .{echo.listener.port});
-    const r = (try rules.parse(a, text)).ok;
+    const r = (try rules.parse(a, text)).ok.keys;
     const ph = "kg-svc-ffeeddccbbaa99887766554433221100";
     const es = [_]Entry{.{ .rule = r[0], .value = "sk_live_realvalue_abcdef123456", .placeholder = ph }};
 
@@ -734,7 +742,7 @@ const Rig = struct {
             \\header = Authorization: Bearer {{secret}}
             \\allow = GET /
         , .{ service, r.echo.listener.port, allow, closed.port });
-        const rs = (try rules.parse(a, text)).ok;
+        const rs = (try rules.parse(a, text)).ok.keys;
         const es = try a.alloc(Entry, 2);
         es[0] = .{ .rule = rs[0], .value = value, .placeholder = ph };
         es[1] = .{ .rule = rs[1], .value = "down_realvalue_0123456789", .placeholder = "kg-down-00112233445566778899aabbccddeeff" };

@@ -17,6 +17,20 @@ pub fn build(b: *std.Build) void {
         .link_libc = target.result.os.tag == .macos,
     });
     mod.addOptions("build_options", options);
+
+    // The Solana decoder, the transaction checks and the RPC client, which
+    // `keygate wallet sign` runs before it signs. Exported: yieldmcp
+    // imports it (a path dependency on ../keygate) and runs the same checks
+    // before it asks for a signature.
+    const wallet_mod = b.addModule("wallet", .{
+        .root_source_file = b.path("src/wallet/wallet.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .link_libc = target.result.os.tag == .macos,
+    });
+    if (target.result.os.tag == .windows) wallet_mod.linkSystemLibrary("ws2_32", .{});
+    mod.addImport("wallet", wallet_mod);
     switch (target.result.os.tag) {
         .windows => {
             mod.linkSystemLibrary("ws2_32", .{});
@@ -40,6 +54,15 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .windows) echo_mod.linkSystemLibrary("ws2_32", .{});
     const echo = b.addExecutable(.{ .name = "keygate-echo", .root_module = echo_mod });
 
+    // A stand-in Solana RPC for the smoke tests' `keygate wallet sign`.
+    const standin_mod = b.createModule(.{
+        .root_source_file = b.path("src/standin_main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    standin_mod.addImport("wallet", wallet_mod);
+    const standin = b.addExecutable(.{ .name = "keygate-standin", .root_module = standin_mod });
+
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     run.addPassthruArgs();
@@ -47,6 +70,8 @@ pub fn build(b: *std.Build) void {
 
     const unit = b.addTest(.{ .root_module = mod });
     const run_unit = b.addRunArtifact(unit);
+    const wallet_unit = b.addTest(.{ .root_module = wallet_mod });
+    const run_wallet_unit = b.addRunArtifact(wallet_unit);
     // Off unless asked for: the system's store is the user's own. The test
     // looks for this variable.
     if (system_store_tests) run_unit.setEnvironmentVariable("KEYGATE_SYSTEM_STORE_TESTS", "1");
@@ -56,12 +81,16 @@ pub fn build(b: *std.Build) void {
     const smoke = b.addSystemCommand(&.{ sh, "scripts/smoke.sh" });
     smoke.addArtifactArg(exe);
     smoke.addArtifactArg(echo);
+    smoke.addArtifactArg(standin);
     smoke.has_side_effects = true;
     smoke.step.dependOn(&run_unit.step);
+    smoke.step.dependOn(&run_wallet_unit.step);
 
     const unit_step = b.step("unit", "Run unit tests only");
     unit_step.dependOn(&run_unit.step);
+    unit_step.dependOn(&run_wallet_unit.step);
     const test_step = b.step("test", "Run unit tests and the CLI smoke tests");
     test_step.dependOn(&run_unit.step);
+    test_step.dependOn(&run_wallet_unit.step);
     test_step.dependOn(&smoke.step);
 }

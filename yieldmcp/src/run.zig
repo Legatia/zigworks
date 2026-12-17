@@ -12,14 +12,14 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const sol = @import("solana.zig");
-const rpc = @import("rpc.zig");
-const verify = @import("verify.zig");
+const sol = @import("wallet").solana;
+const rpc = @import("wallet").rpc;
+const verify = @import("wallet").verify;
 const kamino = @import("kamino.zig");
 const alloc = @import("alloc.zig");
 const config = @import("config.zig");
 const record = @import("record.zig");
-const jv = @import("jv.zig");
+const jv = @import("wallet").jv;
 const Pubkey = sol.Pubkey;
 
 /// How long a proposal may wait for the owner's yes.

@@ -6,9 +6,9 @@
 //! and sends nothing. What it shows: whether Kamino's real transactions pass.
 const std = @import("std");
 const kamino = @import("kamino.zig");
-const rpc = @import("rpc.zig");
-const sol = @import("solana.zig");
-const verify = @import("verify.zig");
+const rpc = @import("wallet").rpc;
+const sol = @import("wallet").solana;
+const verify = @import("wallet").verify;
 
 const main_market = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
 

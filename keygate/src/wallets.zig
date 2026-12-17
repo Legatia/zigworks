@@ -1,0 +1,494 @@
+//! keygate's wallets: a Solana key made here, kept in the store as
+//! "wallet-NAME", never shown except by `export` at a terminal, and used
+//! only to sign transactions that pass the checks of the wallet module
+//! (txcheck) and the wallet's section in the rules. Every new, sign
+//! (signed or refused, with why), export and remove is a line in the log;
+//! the key never is.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const wallet = @import("wallet");
+const sol = wallet.solana;
+const verify = wallet.verify;
+const rules = @import("rules.zig");
+const store_mod = @import("store.zig");
+const gate = @import("gate.zig");
+const Pubkey = sol.Pubkey;
+
+pub const Ctx = struct {
+    /// For what the store hands back (wiped and freed here).
+    gpa: Allocator,
+    io: Io,
+    store: store_mod.Store,
+    log_path: []const u8,
+    /// Seconds since 1970, UTC.
+    now: i64,
+};
+
+/// The seed's length; the store keeps the 32 bytes as they are.
+const seed_len = 32;
+
+fn wipe(kp: *sol.Keypair) void {
+    std.crypto.secureZero(u8, std.mem.asBytes(kp));
+}
+
+/// The wallet's key, or null when none is stored. Wipe it after use.
+fn loadKey(ctx: Ctx, name: []const u8) !?sol.Keypair {
+    var nb: [64]u8 = undefined;
+    const v = (try ctx.store.get(ctx.io, ctx.gpa, rules.storeName(&nb, name))) orelse return null;
+    defer {
+        std.crypto.secureZero(u8, v);
+        ctx.gpa.free(v);
+    }
+    if (v.len != seed_len) return error.NotAWalletKey;
+    return sol.Keypair.fromSeed(v[0..seed_len].*) catch error.NotAWalletKey;
+}
+
+// ---- the log ----
+
+const Line = struct {
+    action: []const u8,
+    result: ?[]const u8 = null,
+    reason: ?[]const u8 = null,
+    address: ?Pubkey = null,
+    kind: ?[]const u8 = null,
+    amount: ?u64 = null,
+    signature: ?[64]u8 = null,
+};
+
+/// `{"time":...,"wallet":NAME,"action":...}`: the order `countSigned` reads.
+fn formatLine(w: *Io.Writer, now: i64, name: []const u8, l: Line) !void {
+    var tb: [20]u8 = undefined;
+    try w.print("{{\"time\":\"{s}\",\"wallet\":", .{gate.isoTime(&tb, now)});
+    try gate.jsonString(w, name);
+    try w.writeAll(",\"action\":");
+    try gate.jsonString(w, l.action);
+    if (l.result) |r| {
+        try w.writeAll(",\"result\":");
+        try gate.jsonString(w, r);
+    }
+    if (l.kind) |k| try w.print(",\"kind\":\"{s}\"", .{k});
+    if (l.amount) |n| try w.print(",\"amount\":\"{d}\"", .{n});
+    if (l.address) |k| try w.print(",\"address\":\"{f}\"", .{k});
+    if (l.signature) |s| {
+        var buf: [90]u8 = undefined;
+        try w.print(",\"signature\":\"{s}\"", .{sol.base58Encode(&buf, &s) catch unreachable});
+    }
+    if (l.reason) |r| {
+        try w.writeAll(",\"reason\":");
+        try gate.jsonString(w, if (r.len > 600) r[0..600] else r);
+    }
+    try w.writeAll("}\n");
+}
+
+fn logLine(ctx: Ctx, name: []const u8, l: Line) !void {
+    var lg = try gate.Log.open(ctx.io, ctx.log_path);
+    defer lg.close(ctx.io);
+    var buf: [2048]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    try formatLine(&w, ctx.now, name, l);
+    try lg.writeBytes(ctx.io, w.buffered());
+}
+
+/// The wallet's signatures today (UTC), from the log.
+pub fn countSigned(ctx: Ctx, a: Allocator, name: []const u8) !u32 {
+    var tb: [20]u8 = undefined;
+    const day = gate.isoTime(&tb, ctx.now)[0..10];
+    const head = try std.fmt.allocPrint(a, "{{\"time\":\"{s}T", .{day});
+    const mark = try std.fmt.allocPrint(a, "\"wallet\":\"{s}\",\"action\":\"sign\",\"result\":\"signed\"", .{name});
+    var f = Io.Dir.cwd().openFile(ctx.io, ctx.log_path, .{}) catch |e| switch (e) {
+        error.FileNotFound => return 0,
+        else => return e,
+    };
+    defer f.close(ctx.io);
+    var buf: [64 * 1024]u8 = undefined;
+    var r = f.reader(ctx.io, &buf);
+    var n: u32 = 0;
+    while (try r.interface.takeDelimiter('\n')) |line| {
+        if (std.mem.startsWith(u8, line, head) and std.mem.indexOf(u8, line, mark) != null) n += 1;
+    }
+    return n;
+}
+
+// ---- the commands ----
+
+pub const Made = union(enum) { made: Pubkey, exists };
+
+/// A new key from the system's secure random numbers, stored as
+/// "wallet-NAME". Never over one that is stored.
+pub fn create(ctx: Ctx, a: Allocator, name: []const u8) !Made {
+    _ = a;
+    if (try address(ctx, name) != null) return .exists;
+    var seed: [seed_len]u8 = undefined;
+    defer std.crypto.secureZero(u8, &seed);
+    try ctx.io.randomSecure(&seed);
+    var kp = try sol.Keypair.fromSeed(seed);
+    defer wipe(&kp);
+    const k = kp.pubkey();
+    var nb: [64]u8 = undefined;
+    try ctx.store.put(ctx.io, rules.storeName(&nb, name), &seed);
+    try logLine(ctx, name, .{ .action = "new", .address = k });
+    return .{ .made = k };
+}
+
+/// The wallet's address, or null when no key is stored.
+pub fn address(ctx: Ctx, name: []const u8) !?Pubkey {
+    var kp = (try loadKey(ctx, name)) orelse return null;
+    defer wipe(&kp);
+    return kp.pubkey();
+}
+
+/// The key as wallet apps import it: base58 of the 64-byte secret key
+/// (seed, then public key). Null when none is stored. Logged. The caller
+/// prints it once and wipes it.
+pub fn exportKey(ctx: Ctx, a: Allocator, name: []const u8) !?[]u8 {
+    var kp = (try loadKey(ctx, name)) orelse return null;
+    defer wipe(&kp);
+    var secret = kp.kp.secret_key.toBytes();
+    defer std.crypto.secureZero(u8, &secret);
+    var buf: [sol.base58_max_bytes]u8 = undefined;
+    defer std.crypto.secureZero(u8, &buf);
+    const text = try a.dupe(u8, sol.base58Encode(&buf, &secret) catch unreachable);
+    try logLine(ctx, name, .{ .action = "export", .address = kp.pubkey() });
+    return text;
+}
+
+/// Removes the key; false when none was stored. Logged.
+pub fn remove(ctx: Ctx, a: Allocator, name: []const u8) !bool {
+    _ = a;
+    const k = (try address(ctx, name)) orelse return false;
+    var nb: [64]u8 = undefined;
+    if (!try ctx.store.remove(ctx.io, rules.storeName(&nb, name))) return false;
+    try logLine(ctx, name, .{ .action = "remove", .address = k });
+    return true;
+}
+
+pub const Signed = struct {
+    ok: bool,
+    /// The answer for standard output (signreq.zig).
+    answer: []const u8,
+};
+
+/// One `keygate wallet sign NAME`: the request read, checked against the
+/// wallet's section `rule` (null: the rules have none) and by txcheck,
+/// signed when everything passes. Signed or refused, it is a line in the
+/// log. The key is read only after the request has passed every check
+/// that needs no key.
+pub fn sign(ctx: Ctx, a: Allocator, rule: ?rules.Wallet, name: []const u8, request: []const u8) !Signed {
+    var why: []const u8 = "";
+    const outcome = signChecked(ctx, a, rule, name, request, &why) catch |e| switch (e) {
+        error.Refused => null,
+        else => |x| return x,
+    };
+    if (outcome) |o| {
+        logLine(ctx, name, .{ .action = "sign", .result = "signed", .kind = @tagName(o.req.kind), .amount = o.req.amount, .address = o.req.wallet, .signature = o.signature }) catch {
+            // signed but not in the log: the day's count would be wrong, so
+            // the signature is not handed out
+            return .{ .ok = false, .answer = try wallet.signreq.refusedAnswer(a, "the log can't be written: nothing is signed without a line in it") };
+        };
+        return .{ .ok = true, .answer = try wallet.signreq.signedAnswer(a, o.signature, o.raw) };
+    }
+    logLine(ctx, name, .{ .action = "sign", .result = "refused", .reason = why }) catch {};
+    return .{ .ok = false, .answer = try wallet.signreq.refusedAnswer(a, why) };
+}
+
+const Outcome = struct { req: verify.Request, signature: [64]u8, raw: []u8 };
+
+fn refuse(a: Allocator, why: *[]const u8, comptime fmt: []const u8, args: anytype) error{ Refused, OutOfMemory } {
+    why.* = try std.fmt.allocPrint(a, fmt, args);
+    return error.Refused;
+}
+
+fn signChecked(ctx: Ctx, a: Allocator, rule: ?rules.Wallet, name: []const u8, request: []const u8, why: *[]const u8) !Outcome {
+    const r = rule orelse return refuse(a, why, "the rules file has no [wallet:{s}] section, which says what may be signed", .{name});
+    if (r.expires) |e| if (ctx.now >= e) return refuse(a, why, "the rule for wallet {s} has expired: nothing is signed", .{name});
+    const today = countSigned(ctx, a, name) catch |e| return refuse(a, why, "the log can't be read ({s}): the day's signatures are counted from it", .{@errorName(e)});
+    if (today >= r.per_day) return refuse(a, why, "per_day: {d} signatures today (UTC) already, the most the rules allow", .{today});
+
+    var dwhy: []const u8 = "";
+    const d = (try wallet.signreq.decode(a, request, &dwhy)) orelse return refuse(a, why, "{s}", .{dwhy});
+    var req = d.req;
+    if (!rules.Wallet.allows(r.mints, req.mint)) return refuse(a, why, "the token {f} isn't in this wallet's mints", .{req.mint});
+    switch (req.kind) {
+        .klend_deposit, .klend_withdraw => if (!rules.Wallet.allows(r.markets, req.market))
+            return refuse(a, why, "the lending market {f} isn't in this wallet's markets", .{req.market}),
+        .kvault_deposit, .kvault_withdraw => if (!rules.Wallet.allows(r.vaults, req.vault))
+            return refuse(a, why, "the vault {f} isn't in this wallet's vaults", .{req.vault}),
+    }
+
+    var kp = (loadKey(ctx, name) catch |e| return refuse(a, why, "the key of wallet {s} can't be read ({s})", .{ name, @errorName(e) })) orelse
+        return refuse(a, why, "no key is stored for wallet {s}; run: keygate wallet new {s}", .{ name, name });
+    defer wipe(&kp);
+    req.wallet = kp.pubkey();
+    req.max_cu_price = r.max_cu_price;
+    req.rent_cap = r.rent_cap;
+
+    var node = wallet.rpc.Client.init(ctx.gpa, ctx.io, r.rpc) catch return refuse(a, why, "the rules' rpc for wallet {s} isn't an address keygate can reach", .{name});
+    defer node.deinit();
+    node.hc.user_agent = "keygate";
+    const res = try wallet.txcheck.run(a, &node, d.raw, req, &.{});
+    switch (res.outcome) {
+        .passed => {},
+        .refused => return refuse(a, why, "{s}", .{res.why}),
+        .failed => return refuse(a, why, "it couldn't be checked, so it isn't signed: {s}", .{res.why}),
+    }
+    const tx = res.tx.?;
+    // the checks said so already; signing depends on it, so again here
+    if (tx.message.header.num_required_signatures != 1 or tx.signatures.len != 1)
+        return refuse(a, why, "it needs {d} signatures; keygate signs only what the wallet alone signs", .{tx.message.header.num_required_signatures});
+    if (!tx.message.account_keys[0].eql(req.wallet)) return refuse(a, why, "the fee payer isn't the wallet", .{});
+    const signature = kp.sign(tx.message_bytes);
+    // one signature: its count is one byte, then the 64 bytes of slot 0
+    if (d.raw.len < 65 or d.raw[0] != 1) return refuse(a, why, "the transaction's signature slots aren't one", .{});
+    @memcpy(d.raw[1..65], &signature);
+    return .{ .req = req, .signature = signature, .raw = d.raw };
+}
+
+// ---- tests ----
+
+const tt = std.testing;
+const standin = wallet.standin;
+
+const Fx = struct {
+    arena: std.heap.ArenaAllocator,
+    dir: std.testing.TmpDir,
+    ctx: Ctx,
+    server: *standin.Server,
+    rule: rules.Wallet,
+
+    fn init(fx: *Fx) !void {
+        fx.arena = .init(tt.allocator);
+        const a = fx.arena.allocator();
+        fx.dir = tt.tmpDir(.{});
+        const root = try fx.dir.dir.realPathFileAlloc(tt.io, ".", a);
+        fx.server = try standin.start(std.heap.page_allocator, tt.io, 0);
+        fx.ctx = .{
+            .gpa = tt.allocator,
+            .io = tt.io,
+            .store = .{ .dir = try std.fs.path.join(a, &.{ root, "store" }) },
+            .log_path = try std.fs.path.join(a, &.{ root, "log.jsonl" }),
+            .now = 1_797_033_600 + 3600, // 2026-12-14T01:00:00Z
+        };
+        fx.rule = .{ .name = "yield", .rpc = try standin.url(a, fx.server), .markets = &.{rules.main_market} };
+    }
+
+    fn deinit(fx: *Fx) void {
+        fx.dir.cleanup();
+        fx.arena.deinit();
+    }
+
+    fn logText(fx: *Fx) ![]const u8 {
+        return fx.dir.dir.readFileAlloc(tt.io, "log.jsonl", fx.arena.allocator(), .limited(1 << 20)) catch |e| if (e == error.FileNotFound) "" else return e;
+    }
+
+    /// The seed as the store keeps it (the test reads the file).
+    fn seed(fx: *Fx) ![32]u8 {
+        var d = try fx.dir.dir.openDir(tt.io, "store", .{});
+        defer d.close(tt.io);
+        const got = try d.readFileAlloc(tt.io, "wallet-yield", fx.arena.allocator(), .limited(64));
+        if (got.len != 32) return error.TestUnexpectedResult;
+        return got[0..32].*;
+    }
+
+    fn request(fx: *Fx, w: Pubkey, b0: standin.Build) ![]const u8 {
+        var b = b0;
+        b.wallet = w;
+        const a = fx.arena.allocator();
+        return wallet.signreq.encode(a, try standin.transaction(a, b), standin.request(b));
+    }
+};
+
+fn expectIn(text: []const u8, want: []const u8) !void {
+    if (std.mem.indexOf(u8, text, want) == null) {
+        std.debug.print("\n--- wanted ---\n{s}\n--- in ---\n{s}\n", .{ want, text });
+        return error.TestExpectedIn;
+    }
+}
+
+test "a_wallet_is_made_once_its_address_read_and_it_is_removed" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    try tt.expect(try address(fx.ctx, "yield") == null);
+    const w = switch (try create(fx.ctx, a, "yield")) {
+        .made => |k| k,
+        else => return error.TestUnexpectedResult,
+    };
+    try tt.expect((try address(fx.ctx, "yield")).?.eql(w));
+    // the address is the seed's
+    try tt.expect((try sol.Keypair.fromSeed(try fx.seed())).pubkey().eql(w));
+    // never made twice: the first key stays
+    try tt.expect(try create(fx.ctx, a, "yield") == .exists);
+    try tt.expect((try address(fx.ctx, "yield")).?.eql(w));
+    // a second wallet is another key
+    const w2 = (try create(fx.ctx, a, "other")).made;
+    try tt.expect(!w2.eql(w));
+    try tt.expect(try remove(fx.ctx, a, "yield"));
+    try tt.expect(try address(fx.ctx, "yield") == null);
+    try tt.expect(!try remove(fx.ctx, a, "yield"));
+    const log = try fx.logText();
+    try expectIn(log, "\"wallet\":\"yield\",\"action\":\"new\",\"address\":\"");
+    try expectIn(log, "\"wallet\":\"yield\",\"action\":\"remove\"");
+}
+
+test "export_gives_the_secret_key_as_wallet_apps_take_it" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    try tt.expect(try exportKey(fx.ctx, a, "yield") == null);
+    const w = (try create(fx.ctx, a, "yield")).made;
+    const text = (try exportKey(fx.ctx, a, "yield")).?;
+    var buf: [sol.base58_max_bytes]u8 = undefined;
+    const bytes = try sol.base58Decode(&buf, text);
+    try tt.expectEqual(@as(usize, 64), bytes.len);
+    try tt.expect((try sol.Keypair.fromSecretKey(bytes[0..64].*)).pubkey().eql(w));
+    try expectIn(try fx.logText(), "\"wallet\":\"yield\",\"action\":\"export\"");
+}
+
+test "good_requests_of_every_kind_are_signed_in_slot_0_and_nothing_else_changes" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    for ([_]verify.Kind{ .klend_deposit, .klend_withdraw, .kvault_deposit, .kvault_withdraw }) |k| {
+        const req_text = try fx.request(w, .{ .kind = k, .wallet = w });
+        const out = try sign(fx.ctx, a, fx.rule, "yield", req_text);
+        if (!out.ok) std.debug.print("{s}: {s}\n", .{ @tagName(k), out.answer });
+        try tt.expect(out.ok);
+        const got = try wallet.signreq.parseAnswer(a, out.answer);
+        const s = got.signed;
+        const tx = try sol.decodeTransaction(a, s.raw);
+        try tt.expectEqual(@as(usize, 1), tx.signatures.len);
+        try tt.expectEqualSlices(u8, &s.signature, &tx.signatures[0]);
+        try tt.expect(sol.verifySignature(w, tx.message_bytes, s.signature));
+        // the message is the one asked about, byte for byte
+        var why: []const u8 = "";
+        const asked = (try wallet.signreq.decode(a, req_text, &why)).?;
+        try tt.expectEqualSlices(u8, asked.raw[65..], s.raw[65..]);
+    }
+    const log = try fx.logText();
+    try tt.expectEqual(@as(usize, 4), std.mem.count(u8, log, "\"action\":\"sign\",\"result\":\"signed\""));
+    try tt.expectEqual(@as(u32, 4), try countSigned(fx.ctx, a, "yield"));
+}
+
+test "each_bad_request_is_refused_said_why_logged_and_not_signed" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    const cases = [_]struct { f: standin.Fault, kind: verify.Kind = .klend_deposit, says: []const u8 }{
+        .{ .f = .extra_program, .says = "is not allowed" },
+        .{ .f = .token_transfer, .says = "Transfer" },
+        .{ .f = .second_signer, .says = "signatures are required" },
+        .{ .f = .fee_payer, .says = "the fee payer is" },
+        .{ .f = .other_market, .says = "the lending market is" },
+        .{ .f = .cu_price, .says = "compute-unit price" },
+        .{ .f = .sim_more, .says = "the simulation shows" },
+        .{ .f = .foreign_table, .says = "isn't a lookup table (its owner is" },
+        .{ .f = .old_table, .says = "being deactivated" },
+    };
+    for (cases) |c| {
+        const out = try sign(fx.ctx, a, fx.rule, "yield", try fx.request(w, .{ .kind = c.kind, .wallet = w, .fault = c.f }));
+        try tt.expect(!out.ok);
+        try expectIn(out.answer, "\"ok\":false");
+        try expectIn(out.answer, c.says);
+    }
+    const log = try fx.logText();
+    try tt.expectEqual(@as(usize, cases.len), std.mem.count(u8, log, "\"action\":\"sign\",\"result\":\"refused\""));
+    try tt.expectEqual(@as(usize, 0), std.mem.count(u8, log, "\"result\":\"signed\""));
+}
+
+test "the_rules_refuse_what_the_checks_would_pass" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    const good = try fx.request(w, .{ .kind = .klend_deposit, .wallet = w });
+    const vault_good = try fx.request(w, .{ .kind = .kvault_deposit, .wallet = w });
+    // no section for it
+    try expectIn((try sign(fx.ctx, a, null, "yield", good)).answer, "no [wallet:yield] section");
+    // another market only
+    var r = fx.rule;
+    r.markets = &.{standin.other_market};
+    try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "isn't in this wallet's markets");
+    // another vault only
+    r = fx.rule;
+    r.vaults = &.{standin.other_vault};
+    try expectIn((try sign(fx.ctx, a, r, "yield", vault_good)).answer, "isn't in this wallet's vaults");
+    // another token only
+    r = fx.rule;
+    r.mints = &.{standin.shares_mint};
+    try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "isn't in this wallet's mints");
+    // expired
+    r = fx.rule;
+    r.expires = fx.ctx.now - 1;
+    try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "expired");
+    // a request that isn't one
+    try expectIn((try sign(fx.ctx, a, fx.rule, "yield", "{}")).answer, "no transaction");
+    // a section but no key
+    try expectIn((try sign(fx.ctx, a, fx.rule, "nokey", good)).answer, "keygate wallet new nokey");
+    // the RPC can't be reached: not signed
+    r = fx.rule;
+    r.rpc = "http://127.0.0.1:1/rpc";
+    try expectIn((try sign(fx.ctx, a, r, "yield", good)).answer, "couldn't be checked");
+    try tt.expectEqual(@as(usize, 0), std.mem.count(u8, try fx.logText(), "\"result\":\"signed\""));
+}
+
+test "too_many_signatures_today_are_refused_and_tomorrow_counts_afresh" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    _ = try create(fx.ctx, a, "other");
+    var r = fx.rule;
+    r.per_day = 2;
+    const good = try fx.request(w, .{ .kind = .klend_deposit, .wallet = w });
+    try tt.expect((try sign(fx.ctx, a, r, "yield", good)).ok);
+    // a refusal doesn't count
+    _ = try sign(fx.ctx, a, r, "yield", try fx.request(w, .{ .kind = .klend_deposit, .wallet = w, .fault = .cu_price }));
+    try tt.expect((try sign(fx.ctx, a, r, "yield", good)).ok);
+    const third = try sign(fx.ctx, a, r, "yield", good);
+    try tt.expect(!third.ok);
+    try expectIn(third.answer, "per_day");
+    // another wallet's signatures are its own
+    try tt.expectEqual(@as(u32, 0), try countSigned(fx.ctx, a, "other"));
+    // the next UTC day
+    fx.ctx.now += 86_400;
+    try tt.expectEqual(@as(u32, 0), try countSigned(fx.ctx, a, "yield"));
+    try tt.expect((try sign(fx.ctx, a, r, "yield", good)).ok);
+}
+
+test "the_key_is_in_no_answer_and_no_log_line" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    var seen: std.ArrayList(u8) = .empty;
+    for ([_]standin.Fault{ .none, .cu_price, .sim_more }) |f| {
+        try seen.appendSlice(a, (try sign(fx.ctx, a, fx.rule, "yield", try fx.request(w, .{ .kind = .kvault_withdraw, .wallet = w, .fault = f }))).answer);
+    }
+    try seen.appendSlice(a, (try sign(fx.ctx, a, null, "yield", "{}")).answer);
+    _ = try remove(fx.ctx, a, "other");
+    try seen.appendSlice(a, try fx.logText());
+    const seed = try fx.seed();
+    const kp = try sol.Keypair.fromSeed(seed);
+    const secret = seed ++ kp.pubkey().bytes;
+    var b1: [sol.base58_max_bytes]u8 = undefined;
+    var b2: [sol.base58_max_bytes]u8 = undefined;
+    var e1: [64]u8 = undefined;
+    var e2: [128]u8 = undefined;
+    const E = std.base64.standard.Encoder;
+    const hex = std.fmt.bytesToHex(seed, .lower);
+    const forms = [_][]const u8{ try sol.base58Encode(&b1, &seed), try sol.base58Encode(&b2, &secret), &hex, &std.fmt.bytesToHex(seed, .upper), E.encode(&e1, &seed), E.encode(&e2, &secret), seed[0..12], hex[0..24] };
+    for (forms) |f| try tt.expect(std.mem.indexOf(u8, seen.items, f) == null);
+    // the address is there
+    var ab: [Pubkey.max_text]u8 = undefined;
+    try expectIn(seen.items, w.toBase58(&ab));
+}

@@ -23,9 +23,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const sock = @import("sock.zig");
-const sol = @import("solana.zig");
-const jv = @import("jv.zig");
+const sock = @import("wallet").sock;
+const sol = @import("wallet").solana;
+const jv = @import("wallet").jv;
 const kamino = @import("kamino.zig");
 const alloc = @import("alloc.zig");
 const Pubkey = sol.Pubkey;
@@ -1038,8 +1038,8 @@ fn send(s: *Sim, a: Allocator, id: []const u8, tx: sol.Transaction) !Res {
 const tt = std.testing;
 
 test "the_stand_in_builds_a_first_deposit_that_passes_the_checks_and_applies_it" {
-    const verify = @import("verify.zig");
-    const rpc = @import("rpc.zig");
+    const verify = @import("wallet").verify;
+    const rpc = @import("wallet").rpc;
     const s = try start(std.heap.page_allocator, tt.io, .{});
     var arena = std.heap.ArenaAllocator.init(tt.allocator);
     defer arena.deinit();

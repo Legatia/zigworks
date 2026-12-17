@@ -8,13 +8,19 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
 
-    const mod = module(b, "src/main.zig", target, optimize, strip);
+    // keygate holds the wallet's key and signs; its wallet module is the
+    // Solana decoder, the transaction checks and the RPC client both
+    // programs run (a path dependency on ../keygate).
+    const keygate = b.dependency("keygate", .{ .target = target, .optimize = optimize, .strip = strip });
+    const wallet = keygate.module("wallet");
+
+    const mod = module(b, "src/main.zig", target, optimize, strip, wallet);
     mod.addOptions("build_options", options);
     const exe = b.addExecutable(.{ .name = "yieldmcp", .root_module = mod });
     b.installArtifact(exe);
 
     // A stand-in for Kamino's API and a Solana RPC, to try it without money.
-    const sim_mod = module(b, "src/sim_main.zig", target, optimize, strip);
+    const sim_mod = module(b, "src/sim_main.zig", target, optimize, strip, wallet);
     sim_mod.addOptions("build_options", options);
     const sim = b.addExecutable(.{ .name = "yieldmcp-sim", .root_module = sim_mod });
     b.installArtifact(sim);
@@ -22,7 +28,7 @@ pub fn build(b: *std.Build) void {
     // The one check against the real thing: reads Kamino's API and a public
     // RPC, asks for unsigned transactions, signs and sends nothing. Not part
     // of `test`: it needs the network.
-    const live_mod = module(b, "src/live_main.zig", target, optimize, strip);
+    const live_mod = module(b, "src/live_main.zig", target, optimize, strip, wallet);
     const live = b.addExecutable(.{ .name = "yieldmcp-live", .root_module = live_mod });
     b.installArtifact(live);
     const run_live = b.addRunArtifact(live);
@@ -45,7 +51,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&smoke.step);
 }
 
-fn module(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool) *std.Build.Module {
+fn module(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, wallet: *std.Build.Module) *std.Build.Module {
     const m = b.createModule(.{
         .root_source_file = b.path(root),
         .target = target,
@@ -54,5 +60,6 @@ fn module(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, opt
         .link_libc = target.result.os.tag == .macos,
     });
     if (target.result.os.tag == .windows) m.linkSystemLibrary("ws2_32", .{});
+    m.addImport("wallet", wallet);
     return m;
 }

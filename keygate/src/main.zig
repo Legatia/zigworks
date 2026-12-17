@@ -6,6 +6,9 @@ const rules = @import("rules.zig");
 const store_mod = @import("store.zig");
 const scrub = @import("scrub.zig");
 const gate = @import("gate.zig");
+const wallets = @import("wallets.zig");
+const terminal = @import("tty.zig");
+const signreq = @import("wallet").signreq;
 const Io = std.Io;
 
 const usage =
@@ -21,13 +24,20 @@ const usage =
     \\                               Run one command with the real values in its
     \\                               environment and its output masked (weaker: the
     \\                               command can read the values)
+    \\  keygate wallet new NAME      Make a Solana key and store it; prints its address
+    \\  keygate wallet address NAME  Print the wallet's address
+    \\  keygate wallet sign NAME     Sign one transaction the rules' [wallet:NAME] allows:
+    \\                               a JSON request on stdin, the answer on stdout
+    \\  keygate wallet export NAME   At a terminal only: print the key, for a wallet app
+    \\  keygate wallet remove NAME   At a terminal only: remove the key
     \\  keygate version
     \\
     \\Files (override with the variable in brackets):
     \\  rules  ~/.config/keygate/rules [KEYGATE_RULES]
     \\  log    ~/.local/state/keygate/log.jsonl [KEYGATE_LOG]
     \\  values the macOS Keychain, the Windows Credential Manager, or on Linux
-    \\         ~/.local/share/keygate/secrets [KEYGATE_STORE: a directory]
+    \\         ~/.local/share/keygate/secrets [KEYGATE_STORE: a directory];
+    \\         a wallet's key is stored as wallet-NAME
     \\
 ;
 
@@ -74,35 +84,39 @@ const App = struct {
     }
 
     /// The rules, or null after saying what's wrong.
-    fn loadRules(app: *App) !?[]const rules.Rule {
-        const p = try app.rulesPath();
-        const text = Io.Dir.cwd().readFileAlloc(app.io, p, app.arena, .limited(1024 * 1024)) catch |e| switch (e) {
-            error.FileNotFound => {
-                complain("no rules file at {s}\nWrite one; see the README for the format.", .{p});
-                return null;
-            },
-            else => {
-                complain("can't read {s}: {s}", .{ p, @errorName(e) });
-                return null;
-            },
-        };
-        if (builtin.os.tag != .windows) {
-            const st = Io.Dir.cwd().statFile(app.io, p, .{}) catch |e| {
-                complain("can't check {s}: {s}", .{ p, @errorName(e) });
-                return null;
-            };
-            if (st.permissions.toMode() & 0o022 != 0) {
-                complain("{s} can be changed by other users; run: chmod go-w {s}", .{ p, p });
-                return null;
-            }
-        }
-        switch (try rules.parse(app.arena, text)) {
+    fn loadRules(app: *App) !?rules.Rules {
+        switch (try app.readRules()) {
             .ok => |r| return r,
             .err => |e| {
-                complain("{s}:{d}: {s}", .{ p, e.line, e.msg });
+                complain("{s}", .{e});
                 return null;
             },
         }
+    }
+
+    const Loaded = union(enum) { ok: rules.Rules, err: []const u8 };
+
+    /// The rules, or what's wrong with them.
+    fn readRules(app: *App) !Loaded {
+        const p = try app.rulesPath();
+        const text = Io.Dir.cwd().readFileAlloc(app.io, p, app.arena, .limited(1024 * 1024)) catch |e| switch (e) {
+            error.FileNotFound => return .{ .err = try std.fmt.allocPrint(app.arena, "no rules file at {s}\nWrite one; see the README for the format.", .{p}) },
+            else => return .{ .err = try std.fmt.allocPrint(app.arena, "can't read {s}: {s}", .{ p, @errorName(e) }) },
+        };
+        if (builtin.os.tag != .windows) {
+            const st = Io.Dir.cwd().statFile(app.io, p, .{}) catch |e|
+                return .{ .err = try std.fmt.allocPrint(app.arena, "can't check {s}: {s}", .{ p, @errorName(e) }) };
+            if (st.permissions.toMode() & 0o022 != 0)
+                return .{ .err = try std.fmt.allocPrint(app.arena, "{s} can be changed by other users; run: chmod go-w {s}", .{ p, p }) };
+        }
+        return switch (try rules.parse(app.arena, text)) {
+            .ok => |r| .{ .ok = r },
+            .err => |e| .{ .err = try std.fmt.allocPrint(app.arena, "{s}:{d}: {s}", .{ p, e.line, e.msg }) },
+        };
+    }
+
+    fn walletCtx(app: *App) !wallets.Ctx {
+        return .{ .gpa = app.gpa, .io = app.io, .store = try app.store(), .log_path = try app.logPath(), .now = app.now() };
     }
 
     fn now(app: *App) i64 {
@@ -144,6 +158,7 @@ fn run(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "list")) return list(app, rest);
     if (eql(cmd, "serve")) return serve(app, rest);
     if (eql(cmd, "run")) return runCmd(app, rest);
+    if (eql(cmd, "wallet")) return walletCmd(app, rest);
     complain("unknown command: {s}\nSee `keygate help`.", .{cmd});
     return .usage;
 }
@@ -167,6 +182,10 @@ fn add(app: *App, args: []const []const u8) !Exit {
     };
     if (!rules.validName(n)) {
         complain("secret names use a-z, 0-9, - and _", .{});
+        return .usage;
+    }
+    if (rules.isWalletStoreName(n)) {
+        complain("names starting with wallet- are wallets' keys, which keygate makes itself: keygate wallet new NAME", .{});
         return .usage;
     }
     const stdin = Io.File.stdin();
@@ -263,6 +282,10 @@ fn remove(app: *App, args: []const []const u8) !Exit {
         complain("secret names use a-z, 0-9, - and _", .{});
         return .usage;
     }
+    if (rules.isWalletStoreName(args[0])) {
+        complain("names starting with wallet- are wallets' keys: keygate wallet remove NAME", .{});
+        return .usage;
+    }
     const s = try app.store();
     const gone = s.remove(app.io, args[0]) catch {
         complain("could not remove it from {s}", .{s.describe()});
@@ -281,7 +304,8 @@ fn list(app: *App, args: []const []const u8) !Exit {
         complain("usage: keygate list", .{});
         return .usage;
     }
-    const rs = (try app.loadRules()) orelse return .failed;
+    const all = (try app.loadRules()) orelse return .failed;
+    const rs = all.keys;
     const s = try app.store();
     const now = app.now();
     var text: Io.Writer.Allocating = .init(app.arena);
@@ -301,6 +325,17 @@ fn list(app: *App, args: []const []const u8) !Exit {
             try out.print("  {s} {s}", .{ if (now >= e) "expired" else "expires", gate.isoTime(&tb, e) });
         }
         if (v != null) try out.writeAll("  stored\n") else try out.print("  not stored: keygate add {s}\n", .{r.name});
+    }
+    const ctx = try app.walletCtx();
+    for (all.wallets) |w| {
+        try out.print("wallet:{s}  solana  ", .{w.name});
+        const k = wallets.address(ctx, w.name) catch null;
+        if (k) |x| try out.print("{f}", .{x}) else try out.print("not stored: keygate wallet new {s}", .{w.name});
+        if (w.expires) |e| {
+            var tb: [20]u8 = undefined;
+            try out.print("  {s} {s}", .{ if (now >= e) "expired" else "expires", gate.isoTime(&tb, e) });
+        }
+        try out.writeAll("\n");
     }
     try outAll(app.io, text.written());
     return .ok;
@@ -340,9 +375,12 @@ fn serve(app: *App, args: []const []const u8) !Exit {
             return .usage;
         }
     }
-    const rs = (try app.loadRules()) orelse return .failed;
+    const all = (try app.loadRules()) orelse return .failed;
+    const rs = all.keys;
     if (rs.len == 0) {
-        complain("the rules file names no secrets", .{});
+        if (all.wallets.len > 0) {
+            complain("the rules file names no API keys to serve; its [wallet:...] sections are used by keygate wallet sign, which needs no gateway", .{});
+        } else complain("the rules file names no secrets", .{});
         return .failed;
     }
     const s = try app.store();
@@ -399,7 +437,7 @@ fn runCmd(app: *App, args: []const []const u8) !Exit {
         complain("usage: keygate run NAME[,NAME] -- COMMAND [ARGS]", .{});
         return .usage;
     }
-    const rs = (try app.loadRules()) orelse return .failed;
+    const rs = ((try app.loadRules()) orelse return .failed).keys;
     const s = try app.store();
     const now = app.now();
     var secrets: std.ArrayList(scrub.Secret) = .empty;
@@ -469,6 +507,154 @@ fn pump(io: Io, from: Io.File, to: Io.File, secrets: []const scrub.Secret, maske
     _ = masked.fetchAdd(s.hits, .acq_rel);
 }
 
+const wallet_usage =
+    \\usage: keygate wallet new|address|sign|export|remove NAME
+    \\
+;
+
+fn walletCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len != 2) {
+        complain("{s}", .{wallet_usage[0 .. wallet_usage.len - 1]});
+        return .usage;
+    }
+    const sub = args[0];
+    const name = args[1];
+    if (!rules.validWalletName(name)) {
+        complain("a wallet's name uses a-z, 0-9, - and _, at most 57 characters", .{});
+        return .usage;
+    }
+    if (eql(sub, "new")) return walletNew(app, name);
+    if (eql(sub, "address")) return walletAddress(app, name);
+    if (eql(sub, "sign")) return walletSign(app, name);
+    if (eql(sub, "export")) return walletExport(app, name);
+    if (eql(sub, "remove")) return walletRemove(app, name);
+    complain("{s}", .{wallet_usage[0 .. wallet_usage.len - 1]});
+    return .usage;
+}
+
+fn walletNew(app: *App, name: []const u8) !Exit {
+    const ctx = try app.walletCtx();
+    const made = wallets.create(ctx, app.arena, name) catch |e| {
+        complain("could not make wallet {s} in {s}: {s}", .{ name, ctx.store.describe(), @errorName(e) });
+        return .failed;
+    };
+    switch (made) {
+        .exists => {
+            complain("a key is stored for wallet {s} already; keygate wallet address {s} prints its address", .{ name, name });
+            return .failed;
+        },
+        .made => |k| {
+            try outAll(app.io, try std.fmt.allocPrint(app.arena, "{f}\n", .{k}));
+            try errPrint(app.io, "Made wallet {s}. Its key is kept in {s} and has never been shown. It signs nothing until the rules have a [wallet:{s}] section.\n", .{ name, ctx.store.describe(), name });
+            return .ok;
+        },
+    }
+}
+
+fn walletAddress(app: *App, name: []const u8) !Exit {
+    const ctx = try app.walletCtx();
+    const k = (wallets.address(ctx, name) catch |e| {
+        complain("could not read wallet {s} from {s}: {s}", .{ name, ctx.store.describe(), @errorName(e) });
+        return .failed;
+    }) orelse {
+        complain("no key is stored for wallet {s}; run: keygate wallet new {s}", .{ name, name });
+        return .failed;
+    };
+    try outAll(app.io, try std.fmt.allocPrint(app.arena, "{f}\n", .{k}));
+    return .ok;
+}
+
+fn walletSign(app: *App, name: []const u8) !Exit {
+    // the request first, so that an answer is written whatever is wrong
+    var buf: std.ArrayList(u8) = .empty;
+    var chunk: [4096]u8 = undefined;
+    const stdin = Io.File.stdin();
+    var too_long = false;
+    while (true) {
+        const got = stdin.readStreaming(app.io, &.{&chunk}) catch |e| switch (e) {
+            error.EndOfStream => break,
+            else => return e,
+        };
+        if (buf.items.len + got > signreq.max_request) {
+            too_long = true;
+            break;
+        }
+        try buf.appendSlice(app.arena, chunk[0..got]);
+    }
+    const answer = blk: {
+        if (too_long) break :blk wallets.Signed{ .ok = false, .answer = try signreq.refusedAnswer(app.arena, "the request is longer than a transaction's request can be") };
+        const rule: ?rules.Wallet = switch (try app.readRules()) {
+            .err => |e| break :blk wallets.Signed{ .ok = false, .answer = try signreq.refusedAnswer(app.arena, try std.fmt.allocPrint(app.arena, "keygate's rules: {s}", .{e})) },
+            .ok => |rs| for (rs.wallets) |w| {
+                if (eql(w.name, name)) break w;
+            } else null,
+        };
+        const ctx = try app.walletCtx();
+        break :blk try wallets.sign(ctx, app.arena, rule, name, buf.items);
+    };
+    try outAll(app.io, answer.answer);
+    try outAll(app.io, "\n");
+    return if (answer.ok) .ok else .failed;
+}
+
+/// One line typed at the terminal, for a confirmation.
+fn confirm(app: *App, prompt: []const u8) ![]const u8 {
+    try errAll(app.io, prompt);
+    return std.mem.trim(u8, try readLine(app, Io.File.stdin()), " \t");
+}
+
+fn walletExport(app: *App, name: []const u8) !Exit {
+    if (!terminal.interactive(app.io)) {
+        complain("keygate wallet export runs only at a terminal (standard input and output), so that no program can read the key", .{});
+        return .failed;
+    }
+    const ctx = try app.walletCtx();
+    const k = (wallets.address(ctx, name) catch null) orelse {
+        complain("no key is stored for wallet {s}", .{name});
+        return .failed;
+    };
+    const prompt = try std.fmt.allocPrint(app.arena,
+        \\This prints the secret key of wallet {s} ({f}).
+        \\Anyone who sees it can take the wallet's money. Import it into your wallet app, then clear the terminal.
+        \\Type the wallet's name to show it: 
+    , .{ name, k });
+    if (!eql(try confirm(app, prompt), name)) {
+        complain("that isn't the wallet's name; nothing shown", .{});
+        return .failed;
+    }
+    const text = (try wallets.exportKey(ctx, app.arena, name)) orelse return .failed;
+    defer std.crypto.secureZero(u8, text);
+    try outAll(app.io, text);
+    try outAll(app.io, "\n");
+    return .ok;
+}
+
+fn walletRemove(app: *App, name: []const u8) !Exit {
+    if (!terminal.interactive(app.io)) {
+        complain("keygate wallet remove runs only at a terminal (standard input and output)", .{});
+        return .failed;
+    }
+    const ctx = try app.walletCtx();
+    const k = (wallets.address(ctx, name) catch null) orelse {
+        complain("no key is stored for wallet {s}", .{name});
+        return .failed;
+    };
+    var ab: [44]u8 = undefined;
+    const addr = k.toBase58(&ab);
+    const prompt = try std.fmt.allocPrint(app.arena,
+        \\Removing wallet {s} ({s}).
+        \\Money left in this wallet is lost unless its key was exported (keygate wallet export {s}).
+        \\Type the wallet's address to remove it: 
+    , .{ name, addr, name });
+    if (!eql(try confirm(app, prompt), addr)) {
+        complain("that isn't the wallet's address; nothing removed", .{});
+        return .failed;
+    }
+    if (!(try wallets.remove(ctx, app.arena, name))) return .failed;
+    try errPrint(app.io, "Removed wallet {s}.\n", .{name});
+    return .ok;
+}
+
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -496,4 +682,5 @@ test {
     _ = @import("scrub.zig");
     _ = @import("store.zig");
     _ = @import("gate.zig");
+    _ = @import("wallets.zig");
 }
