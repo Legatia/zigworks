@@ -120,6 +120,9 @@ pub const Made = union(enum) { made: Pubkey, exists };
 /// "wallet-NAME". Never over one that is stored.
 pub fn create(ctx: Ctx, a: Allocator, name: []const u8) !Made {
     _ = a;
+    // under the wallets' lock, and with a store write that never replaces
+    var held = try lockWallets(ctx);
+    defer held.close(ctx.io);
     if (try address(ctx, name) != null) return .exists;
     var seed: [seed_len]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
@@ -128,7 +131,7 @@ pub fn create(ctx: Ctx, a: Allocator, name: []const u8) !Made {
     defer wipe(&kp);
     const k = kp.pubkey();
     var nb: [64]u8 = undefined;
-    try ctx.store.put(ctx.io, rules.storeName(&nb, name), &seed);
+    if (try ctx.store.add(ctx.io, rules.storeName(&nb, name), &seed) == .exists) return .exists;
     try logLine(ctx, name, .{ .action = "new", .address = k });
     return .{ .made = k };
 }
@@ -165,9 +168,9 @@ pub fn remove(ctx: Ctx, a: Allocator, name: []const u8) !bool {
     return true;
 }
 
-fn lockSigning(ctx: Ctx) !Io.File {
+fn lockWallets(ctx: Ctx) !Io.File {
     if (std.fs.path.dirname(ctx.log_path)) |d| try Io.Dir.cwd().createDirPath(ctx.io, d);
-    const p = try std.fmt.allocPrint(ctx.gpa, "{s}.sign-lock", .{ctx.log_path});
+    const p = try std.fmt.allocPrint(ctx.gpa, "{s}.wallet-lock", .{ctx.log_path});
     defer ctx.gpa.free(p);
     return Io.Dir.cwd().createFile(ctx.io, p, .{ .truncate = false, .lock = .exclusive, .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
 }
@@ -194,7 +197,7 @@ pub fn sign(ctx: Ctx, a: Allocator, rule: ?rules.Wallet, name: []const u8, reque
     // the line of this one: otherwise two at once could both pass per_day.
     // The lock is a file beside the log, so the gateway's lines aren't
     // held up while a transaction is checked.
-    var held = lockSigning(ctx) catch |e| return refusedLogged(ctx, a, name, try std.fmt.allocPrint(a, "the log's lock can't be taken ({s}): nothing is signed without it", .{@errorName(e)}));
+    var held = lockWallets(ctx) catch |e| return refusedLogged(ctx, a, name, try std.fmt.allocPrint(a, "the log's lock can't be taken ({s}): nothing is signed without it", .{@errorName(e)}));
     defer held.close(ctx.io);
     var why: []const u8 = "";
     const outcome = signChecked(ctx, a, rule, name, request, &why) catch |e| switch (e) {
@@ -573,4 +576,27 @@ test "signs_at_the_same_moment_keep_to_per_day" {
     for (threads) |th| th.join();
     try tt.expectEqual(@as(u32, 1), ok.load(.monotonic));
     try tt.expectEqual(@as(u32, 1), try countSigned(fx.ctx, a, "yield"));
+}
+
+const Maker = struct {
+    fn go(fx: *Fx, made: *std.atomic.Value(u32)) void {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const r = create(fx.ctx, arena.allocator(), "yield") catch return;
+        if (r == .made) _ = made.fetchAdd(1, .monotonic);
+    }
+};
+
+test "wallets_made_at_the_same_moment_make_one_key" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var made: std.atomic.Value(u32) = .init(0);
+    var threads: [6]std.Thread = undefined;
+    for (&threads) |*th| th.* = try std.Thread.spawn(.{}, Maker.go, .{ &fx, &made });
+    for (threads) |th| th.join();
+    try tt.expectEqual(@as(u32, 1), made.load(.monotonic));
+    const k = (try address(fx.ctx, "yield")).?;
+    try tt.expect((try sol.Keypair.fromSeed(try fx.seed())).pubkey().eql(k));
+    try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try fx.logText(), "\"action\":\"new\""));
 }

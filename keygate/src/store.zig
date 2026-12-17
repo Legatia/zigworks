@@ -33,6 +33,33 @@ pub const Store = union(enum) {
         }
     }
 
+    /// Stores `value` only when nothing is stored under `name`; never
+    /// replaces. The directory store creates the file exclusively and the
+    /// Keychain refuses a duplicate itself. The Credential Manager has no
+    /// such write: it is read first and written after, which another
+    /// process could slip between (keygate makes wallets under a lock
+    /// file, so two `wallet new` don't).
+    pub fn add(s: Store, io: Io, name: []const u8, value: []const u8) Error!Added {
+        if (!rules.validName(name)) return error.StoreFailed;
+        switch (s) {
+            .dir => |d| return dirAdd(io, d, name, value) catch |e| switch (e) {
+                error.PathAlreadyExists => .exists,
+                else => error.StoreFailed,
+            },
+            .keychain => if (is_mac) return mac.add(name, value) else unreachable,
+            .wincred => if (is_windows) {
+                const have = try win.get(std.heap.page_allocator, name);
+                if (have) |v| {
+                    std.crypto.secureZero(u8, v);
+                    std.heap.page_allocator.free(v);
+                    return .exists;
+                }
+                try win.put(name, value);
+                return .added;
+            } else unreachable,
+        }
+    }
+
     /// The value, or null if none is stored. Caller frees.
     pub fn get(s: Store, io: Io, gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
         if (!rules.validName(name)) return error.StoreFailed;
@@ -65,6 +92,8 @@ pub const Store = union(enum) {
     }
 };
 
+pub const Added = enum { added, exists };
+
 const is_mac = builtin.os.tag == .macos;
 const is_windows = builtin.os.tag == .windows;
 
@@ -96,6 +125,20 @@ fn dirPut(io: Io, path: []const u8, name: []const u8, value: []const u8) !void {
     });
     defer f.close(io);
     try f.writeStreamingAll(io, value);
+}
+
+fn dirAdd(io: Io, path: []const u8, name: []const u8, value: []const u8) !Added {
+    try Io.Dir.cwd().createDirPath(io, path);
+    var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    if (!is_windows) try dir.setPermissions(io, .fromMode(0o700));
+    var f = try dir.createFile(io, name, .{
+        .exclusive = true,
+        .permissions = if (is_windows) .default_file else .fromMode(0o600),
+    });
+    defer f.close(io);
+    try f.writeStreamingAll(io, value);
+    return .added;
 }
 
 fn dirGet(io: Io, gpa: std.mem.Allocator, path: []const u8, name: []const u8) Error!?[]u8 {
@@ -137,6 +180,16 @@ const mac = struct {
         }
         if (st != errSecItemNotFound) return error.StoreFailed;
         if (SecKeychainAddGenericPassword(null, service.len, service, @intCast(name.len), name.ptr, @intCast(value.len), value.ptr, null) != 0) return error.StoreFailed;
+    }
+
+    const errSecDuplicateItem: OSStatus = -25299;
+
+    /// Adds, never replaces: a duplicate is refused by the Keychain.
+    fn add(name: []const u8, value: []const u8) Error!Added {
+        const st = SecKeychainAddGenericPassword(null, service.len, service, @intCast(name.len), name.ptr, @intCast(value.len), value.ptr, null);
+        if (st == errSecDuplicateItem) return .exists;
+        if (st != 0) return error.StoreFailed;
+        return .added;
     }
 
     fn get(gpa: std.mem.Allocator, name: []const u8) Error!?[]u8 {
@@ -275,6 +328,28 @@ test "the directory store keeps, replaces and removes values" {
     try t.expect(try s.remove(io, "gh"));
     try t.expect(!try s.remove(io, "gh"));
     try t.expectEqual(null, try s.get(io, t.allocator, "gh"));
+}
+
+test "add stores a value only where none is" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(io, ".", t.allocator);
+    defer t.allocator.free(path);
+    const sub = try std.fs.path.join(t.allocator, &.{ path, "secrets" });
+    defer t.allocator.free(sub);
+    const s: Store = .{ .dir = sub };
+    try t.expectEqual(Added.added, try s.add(io, "wallet-a", "first-value-123"));
+    try t.expectEqual(Added.exists, try s.add(io, "wallet-a", "second-value-456"));
+    const got = (try s.get(io, t.allocator, "wallet-a")).?;
+    defer t.allocator.free(got);
+    try t.expectEqualStrings("first-value-123", got);
+    if (!is_windows) {
+        var d = try Io.Dir.cwd().openDir(io, sub, .{});
+        defer d.close(io);
+        try t.expectEqual(0o600, (try d.statFile(io, "wallet-a", .{})).permissions.toMode() & 0o777);
+    }
+    try t.expectError(error.StoreFailed, s.add(io, "../x", "v"));
 }
 
 test "a name that is not a secret's name never reaches the store" {
