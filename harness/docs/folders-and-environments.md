@@ -401,12 +401,29 @@ a sandbox may not open a real drive's root, so on the real paths they say
 "Access is denied"; on the sandbox's own drives they work. The letters
 exist only for the sandbox and what it starts: not in your Explorer, not
 for other programs, and they are gone when the command ends. The real
-paths still name the same files, for programs that are given one.
+paths still name the same files, for programs that are given one. A
+program that is talked to (an MCP server with `environment =`, a
+worker) has the drives as well, for as long as it runs: two letters
+each, so with about ten such programs running the letters run out and
+the next runs by its real paths.
+
+Node needs those drives: it asks for the real name of every path it is
+given, from the drive's root down, and by a real path that is refused
+(`EPERM: operation not permitted, lstat 'D:\'`). On the sandbox's own
+drives its scripts, `require`, `import`, child processes, home and
+temporary folder work (tried with Node 22 on Windows 11). Two things
+are still in its way: a script named by its real path
+(`node D:\tools\server.js`) fails the same way, so name it from the
+workspace (`node server.js`); and Node's own install folder is often
+not readable by a sandbox (`C:\Program Files\nodejs` here gives app
+containers no access, and only an administrator can change that), so
+it has to be installed in a folder of yours that the environment may
+read.
 
 Harness gets those drives from Windows' Secondary Logon service (the one
 behind `runas`), which starts each sandboxed command in a logon session
 of its own. Where that service is switched off, sandboxes run as before
-by their real paths: programs (git, python, node, a compiler), `type`,
+by their real paths: programs (git, python, a compiler; not Node), `type`,
 `echo >`, `if exist` and the agent's file tools work, those six commands
 of cmd's don't. `/env check NAME` says which it is ("cmd's own dir, del,
 ren, copy, move: yes"). Starting a command this way takes a little

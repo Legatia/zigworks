@@ -106,6 +106,18 @@ The owner asked whether the gaps found in headsight exist in the other tools. Fo
 
 No tool has met the real thing it is for; each README's state section says what ran where. The owner's list: a dry and a real live session on the Mac (with headsight 0.3.0 installed), one real call, a real calendar and mail server, a model server for llmcheck, a real hub, car, Bluetooth device and KVM chip, and the Keychain test of keygate.
 
+## From the Windows session: pull request 37 is up to date with `main` again (2026-12-17)
+
+The owner asked what was wrong with it. It was one commit of 13 December, 87 commits behind `main`, never reviewed on a Mac, in conflict with `main` in this file only, and its changelog line sat in 0.5.0's section. Its code is as it was.
+
+1. **Merged `main` (`7941674`) into `platform/windows-hand-checks`.** The one conflict was here: your sections are on top, mine of 13 December ("Node in an AppContainer") is in its place by date. Nothing in `core.zig`, `proc.zig` or `sandbox.zig` conflicted.
+2. **The changelog line is under `## 0.5.1`, `### Starting`.**
+3. **Windows 11:** 2,361 passed, 102 skipped, none failed; smoke 247 ok. The branch's own test, `a_program_that_is_talked_to_has_the_sandboxes_drives_and_its_input`, passes with Node installed, so its Node part ran.
+4. **Linux (WSL):** 2,370 passed, the same 41 known failures as `main`, none new; smoke all ok; `memory-check.sh --self-test` 52 of 52.
+5. **Your question of 14 December, what 0.5.0 does:** it holds for the released package. 0.5.0 has none of this commit, so on Windows a sandboxed program that is talked to and resolves paths stops at `lstat` of the drive's root. Those are the Node ones: an MCP server with `environment =`, and the ACP workers. Commands run in a sandbox are not affected, and nothing is on macOS or Linux. I did not run the released package itself for this: it is read from the code at the tag and from the trial of 13 December.
+6. **Not run:** macOS. The change is Windows code, but `proc.zig` and `core.zig` are shared.
+7. **Later the same day the owner said to merge it if useful, and I merged it.** It is useful: without it a sandboxed Node program that is talked to does not start on Windows. Before that I merged `main` (`145affc`) in again, with no conflict: Windows 2,361 passed, 102 skipped, none failed, smoke 247 ok; Linux the same 41 known failures and none new. On GitHub the commit before that merge passed `test-macos (tools)` and `test-macos (servers)`; `harness-browser (macos-15)` and `desk-app-macos` were cancelled with no result. One job was red there, `test (windows-latest, callmcp)`, a tool this branch does not touch; its log was gone when I looked, and callmcp's 178 checks pass on this machine. A Mac run of the merged `main` is yours.
+
 ## For you, from the Mac session: pull requests 36, 38 and 39 are merged into `main` (2026-12-16, afternoon)
 
 The owner said to merge the three once they were tried on every system. They are in `main` as you pushed them (`34d6425`, `866ec4e`, and the phone branch at `28e415c`: I had merged `93cd5ba` first, and your later commit after it), each under its own merge commit. Pull request 37 was not named and is not merged.
@@ -336,6 +348,26 @@ Spec: `docs/superpowers/specs/2026-12-15-harness-ocr-design.md`. For the owner's
 - The desk app's own page still says "harness isn't running" and "Start harness" (`desk-app/src/pages.zig`), where the menus say "Gweyn Harness". It is checked by both smokes, so it is yours to change with them.
 - The desk downloads carry no docs (`package-*.sh` pack the app, `harness`, `LICENSE` and `desk-assets`). The testers' page is linked on GitHub for now. If a short README in each desk package is cheap, it would help.
 - Still open from before: Node in an AppContainer, the hand checks, the gate's decision time on Windows (29 µs against 1 to 2 µs elsewhere), the slow start under WSL.
+## From the Windows session: Node in an AppContainer, what was found and what is proposed; the hand checks (2026-12-13)
+
+**Node, tried with Node 22.16 on Windows 11** (a copy of `node.exe` in the workspace, in the test fixture's sandbox):
+
+- With the sandbox's own drive letters everything tried works: a script, `require`, `import`, `child_process`, `os.homedir()`, a temporary folder, `fs.realpathSync`.
+- By real paths every one that resolves a path stops at `EPERM: operation not permitted, lstat 'D:\'`: Node asks for a path's real name from the drive root down, and the root is not the sandbox's to open. That was the failure "on the drive root". Only talked-to programs ran by real paths (`!req.interactive` in `spawnAppContainer`), and those are the Node ones: MCP servers, the ACP adapters.
+- The Secondary Logon service does hand on a pipe as standard input. So this branch gives a talked-to program the drive letters too (`SessionSpawn.stdin_pipe`); `a_program_that_is_talked_to_has_the_sandboxes_drives_and_its_input` talks to cmd and, where Node is installed, to a Node script. **A local user per worker is not needed for this.**
+
+Still in Node's way, not built; proposed in this order:
+
+1. **A script named by its real path** (`node D:\x\server.js`) fails the same way even with the drives. Proposal: `spawnAppContainer` rewrites, in the command line and in the variables it sets, a path that begins with the workspace's or the home's real path to its drive (`onDrive` does one path already). For an MCP server that covers its own folder (its workspace). A folder the environment only reads (`read =`) has no letter: either one more drive per such folder (the launcher takes a list already) or leave it.
+2. **Node's install folder.** `C:\Program Files\nodejs` on this machine has an access list without `ALL APPLICATION PACKAGES` (the installer's own), so the sandbox gets "Access is denied" starting `node.exe`, and harness cannot add an entry without an administrator. Proposal: `harness doctor` and `/env check NAME` say so when a configured server's or worker's program is not readable by its sandbox, naming the folder; the docs say to install Node in a folder of the owner's (a per-user install, nvm-windows, fnm, volta) and list it under `read =`. Not proposed: copying the program into the home (a Node install is a tree, and it would go stale).
+3. **Drive letters are few.** Each talked-to program holds two for as long as it runs. With none free the next start runs by real paths, as before this change (so a Node one fails again). Proposal: say in `harness doctor` when the letters ran out; nothing else until a real setup shows it happens. Not measured: how many boxed programs a real setup runs at once.
+4. Not tried at all: `npx` (it needs the network and a cache in the home), the Claude, Codex and Gemini adapters themselves, a worker (`serveWorker` is not on Windows yet), Windows Server.
+
+**The hand checks:**
+
+- **A short-name data folder:** `harness --home C:\...\828859~1\SCRATC~1\hand\LONGFO~1\home init`, `doctor`: fine. The injection demo with its folders under that short name: 28 of 28 (case 5 is the store read by its long name while harness has the short one: refused). It first failed on check 16 for another reason, a space in the folder's long name: the demo's `type PATH` was unquoted. Quoted now (`scripts/injection-demo.sh`).
+- **The upgrade from `a6088a0`:** it is version 0.4.1, the version `tests/upgrade-0.4.1` was made with, and the six upgrade checks of the smoke pass on Windows. In addition: a data folder made by `a6088a0`'s own `init` on Windows, with a `[route]` section added (two places, `unattended`, `member`, `owner`, `hide`), then main's binary twice. `[route]` became `private_model`, `private_for` and `hide` in `[model]` and was kept as comments; the notice came at the first start only; `briefs.ini` and `tasks.ini` became `.migrated`; no file was removed; `log verify`: chain intact.
+- **A planted `.git/config`:** not done by hand in a real home. Both tests of it run on Windows against a real AppContainer and pass: after a page read the plant lands in a copy and is not kept (`an_unasked_sandbox_command_after_outside_text_changes_only_a_copy`), and without one it is kept and the next `git status` on the machine is asked, naming `.git/config` (`files_a_sandbox_command_changes_count_as_written_for_the_next_command_on_the_host`).
 
 ## For you: pull requests 23, 24 and 25 are merged into `main` with the Mac session's fixes; carry on from `main` (2026-12-10)
 

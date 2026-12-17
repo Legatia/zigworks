@@ -138,6 +138,10 @@ under `harness-vVERSION`.
 
 ### Starting
 
+- On Windows a sandboxed program that is talked to (an MCP server with
+  `environment =`, a worker) has the sandbox's own drive letters, as
+  commands have. Node programs need them: by real paths they stopped
+  at `lstat 'D:\'`.
 - Under WSL harness starts in about half the time: PATH is looked
   through once for the browser, yt-dlp, ffmpeg and gallery-dl, not
   once for each.
