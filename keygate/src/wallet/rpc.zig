@@ -521,11 +521,9 @@ fn total(list: []const TokenBalance, wallet: Pubkey, mint: Pubkey) u128 {
 ///   counts as its tokens leaving. A balance without an owner can not be
 ///   attributed, so it refuses.
 /// - SOL and wrapped SOL are one asset: wrapping moves SOL into the
-///   wrapped account and CloseAccount moves it back, so when the SOL
-///   balances are known, wrapped SOL is checked together with SOL, never
-///   alone. When they are not known, wrapped SOL is checked as any token
-///   and SOL is not checked (the static checks still bound transfers and
-///   new accounts); the summary says so.
+///   wrapped account and CloseAccount moves it back, so wrapped SOL is
+///   checked together with SOL, never alone. Without the SOL balances the
+///   check refuses.
 /// - At most one mint may fall, and only by a bounded amount:
 ///   - klend or kvault deposit: the moved mint, by at most `amount` (with
 ///     the v2 deposit the collateral stays in the obligation; a vault's
@@ -547,12 +545,14 @@ pub fn balanceCheck(in: BalanceInput) BalanceVerdict {
         .kvault_withdraw => in.shares_mint orelse return .make(false, "a kvault withdraw is checked without the vault's shares mint", .{}),
         .klend_withdraw => null,
     };
-    const sol_known = in.sol_pre != null and in.sol_post != null;
+    // without the SOL balances nothing bounds what fees and new accounts
+    // take: refused
+    if (in.sol_pre == null or in.sol_post == null) return .make(false, "the simulation gave no SOL balances: what the transaction takes in SOL can't be checked", .{});
     const native = sol.native_mint;
     for ([_][]const TokenBalance{ in.pre, in.post }) |list| {
         for (list) |b| {
             if (!b.owner.?.eql(in.wallet)) continue;
-            if (sol_known and b.mint.eql(native)) continue;
+            if (b.mint.eql(native)) continue;
             const before = total(in.pre, in.wallet, b.mint);
             const after = total(in.post, in.wallet, b.mint);
             if (after >= before) continue;
@@ -572,19 +572,18 @@ pub fn balanceCheck(in: BalanceInput) BalanceVerdict {
     // without this a withdrawal paid to anyone else would pass as long as
     // nothing of the wallet's fell
     const withdraw = in.kind == .klend_withdraw or in.kind == .kvault_withdraw;
-    const native_before: ?u128 = if (sol_known) @as(u128, in.sol_pre.?) + total(in.pre, in.wallet, native) else null;
-    const native_after: ?u128 = if (sol_known) @as(u128, in.sol_post.?) + total(in.post, in.wallet, native) else null;
+    const native_before: u128 = @as(u128, in.sol_pre.?) + total(in.pre, in.wallet, native);
+    const native_after: u128 = @as(u128, in.sol_post.?) + total(in.post, in.wallet, native);
     if (withdraw) {
         // SOL arrives as SOL once its wrapped account is closed
-        const rose = if (in.mint.eql(native) and sol_known) native_after.? > native_before.? else after > before;
+        const rose = if (in.mint.eql(native)) native_after > native_before else after > before;
         if (!rose) return .make(false, "the wallet's {f} doesn't rise: nothing withdrawn arrives in the wallet", .{in.mint});
     }
     if (in.kind == .kvault_deposit) {
         const sm = in.shares_mint orelse return .make(false, "a kvault deposit is checked without the vault's shares mint", .{});
         if (total(in.post, in.wallet, sm) <= total(in.pre, in.wallet, sm)) return .make(false, "the wallet's shares {f} don't rise: the deposit gives the wallet nothing", .{sm});
     }
-    if (!sol_known) return .make(true, "{f} {s} by {d}; SOL not checked (the node gave no balances)", .{ in.mint, dir, change });
-    const native_fall = if (native_after.? >= native_before.?) 0 else native_before.? - native_after.?;
+    const native_fall = if (native_after >= native_before) 0 else native_before - native_after;
     var cap: u128 = in.fee_and_rent_cap;
     if (deposit and in.mint.eql(native)) cap += in.amount;
     if (native_fall > cap) return .make(false, "SOL falls by {d} lamports, more than the {d} allowed", .{ native_fall, cap });
@@ -800,10 +799,14 @@ test "balance_check_into_kamino" {
     unknown.post = &.{ tb(3, usdc, w, 4_000_000), tb(4, other, null, 7) };
     try testing.expect(!balanceCheck(unknown).ok);
     // no SOL balances: tokens still checked, SOL said not checked
+    // no SOL balances: refused, whatever the tokens say
     var no_sol = base;
     no_sol.sol_pre = null;
-    try testing.expect(std.mem.indexOf(u8, balanceCheck(no_sol).text(), "SOL not checked") != null);
-    no_sol.post = another.post;
+    const ns = balanceCheck(no_sol);
+    try testing.expect(!ns.ok);
+    try testing.expect(std.mem.indexOf(u8, ns.text(), "no SOL balances") != null);
+    no_sol.sol_pre = base.sol_pre;
+    no_sol.sol_post = null;
     try testing.expect(!balanceCheck(no_sol).ok);
 }
 
