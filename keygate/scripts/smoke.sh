@@ -6,6 +6,8 @@ set -u
 KG=$1
 ECHO=$2
 STANDIN=$3
+# the installed keygate, signed with the hardened runtime (macOS only; "-" elsewhere)
+SIGNED=${4:--}
 W=$(mktemp -d)
 n_ok=0
 n_bad=0
@@ -249,6 +251,27 @@ says "rm of a name that isn't stored says so" "$W/err" "nothing stored under nos
 "$KG" rm svc 2>/dev/null && ok "rm" || bad "rm"
 "$KG" rm svc 2>/dev/null; code "rm a second time fails" $? 1
 "$KG" list | grep -q 'not stored' && ok "list after rm" || bad "list after rm"
+
+# ---- macOS: the installed keygate ignores DYLD_INSERT_LIBRARIES ----
+if [ "$SIGNED" != "-" ]; then
+  if command -v cc >/dev/null 2>&1; then
+    printf '#include <unistd.h>\n__attribute__((constructor)) static void marker(void) { write(2, "INJECTED-INTO-KEYGATE\\n", 22); }\n' > "$W/inject.c"
+    if cc -dynamiclib -o "$W/inject.dylib" "$W/inject.c" 2> "$W/cc.err"; then
+      # the test build isn't hardened: the library gets in, so the check below means something
+      DYLD_INSERT_LIBRARIES="$W/inject.dylib" "$KG" version > "$W/dyld-test.out" 2>&1
+      says "an unhardened build takes an injected library (the marker works)" "$W/dyld-test.out" "INJECTED-INTO-KEYGATE"
+      DYLD_INSERT_LIBRARIES="$W/inject.dylib" "$SIGNED" version > "$W/dyld.out" 2>&1
+      grep -q "INJECTED-INTO-KEYGATE" "$W/dyld.out" && bad "the installed keygate ignores DYLD_INSERT_LIBRARIES" || ok "the installed keygate ignores DYLD_INSERT_LIBRARIES"
+      grep -q '^keygate [0-9]' "$W/dyld.out" && ok "the installed keygate runs" || bad "the installed keygate runs: $(cat "$W/dyld.out")"
+      codesign -dv "$SIGNED" > "$W/codesign.out" 2>&1
+      grep -q 'flags=.*runtime' "$W/codesign.out" && ok "the installed keygate has the hardened runtime" || bad "the installed keygate has the hardened runtime: $(cat "$W/codesign.out")"
+    else
+      echo "# skipped the DYLD_INSERT_LIBRARIES check: cc couldn't build the test library"
+    fi
+  else
+    echo "# skipped the DYLD_INSERT_LIBRARIES check: no cc"
+  fi
+fi
 
 printf 'smoke: %d ok, %d failed\n' "$n_ok" "$n_bad"
 [ "$n_bad" -eq 0 ]

@@ -149,8 +149,10 @@ keygate does not send the transaction; yieldmcp does.
   a simulation answer must carry all four balance lists, covering every
   token account of the wallet's that the transaction writes.
 - `export` and `remove` need the system's check that the owner is there
-  (LocalAuthentication on macOS, a credential prompt checked with
-  LogonUserW on Windows; Linux keeps the terminal check only).
+  (LocalAuthentication on macOS; Windows and Linux keep the terminal
+  check, since their systems offer keygate no such check). On macOS the
+  installed binary is signed ad hoc with the hardened runtime, so
+  DYLD_INSERT_LIBRARIES can't put code into it.
 - Log lines are added under a lock at the file's end; a sign holds a
   lock from counting `per_day` to its own line; `wallet new` never
   replaces a key.

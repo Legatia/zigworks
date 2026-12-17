@@ -25,7 +25,21 @@ pub fn build(b: *std.Build) void {
     // commands take their paths from the environment only in the second
     const mod = mainModule(b, target, optimize, strip, wallet_mod, test_paths);
     const exe = b.addExecutable(.{ .name = "keygate", .root_module = mod });
-    b.installArtifact(exe);
+    // On macOS the installed keygate is signed again, ad hoc, with the
+    // hardened runtime and no entitlements: dyld then ignores
+    // DYLD_INSERT_LIBRARIES and its kind, so no code can be put into the
+    // program the Keychain trusts with the key. (An ad-hoc signature is not
+    // a Developer ID one; that signing is the owner's.) A copy is signed and
+    // installed in the compiler's output's place. A -Dtest-paths build (the
+    // tests' own, and yieldmcp's dependency for its smoke) is installed as built.
+    const hardened: ?std.Build.LazyPath = if (@import("builtin").os.tag == .macos and target.result.os.tag == .macos and !test_paths) blk: {
+        const sign = b.addSystemCommand(&.{ "/bin/sh", "-c", "cp \"$1\" \"$2\" && out=$(codesign -s - -f -o runtime -i keygate \"$2\" 2>&1) || { echo \"$out\" >&2; exit 1; }", "sh" });
+        sign.addArtifactArg(exe);
+        break :blk sign.addOutputFileArg("keygate");
+    } else null;
+    if (hardened) |signed| {
+        b.getInstallStep().dependOn(&b.addInstallBinFile(signed, "keygate").step);
+    } else b.installArtifact(exe);
     const test_mod = if (test_paths) mod else mainModule(b, target, optimize, strip, wallet_mod, true);
     const test_exe = if (test_paths) exe else b.addExecutable(.{ .name = "keygate-test-paths", .root_module = test_mod });
 
@@ -66,6 +80,8 @@ pub fn build(b: *std.Build) void {
     smoke.addArtifactArg(test_exe);
     smoke.addArtifactArg(echo);
     smoke.addArtifactArg(standin);
+    // the installed, hardened keygate, for the DYLD_INSERT_LIBRARIES check
+    if (hardened) |signed| smoke.addFileArg(signed) else smoke.addArg("-");
     smoke.has_side_effects = true;
     smoke.step.dependOn(&run_unit.step);
     smoke.step.dependOn(&run_wallet_unit.step);

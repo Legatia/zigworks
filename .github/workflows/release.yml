@@ -101,6 +101,12 @@ jobs:
           optimize=ReleaseFast
           case "$project" in harness|homemcp|carcloud|keygate|deskmcp|kvmmcp|calmcp|mailmcp|smsmcp|callmcp|xmcp|planmcp|blemcp|paymcp|canmcp|yieldmcp) optimize=ReleaseSafe ;; esac
           zig build -Doptimize=$optimize -Dstrip=true $target_flag --prefix out
+          # keygate on macOS: its build signs it ad hoc with the hardened
+          # runtime (dyld then ignores DYLD_INSERT_LIBRARIES); a release
+          # without it is not made
+          if [ "$project" = keygate ] && [ "${{ matrix.target }}" = native ]; then
+            codesign -dv out/bin/keygate 2>&1 | grep -q 'flags=.*runtime' || { echo "keygate isn't signed with the hardened runtime:"; codesign -dv out/bin/keygate; exit 1; }
+          fi
           pkg="$project-$version-${{ matrix.name }}"
           mkdir "$pkg"
           # the desk's fit files beside the binary: MediaPipe's, fetched at

@@ -43,11 +43,13 @@ day to day.** What those tests leave out:
 - **Wallets.** `wallet sign` is tested against a stand-in Solana RPC
   (`keygate-standin`) with transactions built in Kamino's shapes; no
   real RPC, transaction or key. The system's check before `wallet
-  export` and `wallet remove` (LocalAuthentication on macOS, the
-  credential prompt on Windows) has been compiled, never run: the tests
+  export` and `wallet remove` (LocalAuthentication on macOS) has been
+  compiled, never run: the tests
   put a check of their own in its place. The fixed paths of the wallet
   commands (below) are covered by a unit test; the smoke scripts use a
-  `-Dtest-paths` build.
+  `-Dtest-paths` build. On macOS the smoke script checks that the
+  installed keygate ignores `DYLD_INSERT_LIBRARIES` (and that a build
+  without the hardened runtime doesn't, so the check means something).
 
 See also [Limits](#limits).
 
@@ -215,7 +217,9 @@ can fake the lookup tables and the simulation) or another log (which
 empties `per_day`). It also means a sandbox that makes
 `~/.config/keygate` read-only for an agent does protect the wallet's
 rules, which an environment variable would get around. On macOS and
-Linux the rules file must belong to you. A build made with
+Linux the rules file must belong to you, and it and every folder up to
+your home folder must be closed to group and others; the file is checked
+and read through one descriptor, so it can't be swapped in between. A build made with
 `-Dtest-paths` honours the variables; the tests use one, a release never
 does.
 
@@ -236,11 +240,13 @@ there. The system's check does:
 - **macOS:** LocalAuthentication (Touch ID, a paired watch or your
   account's password), with the wallet's name and what is to be done in
   the dialog.
-- **Windows:** a Windows credential prompt for your account's password,
-  checked with LogonUserW. keygate sees the password for that moment, in
-  memory it wipes after, and keeps it nowhere.
-- **Linux:** the system has no such check, and the key is a file you can
-  read anyway; the terminal check is the only one (see Limits).
+- **Windows and Linux:** the system offers keygate no check that you are
+  there, so the terminal check and the name or address typed again are
+  all there is (see Limits). A password prompt of keygate's own would not
+  help: on Windows it wouldn't be on a secure desktop, so any program
+  running as you could read the password typed into it, and such a
+  program can take the key from the Credential Manager with no prompt
+  anyway; on Linux the key is a file you can read.
 
 Both are logged, refused or done.
 
@@ -308,7 +314,16 @@ signature, its kind, amount and signature. The key is never in the log.
   stops the service from handing it back.
 - **Keychain prompts.** On macOS, each new build of keygate is a new program
   to the Keychain, which may ask once before giving it a value it stored
-  with an earlier build.
+  with an earlier build. The Keychain trusts the exact binary, so the
+  re-signing below makes it ask again too.
+- **macOS: an ad-hoc signature with the hardened runtime.** keygate's
+  build signs the installed binary again (`codesign -s - -o runtime`, no
+  entitlements), so dyld ignores `DYLD_INSERT_LIBRARIES` and no code can
+  be put into the program the Keychain gives the key to. An ad-hoc
+  signature is not a Developer ID one: it says nothing about who built
+  the binary, and macOS treats a downloaded copy as from an unidentified
+  developer. Signing with a
+  Developer ID is the owner's to do.
 - **Linux store.** Files in `~/.local/share/keygate/secrets`, mode 600 in a
   700 directory; not encrypted. The Secret Service (GNOME Keyring, KWallet)
   is not used yet.
@@ -319,9 +334,16 @@ signature, its kind, amount and signature. The key is never in the log.
   to a program other than the keygate that stored it. On Windows any
   program running as you can read the key from the Credential Manager
   with no prompt.
-- **Wallets: Linux has no owner's check.** `export` and `remove` there
-  need only a terminal, which a program can make; such a program could
-  read the key file anyway.
+- **Wallets: Windows and Linux have no owner's check.** `export` and
+  `remove` there need only a terminal, which a program can make; such a
+  program could take the key from the Credential Manager or the key file
+  anyway.
+- **Wallets: no cap per token.** `per_day` and the markets and vaults
+  lists bound how often and where money may go, not how much of a token;
+  a cap per mint is the owner's call and not in this build.
+- **Wallets: the obligation's owner isn't read.** keygate doesn't read
+  the obligation account's owner field; Kamino Lending itself refuses a
+  deposit or withdrawal for an obligation the signer doesn't own.
 - **Wallets: the rules are enforced on this computer, not on the
   chain.** Limits the chain enforces would need a smart-account wallet;
   not in this build.
