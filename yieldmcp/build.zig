@@ -65,7 +65,7 @@ fn module(b: *std.Build, root: []const u8, target: std.Build.ResolvedTarget, opt
         .strip = strip,
         .link_libc = target.result.os.tag == .macos,
     });
-    if (target.result.os.tag == .windows) m.linkSystemLibrary("ws2_32", .{});
+    if (target.result.os.tag == .windows) m.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
     m.addImport("wallet", wallet);
     return m;
 }

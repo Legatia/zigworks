@@ -84,7 +84,9 @@ pub fn systemBase(a: Allocator, io: Io) Error!Base {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.NoHomeDirectory,
     };
-    return .{ .home = homeFromPasswd(text, myUid()) orelse return error.NoHomeDirectory };
+    defer a.free(text);
+    const home = homeFromPasswd(text, myUid()) orelse return error.NoHomeDirectory;
+    return .{ .home = try a.dupe(u8, home) };
 }
 
 /// The home folder of `uid` in /etc/passwd's text (name:pw:uid:gid:gecos:dir:shell).

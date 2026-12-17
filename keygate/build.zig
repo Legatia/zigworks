@@ -19,7 +19,7 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
         .link_libc = target.result.os.tag == .macos,
     });
-    if (target.result.os.tag == .windows) wallet_mod.linkSystemLibrary("ws2_32", .{});
+    if (target.result.os.tag == .windows) wallet_mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
 
     // keygate as built for use, and as the tests run it: the wallet
     // commands take their paths from the environment only in the second
@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    if (target.result.os.tag == .windows) echo_mod.linkSystemLibrary("ws2_32", .{});
+    if (target.result.os.tag == .windows) echo_mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
     const echo = b.addExecutable(.{ .name = "keygate-echo", .root_module = echo_mod });
 
     // A stand-in Solana RPC for the smoke tests' `keygate wallet sign`.
@@ -110,10 +110,10 @@ fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     mod.addImport("wallet", wallet_mod);
     switch (target.result.os.tag) {
         .windows => {
-            mod.linkSystemLibrary("ws2_32", .{});
-            mod.linkSystemLibrary("advapi32", .{});
-            mod.linkSystemLibrary("shell32", .{});
-            mod.linkSystemLibrary("ole32", .{});
+            mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
+            mod.linkSystemLibrary("advapi32", .{ .use_pkg_config = .no });
+            mod.linkSystemLibrary("shell32", .{ .use_pkg_config = .no });
+            mod.linkSystemLibrary("ole32", .{ .use_pkg_config = .no });
         },
         .macos => {
             mod.linkFramework("Security", .{});
@@ -122,7 +122,7 @@ fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             // reached through the Objective-C runtime)
             mod.linkFramework("LocalAuthentication", .{});
             mod.linkFramework("Foundation", .{});
-            mod.linkSystemLibrary("objc", .{});
+            mod.linkSystemLibrary("objc", .{ .use_pkg_config = .no });
         },
         else => {},
     }
