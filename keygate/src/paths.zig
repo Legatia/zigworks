@@ -299,8 +299,8 @@ test "a rules file is read from the descriptor it was checked on, its folders to
     try tmp.dir.setFilePermissions(io, "outside/inner", .fromMode(0o770), .{});
     try t.expect((try readRules(a, io, out, opts)) == .err);
     try tmp.dir.setFilePermissions(io, "outside", .fromMode(0o700), .{});
-    // a file of another user's
-    try t.expect(std.mem.indexOf(u8, (try readRules(a, io, "/etc/hosts", opts)).err, "isn't yours") != null or myUid() == 0);
+    // a file of another user's (root owns /etc/hosts: then it is the user's own, and read)
+    try t.expect(myUid() == 0 or std.mem.indexOf(u8, (try readRules(a, io, "/etc/hosts", opts)).err, "isn't yours") != null);
     // missing
     try t.expect(std.mem.indexOf(u8, (try readRules(a, io, "/nonexistent/keygate/rules", opts)).err, "no rules file") != null);
 }
