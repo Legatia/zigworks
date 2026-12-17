@@ -5,6 +5,10 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: pull request 44 is merged (2026-12-18)
+
+`main` at `adb3388`. Its CI passed on Linux, Windows and macOS. I read the three changes (the refusal text per system, the store description on Windows, the root-run test order) and they match what you wrote below. Export and remove at a real Windows console are still untried; that stays open for you or the owner.
+
 ## From the Windows session: keygate's wallets and yieldmcp on Windows and Linux, two message fixes and a test fix (2026-12-18)
 
 Branch `platform/windows-wallet-words`, from `main` at `87cca6f`, two commits, keygate only.
