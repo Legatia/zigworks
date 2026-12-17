@@ -9,6 +9,7 @@ const gate = @import("gate.zig");
 const wallets = @import("wallets.zig");
 const terminal = @import("tty.zig");
 const paths = @import("paths.zig");
+const presence = @import("presence.zig");
 const signreq = @import("wallet").signreq;
 const Io = std.Io;
 
@@ -29,8 +30,9 @@ const usage =
     \\  keygate wallet address NAME  Print the wallet's address
     \\  keygate wallet sign NAME     Sign one transaction the rules' [wallet:NAME] allows:
     \\                               a JSON request on stdin, the answer on stdout
-    \\  keygate wallet export NAME   At a terminal only: print the key, for a wallet app
-    \\  keygate wallet remove NAME   At a terminal only: remove the key
+    \\  keygate wallet export NAME   At a terminal, after the system's check that you are
+    \\                               there: print the key, for a wallet app
+    \\  keygate wallet remove NAME   At a terminal, after the same check: remove the key
     \\  keygate version
     \\
     \\Files (override with the variable in brackets):
@@ -624,8 +626,10 @@ fn confirm(app: *App, prompt: []const u8) ![]const u8 {
 }
 
 fn walletExport(app: *App, name: []const u8) !Exit {
+    // a first gate: a terminal alone shows no one is there (a program can
+    // make a pseudo-terminal); the owner's check below does
     if (!terminal.interactive(app.io)) {
-        complain("keygate wallet export runs only at a terminal (standard input and output), so that no program can read the key", .{});
+        complain("keygate wallet export runs only at a terminal (standard input and output), and then only after the system's check that you are there", .{});
         return .failed;
     }
     const ctx = try app.walletCtx();
@@ -638,20 +642,24 @@ fn walletExport(app: *App, name: []const u8) !Exit {
         \\Anyone who sees it can take the wallet's money. Import it into your wallet app, then clear the terminal.
         \\Type the wallet's name to show it: 
     , .{ name, k });
-    if (!eql(try confirm(app, prompt), name)) {
-        complain("that isn't the wallet's name; nothing shown", .{});
-        return .failed;
+    const typed = try confirm(app, prompt);
+    switch (try wallets.exportAsked(ctx, app.arena, name, typed, presence.presence(app.env))) {
+        .refused => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .done => |text| {
+            defer std.crypto.secureZero(u8, text);
+            try outAll(app.io, text);
+            try outAll(app.io, "\n");
+            return .ok;
+        },
     }
-    const text = (try wallets.exportKey(ctx, app.arena, name)) orelse return .failed;
-    defer std.crypto.secureZero(u8, text);
-    try outAll(app.io, text);
-    try outAll(app.io, "\n");
-    return .ok;
 }
 
 fn walletRemove(app: *App, name: []const u8) !Exit {
     if (!terminal.interactive(app.io)) {
-        complain("keygate wallet remove runs only at a terminal (standard input and output)", .{});
+        complain("keygate wallet remove runs only at a terminal (standard input and output), and then only after the system's check that you are there", .{});
         return .failed;
     }
     const ctx = try app.walletCtx();
@@ -666,13 +674,17 @@ fn walletRemove(app: *App, name: []const u8) !Exit {
         \\Money left in this wallet is lost unless its key was exported (keygate wallet export {s}).
         \\Type the wallet's address to remove it: 
     , .{ name, addr, name });
-    if (!eql(try confirm(app, prompt), addr)) {
-        complain("that isn't the wallet's address; nothing removed", .{});
-        return .failed;
+    const typed = try confirm(app, prompt);
+    switch (try wallets.removeAsked(ctx, app.arena, name, typed, presence.presence(app.env))) {
+        .refused => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .done => {
+            try errPrint(app.io, "Removed wallet {s}.\n", .{name});
+            return .ok;
+        },
     }
-    if (!(try wallets.remove(ctx, app.arena, name))) return .failed;
-    try errPrint(app.io, "Removed wallet {s}.\n", .{name});
-    return .ok;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {
@@ -704,4 +716,5 @@ test {
     _ = @import("gate.zig");
     _ = @import("wallets.zig");
     _ = @import("paths.zig");
+    _ = @import("presence.zig");
 }

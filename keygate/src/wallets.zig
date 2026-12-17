@@ -181,6 +181,55 @@ pub fn refusedLogged(ctx: Ctx, a: Allocator, name: []const u8, why: []const u8) 
     return .{ .ok = false, .answer = try wallet.signreq.refusedAnswer(a, why) };
 }
 
+/// Whether the owner is there: the system's own check (presence.zig),
+/// or in the tests one of their own. The real one is never reached from a
+/// test: they pass theirs.
+pub const Allowed = union(enum) { yes, no: []const u8 };
+pub const Presence = struct {
+    ptr: ?*anyopaque = null,
+    check: *const fn (ptr: ?*anyopaque, a: Allocator, io: Io, reason: []const u8) Allowed,
+};
+
+pub const Asked = union(enum) {
+    /// export: the key's text (wipe it after printing); remove: "".
+    done: []u8,
+    refused: []const u8,
+};
+
+/// `keygate wallet export`, once the terminal has been checked: the name
+/// typed again, then the owner's check, then the key.
+pub fn exportAsked(ctx: Ctx, a: Allocator, name: []const u8, typed: []const u8, presence: Presence) !Asked {
+    if (try address(ctx, name) == null) return .{ .refused = try std.fmt.allocPrint(a, "no key is stored for wallet {s}", .{name}) };
+    if (!std.mem.eql(u8, typed, name)) return .{ .refused = "that isn't the wallet's name; nothing shown" };
+    const reason = try std.fmt.allocPrint(a, "show the secret key of wallet {s}", .{name});
+    switch (presence.check(presence.ptr, a, ctx.io, reason)) {
+        .yes => {},
+        .no => |why| {
+            logLine(ctx, name, .{ .action = "export", .result = "refused", .reason = why }) catch {};
+            return .{ .refused = try std.fmt.allocPrint(a, "{s}; nothing shown", .{why}) };
+        },
+    }
+    return .{ .done = (try exportKey(ctx, a, name)) orelse return .{ .refused = "the key is gone" } };
+}
+
+/// `keygate wallet remove`, once the terminal has been checked: the
+/// address typed again, then the owner's check, then the removal.
+pub fn removeAsked(ctx: Ctx, a: Allocator, name: []const u8, typed: []const u8, presence: Presence) !Asked {
+    const k = (try address(ctx, name)) orelse return .{ .refused = try std.fmt.allocPrint(a, "no key is stored for wallet {s}", .{name}) };
+    var ab: [Pubkey.max_text]u8 = undefined;
+    if (!std.mem.eql(u8, typed, k.toBase58(&ab))) return .{ .refused = "that isn't the wallet's address; nothing removed" };
+    const reason = try std.fmt.allocPrint(a, "remove the key of wallet {s}", .{name});
+    switch (presence.check(presence.ptr, a, ctx.io, reason)) {
+        .yes => {},
+        .no => |why| {
+            logLine(ctx, name, .{ .action = "remove", .result = "refused", .reason = why }) catch {};
+            return .{ .refused = try std.fmt.allocPrint(a, "{s}; nothing removed", .{why}) };
+        },
+    }
+    if (!try remove(ctx, a, name)) return .{ .refused = "the key is gone" };
+    return .{ .done = "" };
+}
+
 pub const Signed = struct {
     ok: bool,
     /// The answer for standard output (signreq.zig).
@@ -599,4 +648,70 @@ test "wallets_made_at_the_same_moment_make_one_key" {
     const k = (try address(fx.ctx, "yield")).?;
     try tt.expect((try sol.Keypair.fromSeed(try fx.seed())).pubkey().eql(k));
     try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try fx.logText(), "\"action\":\"new\""));
+}
+
+const FakePresence = struct {
+    answer: bool,
+    asked: u32 = 0,
+    reason: []const u8 = "",
+    buf: [200]u8 = undefined,
+
+    fn presence(f: *FakePresence) Presence {
+        return .{ .ptr = f, .check = check };
+    }
+
+    fn check(ptr: ?*anyopaque, _: Allocator, _: Io, reason: []const u8) Allowed {
+        const f: *FakePresence = @ptrCast(@alignCast(ptr.?));
+        f.asked += 1;
+        const n = @min(reason.len, f.buf.len);
+        @memcpy(f.buf[0..n], reason[0..n]);
+        f.reason = f.buf[0..n];
+        return if (f.answer) .yes else .{ .no = "the owner's check was cancelled" };
+    }
+};
+
+test "export_shows_the_key_only_to_the_owner_after_the_name_is_typed" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    var no: FakePresence = .{ .answer = false };
+    try expectIn((try exportAsked(fx.ctx, a, "yield", "yield", no.presence())).refused, "no key is stored");
+    const w = (try create(fx.ctx, a, "yield")).made;
+    // the wrong name: the owner isn't even asked
+    try expectIn((try exportAsked(fx.ctx, a, "yield", "yeild", no.presence())).refused, "isn't the wallet's name");
+    try tt.expectEqual(@as(u32, 0), no.asked);
+    // the owner says no
+    try expectIn((try exportAsked(fx.ctx, a, "yield", "yield", no.presence())).refused, "cancelled");
+    try tt.expectEqual(@as(u32, 1), no.asked);
+    try expectIn(no.reason, "yield");
+    try expectIn(no.reason, "secret key");
+    // the owner says yes
+    var yes: FakePresence = .{ .answer = true };
+    const text = (try exportAsked(fx.ctx, a, "yield", "yield", yes.presence())).done;
+    var buf: [sol.base58_max_bytes]u8 = undefined;
+    const bytes = try sol.base58Decode(&buf, text);
+    try tt.expect((try sol.Keypair.fromSecretKey(bytes[0..64].*)).pubkey().eql(w));
+    const log = try fx.logText();
+    try expectIn(log, "\"action\":\"export\",\"result\":\"refused\"");
+    try tt.expectEqual(@as(usize, 1), std.mem.count(u8, log, "\"action\":\"export\",\"address\""));
+}
+
+test "remove_needs_the_address_typed_and_the_owner" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const w = (try create(fx.ctx, a, "yield")).made;
+    var ab: [Pubkey.max_text]u8 = undefined;
+    const addr = w.toBase58(&ab);
+    var no: FakePresence = .{ .answer = false };
+    try expectIn((try removeAsked(fx.ctx, a, "yield", "yield", no.presence())).refused, "isn't the wallet's address");
+    try tt.expectEqual(@as(u32, 0), no.asked);
+    try expectIn((try removeAsked(fx.ctx, a, "yield", addr, no.presence())).refused, "cancelled");
+    try expectIn(no.reason, "remove");
+    try tt.expect((try address(fx.ctx, "yield")) != null);
+    var yes: FakePresence = .{ .answer = true };
+    _ = (try removeAsked(fx.ctx, a, "yield", addr, yes.presence())).done;
+    try tt.expect((try address(fx.ctx, "yield")) == null);
 }

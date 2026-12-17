@@ -98,10 +98,17 @@ fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             mod.linkSystemLibrary("advapi32", .{});
             mod.linkSystemLibrary("shell32", .{});
             mod.linkSystemLibrary("ole32", .{});
+            // the owner's check before export and remove
+            mod.linkSystemLibrary("credui", .{});
         },
         .macos => {
             mod.linkFramework("Security", .{});
             mod.linkFramework("CoreFoundation", .{});
+            // the owner's check before export and remove (LocalAuthentication,
+            // reached through the Objective-C runtime)
+            mod.linkFramework("LocalAuthentication", .{});
+            mod.linkFramework("Foundation", .{});
+            mod.linkSystemLibrary("objc", .{});
         },
         else => {},
     }
