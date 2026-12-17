@@ -8,6 +8,7 @@ const scrub = @import("scrub.zig");
 const gate = @import("gate.zig");
 const wallets = @import("wallets.zig");
 const terminal = @import("tty.zig");
+const paths = @import("paths.zig");
 const signreq = @import("wallet").signreq;
 const Io = std.Io;
 
@@ -38,6 +39,9 @@ const usage =
     \\  values the macOS Keychain, the Windows Credential Manager, or on Linux
     \\         ~/.local/share/keygate/secrets [KEYGATE_STORE: a directory];
     \\         a wallet's key is stored as wallet-NAME
+    \\The wallet commands ignore these variables (and HOME, XDG_*, APPDATA): they
+    \\use the paths above from your user account, so that whoever runs them can't
+    \\hand them other rules or another log.
     \\
 ;
 
@@ -98,7 +102,12 @@ const App = struct {
 
     /// The rules, or what's wrong with them.
     fn readRules(app: *App) !Loaded {
-        const p = try app.rulesPath();
+        return app.readRulesAt(try app.rulesPath(), false);
+    }
+
+    /// The rules at `p`. For a wallet command the file must also be the
+    /// user's own (macOS and Linux).
+    fn readRulesAt(app: *App, p: []const u8, wallet: bool) !Loaded {
         const text = Io.Dir.cwd().readFileAlloc(app.io, p, app.arena, .limited(1024 * 1024)) catch |e| switch (e) {
             error.FileNotFound => return .{ .err = try std.fmt.allocPrint(app.arena, "no rules file at {s}\nWrite one; see the README for the format.", .{p}) },
             else => return .{ .err = try std.fmt.allocPrint(app.arena, "can't read {s}: {s}", .{ p, @errorName(e) }) },
@@ -108,6 +117,8 @@ const App = struct {
                 return .{ .err = try std.fmt.allocPrint(app.arena, "can't check {s}: {s}", .{ p, @errorName(e) }) };
             if (st.permissions.toMode() & 0o022 != 0)
                 return .{ .err = try std.fmt.allocPrint(app.arena, "{s} can be changed by other users; run: chmod go-w {s}", .{ p, p }) };
+            if (wallet and !(paths.ownedByMe(app.io, p) catch false))
+                return .{ .err = try std.fmt.allocPrint(app.arena, "{s} isn't yours (another user owns it): a wallet's rules are read only from a file you own", .{p}) };
         }
         return switch (try rules.parse(app.arena, text)) {
             .ok => |r| .{ .ok = r },
@@ -115,8 +126,17 @@ const App = struct {
         };
     }
 
+    /// Where the wallet commands' rules, log and store are: fixed in a
+    /// normal build (paths.zig), the variables' in a -Dtest-paths build.
+    fn walletWhere(app: *App) !paths.Where {
+        const base = try paths.systemBase(app.arena, app.io);
+        return paths.walletWhere(app.arena, app.env, build_options.test_paths, builtin.os.tag, base);
+    }
+
     fn walletCtx(app: *App) !wallets.Ctx {
-        return .{ .gpa = app.gpa, .io = app.io, .store = try app.store(), .log_path = try app.logPath(), .now = app.now() };
+        const w = try app.walletWhere();
+        const s: store_mod.Store = if (w.store_dir) |d| .{ .dir = d } else store_mod.default(null, null);
+        return .{ .gpa = app.gpa, .io = app.io, .store = s, .log_path = w.log, .now = app.now() };
     }
 
     fn now(app: *App) i64 {
@@ -583,7 +603,7 @@ fn walletSign(app: *App, name: []const u8) !Exit {
     }
     const answer = blk: {
         if (too_long) break :blk wallets.Signed{ .ok = false, .answer = try signreq.refusedAnswer(app.arena, "the request is longer than a transaction's request can be") };
-        const rule: ?rules.Wallet = switch (try app.readRules()) {
+        const rule: ?rules.Wallet = switch (try app.readRulesAt((try app.walletWhere()).rules, true)) {
             .err => |e| break :blk wallets.Signed{ .ok = false, .answer = try signreq.refusedAnswer(app.arena, try std.fmt.allocPrint(app.arena, "keygate's rules: {s}", .{e})) },
             .ok => |rs| for (rs.wallets) |w| {
                 if (eql(w.name, name)) break w;
@@ -683,4 +703,5 @@ test {
     _ = @import("store.zig");
     _ = @import("gate.zig");
     _ = @import("wallets.zig");
+    _ = @import("paths.zig");
 }

@@ -10,8 +10,11 @@ pub fn build(b: *std.Build) void {
 
     // keygate holds the wallet's key and signs; its wallet module is the
     // Solana decoder, the transaction checks and the RPC client both
-    // programs run (a path dependency on ../keygate).
-    const keygate = b.dependency("keygate", .{ .target = target, .optimize = optimize, .strip = strip });
+    // programs run (a path dependency on ../keygate). Its program is used
+    // by the smoke only, so it is built with test-paths: it takes its
+    // rules, log and store from the smoke's temporary ones. yieldmcp's
+    // release doesn't carry it.
+    const keygate = b.dependency("keygate", .{ .target = target, .optimize = optimize, .strip = strip, .@"test-paths" = true });
     const wallet = keygate.module("wallet");
 
     const mod = module(b, "src/main.zig", target, optimize, strip, wallet);

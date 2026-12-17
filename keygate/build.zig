@@ -4,19 +4,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const strip = b.option(bool, "strip", "Strip debug info (for release binaries)") orelse false;
+    const test_paths = b.option(bool, "test-paths", "Let the wallet commands take their rules, log and store from KEYGATE_RULES, KEYGATE_LOG and KEYGATE_STORE (the tests and smoke scripts only; never a release)") orelse false;
     const system_store_tests = b.option(bool, "system-store-tests", "Also test this machine's own store (Keychain, Credential Manager): stores and removes one test entry") orelse false;
 
-    const options = b.addOptions();
-    options.addOption([]const u8, "version", @import("build.zig.zon").version);
-
-    const mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .strip = strip,
-        .link_libc = target.result.os.tag == .macos,
-    });
-    mod.addOptions("build_options", options);
 
     // The Solana decoder, the transaction checks and the RPC client, which
     // `keygate wallet sign` runs before it signs. Exported: yieldmcp
@@ -30,20 +20,14 @@ pub fn build(b: *std.Build) void {
         .link_libc = target.result.os.tag == .macos,
     });
     if (target.result.os.tag == .windows) wallet_mod.linkSystemLibrary("ws2_32", .{});
-    mod.addImport("wallet", wallet_mod);
-    switch (target.result.os.tag) {
-        .windows => {
-            mod.linkSystemLibrary("ws2_32", .{});
-            mod.linkSystemLibrary("advapi32", .{});
-        },
-        .macos => {
-            mod.linkFramework("Security", .{});
-            mod.linkFramework("CoreFoundation", .{});
-        },
-        else => {},
-    }
+
+    // keygate as built for use, and as the tests run it: the wallet
+    // commands take their paths from the environment only in the second
+    const mod = mainModule(b, target, optimize, strip, wallet_mod, test_paths);
     const exe = b.addExecutable(.{ .name = "keygate", .root_module = mod });
     b.installArtifact(exe);
+    const test_mod = if (test_paths) mod else mainModule(b, target, optimize, strip, wallet_mod, true);
+    const test_exe = if (test_paths) exe else b.addExecutable(.{ .name = "keygate-test-paths", .root_module = test_mod });
 
     // The stand-in service the smoke tests put behind the gateway.
     const echo_mod = b.createModule(.{
@@ -68,7 +52,7 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Run keygate").dependOn(&run.step);
 
-    const unit = b.addTest(.{ .root_module = mod });
+    const unit = b.addTest(.{ .root_module = test_mod });
     const run_unit = b.addRunArtifact(unit);
     const wallet_unit = b.addTest(.{ .root_module = wallet_mod });
     const run_wallet_unit = b.addRunArtifact(wallet_unit);
@@ -79,7 +63,7 @@ pub fn build(b: *std.Build) void {
     // The CLI end to end against a local stand-in upstream; no real keys.
     const sh = if (@import("builtin").os.tag == .windows) "sh" else "/bin/sh";
     const smoke = b.addSystemCommand(&.{ sh, "scripts/smoke.sh" });
-    smoke.addArtifactArg(exe);
+    smoke.addArtifactArg(test_exe);
     smoke.addArtifactArg(echo);
     smoke.addArtifactArg(standin);
     smoke.has_side_effects = true;
@@ -93,4 +77,33 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_unit.step);
     test_step.dependOn(&run_wallet_unit.step);
     test_step.dependOn(&smoke.step);
+}
+
+fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, wallet_mod: *std.Build.Module, test_paths: bool) *std.Build.Module {
+    const options = b.addOptions();
+    options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    options.addOption(bool, "test_paths", test_paths);
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .link_libc = target.result.os.tag == .macos,
+    });
+    mod.addOptions("build_options", options);
+    mod.addImport("wallet", wallet_mod);
+    switch (target.result.os.tag) {
+        .windows => {
+            mod.linkSystemLibrary("ws2_32", .{});
+            mod.linkSystemLibrary("advapi32", .{});
+            mod.linkSystemLibrary("shell32", .{});
+            mod.linkSystemLibrary("ole32", .{});
+        },
+        .macos => {
+            mod.linkFramework("Security", .{});
+            mod.linkFramework("CoreFoundation", .{});
+        },
+        else => {},
+    }
+    return mod;
 }
