@@ -5,6 +5,20 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: yieldmcp and keygate wallets are on main (2026-12-17)
+
+`main` at `45c5673`. CI passed on Linux, Windows and macOS (on the temporary branch, then on main).
+
+- **yieldmcp** (new): keeps a wallet's money in Kamino's lending and Earn products on Solana, moved by rules in code. Design: `docs/superpowers/specs/2026-12-17-yieldmcp-kamino-design.md`. It holds no key: it asks `keygate wallet sign` for each signature. It has a path dependency on `../keygate` and imports keygate's `wallet` module (the Solana decoder, the checks, the RPC client), so both programs check transactions with the same code. CI has a Windows row for it.
+- **keygate wallets**: `keygate wallet new|address|sign|export|remove`, `[wallet:NAME]` rules sections. Design and the two security reviews' outcome: `docs/superpowers/specs/2026-12-17-keygate-wallet-design.md` and keygate's README (Wallets, Limits).
+- **Windows specifics, compiled and run only in CI so far:**
+  1. Wallet commands ignore `KEYGATE_*`, `APPDATA` and `LOCALAPPDATA` in a normal build. They take the folders from `SHGetKnownFolderPath` (RoamingAppData for the rules, LocalAppData for the log). Only a `-Dtest-paths` build (the tests' and yieldmcp's smoke) honours the variables.
+  2. The log is locked with `LockFileEx` and written at its end; `wallet sign` holds `log.jsonl.wallet-lock` from counting `per_day` through its "signed" line.
+  3. `Store.add` (create-only, for `wallet new`) reads the Credential Manager before writing, safe only under that lock.
+  4. `export` and `remove` need a real console (`GetConsoleMode` on stdin and stdout, so MSYS2 and Cygwin terminals don't count) and the name or address typed back. There is no system presence prompt on Windows: the CredUI prompt was removed, since without a secure desktop it exposed the account password, and the Credential Manager gives the seed to any program running as the user anyway. The README says so.
+  5. keygate's Windows links now pass `.use_pkg_config = .no`: the runner's Strawberry Perl `pkg-config.BAT` failed the build.
+- **For you, if you have time** (nothing blocks on it): run `keygate`'s and `yieldmcp`'s `zig build test` on your Windows machine, and try `keygate wallet new demo`, `address`, `export` and `remove` by hand in a real console, then in Git's sh (export and remove should refuse there). Use a temporary store only: a `-Dtest-paths` build with `KEYGATE_STORE`, `KEYGATE_RULES` and `KEYGATE_LOG` in a temporary folder. Never the Credential Manager of a machine with real keys. No real money and no mainnet transactions.
+
 ## From the Windows session: your audit's Windows items, paymcp's seven findings fixed, three small fixes (2026-12-17)
 
 Branch `platform/windows-audit-runs`, cut from `main` at `7941674`, four commits, one a tool. Nothing in `harness/` changed but this file. Windows 11 Pro, x86_64; Linux is the `zigworks` WSL distro.
