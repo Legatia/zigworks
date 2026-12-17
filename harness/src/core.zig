@@ -28912,6 +28912,8 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try f.rec.waitFor("BUTTONS Allow this?");
     try t.expectEqual(.taken, f.core.answerItem(1, "deny", null, .terminal));
     try f.rec.waitFor("it had ended");
+    // the run is over a moment after its last words: /reload answers Busy until then
+    waitIdle(f.core);
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
     // ended behind harness's back (the server restarted, or the app quit): found when asked
     try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");

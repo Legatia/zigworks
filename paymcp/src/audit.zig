@@ -205,6 +205,8 @@ pub const Finding = struct {
     /// A day by which someone must act (a dispute's answer), in seconds.
     due: ?i64 = null,
     /// What paymcp can do about it, and that in a sentence; null: nothing.
+    /// Never set with `per = .unknown`: a change is made for an amount a
+    /// person was shown, and the pay file's max_amount is held against it.
     change: ?Change = null,
     does: []const u8 = "",
 };
@@ -342,7 +344,8 @@ fn discounts(c: *Ctx, sub: model.Subscription) !void {
                 .{ .source = try c.p("discount {s}", .{d.id}), .value = try c.p("coupon {s}, start {s}, end none", .{ d.coupon.id, try c.date(d.start) }) },
             }),
             .proposal = "If it was meant to end, end it from the next period and tell the customer first. If it was meant to last, dismiss this as intended.",
-            .change = .{ .end_discount = .{ .subscription = sub.id, .discount = d.id } },
+            // (with no amount to show a person and to hold against max_amount, the change is a person's to make at the provider)
+            .change = if (amount != null) .{ .end_discount = .{ .subscription = sub.id, .discount = d.id } } else null,
             .does = try c.p("End the discount \"{s}\" on subscription {s}: the next invoice is for the full price. Nothing is charged for the time already invoiced.", .{ d.coupon.label(), sub.id }),
             .letter = if (!d.coupon_known) null else try c.letter(sub.customer, "Your discount", "Your subscription with us has had the discount \"{s}\" ({s}) since {s}. It was meant to run for a limited time, and we would like to end it from your next billing period{s}.\n\nIf it was agreed to last longer, reply to this message and we will keep to what was agreed.", .{
                 d.coupon.label(),
@@ -373,7 +376,7 @@ fn free(c: *Ctx, sub: model.Subscription) !void {
                 .{ .source = try c.p("discount {s}", .{d.id}), .value = try c.p("coupon {s}, 100% off, end none", .{d.coupon.id}) },
             }),
             .proposal = "If this is a gift that should last, dismiss it as intended. Otherwise end the discount from the next period and tell the customer first.",
-            .change = .{ .end_discount = .{ .subscription = sub.id, .discount = d.id } },
+            .change = if (list != null and list.? > 0) .{ .end_discount = .{ .subscription = sub.id, .discount = d.id } } else null,
             .does = try c.p("End the discount \"{s}\" on subscription {s}: the next invoice is for the full price. Nothing is charged for the time already invoiced.", .{ d.coupon.label(), sub.id }),
             .letter = try c.letter(sub.customer, "Your subscription", "Your subscription with us has been free of charge since {s}, through the discount \"{s}\". We would like to end that from your next billing period{s}.\n\nIf it was agreed to stay free, reply to this message and we will keep to what was agreed.", .{
                 try c.date(d.start),
@@ -486,7 +489,7 @@ fn paused(c: *Ctx, sub: model.Subscription) !void {
             .{ .source = try c.p("subscription {s}", .{sub.id}), .value = try c.p("status {s}, pause_collection.behavior {s}, resumes_at {s}", .{ @tagName(sub.status), pause.behavior, if (pause.resumes_at) |at| try c.date(at) else "none" }) },
         }),
         .proposal = "If the pause is over, resume collection. If the customer is still away, set a date, or dismiss this as intended.",
-        .change = .{ .unpause = .{ .subscription = sub.id } },
+        .change = if (list != null and list.? > 0) .{ .unpause = .{ .subscription = sub.id } } else null,
         .does = try c.p("Resume collection on subscription {s}: its next invoice is collected again. Invoices made while it was paused stay as they are.", .{sub.id}),
     });
 }
@@ -987,7 +990,7 @@ fn seatsAndPlan(c: *Ctx, row: who.Row, cu: model.Customer, sub: model.Subscripti
             .{ .source = try c.p("subscription item {s}", .{it.id}), .value = try c.p("price {s}, quantity {d}, {s} a unit a month", .{ it.price.id, qty, if (unit) |u| try c.money(u, sub.currency) else "not one amount" }) },
         }),
         .proposal = "Set the quantity to the seats in use from the next period, and tell the customer first.",
-        .change = .{ .set_quantity = .{ .item = it.id, .to = seats, .was = qty } },
+        .change = if (unit != null) .{ .set_quantity = .{ .item = it.id, .to = seats, .was = qty } } else null,
         .does = try c.p("Set the quantity of subscription item {s} from {d} to {d}: the next invoice is for {d}. Nothing is charged for the time already invoiced.", .{ it.id, qty, seats, seats }),
         .letter = try c.letter(cu.id, "The seats on your subscription", "Your account has {d} seats in use, and your subscription covers {d}. From your next billing period we would like to set it to {d} seats{s}.\n\nIf some of those seats should not be there, tell us before then and we will take them off.", .{ seats, qty, seats, if (unit) |u| try c.p(" ({s} a seat a month)", .{try c.money(u, sub.currency)}) else "" }),
     });
@@ -1116,6 +1119,8 @@ test "a_discount_with_no_end_is_asked_about_once_it_is_old" {
     try t.expect(std.mem.indexOf(u8, f.rows[0].value, "60.00 EUR") != null);
     const dim = find(fs, .discount_no_end, "cus_e").?;
     try t.expect(dim.per == .unknown and dim.amount == 0);
+    // with no amount to show, ending it is a person's to do at the provider
+    try t.expect(f.change != null and dim.change == null);
     // the one with an amount comes first
     try t.expectEqualStrings("cus_a", fs[0].customer);
 }

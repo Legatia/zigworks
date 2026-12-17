@@ -86,11 +86,12 @@ commands: signed through tesla-http-proxy at https://localhost:52812 (its certif
 terminal, `curl -s -o /dev/null -w '%{redirect_url}\n' 'LINK'` prints the
 address to paste.)
 
-The token file is made with mode 0600 on macOS and Linux. On Windows a
-file has no mode and carcloud sets no access list of its own: the file
-gets its folder's permissions, and `carcloud login` says so instead of
-"readable by you only". Keep the car file there in a folder only you can
-read.
+The token file is made with mode 0600 on macOS and Linux. On Windows,
+where a file has no mode, carcloud gives it an access list of its own
+with one entry, yours, and nothing from its folder: `icacls
+car.ini.token` shows your user only. A drive that keeps no access lists
+(FAT, exFAT) can't hold it: `carcloud login` fails there, so keep the car
+file on an NTFS drive.
 
 ## Tools
 
@@ -394,9 +395,8 @@ fails when `CI` is set), and runs under Git Bash on Windows.
   can leave one with a refresh token Tesla has already replaced: `carcloud
   login` again. An outage is reported to the agent, not retried.
 - The daily caps count from carcloud's start: a restart begins them anew.
-- On Windows the Tesla token file is not made private by carcloud: it has
-  its folder's permissions (see Quick start). An access list of its own is
-  not written yet.
+- On Windows the Tesla token file can only be written on a drive that
+  keeps access lists (NTFS); see Quick start.
 
 ## License
 

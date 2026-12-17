@@ -3,11 +3,21 @@
 //! and a person has said so (in harness: the gate asks every time).
 //!
 //! Each change reads the record first and stops if it is no longer as the
-//! finding said; then sends one POST (with an idempotency key, so that a
-//! request sent twice is made once); then reads the record back and says
-//! what the provider now shows. Each is for from now on: nothing here
-//! charges for time already invoiced, takes a payment, refunds, deletes,
-//! or sends evidence to a bank.
+//! finding said; then sends the change (one POST, with an idempotency key
+//! so that a request sent twice is made once; a second to send an invoice
+//! paid by hand, and one for each invoice sent again); then reads the
+//! record back and says what the provider now shows. A change to a
+//! subscription is for from now on: nothing is charged for time already
+//! invoiced. Nothing here refunds, deletes, or sends evidence to a bank.
+//!
+//! One change collects money: finalising a draft invoice is sent with
+//! auto_advance=true, and the provider then charges the payment method on
+//! file for it, or sends it to the customer to pay. The finding says
+//! which, and for how much, before anyone says yes.
+//!
+//! No change is made without an amount (`refusal`): the person was shown
+//! it, the tool's call names it again, and the pay file's max_amount is
+//! held against it.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const stripe = @import("stripe.zig");
@@ -49,6 +59,28 @@ fn idem(a: Allocator, key: []const u8, now: i64, n: usize) ![]const u8 {
         try out.append(a, if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-') ch else '.');
     }
     return out.items;
+}
+
+/// Who is asking for a change: the tool, with the amount the person was
+/// shown as the call names it (null: not named), or the command line,
+/// where the person has the finding on the screen.
+pub const Shown = union(enum) { said: ?i64, seen };
+
+/// Why finding `f` must not be changed, as the words after "Nothing was
+/// changed: "; null when it may be. Every change passes here first: it
+/// has an amount, the tool's call names that amount, and it is within
+/// the pay file's `max_amount` (`max`; 0: no limit).
+pub fn refusal(a: Allocator, f: audit.Finding, shown: Shown, max: i64) !?[]const u8 {
+    if (f.per == .unknown) return try std.fmt.allocPrint(a, "the audit couldn't read an amount for {s}, so there is none to show a person and none to hold against the pay file's [changes] max_amount. This one is for a person to do at the provider.", .{f.key});
+    switch (shown) {
+        .seen => {},
+        .said => |n| {
+            const amount = n orelse return try std.fmt.allocPrint(a, "billing_change needs amount, the finding's amount as the person was shown it, in the currency's smallest unit ({d} for {s}).", .{ f.amount, try model.money(a, f.amount, f.currency) });
+            if (amount != f.amount) return try std.fmt.allocPrint(a, "the finding is for {s} now ({d}), not {d} as was said. Show the person the finding as it is and ask again.", .{ try model.money(a, f.amount, f.currency), f.amount, amount });
+        },
+    }
+    if (max > 0 and f.amount > max) return try std.fmt.allocPrint(a, "{s} is above the most one change may be worth here ({s}, the pay file's [changes] max_amount). This one is for a person to do at the provider.", .{ try model.money(a, f.amount, f.currency), try model.money(a, max, f.currency) });
+    return null;
 }
 
 /// Does what finding `f` says paymcp can do (`f.change`), at time `now`.
@@ -239,6 +271,26 @@ fn expectIn(text: []const u8, want: []const u8) !void {
         std.debug.print("\n--- wanted ---\n{s}\n--- in ---\n{s}\n", .{ want, text });
         return error.TestExpectedIn;
     }
+}
+
+test "no_change_is_made_without_an_amount_shown_and_within_the_limit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const known: audit.Finding = .{ .kind = .paused, .key = "paused:sub_x", .customer = "cus_x", .name = "X", .amount = 2900, .currency = "eur", .per = .month, .what = "", .rows = &.{}, .proposal = "", .change = .{ .unpause = .{ .subscription = "sub_x" } } };
+    try std.testing.expect(try refusal(a, known, .{ .said = 2900 }, 0) == null);
+    try std.testing.expect(try refusal(a, known, .seen, 2900) == null);
+    try expectIn((try refusal(a, known, .{ .said = null }, 0)).?, "billing_change needs amount");
+    try expectIn((try refusal(a, known, .{ .said = 2800 }, 0)).?, "the finding is for 29.00 EUR now (2900), not 2800 as was said");
+    try expectIn((try refusal(a, known, .{ .said = 2900 }, 2000)).?, "29.00 EUR is above the most one change may be worth here (20.00 EUR");
+    try expectIn((try refusal(a, known, .seen, 2000)).?, "is above the most one change may be worth here");
+    // an amount the audit couldn't read: whoever asks, with or without a limit, and whatever amount the call names
+    var dim = known;
+    dim.per = .unknown;
+    dim.amount = 0;
+    for ([_]Shown{ .{ .said = null }, .{ .said = 0 }, .seen }) |who| for ([_]i64{ 0, 5000 }) |max| {
+        try expectIn((try refusal(a, dim, who, max)).?, "the audit couldn't read an amount for paused:sub_x");
+    };
 }
 
 test "each_change_is_made_once_and_the_next_reading_no_longer_finds_it" {

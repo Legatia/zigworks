@@ -317,19 +317,65 @@ pub fn readToken(a: Allocator, io: Io, path: []const u8) ![]const u8 {
 
 const on_windows = @import("builtin").os.tag == .windows;
 
-/// Mode 0600 where files have modes. On Windows the file gets what its
-/// folder gives new files: carcloud sets no access list of its own.
+/// Mode 0600 where files have modes. On Windows the file is made with
+/// what its folder gives new files and `ownerOnly` then gives it an access
+/// list of its own, before anything is written to it.
 const private_file: Io.File.Permissions = if (on_windows) .default_file else .fromMode(0o600);
 
 /// Who can read the token file, as carcloud login says it.
-pub const token_file_who = if (on_windows)
-    "on Windows it has its folder's permissions, not ones of its own: keep it in a folder only you can read"
-else
-    "readable by you only";
+pub const token_file_who = "readable by you only";
+
+const win = struct {
+    const w = std.os.windows;
+    const token_query: u32 = 0x0008;
+    const token_user: c_int = 1;
+    const acl_revision: u32 = 2;
+    const file_all_access: u32 = 0x1F01FF;
+    const se_file_object: c_int = 1;
+    const dacl: u32 = 0x00000004;
+    const protected_dacl: u32 = 0x80000000;
+    extern "kernel32" fn GetCurrentProcess() callconv(.winapi) w.HANDLE;
+    extern "kernel32" fn CloseHandle(h: w.HANDLE) callconv(.winapi) w.BOOL;
+    extern "advapi32" fn OpenProcessToken(process: w.HANDLE, access: u32, token: *w.HANDLE) callconv(.winapi) w.BOOL;
+    extern "advapi32" fn GetTokenInformation(token: w.HANDLE, class: c_int, info: ?*anyopaque, len: u32, needed: *u32) callconv(.winapi) w.BOOL;
+    extern "advapi32" fn GetLengthSid(sid: *anyopaque) callconv(.winapi) u32;
+    extern "advapi32" fn InitializeAcl(acl: *anyopaque, len: u32, revision: u32) callconv(.winapi) w.BOOL;
+    extern "advapi32" fn AddAccessAllowedAce(acl: *anyopaque, revision: u32, mask: u32, sid: *anyopaque) callconv(.winapi) w.BOOL;
+    extern "advapi32" fn SetNamedSecurityInfoW(name: [*:0]const u16, kind: c_int, info: u32, owner: ?*anyopaque, group: ?*anyopaque, dacl_: ?*anyopaque, sacl: ?*anyopaque) callconv(.winapi) u32;
+};
+
+/// Windows: gives the file at `path` an access list of its own with one
+/// entry, all access for the user carcloud runs as, and takes nothing from
+/// its folder (`icacls` then shows that user only). Where the drive keeps
+/// no access lists (FAT, exFAT) this fails, and so does the writing: the
+/// token is not left in a file anyone may read.
+fn ownerOnly(path: []const u8) !void {
+    if (!on_windows) return;
+    var p16: [Io.Dir.max_path_bytes]u16 = undefined;
+    const n = std.unicode.wtf8ToWtf16Le(&p16, path) catch return error.NoPrivateFile;
+    if (n >= p16.len) return error.NoPrivateFile;
+    p16[n] = 0;
+    var tok: win.w.HANDLE = undefined;
+    if (!win.OpenProcessToken(win.GetCurrentProcess(), win.token_query, &tok).toBool()) return error.NoPrivateFile;
+    defer _ = win.CloseHandle(tok);
+    // TOKEN_USER: a pointer to the SID and a u32, then the SID itself
+    var user: [128]u8 align(@alignOf(usize)) = undefined;
+    var needed: u32 = 0;
+    if (!win.GetTokenInformation(tok, win.token_user, &user, user.len, &needed).toBool()) return error.NoPrivateFile;
+    const sid: *anyopaque = @as(*const *anyopaque, @ptrCast(&user)).*;
+    // ACL: a header of 8 bytes, then one ACE: 8 bytes and the SID
+    var acl: [8 + 8 + 68]u8 align(4) = undefined;
+    const len = 8 + 8 + win.GetLengthSid(sid);
+    if (len > acl.len) return error.NoPrivateFile;
+    if (!win.InitializeAcl(&acl, len, win.acl_revision).toBool()) return error.NoPrivateFile;
+    if (!win.AddAccessAllowedAce(&acl, win.acl_revision, win.file_all_access, sid).toBool()) return error.NoPrivateFile;
+    if (win.SetNamedSecurityInfoW(p16[0..n :0], win.se_file_object, win.dacl | win.protected_dacl, null, null, &acl, null) != 0) return error.NoPrivateFile;
+}
 
 /// Writes the refresh token to `path`, whole or not at all (a new file
-/// beside it, then renamed over it); readable by the owner only where
-/// files have modes (see `private_file`).
+/// beside it, then renamed over it); readable by the owner only: mode
+/// 0600 where files have modes, an access list of its own on Windows
+/// (`ownerOnly`), set while the new file is still empty.
 pub fn writeToken(io: Io, path: []const u8, refresh: []const u8) !void {
     var buf: [8192]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
@@ -343,6 +389,7 @@ pub fn writeToken(io: Io, path: []const u8, refresh: []const u8) !void {
         var f = try cwd.createFile(io, tmp, .{ .exclusive = true, .permissions = private_file });
         defer f.close(io);
         errdefer cwd.deleteFile(io, tmp) catch {};
+        try ownerOnly(tmp);
         try f.writeStreamingAll(io, data);
         try f.sync(io);
     }
@@ -627,11 +674,15 @@ test "the_token_file_is_owner_only_and_replaced_whole" {
     if (!on_windows) {
         const st = try Io.Dir.cwd().statFile(t.io, path, .{});
         try t.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
-        try t.expectEqualStrings("readable by you only", token_file_who);
     } else {
-        // no mode to set there, and carcloud login must not say there is
-        try t.expect(std.mem.indexOf(u8, token_file_who, "readable by you only") == null);
+        // an access list of its own with one entry, nothing from the folder,
+        // and it is still so after the file was replaced
+        const shown = (try std.process.run(a, t.io, .{ .argv = &.{ "icacls", path }, .create_no_window = true })).stdout;
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, shown, ":("));
+        try t.expect(std.mem.indexOf(u8, shown, ":(F)") != null);
+        try t.expect(std.mem.indexOf(u8, shown, "(I)") == null);
     }
+    try t.expectEqualStrings("readable by you only", token_file_who);
     // nothing left beside it
     var it = tmp.dir.iterate();
     var n: usize = 0;

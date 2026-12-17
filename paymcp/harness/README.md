@@ -106,16 +106,22 @@ as it treats anything that moves money:
 - **Asked every time**, with the call in front of you: the finding's key
   and its amount. There is no "Allow 24 h", and no rule lifts the
   question.
-- **Never from a run nobody watches** unless you set a budget for
-  routines, and never from the page: an app's acts call no money tool.
-  You change things by asking in the chat ("end Alder's discount") and
-  answering harness's question.
-- **`max_per_call`** in `mcp.ini` is harness's own limit on one change's
-  amount, beside the pay file's `max_amount`.
+- **Never from a run nobody watches,** and never from the page: an
+  app's acts call no money tool. You change things by asking in the chat
+  ("end Alder's discount") and answering harness's question.
+- **The limit on one change's amount is the pay file's `max_amount`.**
+  harness has none of its own now: it reads past `max_per_call` and the
+  budget settings of before, and says so when it starts.
+
+paymcp also marks both tools itself, so harness asks before every call
+even where the `money =` line was left out; with the line, the question
+shows the amount.
 
 What a change does and doesn't do is in the paymcp README, "Changing
-things": from the next invoice on, one request, read back, never a
-payment taken, never evidence sent to a bank.
+things": a subscription changes from the next invoice on; the change is
+read back; no evidence is sent to a bank. One change takes money:
+finalising a draft invoice has Stripe charge the payment method on file
+for it, or send it to the customer to pay, and the finding says which.
 
 ## Tried, and not
 

@@ -9,7 +9,7 @@ second key, and say so for each change.
 
 ```
 agent ──MCP, stdio──▶ paymcp ──https, GET only──▶ Stripe
-                        │      (one POST at a time with a second key,
+                        │      (one change at a time with a second key,
                         │       only where the pay file allows it)
                         ├── your own file of who has what (optional, CSV)
                         └── its own record: what each reading found, what you decided
@@ -40,9 +40,10 @@ new and what is no longer found.
   list, each finding's rows and drafts, your decisions
   ([harness/](harness/README.md)).
 
-Linux and Windows; it builds for macOS (where it links libc, as calmcp
-does) but hasn't been run there. One binary, nothing beyond the Zig
-standard library.
+Linux, Windows and macOS (where it links libc, as calmcp does): its
+tests passed on macOS 15 on 2026-12-16, 63 unit tests and 109 checks of
+the smoke script, and CI runs them on a Mac. One binary, nothing beyond
+the Zig standard library.
 
 **State: 0.5.0, written from Stripe's public documentation for API version
 `2026-11-18.endive`, tested against `paymcp-sim` (a stand-in built from the
@@ -442,11 +443,15 @@ Read: 6 contacts, 4 of them suppliers (3 with bank details); 4 bills awaiting pa
   client id and secret in `XERO_CLIENT_ID` and `XERO_CLIENT_SECRET`,
   with the scopes `accounting.contacts.read`, `accounting.invoices.read`
   and `accounting.payments.read` and no others. Such an app stands for
-  one organisation and needs no browser. **Xero offers them in
+  one organisation and needs no browser. **Xero offered them in
   Australia, New Zealand, the UK and the US only, for a monthly fee, and
-  takes no new ones from 1 December 2026;** it says the way in without a
-  browser stays and has not yet said how. Until that is known, treat
-  this reader as built and waiting.
+  said it takes no new ones from 1 December 2026;** it said the way in
+  without a browser stays and, when this was written (2026-11-27), had
+  not said how. That date has passed and nothing here was tried against
+  Xero since: with an app made before it, the reader should work as the
+  documentation says; without one, treat this reader as built and
+  waiting. The tool `payrun_books` is still offered where the pay file
+  has a `[ledger]` section, and says what Xero answered.
 - The design called this `ledgermcp`, a server of its own. It is a reader
   inside paymcp, so that the books, the files and your decisions share
   one list of past payments and one record.
@@ -487,6 +492,13 @@ AWS: 1062.10 USD in those days, 771.60 USD of it in 2026-11.
   before today, `days` (35) back. Anthropic and OpenAI get GETs; AWS gets
   one signed POST, which is how its reads are sent, and **charges USD
   0.01 for each**: once a day is enough.
+- **So the tool asks AWS once a day.** `bills_watch` keeps AWS's lines of
+  the day's first reading in a file beside paymcp's record
+  (`pay.record.jsonl.aws-day.json`), and the day's later calls take them
+  from there and say so; the figures are of whole days, so they are the
+  same. `fresh` true asks AWS again, for another USD 0.01. With `record =
+  none` there is nowhere to keep it, and every call asks AWS. `paymcp
+  bills` on the command line asks every provider each time you run it.
 - **The keys,** from the environment, each optional: a provider with no
   key, or one that refuses it, is said and left out, and the rest is read.
   - `ANTHROPIC_ADMIN_KEY` and `OPENAI_ADMIN_KEY`: an organisation's admin
@@ -496,12 +508,16 @@ AWS: 1062.10 USD in those days, 771.60 USD of it in 2026-11.
     key store.
   - `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`: make a user whose
     only permission is `ce:GetCostAndUsage`. That one can only read.
-- **It changes nothing.** No limit is lowered, no key withdrawn, nothing
-  stopped: the report says what to look at.
+- **It changes nothing at a provider.** No limit is lowered, no key
+  withdrawn, nothing stopped: the report says what to look at. What it
+  finds goes into paymcp's record.
 - Your answers are kept as for every finding: `paymcp decide PAY.ini
   cost_jump:anthropic:2026-11-21 intended "the yearly re-index"`.
-- The tool is `bills_watch`. A pay file with a `[bills]` section and no
-  Stripe key serves it and `billing_decide`.
+- The tool is `bills_watch`. It is not declared as only reading, since
+  a call can cost money at AWS: a gate that asks before tools that are
+  not reads asks before it, unless a rule of yours lets it run. A pay
+  file with a `[bills]` section and no Stripe key serves it and
+  `billing_decide`.
 - **Seeing a bill is free elsewhere**: every provider has its own alerts.
   What this adds is one place, one set of rules and your decisions kept.
   If a month beside those alerts shows nothing they did not, that is the
@@ -548,11 +564,11 @@ thing paymcp writes.
 | `billing_record` | The record: readings since when, what is open, asked, dismissed and why, and no longer found, with the sums. Only reads. |
 | `billing_draft` | The draft of a message to the customer about one finding: to whom, the subject, the text. Nothing is sent. Only reads. |
 | `dispute_evidence` | For one dispute to answer: what the bank wants, what the account already shows, what only you have. Nothing is sent. Only reads. |
-| `payrun_check`, `payrun_lookback` | **With a `[payrun]` section.** A batch of payments to suppliers checked before it is paid; past payments searched for ones made twice. They read files on this computer only, unless the pay file turns on the question to Poland's list of VAT payers. |
+| `payrun_check`, `payrun_lookback` | **With a `[payrun]` section.** A batch of payments to suppliers checked before it is paid; past payments searched for ones made twice. They read files on this computer only. With `whitelist = yes` in the pay file, `payrun_check` also sends each supplier's tax number and bank account to Poland's list of VAT payers, and its description then says so. |
 | `payrun_books` | **With a `[ledger]` section.** The same check from the books: the bills awaiting payment, and bank details that changed since the reading before. Only reads the books. |
-| `bills_watch` | **With a `[bills]` section.** What cloud services and AI models cost, and what moved. Only reads. |
-| `billing_change` | **Only with changes on.** Does the one thing paymcp can do about a finding ([Changing things](#changing-things)). |
-| `dispute_stage` | **Only with changes on.** Keeps a dispute's evidence draft at the provider, not sent. |
+| `bills_watch` | **With a `[bills]` section.** What cloud services and AI models cost, and what moved. Reads at the providers; a request to AWS costs USD 0.01, so AWS is asked once a day unless `fresh` says to ask again. Not declared as only reading. |
+| `billing_change` | **Only with changes on.** Does the one thing paymcp can do about a finding ([Changing things](#changing-things)). Marked so that a person is asked before every call. |
+| `dispute_stage` | **Only with changes on.** Keeps a dispute's evidence draft at the provider, not sent. Marked so that a person is asked before every call. |
 
 `billing_audit`, `billing_finding` and `billing_record` take `format`
 `json` for a page that lists the findings: the audit 20 findings at a
@@ -626,22 +642,38 @@ says so"):
 | An invoice never sent | the draft is finalised: sent to the customer to pay, or charged by Stripe to the payment method on file |
 | Invoices past due (up to five) | Stripe sends each invoice to the customer again |
 
-- **From now on only.** Every change of a subscription is sent with
-  `proration_behavior=none`: the next invoice is different, and nothing is
-  charged for time already invoiced. paymcp takes no payment, refunds
-  nothing, deletes nothing, and sends no evidence to a bank.
-- **What you were shown is what is done.** The call names the finding's
-  amount again, and a different amount stops it. `max_amount` is the most
-  one change may be worth.
+- **A subscription changes from now on only.** Every change of a
+  subscription is sent with `proration_behavior=none`: the next invoice
+  is different, and nothing is charged for time already invoiced. paymcp
+  refunds nothing, deletes nothing, and sends no evidence to a bank.
+- **Finalising a draft invoice collects money.** It is sent with
+  `auto_advance=true`: for an invoice that collects by itself, Stripe
+  then charges the customer's payment method on file for the invoice's
+  amount; for one paid by hand, Stripe sends it to the customer to pay.
+  The finding says which and for how much before you say yes, and that
+  amount is the one the call names and `max_amount` is held against.
+  This is the one change through which money is taken.
+- **What you were shown is what is done, for every change.** The call
+  names the finding's amount again, and a different amount stops it.
+  `max_amount` is the most one change may be worth. A finding whose
+  amount the audit couldn't read (a tiered or metered price) has nothing
+  to show and nothing to hold against `max_amount`: paymcp offers no
+  change for it and refuses one that is asked for, from the tool and
+  from the command line. Those are yours to do at the provider.
 - **It looks first and afterwards.** The record at Stripe is read before
   the change, and the change stops if it is no longer as the finding said.
-  Then one POST, with an idempotency key so that a request sent twice is
-  made once. Then it is read back, and the answer says what Stripe now
-  shows. A line goes into paymcp's record.
+  Then the change: one POST, with an idempotency key so that a request
+  sent twice is made once. Two changes send more: a draft invoice paid
+  by hand is finalised and then sent (two), and invoices past due are
+  sent again one request each (up to five). Then it is read back, and the
+  answer says what Stripe now shows. A line goes into paymcp's record.
 - **Nothing about a customer's money is decided by an agent.** The tools'
   descriptions say to act only on what a person has said for that one
-  finding; in harness, declare them as money tools ([harness/](harness/README.md))
-  and the gate asks every time, whatever the rules say.
+  finding. Both tools carry the mark that tells a program running paymcp
+  to ask a person before every call
+  (`_meta["anthropic/requiresUserInteraction"]`), and no setting of
+  paymcp's removes it. In harness, also declare them as money tools
+  ([harness/](harness/README.md)): the question then shows the amount.
 
 ```
 $ paymcp change pay.ini paused:sub_gorse           # the finding, what would be done; nothing is changed
@@ -683,7 +715,7 @@ from = Ola at Fernhill            ; who a drafted message to a customer is from
 
 [changes]
 ; allow = no                      ; yes: one thing at a time may be changed, with STRIPE_WRITE_KEY
-; max_amount = 0                  ; the most one change may be worth (smallest unit); 0: no limit here
+; max_amount = 0                  ; the most one change may be worth (smallest unit); 0: no limit here. A finding with no amount is never changed.
 
 [payrun]                          ; the payment-run check: files only, no key
 suppliers = suppliers.csv         ; your suppliers: name, tax number, account, phone, mail (optional)
@@ -710,7 +742,17 @@ provider = xero
 ```
 
 A setting the file doesn't have is refused with its line, a key in the
-file among them.
+file among them. An address (`url` and the other `_url` settings, for
+the stand-in) is `https://...`, or `http://` to this computer itself:
+the host is 127.0.0.1, ::1 or localhost exactly, so
+`http://localhost.example.com` is refused. Stripe's, Anthropic's and
+OpenAI's are given without `/v1`, which paymcp adds to each request; one
+that ends in `/v1` is refused with its line.
+
+What a provider writes in an error (a refused key, a record that is
+gone) is put into the answer as one short line in quotation marks after
+"it wrote:". It is the provider's text, there to say why a request
+failed.
 
 ## The business's own file
 
@@ -738,11 +780,11 @@ line, since a row half understood would give a wrong finding.
 ## What the agent can't do
 
 - Change anything in your billing account, unless you turned changes on: without `[changes] allow = yes` and a second key there is no tool for it, the reading key can't, and every request is a GET.
-- With changes on: do anything but the one thing a finding names, for the amount you were shown. There is no tool that takes a payment, refunds, deletes, cancels, or sends evidence to a bank, and none that takes a customer or an amount of the agent's choosing.
+- With changes on: do anything but the one thing a finding names, for the amount you were shown. There is no tool that refunds, deletes, cancels, or sends evidence to a bank, and none that takes a customer or an amount of the agent's choosing. Money is taken through one change only: finalising a draft invoice that the account already holds, for that invoice's amount ([Changing things](#changing-things)).
 - Send a message: drafts are text. paymcp has no way to send mail.
 - See a key: both are in paymcp's environment, never in a tool's answer, the report or the record.
 - Widen what is read by asking: the reading tools take only `kind`, `limit`, `fresh`, `all`, `format`, `offset` and `key`.
-- Write anything but a decision: `billing_decide` adds one line to paymcp's record, about a finding the record already has, and a dismissal needs a reason. It is the one tool not marked as only reading, so a gate can ask before each use. A decision is yours: the tool's description tells the agent to write down only what you have said.
+- Write anything but a decision: `billing_decide` adds one line to paymcp's record, about a finding the record already has, and a dismissal needs a reason. With changes off it is, beside `bills_watch` (which can cost money at AWS), the one tool not marked as only reading, so a gate can ask before each use. A decision is yours: the tool's description tells the agent to write down only what you have said.
 
 Customers' names, addresses and invoice numbers are text other people
 chose. paymcp puts each on one line (control characters taken out) and the
@@ -783,12 +825,14 @@ key without the meters, the record (what is new, gone, found again,
 dismissed and reopened; readings that could not have seen a finding; a
 file that isn't paymcp's), the drafts, the disputes and their evidence,
 each change (made once, stopped when the record is no longer as found,
-refused without the second key, and never anything sent to a bank), the
+refused without the second key, without an amount or above `max_amount`,
+and never anything sent to a bank), the
 Money page's files and calls, and the whole audit, the decisions and the
 record through the command line and over MCP against `paymcp-sim`. And
 for what 0.5.0 adds: the bill watch's rules and its three providers
 (pages, a missing key, a refused key, AWS's signature against the
-example in AWS's documentation and checked by the stand-in), a KSeF
+example in AWS's documentation and checked by the stand-in, AWS asked
+once a day through the tool), a KSeF
 invoice read and a batch set beside its invoices and corrections (and
 an invoice marked as paid), the
 question to the list of VAT payers (registered, not, refused, the day's
@@ -803,7 +847,7 @@ and the list of VAT payers always.
 - The evidence draft has text only. Files (a log, a screenshot, a contract) are yours to add at the provider, and so is every sentence about delivery or use.
 - A change is from the next invoice on. Charging for the past, taking a failed payment again, refunding and cancelling are not done from here.
 - Amounts are at list price. A customer with a discount and too few seats shows both findings, and the seats are counted at the full price, so the two sums overlap.
-- A tiered or metered price has no single amount a month: such findings say "amount not known".
+- A tiered or metered price has no single amount a month: such findings say "amount not known", and paymcp changes nothing about them.
 - A subscription with two meters is skipped for "Use that was never reported": which meter your file's number belongs to isn't known.
 - A list is read to 200 pages (20,000 records at 100 a page); past that it is cut, and the report says so.
 - Days are UTC.
@@ -812,7 +856,7 @@ and the list of VAT payers always.
 - The payment-run check has read made-up files only. Real exports name their columns in many ways and languages: where a heading isn't one it knows, rename it; nothing is guessed. It matches a supplier by tax number or by name as written, so one supplier under two spellings is two. It knows only the payments it was given.
 - **The bill watch, the reader of KSeF files and the books have met stand-ins only; the list of VAT payers has met the Ministry's test service.** On 2026-11-28 paymcp asked `wykazpodatnikowvat-test.mf.gov.pl` about the Ministry's published test numbers: two accounts not registered (each with its confirmation number), a tax number it calls invalid (WL-115) and an account it calls invalid (WL-111) came back and were read as written here. A "registered" answer was not seen: the test data pairs no account with a taxpayer. The production list was not asked. Each of the others was written from the service's documentation as read on 2026-11-27. Not known until tried on a real account: whether OpenAI's cost figures are in dollars as taken here (its reference shows `0.06` `usd` and doesn't say), how late a day's figures settle at each provider, what the list of VAT payers answers for a supplier's collective (virtual) account, and how Xero names things in an organisation that isn't its demo. The reader of KSeF files does take all 27 example invoices the Ministry publishes for FA(3).
 - The bill watch has no rule for a service that costs and shows no use: the cost reports don't say what was used. It knows lines (models, services), not keys or projects.
-- The books: one accounting program, one way in, and that way closes to new apps on 1 December 2026 ([The books](#the-books)). QuickBooks is not read: it gives only the last four digits of a supplier's account.
+- The books: one accounting program, one way in, and Xero said that way takes no new apps from 1 December 2026 ([The books](#the-books)). QuickBooks is not read: it gives only the last four digits of a supplier's account.
 - KSeF invoices are read from files you put there. An invoice that isn't in the folder isn't known; a payment with no bill number, or a supplier matched by neither tax number nor name, is set beside nothing.
 - "No longer found" is not "put right": a finding also goes when a "how old" setting, your price list or your own file changes. The record keeps what it was worth; what happened to it is yours to say.
 - The record is one file on one computer, written whole each time: two readings at the same moment from two programs can lose one's lines.

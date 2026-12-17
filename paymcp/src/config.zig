@@ -153,9 +153,29 @@ fn bad(diag: *Diag, line: usize, what: []const u8) error{BadConfig} {
     return error.BadConfig;
 }
 
-/// An address a key may be sent to: https, or this computer (a stand-in).
+/// An address a key may be sent to: https, or http to this computer
+/// itself (a stand-in), its host exactly 127.0.0.1, ::1 or localhost. The
+/// whole host is compared: http://localhost.example.com is another
+/// computer.
 fn safeUrl(v: []const u8) bool {
-    return std.mem.startsWith(u8, v, "https://") or std.mem.startsWith(u8, v, "http://127.0.0.1") or std.mem.startsWith(u8, v, "http://localhost");
+    if (std.mem.startsWith(u8, v, "https://")) return v.len > "https://".len;
+    if (!std.mem.startsWith(u8, v, "http://")) return false;
+    const rest = v["http://".len..];
+    var host = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    // (user@host would send the key to host, whatever stands before the @)
+    if (std.mem.indexOfScalar(u8, host, '@') != null) return false;
+    if (std.mem.startsWith(u8, host, "[")) {
+        const close = std.mem.indexOfScalar(u8, host, ']') orelse return false;
+        if (close + 1 < host.len and host[close + 1] != ':') return false;
+        host = host[1..close];
+    } else if (std.mem.lastIndexOfScalar(u8, host, ':')) |colon| host = host[0..colon];
+    return eql(host, "127.0.0.1") or eql(host, "::1") or eql(host, "localhost");
+}
+
+/// paymcp's requests carry their own "/v1/...": an address that ends in
+/// /v1 would be asked for /v1/v1/..., so it is refused with its line.
+fn endsInV1(v: []const u8) bool {
+    return std.mem.endsWith(u8, std.mem.trimEnd(u8, v, "/"), "/v1");
 }
 
 fn amount(a: Allocator, diag: *Diag, e: ini.Entry) !i64 {
@@ -176,8 +196,8 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
     for (entries) |e| {
         if (eql(e.section, "stripe")) {
             if (eql(e.key, "url")) {
-                if (!std.mem.startsWith(u8, e.value, "https://") and !std.mem.startsWith(u8, e.value, "http://127.0.0.1") and !std.mem.startsWith(u8, e.value, "http://localhost"))
-                    return bad(diag, e.line, "url is https://..., or http:// on this computer only (the stand-in): a key isn't sent in the clear");
+                if (!safeUrl(e.value)) return bad(diag, e.line, "url is https://..., or http:// on this computer only (the stand-in): a key isn't sent in the clear");
+                if (endsInV1(e.value)) return bad(diag, e.line, "url is the address without /v1 (https://api.stripe.com): paymcp adds it to each request");
                 c.url = e.value;
             } else if (eql(e.key, "mode")) {
                 c.mode = std.meta.stringToEnum(Mode, e.value) orelse return bad(diag, e.line, "mode is sandbox or live");
@@ -288,6 +308,7 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
                 c.bills.currency = try std.ascii.allocLowerString(a, e.value);
             } else if (eql(e.key, "anthropic_url") or eql(e.key, "openai_url") or eql(e.key, "aws_url")) {
                 if (!safeUrl(e.value)) return bad(diag, e.line, "an address is https://..., or http:// on this computer only (the stand-in): a key isn't sent in the clear");
+                if (!eql(e.key, "aws_url") and endsInV1(e.value)) return bad(diag, e.line, "an address is given without /v1 (https://api.anthropic.com): paymcp adds it to each request");
                 if (eql(e.key, "anthropic_url")) c.anthropic_url = e.value else if (eql(e.key, "openai_url")) c.openai_url = e.value else c.aws_url = e.value;
             } else return bad(diag, e.line, try std.fmt.allocPrint(a, "[bills] has no setting {s}", .{e.key}));
         } else if (eql(e.section, "changes")) {
@@ -410,6 +431,22 @@ test "a_setting_the_file_doesnt_have_is_refused_with_its_line" {
     try t.expectEqual(@as(usize, 2), d.line);
     try t.expectError(error.BadConfig, parse(a, "[stripe]\nurl = http://example.com\n", &d));
     try t.expect(std.mem.indexOf(u8, d.what, "in the clear") != null);
+    // "this computer" is the whole host: a name that only starts like it is another computer
+    for ([_][]const u8{ "http://localhost.example.com", "http://127.0.0.1.example.com:8743", "http://localhost@example.com", "http://127.0.0.10", "http://[::1].example.com", "http://", "https://", "ftp://127.0.0.1", "127.0.0.1:8743" }) |no| {
+        try t.expect(!safeUrl(no));
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[stripe]\nurl = {s}\n", .{no}), &d));
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[bills]\nread = aws\naws_url = {s}\n", .{no}), &d));
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[ledger]\ntoken_url = {s}\n", .{no}), &d));
+        try t.expectError(error.BadConfig, parse(a, try std.fmt.allocPrint(a, "[payrun]\nwhitelist_url = {s}\n", .{no}), &d));
+    }
+    for ([_][]const u8{ "https://api.stripe.com", "http://127.0.0.1:8743", "http://localhost", "http://localhost:8743/", "http://[::1]:8743" }) |ok| {
+        try t.expect(safeUrl(ok));
+        _ = try parse(a, try std.fmt.allocPrint(a, "[stripe]\nurl = {s}\n", .{ok}), &d);
+    }
+    // each request carries its own /v1: an address that ends in it is refused, and nothing is cut from it unsaid
+    try t.expectError(error.BadConfig, parse(a, "[stripe]\nurl = https://api.stripe.com/v1/\n", &d));
+    try t.expect(std.mem.indexOf(u8, d.what, "without /v1") != null);
+    try t.expectError(error.BadConfig, parse(a, "[bills]\nread = openai\nopenai_url = https://api.openai.com/v1\n", &d));
     try t.expectError(error.BadConfig, parse(a, "[stripe]\nmode = test\n", &d));
     try t.expectError(error.BadConfig, parse(a, "[stripe]\npage = 500\n", &d));
     try t.expectError(error.BadConfig, parse(a, "[billing]\nfree_days = soon\n", &d));

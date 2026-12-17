@@ -91,11 +91,11 @@ pub const Client = struct {
                 c.pause(tries);
                 continue;
             }
-            const msg = std.mem.trimEnd(u8, jv.str(jv.at(jv.parse(a, ans.body), &.{ "error", "message" })) orelse "", ". \r\n");
+            const msg = try jv.wrote(a, jv.str(jv.at(jv.parse(a, ans.body), &.{ "error", "message" })) orelse "");
             c.why = switch (ans.status) {
                 401 => "the billing provider refused the second key (401): it is wrong, was deleted, or is for another account",
-                403 => try std.fmt.allocPrint(a, "the second key may not change this (403){s}{s}", .{ if (msg.len > 0) ": " else "", msg }),
-                else => try std.fmt.allocPrint(a, "the billing provider answered {d}{s}{s}", .{ ans.status, if (msg.len > 0) ": " else "", msg }),
+                403 => try std.fmt.allocPrint(a, "the second key may not change this (403){s}", .{msg}),
+                else => try std.fmt.allocPrint(a, "the billing provider answered {d}{s}", .{ ans.status, msg }),
             };
             return error.Provider;
         }
@@ -132,12 +132,12 @@ pub const Client = struct {
                 c.pause(tries);
                 continue;
             }
-            const msg = std.mem.trimEnd(u8, jv.str(jv.at(jv.parse(a, ans.body), &.{ "error", "message" })) orelse "", ". \r\n");
+            const msg = try jv.wrote(a, jv.str(jv.at(jv.parse(a, ans.body), &.{ "error", "message" })) orelse "");
             c.why = switch (ans.status) {
                 401 => "the billing provider refused the key (401): it is wrong, was deleted, or is for another account",
-                403 => try std.fmt.allocPrint(a, "the key may not read this (403){s}{s}", .{ if (msg.len > 0) ": " else "", msg }),
+                403 => try std.fmt.allocPrint(a, "the key may not read this (403){s}", .{msg}),
                 429 => "the billing provider is still saying too many requests (429)",
-                else => try std.fmt.allocPrint(a, "the billing provider answered {d}{s}{s}", .{ ans.status, if (msg.len > 0) ": " else "", msg }),
+                else => try std.fmt.allocPrint(a, "the billing provider answered {d}{s}", .{ ans.status, msg }),
             };
             return error.Provider;
         }
