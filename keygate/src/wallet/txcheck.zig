@@ -46,11 +46,9 @@ pub const Result = struct {
     balance_text: []const u8 = "",
 };
 
-/// Checks `raw` (an encoded transaction) against `req`. `watch`: accounts
-/// the simulation gives back as they would be after it (may be empty; the
-/// balance check reads the simulation's token balances). Everything is
+/// Checks `raw` (an encoded transaction) against `req`. Everything is
 /// allocated in `a`, an arena.
-pub fn run(a: Allocator, node: *rpc.Client, raw: []const u8, req: verify.Request, watch: []const Pubkey) error{OutOfMemory}!Result {
+pub fn run(a: Allocator, node: *rpc.Client, raw: []const u8, req: verify.Request) error{OutOfMemory}!Result {
     // 1. decoded
     const tx = sol.decodeTransaction(a, raw) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
@@ -83,7 +81,9 @@ pub fn run(a: Allocator, node: *rpc.Client, raw: []const u8, req: verify.Request
     const check_text = try a.dupe(u8, v.text());
 
     // 3. the simulation, and what it shows of the wallet's balances
-    const sim = node.simulateTransaction(a, raw, watch) catch |e| {
+    // the balance check reads the simulation's token balances, so no
+    // account is asked back
+    const sim = node.simulateTransaction(a, raw, &.{}) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return fail(a, tx, "the simulation couldn't be made: {s}", .{node.why()});
     };
@@ -138,7 +138,7 @@ const Fx = struct {
 
     fn check(fx: *Fx, b: standin.Build) !Result {
         const a = fx.arena.allocator();
-        return run(a, &fx.node, try standin.transaction(a, b), standin.request(b), &.{});
+        return run(a, &fx.node, try standin.transaction(a, b), standin.request(b));
     }
 };
 
@@ -188,7 +188,7 @@ test "what_doesnt_decode_is_refused_and_an_unreachable_rpc_is_a_failure" {
     defer fx.deinit();
     const a = fx.arena.allocator();
     const b: standin.Build = .{ .kind = .klend_deposit, .wallet = test_wallet };
-    const bad = try run(a, &fx.node, "\x01\x02\x03", standin.request(b), &.{});
+    const bad = try run(a, &fx.node, "\x01\x02\x03", standin.request(b));
     try tt.expect(bad.outcome == .refused and bad.code == .decode and bad.tx == null);
     // a port nobody listens on: the listener is closed straight away
     const l = try @import("sock.zig").Listener.open(0);
@@ -196,7 +196,7 @@ test "what_doesnt_decode_is_refused_and_an_unreachable_rpc_is_a_failure" {
     l.close();
     var dead = try rpc.Client.init(tt.allocator, tt.io, try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/rpc", .{dead_port}));
     defer dead.deinit();
-    const r = try run(a, &dead, try standin.transaction(a, b), standin.request(b), &.{});
+    const r = try run(a, &dead, try standin.transaction(a, b), standin.request(b));
     try tt.expectEqual(Outcome.failed, r.outcome);
     try tt.expect(r.tx != null and std.mem.indexOf(u8, r.why, "lookup tables") != null);
 }

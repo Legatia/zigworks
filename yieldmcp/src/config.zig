@@ -2,7 +2,8 @@
 //! the model cannot change. An INI file:
 //!
 //!   [wallet]
-//!   key_env = YIELD_KEY            ; the environment variable holding the key (never the key itself)
+//!   keygate = /path/to/keygate     ; keygate, which holds the key and signs (default: keygate, from PATH)
+//!   wallet = yield                 ; required: the wallet's name in keygate (keygate wallet new NAME)
 //!
 //!   [solana]
 //!   rpc = https://...              ; required; http only to 127.0.0.1, ::1 or localhost (a stand-in)
@@ -25,8 +26,8 @@
 //!   [record]
 //!   log = yield.log.jsonl          ; required; relative: to this file
 //!
-//! The key is never in the file: a value that looks like a secret key is
-//! refused with its line. There is no setting for another address to send
+//! The key is never in the file, nor anywhere yieldmcp can read it: keygate
+//! holds it. A value that looks like a secret key is refused with its line. There is no setting for another address to send
 //! money to: yieldmcp never sends money out of the wallet.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -40,7 +41,10 @@ pub const default_api = "https://api.kamino.finance";
 pub const Commitment = enum { confirmed, finalized };
 
 pub const Config = struct {
-    key_env: []const u8 = "YIELD_KEY",
+    /// keygate's program: a path, or a name looked up on PATH.
+    keygate: []const u8 = "keygate",
+    /// The wallet's name in keygate.
+    wallet: []const u8 = "",
     rpc: []const u8 = "",
     commitment: Commitment = .confirmed,
     api: []const u8 = default_api,
@@ -257,7 +261,7 @@ const Numbers = struct {
 };
 
 const known = [_]struct { section: []const u8, keys: []const []const u8 }{
-    .{ .section = "wallet", .keys = &.{"key_env"} },
+    .{ .section = "wallet", .keys = &.{ "keygate", "wallet", "key_env" } },
     .{ .section = "solana", .keys = &.{ "rpc", "commitment" } },
     .{ .section = "kamino", .keys = &.{ "api", "market", "markets", "vaults" } },
     .{ .section = "goal", .keys = &.{ "goal", "autonomous", "tokens", "max_share", "min_tvl_usd", "enter_utilization", "leave_utilization", "min_buffer", "apy_window", "horizon_days", "min_gain_usd", "min_gain_share", "moves_per_day", "max_move_usd", "keep_sol", "max_priority_microlamports", "rent_cap_lamports", "only", "never" } },
@@ -266,7 +270,7 @@ const known = [_]struct { section: []const u8, keys: []const []const u8 }{
 
 const secret_names = [_][]const u8{ "key", "secret", "secret_key", "private_key", "privkey", "seed", "keypair", "mnemonic", "phrase" };
 
-const secret_msg = "this looks like a secret key: the key is never written in the file. Put it in the environment variable that key_env names (YIELD_KEY by default)";
+const secret_msg = "this looks like a secret key: a key is never written in the file. keygate makes and keeps the wallet's key (keygate wallet new NAME), and [wallet] wallet names it";
 
 pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
     var bad_line: usize = 0;
@@ -303,8 +307,13 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
         const k = e.key;
         const v = e.value;
         if (eql(k, "key_env")) {
-            if (!envName(v)) return bad(diag, e.line, "key_env is the name of an environment variable: capital letters, digits and _, at most 64");
-            c.key_env = v;
+            return bad(diag, e.line, "key_env is no longer read: keygate holds the wallet's key and signs. Run keygate wallet new NAME, then set keygate = (its path) and wallet = NAME in [wallet]");
+        } else if (eql(k, "keygate")) {
+            if (v.len == 0 or std.mem.indexOfAny(u8, v, "\r\n\x00") != null) return bad(diag, e.line, "keygate is the path to keygate's program, or its name on PATH");
+            c.keygate = v;
+        } else if (eql(k, "wallet")) {
+            if (!walletName(v)) return bad(diag, e.line, "wallet is keygate's name for the wallet: a-z, 0-9, - and _, at most 57");
+            c.wallet = v;
         } else if (eql(k, "rpc") or eql(k, "api")) {
             if (!safeUrl(v)) return bad(diag, e.line, try std.fmt.allocPrint(a, "{s} is https://..., or http:// to this computer only (127.0.0.1, ::1 or localhost)", .{k}));
             if (eql(k, "rpc")) c.rpc = v else c.api = std.mem.trimEnd(u8, v, "/");
@@ -373,6 +382,7 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
     if (tokens.len == 0) return bad(diag, 0, "[goal] tokens is missing: the mint addresses of the tokens the wallet may put to work");
     if (c.rpc.len == 0) return bad(diag, 0, "[solana] rpc is missing: the Solana RPC's address (https://...)");
     if (c.log_path.len == 0) return bad(diag, 0, "[record] log is missing: the file the record is kept in (the day's moves are counted from it)");
+    if (c.wallet.len == 0) return bad(diag, 0, "[wallet] wallet is missing: the wallet's name in keygate, which holds its key (keygate wallet new NAME)");
     if (g == .lower_risk and markets.len > 0) return bad(diag, markets_line, "markets is for goal = higher_yield: lower_risk keeps to the main market");
     for (markets) |m| if (eql(m, market)) return bad(diag, markets_line, "markets names the main market again: it is always allowed");
     for (never) |x| for (only) |y| if (eql(x, y)) return bad(diag, never_line, try std.fmt.allocPrint(a, "{s} is in both only and never", .{x}));
@@ -404,10 +414,10 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
     return c;
 }
 
-fn envName(v: []const u8) bool {
-    if (v.len == 0 or v.len > 64) return false;
-    if (std.ascii.isDigit(v[0])) return false;
-    for (v) |ch| if (!(std.ascii.isUpper(ch) or std.ascii.isDigit(ch) or ch == '_')) return false;
+/// A wallet's name as keygate takes it.
+fn walletName(v: []const u8) bool {
+    if (v.len == 0 or v.len > 57) return false;
+    for (v) |ch| if (!(std.ascii.isLower(ch) or std.ascii.isDigit(ch) or ch == '-' or ch == '_')) return false;
     return true;
 }
 
@@ -442,6 +452,8 @@ fn minimal(a: Allocator, extra_goal: []const u8) ![]const u8 {
         \\{s}
         \\[record]
         \\log = yield.log.jsonl
+        \\[wallet]
+        \\wallet = yield
         \\
     , .{ usdc, sol, extra_goal });
 }
@@ -478,7 +490,8 @@ test "a_minimal_file_takes_the_goals_defaults" {
     const a = arena.allocator();
     var d: Diag = .{};
     const c = try parse(a, try minimal(a, ""), &d);
-    try t.expectEqualStrings("YIELD_KEY", c.key_env);
+    try t.expectEqualStrings("keygate", c.keygate);
+    try t.expectEqualStrings("yield", c.wallet);
     try t.expectEqualStrings(default_api, c.api);
     try t.expect(c.commitment == .confirmed and !c.autonomous);
     try t.expect(c.rules.goal == .lower_risk and !c.rules.vaults);
@@ -518,7 +531,8 @@ test "every_setting_is_read" {
     const extra_market = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
     const text = try std.fmt.allocPrint(a,
         \\[wallet]
-        \\key_env = MY_WALLET_KEY
+        \\keygate = /opt/keygate/keygate
+        \\wallet = money-1
         \\[solana]
         \\rpc = http://127.0.0.1:8899
         \\commitment = finalized
@@ -551,7 +565,8 @@ test "every_setting_is_read" {
         \\
     , .{ extra_market, usdc, sol, usdc });
     const c = try parse(a, text, &d);
-    try t.expectEqualStrings("MY_WALLET_KEY", c.key_env);
+    try t.expectEqualStrings("/opt/keygate/keygate", c.keygate);
+    try t.expectEqualStrings("money-1", c.wallet);
     try t.expect(c.commitment == .finalized and c.autonomous);
     try t.expectEqualStrings("http://localhost:9000", c.api);
     try t.expect(!c.rules.vaults and c.rules.goal == .higher_yield);
@@ -631,6 +646,22 @@ test "what_the_file_cant_say_is_refused_with_its_line" {
     try t.expect(std.mem.indexOf(u8, d.what, "rpc is missing") != null);
     try t.expectError(error.BadConfig, parse(a, "[goal]\ngoal = lower_risk\ntokens = " ++ usdc ++ "\n[solana]\nrpc = https://x.example\n", &d));
     try t.expect(std.mem.indexOf(u8, d.what, "log is missing") != null);
+    try t.expectError(error.BadConfig, parse(a, "[goal]\ngoal = lower_risk\ntokens = " ++ usdc ++ "\n[solana]\nrpc = https://x.example\n[record]\nlog = x\n", &d));
+    try t.expect(std.mem.indexOf(u8, d.what, "[wallet] wallet is missing") != null and std.mem.indexOf(u8, d.what, "keygate wallet new") != null);
+}
+
+test "the_key_is_keygates_and_key_env_says_so" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    try t.expectError(error.BadConfig, parse(a, "[wallet]\nkey_env = YIELD_KEY\n", &d));
+    try t.expectEqual(@as(usize, 2), d.line);
+    try t.expect(std.mem.indexOf(u8, d.what, "keygate wallet new") != null);
+    try t.expectError(error.BadConfig, parse(a, "[wallet]\nwallet = Bad Name\n", &d));
+    try t.expect(std.mem.indexOf(u8, d.what, "wallet is keygate's name") != null);
+    try t.expectError(error.BadConfig, parse(a, "[wallet]\nkeygate =\n", &d));
+    try t.expect(std.mem.indexOf(u8, d.what, "keygate is") != null);
 }
 
 test "addresses_requests_go_to" {

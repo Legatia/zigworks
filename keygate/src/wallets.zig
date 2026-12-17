@@ -226,7 +226,7 @@ fn signChecked(ctx: Ctx, a: Allocator, rule: ?rules.Wallet, name: []const u8, re
     var node = wallet.rpc.Client.init(ctx.gpa, ctx.io, r.rpc) catch return refuse(a, why, "the rules' rpc for wallet {s} isn't an address keygate can reach", .{name});
     defer node.deinit();
     node.hc.user_agent = "keygate";
-    const res = try wallet.txcheck.run(a, &node, d.raw, req, &.{});
+    const res = try wallet.txcheck.run(a, &node, d.raw, req);
     switch (res.outcome) {
         .passed => {},
         .refused => return refuse(a, why, "{s}", .{res.why}),

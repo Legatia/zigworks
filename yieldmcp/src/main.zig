@@ -9,12 +9,14 @@ const kamino = @import("kamino.zig");
 const rpc = @import("wallet").rpc;
 const run = @import("run.zig");
 const server = @import("server.zig");
+const signer = @import("signer.zig");
 const jv = @import("wallet").jv;
 
 const usage =
     \\usage: yieldmcp FILE                serve MCP on stdin and stdout (what an agent starts)
-    \\       yieldmcp check FILE          read the file, the key's address, the RPC (one getBalance)
-    \\                                    and Kamino's API, and say what is wrong; asks for no transaction
+    \\       yieldmcp check FILE          read the file, ask keygate for the wallet's address, the RPC
+    \\                                    (one getBalance) and Kamino's API, and say what is wrong;
+    \\                                    asks for no transaction
     \\       yieldmcp status FILE         the wallet, each position with its APY and value, the last run
     \\       yieldmcp products FILE       the products the rules allow now, ranked, and why others are out
     \\       yieldmcp plan FILE           what a run would do now; moves nothing
@@ -24,11 +26,11 @@ const usage =
     \\       yieldmcp start FILE          plan again after a stop
     \\       yieldmcp version
     \\
-    \\The wallet's key comes from the environment variable the file's key_env
-    \\names (YIELD_KEY by default): base58 of a 32-byte seed or a 64-byte secret
-    \\key. It is never printed; only its public address is. yieldmcp moves
-    \\tokens only between the wallet and Kamino products for the same token: it
-    \\has no way to send money out of the wallet.
+    \\yieldmcp holds no key. keygate holds the wallet's key ([wallet] keygate and
+    \\wallet in the file; keygate wallet new NAME makes it) and signs each
+    \\transaction after checking it again. yieldmcp moves tokens only between the
+    \\wallet and Kamino products for the same token: it has no way to send money
+    \\out of the wallet.
     \\Exit codes: 0 done, 1 failed or refused, 2 usage.
     \\
 ;
@@ -68,7 +70,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer api.deinit();
     var node = rpc.Client.init(init.gpa, io, cfg.rpc) catch return fail(io, try std.fmt.allocPrint(a, "yieldmcp: {s}: rpc isn't an address yieldmcp can reach\n", .{path}), 1);
     defer node.deinit();
-    var runner: run.Runner = .{ .gpa = init.gpa, .io = io, .cfg = &cfg, .api = &api, .node = &node, .key_text = init.environ_map.get(cfg.key_env) };
+    var keygate: signer.Keygate = .{ .io = io, .program = cfg.keygate, .wallet = cfg.wallet };
+    var runner: run.Runner = .{ .gpa = init.gpa, .io = io, .cfg = &cfg, .api = &api, .node = &node, .signer = keygate.signer() };
     // A shorter wait for confirmation, for a stand-in on this computer only
     // (the file allows http only to 127.0.0.1, ::1 or localhost): against a
     // real node, a wait shorter than a blockhash's life could let a
@@ -141,6 +144,7 @@ test {
     _ = @import("alloc.zig");
     _ = @import("record.zig");
     _ = @import("run.zig");
+    _ = @import("signer.zig");
     _ = @import("server.zig");
     _ = @import("sim.zig");
 }

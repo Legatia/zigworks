@@ -42,6 +42,9 @@ pub fn build(b: *std.Build) void {
     const smoke = b.addSystemCommand(&.{ sh, "scripts/smoke.sh" });
     smoke.addArtifactArg(exe);
     smoke.addArtifactArg(sim);
+    // keygate, built from ../keygate: it holds the test wallets' keys (in a
+    // temporary store) and signs
+    smoke.addArtifactArg(keygate.artifact("keygate"));
     smoke.has_side_effects = true;
     smoke.step.dependOn(&run_unit.step);
 

@@ -6,9 +6,10 @@
 //! with the reason in the record. Also: accepting a proposal, the owner's
 //! stop and start, and `check`.
 //!
-//! The key is read from the environment for each use and wiped after; it
-//! never reaches an answer, an error or the record: only its public
-//! address does.
+//! yieldmcp holds no key. keygate holds it: the wallet's address and each
+//! signature come from keygate (signer.zig), which checks the transaction
+//! again with the same code (txcheck) before it signs. Only the public
+//! address reaches an answer or the record.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -20,13 +21,16 @@ const alloc = @import("alloc.zig");
 const config = @import("config.zig");
 const record = @import("record.zig");
 const jv = @import("wallet").jv;
+const wallet_mod = @import("wallet");
+const txcheck = @import("wallet").txcheck;
+const signer_mod = @import("signer.zig");
 const Pubkey = sol.Pubkey;
 
 /// How long a proposal may wait for the owner's yes.
 pub const proposal_life_s = 3600;
-/// The compute units a fee is estimated on, and the most a transaction may use.
+/// The compute units a fee is estimated on; the most a transaction may use
+/// is txcheck.max_units.
 const estimate_units = 400_000;
-const max_units = 1_400_000;
 
 pub const Error = error{ Failed, OutOfMemory };
 
@@ -36,9 +40,10 @@ pub const Runner = struct {
     cfg: *const config.Config,
     api: *kamino.Client,
     node: *rpc.Client,
-    /// The key's text as the environment holds it (null: not set). It is
-    /// read into a key for each use and the key wiped after.
-    key_text: ?[]const u8,
+    /// keygate (main), or the tests' own.
+    signer: signer_mod.Signer,
+    /// The wallet's address, once keygate gave it.
+    wallet: ?Pubkey = null,
     fixed_now: ?i64 = null,
     /// Confirmation: a poll every `poll_ms`, for at most `confirm_s`
     /// seconds (a blockhash is valid for about 60 to 90 seconds).
@@ -56,17 +61,16 @@ pub const Runner = struct {
         return error.Failed;
     }
 
-    /// The wallet's key, from the environment. Wipe it with `wipe` after use.
-    fn keypair(r: *Runner, a: Allocator) Error!sol.Keypair {
-        const text = r.key_text orelse return r.fail(a, "the environment variable {s} isn't set: it holds the wallet's key", .{r.cfg.key_env});
-        return sol.Keypair.fromBase58(text) catch r.fail(a, "the environment variable {s} doesn't hold a key yieldmcp can read (base58 of a 32-byte seed or of a 64-byte secret key, as wallets export it)", .{r.cfg.key_env});
-    }
-
-    /// The wallet's public address.
+    /// The wallet's public address, from keygate (asked once).
     pub fn walletKey(r: *Runner, a: Allocator) Error!Pubkey {
-        var kp = try r.keypair(a);
-        defer wipe(&kp);
-        return kp.pubkey();
+        if (r.wallet) |w| return w;
+        switch (try r.signer.address(a)) {
+            .ok => |w| {
+                r.wallet = w;
+                return w;
+            },
+            .failed => |why| return r.fail(a, "{s}", .{why}),
+        }
     }
 
     fn rec(r: *Runner, a: Allocator, e: record.Event) Error!void {
@@ -88,10 +92,6 @@ pub const Runner = struct {
         };
     }
 };
-
-fn wipe(kp: *sol.Keypair) void {
-    std.crypto.secureZero(u8, std.mem.asBytes(kp));
-}
 
 fn b58(a: Allocator, k: Pubkey) ![]const u8 {
     var buf: [Pubkey.max_text]u8 = undefined;
@@ -115,7 +115,7 @@ pub fn feeEstimate(cfg: *const config.Config) u64 {
 
 /// The most SOL a move may take: every fee at the highest price and the rent cap.
 fn feeAndRentCap(cfg: *const config.Config) u64 {
-    return 5_000 + cfg.max_priority_microlamports * max_units / 1_000_000 + cfg.rent_cap_lamports;
+    return txcheck.feeAndRentCap(.{ .kind = .klend_deposit, .wallet = .zero, .mint = .zero, .amount = 0, .max_cu_price = cfg.max_priority_microlamports, .rent_cap = cfg.rent_cap_lamports });
 }
 
 // ---- what the run reads ----
@@ -642,9 +642,7 @@ fn makeMoves(r: *Runner, a: Allocator, snap: *const Snapshot, moves: []const all
     var steps: std.ArrayList(Step) = .empty;
     defer out.steps = steps.items;
     if (moves.len == 0) return;
-    var kp = try r.keypair(a);
-    defer wipe(&kp);
-    if (!kp.pubkey().eql(snap.wallet)) return r.fail(a, "the key changed during the run", .{});
+    if (!(try r.walletKey(a)).eql(snap.wallet)) return r.fail(a, "keygate's wallet changed during the run", .{});
     for (moves) |m| {
         var amount = m.amount;
         if (m.action == .deposit) {
@@ -665,7 +663,7 @@ fn makeMoves(r: *Runner, a: Allocator, snap: *const Snapshot, moves: []const all
         try r.rec(a, .{ .at = 0, .event = .move_asked, .action = m.action, .product = m.product, .market = m.market, .mint = m.mint, .amount = amount, .text = m.reason });
         var attempt: u32 = 0;
         while (true) : (attempt += 1) {
-            const res = oneMove(r, a, snap, &kp, m, amount) catch |e| {
+            const res = oneMove(r, a, snap, m, amount) catch |e| {
                 if (e == error.OutOfMemory) return error.OutOfMemory;
                 try steps.append(a, .{ .move = m, .amount = amount, .ok = false, .text = r.why });
                 out.halted = r.why;
@@ -694,7 +692,7 @@ const Done = struct { how: enum { confirmed, expired }, signature: []const u8, t
 
 /// One move, from asking Kamino to confirmation. A refusal or failure is
 /// recorded and returned as error.Failed with `r.why`.
-fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, kp: *const sol.Keypair, m: alloc.Move, amount: u64) Error!Done {
+fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, m: alloc.Move, amount: u64) Error!Done {
     const prep = prepare(r, a, snap, m, amount) catch |e| {
         if (e == error.Failed) try r.rec(a, .{ .at = 0, .event = .check_refused, .product = m.product, .code = "request", .text = r.why });
         return e;
@@ -712,66 +710,32 @@ fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, kp: *const sol.Keypa
         try r.rec(a, .{ .at = 0, .event = .failed, .product = m.product, .text = why });
         return r.fail(a, "{s}", .{why});
     };
-    const D = std.base64.standard.Decoder;
-    const raw = a.alloc(u8, D.calcSizeForSlice(text) catch 0) catch return error.OutOfMemory;
-    D.decode(raw, text) catch return refuseCheck(r, a, m, "decode", "Kamino's transaction isn't base64", .{});
-    const tx = sol.decodeTransaction(a, raw) catch |e| return refuseCheck(r, a, m, "decode", "Kamino's transaction doesn't decode ({s})", .{@errorName(e)});
-    try r.rec(a, .{ .at = 0, .event = .built, .product = m.product, .text = try std.fmt.allocPrint(a, "{d} bytes, {d} instructions, {d} lookup tables", .{ raw.len, tx.message.instructions.len, tx.message.lookups.len }) });
+    const raw = (try wallet_mod.signreq.unbase64(a, text)) orelse return refuseCheck(r, a, m, "decode", "Kamino's transaction isn't base64 of at most 1232 bytes", .{});
 
-    // 2. its lookup tables, its accounts, the checks
-    var table_keys: std.ArrayList(Pubkey) = .empty;
-    for (tx.message.lookups) |l| try table_keys.append(a, l.table);
-    var refs: std.ArrayList(sol.TableRef) = .empty;
-    if (table_keys.items.len > 0) {
-        const infos = r.node.getMultipleAccounts(a, table_keys.items) catch return failStep(r, a, m, "the lookup tables couldn't be read: {s}", .{r.node.why()});
-        for (table_keys.items, infos) |k, info| {
-            const i = info orelse return refuseCheck(r, a, m, "table", "lookup table {f} doesn't exist", .{k});
-            if (!i.owner.eql(sol.address_lookup_table_program)) return refuseCheck(r, a, m, "table", "{f} isn't a lookup table (its owner is {f})", .{ k, i.owner });
-            const t = sol.parseLookupTable(i.data) catch return refuseCheck(r, a, m, "table", "{f} isn't a lookup table", .{k});
-            if (t.deactivation_slot != std.math.maxInt(u64)) return refuseCheck(r, a, m, "table", "lookup table {f} is being deactivated", .{k});
-            try refs.append(a, .{ .key = k, .table = t });
-        }
+    // 2. and 3. decoded, its lookup tables, its accounts, the checks, the
+    // simulation and the wallet's balances: the code keygate runs too
+    const res = try txcheck.run(a, r.node, raw, req);
+    if (res.tx) |tx| try r.rec(a, .{ .at = 0, .event = .built, .product = m.product, .text = try std.fmt.allocPrint(a, "{d} bytes, {d} instructions, {d} lookup tables", .{ raw.len, tx.message.instructions.len, tx.message.lookups.len }) });
+    switch (res.outcome) {
+        .refused => return refuseCheck(r, a, m, @tagName(res.code), "{s}", .{res.why}),
+        .failed => return failStep(r, a, m, "{s}", .{res.why}),
+        .passed => {},
     }
-    const accts = sol.resolveAccounts(a, tx.message, refs.items) catch |e| {
-        if (e == error.OutOfMemory) return error.OutOfMemory;
-        return refuseCheck(r, a, m, "accounts", "its accounts don't resolve ({s})", .{@errorName(e)});
-    };
-    const v = verify.check(tx, accts, req);
-    if (!v.ok) return refuseCheck(r, a, m, "check", "{s}", .{v.text()});
-    const check_text = try a.dupe(u8, v.text());
-    try r.rec(a, .{ .at = 0, .event = .check_passed, .product = m.product, .text = check_text });
+    try r.rec(a, .{ .at = 0, .event = .check_passed, .product = m.product, .text = res.check_text });
+    try r.rec(a, .{ .at = 0, .event = .simulated, .product = m.product, .text = res.balance_text });
 
-    // 3. the simulation, and what it shows of the wallet's balances
-    var watch: std.ArrayList(Pubkey) = .empty;
-    for (accts) |ac| for (snap.accounts) |h| if (h.address.eql(ac.key)) {
-        try watch.append(a, ac.key);
-        break;
+    // 4. signed by keygate, which checks it again; sent; watched
+    const signed = switch (try r.signer.sign(a, raw, req)) {
+        .signed => |x| x,
+        .refused => |why| return refuseCheck(r, a, m, "keygate", "keygate refused to sign it: {s}", .{why}),
+        .failed => |why| return failStep(r, a, m, "it wasn't signed: {s}", .{why}),
     };
-    const sim = r.node.simulateTransaction(a, raw, watch.items) catch return failStep(r, a, m, "the simulation couldn't be made: {s}", .{r.node.why()});
-    if (sim.err) |err| return refuseCheck(r, a, m, "simulation", "the simulation failed: {s}", .{err});
-    const sol_pre: ?u64 = if (sim.pre_balances) |b| (if (b.len > 0) b[0] else null) else null;
-    const sol_post: ?u64 = if (sim.post_balances) |b| (if (b.len > 0) b[0] else null) else null;
-    const bc = rpc.balanceCheck(.{
-        .wallet = snap.wallet,
-        .pre = sim.pre_token_balances,
-        .post = sim.post_token_balances,
-        .sol_pre = sol_pre,
-        .sol_post = sol_post,
-        .kind = req.kind,
-        .mint = req.mint,
-        .shares_mint = if (req.kind == .kvault_withdraw or req.kind == .kvault_deposit) req.shares_mint else null,
-        .amount = req.amount,
-        .fee_and_rent_cap = feeAndRentCap(r.cfg),
-    });
-    if (!bc.ok) return refuseCheck(r, a, m, "balances", "the simulation shows {s}", .{bc.text()});
-    const sim_text = try a.dupe(u8, bc.text());
-    try r.rec(a, .{ .at = 0, .event = .simulated, .product = m.product, .text = sim_text });
-
-    // 4. signed, sent, watched
-    const sig = sol.signTransaction(a, raw, kp.*) catch |e| return refuseCheck(r, a, m, "sign", "it couldn't be signed ({s})", .{@errorName(e)});
+    if (!signer_mod.sameSigned(a, raw, signed.raw, signed.signature, req.wallet))
+        return failStep(r, a, m, "the signed transaction keygate gave back isn't the one asked about, signed by the wallet: not sent", .{});
+    const sig = signed.signature;
     var sbuf: [90]u8 = undefined;
     const sig_text = try a.dupe(u8, sol.base58Encode(&sbuf, &sig) catch unreachable);
-    if (r.node.sendTransaction(a, raw)) |got| {
+    if (r.node.sendTransaction(a, signed.raw)) |got| {
         if (!std.mem.eql(u8, &got, &sig)) return failStep(r, a, m, "the RPC node answered another signature than the transaction's", .{});
     } else |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
@@ -800,7 +764,7 @@ fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, kp: *const sol.Keypa
         const c = s.confirmation orelse continue;
         if (c == .finalized or (c == .confirmed and !want_final)) {
             try r.rec(a, .{ .at = 0, .event = .confirmed, .product = m.product, .signature = sig_text });
-            return .{ .how = .confirmed, .signature = sig_text, .text = try std.fmt.allocPrint(a, "{s}; {s}", .{ check_text, sim_text }) };
+            return .{ .how = .confirmed, .signature = sig_text, .text = try std.fmt.allocPrint(a, "{s}; {s}", .{ res.check_text, res.balance_text }) };
         }
     }
     return .{ .how = .expired, .signature = sig_text, .text = "" };
@@ -822,19 +786,25 @@ fn failStep(r: *Runner, a: Allocator, m: alloc.Move, comptime fmt: []const u8, a
 
 pub const Line = struct { ok: bool, text: []const u8 };
 
-/// `yieldmcp check`: the key's address, one getBalance, the main market's
-/// reserves, and the record; no transaction is asked for.
+/// `yieldmcp check`: keygate, the wallet's address in it, one getBalance,
+/// the main market's reserves, and the record; no transaction is asked for.
 pub fn check(r: *Runner, a: Allocator) Error![]Line {
     var lines: std.ArrayList(Line) = .empty;
     const cfg = r.cfg;
     try lines.append(a, .{ .ok = true, .text = try std.fmt.allocPrint(a, "the file: goal {s}, autonomous = {s}, {d} token{s}, the record in {s}", .{ @tagName(cfg.rules.goal), if (cfg.autonomous) "yes" else "no", cfg.rules.tokens.len, if (cfg.rules.tokens.len == 1) "" else "s", cfg.log_path }) });
+    switch (try r.signer.found(a)) {
+        .ok => |what| try lines.append(a, .{ .ok = true, .text = try std.fmt.allocPrint(a, "keygate: {s}", .{what}) }),
+        .failed => |why| try lines.append(a, .{ .ok = false, .text = why }),
+    }
+    // asked afresh: check says what keygate holds now
+    r.wallet = null;
     const wallet: ?Pubkey = r.walletKey(a) catch |e| blk: {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         try lines.append(a, .{ .ok = false, .text = r.why });
         break :blk null;
     };
     if (wallet) |w| {
-        try lines.append(a, .{ .ok = true, .text = try std.fmt.allocPrint(a, "the key in {s}: wallet {f}", .{ cfg.key_env, w }) });
+        try lines.append(a, .{ .ok = true, .text = try std.fmt.allocPrint(a, "the wallet {s} in keygate: {f}", .{ cfg.wallet, w }) });
         if (r.node.getBalance(a, w)) |lam| {
             try lines.append(a, .{ .ok = true, .text = try std.fmt.allocPrint(a, "the RPC answered: the wallet has {s} SOL", .{try alloc.amountText(a, lam, 9)}) });
         } else |e| {
@@ -869,15 +839,55 @@ pub const test_seed: [32]u8 = blk: {
     break :blk s;
 };
 
+/// An in-process signer for the tests only: main makes keygate's, and
+/// nothing outside the tests makes this one.
+const TestSigner = struct {
+    seed: [32]u8 = test_seed,
+    mode: enum { ok, refuse, fail, tamper, no_address } = .ok,
+    /// Signatures asked for.
+    asked: u32 = 0,
+
+    fn signer(ts: *TestSigner) signer_mod.Signer {
+        return .{ .ptr = ts, .vtable = &.{ .found = found, .address = address, .sign = sign } };
+    }
+
+    fn found(_: *anyopaque, _: Allocator) signer_mod.Error!signer_mod.Found {
+        return .{ .ok = "the tests' signer" };
+    }
+
+    fn address(ptr: *anyopaque, _: Allocator) signer_mod.Error!signer_mod.Address {
+        const ts: *TestSigner = @ptrCast(@alignCast(ptr));
+        if (ts.mode == .no_address) return .{ .failed = "keygate (/no/keygate) can't be run: FileNotFound" };
+        return .{ .ok = (sol.Keypair.fromSeed(ts.seed) catch unreachable).pubkey() };
+    }
+
+    fn sign(ptr: *anyopaque, a: Allocator, raw: []const u8, req: verify.Request) signer_mod.Error!signer_mod.Answer {
+        const ts: *TestSigner = @ptrCast(@alignCast(ptr));
+        _ = req;
+        ts.asked += 1;
+        switch (ts.mode) {
+            .refuse => return .{ .refused = "the lending market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF isn't in this wallet's markets" },
+            .fail => return .{ .failed = "keygate didn't answer within 120 seconds" },
+            else => {},
+        }
+        const copy = try a.dupe(u8, raw);
+        var kp = sol.Keypair.fromSeed(ts.seed) catch unreachable;
+        defer std.crypto.secureZero(u8, std.mem.asBytes(&kp));
+        const sig = sol.signTransaction(a, copy, kp) catch return .{ .failed = "the tests' signer couldn't sign it" };
+        if (ts.mode == .tamper) copy[copy.len - 1] ^= 1;
+        return .{ .signed = .{ .signature = sig, .raw = copy } };
+    }
+};
+
 pub const Fx = struct {
     arena: std.heap.ArenaAllocator,
     sm: *sim_mod.Sim,
     cfg: config.Config,
     api: kamino.Client,
     node: rpc.Client,
+    ts: TestSigner,
     r: Runner,
     dir: std.testing.TmpDir,
-    key_text: []const u8,
 
     pub fn init(fx: *Fx, extra: []const u8) !void {
         fx.arena = .init(tt.allocator);
@@ -886,6 +896,8 @@ pub const Fx = struct {
         fx.dir = tt.tmpDir(.{});
         const root = try fx.dir.dir.realPathFileAlloc(tt.io, ".", a);
         const text = try std.fmt.allocPrint(a,
+            \\[wallet]
+            \\wallet = yield
             \\[solana]
             \\rpc = http://127.0.0.1:{d}/rpc
             \\[kamino]
@@ -904,9 +916,8 @@ pub const Fx = struct {
         };
         fx.api = try kamino.Client.init(tt.allocator, tt.io, fx.cfg.api);
         fx.node = try rpc.Client.init(tt.allocator, tt.io, fx.cfg.rpc);
-        var buf: [sol.base58_max_bytes]u8 = undefined;
-        fx.key_text = try a.dupe(u8, try sol.base58Encode(&buf, &test_seed));
-        fx.r = .{ .gpa = tt.allocator, .io = tt.io, .cfg = &fx.cfg, .api = &fx.api, .node = &fx.node, .key_text = fx.key_text, .fixed_now = 1_797_033_600 + 3600, .poll_ms = 10, .confirm_s = 1 };
+        fx.ts = .{};
+        fx.r = .{ .gpa = tt.allocator, .io = tt.io, .cfg = &fx.cfg, .api = &fx.api, .node = &fx.node, .signer = fx.ts.signer(), .fixed_now = 1_797_033_600 + 3600, .poll_ms = 10, .confirm_s = 1 };
     }
 
     pub fn deinit(fx: *Fx) void {
@@ -1123,15 +1134,53 @@ test "a_stop_is_in_force_even_when_nothing_can_be_read" {
     try fx.init("goal = lower_risk\nautonomous = yes");
     defer fx.deinit();
     const a = fx.arena.allocator();
-    fx.r.key_text = null;
+    fx.ts.mode = .no_address;
     const out = try stop(&fx.r, a);
     try tt.expect(out.stopped and out.plan == null);
-    try expectIn(out.halted.?, "YIELD_KEY isn't set");
+    try expectIn(out.halted.?, "keygate (/no/keygate) can't be run");
     try tt.expect((try fx.r.loadBook(a)).stopped);
-    // a key that isn't one is said without its text
-    fx.r.key_text = "not-a-key-0OIl";
-    try tt.expectError(error.Failed, fx.r.walletKey(a));
-    try tt.expect(std.mem.indexOf(u8, fx.r.why, "not-a-key") == null);
+}
+
+test "keygate_refusing_or_failing_stops_the_run_and_nothing_is_sent" {
+    for ([_]@TypeOf(@as(TestSigner, .{}).mode){ .refuse, .fail, .tamper }) |mode| {
+        var fx: Fx = undefined;
+        try fx.init("goal = lower_risk\nautonomous = yes");
+        defer fx.deinit();
+        fx.ts.mode = mode;
+        const out = try run(&fx.r, fx.arena.allocator());
+        try tt.expectEqual(@as(u32, 1), fx.ts.asked);
+        try tt.expectEqual(@as(u32, 0), fx.sm.counts().sent);
+        const rec_text = try fx.recordText();
+        // yieldmcp's own checks passed before it asked
+        try expectIn(rec_text, "\"event\":\"check_passed\"");
+        try expectIn(rec_text, "\"event\":\"simulated\"");
+        switch (mode) {
+            .refuse => {
+                try expectIn(out.halted.?, "keygate refused to sign it");
+                try expectIn(out.halted.?, "isn't in this wallet's markets");
+                try expectIn(rec_text, "\"event\":\"check_refused\",\"product\":\"");
+                try expectIn(rec_text, "\"code\":\"keygate\"");
+            },
+            .fail => try expectIn(out.halted.?, "keygate didn't answer"),
+            .tamper => try expectIn(out.halted.?, "isn't the one asked about"),
+            else => unreachable,
+        }
+    }
+}
+
+test "check_says_whether_keygate_answers_and_the_wallets_address" {
+    var fx: Fx = undefined;
+    try fx.init("goal = lower_risk");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    var all: std.ArrayList(u8) = .empty;
+    for (try check(&fx.r, a)) |l| try all.print(a, "{s} {s}\n", .{ if (l.ok) "ok" else "PROBLEM", l.text });
+    try expectIn(all.items, "ok keygate: the tests' signer");
+    try expectIn(all.items, try std.fmt.allocPrint(a, "ok the wallet yield in keygate: {f}", .{fx.wallet()}));
+    fx.ts.mode = .no_address;
+    all.clearRetainingCapacity();
+    for (try check(&fx.r, a)) |l| try all.print(a, "{s} {s}\n", .{ if (l.ok) "ok" else "PROBLEM", l.text });
+    try expectIn(all.items, "PROBLEM keygate (/no/keygate) can't be run");
 }
 
 test "proposal_ids_and_limit_prints" {

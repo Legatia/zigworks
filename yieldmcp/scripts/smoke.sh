@@ -1,16 +1,22 @@
 #!/bin/sh
 # yieldmcp end to end, on the command line and over MCP, against yieldmcp-sim
-# (a stand-in for Kamino's API and a Solana RPC node). Nothing here is real
-# money; the key is made here from fixed bytes and belongs to nobody.
+# (a stand-in for Kamino's API and a Solana RPC node), with keygate holding
+# the keys and signing. Nothing here is real money: keygate makes a key for
+# each stand-in in a temporary store (KEYGATE_STORE), never the system's.
 # Needs python3.
-# Usage: smoke.sh YIELDMCP YIELDMCP_SIM
+# Usage: smoke.sh YIELDMCP YIELDMCP_SIM KEYGATE
 set -u
 B=$1
 S=$2
+KG=$3
 cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d)
 # native Windows binaries need C:/... paths, not MSYS's /tmp/...
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) T=$(cd "$T" && pwd -W) ;; esac
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
+	T=$(cd "$T" && pwd -W)
+	KG=$(cygpath -m "$KG")
+	;;
+esac
 PIDS=""
 cleanup() {
 	for p in $PIDS; do kill "$p" 2>/dev/null; done
@@ -51,39 +57,43 @@ sys.exit(1)' "$1"
 ctl() { python3 -c 'import sys, urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/_sim/control" % sys.argv[1], data=sys.argv[2].encode(), method="POST")).read()' "$1" "$2"; }
 # sent PORT: how many transactions reached the stand-in's sendTransaction
 sent() { python3 -c 'import sys, json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:%s/_sim/state" % sys.argv[1]))["sent"])' "$1"; }
-# sim NAME: starts a stand-in of its own, its port in $NAME
+# keygate's files, all here: its store (the keys), its rules, its log
+mkdir -p "$T/keygate"
+export KEYGATE_STORE="$T/keygate/store" KEYGATE_RULES="$T/keygate/rules" KEYGATE_LOG="$T/keygate/log.jsonl"
+: >"$KEYGATE_RULES"
+chmod 600 "$KEYGATE_RULES"
+# sim NAME [RULE_LINES]: starts a stand-in of its own, its port in $NAME, and
+# a keygate wallet wPORT for it whose rules read that stand-in
 sim() {
 	p=$(free_port)
 	"$S" "$p" >"$T/sim-$1.out" 2>&1 &
 	PIDS="$PIDS $!"
 	wait_port "$p"
 	eval "$1=$p"
+	"$KG" wallet new "w$p" >"$T/addr-w$p.txt" 2>>"$T/keygate.err"
+	printf '\n[wallet:w%s]\nchain = solana\nrpc = http://127.0.0.1:%s/rpc\nper_day = 100\n%b\n' "$p" "$p" "${2:-}" >>"$KEYGATE_RULES"
 }
-# ini NAME PORT LOG GOAL_LINES: a yield file
+# ini NAME PORT LOG GOAL_LINES: a yield file, its wallet the stand-in's
 ini() {
-	printf '[solana]\nrpc = http://127.0.0.1:%s/rpc\n[kamino]\napi = http://127.0.0.1:%s\n[goal]\ntokens = EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v\n%b\n[record]\nlog = %s\n' "$2" "$2" "$4" "$3" >"$T/$1.ini"
+	printf '[wallet]\nkeygate = %s\nwallet = w%s\n[solana]\nrpc = http://127.0.0.1:%s/rpc\n[kamino]\napi = http://127.0.0.1:%s\n[goal]\ntokens = EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v\n%b\n[record]\nlog = %s\n' "$KG" "$2" "$2" "$2" "$4" "$3" >"$T/$1.ini"
 }
 
-# a test key from fixed bytes: base58 of a 32-byte seed
-YIELD_KEY=$(python3 -c '
-a = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-b = bytes((i * 7 + 3) % 256 for i in range(32))
-n = int.from_bytes(b, "big"); s = ""
-while n:
-    n, r = divmod(n, 58); s = a[r] + s
-print("1" * (len(b) - len(b.lstrip(b"\0"))) + s)')
-export YIELD_KEY
 export YIELD_CONFIRM_SECONDS=1
 
 sim P1
 ini low "$P1" low.jsonl 'goal = lower_risk'
 check "version" '"$B" version | grep -q "^yieldmcp [0-9]"'
 check "usage: exit 2" '"$B" accept "$T/low.ini" >/dev/null 2>&1; [ $? = 2 ]'
-check "check: the file, the key's address, one getBalance, Kamino's API" '"$B" check "$T/low.ini" >"$T/check.out" 2>&1 && grep -q "^ok: the key in YIELD_KEY: wallet " "$T/check.out" && grep -q "the wallet has 2 SOL" "$T/check.out" && grep -q "No transaction was asked for" "$T/check.out"'
-WALLET=$(sed -n 's/^ok: the key in YIELD_KEY: wallet //p' "$T/check.out")
-check "check without the key: said, exit 1" '! env -u YIELD_KEY "$B" check "$T/low.ini" >"$T/nokey.out" 2>&1 && grep -q "YIELD_KEY isn.t set" "$T/nokey.out"'
+check "check: keygate, the wallet's address, one getBalance, Kamino's API" '"$B" check "$T/low.ini" >"$T/check.out" 2>&1 && grep -q "^ok: keygate: keygate [0-9]" "$T/check.out" && grep -q "^ok: the wallet w$P1 in keygate: " "$T/check.out" && grep -q "the wallet has 2 SOL" "$T/check.out" && grep -q "No transaction was asked for" "$T/check.out"'
+WALLET=$(sed -n 's/^ok: the wallet w[0-9]* in keygate: //p' "$T/check.out" | tr -d '\r')
+check "the address is keygate's" '[ -n "$WALLET" ] && [ "$WALLET" = "$(tr -d "\r\n" <"$T/addr-w$P1.txt")" ]'
+sed 's/^wallet = .*/wallet = nosuch/' "$T/low.ini" >"$T/nokey.ini"
+check "check with a wallet keygate doesn't hold: said, exit 1" '! "$B" check "$T/nokey.ini" >"$T/nokey.out" 2>&1 && grep -q "^PROBLEM: keygate has no wallet nosuch: .*keygate wallet new nosuch" "$T/nokey.out"'
+sed "s#^keygate = .*#keygate = $T/no-such-keygate#" "$T/low.ini" >"$T/nokg.ini"
+check "check without keygate: said, exit 1" '! "$B" check "$T/nokg.ini" >"$T/nokg.out" 2>&1 && grep -q "^PROBLEM: keygate (.*no-such-keygate) can.t be run" "$T/nokg.out"'
+check "a key_env line points to keygate" 'printf "[wallet]\nkey_env = YIELD_KEY\n" >"$T/keyenv.ini" && ! "$B" check "$T/keyenv.ini" 2>"$T/keyenv.out" && grep -q "keyenv.ini line 2: key_env .*keygate wallet new NAME" "$T/keyenv.out"'
 check "an address to send money to is refused with its line" 'printf "[wallet]\nowner_address = %s\n" "$WALLET" >"$T/owner.ini" && ! "$B" check "$T/owner.ini" 2>"$T/owner.out" && grep -q "owner.ini line 2: \[wallet\] has no setting owner_address" "$T/owner.out"'
-sed -e "s#^rpc = .*#rpc = http://127.0.0.1:$P1/rpc#" -e "s#^api = .*#api = http://127.0.0.1:$P1#" -e "s#^log = .*#log = example.jsonl#" examples/yield.ini >"$T/example.ini"
+sed -e "s#^rpc = .*#rpc = http://127.0.0.1:$P1/rpc#" -e "s#^api = .*#api = http://127.0.0.1:$P1#" -e "s#^log = .*#log = example.jsonl#" -e "s#^keygate = .*#keygate = $KG#" -e "s#^wallet = .*#wallet = w$P1#" examples/yield.ini >"$T/example.ini"
 check "examples/yield.ini is read (pointed at the stand-in)" '"$B" check "$T/example.ini" >"$T/example.out" 2>&1 && grep -q "the file: goal lower_risk, autonomous = no, 1 token" "$T/example.out"'
 check "status: the wallet's SOL and USDC" '"$B" status "$T/low.ini" >"$T/status.out" 2>>"$T/stderr.log" && grep -q "In the wallet: 2 SOL (\$300.00), 10000 \"USDC\"" "$T/status.out"'
 ini lowv "$P1" lowv.jsonl 'goal = lower_risk\n[kamino]\nvaults = yes'
@@ -130,6 +140,10 @@ ctl "$P5" '{"fault":"send_fails"}'
 check "a send that fails stops the run" '! "$B" run "$T/bad.ini" >"$T/send.out" 2>>"$T/stderr.log" && grep -q "wasn.t sent" "$T/send.out"'
 ctl "$P5" '{"fault":"never_confirmed"}'
 check "never confirmed: asked again once, then the run stops" '! "$B" run "$T/bad.ini" >"$T/never.out" 2>>"$T/stderr.log" && grep -q "not confirmed within 1 seconds, twice" "$T/never.out" && grep -q "asked for it again, once" "$T/bad.jsonl"'
+
+sim P7 'markets = 11111111111111111111111111111111'
+ini kgno "$P7" kgno.jsonl 'goal = lower_risk\nautonomous = yes'
+check "keygate checks again: a market its rules don't name is refused there, nothing sent" '! "$B" run "$T/kgno.ini" >"$T/kgno.out" 2>>"$T/stderr.log" && grep -q "keygate refused to sign it: the lending market .* isn.t in this wallet.s markets" "$T/kgno.out" && grep -q "\"code\":\"keygate\"" "$T/kgno.jsonl" && [ "$(sent "$P7")" = 0 ]'
 
 sim P6
 ini v50 "$P6" v.jsonl 'goal = higher_yield\nautonomous = yes\nmax_share = 50%'
@@ -185,8 +199,10 @@ EOF
 python3 -I "$T/mcp.py" "$B" "$T/low.ini" "$T/mcp.err" "$T/mcp.out" || fail=1
 
 cat >"$T/key.py" <<'EOF'
-import base64, glob, os, sys
+import base64, os, sys
 
+# every key keygate made here (its store: one file of 32 bytes per wallet),
+# looked for in every file but the store's own
 a = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 def b58(b):
     n = int.from_bytes(b, "big"); s = ""
@@ -197,24 +213,39 @@ def unb58(s):
     n = 0
     for c in s: n = n * 58 + a.index(c)
     return n.to_bytes(32, "big")
-seed = bytes((i * 7 + 3) % 256 for i in range(32))
-secret = seed + unb58(sys.argv[2])
-forms = [b58(seed), b58(secret), seed.hex(), seed.hex().upper(), secret.hex(),
-         base64.b64encode(seed).decode(), base64.b64encode(secret).decode(),
-         str(list(seed)), ",".join(map(str, seed)), ", ".join(map(str, seed))]
-for i in range(0, 21):
-    piece = seed[i:i + 12]
-    forms += [piece.hex(), piece.hex().upper(), ",".join(map(str, piece)), ", ".join(map(str, piece))]
-bad = []
-for f in glob.glob(os.path.join(sys.argv[1], "*")):
-    if f.endswith(".py"): continue
-    data = open(f, "rb").read()
-    if seed[:12] in data or any(x.encode() in data for x in forms):
-        bad.append(os.path.basename(f))
-if bad: print("the key is in: " + ", ".join(bad))
-sys.exit(1 if bad else 0)
+root, store = sys.argv[1], sys.argv[2]
+forms, seeds = [], []
+for name in os.listdir(store):
+    seed = open(os.path.join(store, name), "rb").read()
+    if len(seed) != 32:
+        print("not a 32-byte key: " + name); sys.exit(1)
+    seeds.append(seed)
+    pub = open(os.path.join(root, "addr-" + name[len("wallet-"):] + ".txt")).read().strip()
+    secret = seed + unb58(pub)
+    forms += [b58(seed), b58(secret), seed.hex(), seed.hex().upper(), secret.hex(),
+              base64.b64encode(seed).decode(), base64.b64encode(secret).decode(),
+              str(list(seed)), ",".join(map(str, seed)), ", ".join(map(str, seed))]
+    for i in range(0, 21):
+        piece = seed[i:i + 12]
+        forms += [piece.hex(), piece.hex().upper(), ",".join(map(str, piece)), ", ".join(map(str, piece))]
+if len(seeds) < 7:
+    print("only %d keys in keygate's store" % len(seeds)); sys.exit(1)
+bad, n = [], 0
+for d, _, files in os.walk(root):
+    if os.path.abspath(d) == os.path.abspath(store): continue
+    for f in files:
+        if f.endswith(".py"): continue
+        path = os.path.join(d, f)
+        data = open(path, "rb").read()
+        n += 1
+        if any(s[:12] in data for s in seeds) or any(x.encode() in data for x in forms):
+            bad.append(os.path.relpath(path, root))
+if bad: print("a key is in: " + ", ".join(bad))
+if n < 20: print("only %d files looked at" % n)
+sys.exit(1 if bad or n < 20 else 0)
 EOF
-check "the key is in no output, no error and no record" 'python3 -I "$T/key.py" "$T" "$WALLET"'
+check "keygate signed every move: its log has each signature, and its refusal" '[ "$(grep -c "\"action\":\"sign\",\"result\":\"signed\"" "$KEYGATE_LOG")" -ge 10 ] && grep -q "\"action\":\"sign\",\"result\":\"refused\"" "$KEYGATE_LOG"'
+check "no key is in any output, error, record or keygate's log" 'python3 -I "$T/key.py" "$T" "$KEYGATE_STORE"'
 check "the wallet's public address is shown" 'grep -q "$WALLET" "$T/mcp.out"'
 
 if [ $fail = 0 ]; then echo "smoke: all ok ($n checks and the mcp ones)"; else
