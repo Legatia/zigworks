@@ -29,7 +29,8 @@ fn isPublicSuffix(d: []const u8) bool {
 
 /// Whether a shop domain may be asked for: two or more labels of letters,
 /// digits and hyphens, not an IP address, not a public suffix.
-/// `localhost` and `127.0.0.1` only when `allow_local` (the tests' builds).
+/// `localhost`, `127.0.0.1` and names under `.test` only when
+/// `allow_local` (the tests' builds).
 pub fn validRequestDomain(d: []const u8, allow_local: bool) bool {
     if (allow_local and (std.mem.eql(u8, d, "localhost") or std.mem.eql(u8, d, "127.0.0.1"))) return true;
     if (d.len == 0 or d.len > 253) return false;
@@ -49,6 +50,8 @@ pub fn validRequestDomain(d: []const u8, allow_local: bool) bool {
     if (numericLabel(last)) return false;
     for ([_][]const u8{ "localhost", "local", "internal", "localdomain" }) |x| if (std.ascii.eqlIgnoreCase(last, x)) return false;
     if (hostMatches(d, "home.arpa")) return false;
+    // reserved for testing (RFC 2606): the tests' own shops only
+    if (std.ascii.eqlIgnoreCase(last, "test")) return allow_local and !isPublicSuffix(d);
     return !isPublicSuffix(d);
 }
 
@@ -120,7 +123,8 @@ pub const Chain = struct {
         c.n += 1;
     }
 
-    fn host(c: *const Chain, i: usize) []const u8 {
+    /// The host of the `i`th address ("" for one without a host).
+    pub fn host(c: *const Chain, i: usize) []const u8 {
         return c.hosts[i][0..c.lens[i]];
     }
 
@@ -243,6 +247,11 @@ test "request domains: IPs, single labels, public suffixes and odd names are ref
     try t.expect(!validRequestDomain("com", true));
     try t.expect(!validRequestDomain("shop.localhost", true));
     try t.expect(!validRequestDomain("0x7f.0x0.0x0.0x1", true));
+    // .test names (RFC 2606) are the tests' own shops: only on request
+    try t.expect(!validRequestDomain("shop.test", false));
+    try t.expect(!validRequestDomain("www.shop.TEST", false));
+    try t.expect(validRequestDomain("shop.test", true));
+    try t.expect(!validRequestDomain("test", true));
 }
 
 test "hostMatches takes the domain and its subdomains only" {
@@ -297,6 +306,11 @@ test "the top page may be the shop, or a provider the shop led to" {
     const mine: []const []const u8 = &.{"pay.example"};
     try t.expect(isProvider(chainOf(&.{ "https://shop.example/", "https://pay.example/" }).topAllowed(d, mine)));
     try t.expect(isRefused(chainOf(&.{ "https://shop.example/", "https://checkout.stripe.com/" }).topAllowed(d, mine)));
+}
+
+test "the chain's last host is the top page's" {
+    const c = chainOf(&.{ "https://shop.example/", "https://checkout.stripe.com/x" });
+    try t.expectEqualStrings("checkout.stripe.com", c.host(c.n - 1));
 }
 
 test "a chain longer than it can hold is refused" {

@@ -1,0 +1,1666 @@
+//! `keygate checkout`: one payment, one shop, one Chrome window of
+//! keygate's own. The request (one JSON object on standard input) names
+//! the card, the shop's domain, the amount and currency, the checkout
+//! page's address and the shop's cookies. keygate checks it against the
+//! card's `[card:NAME]` rules (payees, limits per payment and per month,
+//! expiry), logs `opened`, starts Chrome with a fresh profile over a pipe,
+//! shows a first page that says what was approved, and after "Continue to
+//! the shop" opens the checkout page. It follows every address the
+//! window's top page has (check.Chain) and fills the card once, into
+//! fields found by their `autocomplete` names, only on the shop's page or
+//! a payment provider's the shop led to, and only in the page itself or a
+//! provider's frame. The owner presses the shop's Pay button. The answer
+//! comes when the window closes: `paid` when the page left the address it
+//! had when the card was filled, else `closed`.
+//!
+//! While the window is open, `checkout-open` beside the log holds
+//! keygate's process id (harness refuses desktop control meanwhile, and a
+//! second checkout is refused). The wallets' lock is held only to check,
+//! count and log, never for the window's whole time.
+const std = @import("std");
+const builtin = @import("builtin");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const rules = @import("../rules.zig");
+const gate = @import("../gate.zig");
+const wallets = @import("../wallets.zig");
+const cards = @import("../cards.zig");
+const check = @import("check.zig");
+const cdp = @import("cdp.zig");
+const browser = @import("browser.zig");
+
+const is_windows = builtin.os.tag == .windows;
+
+// ---- the request ----
+
+/// A cookie as DevTools gives it (Network.Cookie). The fields the request
+/// names, then DevTools' others, which are taken (sameSite is used) so
+/// that a hand-over of `Network.getAllCookies` reads as it is.
+pub const Cookie = struct {
+    name: []const u8,
+    value: []const u8,
+    domain: []const u8,
+    path: []const u8,
+    secure: bool,
+    httpOnly: bool,
+    /// Seconds since 1970; -1 or none: a session cookie.
+    expires: ?f64 = null,
+    session: ?bool = null,
+    size: ?u64 = null,
+    sameSite: ?[]const u8 = null,
+    priority: ?[]const u8 = null,
+    sameParty: ?bool = null,
+    sourceScheme: ?[]const u8 = null,
+    sourcePort: ?i64 = null,
+    partitionKey: ?std.json.Value = null,
+    partitionKeyOpaque: ?bool = null,
+};
+
+pub const Request = struct {
+    card: []const u8,
+    payee_domain: []const u8,
+    /// "42", "42.5", "42.50": a decimal in the currency's places.
+    amount: []const u8,
+    currency: []const u8,
+    url: []const u8,
+    cookies: []const Cookie = &.{},
+};
+
+/// The longest request (its cookies make it long).
+pub const max_request = 1 << 20;
+
+/// One object with these fields only: an unknown field, a repeated one or
+/// one of another type is an error.
+pub fn parseRequest(a: Allocator, bytes: []const u8) !Request {
+    return std.json.parseFromSliceLeaky(Request, a, bytes, .{ .allocate = .alloc_always });
+}
+
+// ---- what drives a checkout ----
+
+pub const Chrome = union(enum) {
+    /// browser.find: harness's search order
+    find,
+    path: []const u8,
+    /// none (a test's)
+    missing,
+};
+
+/// The rules' card sections, or what is wrong with the rules file.
+pub const Rules = union(enum) { ok: []const rules.Card, err: []const u8 };
+
+/// When a test's hook is called: the first page shown; every turn of the
+/// window's loop (about every 100 ms); after the fill; when the page left
+/// the checkout.
+pub const Stage = enum { first_page, tick, filled, paid };
+
+/// For the tests only: something done in the window at each stage, as the
+/// owner would (press Continue, close the window). `target` is the page's.
+pub const Hook = struct {
+    ptr: *anyopaque,
+    on: *const fn (ptr: *anyopaque, s: *cdp.Session, stage: Stage, target: []const u8) void,
+};
+
+pub const Config = struct {
+    ctx: wallets.Ctx,
+    cards: Rules,
+    /// keygate's environment (Chrome gets a few of its variables).
+    env: *const std.process.Environ.Map,
+    chrome: Chrome = .find,
+    /// A test build: localhost, 127.0.0.1 and .test names, over http.
+    allow_local: bool,
+    headless: bool,
+    /// Go on to the shop without waiting for "Continue to the shop" (a
+    /// headless test build only).
+    continue_at_once: bool,
+    extra_args: []const []const u8 = &.{},
+    /// The window's time, from its opening.
+    window_ms: i64 = 30 * std.time.ms_per_min,
+    /// How long the card fields are looked for, from the shop's page.
+    fill_ms: i64 = 10 * std.time.ms_per_min,
+    poll_ms: i64 = 500,
+    hook: ?Hook = null,
+};
+
+/// The answer's JSON (one line, without its newline); `ok` false: exit 1.
+pub const Answer = struct { ok: bool, json: []const u8 };
+
+// ---- addresses ----
+
+fn localName(host: []const u8) bool {
+    return std.mem.eql(u8, host, "localhost") or std.mem.eql(u8, host, "127.0.0.1") or
+        (host.len > 5 and std.ascii.endsWithIgnoreCase(host, ".test"));
+}
+
+/// Whether a page may hold the card: https; in a test build also http on
+/// localhost, 127.0.0.1 and .test names.
+pub fn secureEnough(url: []const u8, allow_local: bool) bool {
+    var hb: [253]u8 = undefined;
+    if (std.ascii.startsWithIgnoreCase(url, "https://")) return check.hostOf(url, &hb) != null;
+    if (allow_local and std.ascii.startsWithIgnoreCase(url, "http://")) return localName(check.hostOf(url, &hb) orelse return false);
+    return false;
+}
+
+/// Why the checkout may not start at `url` for `payee`, or null if it may:
+/// an https page on the payee's domain, and the payee not a payment
+/// provider (a provider's hosted checkout handed in directly could be
+/// anyone's).
+pub fn urlRefusal(url: []const u8, payee: []const u8, providers: []const []const u8, allow_local: bool) ?[]const u8 {
+    for (providers) |p| if (check.hostMatches(p, payee) or check.hostMatches(payee, p))
+        return "the payee's domain is a payment provider's; a checkout starts on the shop's own page";
+    if (!secureEnough(url, allow_local)) return "the checkout address is not an https page";
+    var hb: [253]u8 = undefined;
+    const host = check.hostOf(url, &hb) orelse return "the checkout address has no host";
+    if (!check.hostMatches(host, payee)) return "the checkout address is not on the payee's domain";
+    return null;
+}
+
+fn noFragment(url: []const u8) []const u8 {
+    return url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
+}
+
+// ---- the log ----
+
+const Line = struct {
+    result: []const u8,
+    payee: ?[]const u8 = null,
+    amount: ?[]const u8 = null,
+    currency: ?[]const u8 = null,
+    reason: ?[]const u8 = null,
+};
+
+/// `{"time","card","action":"checkout","result","payee","amount","currency","reason"?}`
+fn logLine(ctx: wallets.Ctx, now: i64, card: []const u8, l: Line) !void {
+    var buf: [2048]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    var tb: [20]u8 = undefined;
+    try w.print("{{\"time\":\"{s}\",\"card\":", .{gate.isoTime(&tb, now)});
+    try gate.jsonString(&w, card);
+    try w.writeAll(",\"action\":\"checkout\",\"result\":");
+    try gate.jsonString(&w, l.result);
+    inline for (.{ "payee", "amount", "currency" }) |k| if (@field(l, k)) |v| {
+        try w.writeAll(",\"" ++ k ++ "\":");
+        try gate.jsonString(&w, v);
+    };
+    if (l.reason) |r| {
+        try w.writeAll(",\"reason\":");
+        try gate.jsonString(&w, gate.cut(r, 240));
+    }
+    try w.writeAll("}\n");
+    var lg = try gate.Log.open(ctx.io, ctx.log_path);
+    defer lg.close(ctx.io);
+    try lg.writeBytes(ctx.io, w.buffered());
+}
+
+/// What is known of a request, for its log lines: only what has been
+/// checked (a name, a domain, a formatted amount, a currency).
+const Known = struct {
+    card: []const u8 = "",
+    payee: ?[]const u8 = null,
+    amount: ?[]const u8 = null,
+    currency: ?[]const u8 = null,
+
+    fn line(k: Known, result: []const u8, reason: ?[]const u8) Line {
+        return .{ .result = result, .payee = k.payee, .amount = k.amount, .currency = k.currency, .reason = reason };
+    }
+};
+
+fn answerWhy(a: Allocator, why: []const u8) ![]const u8 {
+    var w: Io.Writer.Allocating = .init(a);
+    try w.writer.writeAll("{\"ok\":false,\"why\":");
+    try gate.jsonString(&w.writer, why);
+    try w.writer.writeAll("}");
+    return w.written();
+}
+
+/// Logged as refused, and answered.
+fn refuse(a: Allocator, ctx: wallets.Ctx, k: Known, why: []const u8) !Answer {
+    logLine(ctx, ctx.now, k.card, k.line("refused", why)) catch {};
+    return .{ .ok = false, .json = try answerWhy(a, why) };
+}
+
+/// `minor` with `places` decimals: "42.00", "4200" (JPY).
+pub fn fmtAmount(buf: *[32]u8, minor: u64, places: u8) []const u8 {
+    var w: Io.Writer = .fixed(buf);
+    const p = std.math.powi(u64, 10, places) catch unreachable;
+    w.print("{d}", .{minor / p}) catch unreachable;
+    if (places > 0) {
+        var digits: [19]u8 = undefined;
+        var frac = minor % p;
+        var i: usize = places;
+        while (i > 0) : (i -= 1) {
+            digits[i - 1] = '0' + @as(u8, @intCast(frac % 10));
+            frac /= 10;
+        }
+        w.writeByte('.') catch unreachable;
+        w.writeAll(digits[0..places]) catch unreachable;
+    }
+    return w.buffered();
+}
+
+/// The amounts of the card's `opened` checkouts in `currency` this UTC
+/// month (`ctx.now`'s), from the log; null: none. Read under a shared lock
+/// on the log, as `countSigned` reads it.
+pub fn monthTotal(ctx: wallets.Ctx, card: []const u8, currency: [3]u8) !?u64 {
+    var tb: [20]u8 = undefined;
+    const month = gate.isoTime(&tb, ctx.now)[0..7];
+    var f = Io.Dir.cwd().openFile(ctx.io, ctx.log_path, .{ .lock = .shared }) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    defer f.close(ctx.io);
+    var buf: [64 * 1024]u8 = undefined;
+    var r = f.reader(ctx.io, &buf);
+    const L = struct {
+        time: []const u8,
+        card: []const u8,
+        action: []const u8,
+        result: []const u8,
+        payee: ?[]const u8 = null,
+        amount: ?[]const u8 = null,
+        currency: ?[]const u8 = null,
+        reason: ?[]const u8 = null,
+    };
+    var total: ?u64 = null;
+    while (try r.interface.takeDelimiter('\n')) |line| {
+        if (std.mem.indexOf(u8, line, "\"action\":\"checkout\",\"result\":\"opened\"") == null) continue;
+        var pbuf: [8192]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&pbuf);
+        const l = std.json.parseFromSliceLeaky(L, fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
+        if (l.time.len < 7 or !std.mem.eql(u8, l.time[0..7], month)) continue;
+        if (!std.mem.eql(u8, l.card, card) or !std.mem.eql(u8, l.action, "checkout") or !std.mem.eql(u8, l.result, "opened")) continue;
+        if (!std.mem.eql(u8, l.currency orelse continue, &currency)) continue;
+        const minor = rules.parseAmount(l.amount orelse continue, currency) orelse continue;
+        total = std.math.add(u64, total orelse 0, minor) catch std.math.maxInt(u64);
+    }
+    return total;
+}
+
+// ---- checkout-open ----
+
+pub fn ownPid() u32 {
+    return switch (builtin.os.tag) {
+        .windows => std.os.windows.GetCurrentProcessId(),
+        .linux => @intCast(std.os.linux.getpid()),
+        else => @intCast(std.c.getpid()),
+    };
+}
+
+/// Whether process `pid` is running (a pid reused since is taken for it).
+fn alive(pid: u32) bool {
+    if (pid == 0) return false;
+    if (is_windows) {
+        // PROCESS_QUERY_LIMITED_INFORMATION
+        const h = k32.OpenProcess(0x1000, .FALSE, pid) orelse return false;
+        defer std.os.windows.CloseHandle(h);
+        var code: u32 = 0;
+        if (!k32.GetExitCodeProcess(h, &code).toBool()) return true;
+        // STILL_ACTIVE
+        return code == 259;
+    }
+    if (pid > std.math.maxInt(std.posix.pid_t)) return false;
+    std.posix.kill(@intCast(pid), @fromBackingInt(0)) catch |e| return e == error.PermissionDenied;
+    return true;
+}
+
+const k32 = struct {
+    extern "kernel32" fn OpenProcess(access: u32, inherit: std.os.windows.BOOL, pid: u32) callconv(.winapi) ?std.os.windows.HANDLE;
+    extern "kernel32" fn GetExitCodeProcess(h: std.os.windows.HANDLE, code: *u32) callconv(.winapi) std.os.windows.BOOL;
+};
+
+fn stateFile(a: Allocator, log_path: []const u8, name: []const u8) ![]u8 {
+    return std.fs.path.join(a, &.{ std.fs.path.dirname(log_path) orelse ".", name });
+}
+
+fn pidIn(io: Io, a: Allocator, path: []const u8) u32 {
+    const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64)) catch return 0;
+    return std.fmt.parseInt(u32, std.mem.trim(u8, text, " \r\n"), 10) catch 0;
+}
+
+/// The process id in `checkout-open` beside the log, if that keygate is
+/// running: a checkout window is open.
+pub fn openPid(io: Io, a: Allocator, log_path: []const u8) !?u32 {
+    const pid = pidIn(io, a, try stateFile(a, log_path, "checkout-open"));
+    return if (alive(pid)) pid else null;
+}
+
+/// Writes this process's id to `path`, made for it (exclusive create); a
+/// file there whose process is gone is replaced. False: another keygate's
+/// window is open. Called under the wallets' lock.
+fn claimOpen(io: Io, a: Allocator, path: []const u8) !bool {
+    var replaced = false;
+    while (true) {
+        const f = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = if (is_windows) .default_file else .fromMode(0o600) }) catch |e| switch (e) {
+            error.PathAlreadyExists => {
+                if (replaced or alive(pidIn(io, a, path))) return false;
+                try Io.Dir.cwd().deleteFile(io, path);
+                replaced = true;
+                continue;
+            },
+            else => return e,
+        };
+        defer f.close(io);
+        var b: [16]u8 = undefined;
+        try f.writeStreamingAll(io, std.fmt.bufPrint(&b, "{d}\n", .{ownPid()}) catch unreachable);
+        return true;
+    }
+}
+
+// ---- the window's profile, cookies and first page ----
+
+/// Chrome's own card saving, address autofill and password manager off.
+const preferences =
+    \\{"autofill":{"enabled":false,"credit_card_enabled":false,"profile_enabled":false},
+    \\"credentials_enable_service":false,"profile":{"password_manager_enabled":false},
+    \\"payments":{"can_make_payment_enabled":false},"download_restrictions":3}
+;
+
+/// A new, empty profile at `dir` (whatever was there is removed) with
+/// keygate's preferences.
+pub fn prepareProfile(io: Io, a: Allocator, dir: []const u8) !void {
+    try Io.Dir.cwd().deleteTree(io, dir);
+    const default = try std.fs.path.join(a, &.{ dir, "Default" });
+    try Io.Dir.cwd().createDirPath(io, default);
+    if (!is_windows) {
+        var d = try Io.Dir.cwd().openDir(io, dir, .{});
+        defer d.close(io);
+        try d.setPermissions(io, .fromMode(0o700));
+    }
+    const p = try std.fs.path.join(a, &.{ default, "Preferences" });
+    var f = try Io.Dir.cwd().createFile(io, p, .{ .permissions = if (is_windows) .default_file else .fromMode(0o600) });
+    defer f.close(io);
+    try f.writeStreamingAll(io, preferences);
+}
+
+fn keepCookie(c: Cookie, payee: []const u8) bool {
+    const d = if (c.domain.len > 0 and c.domain[0] == '.') c.domain[1..] else c.domain;
+    return d.len > 0 and check.hostMatches(d, payee);
+}
+
+fn writeCookies(w: *Io.Writer, cookies: []const Cookie, payee: []const u8) !usize {
+    var n: usize = 0;
+    try w.writeAll("{\"cookies\":[");
+    for (cookies) |c| {
+        if (!keepCookie(c, payee)) continue;
+        if (n > 0) try w.writeByte(',');
+        n += 1;
+        try w.print("{{\"name\":{f},\"value\":{f},\"domain\":{f},\"path\":{f},\"secure\":{s},\"httpOnly\":{s}", .{
+            std.json.fmt(c.name, .{}),         std.json.fmt(c.value, .{}),          std.json.fmt(c.domain, .{}), std.json.fmt(c.path, .{}),
+            if (c.secure) "true" else "false", if (c.httpOnly) "true" else "false",
+        });
+        if (c.expires) |e| if (!(c.session orelse false) and e > 0 and std.math.isFinite(e)) try w.print(",\"expires\":{d}", .{e});
+        if (c.sameSite) |s| for ([_][]const u8{ "Strict", "Lax", "None" }) |ok| if (std.mem.eql(u8, s, ok)) try w.print(",\"sameSite\":\"{s}\"", .{ok});
+        try w.writeByte('}');
+    }
+    try w.writeAll("]}");
+    return n;
+}
+
+/// Storage.setCookies's params for the cookies whose domain is the
+/// payee's or under it; null when none is. In one buffer of its exact
+/// size, which the caller wipes and frees.
+pub fn cookieParams(gpa: Allocator, cookies: []const Cookie, payee: []const u8) !?[]u8 {
+    var dbuf: [256]u8 = undefined;
+    defer std.crypto.secureZero(u8, &dbuf);
+    var d: Io.Writer.Discarding = .init(&dbuf);
+    if (try writeCookies(&d.writer, cookies, payee) == 0) return null;
+    const out = try gpa.alloc(u8, @intCast(d.fullCount()));
+    var w: Io.Writer = .fixed(out);
+    _ = writeCookies(&w, cookies, payee) catch unreachable;
+    return out;
+}
+
+/// The name of the function the first page's button calls.
+const binding = "keygateContinue";
+
+/// The window's first page: what was approved, and one button.
+pub fn firstPage(a: Allocator, amount: []const u8, currency: []const u8, domain: []const u8, last4: [4]u8) ![]u8 {
+    return std.fmt.allocPrint(a, "<!doctype html><meta charset=utf-8><title>Checkout</title>" ++
+        "<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 16px}}button{{font:inherit;padding:.5em 1em}}</style>" ++
+        "<p>Approved: {s} {s} to {s}. Card ****{s}. keygate fills the card on the shop's checkout page; you press the shop's Pay button.</p>" ++
+        "<button id=go onclick=\"this.disabled=true;" ++ binding ++ "('go')\">Continue to the shop</button>", .{ amount, currency, domain, &last4 });
+}
+
+pub fn dataUrl(a: Allocator, html: []const u8) ![]u8 {
+    const prefix = "data:text/html;charset=utf-8;base64,";
+    const enc = std.base64.standard.Encoder;
+    const out = try a.alloc(u8, prefix.len + enc.calcSize(html.len));
+    @memcpy(out[0..prefix.len], prefix);
+    _ = enc.encode(out[prefix.len..], html);
+    return out;
+}
+
+// ---- the checkout ----
+
+/// Checks `bytes` (the request), and if every check passes opens the
+/// window and answers when it closes. Every refusal and outcome is a log
+/// line; the answer never holds a card's or a cookie's value.
+pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
+    const ctx = cfg.ctx;
+    var k: Known = .{};
+    if (bytes.len > max_request) return refuse(a, ctx, k, "the request is longer than a checkout request can be");
+    // the parser's copies (the cookies' values among them) in one buffer, wiped after
+    const pbuf = try ctx.gpa.alloc(u8, 4 * max_request);
+    defer {
+        std.crypto.secureZero(u8, pbuf);
+        ctx.gpa.free(pbuf);
+    }
+    var fba: std.heap.FixedBufferAllocator = .init(pbuf);
+    const r = parseRequest(fba.allocator(), bytes) catch |e|
+        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the request is not a checkout request ({s})", .{@errorName(e)}));
+    if (!rules.validCardName(r.card)) return refuse(a, ctx, k, "the card's name uses a-z, 0-9, - and _, at most 59 characters");
+    k.card = try a.dupe(u8, r.card);
+    if (!check.validRequestDomain(r.payee_domain, cfg.allow_local))
+        return refuse(a, ctx, k, "the payee's domain is not one a shop can have (an IP address, a local name, a single label or a public suffix)");
+    const payee = try std.ascii.allocLowerString(a, r.payee_domain);
+    k.payee = payee;
+    const places = (if (r.currency.len == 3) rules.decimals(r.currency[0..3].*) else null) orelse
+        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "keygate doesn't take the currency {s}", .{gate.cut(r.currency, 16)}));
+    const currency: [3]u8 = r.currency[0..3].*;
+    const minor = rules.parseAmount(r.amount, currency) orelse
+        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the amount is not a positive decimal with at most {d} decimals in {s}", .{ places, &currency }));
+    var ab: [32]u8 = undefined;
+    k.amount = try a.dupe(u8, fmtAmount(&ab, minor, places));
+    k.currency = try a.dupe(u8, &currency);
+    const money: rules.Money = .{ .currency = currency, .minor = minor };
+    // a machine without Chrome says so whatever the rules are
+    const chrome: []const u8 = switch (cfg.chrome) {
+        .path => |p| p,
+        .missing => return refuse(a, ctx, k, "no Chrome or Chromium was found"),
+        .find => (browser.find(a, ctx.io, cfg.env) catch null) orelse return refuse(a, ctx, k, "no Chrome or Chromium was found"),
+    };
+
+    // the card's rules
+    const sections = switch (cfg.cards) {
+        .ok => |c| c,
+        .err => |e| return refuse(a, ctx, k, try std.fmt.allocPrint(a, "keygate's rules: {s}", .{e})),
+    };
+    const card = for (sections) |c| {
+        if (std.mem.eql(u8, c.name, r.card)) break c;
+    } else return refuse(a, ctx, k, try std.fmt.allocPrint(a, "no [card:{s}] section in keygate's rules", .{r.card}));
+    if (card.payees) |ps| for (ps) |p| {
+        if (check.hostMatches(payee, p)) break;
+    } else return refuse(a, ctx, k, "the payee is not on the card's payees list");
+    if (card.expires) |e| if (ctx.now >= e) return refuse(a, ctx, k, "the card's rule expired");
+    const providers = card.providers orelse &check.default_providers;
+    if (urlRefusal(r.url, payee, providers, cfg.allow_local)) |why| return refuse(a, ctx, k, why);
+    var ob: [64]u8 = undefined;
+    if (check.overLimits(&ob, card, money, null)) |why| return refuse(a, ctx, k, try a.dupe(u8, why));
+
+    const cookies = try cookieParams(ctx.gpa, r.cookies, payee);
+    defer if (cookies) |c| {
+        std.crypto.secureZero(u8, c);
+        ctx.gpa.free(c);
+    };
+
+    // under the wallets' lock: no other window, the stored card, the
+    // month's checkouts, the opened line, checkout-open
+    const open_path = try stateFile(a, ctx.log_path, "checkout-open");
+    var last4: [4]u8 = undefined;
+    {
+        var held = wallets.lockWallets(ctx) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log's lock can't be taken ({s}): no window is opened without it", .{@errorName(e)}));
+        defer held.close(ctx.io);
+        if (try openPid(ctx.io, a, ctx.log_path) != null) return refuse(a, ctx, k, "a checkout window is already open");
+        var s = (cards.load(ctx, r.card) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "card {s} could not be read from the store ({s})", .{ r.card, @errorName(e) }))) orelse
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "no card is stored as {s}", .{r.card}));
+        defer s.free(ctx.gpa);
+        if (cards.expired(s.exp_month, s.exp_year, ctx.now)) return refuse(a, ctx, k, "the card has expired");
+        last4 = s.number[s.number.len - 4 ..][0..4].*;
+        const month = monthTotal(ctx, r.card, currency) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}));
+        if (check.overLimits(&ob, card, money, month)) |why| return refuse(a, ctx, k, try a.dupe(u8, why));
+        const claimed = claimOpen(ctx.io, a, open_path) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}));
+        if (!claimed) return refuse(a, ctx, k, "a checkout window is already open");
+        logLine(ctx, ctx.now, k.card, k.line("opened", null)) catch |e| {
+            Io.Dir.cwd().deleteFile(ctx.io, open_path) catch {};
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be written ({s}); no window was opened", .{@errorName(e)}));
+        };
+    }
+
+    // from here on, whatever happens: the outcome line, and checkout-open removed
+    var out: Outcome = .{ .reason = "keygate stopped before the window opened" };
+    const t0 = nowMs(ctx.io);
+    defer finish(ctx, k, open_path, &out, t0);
+    const plan: Plan = .{
+        .card = k.card,
+        .payee = payee,
+        .url = try a.dupe(u8, r.url),
+        .providers = providers,
+        .first_page = try dataUrl(a, try firstPage(a, k.amount.?, k.currency.?, payee, last4)),
+        .cookies = cookies,
+        .profile = try stateFile(a, ctx.log_path, "checkout-profile"),
+        .chrome = chrome,
+    };
+    out = runWindow(a, &cfg, &plan);
+    if (out.failed) return .{ .ok = false, .json = try answerWhy(a, out.reason.?) };
+    return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
+}
+
+const Outcome = struct {
+    /// The window never opened: the answer is a refusal.
+    failed: bool = false,
+    paid: bool = false,
+    reason: ?[]const u8 = null,
+};
+
+/// The outcome's log line and checkout-open's removal, under the lock.
+fn finish(ctx: wallets.Ctx, k: Known, open_path: []const u8, out: *const Outcome, t0: i64) void {
+    const now = ctx.now + @divFloor(nowMs(ctx.io) - t0, std.time.ms_per_s);
+    const held: ?Io.File = wallets.lockWallets(ctx) catch null;
+    defer if (held) |h| h.close(ctx.io);
+    logLine(ctx, now, k.card, k.line(if (out.paid) "paid" else "closed", out.reason)) catch {};
+    Io.Dir.cwd().deleteFile(ctx.io, open_path) catch {};
+}
+
+const Plan = struct {
+    card: []const u8,
+    payee: []const u8,
+    url: []const u8,
+    providers: []const []const u8,
+    first_page: []const u8,
+    cookies: ?[]const u8,
+    profile: []const u8,
+    chrome: []const u8,
+};
+
+fn nowMs(io: Io) i64 {
+    return @intCast(@divFloor(Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
+}
+
+fn runWindow(a: Allocator, cfg: *const Config, plan: *const Plan) Outcome {
+    const ctx = cfg.ctx;
+    prepareProfile(ctx.io, a, plan.profile) catch |e| return .{ .failed = true, .reason = std.fmt.allocPrint(a, "the checkout window could not be opened: its profile folder could not be made ({s})", .{@errorName(e)}) catch "the checkout window could not be opened" };
+    defer Io.Dir.cwd().deleteTree(ctx.io, plan.profile) catch {};
+    const s = cdp.Session.open(ctx.gpa, ctx.io, plan.chrome, plan.profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
+        return .{ .failed = true, .reason = std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}) catch "the checkout window could not be opened" };
+    // closed (its profile's files let go) before the profile is removed
+    defer s.close();
+    var w: Window = .{ .gpa = ctx.gpa, .io = ctx.io, .cfg = cfg, .plan = plan, .s = s };
+    defer w.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(ctx.gpa);
+    defer arena_state.deinit();
+    w.run(&arena_state) catch |e| switch (e) {
+        error.BrowserGone => w.closed = true,
+        else => w.broken = @errorName(e),
+    };
+    return w.outcome(a);
+}
+
+// ---- the window ----
+
+const get_document = "{\"depth\":-1,\"pierce\":true}";
+const auto_attach = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}";
+const empty_fn = "function(){return this.value===''}";
+/// Chooses the option whose value (or text, when it has no value) is `v`
+/// as a number: "07" or "7" for July, "2030" or "30" for 2030.
+const select_fn = "function(v){var n=parseInt(v,10);function m(s){s=s.trim();if(s===v)return true;if(!/^\\d+$/.test(s))return false;" ++
+    "var k=parseInt(s,10);return k===n||(k<100&&n>=100&&k===n%100)}for(var i=0;i<this.options.length;i++){var o=this.options[i];" ++
+    "if(m(o.value)||(o.value===''&&m(o.text))){this.selectedIndex=i;this.dispatchEvent(new Event('input',{bubbles:true}));" ++
+    "this.dispatchEvent(new Event('change',{bubbles:true}));return true}}return false}";
+
+/// A card field found in a document: where, which, and how to fill it.
+const Found = struct {
+    session: []const u8,
+    node: i64,
+    field: check.Field,
+    maxlen: ?u32,
+    select: bool,
+    object: []const u8 = "",
+};
+
+const Window = struct {
+    gpa: Allocator,
+    io: Io,
+    cfg: *const Config,
+    plan: *const Plan,
+    s: *cdp.Session,
+    /// The page's main frame (and target) id.
+    main_frame: []u8 = &.{},
+    /// The sessions of the frames on other sites (each a target of its own).
+    children: std.ArrayList([]u8) = .empty,
+    chain: check.Chain = .{},
+    /// The shop's address was opened: top-page addresses go into `chain`.
+    tracking: bool = false,
+    loaded: bool = false,
+    continued: bool = false,
+    closed: bool = false,
+    timed_out: bool = false,
+    /// Events were lost: nothing more is filled.
+    lost: bool = false,
+    filled: bool = false,
+    /// Nothing more is filled (the card is gone from the store).
+    gave_up: bool = false,
+    paid: bool = false,
+    /// Top-page navigations since tracking began (a fill under way stops
+    /// when it changes).
+    nav_count: u32 = 0,
+    /// The top page's address when the card was filled (no fragment).
+    fill_url: ?[]u8 = null,
+    number_since: ?i64 = null,
+    frame_refused: bool = false,
+    /// Why nothing was filled (yet).
+    why: []const u8 = "no card number field was found",
+    broken: ?[]const u8 = null,
+
+    fn deinit(w: *Window) void {
+        for (w.children.items) |c| w.gpa.free(c);
+        w.children.deinit(w.gpa);
+        if (w.main_frame.len > 0) w.gpa.free(w.main_frame);
+        if (w.fill_url) |u| w.gpa.free(u);
+    }
+
+    fn outcome(w: *const Window, a: Allocator) Outcome {
+        if (w.paid) return .{ .paid = true };
+        const end: []const u8 = if (w.broken) |b|
+            std.fmt.allocPrint(a, "keygate could not drive the window ({s}); ", .{b}) catch ""
+        else if (w.timed_out) "the window's time ran out; " else "";
+        if (w.filled) return .{ .reason = std.fmt.allocPrint(a, "{s}the card was filled; the page did not leave the checkout", .{end}) catch "the card was filled" };
+        return .{ .reason = std.fmt.allocPrint(a, "{s}nothing was filled: {s}", .{ end, w.why }) catch "nothing was filled" };
+    }
+
+    fn callHook(w: *Window, stage: Stage) void {
+        if (w.cfg.hook) |h| h.on(h.ptr, w.s, stage, w.main_frame);
+    }
+
+    fn lose(w: *Window) void {
+        w.lost = true;
+        w.why = "keygate lost track of the window's pages";
+    }
+
+    /// Takes in what Chrome sent; fail-closed when any of it was lost.
+    fn drain(w: *Window, a: Allocator) void {
+        if (w.s.gone()) w.closed = true;
+        if (w.lost) return;
+        const evs = w.s.events(a) catch return w.lose();
+        for (evs) |e| w.handle(a, e);
+    }
+
+    /// A fresh arena, and the events so far.
+    fn step(w: *Window, arena_state: *std.heap.ArenaAllocator) Allocator {
+        _ = arena_state.reset(.retain_capacity);
+        const a = arena_state.allocator();
+        w.drain(a);
+        return a;
+    }
+
+    fn handle(w: *Window, a: Allocator, e: cdp.Event) void {
+        const page = w.s.page_session;
+        const m = e.method;
+        const on_page = if (e.session_id) |sid| std.mem.eql(u8, sid, page) else false;
+        if (eq(m, "Target.attachedToTarget")) {
+            const sid = str(field(e.params, "sessionId")) orelse return;
+            if (!eq(str(field(field(e.params, "targetInfo"), "type")) orelse "", "iframe")) return;
+            const copy = w.gpa.dupe(u8, sid) catch return w.lose();
+            w.children.append(w.gpa, copy) catch {
+                w.gpa.free(copy);
+                return w.lose();
+            };
+            // its own frames (a 3-D Secure check's among them) are attached too
+            _ = w.s.call(a, "Target.setAutoAttach", auto_attach, sid) catch {};
+        } else if (eq(m, "Target.detachedFromTarget")) {
+            const sid = str(field(e.params, "sessionId")) orelse return;
+            if (eq(sid, page)) {
+                w.closed = true;
+                return;
+            }
+            for (w.children.items, 0..) |c, i| if (eq(c, sid)) {
+                w.gpa.free(w.children.orderedRemove(i));
+                break;
+            };
+        } else if (eq(m, "Target.targetDestroyed") or eq(m, "Target.targetCrashed")) {
+            if (eq(str(field(e.params, "targetId")) orelse "", w.main_frame)) w.closed = true;
+        } else if (!on_page) {
+            return;
+        } else if (eq(m, "Inspector.detached")) {
+            w.closed = true;
+        } else if (eq(m, "Runtime.bindingCalled")) {
+            if (eq(str(field(e.params, "name")) orelse "", binding)) w.continued = true;
+        } else if (eq(m, "Page.loadEventFired")) {
+            w.loaded = true;
+        } else if (!w.tracking) {
+            return;
+        } else if (eq(m, "Network.requestWillBeSent")) {
+            // every address the top page goes to, redirects included
+            if (!eq(str(field(e.params, "type")) orelse "", "Document")) return;
+            if (!eq(str(field(e.params, "frameId")) orelse "", w.main_frame)) return;
+            w.push(str(field(field(e.params, "request"), "url")) orelse "");
+        } else if (eq(m, "Page.frameNavigated")) {
+            const fr = field(e.params, "frame");
+            if (field(fr, "parentId") != null or !eq(str(field(fr, "id")) orelse "", w.main_frame)) return;
+            const url = str(field(fr, "url")) orelse "";
+            w.push(url);
+            w.topChanged(url);
+        } else if (eq(m, "Page.navigatedWithinDocument")) {
+            if (!eq(str(field(e.params, "frameId")) orelse "", w.main_frame)) return;
+            w.topChanged(str(field(e.params, "url")) orelse "");
+        }
+    }
+
+    /// One more top-page address (the same host again is not repeated).
+    fn push(w: *Window, url: []const u8) void {
+        w.nav_count +%= 1;
+        var hb: [253]u8 = undefined;
+        const h = check.hostOf(url, &hb) orelse "";
+        if (w.chain.n > 0 and !w.chain.overflow and eq(w.chain.host(w.chain.n - 1), h)) return;
+        w.chain.push(url);
+    }
+
+    fn topChanged(w: *Window, url: []const u8) void {
+        if (!w.filled or w.paid) return;
+        const at_fill = w.fill_url orelse return;
+        if (!eq(noFragment(url), at_fill)) {
+            w.paid = true;
+            w.callHook(.paid);
+        }
+    }
+
+    fn pageAlive(w: *Window, a: Allocator) bool {
+        const r = w.s.call(a, "Target.getTargets", "{}", null) catch return false;
+        const infos = field(r, "targetInfos") orelse return false;
+        if (infos != .array) return false;
+        for (infos.array.items) |info| if (eq(str(field(info, "targetId")) orelse "", w.main_frame)) return true;
+        return false;
+    }
+
+    fn run(w: *Window, arena_state: *std.heap.ArenaAllocator) !void {
+        const s = w.s;
+        const page = s.page_session;
+        var a = arena_state.allocator();
+        const end = nowMs(w.io) + w.cfg.window_ms;
+        // the shop's cookies (the payee's domain's only); a cookie Chrome
+        // won't take costs only a login
+        if (w.plan.cookies) |c| _ = s.call(a, "Storage.setCookies", c, null) catch |e| switch (e) {
+            error.BrowserGone => return e,
+            else => {},
+        };
+        const tree = try s.call(a, "Page.getFrameTree", "{}", page);
+        w.main_frame = try w.gpa.dupe(u8, str(field(field(field(tree, "frameTree"), "frame"), "id")) orelse return error.NoPage);
+
+        // the first page, keygate's own, with its one button
+        _ = try s.call(a, "Runtime.enable", "{}", page);
+        _ = try s.call(a, "Runtime.addBinding", "{\"name\":\"" ++ binding ++ "\"}", page);
+        a = w.step(arena_state);
+        w.loaded = false;
+        _ = try s.call(a, "Page.navigate", try navParams(a, w.plan.first_page), page);
+        const shown_by = @min(end, nowMs(w.io) + 10_000);
+        while (!w.loaded and !w.closed and nowMs(w.io) < shown_by) {
+            w.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            a = w.step(arena_state);
+        }
+        w.callHook(.first_page);
+        if (!w.cfg.continue_at_once) {
+            while (!w.continued and !w.closed and nowMs(w.io) < end) {
+                w.io.sleep(.fromMilliseconds(100), .awake) catch {};
+                a = w.step(arena_state);
+            }
+            if (!w.continued) {
+                w.why = if (w.closed) "the window was closed before Continue to the shop was pressed" else "Continue to the shop was not pressed";
+                if (!w.closed) w.timed_out = true;
+                return;
+            }
+        }
+        if (w.closed) return;
+        // the shop can't call it
+        _ = s.call(a, "Runtime.removeBinding", "{\"name\":\"" ++ binding ++ "\"}", page) catch {};
+        _ = s.call(a, "Runtime.disable", "{}", page) catch {};
+
+        // the shop's page: every top-page address from here on is watched
+        _ = try s.call(a, "Network.enable", "{}", page);
+        a = w.step(arena_state);
+        w.tracking = true;
+        w.push(w.plan.url);
+        _ = try s.call(a, "Page.navigate", try navParams(a, w.plan.url), page);
+        const fill_end = @min(end, nowMs(w.io) + w.cfg.fill_ms);
+        var next_poll: i64 = 0;
+        var next_look: i64 = 0;
+        while (true) {
+            a = w.step(arena_state);
+            if (w.closed) return;
+            const now = nowMs(w.io);
+            if (now >= end) {
+                w.timed_out = true;
+                return;
+            }
+            if (w.lost and now >= next_look) {
+                // no events: the page's target is looked for instead
+                next_look = now + 1000;
+                if (!w.pageAlive(a)) {
+                    w.closed = true;
+                    return;
+                }
+            }
+            if (!w.filled and !w.lost and !w.gave_up and now < fill_end and now >= next_poll) {
+                next_poll = now + w.cfg.poll_ms;
+                w.tryFill(a) catch |e| switch (e) {
+                    error.BrowserGone => {
+                        w.closed = true;
+                        return;
+                    },
+                    else => {},
+                };
+            }
+            w.callHook(.tick);
+            w.io.sleep(.fromMilliseconds(100), .awake) catch {};
+        }
+    }
+
+    /// Looks for the card fields, and fills them when the top page may
+    /// have the card and they are where they may be.
+    fn tryFill(w: *Window, a: Allocator) !void {
+        switch (w.chain.topAllowed(w.plan.payee, w.plan.providers)) {
+            .refused => |why| {
+                w.why = why;
+                return;
+            },
+            .shop, .provider_from_shop => {},
+        }
+        const navs = w.nav_count;
+        const page = try a.dupe(u8, w.s.page_session);
+        const doc = try w.s.call(a, "DOM.getDocument", get_document, page);
+        const root = field(doc, "root") orelse return;
+        const top_url = str(field(root, "documentURL")) orelse return;
+        var hb: [253]u8 = undefined;
+        const top_host = check.hostOf(top_url, &hb) orelse return;
+        // the page shown is the one the chain ends with (not one still loading)
+        if (!eq(top_host, w.chain.host(w.chain.n - 1))) return;
+        if (!secureEnough(top_url, w.cfg.allow_local)) {
+            w.why = "the page is not an https page";
+            return;
+        }
+        w.frame_refused = false;
+        var found: std.ArrayList(Found) = .empty;
+        try w.collect(a, page, root, top_url, top_host, &found);
+        for (w.children.items) |child| {
+            const sid = try a.dupe(u8, child);
+            const d = w.s.call(a, "DOM.getDocument", get_document, sid) catch |e| switch (e) {
+                error.BrowserGone => return e,
+                else => continue,
+            };
+            const r = field(d, "root") orelse continue;
+            try w.collect(a, sid, r, str(field(r, "documentURL")) orelse "", top_host, &found);
+        }
+        var picks: [6]?Found = @splat(null);
+        for (found.items) |f| {
+            const i = @backingInt(f.field);
+            if (picks[i] == null) picks[i] = f;
+        }
+        if (picks[@backingInt(check.Field.number)] == null) {
+            w.number_since = null;
+            w.why = if (w.frame_refused) "the card fields are in a frame that is neither the page's own nor a payment provider's" else "no card number field was found";
+            return;
+        }
+        // a provider's fields may come one frame at a time: all of them, or 2 s
+        const now = nowMs(w.io);
+        const since = w.number_since orelse now;
+        w.number_since = since;
+        const has = struct {
+            fn f(p: [6]?Found, x: check.Field) bool {
+                return p[@backingInt(x)] != null;
+            }
+        }.f;
+        const complete = has(picks, .csc) and (has(picks, .exp) or (has(picks, .exp_month) and has(picks, .exp_year)));
+        if (!complete and now - since < 2000) return;
+        // what is in a field already (the owner's typing) is left as it is
+        var left: usize = 0;
+        for (&picks) |*p| if (p.*) |*f| {
+            f.object = w.objectOf(a, f.session, f.node) catch |e| switch (e) {
+                error.BrowserGone => return e,
+                else => {
+                    p.* = null;
+                    continue;
+                },
+            };
+            if (!f.select and !try w.isEmpty(a, f.session, f.object)) {
+                p.* = null;
+                continue;
+            }
+            left += 1;
+        };
+        if (left == 0) {
+            w.why = "the card fields had something in them already";
+            return;
+        }
+        try w.fill(a, &picks, navs, top_url);
+    }
+
+    /// The card fields in `node`'s tree, where the card may go: in a
+    /// document on the top page's host or a provider's, over https.
+    fn collect(w: *Window, a: Allocator, session: []const u8, node: std.json.Value, doc_url: []const u8, top_host: []const u8, out: *std.ArrayList(Found)) error{OutOfMemory}!void {
+        if (node != .object) return;
+        const url = str(field(node, "documentURL")) orelse doc_url;
+        const name = str(field(node, "nodeName")) orelse "";
+        const select = std.ascii.eqlIgnoreCase(name, "SELECT");
+        if (select or std.ascii.eqlIgnoreCase(name, "INPUT")) if (cardField(node)) |cf| {
+            var hb: [253]u8 = undefined;
+            const host = check.hostOf(url, &hb) orelse "";
+            const id = field(node, "nodeId");
+            if (id != null and id.? == .integer and secureEnough(url, w.cfg.allow_local) and check.fieldFrameAllowed(host, top_host, w.plan.providers)) {
+                try out.append(a, .{ .session = session, .node = id.?.integer, .field = cf.field, .maxlen = cf.maxlen, .select = select });
+            } else w.frame_refused = true;
+        };
+        inline for (.{ "children", "shadowRoots" }) |k| if (field(node, k)) |list| if (list == .array) {
+            for (list.array.items) |c| try w.collect(a, session, c, url, top_host, out);
+        };
+        if (field(node, "contentDocument")) |d| try w.collect(a, session, d, url, top_host, out);
+    }
+
+    fn objectOf(w: *Window, a: Allocator, session: []const u8, node: i64) ![]const u8 {
+        const r = try w.s.call(a, "DOM.resolveNode", try std.fmt.allocPrint(a, "{{\"nodeId\":{d}}}", .{node}), session);
+        return str(field(field(r, "object"), "objectId")) orelse error.NoObject;
+    }
+
+    fn isEmpty(w: *Window, a: Allocator, session: []const u8, object: []const u8) !bool {
+        const r = try w.s.call(a, "Runtime.callFunctionOn", try std.fmt.allocPrint(a, "{{\"objectId\":{f},\"functionDeclaration\":{f},\"returnByValue\":true}}", .{
+            std.json.fmt(object, .{}), std.json.fmt(empty_fn, .{}),
+        }), session);
+        const v = field(field(r, "result"), "value") orelse return false;
+        return v == .bool and v.bool;
+    }
+
+    /// The card, from the store (under the lock for the moment it is
+    /// read), typed into the fields picked; once per window.
+    fn fill(w: *Window, a: Allocator, picks: *const [6]?Found, navs: u32, top_url: []const u8) !void {
+        const ctx = w.cfg.ctx;
+        const loaded = blk: {
+            var held = try wallets.lockWallets(ctx);
+            defer held.close(w.io);
+            break :blk try cards.load(ctx, w.plan.card);
+        };
+        var card = loaded orelse {
+            w.why = "the card is no longer in the store";
+            w.gave_up = true;
+            return;
+        };
+        defer card.free(ctx.gpa);
+        if (w.fill_url) |u| w.gpa.free(u);
+        w.fill_url = try w.gpa.dupe(u8, noFragment(top_url));
+        for (picks) |maybe| {
+            const f = maybe orelse continue;
+            w.drain(a);
+            if (w.closed or w.lost or w.nav_count != navs or !w.attached(f.session)) {
+                w.why = "the page changed while the card was being filled";
+                break;
+            }
+            var eb: [7]u8 = undefined;
+            defer std.crypto.secureZero(u8, &eb);
+            const text: []const u8 = switch (f.field) {
+                .number => card.number,
+                .csc => card.csc,
+                .holder => card.holder,
+                .exp, .exp_month, .exp_year => check.expText(&eb, f.field, card.exp_month, card.exp_year, f.maxlen),
+            };
+            if (text.len == 0) continue;
+            (if (f.select) w.choose(a, f, text) else w.typeInto(a, f, text)) catch |e| switch (e) {
+                error.BrowserGone => return e,
+                else => {
+                    w.why = "a card field could not be filled";
+                    break;
+                },
+            };
+        }
+        if (w.filled) w.callHook(.filled);
+    }
+
+    fn attached(w: *const Window, session: []const u8) bool {
+        if (eq(session, w.s.page_session)) return true;
+        for (w.children.items) |c| if (eq(c, session)) return true;
+        return false;
+    }
+
+    fn typeInto(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
+        _ = try w.s.call(a, "DOM.focus", try std.fmt.allocPrint(a, "{{\"nodeId\":{d}}}", .{f.node}), f.session);
+        w.filled = true;
+        try w.send(a, "Input.insertText", "{{\"text\":{f}}}", .{std.json.fmt(text, .{})}, f.session);
+    }
+
+    fn choose(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
+        w.filled = true;
+        try w.send(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
+            std.json.fmt(f.object, .{}), std.json.fmt(select_fn, .{}), std.json.fmt(text, .{}),
+        }, f.session);
+    }
+
+    /// A call whose params hold the card: made in one buffer of its exact
+    /// size, wiped after.
+    fn send(w: *Window, a: Allocator, method: []const u8, comptime fmt: []const u8, args: anytype, session: []const u8) !void {
+        const buf = try w.gpa.alloc(u8, @intCast(std.fmt.count(fmt, args)));
+        defer {
+            std.crypto.secureZero(u8, buf);
+            w.gpa.free(buf);
+        }
+        _ = std.fmt.bufPrint(buf, fmt, args) catch unreachable;
+        _ = try w.s.call(a, method, buf, session);
+    }
+};
+
+const CardField = struct { field: check.Field, maxlen: ?u32 };
+
+/// The card field an input or select is, by its `autocomplete`; hidden
+/// inputs are none.
+fn cardField(node: std.json.Value) ?CardField {
+    const attrs = field(node, "attributes") orelse return null;
+    if (attrs != .array) return null;
+    const items = attrs.array.items;
+    var ac: ?[]const u8 = null;
+    var hidden = false;
+    var maxlen: ?u32 = null;
+    var i: usize = 0;
+    while (i + 1 < items.len) : (i += 2) {
+        const n = if (items[i] == .string) items[i].string else continue;
+        const v = if (items[i + 1] == .string) items[i + 1].string else continue;
+        if (std.ascii.eqlIgnoreCase(n, "autocomplete")) ac = v;
+        if (std.ascii.eqlIgnoreCase(n, "type") and std.ascii.eqlIgnoreCase(std.mem.trim(u8, v, " "), "hidden")) hidden = true;
+        if (std.ascii.eqlIgnoreCase(n, "maxlength")) maxlen = std.fmt.parseInt(u32, std.mem.trim(u8, v, " "), 10) catch null;
+    }
+    if (hidden) return null;
+    return .{ .field = check.fieldOf(ac orelse return null) orelse return null, .maxlen = maxlen };
+}
+
+fn navParams(a: Allocator, url: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
+}
+
+fn eq(x: []const u8, y: []const u8) bool {
+    return std.mem.eql(u8, x, y);
+}
+
+fn field(v: ?std.json.Value, name: []const u8) ?std.json.Value {
+    const x = v orelse return null;
+    return if (x == .object) x.object.get(name) else null;
+}
+
+fn str(v: ?std.json.Value) ?[]const u8 {
+    const x = v orelse return null;
+    return if (x == .string) x.string else null;
+}
+
+// ---- tests ----
+
+const testpage = @import("testpage.zig");
+const tt = std.testing;
+
+const eur: [3]u8 = "EUR".*;
+const usd: [3]u8 = "USD".*;
+const good_card = "{\"number\":\"4242424242424242\",\"exp_month\":12,\"exp_year\":2030,\"csc\":\"123\",\"name\":\"A N OWNER\"}";
+const old_card = "{\"number\":\"4242424242424242\",\"exp_month\":1,\"exp_year\":2024,\"csc\":\"123\",\"name\":\"A N OWNER\"}";
+
+fn shopCard(a: Allocator, per_payment: u64, per_month: u64) !rules.Card {
+    return .{
+        .name = "shop",
+        .payees = &.{ "shop.test", "shop.example" },
+        .max_per_payment = try a.dupe(rules.Money, &.{.{ .currency = eur, .minor = per_payment }}),
+        .per_month = try a.dupe(rules.Money, &.{.{ .currency = eur, .minor = per_month }}),
+        .providers = &.{"pay.test"},
+    };
+}
+
+const Fx = struct {
+    arena: std.heap.ArenaAllocator,
+    dir: std.testing.TmpDir,
+    root: []const u8,
+    ctx: wallets.Ctx,
+    env: std.process.Environ.Map,
+
+    fn init(fx: *Fx) !void {
+        fx.* = .{ .arena = .init(tt.allocator), .dir = tt.tmpDir(.{}), .root = undefined, .ctx = undefined, .env = undefined };
+        const al = fx.arena.allocator();
+        fx.root = try fx.dir.dir.realPathFileAlloc(tt.io, ".", al);
+        fx.ctx = .{
+            .gpa = tt.allocator,
+            .io = tt.io,
+            .store = .{ .dir = try std.fs.path.join(al, &.{ fx.root, "store" }) },
+            .log_path = try std.fs.path.join(al, &.{ fx.root, "state", "log.jsonl" }),
+            .now = @intCast(@divFloor(Io.Clock.real.now(tt.io).nanoseconds, std.time.ns_per_s)),
+        };
+        try fx.dir.dir.createDirPath(tt.io, "store");
+        try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "store/card-shop", .data = good_card });
+        try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "store/card-old", .data = old_card });
+        fx.env = try tt.environ.createMap(al);
+    }
+
+    fn deinit(fx: *Fx) void {
+        fx.dir.cleanup();
+        fx.arena.deinit();
+    }
+
+    fn a(fx: *Fx) Allocator {
+        return fx.arena.allocator();
+    }
+
+    fn log(fx: *Fx) ![]const u8 {
+        return fx.dir.dir.readFileAlloc(tt.io, "state/log.jsonl", fx.a(), .limited(1 << 20)) catch |e| switch (e) {
+            error.FileNotFound => "",
+            else => e,
+        };
+    }
+
+    fn has(fx: *Fx, sub: []const u8) bool {
+        _ = fx.dir.dir.statFile(tt.io, sub, .{}) catch return false;
+        return true;
+    }
+
+    /// A stand-in Chrome that notes it was started (a file `started`) and
+    /// ends at once.
+    fn standIn(fx: *Fx) ![]const u8 {
+        try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "fake-chrome", .data = "#!/bin/sh\n: > \"$(dirname \"$0\")/started\"\n" });
+        var f = try fx.dir.dir.openFile(tt.io, "fake-chrome", .{});
+        defer f.close(tt.io);
+        try f.setPermissions(tt.io, .fromMode(0o755));
+        return std.fs.path.join(fx.a(), &.{ fx.root, "fake-chrome" });
+    }
+
+    fn cfg(fx: *Fx, card_list: []const rules.Card, chrome: Chrome, allow_local: bool) Config {
+        return .{ .ctx = fx.ctx, .cards = .{ .ok = card_list }, .env = &fx.env, .chrome = chrome, .allow_local = allow_local, .headless = true, .continue_at_once = true };
+    }
+};
+
+fn req(a: Allocator, card: []const u8, payee: []const u8, amount: []const u8, currency: []const u8, url: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{{\"card\":{f},\"payee_domain\":{f},\"amount\":{f},\"currency\":{f},\"url\":{f},\"cookies\":[]}}", .{
+        std.json.fmt(card, .{}), std.json.fmt(payee, .{}), std.json.fmt(amount, .{}), std.json.fmt(currency, .{}), std.json.fmt(url, .{}),
+    });
+}
+
+/// The answer's `why`, or "" for an answer that is ok.
+fn whyOf(a: Allocator, ans: Answer) ![]const u8 {
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, ans.json, .{});
+    try tt.expectEqual(ans.ok, v.object.get("ok").?.bool);
+    if (ans.ok) return "";
+    return v.object.get("why").?.string;
+}
+
+fn expectIn(text: []const u8, want: []const u8) !void {
+    if (std.mem.indexOf(u8, text, want) == null) {
+        std.debug.print("\nwanted \"{s}\" in: {s}\n", .{ want, text });
+        return error.TestUnexpectedResult;
+    }
+}
+
+fn expectNoCard(text: []const u8) !void {
+    try tt.expect(std.mem.indexOf(u8, text, "4242424242424242") == null);
+    try tt.expect(std.mem.indexOf(u8, text, "424242") == null);
+}
+
+test "a request is one object with the fields it names; DevTools' cookie fields are taken" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const r = try parseRequest(a, "{\"card\":\"shop\",\"payee_domain\":\"shop.example\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"https://shop.example/c\"," ++
+        "\"cookies\":[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\".shop.example\",\"path\":\"/\",\"secure\":true,\"httpOnly\":true,\"expires\":-1,\"session\":true,\"size\":4,\"sameSite\":\"Lax\",\"priority\":\"Medium\",\"sourceScheme\":\"Secure\",\"sourcePort\":443}]}");
+    try tt.expectEqualStrings("shop", r.card);
+    try tt.expectEqual(1, r.cookies.len);
+    // cookies may be left out
+    _ = try parseRequest(a, "{\"card\":\"shop\",\"payee_domain\":\"shop.example\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"https://shop.example/c\"}");
+    for ([_][]const u8{
+        "{\"card\":\"shop\",\"payee_domain\":\"shop.example\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"https://shop.example/c\",\"submit\":true}",
+        "{\"card\":\"shop\",\"payee_domain\":\"shop.example\",\"amount\":\"42\",\"currency\":\"EUR\"}",
+        "{\"card\":\"shop\",\"payee_domain\":\"shop.example\",\"amount\":42,\"currency\":\"EUR\",\"url\":\"https://shop.example/c\"}",
+        "{\"card\":\"shop\",\"payee_domain\":\"shop.example\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"https://shop.example/c\",\"cookies\":[{\"name\":\"a\",\"value\":\"b\",\"domain\":\"shop.example\",\"path\":\"/\",\"secure\":true,\"httpOnly\":false,\"script\":1}]}",
+        "{\"card\":\"shop\",\"card\":\"x\",\"payee_domain\":\"shop.example\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"https://shop.example/c\"}",
+        "[]",
+        "",
+    }) |bad| try tt.expect(std.meta.isError(parseRequest(a, bad)));
+}
+
+test "the address: https, on the payee's domain; a provider's page handed in directly is refused" {
+    const p: []const []const u8 = &check.default_providers;
+    try tt.expectEqual(null, urlRefusal("https://shop.example/checkout", "shop.example", p, false));
+    try tt.expectEqual(null, urlRefusal("https://www.shop.example/checkout", "shop.example", p, false));
+    for ([_][]const u8{
+        "http://shop.example/checkout",       "https://checkout.stripe.com/c/pay/cs_1", "https://shop.example.evil.example/",
+        "https://shop.example@evil.example/", "javascript:alert(1)",                    "data:text/html,x",
+        "https://evil.example/?shop.example", "ftp://shop.example/",
+    }) |u| try tt.expect(urlRefusal(u, "shop.example", p, false) != null);
+    // a payee that is a provider: its hosted page is anyone's
+    try tt.expect(urlRefusal("https://checkout.stripe.com/c/pay", "checkout.stripe.com", p, false) != null);
+    try tt.expect(urlRefusal("https://checkout.stripe.com/c/pay", "stripe.com", p, false) != null);
+    // a test build takes http for its own names only
+    try tt.expectEqual(null, urlRefusal("http://shop.test:8080/checkout", "shop.test", p, true));
+    try tt.expectEqual(null, urlRefusal("http://localhost:8080/checkout", "localhost", p, true));
+    try tt.expect(urlRefusal("http://shop.test:8080/checkout", "shop.test", p, false) != null);
+    try tt.expect(urlRefusal("http://shop.example/checkout", "shop.example", p, true) != null);
+    // the pages filled later: the same rule
+    try tt.expect(secureEnough("https://js.stripe.com/v3/", false));
+    try tt.expect(!secureEnough("http://js.stripe.com/v3/", false));
+    try tt.expect(!secureEnough("http://pay.test:1/card", false));
+    try tt.expect(secureEnough("http://pay.test:1/card", true));
+    try tt.expect(!secureEnough("about:blank", true));
+}
+
+test "request domains that are IPs, local, single labels or public suffixes are refused before any window opens" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    const any_payee: rules.Card = .{ .name = "shop", .payees = null, .max_per_payment = &.{.{ .currency = eur, .minor = 10000 }}, .per_month = &.{.{ .currency = eur, .minor = 100000 }} };
+    for ([_][]const u8{ "10.0.0.1", "127.0.0.1", "localhost", "shop", "com", "co.uk", "com.pl", "shop.test", "0x7f000001.example.0x1", "[::1]", "a.local" }) |d| {
+        const url = try std.fmt.allocPrint(fx.a(), "https://{s}/checkout", .{d});
+        const ans = try checkout(fx.a(), fx.cfg(&.{any_payee}, .{ .path = chrome }, false), try req(fx.a(), "shop", d, "42", "EUR", url));
+        try expectIn(try whyOf(fx.a(), ans), "domain");
+    }
+    try tt.expect(!fx.has("started"));
+    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
+    try expectIn(try fx.log(), "\"action\":\"checkout\",\"result\":\"refused\"");
+}
+
+test "amounts: only positive decimals in the currency's places, compared exactly in minor units" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    // up to 42.50 a payment
+    const c = try shopCard(fx.a(), 4250, 1_000_000);
+    for ([_][]const u8{ "0", "-5", "1e3", "12.345", "99999999999999999999", " 5", "5,00", "", ".5", "5.", "+5", "0.00" }) |amt| {
+        const ans = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", amt, "EUR", "https://shop.example/c"));
+        try expectIn(try whyOf(fx.a(), ans), "amount");
+    }
+    try tt.expect(!fx.has("started"));
+    // JPY has no decimals
+    const jpy: rules.Card = .{ .name = "shop", .payees = null, .max_per_payment = &.{.{ .currency = "JPY".*, .minor = 100000 }}, .per_month = &.{.{ .currency = "JPY".*, .minor = 1000000 }} };
+    try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{jpy}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "12.5", "JPY", "https://shop.example/c"))), "amount");
+    // over the limit by one cent
+    try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42.51", "EUR", "https://shop.example/c"))), "per payment");
+    try tt.expect(!fx.has("started"));
+    // accepted: on to the window (the stand-in ends at once)
+    for ([_][]const u8{ "42", "42.5", "42.50" }) |amt| {
+        const ans = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", amt, "EUR", "https://shop.example/c"));
+        try expectIn(try whyOf(fx.a(), ans), "could not be opened");
+    }
+    try tt.expect(fx.has("started"));
+    const log = try fx.log();
+    try expectIn(log, "\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
+    try expectIn(log, "\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.50\",\"currency\":\"EUR\"}");
+    try tt.expectEqual(3, std.mem.count(u8, log, "\"opened\""));
+    try expectNoCard(log);
+}
+
+test "the card's rules: its section, payees, expiry, the stored card, the currency" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    const c = try shopCard(fx.a(), 10000, 100000);
+    var lapsed = c;
+    lapsed.expires = fx.ctx.now - 10;
+    var ghost = c;
+    ghost.name = "ghost";
+    var old = c;
+    old.name = "old";
+    const just_c = [_]rules.Card{c};
+    const just_lapsed = [_]rules.Card{lapsed};
+    const just_ghost = [_]rules.Card{ghost};
+    const just_old = [_]rules.Card{old};
+    const R = struct { cards: Rules, card: []const u8, payee: []const u8, currency: []const u8, want: []const u8 };
+    for ([_]R{
+        .{ .cards = .{ .ok = &.{} }, .card = "shop", .payee = "shop.example", .currency = "EUR", .want = "no [card:shop] section" },
+        .{ .cards = .{ .err = "rules:3: bad line" }, .card = "shop", .payee = "shop.example", .currency = "EUR", .want = "keygate's rules: rules:3: bad line" },
+        .{ .cards = .{ .ok = &just_c }, .card = "shop", .payee = "other.example", .currency = "EUR", .want = "not on the card's payees" },
+        .{ .cards = .{ .ok = &just_lapsed }, .card = "shop", .payee = "shop.example", .currency = "EUR", .want = "the card's rule expired" },
+        .{ .cards = .{ .ok = &just_ghost }, .card = "ghost", .payee = "shop.example", .currency = "EUR", .want = "no card is stored as ghost" },
+        .{ .cards = .{ .ok = &just_old }, .card = "old", .payee = "shop.example", .currency = "EUR", .want = "the card has expired" },
+        .{ .cards = .{ .ok = &just_c }, .card = "shop", .payee = "shop.example", .currency = "USD", .want = "no limit in USD" },
+        .{ .cards = .{ .ok = &just_c }, .card = "shop", .payee = "shop.example", .currency = "XXX", .want = "doesn't take the currency" },
+        .{ .cards = .{ .ok = &just_c }, .card = "shop", .payee = "shop.example", .currency = "eur", .want = "doesn't take the currency" },
+        .{ .cards = .{ .ok = &just_c }, .card = "Bad Name", .payee = "shop.example", .currency = "EUR", .want = "card's name" },
+    }) |r| {
+        const url = try std.fmt.allocPrint(fx.a(), "https://{s}/c", .{r.payee});
+        var conf = fx.cfg(&.{}, .{ .path = chrome }, false);
+        conf.cards = r.cards;
+        const ans = try checkout(fx.a(), conf, try req(fx.a(), r.card, r.payee, "42", r.currency, url));
+        try expectIn(try whyOf(fx.a(), ans), r.want);
+    }
+    try tt.expect(!fx.has("started"));
+    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
+}
+
+test "per_month counts the amounts of the card's opened checkouts this UTC month, in that currency" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    var pb: [20]u8 = undefined;
+    const last_month = @import("../gate.zig").isoTime(&pb, fx.ctx.now - 32 * 86400);
+    const lines = try std.fmt.allocPrint(fx.a(),
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"42.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"paid","payee":"shop.example","amount":"42.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"0.50","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"10.00","currency":"USD"}}
+        \\{{"time":"{s}","card":"other","action":"checkout","result":"opened","payee":"shop.example","amount":"10.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"99.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"refused","payee":"shop.example","amount":"99.00","currency":"EUR","reason":"x"}}
+        \\not json
+        \\
+    , .{ now, now, now, now, now, last_month, now });
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = lines });
+    try tt.expectEqual(4250, (try monthTotal(fx.ctx, "shop", eur)).?);
+    try tt.expectEqual(1000, (try monthTotal(fx.ctx, "shop", usd)).?);
+    try tt.expectEqual(null, try monthTotal(fx.ctx, "shop", "JPY".*));
+    try tt.expectEqual(null, try monthTotal(fx.ctx, "nobody", eur));
+}
+
+test "the month's limit: two checkouts opened, a third over it is refused" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    const c = try shopCard(fx.a(), 10000, 15000);
+    for (0..2) |_| try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"))), "could not be opened");
+    try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "70", "EUR", "https://shop.example/c"))), "month");
+    // the limit itself is allowed
+    try tt.expect((try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "66", "EUR", "https://shop.example/c"))).json.len > 0);
+    try tt.expectEqual(3, std.mem.count(u8, try fx.log(), "\"opened\""));
+}
+
+test "no Chrome: the answer says so, and nothing is opened" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const ans = try checkout(fx.a(), fx.cfg(&.{try shopCard(fx.a(), 10000, 100000)}, .missing, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try tt.expect(!ans.ok);
+    try tt.expectEqualStrings("{\"ok\":false,\"why\":\"no Chrome or Chromium was found\"}", ans.json);
+    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
+    try expectIn(try fx.log(), "\"result\":\"refused\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"no Chrome or Chromium was found\"}");
+    try tt.expect(!fx.has("state/checkout-open"));
+    // whatever the rules are
+    var conf = fx.cfg(&.{}, .missing, false);
+    conf.cards = .{ .err = "no rules file at x" };
+    try tt.expectEqualStrings("{\"ok\":false,\"why\":\"no Chrome or Chromium was found\"}", (try checkout(fx.a(), conf, try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"))).json);
+}
+
+test "Chrome that ends at once: refused with a reason, its profile deleted, checkout-open removed, logged" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    const ans = try checkout(fx.a(), fx.cfg(&.{try shopCard(fx.a(), 10000, 100000)}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try expectIn(try whyOf(fx.a(), ans), "the checkout window could not be opened");
+    try tt.expect(fx.has("started"));
+    try tt.expect(!fx.has("state/checkout-profile"));
+    try tt.expect(!fx.has("state/checkout-open"));
+    const log = try fx.log();
+    try expectIn(log, "\"result\":\"opened\"");
+    try expectIn(log, "\"result\":\"closed\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"the checkout window could not be opened");
+}
+
+test "checkout-open: a live keygate's refuses a second window; a gone one's is replaced; removed after" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    const c = try shopCard(fx.a(), 10000, 100000);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    // this process: alive
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/checkout-open", .data = try std.fmt.allocPrint(fx.a(), "{d}\n", .{ownPid()}) });
+    try tt.expectEqual(ownPid(), (try openPid(tt.io, fx.a(), fx.ctx.log_path)).?);
+    const busy = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try tt.expectEqualStrings("a checkout window is already open", try whyOf(fx.a(), busy));
+    try tt.expect(!fx.has("started"));
+    try tt.expect(fx.has("state/checkout-open"));
+    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
+    // a process that has ended
+    var child = try std.process.spawn(tt.io, .{ .argv = &.{ "/bin/sh", "-c", "exit 0" } });
+    const dead = child.id.?;
+    _ = try child.wait(tt.io);
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/checkout-open", .data = try std.fmt.allocPrint(fx.a(), "{d}\n", .{dead}) });
+    try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
+    const ans = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try expectIn(try whyOf(fx.a(), ans), "could not be opened");
+    try tt.expect(fx.has("started"));
+    try tt.expect(!fx.has("state/checkout-open"));
+    try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
+}
+
+test "cookies: only the payee's domain's go to the window" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cs = [_]Cookie{
+        .{ .name = "sid", .value = "kept-1", .domain = "shop.example", .path = "/", .secure = true, .httpOnly = true, .expires = 1900000000 },
+        .{ .name = "cart", .value = "kept-2", .domain = ".shop.example", .path = "/", .secure = true, .httpOnly = false, .session = true, .expires = -1, .sameSite = "Lax" },
+        .{ .name = "w", .value = "kept-3", .domain = "www.shop.example", .path = "/x", .secure = false, .httpOnly = false },
+        .{ .name = "t", .value = "dropped-1", .domain = ".evil.example", .path = "/", .secure = true, .httpOnly = false },
+        .{ .name = "t", .value = "dropped-2", .domain = "shop.example.evil.example", .path = "/", .secure = true, .httpOnly = false },
+        .{ .name = "t", .value = "dropped-3", .domain = ".example", .path = "/", .secure = true, .httpOnly = false },
+    };
+    const params = (try cookieParams(tt.allocator, &cs, "shop.example")).?;
+    defer tt.allocator.free(params);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, params, .{});
+    const list = v.object.get("cookies").?.array.items;
+    try tt.expectEqual(3, list.len);
+    try tt.expectEqualStrings("kept-1", list[0].object.get("value").?.string);
+    try tt.expectEqual(@as(f64, 1900000000), switch (list[0].object.get("expires").?) {
+        .integer => |i| @as(f64, @floatFromInt(i)),
+        .float => |f| f,
+        else => return error.TestUnexpectedResult,
+    });
+    try tt.expectEqualStrings(".shop.example", list[1].object.get("domain").?.string);
+    try tt.expectEqual(null, list[1].object.get("expires"));
+    try tt.expectEqualStrings("Lax", list[1].object.get("sameSite").?.string);
+    try tt.expectEqualStrings("/x", list[2].object.get("path").?.string);
+    try tt.expect(std.mem.indexOf(u8, params, "dropped") == null);
+    // none kept: nothing to set
+    try tt.expectEqual(null, try cookieParams(tt.allocator, cs[3..], "shop.example"));
+}
+
+test "the first page says what was approved, with one button" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const html = try firstPage(a, "42.00", "EUR", "shop.example", "4242".*);
+    try expectIn(html, "<title>Checkout</title>");
+    try expectIn(html, "Approved: 42.00 EUR to shop.example. Card ****4242. keygate fills the card on the shop's checkout page; you press the shop's Pay button.");
+    try expectIn(html, ">Continue to the shop</button>");
+    try tt.expectEqual(1, std.mem.count(u8, html, "<button"));
+    const url = try dataUrl(a, html);
+    const prefix = "data:text/html;charset=utf-8;base64,";
+    try tt.expect(std.mem.startsWith(u8, url, prefix));
+    const b64 = url[prefix.len..];
+    const back = try a.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(b64));
+    try std.base64.standard.Decoder.decode(back, b64);
+    try tt.expectEqualStrings(html, back);
+    // amounts as the log and the page write them
+    var b: [32]u8 = undefined;
+    try tt.expectEqualStrings("42.00", fmtAmount(&b, 4200, 2));
+    try tt.expectEqualStrings("0.05", fmtAmount(&b, 5, 2));
+    try tt.expectEqualStrings("4200", fmtAmount(&b, 4200, 0));
+}
+
+test "the profile's preferences turn card saving, autofill and passwords off" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const dir = try std.fs.path.join(fx.a(), &.{ fx.root, "profile" });
+    try fx.dir.dir.createDirPath(tt.io, "profile/Default/old");
+    try prepareProfile(tt.io, fx.a(), dir);
+    try tt.expect(!fx.has("profile/Default/old"));
+    const text = try fx.dir.dir.readFileAlloc(tt.io, "profile/Default/Preferences", fx.a(), .limited(1 << 16));
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, fx.a(), text, .{});
+    const af = v.object.get("autofill").?.object;
+    try tt.expect(!af.get("credit_card_enabled").?.bool);
+    try tt.expect(!af.get("profile_enabled").?.bool);
+    try tt.expect(!v.object.get("credentials_enable_service").?.bool);
+    try tt.expect(!v.object.get("profile").?.object.get("password_manager_enabled").?.bool);
+}
+
+// ---- with a real Chrome (headless); skipped where there is none ----
+
+/// The test's stand-in for the owner: clicks Continue, and closes the
+/// window when told (after the page left the checkout, or after a number
+/// of ticks), or ends Chrome.
+const Owner = struct {
+    click: bool = false,
+    close_on_paid: bool = false,
+    /// close (or kill) after this many ticks once tracking; 0: never
+    close_after: u32 = 0,
+    /// counted from the paid stage instead of tracking
+    after_paid: bool = false,
+    kill: bool = false,
+    ticks: u32 = 0,
+    clicked: bool = false,
+    paid_seen: bool = false,
+    filled_seen: u32 = 0,
+
+    fn hook(o: *Owner) Hook {
+        return .{ .ptr = o, .on = on };
+    }
+
+    fn on(ptr: *anyopaque, s: *cdp.Session, stage: Stage, target: []const u8) void {
+        const o: *Owner = @ptrCast(@alignCast(ptr));
+        var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        switch (stage) {
+            .first_page => if (o.click) {
+                _ = s.call(a, "Runtime.evaluate", "{\"expression\":\"document.getElementById('go').click()\"}", s.page_session) catch {};
+                o.clicked = true;
+            },
+            .filled => o.filled_seen += 1,
+            .paid => {
+                o.paid_seen = true;
+                if (o.close_on_paid) o.end(s, a, target);
+            },
+            .tick => {
+                if (o.after_paid and !o.paid_seen) return;
+                o.ticks += 1;
+                if (o.close_after > 0 and o.ticks == o.close_after) o.end(s, a, target);
+            },
+        }
+    }
+
+    fn end(o: *Owner, s: *cdp.Session, a: Allocator, target: []const u8) void {
+        if (o.kill) {
+            if (!is_windows) std.posix.kill(-s.pid, .KILL) catch {};
+            return;
+        }
+        const p = std.fmt.allocPrint(a, "{{\"targetId\":{f}}}", .{std.json.fmt(target, .{})}) catch return;
+        _ = s.call(a, "Target.closeTarget", p, null) catch {};
+    }
+};
+
+const Live = struct {
+    fx: Fx,
+    shop: *testpage.Server,
+    chrome: []const u8,
+
+    fn init(l: *Live) !void {
+        try l.fx.init();
+        errdefer l.fx.deinit();
+        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env)) orelse return error.SkipZigTest;
+        l.shop = try testpage.Server.start(tt.allocator, tt.io);
+    }
+
+    fn deinit(l: *Live) void {
+        l.shop.stop();
+        l.fx.deinit();
+    }
+
+    fn run(l: *Live, owner: *Owner, path: []const u8, cookies: []const u8) !Answer {
+        var c = l.fx.cfg(&.{try shopCard(l.fx.a(), 10000, 1_000_000)}, .{ .path = l.chrome }, true);
+        c.extra_args = &.{testpage.resolver_rules};
+        c.continue_at_once = !owner.click;
+        c.hook = owner.hook();
+        c.window_ms = 30_000;
+        const body = try std.fmt.allocPrint(l.fx.a(), "{{\"card\":\"shop\",\"payee_domain\":\"shop.test\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"http://shop.test:{d}{s}\",\"cookies\":{s}}}", .{ l.shop.shop, path, cookies });
+        const ans = try checkout(l.fx.a(), c, body);
+        // whatever happened: no profile, no checkout-open, no card in the log
+        try tt.expect(!l.fx.has("state/checkout-profile"));
+        try tt.expect(!l.fx.has("state/checkout-open"));
+        try expectNoCard(try l.fx.log());
+        try expectNoCard(ans.json);
+        return ans;
+    }
+};
+
+test "a window: Continue pressed, the shop's cookies, a provider's frame filled once, then paid" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .click = true, .close_after = 15, .after_paid = true };
+    const cookies = "[{\"name\":\"kept\",\"value\":\"1\",\"domain\":\"shop.test\",\"path\":\"/\",\"secure\":false,\"httpOnly\":true}," ++
+        "{\"name\":\"other\",\"value\":\"2\",\"domain\":\"evil.test\",\"path\":\"/\",\"secure\":false,\"httpOnly\":false}]";
+    const ans = try l.run(&owner, "/checkout", cookies);
+    try tt.expect(owner.clicked);
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    // the frame's form was filled (it told the shop), and the second
+    // form on /done was not
+    try tt.expect(l.shop.hits(.provider, "/card") >= 1);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+    try tt.expectEqual(0, l.shop.hits(.shop, "/twice"));
+    var cb: [256]u8 = undefined;
+    try expectIn(l.shop.lastCookie(.shop, &cb), "kept=1");
+    try tt.expect(std.mem.indexOf(u8, l.shop.lastCookie(.shop, &cb), "other") == null);
+    const log = try l.fx.log();
+    try expectIn(log, "\"result\":\"opened\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
+    try expectIn(log, "\"result\":\"paid\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
+}
+
+test "a window: a provider's hosted page the shop redirected to, and an expiry in two selects" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_on_paid = true };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner, "/redirect-provider", "[]")).json);
+    try tt.expect(l.shop.hits(.provider, "/hosted") >= 1);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+    var owner2: Owner = .{ .close_on_paid = true };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner2, "/checkout-select", "[]")).json);
+    try tt.expectEqual(1, owner2.filled_seen);
+}
+
+test "a window: an attacker's page framing the provider, or a shop framing a stranger's form, gets nothing; closed" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_after = 30 };
+    const ans = try l.run(&owner, "/redirect-evil", "[]");
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", ans.json);
+    try tt.expectEqual(0, owner.filled_seen);
+    // the fields were there to fill
+    try tt.expect(l.shop.hits(.provider, "/card") >= 1);
+    try tt.expectEqual(0, l.shop.hits(.attacker, "/stolen"));
+    try expectIn(try l.fx.log(), "\"result\":\"closed\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"nothing was filled: ");
+    // the shop's own page, with the card form in a frame of a site that is
+    // not a provider's
+    var owner2: Owner = .{ .close_after = 30 };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&owner2, "/frames-evil", "[]")).json);
+    try tt.expectEqual(0, owner2.filled_seen);
+    try tt.expect(l.shop.hits(.attacker, "/card") >= 1);
+    try tt.expectEqual(0, l.shop.hits(.shop, "/done"));
+    try expectIn(try l.fx.log(), "nothing was filled: the card fields are in a frame that is neither the page's own nor a payment provider's");
+}
+
+test "a window: after the fill the page goes to a third domain, which gets nothing" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_after = 25, .after_paid = true };
+    const ans = try l.run(&owner, "/to-evil-after", "[]");
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    try tt.expect(l.shop.hits(.attacker, "/") >= 1);
+    try tt.expect(l.shop.hits(.provider, "/card") >= 1);
+    try tt.expectEqual(0, l.shop.hits(.attacker, "/stolen"));
+}
+
+test "a window the owner closes before any fill, or whose Chrome ends: closed, with why" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_after = 10 };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&owner, "/nofields", "[]")).json);
+    try expectIn(try l.fx.log(), "\"reason\":\"nothing was filled: no card number field was found\"");
+    if (is_windows) return;
+    var killer: Owner = .{ .close_after = 10, .kill = true };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&killer, "/nofields", "[]")).json);
+    try tt.expectEqual(2, std.mem.count(u8, try l.fx.log(), "\"result\":\"closed\""));
+}

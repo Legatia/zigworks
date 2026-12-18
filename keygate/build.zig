@@ -7,7 +7,6 @@ pub fn build(b: *std.Build) void {
     const test_paths = b.option(bool, "test-paths", "Let the wallet commands take their rules, log and store from KEYGATE_RULES, KEYGATE_LOG and KEYGATE_STORE (the tests and smoke scripts only; never a release)") orelse false;
     const system_store_tests = b.option(bool, "system-store-tests", "Also test this machine's own store (Keychain, Credential Manager): stores and removes one test entry") orelse false;
 
-
     // The Solana decoder, the transaction checks and the RPC client, which
     // `keygate wallet sign` runs before it signs. Exported: yieldmcp
     // imports it (a path dependency on ../keygate) and runs the same checks
@@ -61,6 +60,15 @@ pub fn build(b: *std.Build) void {
     standin_mod.addImport("wallet", wallet_mod);
     const standin = b.addExecutable(.{ .name = "keygate-standin", .root_module = standin_mod });
 
+    // The checkout test pages, for the smoke tests' `keygate checkout`.
+    const testshop_mod = b.createModule(.{
+        .root_source_file = b.path("src/testshop_main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    if (target.result.os.tag == .windows) testshop_mod.linkSystemLibrary("ws2_32", .{ .use_pkg_config = .no });
+    const testshop = b.addExecutable(.{ .name = "keygate-testshop", .root_module = testshop_mod });
+
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     run.addPassthruArgs();
@@ -82,6 +90,7 @@ pub fn build(b: *std.Build) void {
     smoke.addArtifactArg(standin);
     // the installed, hardened keygate, for the DYLD_INSERT_LIBRARIES check
     if (hardened) |signed| smoke.addFileArg(signed) else smoke.addArg("-");
+    smoke.addArtifactArg(testshop);
     smoke.has_side_effects = true;
     smoke.step.dependOn(&run_unit.step);
     smoke.step.dependOn(&run_wallet_unit.step);

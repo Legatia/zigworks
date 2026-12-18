@@ -28,15 +28,17 @@ const standard_paths: []const []const u8 = switch (builtin.os.tag) {
 pub const path_names = [_][]const u8{ "google-chrome", "google-chrome-stable", "chromium", "chromium-browser" };
 
 /// Chrome (or Chromium, or Edge on Windows): `KEYGATE_CHROME` from `env`
-/// in a test build, else the standard install paths, else (not on
+/// in a test build (when set, that one or none), else the standard install paths, else (not on
 /// Windows) `path_names` in `env`'s PATH's absolute folders. Null if none.
 pub fn find(a: Allocator, io: Io, env: *const std.process.Environ.Map) !?[]const u8 {
     return findIn(a, io, env, build_options.test_paths, standard_paths);
 }
 
 fn findIn(a: Allocator, io: Io, env: *const std.process.Environ.Map, honour_env: bool, std_paths: []const []const u8) !?[]const u8 {
-    if (honour_env) if (env.get("KEYGATE_CHROME")) |p| {
-        if (p.len > 0 and isFile(io, p)) return try a.dupe(u8, p);
+    // set in a test build: that one or none, so a test can say "no Chrome"
+    // on a machine that has one
+    if (honour_env) if (env.get("KEYGATE_CHROME")) |p| if (p.len > 0) {
+        return if (isFile(io, p)) try a.dupe(u8, p) else null;
     };
     for (std_paths) |p| if (isFile(io, p)) return try a.dupe(u8, p);
     if (is_windows) return null;
@@ -85,6 +87,11 @@ test "find takes KEYGATE_CHROME only in a test build, then the install paths, th
         // no install path: the names on PATH
         try t.expectEqualStrings(try std.fs.path.join(a, &.{ bin, "chromium" }), (try findIn(a, t.io, &env, false, &.{"/no/such/chrome"})).?);
     }
+    // a test build with the variable set takes it or nothing (a test can
+    // say "no Chrome" on a machine that has one)
+    try env.put("KEYGATE_CHROME", try std.fs.path.join(a, &.{ root, "no-such-chrome" }));
+    try t.expectEqual(null, try findIn(a, t.io, &env, true, &.{installed}));
+    try t.expectEqualStrings(installed, (try findIn(a, t.io, &env, false, &.{installed})).?);
     // nothing anywhere
     var empty: std.process.Environ.Map = .init(a);
     try t.expectEqual(null, try findIn(a, t.io, &empty, true, &.{"/no/such/chrome"}));

@@ -8,6 +8,8 @@ ECHO=$2
 STANDIN=$3
 # the installed keygate, signed with the hardened runtime (macOS only; "-" elsewhere)
 SIGNED=${4:--}
+# the checkout test pages (keygate-testshop)
+TESTSHOP=${5:-}
 W=$(mktemp -d)
 n_ok=0
 n_bad=0
@@ -20,6 +22,8 @@ cleanup() {
   [ -n "${SERVE_PID:-}" ] && kill "$SERVE_PID" 2>/dev/null
   [ -n "${ECHO_PORT:-}" ] && curl -s "http://127.0.0.1:$ECHO_PORT/quit" >/dev/null 2>&1
   [ -n "${STANDIN_PID:-}" ] && kill "$STANDIN_PID" 2>/dev/null
+  [ -n "${SHOP_PID:-}" ] && kill "$SHOP_PID" 2>/dev/null
+  [ -n "${CO_PID:-}" ] && wait "$CO_PID" 2>/dev/null
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -261,6 +265,101 @@ KEYGATE_RULES="$W/rules.card" "$KG" list > /dev/null 2> "$W/err"; code "a rules 
 printf '[card-shop]\nupstream = https://x.example\n' > "$W/rules.cardkey"; chmod 600 "$W/rules.cardkey"
 KEYGATE_RULES="$W/rules.cardkey" "$KG" list > /dev/null 2> "$W/err"; code "an API key's section may not take a card's store name" $? 1
 says "a card's store name as a section says to use [card:NAME]" "$W/err" "[card:NAME]"
+
+# ---- checkout: refused before any window, then a headless Chrome on the test pages ----
+CO="$W/co"
+mkdir -p "$CO/store" "$CO/state"
+chmod 700 "$CO/store"
+printf '{"number":"4242424242424242","exp_month":12,"exp_year":2030,"csc":"123","name":"A N OWNER"}' > "$CO/store/card-shop"
+cp "$CO/store/card-shop" "$CO/store/card-wide"
+printf '{"number":"4242424242424242","exp_month":1,"exp_year":2024,"csc":"123","name":"A N OWNER"}' > "$CO/store/card-old"
+chmod 600 "$CO/store/card-shop" "$CO/store/card-wide" "$CO/store/card-old"
+cat > "$CO/rules" <<RULES
+[card:shop]
+payees = shop.test
+max_per_payment = 100 EUR
+per_month = 150 EUR
+providers = pay.test
+
+[card:wide]
+payees = shop.test
+max_per_payment = 100 EUR
+per_month = 10000 EUR
+providers = pay.test
+
+[card:old]
+payees = shop.test
+max_per_payment = 100 EUR
+per_month = 150 EUR
+RULES
+chmod 600 "$CO/rules"
+# a stand-in Chrome that ends at once: checks that come before a window don't need a real one
+printf '#!/bin/sh\nexit 0\n' > "$CO/fake-chrome"; chmod 755 "$CO/fake-chrome"
+cox() { KEYGATE_STORE="${COSTORE:-$CO/store}" KEYGATE_RULES="$CO/rules" KEYGATE_LOG="$CO/state/log.jsonl" KEYGATE_CHECKOUT_HEADLESS=1 KEYGATE_CHECKOUT_LIMIT_MS="${LIMIT:-6000}" "$KG" checkout "$@"; }
+coreq() { printf '{"card":"%s","payee_domain":"%s","amount":"%s","currency":"%s","url":"%s","cookies":[]}' "$1" "$2" "$3" "$4" "$5"; }
+fake() { KEYGATE_CHROME="$CO/fake-chrome" cox; }
+
+cox status > "$CO/status0.out" 2>&1; code "checkout status with no window: exit 1" $? 1
+says "checkout status with no window says none" "$CO/status0.out" "none"
+cox bogus > /dev/null 2>&1; code "checkout with an argument: usage" $? 2
+coreq wide shop.test 42 EUR "http://shop.test:1/checkout" | KEYGATE_CHROME="$CO/no-such-chrome" cox > "$CO/nochrome.out" 2> "$CO/nochrome.err"; code "checkout without Chrome fails" $? 1
+grep -qx '{"ok":false,"why":"no Chrome or Chromium was found"}' "$CO/nochrome.out" && ok "checkout without Chrome says so" || bad "checkout without Chrome says so: $(cat "$CO/nochrome.out")"
+corefused() { # NAME FILE WHY: refused with WHY, no window started
+  code "checkout refuses $1" "$2" 1
+  says "checkout refuses $1: why" "$CO/$3.out" "$4"
+}
+coreq wide shop.test 100.01 EUR "http://shop.test:1/c" | fake > "$CO/r1.out" 2> "$CO/r1.err"; corefused "over max_per_payment" $? r1 "over the card's limit per payment"
+coreq wide other.test 42 EUR "http://other.test:1/c" | fake > "$CO/r2.out" 2> "$CO/r2.err"; corefused "an unlisted payee" $? r2 "not on the card's payees list"
+coreq old shop.test 42 EUR "http://shop.test:1/c" | fake > "$CO/r3.out" 2> "$CO/r3.err"; corefused "an expired card" $? r3 "the card has expired"
+coreq wide shop.test 42 XXX "http://shop.test:1/c" | fake > "$CO/r4.out" 2> "$CO/r4.err"; corefused "an unknown currency" $? r4 "doesn't take the currency XXX"
+coreq wide shop.test 42 USD "http://shop.test:1/c" | fake > "$CO/r5.out" 2> "$CO/r5.err"; corefused "a currency the card's rules don't name" $? r5 "no limit in USD"
+coreq wide shop.test 42 EUR "http://pay.test:1/hosted" | fake > "$CO/r6.out" 2> "$CO/r6.err"; corefused "the provider's page handed in directly" $? r6 "not on the payee's domain"
+coreq wide com 42 EUR "http://com/c" | fake > "$CO/r7.out" 2> "$CO/r7.err"; corefused "a public suffix as the payee" $? r7 "domain is not one a shop can have"
+coreq wide shop.test 42 EUR "http://shop.test:1/c" | sed 's/}$/,"submit":true}/' | fake > "$CO/r8.out" 2> "$CO/r8.err"; corefused "a request with an unknown field" $? r8 "not a checkout request"
+coreq wide shop.test 42 EUR "https://shop.test/c" | COSTORE="$CO/no-store" fake > "$CO/r9.out" 2> "$CO/r9.err"; corefused "a card that isn't stored" $? r9 "no card is stored as wide"
+# per_month counts every window opened (here two that ended at once)
+coreq shop shop.test 42 EUR "http://shop.test:1/c" | fake > "$CO/m1.out" 2>&1
+coreq shop shop.test 42 EUR "http://shop.test:1/c" | fake > "$CO/m2.out" 2>&1
+says "checkout: a window that couldn't open says so" "$CO/m1.out" "the checkout window could not be opened"
+coreq shop shop.test 70 EUR "http://shop.test:1/c" | fake > "$CO/m3.out" 2> "$CO/m3.err"; corefused "over per_month after two opens" $? m3 "over the card's limit"
+[ "$(grep -c '"result":"opened"' "$CO/state/log.jsonl")" -eq 2 ] && ok "checkout: only the two windows are logged opened" || bad "checkout: only the two windows are logged opened: $(cat "$CO/state/log.jsonl")"
+[ -e "$CO/state/checkout-open" ] && bad "checkout-open removed after a window" || ok "checkout-open removed after a window"
+[ -e "$CO/state/checkout-profile" ] && bad "checkout's profile removed after a window" || ok "checkout's profile removed after a window"
+# a checkout-open whose keygate is gone is stale
+sh -c 'echo $$' > "$CO/state/checkout-open"
+cox status > "$CO/status1.out" 2>&1; code "checkout status with a stale checkout-open: exit 1" $? 1
+
+if [ -z "$TESTSHOP" ]; then
+  echo "# skipped the checkout windows: no keygate-testshop"
+else
+  "$TESTSHOP" > "$CO/ports" 2>/dev/null &
+  SHOP_PID=$!
+  for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CO/ports" ] && break; sleep 0.2; done
+  read -r SP PP AP < "$CO/ports"
+  coreq wide shop.test 42 EUR "http://shop.test:$SP/checkout" | cox > "$CO/w1.out" 2> "$CO/w1.err"
+  if grep -q 'no Chrome or Chromium was found' "$CO/w1.out"; then
+    echo "# skipped the checkout windows: no Chrome on this machine"
+  else
+    grep -qx '{"ok":true,"outcome":"paid"}' "$CO/w1.out" && ok "checkout fills a provider's frame; the shop's Pay leaves the page: paid" || bad "checkout fills a provider's frame: $(cat "$CO/w1.out" "$CO/w1.err")"
+    coreq wide shop.test 42.5 EUR "http://shop.test:$SP/checkout-own" | cox > "$CO/w2.out" 2> "$CO/w2.err"
+    grep -qx '{"ok":true,"outcome":"paid"}' "$CO/w2.out" && ok "checkout fills the shop's own form: paid" || bad "checkout fills the shop's own form: $(cat "$CO/w2.out" "$CO/w2.err")"
+    # the shop sends the window to a page that frames the provider: nothing filled; and meanwhile a second checkout is refused
+    coreq wide shop.test 42 EUR "http://shop.test:$SP/redirect-evil" | LIMIT=9000 cox > "$CO/w3.out" 2> "$CO/w3.err" &
+    CO_PID=$!
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do cox status > "$CO/status2.out" 2>&1 && break; sleep 0.2; done
+    grep -q '^open [0-9][0-9]*$' "$CO/status2.out" && ok "checkout status while a window is open: open PID" || bad "checkout status while a window is open: $(cat "$CO/status2.out")"
+    coreq wide shop.test 42 EUR "http://shop.test:$SP/checkout-own" | cox > "$CO/w4.out" 2> "$CO/w4.err"; code "a second checkout while one is open fails" $? 1
+    says "a second checkout while one is open says so" "$CO/w4.out" "a checkout window is already open"
+    wait "$CO_PID"; CO_PID=
+    grep -qx '{"ok":true,"outcome":"closed"}' "$CO/w3.out" && ok "checkout on an attacker's page framing the provider: closed, nothing filled" || bad "checkout on an attacker's page: $(cat "$CO/w3.out" "$CO/w3.err")"
+    grep -q '"result":"closed",.*"reason":"the window.s time ran out; nothing was filled: ' "$CO/state/log.jsonl" && ok "checkout logs why nothing was filled" || bad "checkout logs why nothing was filled: $(cat "$CO/state/log.jsonl")"
+    [ "$(grep -c '"result":"paid"' "$CO/state/log.jsonl")" -eq 2 ] && ok "checkout logs the two paid" || bad "checkout logs the two paid: $(cat "$CO/state/log.jsonl")"
+    cox status > /dev/null 2>&1; code "checkout status after the windows: none" $? 1
+    [ -e "$CO/state/checkout-profile" ] && bad "checkout's profile removed after the windows" || ok "checkout's profile removed after the windows"
+  fi
+fi
+# no card digits in anything keygate wrote or answered
+if cat "$CO"/*.out "$CO"/*.err "$CO/state/log.jsonl" 2>/dev/null | grep -q -e 4242424242424242 -e 424242; then bad "checkout: no card digits in any answer, error or log line"; else ok "checkout: no card digits in any answer, error or log line"; fi
 
 "$KG" rm > /dev/null 2> "$W/err"; code "rm without a name: usage" $? 2
 "$KG" rm ../rules 2> "$W/err"; code "rm refuses a name that is a path" $? 2

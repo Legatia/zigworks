@@ -7,7 +7,9 @@ rules, adds the key on the way out, and masks it in what comes back.
 It also holds a Solana wallet's key for a program that moves the wallet's
 money (yieldmcp), and signs only transactions that pass its own checks and
 your rules: see [Wallets](#wallets). And it holds payment cards, with
-limits per card in the rules: see [Cards](#cards).
+limits per card in the rules, and fills one into a shop's checkout page
+in a Chrome window of its own, where you press Pay: see [Cards](#cards)
+and [Checkout](#checkout).
 
 ```
 agent ──http──▶ 127.0.0.1:7311/github/... ──https──▶ api.github.com
@@ -55,6 +57,13 @@ day to day.** What those tests leave out:
   automated test (the smoke script checks that they refuse a pipe); they
   have been run by hand on macOS against a test store, with Stripe's test
   number.
+- **Checkout.** The tests run Chrome headless, against local test pages
+  (`keygate-testshop`) under `.test` names, over http, with Stripe's test
+  number; a test build goes on past "Continue to the shop" by itself. The
+  visible window (a normal build), a real shop, a real payment provider's
+  frames and a 3-D Secure check have not been run. Headless runs were
+  made on macOS only; on a CI machine without Chrome the window tests are
+  skipped.
 
 See also [Limits](#limits).
 
@@ -300,8 +309,8 @@ signature, its kind, amount and signature. The key is never in the log.
 
 keygate can hold a payment card for checkouts you approve. It is kept in
 the same store as API keys (as `card-NAME`) and never shown again; there
-is no export, since you have the card. This version stores, lists and
-removes cards; nothing uses them yet.
+is no export, since you have the card. `keygate checkout` uses it (see
+[Checkout](#checkout)).
 
 Use a separate virtual card with a low limit set in your bank's app, not
 your main card.
@@ -345,6 +354,7 @@ expires = 2027-06-30
 | `max_per_payment` | The most one checkout may be, per currency: `100 EUR, 120 USD`. Required. |
 | `per_month` | The most a calendar month's checkouts (UTC) may add up to, per currency. Required, with the same currencies as `max_per_payment`. |
 | `expires` | As for API keys: after it, no checkout. |
+| `providers` | The payment providers' hosts whose pages and frames may get the card, replacing the built-in list (Stripe, Adyen, Braintree, Checkout.com, Mollie, PayPal's card fields, Worldpay). Optional. |
 
 Currencies: EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN,
 JPY, CAD, AUD. An amount has at most its currency's decimals (ISO 4217:
@@ -353,6 +363,95 @@ refused: keygate has no exchange rate.
 
 An API key's section may not be named `card-…`, and `keygate add` and
 `rm` refuse such names: those are cards.
+
+## Checkout
+
+`keygate checkout` opens a Chrome window of its own and fills a stored
+card into a shop's checkout page. You read the total on the shop's page
+and press the shop's Pay button; keygate never presses it.
+
+Use a separate virtual card with a low limit set in your bank's app, not
+your main card. If the computer itself is taken over, that limit is the
+only one that holds.
+
+The request is one JSON object on standard input:
+
+```json
+{"card": "shop", "payee_domain": "shop.example", "amount": "42.00", "currency": "EUR",
+ "url": "https://shop.example/checkout",
+ "cookies": [{"name": "sid", "value": "…", "domain": ".shop.example", "path": "/",
+              "secure": true, "httpOnly": true, "expires": 1798761600}]}
+```
+
+| Field | |
+|---|---|
+| `card` | The card's name, as in `[card:NAME]`. |
+| `payee_domain` | The shop's domain. Not an IP address, `localhost`, a single label or a public suffix (`com`, `co.uk`; a compiled list of common ones, not the whole Public Suffix List). |
+| `amount`, `currency` | `"42"`, `"42.5"` or `"42.50"`, at most the currency's decimals; compared exactly in cents (yen for JPY). |
+| `url` | The checkout page: https, on `payee_domain` or under it. A payment provider's page handed in directly is refused: anyone can make one for their own account. |
+| `cookies` | Optional. The shop's cookies in DevTools' shape (`Network.getAllCookies`; its other fields are taken too). Only those whose domain is `payee_domain` or under it are set; the others are dropped. |
+
+Any other field is refused. The answer, on standard output when the
+window has closed:
+
+```
+{"ok":true,"outcome":"paid"}     the card was filled, then the page left that address
+{"ok":true,"outcome":"closed"}   the window was closed, or 30 minutes passed, otherwise
+{"ok":false,"why":"..."}         refused, no window (exit 1)
+```
+
+What it does:
+
+1. Checks the card's section: `payees`, `expires`, the card stored and
+   not expired, the amount within `max_per_payment` and, with the amounts
+   of the card's checkouts opened this month (UTC) in that currency,
+   within `per_month`. A second checkout while a window is open is
+   refused ("a checkout window is already open").
+2. Logs `opened`. Every opened checkout counts toward `per_month`,
+   whatever its outcome: you may press Pay and close the window before
+   keygate sees the page change.
+3. Starts Chrome (found as harness finds it: Google Chrome or Chromium,
+   Edge on Windows, then `google-chrome`, `chromium` on PATH) with a new
+   profile, its card saving, autofill and password manager off, over a
+   pipe that only keygate holds. The profile is deleted when the window
+   closes. It sets the shop's cookies.
+4. Shows a first page: "Approved: 42.00 EUR to shop.example. Card
+   ****4242. keygate fills the card on the shop's checkout page; you
+   press the shop's Pay button." Compare that amount with the shop's
+   total before you press Pay.
+5. After you press "Continue to the shop", opens `url` and follows every
+   address the window's top page goes to. It fills the card once (number,
+   expiry, security code, name on the card), into fields found by their
+   `autocomplete` names (`cc-number`, `cc-exp`, `cc-exp-month`,
+   `cc-exp-year`, `cc-csc`, `cc-name`) that are empty, when:
+   - the top page is on `payee_domain`, or is a payment provider's page
+     the window reached from the shop's page (by its redirect or a click),
+     with no other domain in between;
+   - each field is in the top page itself or in a provider's frame; and
+   - the page and the frame are https.
+
+   Otherwise it fills nothing, and you can type the card yourself. It
+   looks for the fields every half second for up to 10 minutes.
+6. You press Pay and answer the bank's check if one comes. The window
+   stays open until you close it.
+
+`keygate checkout status` prints `open PID` (exit 0) while a window is
+open, else `none` (exit 1). While a window is open, `checkout-open` in
+the log's folder holds keygate's process id; harness refuses its
+desktop-control tools while it is there. A `checkout-open` whose process
+has ended is ignored and replaced.
+
+Each checkout is a log line when it is refused or opened and one when it
+ends:
+
+```
+{"time":"…","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"42.00","currency":"EUR"}
+{"time":"…","card":"shop","action":"checkout","result":"closed","payee":"shop.example","amount":"42.00","currency":"EUR","reason":"nothing was filled: …"}
+```
+
+`result` is `opened`, `refused`, `paid` or `closed`. The card's number,
+expiry, security code and name, and the cookies' values, are never in a
+log line, an answer or an error.
 
 ## Limits
 
@@ -418,6 +517,24 @@ An API key's section may not be named `card-…`, and `keygate add` and
   nothing else.
 - **Wallets: not a hardware wallet.** The key is in the system's store,
   and a seed in memory only while it is used (then wiped).
+- **Checkout: a shop's own page can read the card.** When the card
+  fields are on the shop's page rather than in a provider's frame, the
+  shop's scripts can read the card once keygate has filled it. That is the
+  shop the card is for.
+- **Checkout: "paid" doesn't mean the payment went through.** It means
+  the page left the address it had when the card was filled. Only the
+  shop's receipt says the payment succeeded.
+- **Checkout: logins.** A checkout that needs a login the cookies don't
+  carry, or a shop that blocks a new browser, needs you to log in in the
+  window.
+- **Checkout: other programs that control the desktop.** A program with
+  control of your mouse and keyboard can press Pay in keygate's window;
+  keygate can't tell its click from yours. harness refuses its own
+  desktop-control tools while a window is open; other agents' are not
+  stopped.
+- **Checkout: the bank's limit.** If the computer itself is taken over,
+  the limit on the card in your bank's app is the only limit that holds.
+  Use a separate virtual card with a low limit.
 - **Windows: no permission checks.** On Windows keygate does not check
   whether other users can change the rules file, and it sets no permissions
   on what it writes: the `--env-file`, the log, and the files of a
@@ -437,7 +554,13 @@ zig build unit --summary all  # unit tests only
 log and store from `KEYGATE_RULES`, `KEYGATE_LOG` and `KEYGATE_STORE`,
 and whose owner's check says yes only when `KEYGATE_TEST_PRESENCE` is 1;
 `zig build test` builds one of its own (`keygate-test-paths`) for the
-unit tests and the smoke script. Never use it for anything else.
+unit tests and the smoke script. Never use it for anything else. Its
+`checkout` also takes `KEYGATE_CHROME` (that Chrome, or none),
+`KEYGATE_CHECKOUT_HEADLESS=1` (Chrome headless, and on past "Continue to
+the shop" by itself), `KEYGATE_CHECKOUT_LIMIT_MS` (the window's time),
+http pages on `localhost`, `127.0.0.1` and `.test` names, and sends
+`*.test` to 127.0.0.1 (`--host-resolver-rules`); the smoke script serves
+its pages with `keygate-testshop`.
 
 The wallet module, `src/wallet/`, is exported as the module `wallet`
 (`b.dependency("keygate", …).module("wallet")`); yieldmcp builds it from

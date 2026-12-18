@@ -887,12 +887,12 @@ test "a provider frame on another origin is its own target and takes typed text"
     defer tmp.cleanup();
     const profile = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     // closed (and its profile's files let go) before the folder is removed
-    const s = try Session.open(t.allocator, t.io, chrome, profile, .{ .headless = true, .env = &env });
+    const s = try Session.open(t.allocator, t.io, chrome, profile, .{ .headless = true, .env = &env, .extra_args = &.{testpage.resolver_rules} });
     defer s.close();
     const page = s.page_session;
 
-    _ = try s.call(a, "Page.navigate", try std.fmt.allocPrint(a, "{{\"url\":\"http://127.0.0.1:{d}/checkout\"}}", .{shop.shop}), page);
-    const provider_host = try std.fmt.allocPrint(a, "http://localhost:{d}/", .{shop.provider});
+    _ = try s.call(a, "Page.navigate", try std.fmt.allocPrint(a, "{{\"url\":\"http://shop.test:{d}/checkout\"}}", .{shop.shop}), page);
+    const provider_host = try std.fmt.allocPrint(a, "http://pay.test:{d}/", .{shop.provider});
     var frames: std.ArrayList(Frame) = .empty;
     // the provider's frame: its own target, its address on the provider's port
     var waited: u32 = 0;

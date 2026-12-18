@@ -8,6 +8,7 @@ const scrub = @import("scrub.zig");
 const gate = @import("gate.zig");
 const wallets = @import("wallets.zig");
 const cards = @import("cards.zig");
+const checkout = @import("checkout/run.zig");
 const terminal = @import("tty.zig");
 const paths = @import("paths.zig");
 const presence = @import("presence.zig");
@@ -38,6 +39,10 @@ const usage =
     \\                               the rules' [card:NAME] allows
     \\  keygate card list            The stored cards: name and last four digits
     \\  keygate card remove NAME     At a terminal, after the name is typed again: remove it
+    \\  keygate checkout             Open a checkout window the rules' [card:NAME] allows and
+    \\                               fill the card there: a JSON request on stdin, the answer
+    \\                               on stdout when the window closes
+    \\  keygate checkout status      Whether a checkout window is open: open PID, or none
     \\  keygate version
     \\
     \\Files (override with the variable in brackets):
@@ -182,6 +187,7 @@ fn run(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "run")) return runCmd(app, rest);
     if (eql(cmd, "wallet")) return walletCmd(app, rest);
     if (eql(cmd, "card")) return cardCmd(app, rest);
+    if (eql(cmd, "checkout")) return checkoutCmd(app, rest);
     complain("unknown command: {s}\nSee `keygate help`.", .{cmd});
     return .usage;
 }
@@ -829,6 +835,71 @@ fn cardRemove(app: *App, name: []const u8) !Exit {
     }
 }
 
+const checkout_usage =
+    \\usage: keygate checkout < request.json | keygate checkout status
+    \\
+;
+
+fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len == 1 and eql(args[0], "status")) return checkoutStatus(app);
+    if (args.len != 0) {
+        complain("{s}", .{checkout_usage[0 .. checkout_usage.len - 1]});
+        return .usage;
+    }
+    // the request first, so that an answer is written whatever is wrong;
+    // in one buffer (the cookies' values are in it), wiped after
+    const buf = try app.gpa.alloc(u8, checkout.max_request + 1);
+    defer {
+        std.crypto.secureZero(u8, buf);
+        app.gpa.free(buf);
+    }
+    var n: usize = 0;
+    const stdin = Io.File.stdin();
+    while (n < buf.len) {
+        const got = stdin.readStreaming(app.io, &.{buf[n..]}) catch |e| switch (e) {
+            error.EndOfStream => break,
+            else => return e,
+        };
+        if (got == 0) break;
+        n += got;
+    }
+    const ctx = try app.walletCtx();
+    const cards_rules: checkout.Rules = switch (try app.readRulesAt((try app.walletWhere()).rules, true)) {
+        .ok => |r| .{ .ok = r.cards },
+        .err => |e| .{ .err = e },
+    };
+    // a test build: its own pages' names, headless if asked, a shorter window if asked
+    const test_build = build_options.test_paths;
+    const headless = test_build and eql(app.env.get("KEYGATE_CHECKOUT_HEADLESS") orelse "", "1");
+    var cfg: checkout.Config = .{
+        .ctx = ctx,
+        .cards = cards_rules,
+        .env = app.env,
+        .allow_local = test_build,
+        .headless = headless,
+        .continue_at_once = headless,
+        .extra_args = if (test_build) &.{@import("checkout/testpage.zig").resolver_rules} else &.{},
+    };
+    if (test_build) if (app.env.get("KEYGATE_CHECKOUT_LIMIT_MS")) |v| if (std.fmt.parseInt(i64, v, 10)) |ms| {
+        cfg.window_ms = ms;
+        cfg.fill_ms = @min(cfg.fill_ms, ms);
+    } else |_| {};
+    const answer = try checkout.checkout(app.arena, cfg, buf[0..n]);
+    try outAll(app.io, answer.json);
+    try outAll(app.io, "\n");
+    return if (answer.ok) .ok else .failed;
+}
+
+fn checkoutStatus(app: *App) !Exit {
+    const w = try app.walletWhere();
+    if (try checkout.openPid(app.io, app.arena, w.log)) |pid| {
+        try outAll(app.io, try std.fmt.allocPrint(app.arena, "open {d}\n", .{pid}));
+        return .ok;
+    }
+    try outAll(app.io, "none\n");
+    return .failed;
+}
+
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -865,4 +936,5 @@ test {
     _ = @import("checkout/browser.zig");
     _ = @import("checkout/cdp.zig");
     _ = @import("checkout/testpage.zig");
+    _ = @import("checkout/run.zig");
 }
