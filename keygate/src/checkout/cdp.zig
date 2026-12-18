@@ -52,10 +52,11 @@ const Inbox = struct {
 
     fn deinit(b: *Inbox) void {
         var it = b.replies.valueIterator();
-        while (it.next()) |v| b.gpa.free(v.*);
+        while (it.next()) |v| wipeFree(b.gpa, v.*);
         b.replies.deinit(b.gpa);
-        for (b.events.items) |e| b.gpa.free(e);
+        for (b.events.items) |e| wipeFree(b.gpa, e);
         b.events.deinit(b.gpa);
+        std.crypto.secureZero(u8, b.partial.allocatedSlice());
         b.partial.deinit(b.gpa);
     }
 
@@ -99,22 +100,29 @@ const Inbox = struct {
         b.mutex.lockUncancelable(io);
         defer b.mutex.unlock(io);
         if (replyId(msg)) |id| {
-            const old = b.replies.fetchPut(b.gpa, id, copy) catch return b.gpa.free(copy);
-            if (old) |kv| b.gpa.free(kv.value);
+            const old = b.replies.fetchPut(b.gpa, id, copy) catch return wipeFree(b.gpa, copy);
+            if (old) |kv| wipeFree(b.gpa, kv.value);
             return;
         }
         if (b.event_bytes + copy.len > max_event_bytes) {
             b.lost = true;
-            return b.gpa.free(copy);
+            return wipeFree(b.gpa, copy);
         }
         b.events.append(b.gpa, copy) catch {
             b.lost = true;
-            return b.gpa.free(copy);
+            return wipeFree(b.gpa, copy);
         };
         b.event_bytes += copy.len;
     }
 
-    /// The reply with `id`, if it came; the caller frees it.
+    /// From now on `takeEvents` fails.
+    fn markLost(b: *Inbox, io: Io) void {
+        b.mutex.lockUncancelable(io);
+        defer b.mutex.unlock(io);
+        b.lost = true;
+    }
+
+    /// The reply with `id`, if it came; the caller frees it (wipeFree).
     fn take(b: *Inbox, io: Io, id: u32) ?[]u8 {
         b.mutex.lockUncancelable(io);
         defer b.mutex.unlock(io);
@@ -122,8 +130,8 @@ const Inbox = struct {
         return kv.value;
     }
 
-    /// The events so far, oldest first; the caller frees each and the list
-    /// with `gpa`.
+    /// The events so far, oldest first; the caller frees each (wipeFree)
+    /// and the list with `gpa`.
     fn takeEvents(b: *Inbox, io: Io, gpa: Allocator) ![][]u8 {
         b.mutex.lockUncancelable(io);
         defer b.mutex.unlock(io);
@@ -173,14 +181,23 @@ pub const Session = struct {
     err_buf: [512]u8 = undefined,
     err_len: usize = 0,
 
+    pub const Options = struct {
+        headless: bool,
+        /// keygate's own environment: Chrome gets only the few variables
+        /// `browserEnv` takes from it.
+        env: *const std.process.Environ.Map,
+        /// Flags after keygate's own (a test build's --host-resolver-rules).
+        extra_args: []const []const u8 = &.{},
+    };
+
     /// Starts `chrome_path` with the profile `profile_dir` (made by the
     /// caller, deleted by it after `close`), headless or in a window, and
     /// attaches to its page.
-    pub fn open(gpa: Allocator, io: Io, chrome_path: []const u8, profile_dir: []const u8, headless: bool) !*Session {
+    pub fn open(gpa: Allocator, io: Io, chrome_path: []const u8, profile_dir: []const u8, opts: Options) !*Session {
         const s = try gpa.create(Session);
         s.* = .{ .gpa = gpa, .io = io, .inbox = .{ .gpa = gpa } };
         // whatever fails, the browser is ended and all of it freed
-        s.start(chrome_path, profile_dir, headless) catch |e| {
+        s.start(chrome_path, profile_dir, opts) catch |e| {
             s.close();
             return e;
         };
@@ -197,7 +214,7 @@ pub const Session = struct {
         return s.inbox.closed.load(.acquire);
     }
 
-    fn start(s: *Session, chrome_path: []const u8, profile_dir: []const u8, headless: bool) !void {
+    fn start(s: *Session, chrome_path: []const u8, profile_dir: []const u8, opts: Options) !void {
         var arena_state: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
@@ -212,13 +229,15 @@ pub const Session = struct {
             "--password-store=basic",
             "--use-mock-keychain",
         });
-        if (headless) try argv.append(a, "--headless=new");
-        if (is_windows) try s.spawnWindows(a, chrome_path, argv.items) else try s.spawnPosix(a, chrome_path, argv.items);
+        if (opts.headless) try argv.append(a, "--headless=new");
+        try argv.appendSlice(a, opts.extra_args);
+        var env = try browserEnv(a, opts.env);
+        if (is_windows) try s.spawnWindows(a, chrome_path, argv.items, &env) else try s.spawnPosix(a, chrome_path, argv.items, &env);
         s.reader = try std.Thread.spawn(.{}, readLoop, .{s});
         try s.attach(a);
     }
 
-    fn spawnPosix(s: *Session, a: Allocator, chrome_path: []const u8, flags: []const []const u8) !void {
+    fn spawnPosix(s: *Session, a: Allocator, chrome_path: []const u8, flags: []const []const u8, env: *const std.process.Environ.Map) !void {
         // our stdin pipe becomes Chrome's fd 3, our stdout pipe its fd 4
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(a, &.{ "/bin/sh", "-c", "exec \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null", "sh", chrome_path });
@@ -226,6 +245,7 @@ pub const Session = struct {
         try argv.append(a, "about:blank");
         s.child = try std.process.spawn(s.io, .{
             .argv = argv.items,
+            .environ_map = env,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .ignore,
@@ -244,7 +264,7 @@ pub const Session = struct {
     /// Windows has no inherited file descriptors 3 and 4: Chrome is given
     /// the handles of its two pipe ends by value, inherited by it alone
     /// (`inherit_files`), and runs in a job before it can start a helper.
-    fn spawnWindows(s: *Session, a: Allocator, chrome_path: []const u8, flags: []const []const u8) !void {
+    fn spawnWindows(s: *Session, a: Allocator, chrome_path: []const u8, flags: []const []const u8, env: *const std.process.Environ.Map) !void {
         const commands = try Pipe.open();
         const replies = Pipe.open() catch |e| {
             commands.read.close(s.io);
@@ -266,6 +286,7 @@ pub const Session = struct {
         s.job = Job.create();
         s.child = try std.process.spawn(s.io, .{
             .argv = argv.items,
+            .environ_map = env,
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .ignore,
@@ -310,6 +331,7 @@ pub const Session = struct {
             if (got == 0) break;
             s.inbox.feed(s.io, buf[0..got]);
         }
+        std.crypto.secureZero(u8, &buf);
         s.inbox.closed.store(true, .release);
     }
 
@@ -319,21 +341,26 @@ pub const Session = struct {
     pub fn call(s: *Session, arena: Allocator, method: []const u8, params_json: []const u8, session_id: ?[]const u8) !std.json.Value {
         if (s.gone()) return error.BrowserGone;
         const id = s.next_id.fetchAdd(1, .monotonic);
-        var msg: std.ArrayList(u8) = .empty;
-        defer msg.deinit(s.gpa);
-        try msg.print(s.gpa, "{{\"id\":{d},\"method\":{f},\"params\":{s}", .{ id, std.json.fmt(method, .{}), params_json });
-        if (session_id) |x| try msg.print(s.gpa, ",\"sessionId\":{f}", .{std.json.fmt(x, .{})});
-        try msg.appendSlice(s.gpa, "}\x00");
+        // the session id part is no secret; the params may be (a card
+        // number typed), so the message is made in one buffer of its exact
+        // size (no copy left behind by growing it) and wiped after
+        var sid_buf: [160]u8 = undefined;
+        const sid_part = if (session_id) |x| std.fmt.bufPrint(&sid_buf, ",\"sessionId\":{f}", .{std.json.fmt(x, .{})}) catch return error.Cdp else "";
+        const fmt = "{{\"id\":{d},\"method\":{f},\"params\":{s}{s}}}\x00";
+        const args = .{ id, std.json.fmt(method, .{}), params_json, sid_part };
+        const msg = try s.gpa.alloc(u8, @intCast(std.fmt.count(fmt, args)));
+        defer wipeFree(s.gpa, msg);
+        _ = std.fmt.bufPrint(msg, fmt, args) catch unreachable;
         {
             s.write_mutex.lockUncancelable(s.io);
             defer s.write_mutex.unlock(s.io);
             const f = s.to_chrome orelse return error.BrowserGone;
-            f.writeStreamingAll(s.io, msg.items) catch return error.BrowserGone;
+            f.writeStreamingAll(s.io, msg) catch return error.BrowserGone;
         }
         const until = deadline(s.io, s.timeout_ms);
         while (true) {
             if (s.inbox.take(s.io, id)) |reply| {
-                defer s.gpa.free(reply);
+                defer wipeFree(s.gpa, reply);
                 const v = std.json.parseFromSliceLeaky(std.json.Value, arena, reply, .{ .allocate = .alloc_always }) catch return error.Cdp;
                 if (field(v, "error")) |e| {
                     s.setError(str(field(e, "message")) orelse "error");
@@ -348,17 +375,24 @@ pub const Session = struct {
     }
 
     /// The events Chrome sent since the last call, oldest first, parsed
-    /// into `arena`. error.EventsLost once any was dropped.
+    /// into `arena`. error.EventsLost once any was dropped, or one could not
+    /// be read (not JSON, no method) or kept (out of memory: that call
+    /// fails with it, and every later one with error.EventsLost).
     pub fn events(s: *Session, arena: Allocator) ![]Event {
         const raw = try s.inbox.takeEvents(s.io, s.gpa);
         defer {
-            for (raw) |r| s.gpa.free(r);
+            for (raw) |r| wipeFree(s.gpa, r);
             s.gpa.free(raw);
         }
+        // taken from the backlog: whatever goes wrong now, they are lost
+        errdefer s.inbox.markLost(s.io);
         var out: std.ArrayList(Event) = try .initCapacity(arena, raw.len);
         for (raw) |r| {
-            const v = std.json.parseFromSliceLeaky(std.json.Value, arena, r, .{ .allocate = .alloc_always }) catch continue;
-            const method = str(field(v, "method")) orelse continue;
+            const v = std.json.parseFromSliceLeaky(std.json.Value, arena, r, .{ .allocate = .alloc_always }) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.EventsLost,
+            };
+            const method = str(field(v, "method")) orelse return error.EventsLost;
             out.appendAssumeCapacity(.{ .method = method, .session_id = str(field(v, "sessionId")), .params = field(v, "params") orelse .{ .object = .empty } });
         }
         return out.items;
@@ -422,6 +456,40 @@ pub const Session = struct {
         }
     }
 };
+
+/// The variables Chrome is given, from keygate's `env`: where programs and
+/// the home and temporary folders are, the language, a Linux desktop's
+/// display, and Windows's own system variables. Nothing else: no
+/// SSLKEYLOGFILE (TLS keys written to a file), proxy, preloaded library,
+/// or keygate's and other programs' variables.
+fn browserEnv(a: Allocator, env: *const std.process.Environ.Map) !std.process.Environ.Map {
+    const common = [_][]const u8{ "PATH", "HOME", "LANG", "TMPDIR" };
+    const linux = [_][]const u8{ "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY" };
+    const windows_vars = [_][]const u8{
+        "SystemRoot",           "SystemDrive",             "windir",             "ComSpec",
+        "PATHEXT",              "TEMP",                    "TMP",                "USERPROFILE",
+        "HOMEDRIVE",            "HOMEPATH",                "APPDATA",            "LOCALAPPDATA",
+        "ProgramData",          "ProgramFiles",            "ProgramFiles(x86)",  "ProgramW6432",
+        "CommonProgramFiles",   "CommonProgramFiles(x86)", "CommonProgramW6432", "USERNAME",
+        "USERDOMAIN",           "COMPUTERNAME",            "OS",                 "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    };
+    const names: []const []const u8 = switch (builtin.os.tag) {
+        .linux => &(common ++ linux),
+        .windows => &(common ++ windows_vars),
+        else => &common,
+    };
+    var m: std.process.Environ.Map = .init(a);
+    for (names) |n| if (env.get(n)) |v| try m.put(n, v);
+    if (m.get("PATH") == null) try m.put("PATH", if (is_windows) "C:\\Windows\\System32" else "/usr/bin:/bin");
+    return m;
+}
+
+/// Zeroes `bytes` (it may hold what was typed) and frees it.
+fn wipeFree(gpa: Allocator, bytes: []u8) void {
+    std.crypto.secureZero(u8, bytes);
+    gpa.free(bytes);
+}
 
 fn field(v: ?std.json.Value, name: []const u8) ?std.json.Value {
     const x = v orelse return null;
@@ -660,6 +728,16 @@ test "messages are split at NUL; replies by id, events in order; an over-long on
     try t.expectError(error.EventsLost, b.takeEvents(t.io, t.allocator));
 }
 
+/// A stand-in Chrome at `dir`/fake-chrome: notes its arguments and
+/// environment in args.txt and env.txt beside it, writes half a message
+/// and ends (the reader has bytes in hand).
+fn standIn(dir: std.Io.Dir) !void {
+    try dir.writeFile(t.io, .{ .sub_path = "fake-chrome", .data = "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$@\" > \"$d/args.txt\"\nenv > \"$d/env.txt\"\nprintf '{\"id\":1,\"res' >&4\n" });
+    var f = try dir.openFile(t.io, "fake-chrome", .{});
+    defer f.close(t.io);
+    try f.setPermissions(t.io, .fromMode(0o755));
+}
+
 test "a Chrome that ends at once fails the open and leaves nothing behind" {
     if (is_windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -668,21 +746,90 @@ test "a Chrome that ends at once fails the open and leaves nothing behind" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
-    // half a message, then gone: the reader has bytes in hand
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "fake-chrome", .data = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\nprintf '{\"id\":1,\"res' >&4\n" });
-    {
-        var f = try tmp.dir.openFile(t.io, "fake-chrome", .{});
-        defer f.close(t.io);
-        try f.setPermissions(t.io, .fromMode(0o755));
-    }
-    if (Session.open(t.allocator, t.io, try std.fs.path.join(a, &.{ root, "fake-chrome" }), root, true)) |s| {
+    try standIn(tmp.dir);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/usr/bin:/bin");
+    if (Session.open(t.allocator, t.io, try std.fs.path.join(a, &.{ root, "fake-chrome" }), root, .{ .headless = true, .env = &env, .extra_args = &.{"--host-resolver-rules=MAP shop.test 127.0.0.1"} })) |s| {
         s.close();
         return error.TestUnexpectedResult;
     } else |e| try t.expectEqual(error.BrowserGone, e);
-    // the flags it was given: a pipe, the profile, and nothing of the user's
+    // the flags it was given: a pipe, the profile, the caller's, and nothing else
     const args = try tmp.dir.readFileAlloc(t.io, "args.txt", a, .limited(1 << 20));
-    const want = try std.fmt.allocPrint(a, "--remote-debugging-pipe\n--user-data-dir={s}\n--no-first-run\n--no-default-browser-check\n--disable-extensions\n--disable-sync\n--password-store=basic\n--use-mock-keychain\n--headless=new\nabout:blank\n", .{root});
+    const want = try std.fmt.allocPrint(a, "--remote-debugging-pipe\n--user-data-dir={s}\n--no-first-run\n--no-default-browser-check\n--disable-extensions\n--disable-sync\n--password-store=basic\n--use-mock-keychain\n--headless=new\n--host-resolver-rules=MAP shop.test 127.0.0.1\nabout:blank\n", .{root});
     try t.expectEqualStrings(want, args);
+}
+
+test "Chrome gets a small environment: no key log file, proxy, preload or keygate variable" {
+    if (is_windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    try standIn(tmp.dir);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/usr/bin:/bin");
+    try env.put("HOME", root);
+    try env.put("LANG", "en_US.UTF-8");
+    try env.put("TMPDIR", root);
+    try env.put("DISPLAY", ":7");
+    try env.put("SSLKEYLOGFILE", "/tmp/keys.log");
+    try env.put("KEYGATE_STORE", "/tmp/store");
+    try env.put("HTTPS_PROXY", "http://127.0.0.1:9");
+    try env.put("https_proxy", "http://127.0.0.1:9");
+    try env.put("ALL_PROXY", "http://127.0.0.1:9");
+    try env.put("LD_PRELOAD", "/tmp/x.so");
+    try env.put("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib");
+    try env.put("SOME_API_KEY", "secret");
+    if (Session.open(t.allocator, t.io, try std.fs.path.join(a, &.{ root, "fake-chrome" }), root, .{ .headless = false, .env = &env })) |s| {
+        s.close();
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    const got = try tmp.dir.readFileAlloc(t.io, "env.txt", a, .limited(1 << 20));
+    // what keygate passes, and what the shell itself sets
+    const allowed = [_][]const u8{ "PATH", "HOME", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "PWD", "OLDPWD", "SHLVL", "_" };
+    var lines = std.mem.tokenizeScalar(u8, got, '\n');
+    var seen_path = false;
+    while (lines.next()) |l| {
+        const name = l[0 .. std.mem.indexOfScalar(u8, l, '=') orelse l.len];
+        for (allowed) |n| {
+            if (std.mem.eql(u8, n, name)) break;
+        } else {
+            std.debug.print("\nChrome got {s}\n", .{name});
+            return error.TestUnexpectedResult;
+        }
+        if (std.mem.eql(u8, l, "PATH=/usr/bin:/bin")) seen_path = true;
+    }
+    try t.expect(seen_path);
+    try t.expect(std.mem.indexOf(u8, got, "LANG=en_US.UTF-8") != null);
+    // DISPLAY is a Linux window's; elsewhere it is not passed
+    try t.expectEqual(builtin.os.tag == .linux, std.mem.indexOf(u8, got, "DISPLAY=:7") != null);
+}
+
+test "events fail closed: a message it can't read, or memory it can't get, loses events for good" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "{\"params\":{}}", "{\"method\":", "[1]", "" }) |bad| {
+        var s: Session = .{ .gpa = t.allocator, .io = t.io, .inbox = .{ .gpa = t.allocator } };
+        defer s.inbox.deinit();
+        s.inbox.feed(t.io, "{\"method\":\"Page.frameNavigated\",\"params\":{}}\x00");
+        const one = try s.events(a);
+        try t.expectEqual(1, one.len);
+        try t.expectEqualStrings("Page.frameNavigated", one[0].method);
+        s.inbox.feed(t.io, bad);
+        s.inbox.feed(t.io, "\x00{\"method\":\"Page.frameNavigated\",\"params\":{}}\x00");
+        try t.expectError(error.EventsLost, s.events(a));
+        try t.expectError(error.EventsLost, s.events(a));
+    }
+    // out of memory after the backlog was taken: the next call says so
+    var s: Session = .{ .gpa = t.allocator, .io = t.io, .inbox = .{ .gpa = t.allocator } };
+    defer s.inbox.deinit();
+    s.inbox.feed(t.io, "{\"method\":\"Page.frameNavigated\",\"params\":{}}\x00");
+    var failing: std.testing.FailingAllocator = .init(a, .{ .fail_index = 0 });
+    try t.expectError(error.OutOfMemory, s.events(failing.allocator()));
+    try t.expectError(error.EventsLost, s.events(a));
 }
 
 /// Stripe's public test card number: the only one the tests use.
@@ -740,7 +887,7 @@ test "a provider frame on another origin is its own target and takes typed text"
     defer tmp.cleanup();
     const profile = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     // closed (and its profile's files let go) before the folder is removed
-    const s = try Session.open(t.allocator, t.io, chrome, profile, true);
+    const s = try Session.open(t.allocator, t.io, chrome, profile, .{ .headless = true, .env = &env });
     defer s.close();
     const page = s.page_session;
 

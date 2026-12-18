@@ -29,7 +29,7 @@ pub const path_names = [_][]const u8{ "google-chrome", "google-chrome-stable", "
 
 /// Chrome (or Chromium, or Edge on Windows): `KEYGATE_CHROME` from `env`
 /// in a test build, else the standard install paths, else (not on
-/// Windows) `path_names` on `env`'s PATH. Null if none.
+/// Windows) `path_names` in `env`'s PATH's absolute folders. Null if none.
 pub fn find(a: Allocator, io: Io, env: *const std.process.Environ.Map) !?[]const u8 {
     return findIn(a, io, env, build_options.test_paths, standard_paths);
 }
@@ -42,6 +42,9 @@ fn findIn(a: Allocator, io: Io, env: *const std.process.Environ.Map, honour_env:
     if (is_windows) return null;
     var dirs = std.mem.tokenizeScalar(u8, env.get("PATH") orelse "", ':');
     while (dirs.next()) |d| {
+        // a relative entry would find a program in whatever folder keygate
+        // was started from
+        if (!std.fs.path.isAbsolute(d)) continue;
         for (path_names) |n| {
             const p = try std.fs.path.join(a, &.{ d, n });
             if (isFile(io, p)) return p;
@@ -85,4 +88,21 @@ test "find takes KEYGATE_CHROME only in a test build, then the install paths, th
     // nothing anywhere
     var empty: std.process.Environ.Map = .init(a);
     try t.expectEqual(null, try findIn(a, t.io, &empty, true, &.{"/no/such/chrome"}));
+}
+
+test "find skips PATH entries that are not absolute" {
+    if (is_windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "bin");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "bin/chromium", .data = "" });
+    // the folder as the working directory reaches it (std's tmpDir is under ./.zig-cache/tmp)
+    const rel = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path, "bin" });
+    try t.expect(isFile(t.io, try std.fs.path.join(a, &.{ rel, "chromium" })));
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", try std.fmt.allocPrint(a, "{s}::.", .{rel}));
+    try t.expectEqual(null, try findIn(a, t.io, &env, false, &.{"/no/such/chrome"}));
 }
