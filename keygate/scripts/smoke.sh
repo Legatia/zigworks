@@ -295,7 +295,7 @@ RULES
 chmod 600 "$CO/rules"
 # a stand-in Chrome that ends at once: checks that come before a window don't need a real one
 printf '#!/bin/sh\nexit 0\n' > "$CO/fake-chrome"; chmod 755 "$CO/fake-chrome"
-cox() { KEYGATE_STORE="${COSTORE:-$CO/store}" KEYGATE_RULES="$CO/rules" KEYGATE_LOG="$CO/state/log.jsonl" KEYGATE_CHECKOUT_HEADLESS=1 KEYGATE_CHECKOUT_LIMIT_MS="${LIMIT:-6000}" "$KG" checkout "$@"; }
+cox() { KEYGATE_STORE="${COSTORE:-$CO/store}" KEYGATE_RULES="${CORULES:-$CO/rules}" KEYGATE_LOG="${COLOG:-$CO/state/log.jsonl}" KEYGATE_CHECKOUT_HEADLESS=1 KEYGATE_CHECKOUT_LIMIT_MS="${LIMIT:-6000}" "$KG" checkout "$@"; }
 coreq() { printf '{"card":"%s","payee_domain":"%s","amount":"%s","currency":"%s","url":"%s","cookies":[]}' "$1" "$2" "$3" "$4" "$5"; }
 fake() { KEYGATE_CHROME="$CO/fake-chrome" cox; }
 
@@ -325,6 +325,17 @@ coreq shop shop.test 70 EUR "http://shop.test:1/c" | fake > "$CO/m3.out" 2> "$CO
 [ "$(grep -c '"result":"opened"' "$CO/state/log.jsonl")" -eq 2 ] && ok "checkout: only the two windows are logged opened" || bad "checkout: only the two windows are logged opened: $(cat "$CO/state/log.jsonl")"
 [ -e "$CO/state/checkout-open" ] && bad "checkout-open removed after a window" || ok "checkout-open removed after a window"
 [ -e "$CO/state/checkout-profile" ] && bad "checkout's profile removed after a window" || ok "checkout's profile removed after a window"
+# an error inside keygate is still answered as JSON (a test build can be made to fail)
+coreq wide shop.test 42 EUR "http://shop.test:1/c" | KEYGATE_CHECKOUT_TEST_FAIL=1 fake > "$CO/e1.out" 2> "$CO/e1.err"; code "checkout that fails inside: exit 1" $? 1
+grep -qx '{"ok":false,"why":"keygate could not run the checkout (TestFailure)"}' "$CO/e1.out" && ok "checkout that fails inside answers JSON" || bad "checkout that fails inside answers JSON: $(cat "$CO/e1.out" "$CO/e1.err")"
+# the rules' [checkout] chrome: an absolute path, and the one that is run
+mkdir -p "$CO/other"
+{ cat "$CO/rules"; printf '\n[checkout]\nchrome = %s\n' "$CO/fake-chrome"; } > "$CO/rules.chrome"; chmod 600 "$CO/rules.chrome"
+coreq wide shop.test 42 EUR "http://shop.test:1/c" | CORULES="$CO/rules.chrome" COLOG="$CO/other/log.jsonl" cox > "$CO/c1.out" 2> "$CO/c1.err"
+says "checkout runs the rules' chrome" "$CO/c1.out" "the checkout window could not be opened"
+{ cat "$CO/rules"; printf '\n[checkout]\nchrome = fake-chrome\n'; } > "$CO/rules.relchrome"; chmod 600 "$CO/rules.relchrome"
+coreq wide shop.test 42 EUR "http://shop.test:1/c" | CORULES="$CO/rules.relchrome" COLOG="$CO/other/log.jsonl" fake > "$CO/c2.out" 2> "$CO/c2.err"; code "checkout refuses a relative chrome in the rules" $? 1
+says "a relative chrome in the rules: why" "$CO/c2.out" "chrome is an absolute path"
 # a checkout-open whose keygate is gone is stale
 sh -c 'echo $$' > "$CO/state/checkout-open"
 cox status > "$CO/status1.out" 2>&1; code "checkout status with a stale checkout-open: exit 1" $? 1

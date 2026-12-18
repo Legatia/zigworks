@@ -846,6 +846,14 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
         complain("{s}", .{checkout_usage[0 .. checkout_usage.len - 1]});
         return .usage;
     }
+    // whatever goes wrong, the caller (spendmcp) gets its one JSON line
+    const answer = checkoutAnswer(app) catch |e| checkout.Answer{ .ok = false, .json = checkout.errorAnswer(app.arena, e) };
+    try outAll(app.io, answer.json);
+    try outAll(app.io, "\n");
+    return if (answer.ok) .ok else .failed;
+}
+
+fn checkoutAnswer(app: *App) !checkout.Answer {
     // the request first, so that an answer is written whatever is wrong;
     // in one buffer (the cookies' values are in it), wiped after
     const buf = try app.gpa.alloc(u8, checkout.max_request + 1);
@@ -864,8 +872,12 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
         n += got;
     }
     const ctx = try app.walletCtx();
+    var chrome: ?[]const u8 = null;
     const cards_rules: checkout.Rules = switch (try app.readRulesAt((try app.walletWhere()).rules, true)) {
-        .ok => |r| .{ .ok = r.cards },
+        .ok => |r| blk: {
+            chrome = r.chrome;
+            break :blk .{ .ok = r.cards };
+        },
         .err => |e| .{ .err = e },
     };
     // a test build: its own pages' names, headless if asked, a shorter window if asked
@@ -875,6 +887,7 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
         .ctx = ctx,
         .cards = cards_rules,
         .env = app.env,
+        .chrome = .{ .find = chrome },
         .allow_local = test_build,
         .headless = headless,
         .continue_at_once = headless,
@@ -884,10 +897,9 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
         cfg.window_ms = ms;
         cfg.fill_ms = @min(cfg.fill_ms, ms);
     } else |_| {};
-    const answer = try checkout.checkout(app.arena, cfg, buf[0..n]);
-    try outAll(app.io, answer.json);
-    try outAll(app.io, "\n");
-    return if (answer.ok) .ok else .failed;
+    // a test build can be made to fail here, to show the answer is still JSON
+    if (test_build and eql(app.env.get("KEYGATE_CHECKOUT_TEST_FAIL") orelse "", "1")) return error.TestFailure;
+    return checkout.checkout(app.arena, cfg, buf[0..n]);
 }
 
 fn checkoutStatus(app: *App) !Exit {

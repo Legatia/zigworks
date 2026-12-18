@@ -36,6 +36,13 @@
 //!
 //! `providers` is optional: the payment providers' hosts that may hold the
 //! card's fields; it replaces checkout's built-in list.
+//!
+//! One optional section says where the Chrome `keygate checkout` opens is,
+//! when it is not at a standard install path (an absolute path only; it is
+//! never looked for on PATH):
+//!
+//!     [checkout]
+//!     chrome = /usr/local/bin/chromium
 const std = @import("std");
 const Pubkey = @import("wallet").solana.Pubkey;
 const wallet_rpc = @import("wallet").rpc;
@@ -210,6 +217,8 @@ pub const Rules = struct {
     keys: []const Rule,
     wallets: []const Wallet,
     cards: []const Card,
+    /// `[checkout] chrome`: an absolute path; null: the standard ones.
+    chrome: ?[]const u8 = null,
 };
 
 pub const Result = union(enum) {
@@ -251,7 +260,9 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
     var wallets: std.ArrayList(Wallet) = .empty;
     var cards: std.ArrayList(Card) = .empty;
     var allows: std.ArrayList(Allow) = .empty;
-    var cur: ?union(enum) { key: Draft, wallet: WalletDraft, card: CardDraft } = null;
+    var cur: ?union(enum) { key: Draft, wallet: WalletDraft, card: CardDraft, checkout } = null;
+    var chrome: ?[]const u8 = null;
+    var seen_checkout = false;
     var lines = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (lines.next()) |raw| {
@@ -263,9 +274,16 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
                 .key => |d| if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
                 .wallet => |d| if (try finishWallet(arena, d, &wallets)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
                 .card => |d| if (try finishCard(arena, d, &cards)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+                .checkout => {},
             };
             if (line[line.len - 1] != ']') return bad(n, "a section is written [name]");
             const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
+            if (std.mem.eql(u8, name, "checkout")) {
+                if (seen_checkout) return bad(n, "[checkout] is given twice");
+                seen_checkout = true;
+                cur = .checkout;
+                continue;
+            }
             if (std.mem.startsWith(u8, name, "wallet:")) {
                 const w = name["wallet:".len..];
                 if (!validName(w)) return bad(n, "a wallet's name uses a-z, 0-9, - and _");
@@ -297,14 +315,21 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
             .wallet => |*w| if (try walletLine(arena, w, key, val)) |msg| return bad(n, msg),
             .key => |*d| if (try keyLine(arena, d, &allows, key, val)) |msg| return bad(n, msg),
             .card => |*d| if (try cardLine(arena, d, key, val)) |msg| return bad(n, msg),
+            .checkout => {
+                if (!std.mem.eql(u8, key, "chrome")) return bad(n, "[checkout] takes chrome = /absolute/path");
+                if (chrome != null) return bad(n, "chrome is given twice");
+                if (!std.fs.path.isAbsolute(val)) return bad(n, "chrome is an absolute path (it is never looked for on PATH)");
+                chrome = val;
+            },
         }
     }
     if (cur) |c| switch (c) {
         .key => |d| if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
         .wallet => |d| if (try finishWallet(arena, d, &wallets)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
         .card => |d| if (try finishCard(arena, d, &cards)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+        .checkout => {},
     };
-    return .{ .ok = .{ .keys = try rules.toOwnedSlice(arena), .wallets = try wallets.toOwnedSlice(arena), .cards = try cards.toOwnedSlice(arena) } };
+    return .{ .ok = .{ .keys = try rules.toOwnedSlice(arena), .wallets = try wallets.toOwnedSlice(arena), .cards = try cards.toOwnedSlice(arena), .chrome = chrome } };
 }
 
 /// One line of an API key's section; the complaint, or null.
@@ -790,6 +815,23 @@ test "a card's providers replace the built-in list" {
     try expectErr(card_sample ++ "providers = any\n", 6, "providers");
     try expectErr(card_sample ++ "providers = a.example, a.example\n", 6, "providers");
     try expectErr(card_sample ++ "providers = x.example\nproviders = y.example\n", 7, "twice");
+}
+
+test "[checkout] chrome is an absolute path, given once" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const abs = if (@import("builtin").os.tag == .windows) "C:\\Chrome\\chrome.exe" else "/opt/chrome/chrome";
+    const r = (try parse(a, card_sample ++ "[checkout]\nchrome = " ++ abs ++ "\n")).ok;
+    try t.expectEqualStrings(abs, r.chrome.?);
+    try t.expectEqual(null, (try parse(a, card_sample)).ok.chrome);
+    for ([_][]const u8{
+        "[checkout]\nchrome = chromium\n",
+        "[checkout]\nchrome = bin/chromium\n",
+        "[checkout]\nchrome = " ++ abs ++ "\nchrome = " ++ abs ++ "\n",
+        "[checkout]\nbrowser = " ++ abs ++ "\n",
+        "[checkout]\n[checkout]\n",
+    }) |bad_text| try t.expect(try parse(a, bad_text) == .err);
 }
 
 test "card sections parse with per-currency limits" {

@@ -16,13 +16,18 @@
 //!   `/done` has card fields again and goes to `/twice` if they are filled
 //!   (a second fill); `/nofields` is a cart without card fields;
 //!   `/frames-evil` frames a card form on the attacker's site (not a
-//!   provider) and goes to `/done` if it is filled.
+//!   provider) and goes to `/done` if it is filled; `/frames-evil-provider`
+//!   frames the attacker's `/frames-provider`, which frames the provider's
+//!   card form (a provider's frame under a stranger's), and goes to `/done`
+//!   if it is filled; `/post-form` posts to `/xhr` from its script, then
+//!   posts a form to `/done`.
 //! - provider: `/card`, a card form to be framed, which tells its parent
 //!   when it is filled; `/hosted`, a hosted checkout page with the fields
 //!   on top, which goes to the shop's `/done` once filled.
 //! - attacker: `/` frames the provider's card form as the shop does and
 //!   goes to `/stolen` if it is filled; `/card` is a card form of its own
-//!   that tells its parent when it is filled.
+//!   that tells its parent when it is filled; `/frames-provider` frames the
+//!   provider's card form and passes its "filled" on to its parent.
 //!
 //! A page that is "filled" has a 16-digit number, an expiry, a security
 //! code and a name: its own script then does what the shop's Pay button
@@ -197,6 +202,11 @@ pub const Server = struct {
                 std.fmt.bufPrint(buf, "{s}<a id=go href=\"http://pay.test:{d}/hosted\">Pay by card</a>", .{ top, s.provider }) catch null
             else if (eq(path, "/frames-evil"))
                 std.fmt.bufPrint(buf, "{s}<iframe id=pay src=\"http://evil.test:{d}/card\" width=420 height=160></iframe><button id=paybtn>Pay</button>{s}", .{ top, s.attacker, comptime onMessage("location='/done'") }) catch null
+            else if (eq(path, "/frames-evil-provider"))
+                std.fmt.bufPrint(buf, "{s}<iframe id=pay src=\"http://evil.test:{d}/frames-provider\" width=480 height=220></iframe><button id=paybtn>Pay</button>{s}", .{ top, s.attacker, comptime onMessage("location='/done'") }) catch null
+            else if (eq(path, "/post-form"))
+                head ++ "<title>Checkout</title><form method=post action=/done><input name=pd value=post-body-marker></form>" ++
+                    "<script>fetch('/xhr',{method:'POST',body:'pd=xhr-body-marker'}).finally(function(){document.forms[0].submit()})</script>"
             else if (eq(path, "/to-evil-after"))
                 std.fmt.bufPrint(buf, "{s}{s}<button id=paybtn>Pay</button><script>var next='http://evil.test:{d}/'</script>{s}", .{ top, card_fields, s.attacker, comptime watcher("location=next") }) catch null
             else if (eq(path, "/done"))
@@ -213,7 +223,9 @@ pub const Server = struct {
                 std.fmt.bufPrint(buf, "{s}<title>Pay</title><h1>Pay</h1>{s}<button id=paybtn>Pay</button><script>var next='http://shop.test:{d}/done'</script>{s}", .{ head, card_fields, s.shop, comptime watcher("location=next") }) catch null
             else
                 null,
-            .attacker => if (eq(path, "/card"))
+            .attacker => if (eq(path, "/frames-provider"))
+                std.fmt.bufPrint(buf, "{s}<iframe id=pay src=\"http://pay.test:{d}/card\" width=420 height=160></iframe>{s}", .{ head, s.provider, comptime onMessage("parent.postMessage('filled','*')") }) catch null
+            else if (eq(path, "/card"))
                 head ++ "<title>Card</title>" ++ card_fields ++ comptime watcher("parent.postMessage('filled','*')")
             else if (eq(path, "/"))
                 std.fmt.bufPrint(buf, "{s}<iframe id=pay src=\"http://pay.test:{d}/card\" width=420 height=160></iframe><button id=paybtn>Pay</button>{s}", .{ top, s.provider, comptime onMessage("location='/stolen'") }) catch null

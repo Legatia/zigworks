@@ -173,6 +173,7 @@ pub const Session = struct {
     /// Tells the reader to end.
     ended: std.atomic.Value(bool) = .init(false),
     inbox: Inbox,
+    wiping: Wiping = .{ .child = undefined },
     next_id: std.atomic.Value(u32) = .init(1),
     write_mutex: Io.Mutex = .init,
     /// The page's session (flat mode), for `call`.
@@ -195,7 +196,9 @@ pub const Session = struct {
     /// attaches to its page.
     pub fn open(gpa: Allocator, io: Io, chrome_path: []const u8, profile_dir: []const u8, opts: Options) !*Session {
         const s = try gpa.create(Session);
-        s.* = .{ .gpa = gpa, .io = io, .inbox = .{ .gpa = gpa } };
+        s.* = .{ .gpa = gpa, .io = io, .inbox = undefined, .wiping = .{ .child = gpa } };
+        // everything Chrome sends is kept in memory that is zeroed before it is let go
+        s.inbox = .{ .gpa = s.wiping.allocator() };
         // whatever fails, the browser is ended and all of it freed
         s.start(chrome_path, profile_dir, opts) catch |e| {
             s.close();
@@ -484,6 +487,42 @@ fn browserEnv(a: Allocator, env: *const std.process.Environ.Map) !std.process.En
     if (m.get("PATH") == null) try m.put("PATH", if (is_windows) "C:\\Windows\\System32" else "/usr/bin:/bin");
     return m;
 }
+
+/// An allocator that zeroes memory before it gives it back (freed, shrunk,
+/// or moved), for what Chrome sends (a card a page posts can be in it): the
+/// inbox's and the caller's copies. It never moves memory without
+/// zeroing the old.
+pub const Wiping = struct {
+    child: Allocator,
+
+    pub fn allocator(w: *Wiping) Allocator {
+        return .{ .ptr = w, .vtable = &vtable };
+    }
+
+    const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        const w: *Wiping = @ptrCast(@alignCast(ctx));
+        return w.child.rawAlloc(len, alignment, ret);
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret: usize) bool {
+        const w: *Wiping = @ptrCast(@alignCast(ctx));
+        if (new_len < memory.len) std.crypto.secureZero(u8, memory[new_len..]);
+        return w.child.rawResize(memory, alignment, new_len, ret);
+    }
+
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        // a move would leave the old bytes behind unwiped: alloc, copy, free instead
+        return null;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        const w: *Wiping = @ptrCast(@alignCast(ctx));
+        std.crypto.secureZero(u8, memory);
+        w.child.rawFree(memory, alignment, ret);
+    }
+};
 
 /// Zeroes `bytes` (it may hold what was typed) and frees it.
 fn wipeFree(gpa: Allocator, bytes: []u8) void {
@@ -880,7 +919,7 @@ test "a provider frame on another origin is its own target and takes typed text"
     defer arena.deinit();
     const a = arena.allocator();
     var env = try t.environ.createMap(a);
-    const chrome = (try browser.find(a, t.io, &env)) orelse return error.SkipZigTest;
+    const chrome = (try browser.find(a, t.io, &env, null)) orelse return error.SkipZigTest;
     const shop = try testpage.Server.start(t.allocator, t.io);
     defer shop.stop();
     var tmp = t.tmpDir(.{});

@@ -78,8 +78,8 @@ pub fn parseRequest(a: Allocator, bytes: []const u8) !Request {
 // ---- what drives a checkout ----
 
 pub const Chrome = union(enum) {
-    /// browser.find: harness's search order
-    find,
+    /// browser.find, with the rules' `[checkout] chrome` (null: none)
+    find: ?[]const u8,
     path: []const u8,
     /// none (a test's)
     missing,
@@ -105,7 +105,7 @@ pub const Config = struct {
     cards: Rules,
     /// keygate's environment (Chrome gets a few of its variables).
     env: *const std.process.Environ.Map,
-    chrome: Chrome = .find,
+    chrome: Chrome = .{ .find = null },
     /// A test build: localhost, 127.0.0.1 and .test names, over http.
     allow_local: bool,
     headless: bool,
@@ -210,6 +210,14 @@ fn answerWhy(a: Allocator, why: []const u8) ![]const u8 {
     try gate.jsonString(&w.writer, why);
     try w.writer.writeAll("}");
     return w.written();
+}
+
+/// The answer when `keygate checkout` itself failed (an error, not a
+/// refusal): still the one JSON line its caller reads.
+pub fn errorAnswer(a: Allocator, err: anyerror) []const u8 {
+    const why = std.fmt.allocPrint(a, "keygate could not run the checkout ({s})", .{@errorName(err)}) catch
+        return "{\"ok\":false,\"why\":\"keygate could not run the checkout\"}";
+    return answerWhy(a, why) catch "{\"ok\":false,\"why\":\"keygate could not run the checkout\"}";
 }
 
 /// Logged as refused, and answered.
@@ -466,7 +474,7 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     const chrome: []const u8 = switch (cfg.chrome) {
         .path => |p| p,
         .missing => return refuse(a, ctx, k, "no Chrome or Chromium was found"),
-        .find => (browser.find(a, ctx.io, cfg.env) catch null) orelse return refuse(a, ctx, k, "no Chrome or Chromium was found"),
+        .find => |configured| (browser.find(a, ctx.io, cfg.env, configured) catch null) orelse return refuse(a, ctx, k, "no Chrome or Chromium was found"),
     };
 
     // the card's rules
@@ -579,7 +587,10 @@ fn runWindow(a: Allocator, cfg: *const Config, plan: *const Plan) Outcome {
     defer s.close();
     var w: Window = .{ .gpa = ctx.gpa, .io = ctx.io, .cfg = cfg, .plan = plan, .s = s };
     defer w.deinit();
-    var arena_state: std.heap.ArenaAllocator = .init(ctx.gpa);
+    // what Chrome sends is parsed here: the card can be in it (a form the
+    // shop submits), so every byte is zeroed before it is let go
+    var wiping: Wiping = .{ .child = ctx.gpa };
+    var arena_state: std.heap.ArenaAllocator = .init(wiping.allocator());
     defer arena_state.deinit();
     w.run(&arena_state) catch |e| switch (e) {
         error.BrowserGone => w.closed = true,
@@ -590,7 +601,14 @@ fn runWindow(a: Allocator, cfg: *const Config, plan: *const Plan) Outcome {
 
 // ---- the window ----
 
+pub const Wiping = cdp.Wiping;
+
 const get_document = "{\"depth\":-1,\"pierce\":true}";
+/// The top page's requests are watched for their addresses only: no
+/// bodies kept, and a script's posted data not sent with its event. (A
+/// form's post that navigates the page is sent whatever the limit: it is
+/// wiped with everything else Chrome sends, see Wiping.)
+pub const network_enable = "{\"maxTotalBufferSize\":1,\"maxResourceBufferSize\":1,\"maxPostDataSize\":1}";
 const auto_attach = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}";
 const empty_fn = "function(){return this.value===''}";
 /// Chooses the option whose value (or text, when it has no value) is `v`
@@ -618,8 +636,8 @@ const Window = struct {
     s: *cdp.Session,
     /// The page's main frame (and target) id.
     main_frame: []u8 = &.{},
-    /// The sessions of the frames on other sites (each a target of its own).
-    children: std.ArrayList([]u8) = .empty,
+    /// The frames on other sites (each a target of its own).
+    children: std.ArrayList(Child) = .empty,
     chain: check.Chain = .{},
     /// The shop's address was opened: top-page addresses go into `chain`.
     tracking: bool = false,
@@ -640,12 +658,16 @@ const Window = struct {
     fill_url: ?[]u8 = null,
     number_since: ?i64 = null,
     frame_refused: bool = false,
+    /// A page of the shop has been shown (committed) in the window: only
+    /// then does a provider's page count as one the shop led to, not one
+    /// reached by redirects from `url` alone (an open redirect on the shop).
+    shop_shown: bool = false,
     /// Why nothing was filled (yet).
     why: []const u8 = "no card number field was found",
     broken: ?[]const u8 = null,
 
     fn deinit(w: *Window) void {
-        for (w.children.items) |c| w.gpa.free(c);
+        for (w.children.items) |c| c.free(w.gpa);
         w.children.deinit(w.gpa);
         if (w.main_frame.len > 0) w.gpa.free(w.main_frame);
         if (w.fill_url) |u| w.gpa.free(u);
@@ -679,7 +701,8 @@ const Window = struct {
 
     /// A fresh arena, and the events so far.
     fn step(w: *Window, arena_state: *std.heap.ArenaAllocator) Allocator {
-        _ = arena_state.reset(.retain_capacity);
+        // given back (and so wiped), not kept for reuse with its bytes in it
+        _ = arena_state.reset(.free_all);
         const a = arena_state.allocator();
         w.drain(a);
         return a;
@@ -691,10 +714,11 @@ const Window = struct {
         const on_page = if (e.session_id) |sid| std.mem.eql(u8, sid, page) else false;
         if (eq(m, "Target.attachedToTarget")) {
             const sid = str(field(e.params, "sessionId")) orelse return;
-            if (!eq(str(field(field(e.params, "targetInfo"), "type")) orelse "", "iframe")) return;
-            const copy = w.gpa.dupe(u8, sid) catch return w.lose();
-            w.children.append(w.gpa, copy) catch {
-                w.gpa.free(copy);
+            const info = field(e.params, "targetInfo");
+            if (!eq(str(field(info, "type")) orelse "", "iframe")) return;
+            const c = Child.make(w.gpa, sid, str(field(info, "targetId")) orelse "", e.session_id orelse "") catch return w.lose();
+            w.children.append(w.gpa, c) catch {
+                c.free(w.gpa);
                 return w.lose();
             };
             // its own frames (a 3-D Secure check's among them) are attached too
@@ -705,8 +729,8 @@ const Window = struct {
                 w.closed = true;
                 return;
             }
-            for (w.children.items, 0..) |c, i| if (eq(c, sid)) {
-                w.gpa.free(w.children.orderedRemove(i));
+            for (w.children.items, 0..) |c, i| if (eq(c.session, sid)) {
+                w.children.orderedRemove(i).free(w.gpa);
                 break;
             };
         } else if (eq(m, "Target.targetDestroyed") or eq(m, "Target.targetCrashed")) {
@@ -731,6 +755,8 @@ const Window = struct {
             if (field(fr, "parentId") != null or !eq(str(field(fr, "id")) orelse "", w.main_frame)) return;
             const url = str(field(fr, "url")) orelse "";
             w.push(url);
+            var hb: [253]u8 = undefined;
+            if (check.hostMatches(check.hostOf(url, &hb) orelse "", w.plan.payee)) w.shop_shown = true;
             w.topChanged(url);
         } else if (eq(m, "Page.navigatedWithinDocument")) {
             if (!eq(str(field(e.params, "frameId")) orelse "", w.main_frame)) return;
@@ -807,7 +833,7 @@ const Window = struct {
         _ = s.call(a, "Runtime.disable", "{}", page) catch {};
 
         // the shop's page: every top-page address from here on is watched
-        _ = try s.call(a, "Network.enable", "{}", page);
+        _ = try s.call(a, "Network.enable", network_enable, page);
         a = w.step(arena_state);
         w.tracking = true;
         w.push(w.plan.url);
@@ -854,7 +880,11 @@ const Window = struct {
                 w.why = why;
                 return;
             },
-            .shop, .provider_from_shop => {},
+            .shop => {},
+            .provider_from_shop => if (!w.shop_shown) {
+                w.why = "the payment provider's page was reached by a redirect before any page of the shop was shown";
+                return;
+            },
         }
         const navs = w.nav_count;
         const page = try a.dupe(u8, w.s.page_session);
@@ -871,15 +901,41 @@ const Window = struct {
         }
         w.frame_refused = false;
         var found: std.ArrayList(Found) = .empty;
-        try w.collect(a, page, root, top_url, top_host, &found);
-        for (w.children.items) |child| {
-            const sid = try a.dupe(u8, child);
-            const d = w.s.call(a, "DOM.getDocument", get_document, sid) catch |e| switch (e) {
-                error.BrowserGone => return e,
-                else => continue,
-            };
-            const r = field(d, "root") orelse continue;
-            try w.collect(a, sid, r, str(field(r, "documentURL")) orelse "", top_host, &found);
+        // a frame's fields count only if every document above it is the top
+        // page's or a provider's: what each frame element's document chain
+        // was, by its frame (target) id
+        var owners: std.StringHashMapUnmanaged(bool) = .empty;
+        var walk: Walk = .{ .a = a, .top_host = top_host, .out = &found, .owners = &owners };
+        try w.collect(&walk, page, root, top_url, true);
+        // the other sites' frames, each after the session it is attached
+        // under; one whose frame element wasn't seen is taken as refused
+        const n = w.children.items.len;
+        const done = try a.alloc(bool, n);
+        @memset(done, false);
+        const walked = try a.alloc([]const u8, n + 1);
+        walked[0] = page;
+        var n_walked: usize = 1;
+        var progress = true;
+        while (progress) {
+            progress = false;
+            for (w.children.items, 0..) |child, i| {
+                if (done[i]) continue;
+                const parent_walked = for (walked[0..n_walked]) |x| {
+                    if (eq(x, child.parent)) break true;
+                } else false;
+                if (!parent_walked) continue;
+                done[i] = true;
+                progress = true;
+                const sid = try a.dupe(u8, child.session);
+                walked[n_walked] = sid;
+                n_walked += 1;
+                const d = w.s.call(a, "DOM.getDocument", get_document, sid) catch |e| switch (e) {
+                    error.BrowserGone => return e,
+                    else => continue,
+                };
+                const r = field(d, "root") orelse continue;
+                try w.collect(&walk, sid, r, str(field(r, "documentURL")) orelse "", owners.get(child.target) orelse false);
+            }
         }
         var picks: [6]?Found = @splat(null);
         for (found.items) |f| {
@@ -925,25 +981,39 @@ const Window = struct {
         try w.fill(a, &picks, navs, top_url);
     }
 
+    /// Whether a document at `url` may hold the card's fields: https, on
+    /// the top page's host or a provider's.
+    fn docAllowed(w: *const Window, url: []const u8, top_host: []const u8) bool {
+        var hb: [253]u8 = undefined;
+        const host = check.hostOf(url, &hb) orelse return false;
+        return secureEnough(url, w.cfg.allow_local) and check.fieldFrameAllowed(host, top_host, w.plan.providers);
+    }
+
     /// The card fields in `node`'s tree, where the card may go: in a
-    /// document on the top page's host or a provider's, over https.
-    fn collect(w: *Window, a: Allocator, session: []const u8, node: std.json.Value, doc_url: []const u8, top_host: []const u8, out: *std.ArrayList(Found)) error{OutOfMemory}!void {
+    /// document allowed (`docAllowed`) whose every ancestor document is
+    /// allowed too (`ok`: those above `node` were). Frame elements whose
+    /// document is another target's are noted in `walk.owners`.
+    fn collect(w: *Window, walk: *Walk, session: []const u8, node: std.json.Value, doc_url: []const u8, ok_above: bool) error{OutOfMemory}!void {
         if (node != .object) return;
-        const url = str(field(node, "documentURL")) orelse doc_url;
+        var url = doc_url;
+        var ok = ok_above;
+        if (str(field(node, "documentURL"))) |d| {
+            url = d;
+            ok = ok and w.docAllowed(d, walk.top_host);
+        }
         const name = str(field(node, "nodeName")) orelse "";
         const select = std.ascii.eqlIgnoreCase(name, "SELECT");
         if (select or std.ascii.eqlIgnoreCase(name, "INPUT")) if (cardField(node)) |cf| {
-            var hb: [253]u8 = undefined;
-            const host = check.hostOf(url, &hb) orelse "";
             const id = field(node, "nodeId");
-            if (id != null and id.? == .integer and secureEnough(url, w.cfg.allow_local) and check.fieldFrameAllowed(host, top_host, w.plan.providers)) {
-                try out.append(a, .{ .session = session, .node = id.?.integer, .field = cf.field, .maxlen = cf.maxlen, .select = select });
+            if (ok and id != null and id.? == .integer) {
+                try walk.out.append(walk.a, .{ .session = session, .node = id.?.integer, .field = cf.field, .maxlen = cf.maxlen, .select = select });
             } else w.frame_refused = true;
         };
+        if (str(field(node, "frameId"))) |fid| try walk.owners.put(walk.a, fid, ok);
         inline for (.{ "children", "shadowRoots" }) |k| if (field(node, k)) |list| if (list == .array) {
-            for (list.array.items) |c| try w.collect(a, session, c, url, top_host, out);
+            for (list.array.items) |c| try w.collect(walk, session, c, url, ok);
         };
-        if (field(node, "contentDocument")) |d| try w.collect(a, session, d, url, top_host, out);
+        if (field(node, "contentDocument")) |d| try w.collect(walk, session, d, url, ok);
     }
 
     fn objectOf(w: *Window, a: Allocator, session: []const u8, node: i64) ![]const u8 {
@@ -1005,7 +1075,7 @@ const Window = struct {
 
     fn attached(w: *const Window, session: []const u8) bool {
         if (eq(session, w.s.page_session)) return true;
-        for (w.children.items) |c| if (eq(c, session)) return true;
+        for (w.children.items) |c| if (eq(c.session, session)) return true;
         return false;
     }
 
@@ -1036,6 +1106,36 @@ const Window = struct {
 };
 
 const CardField = struct { field: check.Field, maxlen: ?u32 };
+
+/// A frame on another site: its session, its target (= frame) id, and the
+/// session it was attached under.
+const Child = struct {
+    session: []u8,
+    target: []u8,
+    parent: []u8,
+
+    fn make(gpa: Allocator, session: []const u8, target: []const u8, parent: []const u8) !Child {
+        const s = try gpa.dupe(u8, session);
+        errdefer gpa.free(s);
+        const t = try gpa.dupe(u8, target);
+        errdefer gpa.free(t);
+        return .{ .session = s, .target = t, .parent = try gpa.dupe(u8, parent) };
+    }
+
+    fn free(c: Child, gpa: Allocator) void {
+        gpa.free(c.session);
+        gpa.free(c.target);
+        gpa.free(c.parent);
+    }
+};
+
+/// One look for card fields: where they go, and the frame elements seen.
+const Walk = struct {
+    a: Allocator,
+    top_host: []const u8,
+    out: *std.ArrayList(Found),
+    owners: *std.StringHashMapUnmanaged(bool),
+};
 
 /// The card field an input or select is, by its `autocomplete`; hidden
 /// inputs are none.
@@ -1491,6 +1591,42 @@ test "the profile's preferences turn card saving, autofill and passwords off" {
     try tt.expect(!v.object.get("profile").?.object.get("password_manager_enabled").?.bool);
 }
 
+test "the window's allocator zeroes what it gives back, and an arena on it too" {
+    var backing: [64 * 1024]u8 = undefined;
+    @memset(&backing, 0);
+    var fba: std.heap.FixedBufferAllocator = .init(&backing);
+    var wiping: Wiping = .{ .child = fba.allocator() };
+    const wa = wiping.allocator();
+    // freed
+    const x = try wa.alloc(u8, 16);
+    @memcpy(x, "4242424242424242");
+    wa.free(x);
+    // shrunk
+    var y = try wa.alloc(u8, 32);
+    @memcpy(y[0..16], "4242424242424242");
+    @memcpy(y[16..32], "4242424242424242");
+    y = wa.realloc(y, 8) catch unreachable;
+    wa.free(y);
+    // an arena's buffers: reset with free_all, and deinit
+    var arena: std.heap.ArenaAllocator = .init(wa);
+    for (0..3) |_| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"request\":{\"url\":\"https://shop.example/pay?number=4242424242424242\",\"postData\":\"cc=4242424242424242\"}}", .{});
+        try tt.expect(v == .object);
+        _ = arena.reset(.free_all);
+    }
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"x\":\"4242424242424242\"}", .{});
+    arena.deinit();
+    try expectNoCard(&backing);
+}
+
+test "an error inside checkout is still answered as JSON" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const j = errorAnswer(arena.allocator(), error.AccessDenied);
+    try tt.expectEqualStrings("{\"ok\":false,\"why\":\"keygate could not run the checkout (AccessDenied)\"}", j);
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), j, .{});
+}
+
 // ---- with a real Chrome (headless); skipped where there is none ----
 
 /// The test's stand-in for the owner: clicks Continue, and closes the
@@ -1504,6 +1640,8 @@ const Owner = struct {
     /// counted from the paid stage instead of tracking
     after_paid: bool = false,
     kill: bool = false,
+    /// click the shop's #go link at this tick (once the page is up); 0: never
+    click_link_at: u32 = 0,
     ticks: u32 = 0,
     clicked: bool = false,
     paid_seen: bool = false,
@@ -1531,6 +1669,8 @@ const Owner = struct {
             .tick => {
                 if (o.after_paid and !o.paid_seen) return;
                 o.ticks += 1;
+                if (o.click_link_at > 0 and o.ticks == o.click_link_at)
+                    _ = s.call(a, "Runtime.evaluate", "{\"expression\":\"document.getElementById('go').click()\"}", s.page_session) catch {};
                 if (o.close_after > 0 and o.ticks == o.close_after) o.end(s, a, target);
             },
         }
@@ -1554,7 +1694,7 @@ const Live = struct {
     fn init(l: *Live) !void {
         try l.fx.init();
         errdefer l.fx.deinit();
-        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env)) orelse return error.SkipZigTest;
+        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env, null)) orelse return error.SkipZigTest;
         l.shop = try testpage.Server.start(tt.allocator, tt.io);
     }
 
@@ -1604,13 +1744,22 @@ test "a window: Continue pressed, the shop's cookies, a provider's frame filled 
     try expectIn(log, "\"result\":\"paid\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
 }
 
-test "a window: a provider's hosted page the shop redirected to, and an expiry in two selects" {
+test "a window: a provider's hosted page reached from a shown shop page is filled; one reached by redirect alone is not; an expiry in two selects" {
     var l: Live = undefined;
     try l.init();
     defer l.deinit();
-    var owner: Owner = .{ .close_on_paid = true };
-    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner, "/redirect-provider", "[]")).json);
+    // the shop's address redirects straight to a provider (an open redirect
+    // could send it to anyone's hosted checkout): nothing filled
+    var redirected: Owner = .{ .close_after = 25 };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&redirected, "/redirect-provider", "[]")).json);
+    try tt.expectEqual(0, redirected.filled_seen);
     try tt.expect(l.shop.hits(.provider, "/hosted") >= 1);
+    try tt.expectEqual(0, l.shop.hits(.shop, "/done"));
+    try expectIn(try l.fx.log(), "nothing was filled: the payment provider's page was reached by a redirect before any page of the shop was shown");
+    // the shop's page shown, then its link to the provider: filled, paid
+    var owner: Owner = .{ .close_on_paid = true, .click_link_at = 10 };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner, "/to-provider", "[]")).json);
+    try tt.expectEqual(1, owner.filled_seen);
     try tt.expect(l.shop.hits(.shop, "/done") >= 1);
     var owner2: Owner = .{ .close_on_paid = true };
     try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner2, "/checkout-select", "[]")).json);
@@ -1637,6 +1786,14 @@ test "a window: an attacker's page framing the provider, or a shop framing a str
     try tt.expect(l.shop.hits(.attacker, "/card") >= 1);
     try tt.expectEqual(0, l.shop.hits(.shop, "/done"));
     try expectIn(try l.fx.log(), "nothing was filled: the card fields are in a frame that is neither the page's own nor a payment provider's");
+    // the provider's own frame, but inside a stranger's frame on the shop's
+    // page (an embed that mounts its own card field): nothing filled
+    var owner3: Owner = .{ .close_after = 30 };
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&owner3, "/frames-evil-provider", "[]")).json);
+    try tt.expectEqual(0, owner3.filled_seen);
+    try tt.expect(l.shop.hits(.attacker, "/frames-provider") >= 1);
+    try tt.expect(l.shop.hits(.provider, "/card") >= 1);
+    try tt.expectEqual(0, l.shop.hits(.shop, "/done"));
 }
 
 test "a window: after the fill the page goes to a third domain, which gets nothing" {
@@ -1650,6 +1807,34 @@ test "a window: after the fill the page goes to a third domain, which gets nothi
     try tt.expect(l.shop.hits(.attacker, "/") >= 1);
     try tt.expect(l.shop.hits(.provider, "/card") >= 1);
     try tt.expectEqual(0, l.shop.hits(.attacker, "/stolen"));
+}
+
+test "the window's Network.enable: a script's posted data is not in the events" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    const a = l.fx.a();
+    const profile = try std.fs.path.join(a, &.{ l.fx.root, "profile" });
+    try prepareProfile(tt.io, a, profile);
+    const s = try cdp.Session.open(tt.allocator, tt.io, l.chrome, profile, .{ .headless = true, .env = &l.fx.env, .extra_args = &.{testpage.resolver_rules} });
+    defer s.close();
+    _ = try s.call(a, "Network.enable", network_enable, s.page_session);
+    _ = try s.call(a, "Page.navigate", try std.fmt.allocPrint(a, "{{\"url\":\"http://shop.test:{d}/post-form\"}}", .{l.shop.shop}), s.page_session);
+    var seen_xhr = false;
+    var waited: u32 = 0;
+    while (waited < 15_000 and !(seen_xhr and l.shop.hits(.shop, "/done") >= 1)) : (waited += 50) {
+        for (try s.events(a)) |e| {
+            if (!eq(e.method, "Network.requestWillBeSent")) continue;
+            const r = field(e.params, "request");
+            if (!std.mem.endsWith(u8, str(field(r, "url")) orelse "", "/xhr")) continue;
+            seen_xhr = true;
+            try tt.expectEqual(null, field(r, "postData"));
+            try tt.expectEqual(null, field(r, "postDataEntries"));
+        }
+        tt.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+    try tt.expect(seen_xhr);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
 }
 
 test "a window the owner closes before any fill, or whose Chrome ends: closed, with why" {

@@ -410,10 +410,15 @@ What it does:
 2. Logs `opened`. Every opened checkout counts toward `per_month`,
    whatever its outcome: you may press Pay and close the window before
    keygate sees the page change.
-3. Starts Chrome (found as harness finds it: Google Chrome or Chromium,
-   Edge on Windows, then `google-chrome`, `chromium` on PATH) with a new
-   profile, its card saving, autofill and password manager off, over a
-   pipe that only keygate holds. The profile is deleted when the window
+3. Starts Chrome with a new profile, its card saving, autofill and
+   password manager off, over a pipe that only keygate holds. Chrome is
+   taken only from a fixed place, never from PATH: the rules'
+   `[checkout] chrome` if set, else Google Chrome or Chromium where they
+   install (macOS: `/Applications`; Linux: `/usr/bin/google-chrome`,
+   `/usr/bin/google-chrome-stable`, `/usr/bin/chromium`,
+   `/usr/bin/chromium-browser`, `/opt/google/chrome/chrome`,
+   `/snap/bin/chromium`; Windows: Chrome, Chromium or Edge under Program
+   Files). The profile is deleted when the window
    closes. It sets the shop's cookies.
 4. Shows a first page: "Approved: 42.00 EUR to shop.example. Card
    ****4242. keygate fills the card on the shop's checkout page; you
@@ -425,9 +430,14 @@ What it does:
    `autocomplete` names (`cc-number`, `cc-exp`, `cc-exp-month`,
    `cc-exp-year`, `cc-csc`, `cc-name`) that are empty, when:
    - the top page is on `payee_domain`, or is a payment provider's page
-     the window reached from the shop's page (by its redirect or a click),
-     with no other domain in between;
-   - each field is in the top page itself or in a provider's frame; and
+     the window reached from a page of the shop that was shown in it (by
+     the shop's redirect or a click), with no other domain in between. A
+     provider's page that `url` redirects to before any page of the shop
+     was shown doesn't count: through an open redirect on the shop it
+     could be anyone's hosted checkout;
+   - each field is in the top page itself or in a provider's frame, and
+     every frame above it is the top page's or a provider's (a provider's
+     frame inside another site's frame gets nothing); and
    - the page and the frame are https.
 
    Otherwise it fills nothing, and you can type the card yourself. It
@@ -449,9 +459,22 @@ ends:
 {"time":"…","card":"shop","action":"checkout","result":"closed","payee":"shop.example","amount":"42.00","currency":"EUR","reason":"nothing was filled: …"}
 ```
 
+Any error inside keygate is answered the same way
+(`{"ok":false,"why":"keygate could not run the checkout (…)"}`).
+
+When Chrome is somewhere else, the rules file says where, as an absolute
+path:
+
+```ini
+[checkout]
+chrome = /usr/local/bin/chromium
+```
+
 `result` is `opened`, `refused`, `paid` or `closed`. The card's number,
 expiry, security code and name, and the cookies' values, are never in a
-log line, an answer or an error.
+log line, an answer or an error. What Chrome sends keygate (a form the
+shop posts can hold the card) is kept in memory that is zeroed before it
+is let go.
 
 ## Limits
 
@@ -555,7 +578,9 @@ log and store from `KEYGATE_RULES`, `KEYGATE_LOG` and `KEYGATE_STORE`,
 and whose owner's check says yes only when `KEYGATE_TEST_PRESENCE` is 1;
 `zig build test` builds one of its own (`keygate-test-paths`) for the
 unit tests and the smoke script. Never use it for anything else. Its
-`checkout` also takes `KEYGATE_CHROME` (that Chrome, or none),
+`checkout` also takes `KEYGATE_CHROME` (that Chrome, or none; with it
+unset, after the install paths, the usual names on PATH),
+`KEYGATE_CHECKOUT_TEST_FAIL=1` (fails inside, to check the answer),
 `KEYGATE_CHECKOUT_HEADLESS=1` (Chrome headless, and on past "Continue to
 the shop" by itself), `KEYGATE_CHECKOUT_LIMIT_MS` (the window's time),
 http pages on `localhost`, `127.0.0.1` and `.test` names, and sends
