@@ -963,7 +963,12 @@ test "a provider frame on another origin is its own target and takes typed text"
         const found = for (frames.items) |f| {
             if (std.mem.startsWith(u8, f.url, provider_host)) break f;
         } else null;
-        if (found) |f| if (try typeInto(s, a, f.session, "[autocomplete=cc-number]", test_card)) break f;
+        // a frame still loading can refuse DOM.focus (seen on CI's
+        // machines): try again on the next turn
+        if (found) |f| if (typeInto(s, a, f.session, "[autocomplete=cc-number]", test_card) catch |e| switch (e) {
+            error.Cdp => false,
+            else => return e,
+        }) break f;
         t.io.sleep(.fromMilliseconds(50), .awake) catch {};
     } else return error.TestUnexpectedResult;
 
