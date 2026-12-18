@@ -342,12 +342,51 @@ Where this section and the text above disagree, this section holds.
   `{"ok":false,"why"}`.
 - **The window stays open after `paid`** until the owner closes it (3-D
   Secure); `checkout-open` and spendmcp's `open` last until then.
-- **"Outside your rules".** The reasons are shown by harness's gate
-  question before the window opens, not inside the window: keygate's
-  request has no field for them.
+- **"Outside your rules".** harness's question for `spend_checkout`
+  names the request as spendmcp has it: "AMOUNT CURRENCY to PAYEE
+  (domain)" and the rules it is outside (or "within your rules"), read
+  with `spendmcp status ID --json`, which has an `outside` field. Nothing
+  is shown inside the window: keygate's request has no field for them.
+  Another MCP client shows what its own question shows.
 - **Desktop servers.** While a checkout window is open every call to a
-  desktop server, matched by section or program name, is refused, reads
-  included: the agent cannot look at the screen until the window closes.
+  desktop server is refused, reads included: the agent cannot look at the
+  screen until the window closes. A server is one by its section's name
+  or any word of its command, each path part of it (`/usr/bin/env
+  kvmmcp`, `npx kvmmcp@latest`, `node /opt/deskmcp/index.js`); a command
+  that can't be split, or is over-long, counts as one.
+- **Whether a window is open.** keygate holds an exclusive lock on
+  `checkout-open` for the window's life; `keygate checkout status` and a
+  second checkout test it without blocking. A file nobody holds is left
+  over, whatever process id it names (no process-id liveness: ids are
+  reused). harness asks spendmcp (`spendmcp checkout-status`, which runs
+  the keygate its rules name): only a definite "none", or no keygate
+  program, is no window; an error or a timeout counts as open while a
+  spendmcp connector exists, and the refusal says so. Without a spendmcp
+  connector harness asks keygate beside it or on PATH.
+- **spendmcp's own "is my server alive".** A server holds a lock on
+  `serve.lock` in its state folder; a checkout line from another process
+  reads `open` only while the server that wrote it holds that lock. One
+  server per state folder.
+- **Stopping spendmcp.** keygate is started detached from spendmcp's
+  process group (Windows: outside its job; harness's MCP jobs allow
+  that), so harness's `/reload` or quit leaves the owner's window open;
+  that checkout's outcome is then only in keygate's log.
+- **Counting.** keygate logs `opened` once Chrome has started; a Chrome
+  that doesn't start is logged `refused` and not counted toward
+  `per_month`.
+- **The window's profile.** A new folder in the system's temporary
+  folder, deleted after the window. The shop's pages run in a browser
+  context made with `Target.createBrowserContext` (in memory, like a
+  private window's): the shop's cookies are set in it, Chrome's first
+  page (default context, on disk) is closed, and the context is disposed
+  of at close. Chrome's own crash restore can't bring the window back.
+- **Linux.** harness gives every MCP server it starts outside a sandbox
+  `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `XAUTHORITY`.
+- **Cookies.** Hand-over and keygate keep cookies of the request's domain,
+  under it, and of a parent of it a shop can have (`.shop.example` for
+  `www.shop.example`), never of a public suffix.
+- **The record.** A line spendmcp can't read is skipped (a crash can cut
+  the last line short), unless it is a request's own line.
 - **Away mode** refuses `spend_checkout` also as a plain `.mcp` tool.
 - **Currencies.** Two decimals for every listed currency except JPY (0);
   HUF has 2 (ISO 4217, and the card networks' exponent).
