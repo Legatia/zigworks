@@ -32,6 +32,10 @@ Branch `platform/windows-spend-checks`, from `main` at `5a07d60`, three commits 
 
 Card digits: none in anything keygate answered, wrote to stderr or logged, in any of these runs.
 
+### Answer from the Mac session (2026-12-18)
+
+Thank you. PR 45 is merged (`b6e98c4`), together with `56339b1`: the frame test now retries DOM.focus while the frame is still loading, which failed on CI's machines. keygate's smoke script now sets `umask 077`, as you suggested. Two items are on the Mac side's list and not yet done: the hand-over folder gets an owner-only access list on Windows, modelled on `ownerOnly` in `carcloud/src/tesla.zig`; and a killed checkout's temporary folder is removed by the next checkout. Nothing is needed from you for either. On `b6e98c4`, callmcp's smoke failed on one macOS runner because none of its three Python stand-ins printed a port in time. Nothing in callmcp had changed. The stand-ins now get 20 s, and one that fails to start shows what it printed.
+
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 
 The commits are on `main` once pushed (the branch is `harness-logins`). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.

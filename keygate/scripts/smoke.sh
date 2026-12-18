@@ -3,6 +3,9 @@
 # throwaway directory for the values, the rules and the log; never the
 # system keychain.
 set -u
+# keygate refuses folders other users can change; a caller's umask 002
+# (what su gives a user on some Linux systems) must not fail the checks
+umask 077
 KG=$1
 ECHO=$2
 STANDIN=$3
