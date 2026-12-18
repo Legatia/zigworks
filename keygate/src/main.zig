@@ -705,7 +705,7 @@ fn cardAdd(app: *App, name: []const u8) !Exit {
     }
     try errAll(app.io, card_risk);
 
-    var raw: [64]u8 = undefined;
+    var raw: [cards.max_holder + 156]u8 = undefined;
     defer std.crypto.secureZero(u8, &raw);
     var number: [19]u8 = undefined;
     defer std.crypto.secureZero(u8, &number);
@@ -715,7 +715,7 @@ fn cardAdd(app: *App, name: []const u8) !Exit {
     defer std.crypto.secureZero(u8, &holder);
 
     // the number: spaces taken out
-    const typed = terminal.readHidden(app.io, "Card number (not shown): ", &raw) catch "";
+    const typed = askHidden(app, "Card number (not shown): ", &raw) orelse return .failed;
     var n: usize = 0;
     for (typed) |c| {
         if (c == ' ') continue;
@@ -731,7 +731,7 @@ fn cardAdd(app: *App, name: []const u8) !Exit {
         return .failed;
     }
 
-    const exp = std.mem.trim(u8, terminal.readHidden(app.io, "Expiry, MM/YY (not shown): ", &raw) catch "", " ");
+    const exp = std.mem.trim(u8, askHidden(app, "Expiry, MM/YY (not shown): ", &raw) orelse return .failed, " ");
     const month = if (exp.len == 5 and exp[2] == '/' and cards.digitsOnly(exp[0..2]) and cards.digitsOnly(exp[3..5]))
         std.fmt.parseInt(u8, exp[0..2], 10) catch 0
     else
@@ -746,14 +746,14 @@ fn cardAdd(app: *App, name: []const u8) !Exit {
         return .failed;
     }
 
-    const code = std.mem.trim(u8, terminal.readHidden(app.io, "Security code (not shown): ", &raw) catch "", " ");
+    const code = std.mem.trim(u8, askHidden(app, "Security code (not shown): ", &raw) orelse return .failed, " ");
     if (code.len < 3 or code.len > 4 or !cards.digitsOnly(code)) {
         complain("the security code is the 3 or 4 digits on the card; nothing stored", .{});
         return .failed;
     }
     @memcpy(csc[0..code.len], code);
 
-    const typed_name = std.mem.trim(u8, terminal.readHidden(app.io, "Name on the card (not shown): ", &raw) catch "", " ");
+    const typed_name = std.mem.trim(u8, askHidden(app, "Name on the card (not shown): ", &raw) orelse return .failed, " ");
     if (!cards.holderOk(typed_name)) {
         complain("the name on the card is 1 to {d} characters; nothing stored", .{cards.max_holder});
         return .failed;
@@ -771,6 +771,16 @@ fn cardAdd(app: *App, name: []const u8) !Exit {
     }
     try errPrint(app.io, "Stored card {s} (****{s}) in {s}. It is used only for the checkouts the rules' [card:{s}] section allows.\n", .{ name, number[n - 4 .. n], ctx.store.describe(), name });
     return .ok;
+}
+
+/// One answer typed with the echo off, or null after saying why there is none.
+fn askHidden(app: *App, prompt: []const u8, buf: []u8) ?[]u8 {
+    return terminal.readHidden(app.io, prompt, buf) catch |e| {
+        if (e == error.TooLong) {
+            complain("that is longer than {d} characters; nothing stored", .{buf.len});
+        } else complain("could not read from the terminal: {s}; nothing stored", .{@errorName(e)});
+        return null;
+    };
 }
 
 fn cardList(app: *App) !Exit {
@@ -848,6 +858,7 @@ test {
     _ = @import("gate.zig");
     _ = @import("wallets.zig");
     _ = @import("cards.zig");
+    _ = @import("tty.zig");
     _ = @import("paths.zig");
     _ = @import("presence.zig");
 }
