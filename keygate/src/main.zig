@@ -862,4 +862,7 @@ test {
     _ = @import("paths.zig");
     _ = @import("presence.zig");
     _ = @import("checkout/check.zig");
+    _ = @import("checkout/browser.zig");
+    _ = @import("checkout/cdp.zig");
+    _ = @import("checkout/testpage.zig");
 }
