@@ -421,13 +421,6 @@ pub const Checked = struct {
     /// `card_said` alone, since the expiry and the security code stand
     /// near the number.
     card: bool = false,
-
-    /// What it holds, for a note: "a stored secret", "a card number" or
-    /// both.
-    pub fn held(c: Checked) []const u8 {
-        if (c.found and c.card) return "a stored secret and a card number";
-        return if (c.card) "a card number" else "a stored secret";
-    }
 };
 
 // ---- a card number in read text ----
@@ -674,6 +667,13 @@ test "a_second_reading_is_searched_where_the_first_shows_no_secret" {
     const clean = (try readChecked(a, hs, &secrets, try std.fs.path.join(a, &.{ dir, "list.png" }))).?;
     try t.expect(!clean.found);
     try t.expectEqualStrings("milk", clean.text);
+    // a card number only the second reading shows: none of the text, from either reading
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "pay.png", .data = "FAKE-OCR:Pay with card\\nExpiry 12 / 34\\nCVC 123\\nFAKE-END FAKE-2ND:Pay with card\\n4242 4242 4242 4242\\nExpiry 12 / 34\\nCVC 123\\nFAKE-END" });
+    const pay = (try readChecked(a, hs, &secrets, try std.fs.path.join(a, &.{ dir, "pay.png" }))).?;
+    try t.expect(pay.card);
+    try t.expect(!pay.found);
+    try t.expectEqualStrings(card_said, pay.text);
+    for ([_][]const u8{ "4242", "12 / 34", "CVC", "123" }) |no| try t.expect(std.mem.indexOf(u8, pay.text, no) == null);
     // tesseract has one way of reading
     const tess = try testRun(a, try testEngine(a, t.io, dir, "tesseract"));
     try t.expect(!(try readChecked(a, tess, &secrets, file)).?.found);
