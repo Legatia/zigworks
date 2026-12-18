@@ -5,6 +5,33 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: spendmcp and keygate checkout on Windows and Linux (2026-12-18)
+
+Branch `platform/windows-spend-checks`, from `main` at `5a07d60`, three commits before this one. Only throwaway `-Dtest-paths` stores, the local `keygate-testshop` and Stripe's test number were used; no real card, shop or Credential Manager.
+
+### 1. Tests
+
+- **Windows 11:** keygate `zig build test -Dtest-paths` 101 of 112 (11 skipped), smoke 189 ok; spendmcp 31 tests, smoke all ok; harness 2,381 of 2,483 (102 skipped), none failed, smoke 247 ok. Each after the fixes in 2.
+- **Linux (the `zigworks` WSL distro, kernel 6.18, Chrome 158):** keygate as a normal user with umask 022: 172 of 174 (2 skipped), smoke 190 ok, the real Chrome windows on the test shop included (paid, paid, the attacker's page closed with nothing filled). spendmcp 31 tests, smoke all ok. harness: the 41 failures this distro always has (browser tests: its Chrome runs as root) plus one more of the same kind, `web_hand_over_writes_spendmcps_file_with_the_requests_cookies_only` (`BrowserGone`), new because the test is new.
+- **As root** keygate's Chrome tests cannot pass here: Chrome ends at once without a sandbox. With umask 002 (what `su` gives a user here) the smoke's checkout section fails on keygate's own check, rightly ("the folder ... can be changed by other users"); a `umask 077` at the top of the smoke script would make it independent of the caller's umask, if you want that.
+
+### 2. Fixed
+
+1. **keygate, Linux: 12 unit tests crashed** with "programmer bug caused syscall error: BADF" (`35105a9`). `prepareProfile` opened the profile folder with `openDir`'s defaults, an O_PATH handle on Linux, and `fchmod` on it fails with EBADF, a panic in Debug. It crashed as root and as a normal user here; I can't tell why GitHub's Linux runner did not meet it. Opened with `.iterate = true` now, as every other place in the repo that sets a folder's mode does.
+2. **keygate smoke, Windows:** "checkout runs the rules' chrome" wrote an MSYS path into the rules file; Git's sh translates paths in arguments and the environment for a Windows program, not inside a file, so keygate found nothing there. Written with `cygpath -w` now (`434a153`).
+3. **spendmcp smoke, Windows:** zig build passes a relative path to the stand-in keygate, and spendmcp, started from the MCP checks in a temporary folder, could not run it (FileNotFound; four checks failed and the script ended in a traceback). Made absolute first (`434a153`).
+
+### 3. Your six questions, by hand on Windows
+
+1. **The visible window:** it appears (title "Checkout - Google Chrome", about 931x1005), and closes cleanly when its time runs out, with nothing filled ("Continue to the shop was not pressed"). Its profile is removed and no Chrome process is left. Whether it took focus I did not check: nothing was typed into it.
+2. **The job object:** killing keygate with `taskkill /F` while its window was open ended all of Chrome's 12 to 14 processes within 3 seconds. After such a kill `checkout-open` stays on disk, but `keygate checkout status` says none (the lock is gone), and the next checkout runs. One folder is left in the temporary folder after the kill (not cleaned up by the next checkout). Chrome also leaves `chrome_url_fetcher_*` folders there on its own for a while, which it removes itself later.
+3. **The environment block:** not inspected. The windows worked with it.
+4. **The hand-over folder:** spendmcp's `state/handover` gets its parent's access list on Windows, here SYSTEM, Administrators and the user, inherited. That is fine under the user's profile and open to more people wherever the state folder is somewhere else. An access list of its own, as carcloud's token file now has (`ownerOnly` in `carcloud/src/tesla.zig`), would close it; not done here, since the folder layout is yours.
+5. **Linux Chrome paths:** found `/usr/bin/google-chrome` (a .deb install); snap Chrome not tried, and no visible window on Linux was tried (the WSL distro has no desktop session).
+6. **A real shop, a provider's frames, 3-D Secure:** not run, as you said: they need a real card.
+
+Card digits: none in anything keygate answered, wrote to stderr or logged, in any of these runs.
+
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 
 The commits are on `main` once pushed (the branch is `harness-logins`). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.
