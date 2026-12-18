@@ -193,15 +193,24 @@ pub fn prepare(gpa: Allocator, a: Allocator, io: Io, handover_dir: []const u8, i
 }
 
 /// `keygate checkout` started, its standard input and output pipes ours.
-/// `env`: the child's environment (null: spendmcp's).
+/// `env`: the child's environment (null: spendmcp's). It is detached from
+/// spendmcp's process group (POSIX: a group of its own; Windows: outside
+/// spendmcp's job, where the job allows it), so that whatever ends
+/// spendmcp with its group (harness's /reload or quit) leaves the owner's
+/// window open; keygate's outcome is then in its log only.
 pub fn start(io: Io, program: []const u8, env: ?*const std.process.Environ.Map) !std.process.Child {
+    if (is_windows) {
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        return @import("winspawn.zig").spawnDetached(io, arena.allocator(), program, &.{"checkout"}, env);
+    }
     return std.process.spawn(io, .{
         .argv = &.{ program, "checkout" },
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .ignore,
         .environ_map = env,
-        .create_no_window = true,
+        .pgid = 0,
     });
 }
 
@@ -245,28 +254,6 @@ pub fn ownPid() u32 {
         else => @intCast(std.c.getpid()),
     };
 }
-
-/// Whether process `pid` is running (a pid reused since is taken for it).
-pub fn alive(pid: u32) bool {
-    if (pid == 0) return false;
-    if (is_windows) {
-        // PROCESS_QUERY_LIMITED_INFORMATION
-        const h = k32.OpenProcess(0x1000, .FALSE, pid) orelse return false;
-        defer std.os.windows.CloseHandle(h);
-        var code: u32 = 0;
-        if (!k32.GetExitCodeProcess(h, &code).toBool()) return true;
-        // STILL_ACTIVE
-        return code == 259;
-    }
-    if (pid > std.math.maxInt(std.posix.pid_t)) return false;
-    std.posix.kill(@intCast(pid), @fromBackingInt(0)) catch |e| return e == error.PermissionDenied;
-    return true;
-}
-
-const k32 = struct {
-    extern "kernel32" fn OpenProcess(access: u32, inherit: std.os.windows.BOOL, pid: u32) callconv(.winapi) ?std.os.windows.HANDLE;
-    extern "kernel32" fn GetExitCodeProcess(h: std.os.windows.HANDLE, code: *u32) callconv(.winapi) std.os.windows.BOOL;
-};
 
 // ---- tests ----
 
@@ -392,8 +379,6 @@ test "keygate_run_for_real_the_stand_in_records_its_input_and_answers" {
     var c2 = try start(t.io, standin, &env);
     const r = try finish(t.io, a, &c2, p.request, p.values);
     try t.expectEqualStrings("keygate's reason held a cookie's value; left out", r.refused);
-    try t.expect(!alive(0));
-    try t.expect(alive(ownPid()));
 }
 
 fn makeFifo(path: [:0]const u8) !void {
@@ -430,4 +415,31 @@ test "a_handover_that_is_a_link_or_a_pipe_is_refused_without_reading_through_it"
     try t.expect(p == .bad);
     try t.expect(std.mem.indexOf(u8, p.bad, "isn't a plain file") != null);
     try t.expect(gone(tmp.dir, "r00000007"));
+}
+
+extern "c" fn getpgid(pid: c_int) c_int;
+
+/// The process group of `pid` (0: this process's).
+fn pgidOf(pid: std.posix.pid_t) i64 {
+    return switch (builtin.os.tag) {
+        .linux => @as(isize, @bitCast(std.os.linux.getpgid(pid))),
+        .macos => getpgid(pid),
+        else => -1,
+    };
+}
+
+test "keygate_is_started_in_a_process_group_of_its_own_so_ending_spendmcps_ends_not_its_window" {
+    if (is_windows) return error.SkipZigTest;
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("STANDIN_KEYGATE_MS", "0");
+    var child = try start(t.io, standin, &env);
+    // it waits for its request meanwhile: a group of its own, it leading it
+    const pid = child.id.?;
+    try t.expectEqual(@as(i64, pid), pgidOf(pid));
+    try t.expect(pgidOf(pid) != pgidOf(0));
+    try t.expectEqual(Outcome.paid, try finish(t.io, a, &child, "{}", &.{}));
 }

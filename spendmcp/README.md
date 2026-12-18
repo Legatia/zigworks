@@ -102,13 +102,18 @@ no exchange rate.
 spendmcp [--state DIR] [--rules FILE] serve     serve MCP on stdin and stdout
 spendmcp [--state DIR] list [SINCE]             the requests and their status
 spendmcp [--state DIR] status ID [--json]       one request; --json prints
-                                                {"id","status","payee","domain","amount","currency"}
+                                                {"id","status","payee","domain","amount","currency","outside"}
+spendmcp [--rules FILE] checkout-status         whether keygate's checkout window is open
 spendmcp version
 ```
 
 Exit codes: 0 done, 1 failed or not found, 2 usage. `status` from another
-process says `open` while the spendmcp that started the checkout is
-running.
+process says `open` while the spendmcp server that started the checkout
+still serves. `checkout-status` runs the keygate the rules name
+(`keygate checkout status`) and prints `open` (exit 0) or `none` (exit 1,
+also when there is no keygate program to run); when keygate can't tell,
+or the rules file can't be read, it exits 3 with why on standard error.
+harness asks it before every call to a desktop-control tool.
 
 ## What the model sees
 
@@ -131,9 +136,15 @@ the cookies is built in one buffer, wiped once keygate has answered.
 - If spendmcp stops while a window is open (its input closed, or it was
   ended), it doesn't wait: keygate's window stays and its answer is
   lost, so the status is `unknown (see keygate's log)`. keygate's log has
-  the outcome.
+  the outcome. keygate is started detached from spendmcp's process group
+  (on Windows outside its job, where the job allows it: harness's does),
+  so ending spendmcp with its group, as harness's `/reload` and quit do,
+  leaves the window open.
 - `open` from another process (`spendmcp status`) is judged by whether
-  the spendmcp process that wrote the checkout is running.
+  the spendmcp server that wrote the checkout still serves: a server
+  holds a lock on `serve.lock` in the state folder for as long as it
+  runs (not its process id, which can be reused). One server per state
+  folder: a second `serve` there exits 1.
 
 ## Build
 

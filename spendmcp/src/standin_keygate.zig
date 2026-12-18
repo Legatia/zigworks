@@ -4,7 +4,9 @@
 //! set), waits STANDIN_KEYGATE_MS milliseconds (200 by default) and answers
 //! STANDIN_KEYGATE_ANSWER (by default {"ok":true,"outcome":"paid"}), with
 //! exit 1 when that answer starts {"ok":false. `checkout status` answers
-//! `none`; `version` says what it is.
+//! as STANDIN_KEYGATE_STATUS says: `none` (exit 1, the default), `open`
+//! (`open 4242`, exit 0), anything else an error (nothing on standard
+//! output, exit 1); `version` says what it is.
 const std = @import("std");
 const Io = std.Io;
 
@@ -18,7 +20,16 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (args.len == 3 and eql(args[1], "checkout") and eql(args[2], "status")) {
-        try out.writeStreamingAll(io, "none\n");
+        const st = init.environ_map.get("STANDIN_KEYGATE_STATUS") orelse "none";
+        if (eql(st, "open")) {
+            try out.writeStreamingAll(io, "open 4242\n");
+            return 0;
+        }
+        if (eql(st, "none")) {
+            try out.writeStreamingAll(io, "none\n");
+            return 1;
+        }
+        try Io.File.stderr().writeStreamingAll(io, "keygate: something went wrong\n");
         return 1;
     }
     if (args.len != 2 or !eql(args[1], "checkout")) {

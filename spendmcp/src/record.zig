@@ -119,8 +119,12 @@ pub const Checkout = struct { at: i64, refused: bool = false };
 pub const Diag = struct { line: usize = 0 };
 
 /// The requests in the record, in the order they were made. A line that
-/// isn't one of spendmcp's stops the reading with its number: an amount
-/// counted toward a budget is never guessed at.
+/// can't be read (not JSON, no time, event or id, an event this spendmcp
+/// doesn't know) is skipped: a crash can cut the last line short, and the
+/// next line added after it stands alone. A request's own line that can't
+/// be read, an event for a request the record doesn't have, and a request
+/// twice stop the reading with the line's number: an amount counted
+/// toward a budget is never guessed at.
 pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
     var out: std.ArrayList(Request) = .empty;
     var index: std.StringHashMapUnmanaged(usize) = .empty;
@@ -131,10 +135,14 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
         const l = std.mem.trim(u8, raw, " \t\r");
         if (l.len == 0) continue;
         errdefer diag.line = n;
-        const v = jv.parse(a, l) orelse return error.BadRecord;
-        const at = jv.int(jv.get(v, "at")) orelse return error.BadRecord;
-        const kind = std.meta.stringToEnum(Kind, jv.str(jv.get(v, "event")) orelse "") orelse return error.BadRecord;
-        const id = jv.str(jv.get(v, "id")) orelse return error.BadRecord;
+        const h = head(a, l) orelse {
+            if (std.mem.indexOf(u8, l, "\"event\":\"request\"") != null) return error.BadRecord;
+            continue;
+        };
+        const v = h.v;
+        const at = h.at;
+        const kind = h.kind;
+        const id = h.id;
         const s = struct {
             fn f(x: jv.Value, k: []const u8) []const u8 {
                 return jv.str(jv.get(x, k)) orelse "";
@@ -177,6 +185,17 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
         }
     }
     return out.items;
+}
+
+/// A line's JSON, time, event and id; null when it has not all of them.
+fn head(a: Allocator, l: []const u8) ?struct { v: jv.Value, at: i64, kind: Kind, id: []const u8 } {
+    const v = jv.parse(a, l) orelse return null;
+    return .{
+        .v = v,
+        .at = jv.int(jv.get(v, "at")) orelse return null,
+        .kind = std.meta.stringToEnum(Kind, jv.str(jv.get(v, "event")) orelse "") orelse return null,
+        .id = jv.str(jv.get(v, "id")) orelse return null,
+    };
 }
 
 pub fn find(reqs: []Request, id: []const u8) ?*Request {
@@ -360,9 +379,9 @@ test "a_line_that_isnt_spendmcps_stops_the_reading" {
     const first = "{\"at\":1,\"event\":\"request\",\"id\":\"r00000001\",\"payee\":\"S\",\"domain\":\"s.example\",\"amount\":\"1.00\",\"currency\":\"EUR\",\"reason\":\"x\",\"outside\":[]}\n";
     var d: Diag = .{};
     for ([_][]const u8{
-        first ++ "not json\n",
-        first ++ "{\"at\":2,\"event\":\"teleported\",\"id\":\"r00000001\"}\n",
-        first ++ "{\"event\":\"outcome\",\"id\":\"r00000001\",\"outcome\":\"paid\"}\n",
+        // a request's line that can't be read: its amount could count
+        first ++ "{\"at\":2,\"event\":\"request\",\"id\":\"r000\n",
+        first ++ "{\"event\":\"request\",\"id\":\"r00000002\"}\n",
         // an event for a request the record doesn't have
         first ++ "{\"at\":2,\"event\":\"outcome\",\"id\":\"r00000002\",\"outcome\":\"paid\"}\n",
         // a request twice
@@ -373,6 +392,42 @@ test "a_line_that_isnt_spendmcps_stops_the_reading" {
         try t.expectEqual(2, d.line);
     }
     try t.expectEqual(0, (try parse(a, "", &d)).len);
+}
+
+test "a_line_that_cant_be_read_and_isnt_a_requests_is_skipped" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first = "{\"at\":1,\"event\":\"request\",\"id\":\"r00000001\",\"payee\":\"S\",\"domain\":\"s.example\",\"amount\":\"1.00\",\"currency\":\"EUR\",\"reason\":\"x\",\"outside\":[]}\n";
+    var d: Diag = .{};
+    for ([_][]const u8{
+        first ++ "not json\n",
+        first ++ "{\"at\":2,\"event\":\"teleported\",\"id\":\"r00000001\"}\n",
+        first ++ "{\"event\":\"outcome\",\"id\":\"r00000001\",\"outcome\":\"paid\"}\n",
+    }) |odd| {
+        const reqs = try parse(a, odd, &d);
+        try t.expectEqual(1, reqs.len);
+        try t.expectEqual(Status.waiting, status(&reqs[0], {}, noOne));
+    }
+    // a crash cut the last line short; the next line written after it
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const path = try std.fs.path.join(a, &.{ dir, "record.jsonl" });
+    try append(t.io, path, first);
+    try append(t.io, path, "{\"at\":2,\"event\":\"checkout\",\"id\":\"r00000001\",\"card\":\"shop\",\"pid\":1}\n");
+    {
+        const f = try tmp.dir.openFile(t.io, "record.jsonl", .{ .mode = .read_write });
+        defer f.close(t.io);
+        const end = try f.length(t.io);
+        try f.writePositionalAll(t.io, "{\"at\":3,\"event\":\"outco", end);
+    }
+    const before = try load(a, t.io, path, &d);
+    try t.expectEqual(Kind.checkout, before[0].last);
+    try append(t.io, path, try line(a, .{ .at = 4, .event = .outcome, .id = "r00000001", .outcome = "closed" }));
+    const after = try load(a, t.io, path, &d);
+    try t.expectEqual(1, after.len);
+    try t.expectEqual(Status.closed, status(&after[0], {}, noOne));
 }
 
 test "lines_are_added_to_the_file_only_the_owner_reads" {

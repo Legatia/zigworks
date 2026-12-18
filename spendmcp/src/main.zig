@@ -11,13 +11,16 @@ const usage =
     \\usage: spendmcp [--state DIR] [--rules FILE] serve       serve MCP on stdin and stdout (what an agent starts)
     \\       spendmcp [--state DIR] list [SINCE]                 the requests and their status; SINCE: YYYY-MM-DD (UTC)
     \\       spendmcp [--state DIR] status ID [--json]           one request's status
+    \\       spendmcp [--rules FILE] checkout-status             whether keygate's checkout window is open:
+    \\                                                           open (exit 0), none (exit 1), else exit 3
     \\       spendmcp version
     \\
     \\The state folder holds record.jsonl and handover/; it is --state, else
     \\SPENDMCP_STATE, else the folder spendmcp runs in. The rules file is
     \\--rules, else SPENDMCP_RULES, else spend.ini in the state folder.
     \\spendmcp holds no card: keygate does, and opens the checkout window.
-    \\Exit codes: 0 done, 1 failed or not found, 2 usage.
+    \\Exit codes: 0 done, 1 failed or not found, 2 usage; checkout-status
+    \\as above (3: keygate could not tell).
     \\
 ;
 
@@ -60,7 +63,23 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (eql(cmd, "serve")) {
         if (words.len != 1 or json) return fail(io, usage, 2);
-        try server.serve(&s);
+        server.serve(&s) catch |e| switch (e) {
+            error.AnotherServer => return fail(io, try std.fmt.allocPrint(a, "spendmcp: another spendmcp serves {s} (it holds serve.lock); one server per state folder\n", .{dir}), 1),
+            else => return e,
+        };
+        return 0;
+    }
+    if (eql(cmd, "checkout-status")) {
+        if (words.len != 1 or json) return fail(io, usage, 2);
+        const st = try server.checkoutStatus(&s, a);
+        switch (st.window) {
+            .open => try out(io, "open\n"),
+            .none => {
+                try out(io, "none\n");
+                return 1;
+            },
+            .unknown => return fail(io, try std.fmt.allocPrint(a, "spendmcp: {s}\n", .{st.why}), 3),
+        }
         return 0;
     }
     if (eql(cmd, "status")) {
@@ -81,7 +100,7 @@ pub fn main(init: std.process.Init) !u8 {
         const v = jv.parse(a, res.text) orelse return show(io, a, res);
         const rows = jv.arr(jv.get(v, "requests")) orelse &.{};
         if (rows.len == 0) try out(io, "No requests.\n");
-        for (rows) |r| try out(io, try std.fmt.allocPrint(a, "{s}  {s}  {s}", .{ str(r, "at"), str(r, "id"), try statusLine(a, r) }));
+        for (rows) |r| try out(io, try std.fmt.allocPrint(a, "{s}  {s}  {s}", .{ try plain(a, str(r, "at")), try plain(a, str(r, "id")), try statusLine(a, r) }));
         return 0;
     }
     return fail(io, usage, 2);
@@ -97,10 +116,30 @@ fn str(v: jv.Value, k: []const u8) []const u8 {
     return jv.str(jv.get(v, k)) orelse "";
 }
 
-/// "paid: 42.50 EUR to Shop (shop.example)"
+/// "paid: 42.50 EUR to Shop (shop.example)", each part `plain`.
 fn statusLine(a: std.mem.Allocator, v: jv.Value) ![]const u8 {
-    const why = str(v, "why");
-    return std.fmt.allocPrint(a, "{s}: {s} {s} to {s} ({s}){s}{s}\n", .{ str(v, "status"), str(v, "amount"), str(v, "currency"), str(v, "payee"), str(v, "domain"), if (why.len > 0) ": " else "", why });
+    const why = try plain(a, str(v, "why"));
+    return std.fmt.allocPrint(a, "{s}: {s} {s} to {s} ({s}){s}{s}\n", .{ try plain(a, str(v, "status")), try plain(a, str(v, "amount")), try plain(a, str(v, "currency")), try plain(a, str(v, "payee")), try plain(a, str(v, "domain")), if (why.len > 0) ": " else "", why });
+}
+
+/// Text the model chose (a payee, a reason) as a terminal shows it safely:
+/// control characters (C0, DEL, and C1 as UTF-8) become spaces, so none
+/// can move the cursor, clear the screen or set a title.
+fn plain(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const outb = try a.alloc(u8, text.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c < 0x20 or c == 0x7f) {
+            outb[n] = ' ';
+        } else if (c == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9f) {
+            outb[n] = ' ';
+            i += 1;
+        } else outb[n] = c;
+        n += 1;
+    }
+    return outb[0..n];
 }
 
 fn show(io: Io, a: std.mem.Allocator, res: server.Result) !u8 {
@@ -121,6 +160,25 @@ fn out(io: Io, s: []const u8) !void {
 fn fail(io: Io, msg: []const u8, code: u8) u8 {
     Io.File.stderr().writeStreamingAll(io, msg) catch {};
     return code;
+}
+
+test "the cli says model-chosen text without control characters" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var obj: std.json.ObjectMap = .empty;
+    try obj.put(a, "status", .{ .string = "refused" });
+    try obj.put(a, "amount", .{ .string = "42.00" });
+    try obj.put(a, "currency", .{ .string = "EUR" });
+    try obj.put(a, "payee", .{ .string = "Shop\x1b]0;title\x07\x1b[2J\r\nfake line\u{9b}31m" });
+    try obj.put(a, "domain", .{ .string = "shop.example" });
+    try obj.put(a, "why", .{ .string = "no\x08\x7f" });
+    const l = try statusLine(a, .{ .object = obj });
+    // one line, its newline the only control character
+    try std.testing.expect(l[l.len - 1] == '\n');
+    for (l[0 .. l.len - 1]) |c| try std.testing.expect(c >= 0x20 and c != 0x7f);
+    try std.testing.expect(std.mem.indexOf(u8, l, "\u{9b}") == null);
+    try std.testing.expect(std.mem.indexOf(u8, l, "Shop") != null and std.mem.indexOf(u8, l, "fake line") != null);
 }
 
 test {

@@ -152,8 +152,9 @@ pub const Server = struct {
         try record.append(s.io, try s.recordPath(a), try record.line(a, e));
     }
 
-    /// Whether this process waits for keygate's answer for `r`, or another
-    /// spendmcp that wrote its checkout line is still running.
+    /// Whether this process waits for keygate's answer for `r`, or the
+    /// spendmcp server that wrote its checkout line still serves: it holds
+    /// serve.lock (process ids are reused; a lock goes with its process).
     fn waitingFor(s: *Server, r: *const record.Request) bool {
         const pid = r.pid orelse return false;
         if (pid == keygate.ownPid()) {
@@ -161,7 +162,9 @@ pub const Server = struct {
             defer s.lock.unlock(s.io);
             return s.waiting.contains(r.id);
         }
-        return keygate.alive(pid);
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        return (serving(s.io, arena.allocator(), s.state) catch return false) == pid;
     }
 
     pub fn statusOf(s: *Server, r: *const record.Request) record.Status {
@@ -417,7 +420,9 @@ const Waiter = struct {
     }
 };
 
-/// The six fields `spendmcp status ID --json` prints (harness reads them).
+/// The seven fields `spendmcp status ID --json` prints (harness reads
+/// them, and shows the amount, payee and the rules it is outside when it
+/// asks the owner about spend_checkout).
 pub fn statusJson(s: *Server, a: Allocator, id: []const u8) !Result {
     const r = switch (s.find(a, id)) {
         .ok => |x| x,
@@ -430,7 +435,91 @@ pub fn statusJson(s: *Server, a: Allocator, id: []const u8) !Result {
         .domain = r.domain,
         .amount = r.amount,
         .currency = r.currency,
+        .outside = r.outside,
     }, .{}) };
+}
+
+// ---- serve.lock: which spendmcp serves a state folder ----
+
+/// serve.lock in `state`, made or taken over, its exclusive lock held for
+/// as long as the file stays open (the server's life: the system lets go
+/// of it when the process ends, however it ends), with `pid` in it after
+/// its first byte (the one Windows locks). Null: another server holds it.
+pub fn lockServe(io: Io, a: Allocator, state: []const u8, pid: u32) !?Io.File {
+    const path = try std.fs.path.join(a, &.{ state, "serve.lock" });
+    const f = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .read = true, .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
+    var tries: u32 = 0;
+    while (!(f.tryLock(io, .exclusive) catch |e| {
+        f.close(io);
+        return e;
+    })) : (tries += 1) {
+        // a `spendmcp status` looks with a shared lock, for a moment
+        if (tries >= 10) {
+            f.close(io);
+            return null;
+        }
+        io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    errdefer f.close(io);
+    var b: [16]u8 = undefined;
+    try f.setLength(io, 0);
+    try f.writePositionalAll(io, std.fmt.bufPrint(&b, "\n{d}\n", .{pid}) catch unreachable, 0);
+    return f;
+}
+
+/// The process id of the spendmcp server that holds serve.lock in
+/// `state`; null: none does (0: one does, its id unreadable).
+pub fn serving(io: Io, a: Allocator, state: []const u8) !?u32 {
+    const path = try std.fs.path.join(a, &.{ state, "serve.lock" });
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    defer f.close(io);
+    if (try f.tryLock(io, .shared)) {
+        f.unlock(io);
+        return null;
+    }
+    var b: [24]u8 = undefined;
+    const n = f.readPositionalAll(io, &b, 1) catch 0;
+    return std.fmt.parseInt(u32, std.mem.trim(u8, b[0..n], " \r\n"), 10) catch 0;
+}
+
+// ---- checkout-status: whether keygate's window is open ----
+
+pub const Window = enum { open, none, unknown };
+
+/// keygate's answer to `checkout status`, the keygate the rules name
+/// (`keygate =`, else keygate on PATH): `open` (it says so), `none` (it
+/// says so, or there is no keygate program to run), else `unknown` with
+/// why. A rules file that is there but can't be read is `unknown`: which
+/// keygate is not known.
+pub fn checkoutStatus(s: *Server, a: Allocator) !struct { window: Window, why: []const u8 = "" } {
+    var d: rules.Diag = .{};
+    const program = if (rules.load(a, s.io, s.rules_path, &d)) |r| r.keygate else |e| blk: {
+        if (e == error.BadRules and std.mem.startsWith(u8, d.what, "no rules file")) break :blk "keygate";
+        return .{ .window = .unknown, .why = try std.fmt.allocPrint(a, "the rules file {s} can't be read ({s}{s}{s}), so which keygate is not known", .{ s.rules_path, @errorName(e), if (d.what.len > 0) ": " else "", d.what }) };
+    };
+    const r = std.process.run(a, s.io, .{
+        .argv = &.{ program, "checkout", "status" },
+        .environ_map = s.env,
+        .stdout_limit = .limited(1 << 10),
+        .stderr_limit = .limited(1 << 10),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } },
+        .create_no_window = true,
+    }) catch |e| switch (e) {
+        error.FileNotFound => return .{ .window = .none },
+        else => return .{ .window = .unknown, .why = try std.fmt.allocPrint(a, "keygate checkout status ({s}) could not be run: {s}", .{ program, @errorName(e) }) },
+    };
+    const said = std.mem.trim(u8, r.stdout, " \t\r\n");
+    switch (r.term) {
+        .exited => |code| {
+            if (code == 0 and (std.mem.eql(u8, said, "open") or std.mem.startsWith(u8, said, "open "))) return .{ .window = .open };
+            if (code == 1 and std.mem.eql(u8, said, "none")) return .{ .window = .none };
+            return .{ .window = .unknown, .why = try std.fmt.allocPrint(a, "keygate checkout status ({s}) ended with {d} and said \"{s}\"", .{ program, code, try cut(a, said, 60) }) };
+        },
+        else => return .{ .window = .unknown, .why = try std.fmt.allocPrint(a, "keygate checkout status ({s}) did not end normally", .{program}) },
+    }
 }
 
 pub fn serve(s: *Server) !void {
@@ -444,6 +533,9 @@ pub fn serve(s: *Server) !void {
             dd.setPermissions(s.io, .fromMode(0o700)) catch {};
         } else |_| {};
     } else |_| {}
+    // one server per state folder; held until this process ends
+    const held = try lockServeWaiting(s);
+    defer held.close(s.io);
     const buf = try s.gpa.alloc(u8, 1 << 20);
     defer s.gpa.free(buf);
     var r = Io.File.stdin().reader(s.io, buf);
@@ -456,6 +548,19 @@ pub fn serve(s: *Server) !void {
     // waiter uses is freed; the request's status reads unknown (see
     // keygate's log).
     if (s.pending() > 0) std.process.exit(0);
+}
+
+/// serve.lock, waited for up to 5 s (a server being ended lets go of it
+/// as it ends); error.AnotherServer when another keeps it.
+fn lockServeWaiting(s: *Server) !Io.File {
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    Io.Dir.cwd().createDirPath(s.io, s.state) catch {};
+    var waited: u32 = 0;
+    while (true) : (waited += 1) {
+        if (try lockServe(s.io, arena.allocator(), s.state, keygate.ownPid())) |f| return f;
+        if (waited >= 25) return error.AnotherServer;
+    }
 }
 
 fn eql(x: []const u8, y: []const u8) bool {
@@ -529,7 +634,7 @@ const reads = "\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}";
 const id_prop = "\"id\":{\"type\":\"string\",\"description\":\"The request's id from spend_request: r and 8 hex digits\"}";
 
 const tools_json = "{\"tools\":[" ++
-    tool("spend_request", "Records a purchase to make: the shop's name and domain, the amount and currency, and what it is for. Answers the request's id and which of the owner's rules it is outside, if any (not on your payees list, over your budget per payment, over your monthly budget). Being outside a rule doesn't block it: the owner decides in the checkout window. Changes only spendmcp's record; pays nothing.", "{\"type\":\"object\",\"properties\":{" ++
+    tool("spend_request", "Records a purchase to make: the shop's name and domain, the amount and currency, and what it is for. Answers the request's id and which of the owner's rules it is outside, if any (not on your payees list, over your budget per payment, over your monthly budget). Being outside a rule doesn't block it: the owner is asked before the checkout window opens, and harness's question names the amount, the payee and those rules. Changes only spendmcp's record; pays nothing.", "{\"type\":\"object\",\"properties\":{" ++
         "\"payee\":{\"type\":\"string\",\"description\":\"The shop's name\"}," ++
         "\"domain\":{\"type\":\"string\",\"description\":\"The shop's domain, like shop.example\"}," ++
         "\"amount\":{\"type\":\"string\",\"description\":\"The total as a decimal, like 42.50; at most the currency's decimals (none for JPY)\"}," ++
@@ -538,7 +643,7 @@ const tools_json = "{\"tools\":[" ++
         "\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"What is in the cart\"}," ++
         "\"reference\":{\"type\":\"string\",\"description\":\"An order or cart number, if the shop gave one\"}" ++
         "},\"required\":[\"payee\",\"domain\",\"amount\",\"currency\",\"reason\"]}", reads) ++ "," ++
-    tool("spend_checkout", "Opens keygate's checkout window on this computer for request id at url, the shop's checkout page (https, on the request's domain). keygate checks the card's limits and fills the card on the shop's page; the owner compares the total, presses the shop's Pay button and answers the bank's check. Nothing is paid without the owner. Cookies handed over for the request are passed to the window, and their file is deleted. Answers opened at once; spend_status tells the outcome. One window at a time.", "{\"type\":\"object\",\"properties\":{" ++ id_prop ++ ",\"url\":{\"type\":\"string\",\"description\":\"The shop's checkout page, https\"}},\"required\":[\"id\",\"url\"]}", "\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}") ++ "," ++
+    tool("spend_checkout", "Opens keygate's checkout window on this computer for request id at url, the shop's checkout page (https, on the request's domain). The owner is asked first (harness's question names the amount, the payee and the rules the request is outside). keygate checks the card's limits and fills the card on the shop's page; the owner compares the total, presses the shop's Pay button and answers the bank's check. Nothing is paid without the owner. Cookies handed over for the request are passed to the window, and their file is deleted. Answers opened at once; spend_status tells the outcome. One window at a time.", "{\"type\":\"object\",\"properties\":{" ++ id_prop ++ ",\"url\":{\"type\":\"string\",\"description\":\"The shop's checkout page, https\"}},\"required\":[\"id\",\"url\"]}", "\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}") ++ "," ++
     tool("spend_status", "A request's status: waiting (no checkout yet), open (its checkout window is open), paid (the owner pressed Pay and the page left the checkout; not a receipt), closed (the window closed otherwise), refused (keygate refused it, with why), or unknown (see keygate's log) when spendmcp stopped while the window was open. With the payee, domain, amount and the card's name.", "{\"type\":\"object\",\"properties\":{" ++ id_prop ++ "},\"required\":[\"id\"]}", reads) ++ "," ++
     tool("spend_list", "The requests in the record, oldest first (the latest 200), each with its status, payee, domain, amount and time.", "{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"string\",\"description\":\"Only requests made on this day (UTC) or later: YYYY-MM-DD\"}}}", reads) ++
     "]}";
@@ -802,9 +907,81 @@ test "a_checkout_left_without_an_outcome_after_a_restart_is_unknown" {
     const path = try std.fs.path.join(a, &.{ t.dir, "record.jsonl" });
     try record.append(tt.io, path, try record.line(a, .{ .at = 1, .event = .checkout, .id = id, .card = "shop", .pid = 0 }));
     try tt.expectEqualStrings("unknown (see keygate's log)", try t.status(id));
-    // the CLI's --json: the six fields
+    // the CLI's --json: the seven fields, the rules it is outside among them
     const j = try statusJson(&t.s, a, id);
     const v = jv.parse(a, j.text).?;
-    try tt.expectEqual(6, v.object.count());
-    for ([_][]const u8{ "id", "status", "payee", "domain", "amount", "currency" }) |k| try tt.expect(jv.get(v, k) != null);
+    try tt.expectEqual(7, v.object.count());
+    for ([_][]const u8{ "id", "status", "payee", "domain", "amount", "currency", "outside" }) |k| try tt.expect(jv.get(v, k) != null);
+    try tt.expectEqual(0, jv.arr(jv.get(v, "outside")).?.len);
+}
+
+test "status_json_names_the_rules_a_request_is_outside" {
+    var t: T = undefined;
+    try t.init("card = shop\npayees = other.example\nbudget_per_payment = 10 EUR\n");
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const id = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    const v = jv.parse(a, (try statusJson(&t.s, a, id)).text).?;
+    const out = jv.arr(jv.get(v, "outside")).?;
+    try tt.expectEqual(2, out.len);
+    try tt.expectEqualStrings("not on your payees list", jv.str(out[0]).?);
+    try tt.expectEqualStrings("over your budget per payment", jv.str(out[1]).?);
+}
+
+test "a_checkout_line_of_another_spendmcp_whose_pid_is_running_but_no_server_holds_serve_lock_is_unknown" {
+    var t: T = undefined;
+    try t.init("card = shop\n");
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const id = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    // pid 1 is always running (a process id reused since, as far as spendmcp can tell)
+    const path = try std.fs.path.join(a, &.{ t.dir, "record.jsonl" });
+    try record.append(tt.io, path, try record.line(a, .{ .at = 1, .event = .checkout, .id = id, .card = "shop", .pid = 1 }));
+    try tt.expectEqualStrings("unknown (see keygate's log)", try t.status(id));
+}
+
+
+test "a_checkout_line_of_another_spendmcp_is_open_while_that_server_holds_serve_lock" {
+    var t: T = undefined;
+    try t.init("card = shop\n");
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const id = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    const path = try std.fs.path.join(a, &.{ t.dir, "record.jsonl" });
+    try record.append(tt.io, path, try record.line(a, .{ .at = 1, .event = .checkout, .id = id, .card = "shop", .pid = 4242 }));
+    // a server (here the test, as spendmcp 4242 would) holding serve.lock
+    var held = (try lockServe(tt.io, a, t.dir, 4242)).?;
+    try tt.expectEqualStrings("open", try t.status(id));
+    // a second server on the same state folder can't take it
+    try tt.expectEqual(null, try lockServe(tt.io, a, t.dir, 4343));
+    // another server holds it: not the one that wrote the line
+    held.close(tt.io);
+    var other = (try lockServe(tt.io, a, t.dir, 4343)).?;
+    try tt.expectEqualStrings("unknown (see keygate's log)", try t.status(id));
+    other.close(tt.io);
+    try tt.expectEqualStrings("unknown (see keygate's log)", try t.status(id));
+}
+
+test "checkout_status_asks_the_configured_keygate_only_none_or_no_keygate_is_none" {
+    const standin = @import("test_options").standin;
+    var t: T = undefined;
+    const text = try std.fmt.allocPrint(tt.allocator, "card = shop\nkeygate = {s}\n", .{standin});
+    defer tt.allocator.free(text);
+    try t.init(text);
+    defer t.deinit();
+    const a = t.arena.allocator();
+    try tt.expectEqual(Window.none, (try checkoutStatus(&t.s, a)).window);
+    try t.env.put("STANDIN_KEYGATE_STATUS", "open");
+    try tt.expectEqual(Window.open, (try checkoutStatus(&t.s, a)).window);
+    // anything else: it can't be told
+    try t.env.put("STANDIN_KEYGATE_STATUS", "broken");
+    const b = try checkoutStatus(&t.s, a);
+    try tt.expectEqual(Window.unknown, b.window);
+    try expectIn(b.why, "keygate checkout status");
+    // no keygate program at all: no window can be open through it
+    try t.tmp.dir.writeFile(tt.io, .{ .sub_path = "spend.ini", .data = "card = shop\nkeygate = /no/such/keygate\n" });
+    try tt.expectEqual(Window.none, (try checkoutStatus(&t.s, a)).window);
+    // a rules file that can't be read: it can't be told which keygate
+    try t.tmp.dir.writeFile(tt.io, .{ .sub_path = "spend.ini", .data = "card = shop\nbogus line\n" });
+    try tt.expectEqual(Window.unknown, (try checkoutStatus(&t.s, a)).window);
 }
