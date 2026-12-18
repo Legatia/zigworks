@@ -19,7 +19,8 @@
 //! --phone PORT ...` is the try page's visitor or Twilio's side of a call
 //! (see `phone` below).
 //! Copied to `tesseract`, `headsight` or `pdftoppm`, it is that program's
-//! stand-in for reading pictures (see `ocr` below).
+//! stand-in for reading pictures (see `ocr` below); copied to `keygate`
+//! or `spendmcp`, theirs for purchases (see `spend` below).
 const std = @import("std");
 const fake = @import("fake.zig");
 const fake_mcp = @import("fake_mcp.zig");
@@ -100,6 +101,8 @@ pub fn main(init: std.process.Init) u8 {
     var port: u16 = 0;
     // by the name it was copied to: tesseract, headsight, pdftoppm (see `ocr` below)
     if (args.len >= 1) if (ocr(io, init.arena.allocator(), args, init.environ_map)) |code| return code;
+    // by the name it was copied to: keygate, spendmcp (see `spend` below)
+    if (args.len >= 1) if (spend(io, init.arena.allocator(), args)) |code| return code;
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--ignore-config")) return ytdlp(io, init.arena.allocator(), args, init.environ_map);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--config-ignore")) return gallerydl(io, init.arena.allocator(), args);
     // a sound player's stand-in: it makes no sound (see `player` below)
@@ -278,6 +281,48 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
     const ns: u128 = @intCast(std.Io.Clock.real.now(io).nanoseconds);
     const path = try std.fmt.allocPrint(a, "{s}{c}{d:0>24}-{s}", .{ dir, std.fs.path.sep, ns, event });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.allocPrint(a, "{s} {s}\n", .{ event, what }) });
+}
+
+/// The stand-ins for keygate and spendmcp, by the name this file was
+/// copied to (null: neither). `keygate checkout status` prints `open 4242`
+/// (exit 0) when a file `checkout-open` is beside it, else `none` (exit
+/// 1). `spendmcp [--state DIR] status ID --json` prints the file
+/// `status/ID.json` of DIR, else of the folder it runs in (exit 0), or
+/// exits 1 when there is none; it notes its arguments in `spendmcp-args`
+/// there.
+fn spend(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
+    const base = std.fs.path.basename(args[0]);
+    const out = std.Io.File.stdout();
+    const eql = std.mem.eql;
+    if (std.ascii.startsWithIgnoreCase(base, "keygate")) {
+        if (!(args.len == 3 and eql(u8, args[1], "checkout") and eql(u8, args[2], "status"))) return 2;
+        const beside = std.fs.path.join(a, &.{ std.fs.path.dirname(args[0]) orelse ".", "checkout-open" }) catch return 2;
+        if (std.Io.Dir.cwd().statFile(io, beside, .{})) |_| {
+            out.writeStreamingAll(io, "open 4242\n") catch return 2;
+            return 0;
+        } else |_| {
+            out.writeStreamingAll(io, "none\n") catch return 2;
+            return 1;
+        }
+    }
+    if (!std.ascii.startsWithIgnoreCase(base, "spendmcp")) return null;
+    var state: []const u8 = ".";
+    var i: usize = 1;
+    if (args.len > 2 and eql(u8, args[1], "--state")) {
+        state = args[2];
+        i = 3;
+    }
+    var noted: std.ArrayList(u8) = .empty;
+    for (args[1..]) |x| noted.print(a, "{s}\n", .{x}) catch return 2;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = std.fs.path.join(a, &.{ state, "spendmcp-args" }) catch return 2, .data = noted.items }) catch {};
+    if (!(args.len == i + 3 and eql(u8, args[i], "status") and eql(u8, args[i + 2], "--json"))) return 2;
+    const name = std.fmt.allocPrint(a, "{s}.json", .{args[i + 1]}) catch return 2;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, std.fs.path.join(a, &.{ state, "status", name }) catch return 2, a, .limited(1 << 16)) catch {
+        std.Io.File.stderr().writeStreamingAll(io, "spendmcp: no request with that id\n") catch {};
+        return 1;
+    };
+    out.writeStreamingAll(io, text) catch return 2;
+    return 0;
 }
 
 /// The stand-in for the programs that read pictures, by the name this

@@ -351,10 +351,12 @@ fn tidy(a: Allocator, raw: []const u8) Error![]const u8 {
 /// stored secret: where it stood in the first is not known.
 pub const second_said = "[the text is left out: read a second way, the picture holds a stored secret]";
 
-/// The picture at `path` read and searched for the stored secrets. Where
-/// the program has a second way of reading (headsight) and the first
-/// showed no secret, the second is searched too: two readings miss less
-/// than one. null: the program did not read it.
+/// The picture at `path` read and searched for the stored secrets and for
+/// a card number. Where the program has a second way of reading
+/// (headsight) and the first showed no stored secret, the second is
+/// searched too: two readings miss less than one. (Only where secrets are
+/// stored: a card number alone doesn't make every picture read twice.)
+/// null: the program did not read it.
 pub fn readChecked(a: Allocator, r: Run, secrets: []const scrub.Secret, path: []const u8) error{OutOfMemory}!?Checked {
     const text = read(a, r, path) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
     const first = check(a, secrets, text) catch return error.OutOfMemory;
@@ -363,7 +365,7 @@ pub fn readChecked(a: Allocator, r: Run, secrets: []const scrub.Secret, path: []
     again.accurate = true;
     const second = read(a, again, path) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else first;
     const c2 = check(a, secrets, second) catch return error.OutOfMemory;
-    return if (c2.found) .{ .text = second_said, .found = true } else first;
+    return if (c2.found) .{ .text = second_said, .found = true, .card = first.card or c2.card } else first;
 }
 
 // ---- a stored secret in read text ----
@@ -414,11 +416,125 @@ pub const Checked = struct {
     text: []const u8,
     /// Whether a stored secret was found, either way.
     found: bool = false,
+    /// Whether a card number was found (`hasCard`): its line is left out.
+    card: bool = false,
+
+    /// What it holds, for a note: "a stored secret", "a card number" or
+    /// both.
+    pub fn held(c: Checked) []const u8 {
+        if (c.found and c.card) return "a stored secret and a card number";
+        return if (c.card) "a card number" else "a stored secret";
+    }
 };
 
+// ---- a card number in read text ----
+
+/// What stands for a line that holds a card number.
+pub const card_line = "[a line left out: it holds a card number]";
+
+/// The most digits of a card number, and the fewest.
+const card_max = 19;
+const card_min = 13;
+
+/// Whether `digits` pass the Luhn check (a card number's last digit).
+fn luhn(digits: []const u8) bool {
+    var sum: u32 = 0;
+    var i: usize = digits.len;
+    var double = false;
+    while (i > 0) {
+        i -= 1;
+        var d: u32 = digits[i] - '0';
+        if (double) {
+            d *= 2;
+            if (d > 9) d -= 9;
+        }
+        sum += d;
+        double = !double;
+    }
+    return sum % 10 == 0;
+}
+
+/// Where the first card number in `text` stands: a run of 13 to 19 digits
+/// in groups, with one or two spaces or dashes between groups, that
+/// passes the Luhn check. It starts and ends at a group's edge, so
+/// "4242 4242 4242 4242 12/34" holds one (the expiry is a group of its
+/// own); a run of digits with no space in it counts only whole.
+fn findCard(text: []const u8) ?[2]usize {
+    var i: usize = 0;
+    while (i < text.len) {
+        if (!std.ascii.isDigit(text[i])) {
+            i += 1;
+            continue;
+        }
+        // the groups of this run so far, the last `card_max` of them
+        // (each has a digit at least, so no window holds more)
+        var from: [card_max]usize = undefined;
+        var to: [card_max]usize = undefined;
+        var n: usize = 0;
+        var j = i;
+        while (true) {
+            const g = j;
+            while (j < text.len and std.ascii.isDigit(text[j])) j += 1;
+            if (n == card_max) {
+                std.mem.copyForwards(usize, from[0 .. card_max - 1], from[1..]);
+                std.mem.copyForwards(usize, to[0 .. card_max - 1], to[1..]);
+                n -= 1;
+            }
+            from[n] = g;
+            to[n] = j;
+            n += 1;
+            // the windows that end with this group
+            var digits: [card_max]u8 = undefined;
+            var count: usize = 0;
+            var k = n;
+            while (k > 0) {
+                k -= 1;
+                const len = to[k] - from[k];
+                if (count + len > card_max) break;
+                std.mem.copyBackwards(u8, digits[len .. count + len], digits[0..count]);
+                @memcpy(digits[0..len], text[from[k]..to[k]]);
+                count += len;
+                if (count >= card_min and luhn(digits[0..count])) return .{ from[k], to[n - 1] };
+            }
+            // one or two spaces or dashes, then a digit: the run goes on
+            var s = j;
+            while (s < text.len and s - j < 2 and (text[s] == ' ' or text[s] == '-')) s += 1;
+            if (s == j or s >= text.len or !std.ascii.isDigit(text[s])) break;
+            j = s;
+        }
+        i = j;
+    }
+    return null;
+}
+
+/// Whether `text` holds a card number (see `findCard`).
+pub fn hasCard(text: []const u8) bool {
+    return findCard(text) != null;
+}
+
+/// `text` with each line that holds a card number left out; null: none.
+fn cutCards(a: Allocator, text: []const u8) !?[]const u8 {
+    if (findCard(text) == null) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (it.next()) |ln| {
+        if (!first) try out.append(a, '\n');
+        first = false;
+        try out.appendSlice(a, if (findCard(ln) != null) card_line else ln);
+    }
+    return out.items;
+}
+
 /// `text` (read from a picture) searched for the stored secrets: as
-/// written (scrub.zig's forms), then folded.
+/// written (scrub.zig's forms), then folded; and for a card number.
 pub fn check(a: Allocator, secrets: []const scrub.Secret, text: []const u8) !Checked {
+    const c = try checkSecrets(a, secrets, text);
+    const cut = (try cutCards(a, c.text)) orelse return c;
+    return .{ .text = cut, .found = c.found, .card = true };
+}
+
+fn checkSecrets(a: Allocator, secrets: []const scrub.Secret, text: []const u8) !Checked {
     if (secrets.len == 0 or text.len == 0) return .{ .text = text };
     var s = try scrub.Scrubber.init(a, secrets);
     const masked = try s.scrubAlloc(a, text);
@@ -638,6 +754,32 @@ test "a_stored_secret_is_found_in_read_text_as_written_and_as_recognition_misrea
     // look-alikes fold together, other letters only by case
     try t.expectEqualStrings(try fold(a, "O0 l1I| S5 B8 Z2"), try fold(a, "oo ll ll ss bb zz"));
     try t.expect(!std.mem.eql(u8, try fold(a, "abcdefgh"), try fold(a, "abcdefgx")));
+}
+
+test "a_card_number_in_read_text_is_found_by_its_check_digit" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // Stripe's test number, as a form shows it, with spaces, dashes, none,
+    // and the expiry after it
+    for ([_][]const u8{ "4242 4242 4242 4242", "4242-4242-4242-4242", "4242424242424242", "Card 4242 4242 4242 4242 12/34", "4242  4242 4242 4242 12 34", "no. 4242 4242 4242 4242 34" }) |line| {
+        try t.expect(hasCard(line));
+        const got = try check(a, &.{}, try std.fmt.allocPrint(a, "Pay\n{s}\nTotal 42.00", .{line}));
+        try t.expect(got.card);
+        try t.expect(!got.found);
+        try t.expectEqualStrings("Pay\n" ++ card_line ++ "\nTotal 42.00", got.text);
+    }
+    // check digit wrong, too short, too long, or cut by a letter: passes
+    for ([_][]const u8{ "1234 5678 9012 3456", "4242 4242 4242 4241", "4242 4242 424", "42424242424242424242", "4242 4242 x 4242 4242", "Order 2026-12-18 14:03", "+48 600 123 456" }) |line| {
+        try t.expect(!hasCard(line));
+        const got = try check(a, &.{}, line);
+        try t.expect(!got.card);
+        try t.expectEqualStrings(line, got.text);
+    }
+    // with a stored secret on another line: both found
+    const both = try check(a, &.{.{ .name = "bank", .value = "Zx0lI5-Qb81OsS2k" }}, "key Zx0lI5-Qb81OsS2k\n4242 4242 4242 4242");
+    try t.expect(both.found and both.card);
+    try t.expectEqualStrings("key [secret:bank]\n" ++ card_line, both.text);
 }
 
 /// What Windows PowerShell runs to draw the picture the next test reads.

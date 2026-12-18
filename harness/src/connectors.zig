@@ -35,6 +35,9 @@ pub const Entry = struct {
     token_help: []const u8 = "",
     /// mcp.ini's `reads =` for it ("": none written).
     reads: []const u8 = "",
+    /// mcp.ini's `money =`: its tools that move money, asked every time
+    /// ("": none written).
+    money: []const u8 = "",
     /// A service that takes no registration: where the owner's own client
     /// is made (`client_help =`), and the stored secret holding its secret
     /// (`client_secret =`; "": a client with no secret, PKCE only). Both
@@ -62,7 +65,7 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
             try out.append(arena, .{ .name = l.section });
         }
         const e = &out.items[out.items.len - 1];
-        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
+        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "money", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
         if (std.mem.eql(u8, l.key, "sign_in")) {
             e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig;
             continue;
@@ -155,6 +158,7 @@ pub fn section(a: std.mem.Allocator, e: Entry, client_id: []const u8, from: []co
     if (e.sign_in_params.len > 0) try out.print(a, "sign_in_params = {s}\n", .{e.sign_in_params});
     if (e.redirect_port.len > 0) try out.print(a, "redirect_port = {s}\n", .{e.redirect_port});
     if (e.reads.len > 0) try out.print(a, "reads = {s}\n", .{e.reads});
+    if (e.money.len > 0) try out.print(a, "money = {s}\n", .{e.money});
     return out.items;
 }
 
@@ -285,6 +289,15 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     try t.expectEqualStrings("hints", desk.reads);
     // no service that moves money: harness's money work waits
     for ([_][]const u8{ "stripe", "paypal", "square" }) |n| try t.expect(find(entries, n) == null);
+    // spendmcp: a program here; its checkout is a money tool, the rest reads
+    const spend = find(entries, "spendmcp").?;
+    try t.expectEqualStrings("spendmcp serve", spend.command);
+    try t.expectEqual(SignIn.none, spend.sign_in);
+    const sc = (try mcp.parseConfig(a, try section(a, spend, "", "from harness's directory")))[0];
+    try t.expectEqual(1, sc.money.len);
+    try t.expectEqualStrings("spend_checkout", sc.money[0]);
+    for ([_][]const u8{ "spend_request", "spend_status", "spend_list" }) |n| try t.expect(mcp.isRead(sc, .{ .server = "spendmcp", .name = n, .description = "", .schema_json = "{}" }));
+    try t.expect(!mcp.isRead(sc, .{ .server = "spendmcp", .name = "spend_checkout", .description = "", .schema_json = "{}" }));
 }
 
 test "the_owners_connectors_ini_replaces_and_adds_entries" {

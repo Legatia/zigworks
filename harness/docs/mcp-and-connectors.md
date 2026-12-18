@@ -257,6 +257,7 @@ own (`src/connectors.ini`):
   Exa, Hugging Face, Microsoft Learn.
 - **A program on this computer:** deskmcp (desktops, see [Desktop
   use](desktop.md#desktop-use)). Its section is `command = deskmcp`, with no sign-in.
+  spendmcp (purchases, see [Purchases](#purchases-spendmcp) below).
 
 `harness connect` lists them all, as does the desk's Settings, under
 Connectors. Each address and its sign-in page were checked on 2026-11-30
@@ -473,6 +474,61 @@ Settings of before are read past and said at start: config.ini's whole
 `[money]` section, and `max_per_call`, `max_per_day`, `budget_per_day` and
 `budget_per_month` in mcp.ini. `state/money` and `state/money-paused` are
 no longer read and can be deleted.
+
+## Purchases: spendmcp
+
+spendmcp keeps the agent's purchase requests and opens keygate's checkout
+window, where keygate fills your card on the shop's page and you press
+Pay (spendmcp's and keygate's READMEs). harness holds no card and reads
+none.
+
+```
+$ harness connect spendmcp
+```
+
+writes this section (spendmcp and keygate on `PATH`):
+
+```ini
+[spendmcp]
+command = spendmcp serve
+reads = spend_request, spend_status, spend_list
+money = spend_checkout
+```
+
+spendmcp runs in `state/mcp/spendmcp` in the data folder, which is its
+state folder: its `spend.ini` goes there (or name another with
+`env = SPENDMCP_RULES=PATH`).
+
+- **The tools.** `spend_request`, `spend_status` and `spend_list` are
+  reads. `spend_checkout` is a money tool: asked every time, and refused in
+  a run nobody watches.
+- **Away mode.** While away mode is on, `spend_checkout` is refused: "a
+  checkout needs you at this computer; away mode is on". The window needs
+  you there to press Pay.
+- **The shop's cookies.** The agent fills the cart with `web`, then calls
+  `web` with `hand_over` and the request's id, in the same turn (the
+  browser ends with the turn; `spend_checkout` can come later). harness
+  asks spendmcp for the request's domain (`spendmcp status ID --json`, run
+  as its server is: its command up to `serve`, its `env =`), takes the
+  browser's cookies on that domain or under it, and writes them to
+  spendmcp's `handover/ID.json`: readable by you only (0600), written
+  whole, never through a link. The checkout window then opens with that
+  cart. The agent is told "handed over N cookies for DOMAIN", and the log
+  says the same; no cookie's name or value is shown or logged.
+- **While a checkout window is open**, harness refuses its own desktop
+  control: the acting calls of a live session (see [Desktop
+  use](desktop.md#live-sessions-experimental-macos)), and every call to
+  the servers named kvmmcp, deskmcp and headsight that is not a read by
+  their `reads =` line (a tool's own read-only mark is not enough): "a
+  checkout window is open; desktop control waits until it closes". A
+  click there could press Pay. harness asks `keygate checkout status`,
+  at most every 2 seconds, from keygate beside harness or on `PATH`; with
+  no keygate, or one that fails, it counts as no window. Another program
+  that controls this desktop is not stopped by this.
+- **Pictures.** A picture whose text holds a card number is not passed to
+  the model (see [Text in pictures](documents.md#text-in-pictures)).
+
+Experimental: run against stand-ins for spendmcp and keygate only.
 
 ## For other agents (the proxy)
 

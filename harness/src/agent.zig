@@ -13,6 +13,7 @@ const jv = @import("jv.zig");
 const mcp = @import("mcp.zig");
 const scrub = @import("scrub.zig");
 const web_mod = @import("web.zig");
+const spend_mod = @import("spend.zig");
 const logins_mod = @import("logins.zig");
 const store_mod = @import("store.zig");
 const masks_mod = @import("masks.zig");
@@ -1539,6 +1540,10 @@ pub const Run = struct {
     /// turn of the conversation that started it; null: none. Never
     /// passed on to a helper.
     live_desk: ?LiveDesk = null,
+    /// Away mode, keygate's checkout window and where spendmcp is, as
+    /// core.zig knows them (the gate's `away` and `checkout_open`, and the
+    /// web tool's `hand_over`); null: none of them (the tests).
+    checkout: ?CheckoutDesk = null,
     /// For the times of a live session's action in the log (epoch ms; 0:
     /// not yet): when the model request being answered was sent, when its
     /// answer was complete, and when a look at a desktop last came back.
@@ -3319,6 +3324,16 @@ pub const LiveDesk = struct {
     said: *const fn (ctx: *anyopaque, a: std.mem.Allocator, conv: []const u8, server: []const u8, tool: []const u8, text: []const u8, is_error: bool) bool,
 };
 
+/// What purchases need of core.zig (spend.zig): whether away mode is on,
+/// whether keygate's checkout window is open (asked of keygate at most
+/// every 2 s), and where spendmcp is (in `a`; null: not in mcp.ini).
+pub const CheckoutDesk = struct {
+    ctx: *anyopaque,
+    away: *const fn (ctx: *anyopaque) bool,
+    open: *const fn (ctx: *anyopaque) bool,
+    place: *const fn (ctx: *anyopaque, a: std.mem.Allocator) ?spend_mod.Place,
+};
+
 pub fn guestTool(tool: []const u8) bool {
     return std.mem.eql(u8, tool, "call_guest") or std.mem.eql(u8, tool, "sms_guest");
 }
@@ -4059,7 +4074,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             .store = r.store,
             .secrets = r.env.secrets,
             .stop = r.env.stop,
-        }, .{ .ctx = r, .allow = webAllow, .note = webNote, .secret = webSecret });
+        }, .{ .ctx = r, .allow = webAllow, .note = webNote, .secret = webSecret, .spend = webSpend });
         r.web = &web_state;
     }
     defer if (own_web) {
@@ -6615,7 +6630,11 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // the outside text this run's model has seen: named in the question
     const marks = try r.outside(a);
     const outside_line = try outside_mod.line(a, marks);
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live };
+    // purchases: away mode and keygate's checkout window, asked of core.zig
+    // only for the calls they decide
+    const away = if (r.checkout) |c| gate.awayMatters(tool, arg) and c.away(c.ctx) else false;
+    const checkout_open = if (r.checkout) |c| gate.checkoutMatters(tool, arg, extra.live) and c.open(c.ctx) else false;
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -7526,6 +7545,13 @@ fn webSecret(ctx: *anyopaque, name: []const u8, value: []const u8) void {
     if (r.masks) |m| m.add(name, value) catch {};
 }
 
+/// Where spendmcp is, for web's `hand_over`.
+fn webSpend(ctx: *anyopaque, a: std.mem.Allocator) ?spend_mod.Place {
+    const r: *Run = @ptrCast(@alignCast(ctx));
+    const cd = r.checkout orelse return null;
+    return cd.place(cd.ctx, a);
+}
+
 fn webNote(ctx: *anyopaque, event: []const u8, login: []const u8, detail: []const u8) void {
     const r: *Run = @ptrCast(@alignCast(ctx));
     r.logRun(.tool, r.isPrivate(), .{ .tool = "web", .event = event, .login = login, .detail = detail }) catch {};
@@ -7571,7 +7597,8 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     }, res.images);
     if (passed.kept > 0) {
         text = try std.fmt.allocPrint(a, "{s}{s}", .{ text, passed.said });
-        try r.logRun(.tool, r.isPrivate(), .{ .tool = m.def.name, .event = "a picture kept back: a stored secret in its text" });
+        if (passed.secrets > 0) try r.logRun(.tool, r.isPrivate(), .{ .tool = m.def.name, .event = "a picture kept back: a stored secret in its text" });
+        if (passed.cards > 0) try r.logRun(.tool, r.isPrivate(), .{ .tool = m.def.name, .event = "a picture kept back: a card number in its text" });
     }
     // files in the result: saved in the workspace, never in the text
     if (res.blobs.len > 0) {
@@ -9766,6 +9793,63 @@ test "mcp_tool_is_offered_and_runs_after_the_gate" {
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "\"name\":\"fake__echo\"") != null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "from-mcp") != null);
     try t.expectEqual(0, f.asked);
+}
+
+/// core.zig's purchases desk, as the tests set it: a window open or not,
+/// and how many times keygate was asked.
+const CheckoutStub = struct {
+    open_now: bool = false,
+    asked: usize = 0,
+
+    fn desk(s: *CheckoutStub) CheckoutDesk {
+        return .{ .ctx = s, .away = away, .open = open, .place = place };
+    }
+    fn away(_: *anyopaque) bool {
+        return false;
+    }
+    fn open(ctx: *anyopaque) bool {
+        const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
+        s.asked += 1;
+        return s.open_now;
+    }
+    fn place(_: *anyopaque, _: std.mem.Allocator) ?spend_mod.Place {
+        return null;
+    }
+};
+
+test "while_a_checkout_window_is_open_a_desktop_servers_acting_tool_is_refused" {
+    var f: Fix = undefined;
+    try f.init("allow mcp kvmmcp/echo *\nallow mcp fake/echo *\n");
+    defer f.deinit();
+    const s = try startFake(&f, "kvmmcp");
+    defer s.deinit();
+    _ = try fakeTools(&f, s, "");
+    var stub: CheckoutStub = .{ .open_now = true };
+    f.run.checkout = stub.desk();
+    try f.e.script(1, model.toolReply("tu_1", "kvmmcp__echo", "{\"text\":\"press-pay\"}"));
+    try f.e.script(2, model.textReply("Refused."));
+    const r = try f.say("click it");
+    freeResult(&f.run, r);
+    const req2 = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, req2, "refused by the gate: a checkout window is open; desktop control waits until it closes") != null);
+    try t.expectEqual(1, stub.asked);
+    // closed: it runs as its rule says
+    stub.open_now = false;
+    try f.e.script(3, model.toolReply("tu_2", "kvmmcp__echo", "{\"text\":\"press-ok\"}"));
+    try f.e.script(4, model.textReply("Done."));
+    const r2 = try f.say("again");
+    freeResult(&f.run, r2);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "press-ok") != null);
+    // another server's call doesn't ask keygate at all
+    const other = try startFake(&f, "fake");
+    defer other.deinit();
+    _ = try fakeTools(&f, other, "");
+    stub.asked = 0;
+    try f.e.script(5, model.toolReply("tu_3", "fake__echo", "{\"text\":\"elsewhere\"}"));
+    try f.e.script(6, model.textReply("ok"));
+    const r3 = try f.say("echo");
+    freeResult(&f.run, r3);
+    try t.expectEqual(0, stub.asked);
 }
 
 test "past_mcp_tools_inline_the_model_finds_tools_and_the_ones_found_stay" {

@@ -104,6 +104,16 @@ Harness acts for you, so what matters is what stops it.
   question in a run you watch, until the run has read outside text from
   somewhere else ([Reads that ask no one](docs/mcp-and-connectors.md#reads-that-ask-no-one-reads-)).
   A tool that moves money is asked every time.
+- **Purchases.** With the spendmcp connector (`harness connect
+  spendmcp`), the agent records a purchase and keygate opens a checkout
+  window on this computer, where keygate fills your card and you press
+  Pay. Opening that window is asked every time, and refused while away
+  mode is on. `web`'s `hand_over` gives the shop's cookies for one request
+  to spendmcp, and the agent sees only how many. While the window is
+  open, harness refuses its own desktop control (a live session's
+  actions, and kvmmcp's, deskmcp's and headsight's calls that are not
+  reads). A picture whose text holds a card number is not sent to the
+  model ([Purchases](docs/mcp-and-connectors.md#purchases-spendmcp)).
 - **Text it did not get from you is not obeyed.** After the agent has
   read a page, a file or a mail, calls that could carry your data out or
   change your setup are asked or refused, whatever the text said
@@ -142,6 +152,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | Your editor (`harness acp`) | Stand-in only: it has not met Zed or another editor. Experimental |
 | Workers (other coding agents) | Five real agents were started and answered; none was signed in, so no job has run. Experimental |
 | Voice notes, speech | Stand-ins only. Experimental |
+| Purchases (spendmcp, keygate's checkout window, `hand_over`, card numbers in pictures) | Stand-ins for spendmcp and keygate only, and Chrome headless on a local test page: no real shop, card or checkout window. Experimental |
 | Mail, calendar, parcels, planners | Stand-ins and recorded answers only. Experimental |
 | The home butler (Home Assistant, a car, the door, emergencies, medication reminders) | Stand-ins only: no real home, lock, valve or car. Experimental, and not for anything your safety depends on |
 
@@ -226,7 +237,8 @@ Each file names the sections it holds.
 - [MCP](docs/mcp-and-connectors.md): MCP; Adding servers: `harness mcp
   add` and `harness mcp import`; Servers at a url; Signing in;
   Connectors: the directory; Services with a client you make; Google;
-  Reads that ask no one; Money; For other agents (the proxy).
+  Reads that ask no one; Money; Purchases: spendmcp; For other agents
+  (the proxy).
 - [Research, media and logins](docs/tools.md): Research; Media; Logins.
 - [Documents](docs/documents.md): Documents; Reading; Text in pictures;
   Files that come in; Forms and packets.

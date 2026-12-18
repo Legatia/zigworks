@@ -87,6 +87,7 @@ const markdown = @import("markdown.zig");
 const here_mod = @import("here.zig");
 const documents = @import("documents.zig");
 const ocr = @import("ocr.zig");
+const spend = @import("spend.zig");
 const telegram_mod = @import("telegram.zig");
 const oauth_mod = @import("oauth.zig");
 const mcpserve = @import("mcpserve.zig");
@@ -1431,6 +1432,16 @@ pub const Core = struct {
     /// The program that reads the text in pictures, as the settings and
     /// this machine have it now (ocr.zig); null: none.
     ocr_engine: ?ocr.Engine = null,
+    /// keygate, asked whether its checkout window is open (spend.zig): null
+    /// looks for it beside harness and on PATH each time it is asked (the
+    /// tests never look: they set it, or have none).
+    keygate: ?[]const u8 = null,
+    /// keygate's last answer and when it came (ms; 0: never), kept for
+    /// `checkout_ms`: a desktop loop asks the gate many times a second.
+    checkout_mutex: Io.Mutex = .init,
+    checkout_at_ms: i64 = 0,
+    checkout_was: bool = false,
+    checkout_ms: i64 = 2000,
     /// One step of the butler's setup at a time.
     setup_mutex: Io.Mutex = .init,
     /// A sign-in `/connect` started: one at a time, on a thread of its own,
@@ -1854,6 +1865,11 @@ pub const Core = struct {
         c.told_settings_changed = false;
         c.exe_dir = "";
         c.ocr_engine = null;
+        c.keygate = null;
+        c.checkout_mutex = .init;
+        c.checkout_at_ms = 0;
+        c.checkout_was = false;
+        c.checkout_ms = 2000;
         c.setup_mutex = .init;
         c.signin_thread = null;
         c.signin_busy = .init(false);
@@ -7182,6 +7198,77 @@ pub const Core = struct {
         return false;
     }
 
+    // ---- purchases: spendmcp and keygate's checkout window (spend.zig) ----
+
+    fn checkoutDesk(c: *Core) agent.CheckoutDesk {
+        return .{ .ctx = c, .away = checkoutAway, .open = checkoutOpenFn, .place = spendPlaceFn };
+    }
+
+    fn checkoutAway(ctx: *anyopaque) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.awayOn();
+    }
+
+    fn checkoutOpenFn(ctx: *anyopaque) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.checkoutOpen();
+    }
+
+    /// Whether keygate's checkout window is open, as keygate said at most
+    /// `checkout_ms` ago. No keygate, or one that fails: no window.
+    pub fn checkoutOpen(c: *Core) bool {
+        c.checkout_mutex.lockUncancelable(c.io);
+        defer c.checkout_mutex.unlock(c.io);
+        const now_ms = util.nowMs(c.io);
+        if (c.checkout_at_ms != 0 and now_ms - c.checkout_at_ms < c.checkout_ms) return c.checkout_was;
+        var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        const program = c.keygate orelse (if (builtin.is_test) null else spend.findKeygate(c.io, a, c.exe_dir, c.path_var));
+        var vars: std.ArrayList(util.Var) = .empty;
+        vars.appendSlice(a, c.system_vars) catch {};
+        vars.append(a, .{ .name = "PATH", .value = c.path_var }) catch {};
+        if (c.home_var.len > 0) vars.append(a, .{ .name = "HOME", .value = c.home_var }) catch {};
+        c.checkout_was = if (program) |p| spend.checkoutOpen(c.io, a, p, vars.items) else false;
+        c.checkout_at_ms = util.nowMs(c.io);
+        return c.checkout_was;
+    }
+
+    fn spendPlaceFn(ctx: *anyopaque, a: std.mem.Allocator) ?spend.Place {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        return c.spendPlace(a);
+    }
+
+    /// spendmcp as mcp.ini starts it: the section named spendmcp, else the
+    /// first whose program is spendmcp. null: none.
+    pub fn spendPlace(c: *Core, a: std.mem.Allocator) ?spend.Place {
+        const sc = c.mcpCfg("spendmcp") orelse for (c.mcp_cfgs) |x| {
+            if (spend.isSpendmcp(a, x)) break x;
+        } else return null;
+        if (sc.command.len == 0) return null;
+        const dir = std.fs.path.join(a, &.{ c.paths.state, "mcp", sc.name }) catch return null;
+        var base: std.ArrayList(util.Var) = .empty;
+        base.appendSlice(a, c.system_vars) catch return null;
+        base.append(a, .{ .name = "PATH", .value = c.path_var }) catch return null;
+        if (c.home_var.len > 0) base.append(a, .{ .name = "HOME", .value = c.home_var }) catch return null;
+        base.append(a, .{ .name = "LANG", .value = "C.UTF-8" }) catch return null;
+        const p = spend.placeOf(a, sc, dir, base.items) catch return null;
+        // copied: mcp.ini's sections go with the next /reload
+        return .{ .dir = a.dupe(u8, p.dir) catch return null, .cwd = p.cwd, .argv = dupeAll(a, p.argv) catch return null, .env = dupeVars(a, p.env) catch return null };
+    }
+
+    fn dupeAll(a: std.mem.Allocator, list: []const []const u8) ![]const []const u8 {
+        const out = try a.alloc([]const u8, list.len);
+        for (list, out) |s, *o| o.* = try a.dupe(u8, s);
+        return out;
+    }
+
+    fn dupeVars(a: std.mem.Allocator, list: []const util.Var) ![]const util.Var {
+        const out = try a.alloc(util.Var, list.len);
+        for (list, out) |v, *o| o.* = .{ .name = try a.dupe(u8, v.name), .value = try a.dupe(u8, v.value) };
+        return out;
+    }
+
     fn baseRun(c: *Core, client: *model.Client, label: []const u8, scheduled: bool, flag: *std.atomic.Value(bool)) agent.Run {
         return .{
             .gpa = c.gpa,
@@ -7222,6 +7309,7 @@ pub const Core = struct {
             .embeddings = .of(c.cfg.memory.embeddings, c.secrets.get("embeddings")),
             .utc_offset = c.cfg.chat.utc_offset,
             .scheduled = scheduled,
+            .checkout = c.checkoutDesk(),
             // on from the start stays on for the run; the switches are read again when used
             .private = c.switches.private.load(.acquire),
             .switches = &c.switches,
@@ -45563,6 +45651,39 @@ test "away_comes_on_after_twelve_hours_and_asks_once_for_the_heating" {
     try t.expect(!f.core.awayOn());
     try f.rec.waitFor("Away mode is off: anna is home. The heating is back to 21 °C.");
     try expectHas(try deviceState(&f, "hall_thermostat"), "set to 21 °C");
+}
+
+test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const desk = f.core.checkoutDesk();
+    // away mode, as away.zig keeps it
+    try t.expect(!desk.away(desk.ctx));
+    try f.core.away.put(.{ .on = true, .since = util.nowSeconds(t.io), .why = .owner });
+    try t.expect(desk.away(desk.ctx));
+    // no keygate (the tests never look on PATH): no window
+    try t.expect(!desk.open(desk.ctx));
+    // keygate's stand-in: asked again only after checkout_ms
+    const dir = try std.fs.path.join(a, &.{ f.e.dir, "kg" });
+    try Io.Dir.cwd().createDirPath(t.io, dir);
+    f.core.keygate = try spend.testProgram(a, t.io, dir, "keygate");
+    f.core.system_vars = try spend.testVars(a);
+    f.core.checkout_at_ms = 0;
+    try t.expect(!desk.open(desk.ctx));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
+    try t.expect(!desk.open(desk.ctx));
+    f.core.checkout_ms = 0;
+    try t.expect(desk.open(desk.ctx));
+    // spendmcp: none in mcp.ini, then a section whose program is spendmcp
+    try t.expect(desk.place(desk.ctx, a) == null);
+    f.core.mcp_cfgs = try mcp.parseConfig(a, "[notes]\ncommand = notesmcp\n\n[shop]\ncommand = spendmcp --state kept serve\nmoney = spend_checkout\n");
+    const p = desk.place(desk.ctx, a).?;
+    try t.expectEqualStrings(try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "shop", "kept" }), p.dir);
+    try t.expectEqualStrings(try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "shop" }), p.cwd);
+    try t.expectEqual(3, p.argv.len);
+    f.core.mcp_cfgs = &.{};
 }
 
 test "away_until_a_date_and_off" {

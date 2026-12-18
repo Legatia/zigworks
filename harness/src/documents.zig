@@ -183,8 +183,8 @@ pub fn read(a: Allocator, env: ReadEnv, name: []const u8, data: []const u8) !Rea
             if (c.text.len == 0) "[no text was found in the image by this computer]" else try std.fmt.allocPrint(a, "[the image's text as this computer read it; it may hold misreadings]\n{s}", .{util.cut(c.text, env.text_max)})
         else
             "";
-        if (seen) |c| if (c.found)
-            return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown as an image: its text holds a stored secret (masked below)\n{s}", .{ head, said }) };
+        if (seen) |c| if (c.found or c.card)
+            return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown as an image: its text holds {s} ({s} below)\n{s}", .{ head, c.held(), if (c.found) "masked" else "left out", said }) };
         if (data.len > image_max) return .{ .outside = outside, .text = try std.fmt.allocPrint(a, "{s}\nnot shown: images are shown up to 5 MB{s}{s}", .{ head, if (said.len > 0) "\n" else "", said }) };
         return .{ .outside = outside, .text = head, .media = try a.dupe(model.Media, &.{.{
             .mime = k.mime(),
@@ -370,21 +370,30 @@ pub const Passed = struct {
     said: []const u8 = "",
     /// How many were kept back.
     kept: usize = 0,
+    /// Of those, how many held a stored secret, and how many a card number
+    /// (one may hold both).
+    secrets: usize = 0,
+    cards: usize = 0,
 };
 
 /// What a kept-back picture's text is headed with.
 pub const kept_back = "[a picture was not passed on: its text holds a stored secret (masked below)]";
+/// ... when it holds a card number and no stored secret.
+pub const kept_back_card = "[a picture was not passed on: its text holds a card number (left out below)]";
 
 /// The pictures a tool gave (a screenshot from an MCP server), read on
 /// this computer before they are passed on. One whose text holds a stored
-/// secret is not passed on; its text goes in its place, masked. Nothing is
-/// read where no secret is stored: there is nothing to look for, and a
-/// desktop loop takes many pictures.
+/// secret or a card number (ocr.zig's `hasCard`) is not passed on; its
+/// text goes in its place, masked and the card's line left out. Every
+/// picture is read where a program reads them, stored secrets or none: a
+/// card number needs no stored value to be found.
 pub fn passPictures(a: Allocator, env: ReadEnv, images: []const model.Media) !Passed {
-    if (images.len == 0 or env.secrets.len == 0 or env.settings.ocr == null or env.tmp_root.len == 0) return .{ .images = images };
+    if (images.len == 0 or env.settings.ocr == null or env.tmp_root.len == 0) return .{ .images = images };
     var keep: std.ArrayList(model.Media) = .empty;
     var said: std.ArrayList(u8) = .empty;
     var kept: usize = 0;
+    var secrets: usize = 0;
+    var cards: usize = 0;
     var here = env;
     here.path = "";
     for (images) |m| {
@@ -412,14 +421,16 @@ pub fn passPictures(a: Allocator, env: ReadEnv, images: []const model.Media) !Pa
             try keep.append(a, m);
             continue;
         };
-        if (!c.found) {
+        if (!c.found and !c.card) {
             try keep.append(a, m);
             continue;
         }
         kept += 1;
-        try said.print(a, "\n{s}\n{s}", .{ kept_back, util.cut(c.text, env.text_max) });
+        if (c.found) secrets += 1;
+        if (c.card) cards += 1;
+        try said.print(a, "\n{s}\n{s}", .{ if (c.found) kept_back else kept_back_card, util.cut(c.text, env.text_max) });
     }
-    return .{ .images = keep.items, .said = said.items, .kept = kept };
+    return .{ .images = keep.items, .said = said.items, .kept = kept, .secrets = secrets, .cards = cards };
 }
 
 const Scan = struct {
@@ -1255,15 +1266,40 @@ test "a_picture_a_tool_gave_is_read_first_and_one_with_a_stored_secret_is_not_pa
     const odd: model.Media = .{ .mime = "image/png", .data = "AAAA" };
     const bad: model.Media = .{ .mime = "image/png", .data = "not base64!" };
     try tt.expectEqual(2, (try passPictures(a, env, &.{ odd, bad })).images.len);
-    // no secret stored: nothing is read (the program is not even run)
+    // a program that doesn't run: passed on as it came
     var none = env;
-    none.secrets = &.{};
     none.settings.ocr = .{ .path = "/no/such/program", .kind = .tesseract };
     try tt.expectEqual(1, (try passPictures(a, none, &.{shows})).images.len);
     // no program: passed on as ever
     var bare = env;
     bare.settings.ocr = null;
     try tt.expectEqual(1, (try passPictures(a, bare, &.{shows})).images.len);
+}
+
+test "a_picture_whose_text_holds_a_card_number_is_not_passed_on" {
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    // no stored secret is needed for this
+    const env = try ocrEnv(a, &tmp, "tesseract");
+    const card: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:Card number\\n4242 4242 4242 4242\\nExpiry 12/34\\nFAKE-END") };
+    const other: model.Media = .{ .mime = "image/png", .data = try base64(a, png_1x1 ++ "FAKE-OCR:Order\\n1234 5678 9012 3456\\nFAKE-END") };
+    const got = try passPictures(a, env, &.{ card, other });
+    try tt.expectEqual(1, got.images.len);
+    try tt.expectEqualStrings(other.data, got.images[0].data);
+    try tt.expectEqual(1, got.kept);
+    try tt.expectEqual(1, got.cards);
+    try tt.expectEqual(0, got.secrets);
+    try tt.expectEqualStrings("\n" ++ kept_back_card ++ "\nCard number\n" ++ ocr.card_line ++ "\nExpiry 12/34", got.said);
+    try tt.expect(std.mem.indexOf(u8, got.said, "4242") == null);
+    try tt.expect(try noPicturesLeft(a, env));
+    // read as a document: not shown as an image, and the number left out
+    const doc = try read(a, env, "form.png", png_1x1 ++ "FAKE-OCR:Pay\\n4242-4242-4242-4242\\nFAKE-END");
+    try tt.expectEqual(0, doc.media.len);
+    try tt.expect(std.mem.indexOf(u8, doc.text, "not shown as an image: its text holds a card number (left out below)") != null);
+    try tt.expect(std.mem.indexOf(u8, doc.text, "4242") == null);
 }
 
 test "a_scanned_pdf_is_read_from_its_pages_pictures" {

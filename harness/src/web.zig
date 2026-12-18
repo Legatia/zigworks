@@ -17,6 +17,7 @@ const util = @import("util.zig");
 const model = @import("model.zig");
 const tools = @import("tools.zig");
 const url_mod = @import("url.zig");
+const spend_mod = @import("spend.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -56,6 +57,9 @@ pub const Hooks = struct {
     /// A value made here (a new password): masked in every tool's output
     /// from now on, not only in web's.
     secret: ?*const fn (ctx: *anyopaque, name: []const u8, value: []const u8) void = null,
+    /// Where spendmcp is, for `hand_over` (in `arena`); null, or a null
+    /// answer: not set up.
+    spend: ?*const fn (ctx: *anyopaque, arena: Allocator) ?spend_mod.Place = null,
 };
 
 pub fn toolDef(arena: Allocator, list: []const logins.Login) !model.ToolDef {
@@ -63,6 +67,7 @@ pub fn toolDef(arena: Allocator, list: []const logins.Login) !model.ToolDef {
     try d.appendSlice(arena,
         \\An interactive browser. Actions: open (a url, optionally with one of your logins), type (into an element by ref; enter: true presses Enter after), click (ref), key (Enter, Tab or Escape), read, close. Every action returns the page: its address, its interactive elements numbered by ref, and its text. One session per turn; it closes when the turn ends. A new tab or window a page opens is closed at once (you are told its address); downloads are refused.
         \\To sign in, open with `login` (its own cookies and passkeys) and type placeholders: {login:NAME.username}, {login:NAME.password}, {login:NAME.code} (the current one-time code). They are filled in only on the login's site; you never see the values. A login without a password gets a new one the first time its password placeholder is typed on its site (for signing up). Passkeys made on the login's site are kept for it. CAPTCHAs and codes sent by SMS or e-mail: ask the owner.
+        \\hand_over (request: spend_request's id) gives this session's cookies for that request's shop to spendmcp, so its checkout window opens with the cart you filled; it answers how many. Do it in the turn you filled the cart (the session ends with the turn); spend_checkout can come later.
     );
     if (list.len == 0) {
         try d.appendSlice(arena, "\nYou have no logins.");
@@ -74,7 +79,7 @@ pub fn toolDef(arena: Allocator, list: []const logins.Login) !model.ToolDef {
         .name = "web",
         .description = d.items,
         .schema_json =
-        \\{"type":"object","properties":{"action":{"type":"string","enum":["open","type","click","key","read","close"]},"url":{"type":"string"},"login":{"type":"string","description":"open: the login to use"},"ref":{"type":"integer"},"text":{"type":"string"},"enter":{"type":"boolean"},"key":{"type":"string","enum":["Enter","Tab","Escape"]}},"required":["action"]}
+        \\{"type":"object","properties":{"action":{"type":"string","enum":["open","type","click","key","read","hand_over","close"]},"url":{"type":"string"},"login":{"type":"string","description":"open: the login to use"},"ref":{"type":"integer"},"text":{"type":"string"},"enter":{"type":"boolean"},"key":{"type":"string","enum":["Enter","Tab","Escape"]},"request":{"type":"string","description":"hand_over: spend_request's id"}},"required":["action"]}
         ,
     };
 }
@@ -253,7 +258,7 @@ pub const Web = struct {
 
     fn runRaw(w: *Web, a: Allocator, input_json: []const u8) !Output {
         const v = jv.parse(a, input_json) orelse return fail(a, "the input is not JSON", .{});
-        const action = jv.str(jv.get(v, "action")) orelse return fail(a, "say which action: open, type, click, key, read or close", .{});
+        const action = jv.str(jv.get(v, "action")) orelse return fail(a, "say which action: open, type, click, key, read, hand_over or close", .{});
         const eql = std.mem.eql;
         if (eql(u8, action, "close")) {
             w.close();
@@ -261,6 +266,7 @@ pub const Web = struct {
         }
         if (eql(u8, action, "open")) return w.open(a, jv.str(jv.get(v, "url")) orelse return fail(a, "open needs a url", .{}), jv.str(jv.get(v, "login")));
         if (w.s == null) return fail(a, "no page is open; start with open", .{});
+        if (eql(u8, action, "hand_over")) return w.handOver(a, jv.str(jv.get(v, "request")) orelse return fail(a, "hand_over needs a request (spend_request's id)", .{}));
         if (try w.checkHost(a)) |why| return fail(a, "{s}", .{why});
         var said: []const u8 = "";
         if (eql(u8, action, "read")) {
@@ -287,8 +293,28 @@ pub const Web = struct {
             const m = w.s.?.mark();
             try w.pressKey(a, key);
             try w.s.?.settle(a, m);
-        } else return fail(a, "unknown action {s}; use open, type, click, key, read or close", .{util.cut(action, 40)});
+        } else return fail(a, "unknown action {s}; use open, type, click, key, read, hand_over or close", .{util.cut(action, 40)});
         return w.after(a, said);
+    }
+
+    /// This session's cookies for request `id`'s shop, written as
+    /// spendmcp's hand-over file for that request (spend.zig). The answer
+    /// and the log name how many and the domain; never a cookie.
+    fn handOver(w: *Web, a: Allocator, id: []const u8) !Output {
+        if (!spend_mod.validId(id)) return fail(a, "not a request id: spend_request's ids are r and 8 hex digits", .{});
+        const place = (if (w.hooks.spend) |f| f(w.hooks.ctx, a) else null) orelse return fail(a, "spendmcp is not set up here (harness connect spendmcp)", .{});
+        const domain = switch (try spend_mod.requestDomain(a, w.io, place, id)) {
+            .ok => |d| d,
+            .why => |why| return fail(a, "not handed over: {s}", .{why}),
+        };
+        const all = try w.s.?.call(a, "Network.getAllCookies", "{}");
+        var kept = try spend_mod.cookiesFor(w.gpa, all, domain);
+        defer kept.wipe(w.gpa);
+        if (kept.n == 0) return .{ .text = try std.fmt.allocPrint(a, "no cookies for {s} in this session: nothing handed over", .{domain}) };
+        spend_mod.writeHandover(w.io, a, place.dir, id, kept.json) catch |e| return fail(a, "not handed over: {s}", .{spend_mod.writeWhy(e)});
+        const said = try std.fmt.allocPrint(a, "handed over {d} cookie{s} for {s}", .{ kept.n, if (kept.n == 1) "" else "s", domain });
+        w.hooks.note(w.hooks.ctx, "web hand_over", "", try std.fmt.allocPrint(a, "{s} (request {s})", .{ said, id }));
+        return .{ .text = said };
     }
 
     /// Passkeys, the gate for where the page is now, then the page.
@@ -997,6 +1023,8 @@ const Fix = struct {
     last: []const u8 = "",
     /// What the last `open` answered: why there is no browser, when there is none.
     last_open: []const u8 = "",
+    /// spendmcp's place for `hand_over`; null: not set up.
+    spend_place: ?spend_mod.Place = null,
 
     fn init(f: *Fix, logins_ini: []const u8) !void {
         try f.e.init();
@@ -1009,6 +1037,7 @@ const Fix = struct {
         f.refuse = "";
         f.move_to = "";
         f.last = "";
+        f.spend_place = null;
         f.store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
         try f.e.tmp.dir.createDirPath(t.io, "profiles");
         try f.e.tmp.dir.createDirPath(t.io, "tmp");
@@ -1021,7 +1050,12 @@ const Fix = struct {
             .logins = try logins.parse(a, logins_ini),
             .store = f.store,
             .stop = &f.stop,
-        }, .{ .ctx = f, .allow = allowFn, .note = noteFn });
+        }, .{ .ctx = f, .allow = allowFn, .note = noteFn, .spend = spendFn });
+    }
+
+    fn spendFn(ctx: *anyopaque, _: Allocator) ?spend_mod.Place {
+        const f: *Fix = @ptrCast(@alignCast(ctx));
+        return f.spend_place;
     }
 
     fn deinit(f: *Fix) void {
@@ -1165,6 +1199,50 @@ fn listDir(f: *Fix, dir: []const u8) ![]const u8 {
     var it = d.iterate();
     while (try it.next(t.io)) |e| try out.print(a, "{s} ", .{e.name});
     return out.items;
+}
+
+test "web_hand_over_writes_spendmcps_file_with_the_requests_cookies_only" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // spendmcp's stand-in, in its own folder, knows request r0a1b2c3d (on 127.0.0.1)
+    const sdir = try std.fs.path.join(a, &.{ f.e.dir, "mcp", "spendmcp" });
+    try f.e.tmp.dir.createDirPath(t.io, "mcp/spendmcp/status");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "mcp/spendmcp/status/r0a1b2c3d.json", .data = "{\"id\":\"r0a1b2c3d\",\"status\":\"waiting\",\"payee\":\"Shop\",\"domain\":\"127.0.0.1\",\"amount\":\"42.00\",\"currency\":\"EUR\"}" });
+    const prog = try spend_mod.testProgram(a, t.io, f.e.dir, "spendmcp");
+    // before an open: nothing to hand over
+    f.spend_place = .{ .dir = sdir, .cwd = sdir, .argv = &.{prog}, .env = try spend_mod.testVars(a) };
+    try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"r0a1b2c3d\"}")).text, "no page is open");
+    // two cookies on 127.0.0.1, one on another host (localhost)
+    try f.page("cart.html", "<html><body><p>cart</p><script>document.cookie='cart=c-secret-1; path=/'; document.cookie='sid=s-secret-2; max-age=3600; path=/'</script></body></html>");
+    try f.page("other.html", "<html><body><p>other</p><script>document.cookie='track=t-secret-3; path=/'</script></body></html>");
+    _ = try f.act(try std.fmt.allocPrint(a, "{{\"action\":\"open\",\"url\":\"http://localhost:{d}/page/other.html\"}}", .{f.e.server.port}));
+    const opened = try f.act(try std.fmt.allocPrint(a, "{{\"action\":\"open\",\"url\":\"http://127.0.0.1:{d}/page/cart.html\"}}", .{f.e.server.port}));
+    try expectHas(opened.text, "cart");
+    const out = try f.act("{\"action\":\"hand_over\",\"request\":\"r0a1b2c3d\"}");
+    try t.expect(!out.is_error);
+    try t.expectEqualStrings("handed over 2 cookies for 127.0.0.1", out.text);
+    for ([_][]const u8{ "secret", "cart=", "sid" }) |no| try t.expect(!has(out.text, no));
+    const file = try f.e.tmp.dir.readFileAlloc(t.io, "mcp/spendmcp/handover/r0a1b2c3d.json", a, .limited(1 << 16));
+    const list = jv.arr(jv.get(jv.parse(a, file), "cookies")).?;
+    try t.expectEqual(2, list.len);
+    try expectHas(file, "c-secret-1");
+    try expectHas(file, "s-secret-2");
+    try t.expect(!has(file, "t-secret-3"));
+    if (!is_windows) {
+        const st = try f.e.tmp.dir.statFile(t.io, "mcp/spendmcp/handover/r0a1b2c3d.json", .{});
+        try t.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.permissions.toMode() & 0o777)));
+    }
+    // the log names the count and the domain, never a cookie
+    try expectHas(f.notes.items, "web hand_over");
+    try t.expect(!has(f.notes.items, "secret"));
+    // a request spendmcp doesn't have, a bad id, no spendmcp
+    try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"r00000009\"}")).text, "not handed over: spendmcp has no request r00000009");
+    try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"../x\"}")).text, "not a request id");
+    try expectHas((try f.act("{\"action\":\"hand_over\"}")).text, "hand_over needs a request");
+    f.spend_place = null;
+    try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"r0a1b2c3d\"}")).text, "spendmcp is not set up");
 }
 
 test "web_refuses_downloads_and_says_so" {

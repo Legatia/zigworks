@@ -282,8 +282,13 @@ placeholder.
 - **Masked.** Every login's password, TOTP secret and current code are
   masked in what `web` returns; stored login passwords in all tool output.
 
+- **Handing a cart over.** `hand_over` with a request's id gives this
+  browser's cookies for that request's shop to spendmcp, for its checkout
+  window: the agent sees only how many, and the domain (see
+  [Purchases](mcp-and-connectors.md#purchases-spendmcp)).
+
 Not handled: CAPTCHAs, codes sent by SMS or e-mail (the agent asks you),
-cards and payments.
+and typing cards (keygate's checkout window does that, not `web`).
 
 ## Goals
 

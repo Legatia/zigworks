@@ -49,6 +49,9 @@ desktop and one app for some minutes.
   that desktop, in your own turns of the conversation the session was
   started in. Before each one harness asks deskmcp whether the session
   still runs.
+- **While a checkout window is open** (keygate's, for a purchase), the
+  session's actions are refused until it closes: a click could press Pay
+  (see [Purchases](mcp-and-connectors.md#purchases-spendmcp)).
 - **What is still asked.** A call that says `irreversible: true` (deskmcp
   refuses a target named with one of your irreversible words until the
   call says so). Every other tool, as always: mail, money, the shell,

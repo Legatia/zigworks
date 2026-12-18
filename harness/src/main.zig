@@ -4836,6 +4836,7 @@ test {
     _ = @import("pdf.zig");
     _ = @import("documents.zig");
     _ = @import("ocr.zig");
+    _ = @import("spend.zig");
 }
 
 test "harness_people_takes_list_show_and_import" {
