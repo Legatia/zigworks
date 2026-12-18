@@ -31,7 +31,11 @@
 //!     payees = shop.example, other.example
 //!     max_per_payment = 100 EUR, 120 USD
 //!     per_month = 300 EUR, 360 USD
+//!     providers = js.stripe.com, pay.example
 //!     expires = 2027-06-30
+//!
+//! `providers` is optional: the payment providers' hosts that may hold the
+//! card's fields; it replaces checkout's built-in list.
 const std = @import("std");
 const Pubkey = @import("wallet").solana.Pubkey;
 const wallet_rpc = @import("wallet").rpc;
@@ -196,6 +200,9 @@ pub const Card = struct {
     per_month: []const Money,
     /// Seconds since 1970, UTC; null: never.
     expires: ?i64 = null,
+    /// The payment providers' hosts that may receive the card; null: the
+    /// built-in list (checkout/check.zig's default_providers).
+    providers: ?[]const []const u8 = null,
 };
 
 pub const Rules = struct {
@@ -420,6 +427,7 @@ const CardDraft = struct {
     max_per_payment: ?[]const Money = null,
     per_month: ?[]const Money = null,
     expires: ?i64 = null,
+    providers: ?[]const []const u8 = null,
 };
 
 /// One line of a card's section; the complaint, or null.
@@ -432,10 +440,14 @@ fn cardLine(arena: std.mem.Allocator, c: *CardDraft, key: []const u8, val: []con
         const slot = if (eql(u8, key, "max_per_payment")) &c.max_per_payment else &c.per_month;
         if (slot.* != null) return try std.fmt.allocPrint(arena, "{s} is given twice", .{key});
         slot.* = (try moneyList(arena, val)) orelse return try std.fmt.allocPrint(arena, "{s} is amounts with their currency, separated by commas, each currency once (100 EUR, 120 USD); an amount above 0 with no more decimals than its currency has; currencies: EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN, JPY, CAD, AUD", .{key});
+    } else if (eql(u8, key, "providers")) {
+        if (c.providers != null) return "providers is given twice";
+        const list = if (eql(u8, val, "any")) null else try payeeList(arena, val);
+        c.providers = (list orelse return "providers is the payment providers' hosts (js.stripe.com), separated by commas, each once") orelse unreachable;
     } else if (eql(u8, key, "expires")) {
         if (c.expires != null) return "expires is given twice";
         c.expires = parseTime(val) orelse return "expires is YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC)";
-    } else return "unknown key; known in a card's section: payees, max_per_payment, per_month, expires";
+    } else return "unknown key; known in a card's section: payees, max_per_payment, per_month, providers, expires";
     return null;
 }
 
@@ -497,7 +509,7 @@ fn finishCard(arena: std.mem.Allocator, d: CardDraft, cards: *std.ArrayList(Card
         return try std.fmt.allocPrint(arena, "{s} is in max_per_payment but not in per_month: each currency needs both", .{&m.currency});
     for (month) |m| if (!hasCurrency(one, m.currency))
         return try std.fmt.allocPrint(arena, "{s} is in per_month but not in max_per_payment: each currency needs both", .{&m.currency});
-    try cards.append(arena, .{ .name = d.name, .payees = payees, .max_per_payment = one, .per_month = month, .expires = d.expires });
+    try cards.append(arena, .{ .name = d.name, .payees = payees, .max_per_payment = one, .per_month = month, .expires = d.expires, .providers = d.providers });
     return null;
 }
 
@@ -767,6 +779,19 @@ fn ccy(s: *const [3]u8) [3]u8 {
     return s.*;
 }
 
+test "a card's providers replace the built-in list" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const r = (try parse(arena.allocator(), card_sample ++ "providers = js.stripe.com, pay.example\n")).ok;
+    try t.expectEqual(2, r.cards[0].providers.?.len);
+    try t.expectEqualStrings("pay.example", r.cards[0].providers.?[1]);
+    const r0 = (try parse(arena.allocator(), card_sample)).ok;
+    try t.expect(r0.cards[0].providers == null);
+    try expectErr(card_sample ++ "providers = any\n", 6, "providers");
+    try expectErr(card_sample ++ "providers = a.example, a.example\n", 6, "providers");
+    try expectErr(card_sample ++ "providers = x.example\nproviders = y.example\n", 7, "twice");
+}
+
 test "card sections parse with per-currency limits" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -864,7 +889,6 @@ test "card- names are refused for API keys" {
     try t.expect(validCardName(as[0..max_card_name]));
     try t.expect(!validCardName(&as));
 }
-
 
 const sample =
     \\# test rules

@@ -861,4 +861,5 @@ test {
     _ = @import("tty.zig");
     _ = @import("paths.zig");
     _ = @import("presence.zig");
+    _ = @import("checkout/check.zig");
 }
