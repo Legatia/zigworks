@@ -9,16 +9,17 @@ const rules = @import("../rules.zig");
 /// fields; a card's `providers` in the rules replaces this list.
 pub const default_providers = [_][]const u8{ "js.stripe.com", "checkout.stripe.com", "pay.stripe.com", "checkoutshopper-live.adyen.com", "checkoutshopper-test.adyen.com", "assets.braintreegateway.com", "checkout-web-components.checkout.com", "js.mollie.com", "pay.mollie.com", "www.paypal.com", "secure.worldpay.com" };
 
-/// Suffixes under which anyone can register a name: a request for one of
-/// these is a request for every shop under it.
+/// Suffixes of more than one label under which anyone can register a name
+/// or get a subdomain: a request for one of these is a request for every
+/// shop under it. (A single label is refused as it is.)
 const public_suffixes = [_][]const u8{
-    "com",    "net",    "org",   "edu",    "gov",    "info",   "biz",    "io",     "co",     "app",
-    "dev",    "shop",   "store", "online", "site",   "xyz",    "eu",     "uk",     "de",     "fr",
-    "es",     "it",     "nl",    "be",     "at",     "ch",     "pl",     "si",     "cz",     "sk",
-    "hu",     "ro",     "bg",    "se",     "no",     "dk",     "fi",     "ie",     "pt",     "gr",
-    "us",     "ca",     "au",    "nz",     "jp",     "cn",     "in",     "br",     "ru",     "ua",
-    "co.uk",  "org.uk", "me.uk", "ac.uk",  "gov.uk", "com.pl", "net.pl", "org.pl", "com.au", "net.au",
-    "org.au", "co.jp",  "or.jp", "ne.jp",  "co.nz",  "com.br", "com.cn", "co.in",  "com.tr", "co.za",
+    "co.uk",          "org.uk",      "me.uk",         "ac.uk",        "gov.uk",      "com.pl",          "net.pl",       "org.pl",
+    "biz.pl",         "waw.pl",      "info.pl",       "com.au",       "net.au",      "org.au",          "co.jp",        "or.jp",
+    "ne.jp",          "co.nz",       "com.br",        "com.cn",       "co.in",       "com.tr",          "co.za",        "com.mx",
+    "co.kr",          "com.sg",      "com.hk",        "co.il",        "com.ar",      "com.ua",          "com.ru",       "com.es",
+    "uk.com",         "eu.com",      "us.com",        "de.com",       "co.com",      "myshopify.com",   "github.io",    "pages.dev",
+    "vercel.app",     "netlify.app", "herokuapp.com", "blogspot.com", "web.app",     "firebaseapp.com", "workers.dev",  "azurewebsites.net",
+    "cloudfront.net", "appspot.com", "wixsite.com",   "weebly.com",   "square.site", "myshopify.dev",   "onrender.com", "fly.dev",
 };
 
 fn isPublicSuffix(d: []const u8) bool {
@@ -42,13 +43,19 @@ pub fn validRequestDomain(d: []const u8, allow_local: bool) bool {
         last = l;
     }
     if (labels < 2) return false;
-    // an IPv4 address (and any name ending in a number) has a numeric last label
-    var numeric = true;
-    for (last) |ch| if (!std.ascii.isDigit(ch)) {
-        numeric = false;
-    };
-    if (numeric) return false;
+    // an IPv4 address in any form Chrome reads (the last label all digits,
+    // or 0x and hex digits), and names that resolve to this machine or
+    // its network
+    if (numericLabel(last)) return false;
+    for ([_][]const u8{ "localhost", "local", "internal", "localdomain" }) |x| if (std.ascii.eqlIgnoreCase(last, x)) return false;
+    if (hostMatches(d, "home.arpa")) return false;
     return !isPublicSuffix(d);
+}
+
+fn numericLabel(l: []const u8) bool {
+    const hex = l.len >= 2 and l[0] == '0' and (l[1] == 'x' or l[1] == 'X');
+    for (if (hex) l[2..] else l) |ch| if (!(if (hex) std.ascii.isHex(ch) else std.ascii.isDigit(ch))) return false;
+    return true;
 }
 
 /// Whether `host` is `domain` or a subdomain of it.
@@ -63,7 +70,7 @@ const max_host = 253;
 
 /// The lowercase host of an http(s) address, in `buf`; null for any other
 /// address (about:blank, javascript:, data:) or one without a host.
-fn hostOf(url: []const u8, buf: *[max_host]u8) ?[]const u8 {
+pub fn hostOf(url: []const u8, buf: *[max_host]u8) ?[]const u8 {
     const rest = if (std.ascii.startsWithIgnoreCase(url, "https://")) url[8..] else if (std.ascii.startsWithIgnoreCase(url, "http://")) url[7..] else return null;
     const end = std.mem.indexOfAny(u8, rest, "/?#\\") orelse rest.len;
     var auth = rest[0..end];
@@ -76,6 +83,11 @@ fn hostOf(url: []const u8, buf: *[max_host]u8) ?[]const u8 {
     if (auth.len > 0 and auth[auth.len - 1] == '.') auth = auth[0 .. auth.len - 1];
     if (auth.len == 0 or auth.len > max_host) return null;
     return std.ascii.lowerString(buf, auth);
+}
+
+fn onAny(host: []const u8, list: []const []const u8) bool {
+    for (list) |d| if (hostMatches(host, d)) return true;
+    return false;
 }
 
 pub const Verdict = union(enum) {
@@ -122,7 +134,14 @@ pub const Chain = struct {
         const top = c.host(c.n - 1);
         if (hostMatches(top, domain)) return .shop;
         for (providers) |p| if (hostMatches(top, p)) {
-            for (0..c.n - 1) |i| if (hostMatches(c.host(i), domain)) return .provider_from_shop;
+            // every address before it was the shop's, a provider's or none
+            for (0..c.n - 1) |i| {
+                const h = c.host(i);
+                if (h.len == 0 or hostMatches(h, domain)) continue;
+                if (onAny(h, providers)) continue;
+                return .{ .refused = "a page of another domain came between the shop and the provider" };
+            }
+            return .provider_from_shop;
         };
         return .{ .refused = "the page is neither the shop's nor a payment provider's the shop led to" };
     }
@@ -153,39 +172,34 @@ pub fn fieldOf(autocomplete: []const u8) ?Field {
     return null;
 }
 
-threadlocal var text_buf: [7]u8 = undefined;
-
-/// The expiry as the field takes it: `MM/YY`, `MMYY` (maxlength 4),
-/// `MM/YYYY` (7), `MM`, `YY` (maxlength 2) or `YYYY`. Empty for a field
-/// that isn't an expiry's. Valid until the next call on this thread.
-pub fn expText(f: Field, m: u8, y: u16, maxlen: ?u32) []const u8 {
-    const mm: u8 = if (m > 99) 99 else m;
+/// The expiry as the field takes it, written into `buf`: `MM/YY`, `MMYY`
+/// (maxlength 4), `MM/YYYY` (7), `MM`, `YY` (maxlength 2) or `YYYY`. Empty
+/// for a field that isn't an expiry's, or a month or year that has no
+/// such text.
+pub fn expText(buf: *[7]u8, f: Field, m: u8, y: u16, maxlen: ?u32) []const u8 {
+    if (m > 99 or y > 9999) return buf[0..0];
     const yy: u16 = y % 100;
     const short = if (maxlen) |n| n <= 2 else false;
-    return switch (f) {
-        .exp_month => std.fmt.bufPrint(&text_buf, "{d:0>2}", .{mm}) catch unreachable,
-        .exp_year => if (short)
-            std.fmt.bufPrint(&text_buf, "{d:0>2}", .{yy}) catch unreachable
-        else
-            std.fmt.bufPrint(&text_buf, "{d:0>4}", .{y}) catch unreachable,
+    const r = switch (f) {
+        .exp_month => std.fmt.bufPrint(buf, "{d:0>2}", .{m}),
+        .exp_year => if (short) std.fmt.bufPrint(buf, "{d:0>2}", .{yy}) else std.fmt.bufPrint(buf, "{d:0>4}", .{y}),
         .exp => if (maxlen == 4)
-            std.fmt.bufPrint(&text_buf, "{d:0>2}{d:0>2}", .{ mm, yy }) catch unreachable
+            std.fmt.bufPrint(buf, "{d:0>2}{d:0>2}", .{ m, yy })
         else if (maxlen == 7)
-            std.fmt.bufPrint(&text_buf, "{d:0>2}/{d:0>4}", .{ mm, y }) catch unreachable
+            std.fmt.bufPrint(buf, "{d:0>2}/{d:0>4}", .{ m, y })
         else
-            std.fmt.bufPrint(&text_buf, "{d:0>2}/{d:0>2}", .{ mm, yy }) catch unreachable,
-        else => "",
+            std.fmt.bufPrint(buf, "{d:0>2}/{d:0>2}", .{ m, yy }),
+        else => return buf[0..0],
     };
+    return r catch buf[0..0];
 }
-
-threadlocal var reason_buf: [64]u8 = undefined;
 
 /// Why `amount` may not be paid with `card`, or null if it may: no limit
 /// in its currency, over the limit per payment, or taking the month's
 /// checkouts (`month_total`, this currency's, null: none yet) over the
-/// month's. A limit's own amount is allowed. Valid until the next call on
-/// this thread.
-pub fn overLimits(card: rules.Card, amount: rules.Money, month_total: ?u64) ?[]const u8 {
+/// month's. A limit's own amount is allowed. The reason may be written
+/// into `buf`.
+pub fn overLimits(buf: *[64]u8, card: rules.Card, amount: rules.Money, month_total: ?u64) ?[]const u8 {
     var per: ?u64 = null;
     var month: ?u64 = null;
     for (card.max_per_payment) |m| if (std.mem.eql(u8, &m.currency, &amount.currency)) {
@@ -194,8 +208,8 @@ pub fn overLimits(card: rules.Card, amount: rules.Money, month_total: ?u64) ?[]c
     for (card.per_month) |m| if (std.mem.eql(u8, &m.currency, &amount.currency)) {
         month = m.minor;
     };
-    const per_limit = per orelse return std.fmt.bufPrint(&reason_buf, "this card's rules name no limit in {s}", .{&amount.currency}) catch unreachable;
-    const month_limit = month orelse return std.fmt.bufPrint(&reason_buf, "this card's rules name no limit in {s}", .{&amount.currency}) catch unreachable;
+    const per_limit = per orelse return std.fmt.bufPrint(buf, "this card's rules name no limit in {s}", .{&amount.currency}) catch unreachable;
+    const month_limit = month orelse return std.fmt.bufPrint(buf, "this card's rules name no limit in {s}", .{&amount.currency}) catch unreachable;
     if (amount.minor > per_limit) return "this amount is over the card's limit per payment";
     const total = std.math.add(u64, month_total orelse 0, amount.minor) catch return "this amount would take the month's checkouts over the card's limit";
     if (total > month_limit) return "this amount would take the month's checkouts over the card's limit";
@@ -214,17 +228,21 @@ test "request domains: IPs, single labels, public suffixes and odd names are ref
     for ([_][]const u8{ "shop.example", "www.shop.example", "shop.co.uk", "a-b.shop.com.pl", "xn--shop-abc.example" }) |d|
         try t.expect(validRequestDomain(d, false));
     for ([_][]const u8{
-        "",                  "com",            "localhost",     "127.0.0.1",      "10.0.0.1",
-        "1.2.3.4",           "co.uk",          "com.pl",        "com.au",         "co.jp",
-        "[::1]",             "shop",           "shop..example", ".shop.example",  "shop.example.",
-        "-a.example",        "a-.example",     "sh op.example", "shop.example/x", "shop.example:80",
-        "user@shop.example", "shop_x.example",
+        "",                      "com",            "localhost",     "127.0.0.1",        "10.0.0.1",
+        "1.2.3.4",               "co.uk",          "com.pl",        "com.au",           "co.jp",
+        "[::1]",                 "shop",           "shop..example", ".shop.example",    "shop.example.",
+        "-a.example",            "a-.example",     "sh op.example", "shop.example/x",   "shop.example:80",
+        "user@shop.example",     "shop_x.example", "1.2.3.0x4",     "0x7f.0x0.0x0.0x1", "shop.localhost",
+        "localhost.localdomain", "a.local",        "a.internal",    "router.home.arpa", "github.io",
+        "myshopify.com",         "co.uk",
     }) |d| try t.expect(!validRequestDomain(d, false));
     // localhost and 127.0.0.1 only on request
     try t.expect(validRequestDomain("localhost", true));
     try t.expect(validRequestDomain("127.0.0.1", true));
     try t.expect(!validRequestDomain("10.0.0.1", true));
     try t.expect(!validRequestDomain("com", true));
+    try t.expect(!validRequestDomain("shop.localhost", true));
+    try t.expect(!validRequestDomain("0x7f.0x0.0x0.0x1", true));
 }
 
 test "hostMatches takes the domain and its subdomains only" {
@@ -272,6 +290,9 @@ test "the top page may be the shop, or a provider the shop led to" {
     try t.expect(isRefused(chainOf(&.{ "https://shop.example/", "javascript:void(0)" }).topAllowed(d, p)));
     try t.expect(isRefused(chainOf(&.{ "https://shop.example/", "about:blank" }).topAllowed(d, p)));
     try t.expect(isShop(chainOf(&.{"HTTPS://Shop.Example:8443/x"}).topAllowed(d, p)));
+    // a stranger between the shop and the provider
+    try t.expect(isRefused(chainOf(&.{ "https://shop.example/", "https://evil.example/", "https://checkout.stripe.com/" }).topAllowed(d, p)));
+    try t.expect(isProvider(chainOf(&.{ "https://shop.example/", "about:blank", "https://js.stripe.com/", "https://checkout.stripe.com/" }).topAllowed(d, p)));
     // the rules' own list replaces the built-in one
     const mine: []const []const u8 = &.{"pay.example"};
     try t.expect(isProvider(chainOf(&.{ "https://shop.example/", "https://pay.example/" }).topAllowed(d, mine)));
@@ -310,30 +331,40 @@ test "fieldOf reads the autocomplete tokens" {
 }
 
 test "expText fits the field's maxlength" {
-    try t.expectEqualStrings("07/29", expText(.exp, 7, 2029, null));
-    try t.expectEqualStrings("07/29", expText(.exp, 7, 2029, 5));
-    try t.expectEqualStrings("0729", expText(.exp, 7, 2029, 4));
-    try t.expectEqualStrings("07/2029", expText(.exp, 7, 2029, 7));
-    try t.expectEqualStrings("07", expText(.exp_month, 7, 2029, null));
-    try t.expectEqualStrings("12", expText(.exp_month, 12, 2029, 2));
-    try t.expectEqualStrings("29", expText(.exp_year, 7, 2029, 2));
-    try t.expectEqualStrings("2029", expText(.exp_year, 7, 2029, 4));
-    try t.expectEqualStrings("2029", expText(.exp_year, 7, 2029, null));
-    try t.expectEqualStrings("05/07", expText(.exp, 5, 2107, null));
-    try t.expectEqualStrings("", expText(.number, 7, 2029, null));
+    var eb: [7]u8 = undefined;
+    try t.expectEqualStrings("07/29", expText(&eb, .exp, 7, 2029, null));
+    try t.expectEqualStrings("07/29", expText(&eb, .exp, 7, 2029, 5));
+    try t.expectEqualStrings("0729", expText(&eb, .exp, 7, 2029, 4));
+    try t.expectEqualStrings("07/2029", expText(&eb, .exp, 7, 2029, 7));
+    try t.expectEqualStrings("07", expText(&eb, .exp_month, 7, 2029, null));
+    try t.expectEqualStrings("12", expText(&eb, .exp_month, 12, 2029, 2));
+    try t.expectEqualStrings("29", expText(&eb, .exp_year, 7, 2029, 2));
+    try t.expectEqualStrings("2029", expText(&eb, .exp_year, 7, 2029, 4));
+    try t.expectEqualStrings("2029", expText(&eb, .exp_year, 7, 2029, null));
+    try t.expectEqualStrings("05/07", expText(&eb, .exp, 5, 2107, null));
+    try t.expectEqualStrings("", expText(&eb, .number, 7, 2029, null));
+    try t.expectEqualStrings("", expText(&eb, .exp_year, 7, 10000, null));
+    try t.expectEqualStrings("", expText(&eb, .exp, 100, 2029, null));
+    // two calls, two buffers
+    var mb: [7]u8 = undefined;
+    const mm = expText(&mb, .exp_month, 7, 2029, null);
+    const yy = expText(&eb, .exp_year, 7, 2029, 2);
+    try t.expectEqualStrings("07", mm);
+    try t.expectEqualStrings("29", yy);
 }
 
 test "overLimits compares in minor units, exactly" {
+    var ob: [64]u8 = undefined;
     const eur = [3]u8{ 'E', 'U', 'R' };
     const usd = [3]u8{ 'U', 'S', 'D' };
     const c = testCard(&.{.{ .currency = eur, .minor = 10000 }}, &.{.{ .currency = eur, .minor = 30000 }});
-    try t.expectEqual(null, overLimits(c, .{ .currency = eur, .minor = 10000 }, null));
-    try t.expectEqual(null, overLimits(c, .{ .currency = eur, .minor = 10000 }, 20000));
-    try t.expect(overLimits(c, .{ .currency = eur, .minor = 10001 }, null) != null);
-    try t.expect(overLimits(c, .{ .currency = eur, .minor = 10000 }, 20001) != null);
-    try t.expect(overLimits(c, .{ .currency = eur, .minor = 1 }, std.math.maxInt(u64)) != null);
-    const r = overLimits(c, .{ .currency = usd, .minor = 100 }, null).?;
+    try t.expectEqual(null, overLimits(&ob, c, .{ .currency = eur, .minor = 10000 }, null));
+    try t.expectEqual(null, overLimits(&ob, c, .{ .currency = eur, .minor = 10000 }, 20000));
+    try t.expect(overLimits(&ob, c, .{ .currency = eur, .minor = 10001 }, null) != null);
+    try t.expect(overLimits(&ob, c, .{ .currency = eur, .minor = 10000 }, 20001) != null);
+    try t.expect(overLimits(&ob, c, .{ .currency = eur, .minor = 1 }, std.math.maxInt(u64)) != null);
+    const r = overLimits(&ob, c, .{ .currency = usd, .minor = 100 }, null).?;
     try t.expectEqualStrings("this card's rules name no limit in USD", r);
-    try t.expect(std.mem.indexOf(u8, overLimits(c, .{ .currency = eur, .minor = 10001 }, null).?, "per payment") != null);
-    try t.expect(std.mem.indexOf(u8, overLimits(c, .{ .currency = eur, .minor = 5 }, 29999).?, "month") != null);
+    try t.expect(std.mem.indexOf(u8, overLimits(&ob, c, .{ .currency = eur, .minor = 10001 }, null).?, "per payment") != null);
+    try t.expect(std.mem.indexOf(u8, overLimits(&ob, c, .{ .currency = eur, .minor = 5 }, 29999).?, "month") != null);
 }
