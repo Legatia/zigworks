@@ -147,13 +147,13 @@ pub const max_card_name = 64 - card_prefix.len;
 pub const Money = struct { currency: [3]u8, minor: u64 };
 
 /// The currencies keygate and spendmcp take, with their number of
-/// decimals. HUF is written in whole forints, as its prices are.
+/// decimals (ISO 4217's exponent).
 const currencies = [_]struct { code: *const [3]u8, decimals: u8 }{
     .{ .code = "EUR", .decimals = 2 }, .{ .code = "USD", .decimals = 2 },
     .{ .code = "GBP", .decimals = 2 }, .{ .code = "PLN", .decimals = 2 },
     .{ .code = "CHF", .decimals = 2 }, .{ .code = "CZK", .decimals = 2 },
     .{ .code = "SEK", .decimals = 2 }, .{ .code = "NOK", .decimals = 2 },
-    .{ .code = "DKK", .decimals = 2 }, .{ .code = "HUF", .decimals = 0 },
+    .{ .code = "DKK", .decimals = 2 }, .{ .code = "HUF", .decimals = 2 },
     .{ .code = "RON", .decimals = 2 }, .{ .code = "BGN", .decimals = 2 },
     .{ .code = "JPY", .decimals = 0 }, .{ .code = "CAD", .decimals = 2 },
     .{ .code = "AUD", .decimals = 2 },
@@ -834,6 +834,8 @@ test "parseAmount" {
     try t.expectEqual(4250, parseAmount("42.50", eur).?);
     try t.expectEqual(1, parseAmount("0.01", eur).?);
     try t.expectEqual(42, parseAmount("42", jpy).?);
+    // HUF has two decimals (ISO 4217), JPY none
+    try t.expectEqual(199050, parseAmount("1990.50", ccy("HUF")).?);
     for ([_][]const u8{ "0", "0.00", "-5", "+5", "1e3", "12.345", "99999999999999999999", " 5", "5 ", "5,00", "", ".5", "5.", "0x10", "4 2" }) |s| {
         if (parseAmount(s, eur)) |got| {
             std.debug.print("{s} EUR: {d}\n", .{ s, got });

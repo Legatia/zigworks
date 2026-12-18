@@ -347,8 +347,8 @@ expires = 2027-06-30
 | `expires` | As for API keys: after it, no checkout. |
 
 Currencies: EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN,
-JPY, CAD, AUD. An amount has at most its currency's decimals (none for
-JPY and HUF). A checkout in a currency the section doesn't name is
+JPY, CAD, AUD. An amount has at most its currency's decimals (ISO 4217:
+two, none for JPY). A checkout in a currency the section doesn't name is
 refused: keygate has no exchange rate.
 
 An API key's section may not be named `card-…`, and `keygate add` and
