@@ -7,7 +7,7 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 
-Branch `harness-logins`, not on `main` yet (the push follows the final review). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.
+The commits are on `main` once pushed (the branch is `harness-logins`). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.
 
 **What landed.**
 
@@ -30,7 +30,7 @@ Branch `harness-logins`, not on `main` yet (the push follows the final review). 
 - Use `KEYGATE_CHECKOUT_HEADLESS=1` with `keygate-testshop` (the smoke script serves its pages that way), and only Stripe's test number `4242424242424242`. Never a real card, even a virtual one.
 - To see the visible window, run a `-Dtest-paths` build without the headless variable against the test shop on `127.0.0.1`, with the test card and a temporary store; do not point it at a real shop.
 
-**Tests that skip without Chrome.** keygate: 7 of its unit tests need a Chrome and skip with `SkipZigTest` where none is found (6 in `src/checkout/run.zig`, which start a window on the test shop, and 1 in `src/checkout/cdp.zig`, a provider's frame on another origin); the smoke script's window section is skipped as one block ("no Chrome on this machine"). 2 more cdp tests skip on Windows by design (they use a stand-in shell script as Chrome). The checks that come before a window use a stand-in Chrome and always run. spendmcp's tests need no Chrome. harness's `hand_over` test opens a page, so it is one of harness's browser tests (the `harness-browser` job), not counted here.
+**Tests that skip without Chrome.** keygate: 7 of its unit tests need a Chrome and skip with `SkipZigTest` where none is found (6 in `src/checkout/run.zig`, which start a window on the test shop, and 1 in `src/checkout/cdp.zig`, a provider's frame on another origin); the smoke script's window section is skipped as one block ("no Chrome on this machine"). On Windows 9 keygate tests skip by design (`is_windows` in cdp.zig twice, run.zig six times, browser.zig once): they use a stand-in shell script as Chrome. So the live checkout tests do not run on Windows at all, CI included, and the Windows checkout window is untested at runtime. The 7 Chrome-dependent tests run only where Chrome exists (the Linux and macOS runners). The checks that come before a window use a stand-in Chrome and always run. spendmcp's tests need no Chrome. harness's `hand_over` test opens a page, so it is one of harness's browser tests (the `harness-browser` job), not counted here.
 
 ## For you, from the Mac session: pull request 44 is merged (2026-12-18)
 

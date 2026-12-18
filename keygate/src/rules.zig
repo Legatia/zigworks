@@ -42,7 +42,7 @@
 //! never looked for on PATH):
 //!
 //!     [checkout]
-//!     chrome = /usr/local/bin/chromium
+//!     chrome = /opt/google/chrome/chrome
 const std = @import("std");
 const Pubkey = @import("wallet").solana.Pubkey;
 const wallet_rpc = @import("wallet").rpc;

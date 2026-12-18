@@ -467,8 +467,11 @@ path:
 
 ```ini
 [checkout]
-chrome = /usr/local/bin/chromium
+chrome = /opt/google/chrome/chrome
 ```
+
+The path and its folders should not be writable by your user, since this
+program receives the card.
 
 `result` is `opened`, `refused`, `paid` or `closed`. The card's number,
 expiry, security code and name, and the cookies' values, are never in a
@@ -586,7 +589,7 @@ and whose owner's check says yes only when `KEYGATE_TEST_PRESENCE` is 1;
 `zig build test` builds one of its own (`keygate-test-paths`) for the
 unit tests and the smoke script. Never use it for anything else. Its
 `checkout` also takes `KEYGATE_CHROME` (that Chrome, or none; with it
-unset, after the install paths, the usual names on PATH),
+unset, after the install paths, in a `-Dtest-paths` build only, the usual names on PATH),
 `KEYGATE_CHECKOUT_TEST_FAIL=1` (fails inside, to check the answer),
 `KEYGATE_CHECKOUT_HEADLESS=1` (Chrome headless, and on past "Continue to
 the shop" by itself), `KEYGATE_CHECKOUT_LIMIT_MS` (the window's time),

@@ -298,7 +298,7 @@ answered in the Calls above, all as the Mac session's calls: how the
 owner approves (the window; the soft rules only warn and make the gate
 ask), hosted checkouts (allowed when reached from the shop's domain),
 currencies and counting (limits per currency, every opened checkout
-counts, the bar shows the approved amount), the gate class and blocking
+counts, the first page keygate shows gives the approved amount), the gate class and blocking
 (`.money`, refused in away mode, `spend_checkout` returns at once),
 cookies (`hand_over` writes a file the model never reads), and which
 windows lock desktop control (keygate's `checkout-open` file).
