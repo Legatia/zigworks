@@ -389,14 +389,14 @@ The request is one JSON object on standard input:
 | `payee_domain` | The shop's domain. Not an IP address, `localhost`, a single label or a public suffix (`com`, `co.uk`; a compiled list of common ones, not the whole Public Suffix List). |
 | `amount`, `currency` | `"42"`, `"42.5"` or `"42.50"`, at most the currency's decimals; compared exactly in cents (yen for JPY). |
 | `url` | The checkout page: https, on `payee_domain` or under it. A payment provider's page handed in directly is refused: anyone can make one for their own account. |
-| `cookies` | Optional. The shop's cookies in DevTools' shape (`Network.getAllCookies`; its other fields are taken too). Only those whose domain is `payee_domain` or under it are set; the others are dropped. |
+| `cookies` | Optional. The shop's cookies in DevTools' shape (`Network.getAllCookies`; its other fields are taken too). Only those whose domain is `payee_domain`, under it, or a parent of it that a shop can have (`.shop.example` for `www.shop.example`; never a public suffix) are set; the others are dropped. |
 
 Any other field is refused. The answer, on standard output when the
 window has closed:
 
 ```
 {"ok":true,"outcome":"paid"}     the card was filled, then the page left that address
-{"ok":true,"outcome":"closed"}   the window was closed, or 30 minutes passed, otherwise
+{"ok":true,"outcome":"closed"}   the window was closed, or its 30 minutes ran out, otherwise
 {"ok":false,"why":"..."}         refused, no window (exit 1)
 ```
 
@@ -407,11 +407,13 @@ What it does:
    of the card's checkouts opened this month (UTC) in that currency,
    within `per_month`. A second checkout while a window is open is
    refused ("a checkout window is already open").
-2. Logs `opened`. Every opened checkout counts toward `per_month`,
-   whatever its outcome: you may press Pay and close the window before
-   keygate sees the page change.
-3. Starts Chrome with a new profile, its card saving, autofill and
-   password manager off, over a pipe that only keygate holds. Chrome is
+2. Starts Chrome with a new profile in the temporary folder (`TMPDIR`,
+   else `/tmp`; on Windows `TEMP`), its card saving, autofill and
+   password manager off, over a pipe that only keygate holds. The shop's
+   pages run in a browser context of their own kept in memory, as a
+   private window's are: their cookies, storage and form state are not
+   written to the profile, and Chrome can't restore the window after a
+   crash. Chrome is
    taken only from a fixed place, never from PATH: the rules'
    `[checkout] chrome` if set, else Google Chrome or Chromium where they
    install (macOS: `/Applications`; Linux: `/usr/bin/google-chrome`,
@@ -419,7 +421,11 @@ What it does:
    `/usr/bin/chromium-browser`, `/opt/google/chrome/chrome`,
    `/snap/bin/chromium`; Windows: Chrome, Chromium or Edge under Program
    Files). The profile is deleted when the window
-   closes. It sets the shop's cookies.
+   closes. It sets the shop's cookies in the window's context.
+3. Logs `opened` once Chrome has started. Every opened checkout counts
+   toward `per_month`, whatever its outcome: you may press Pay and close
+   the window before keygate sees the page change. A Chrome that doesn't
+   start (or ends at once) is logged `refused` and not counted.
 4. Shows a first page: "Approved: 42.00 EUR to shop.example. Card
    ****4242. keygate fills the card on the shop's checkout page; you
    press the shop's Pay button." Compare that amount with the shop's
@@ -443,13 +449,17 @@ What it does:
    Otherwise it fills nothing, and you can type the card yourself. It
    looks for the fields every half second for up to 10 minutes.
 6. You press Pay and answer the bank's check if one comes. The window
-   stays open until you close it.
+   stays open until you close it, and closes by itself at most 30 minutes
+   after it opened.
 
 `keygate checkout status` prints `open PID` (exit 0) while a window is
-open, else `none` (exit 1). While a window is open, `checkout-open` in
-the log's folder holds keygate's process id; harness refuses its
-desktop-control tools while it is there. A `checkout-open` whose process
-has ended is ignored and replaced.
+open, else `none` (exit 1). While a window is open, keygate holds an
+exclusive lock on `checkout-open` in the log's folder, which names its
+process id; the system lets go of the lock when keygate ends, however it
+ends. A window is open only while that lock is held: a `checkout-open`
+nobody holds is left over and ignored, whatever process id it names
+(process ids are reused). harness refuses its desktop-control tools while
+a window is open.
 
 Each checkout is a log line when it is refused or opened and one when it
 ends:

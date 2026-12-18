@@ -295,7 +295,10 @@ RULES
 chmod 600 "$CO/rules"
 # a stand-in Chrome that ends at once: checks that come before a window don't need a real one
 printf '#!/bin/sh\nexit 0\n' > "$CO/fake-chrome"; chmod 755 "$CO/fake-chrome"
-cox() { KEYGATE_STORE="${COSTORE:-$CO/store}" KEYGATE_RULES="${CORULES:-$CO/rules}" KEYGATE_LOG="${COLOG:-$CO/state/log.jsonl}" KEYGATE_CHECKOUT_HEADLESS=1 KEYGATE_CHECKOUT_LIMIT_MS="${LIMIT:-6000}" "$KG" checkout "$@"; }
+mkdir -p "$CO/tmp"
+cox() { TMPDIR="$CO/tmp" KEYGATE_STORE="${COSTORE:-$CO/store}" KEYGATE_RULES="${CORULES:-$CO/rules}" KEYGATE_LOG="${COLOG:-$CO/state/log.jsonl}" KEYGATE_CHECKOUT_HEADLESS=1 KEYGATE_CHECKOUT_LIMIT_MS="${LIMIT:-6000}" "$KG" checkout "$@"; }
+# whether the temporary folder (where a window's profile goes) is empty
+tmp_empty() { [ -z "$(ls -A "$CO/tmp" 2>/dev/null)" ]; }
 coreq() { printf '{"card":"%s","payee_domain":"%s","amount":"%s","currency":"%s","url":"%s","cookies":[]}' "$1" "$2" "$3" "$4" "$5"; }
 fake() { KEYGATE_CHROME="$CO/fake-chrome" cox; }
 
@@ -317,14 +320,16 @@ coreq wide shop.test 42 EUR "http://pay.test:1/hosted" | fake > "$CO/r6.out" 2> 
 coreq wide com 42 EUR "http://com/c" | fake > "$CO/r7.out" 2> "$CO/r7.err"; corefused "a public suffix as the payee" $? r7 "domain is not one a shop can have"
 coreq wide shop.test 42 EUR "http://shop.test:1/c" | sed 's/}$/,"submit":true}/' | fake > "$CO/r8.out" 2> "$CO/r8.err"; corefused "a request with an unknown field" $? r8 "not a checkout request"
 coreq wide shop.test 42 EUR "https://shop.test/c" | COSTORE="$CO/no-store" fake > "$CO/r9.out" 2> "$CO/r9.err"; corefused "a card that isn't stored" $? r9 "no card is stored as wide"
-# per_month counts every window opened (here two that ended at once)
-coreq shop shop.test 42 EUR "http://shop.test:1/c" | fake > "$CO/m1.out" 2>&1
-coreq shop shop.test 42 EUR "http://shop.test:1/c" | fake > "$CO/m2.out" 2>&1
+# a Chrome that ends at once opened no window: refused, not counted toward per_month
+coreq shop shop.test 42 EUR "http://shop.test:1/c" | fake > "$CO/m1.out" 2>&1; code "checkout: a Chrome that ends at once fails" $? 1
 says "checkout: a window that couldn't open says so" "$CO/m1.out" "the checkout window could not be opened"
-coreq shop shop.test 70 EUR "http://shop.test:1/c" | fake > "$CO/m3.out" 2> "$CO/m3.err"; corefused "over per_month after two opens" $? m3 "over the card's limit"
-[ "$(grep -c '"result":"opened"' "$CO/state/log.jsonl")" -eq 2 ] && ok "checkout: only the two windows are logged opened" || bad "checkout: only the two windows are logged opened: $(cat "$CO/state/log.jsonl")"
+grep -q '"result":"opened"' "$CO/state/log.jsonl" && bad "checkout: a Chrome that didn't start is not logged opened: $(cat "$CO/state/log.jsonl")" || ok "checkout: a Chrome that didn't start is not logged opened"
 [ -e "$CO/state/checkout-open" ] && bad "checkout-open removed after a window" || ok "checkout-open removed after a window"
-[ -e "$CO/state/checkout-profile" ] && bad "checkout's profile removed after a window" || ok "checkout's profile removed after a window"
+tmp_empty && ok "checkout's profile removed after a window" || bad "checkout's profile removed after a window: $(ls -A "$CO/tmp")"
+# per_month counts every window opened (two, logged as Chrome logs them)
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+for i in 1 2; do printf '{"time":"%s","card":"shop","action":"checkout","result":"opened","payee":"shop.test","amount":"42.00","currency":"EUR"}\n' "$now" >> "$CO/state/log.jsonl"; done
+coreq shop shop.test 70 EUR "http://shop.test:1/c" | fake > "$CO/m3.out" 2> "$CO/m3.err"; corefused "over per_month after two opens" $? m3 "over the card's limit"
 # an error inside keygate is still answered as JSON (a test build can be made to fail)
 coreq wide shop.test 42 EUR "http://shop.test:1/c" | KEYGATE_CHECKOUT_TEST_FAIL=1 fake > "$CO/e1.out" 2> "$CO/e1.err"; code "checkout that fails inside: exit 1" $? 1
 grep -qx '{"ok":false,"why":"keygate could not run the checkout (TestFailure)"}' "$CO/e1.out" && ok "checkout that fails inside answers JSON" || bad "checkout that fails inside answers JSON: $(cat "$CO/e1.out" "$CO/e1.err")"
@@ -336,9 +341,11 @@ says "checkout runs the rules' chrome" "$CO/c1.out" "the checkout window could n
 { cat "$CO/rules"; printf '\n[checkout]\nchrome = fake-chrome\n'; } > "$CO/rules.relchrome"; chmod 600 "$CO/rules.relchrome"
 coreq wide shop.test 42 EUR "http://shop.test:1/c" | CORULES="$CO/rules.relchrome" COLOG="$CO/other/log.jsonl" fake > "$CO/c2.out" 2> "$CO/c2.err"; code "checkout refuses a relative chrome in the rules" $? 1
 says "a relative chrome in the rules: why" "$CO/c2.out" "chrome is an absolute path"
-# a checkout-open whose keygate is gone is stale
+# a checkout-open nobody holds the lock on is stale, whatever process id it names
 sh -c 'echo $$' > "$CO/state/checkout-open"
 cox status > "$CO/status1.out" 2>&1; code "checkout status with a stale checkout-open: exit 1" $? 1
+printf '\n%s\n' "$$" > "$CO/state/checkout-open"
+cox status > "$CO/status1.out" 2>&1; code "checkout status with a checkout-open naming a running process, unlocked: exit 1" $? 1
 
 if [ -z "$TESTSHOP" ]; then
   echo "# skipped the checkout windows: no keygate-testshop"
@@ -366,7 +373,7 @@ else
     grep -q '"result":"closed",.*"reason":"the window.s time ran out; nothing was filled: ' "$CO/state/log.jsonl" && ok "checkout logs why nothing was filled" || bad "checkout logs why nothing was filled: $(cat "$CO/state/log.jsonl")"
     [ "$(grep -c '"result":"paid"' "$CO/state/log.jsonl")" -eq 2 ] && ok "checkout logs the two paid" || bad "checkout logs the two paid: $(cat "$CO/state/log.jsonl")"
     cox status > /dev/null 2>&1; code "checkout status after the windows: none" $? 1
-    [ -e "$CO/state/checkout-profile" ] && bad "checkout's profile removed after the windows" || ok "checkout's profile removed after the windows"
+    tmp_empty && ok "checkout's profile removed after the windows" || bad "checkout's profile removed after the windows: $(ls -A "$CO/tmp")"
   fi
 fi
 # no card digits in anything keygate wrote or answered

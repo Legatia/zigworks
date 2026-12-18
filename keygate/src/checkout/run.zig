@@ -3,8 +3,9 @@
 //! the card, the shop's domain, the amount and currency, the checkout
 //! page's address and the shop's cookies. keygate checks it against the
 //! card's `[card:NAME]` rules (payees, limits per payment and per month,
-//! expiry), logs `opened`, starts Chrome with a fresh profile over a pipe,
-//! shows a first page that says what was approved, and after "Continue to
+//! expiry), starts Chrome with a fresh profile over a pipe, logs `opened`
+//! once it has started (a Chrome that doesn't start is a refusal, not
+//! counted), shows a first page that says what was approved, and after "Continue to
 //! the shop" opens the checkout page. It follows every address the
 //! window's top page has (check.Chain) and fills the card once, into
 //! fields found by their `autocomplete` names, only on the shop's page or
@@ -13,10 +14,14 @@
 //! comes when the window closes: `paid` when the page left the address it
 //! had when the card was filled, else `closed`.
 //!
-//! While the window is open, `checkout-open` beside the log holds
-//! keygate's process id (harness refuses desktop control meanwhile, and a
-//! second checkout is refused). The wallets' lock is held only to check,
-//! count and log, never for the window's whole time.
+//! While the window is open keygate holds an exclusive lock on
+//! `checkout-open` beside the log, which names its process id (harness
+//! refuses desktop control meanwhile, and a second checkout is refused);
+//! the lock goes with keygate however it ends. The wallets' lock is held
+//! only to check, count and log, never for the window's whole time. The
+//! window's profile is a new folder in the temporary folder, and the
+//! shop's pages run in an in-memory browser context of its own: nothing
+//! the shop's pages hold is kept in the profile.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -119,6 +124,11 @@ pub const Config = struct {
     fill_ms: i64 = 10 * std.time.ms_per_min,
     poll_ms: i64 = 500,
     hook: ?Hook = null,
+    /// The folder the window's profile is made in (null: the system's
+    /// temporary folder, from `env`).
+    temp: ?[]const u8 = null,
+    /// Leave the profile's folder after the window (a test looks in it).
+    keep_profile: bool = false,
 };
 
 /// The answer's JSON (one line, without its newline); `ok` false: exit 1.
@@ -293,64 +303,70 @@ pub fn ownPid() u32 {
     };
 }
 
-/// Whether process `pid` is running (a pid reused since is taken for it).
-fn alive(pid: u32) bool {
-    if (pid == 0) return false;
-    if (is_windows) {
-        // PROCESS_QUERY_LIMITED_INFORMATION
-        const h = k32.OpenProcess(0x1000, .FALSE, pid) orelse return false;
-        defer std.os.windows.CloseHandle(h);
-        var code: u32 = 0;
-        if (!k32.GetExitCodeProcess(h, &code).toBool()) return true;
-        // STILL_ACTIVE
-        return code == 259;
-    }
-    if (pid > std.math.maxInt(std.posix.pid_t)) return false;
-    std.posix.kill(@intCast(pid), @fromBackingInt(0)) catch |e| return e == error.PermissionDenied;
-    return true;
-}
-
-const k32 = struct {
-    extern "kernel32" fn OpenProcess(access: u32, inherit: std.os.windows.BOOL, pid: u32) callconv(.winapi) ?std.os.windows.HANDLE;
-    extern "kernel32" fn GetExitCodeProcess(h: std.os.windows.HANDLE, code: *u32) callconv(.winapi) std.os.windows.BOOL;
-};
-
 fn stateFile(a: Allocator, log_path: []const u8, name: []const u8) ![]u8 {
     return std.fs.path.join(a, &.{ std.fs.path.dirname(log_path) orelse ".", name });
 }
 
-fn pidIn(io: Io, a: Allocator, path: []const u8) u32 {
-    const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64)) catch return 0;
-    return std.fmt.parseInt(u32, std.mem.trim(u8, text, " \r\n"), 10) catch 0;
-}
-
-/// The process id in `checkout-open` beside the log, if that keygate is
-/// running: a checkout window is open.
+/// Whether a checkout window is open: a keygate holds the lock on
+/// `checkout-open` beside the log (a file nobody holds is left from a
+/// keygate that ended, whatever process id it names). The id of that
+/// keygate, or 0 when it can't be read.
 pub fn openPid(io: Io, a: Allocator, log_path: []const u8) !?u32 {
-    const pid = pidIn(io, a, try stateFile(a, log_path, "checkout-open"));
-    return if (alive(pid)) pid else null;
+    const path = try stateFile(a, log_path, "checkout-open");
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    defer f.close(io);
+    // a shared lock, let go at once: a claim that meets it tries again
+    if (try f.tryLock(io, .shared)) {
+        f.unlock(io);
+        return null;
+    }
+    // after the first byte (the one Windows locks)
+    var b: [24]u8 = undefined;
+    const n = f.readPositionalAll(io, &b, 1) catch 0;
+    return std.fmt.parseInt(u32, std.mem.trim(u8, b[0..n], " \r\n"), 10) catch 0;
 }
 
-/// Writes this process's id to `path`, made for it (exclusive create); a
-/// file there whose process is gone is replaced. False: another keygate's
-/// window is open. Called under the wallets' lock.
-fn claimOpen(io: Io, a: Allocator, path: []const u8) !bool {
-    var replaced = false;
-    while (true) {
-        const f = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = if (is_windows) .default_file else .fromMode(0o600) }) catch |e| switch (e) {
-            error.PathAlreadyExists => {
-                if (replaced or alive(pidIn(io, a, path))) return false;
-                try Io.Dir.cwd().deleteFile(io, path);
-                replaced = true;
-                continue;
-            },
-            else => return e,
-        };
-        defer f.close(io);
-        var b: [16]u8 = undefined;
-        try f.writeStreamingAll(io, std.fmt.bufPrint(&b, "{d}\n", .{ownPid()}) catch unreachable);
-        return true;
+/// `checkout-open` at `path`, made or taken over, with this process's id
+/// in it and its exclusive lock held: kept until `releaseOpen`, or until
+/// keygate ends. Null: another keygate holds it (a window is open). Called
+/// under the wallets' lock, as `releaseOpen` is.
+pub fn claimOpen(io: Io, path: []const u8) !?Io.File {
+    const f = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .read = true, .permissions = if (is_windows) .default_file else .fromMode(0o600) });
+    var tries: u32 = 0;
+    while (!(f.tryLock(io, .exclusive) catch |e| {
+        f.close(io);
+        return e;
+    })) : (tries += 1) {
+        // a `checkout status` looks with a shared lock, for a moment
+        if (tries >= 10) {
+            f.close(io);
+            return null;
+        }
+        io.sleep(.fromMilliseconds(20), .awake) catch {};
     }
+    errdefer f.close(io);
+    var b: [16]u8 = undefined;
+    try f.setLength(io, 0);
+    try f.writePositionalAll(io, std.fmt.bufPrint(&b, "\n{d}\n", .{ownPid()}) catch unreachable, 0);
+    return f;
+}
+
+/// Removes `checkout-open`, then lets go of its lock.
+pub fn releaseOpen(io: Io, f: *Io.File, path: []const u8) void {
+    Io.Dir.cwd().deleteFile(io, path) catch {};
+    f.close(io);
+}
+
+/// `releaseOpen` under the wallets' lock (taken if it can be), once.
+fn letGo(ctx: wallets.Ctx, held: *?Io.File, path: []const u8) void {
+    var f = held.* orelse return;
+    held.* = null;
+    const lock: ?Io.File = wallets.lockWallets(ctx) catch null;
+    defer if (lock) |l| l.close(ctx.io);
+    releaseOpen(ctx.io, &f, path);
 }
 
 // ---- the window's profile, cookies and first page ----
@@ -361,6 +377,25 @@ const preferences =
     \\"credentials_enable_service":false,"profile":{"password_manager_enabled":false},
     \\"payments":{"can_make_payment_enabled":false},"download_restrictions":3}
 ;
+
+/// The system's temporary folder, from keygate's environment: TMPDIR (else
+/// /tmp); on Windows TEMP, else TMP.
+fn tempRoot(env: *const std.process.Environ.Map) ?[]const u8 {
+    const names: []const []const u8 = if (is_windows) &.{ "TEMP", "TMP" } else &.{"TMPDIR"};
+    for (names) |n| if (env.get(n)) |v| if (v.len > 0 and std.fs.path.isAbsolute(v)) return v;
+    return if (is_windows) null else "/tmp";
+}
+
+/// A new profile folder for one window, under `cfg.temp` or the system's
+/// temporary folder, with a name of its own.
+fn newProfile(a: Allocator, io: Io, cfg: *const Config) ![]const u8 {
+    const root = cfg.temp orelse tempRoot(cfg.env) orelse return error.NoTemporaryFolder;
+    var r: [8]u8 = undefined;
+    io.random(&r);
+    const dir = try std.fmt.allocPrint(a, "{s}{c}keygate-checkout-{x}", .{ std.mem.trimEnd(u8, root, "/\\"), std.fs.path.sep, &r });
+    try prepareProfile(io, a, dir);
+    return dir;
+}
 
 /// A new, empty profile at `dir` (whatever was there is removed) with
 /// keygate's preferences.
@@ -379,9 +414,14 @@ pub fn prepareProfile(io: Io, a: Allocator, dir: []const u8) !void {
     try f.writeStreamingAll(io, preferences);
 }
 
+/// A cookie for the payee's domain, one under it, or a parent of it that
+/// a shop can have (`.shop.example` for `www.shop.example`; never a
+/// public suffix, a single label or an address).
 fn keepCookie(c: Cookie, payee: []const u8) bool {
     const d = if (c.domain.len > 0 and c.domain[0] == '.') c.domain[1..] else c.domain;
-    return d.len > 0 and check.hostMatches(d, payee);
+    if (d.len == 0) return false;
+    if (check.hostMatches(d, payee)) return true;
+    return check.hostMatches(payee, d) and check.validRequestDomain(d, false);
 }
 
 fn writeCookies(w: *Io.Writer, cookies: []const Cookie, payee: []const u8) !usize {
@@ -414,6 +454,17 @@ pub fn cookieParams(gpa: Allocator, cookies: []const Cookie, payee: []const u8) 
     const out = try gpa.alloc(u8, @intCast(d.fullCount()));
     var w: Io.Writer = .fixed(out);
     _ = writeCookies(&w, cookies, payee) catch unreachable;
+    return out;
+}
+
+/// `params` (`{"cookies":[...]}`) with the browser context's id added, in
+/// one buffer of its exact size that the caller wipes and frees.
+fn inContext(gpa: Allocator, params: []const u8, context: []const u8) ![]u8 {
+    if (params.len < 2 or params[0] != '{') return error.BadParams;
+    const fmt = "{{\"browserContextId\":{f},{s}";
+    const args = .{ std.json.fmt(context, .{}), params[1..] };
+    const out = try gpa.alloc(u8, @intCast(std.fmt.count(fmt, args)));
+    _ = std.fmt.bufPrint(out, fmt, args) catch unreachable;
     return out;
 }
 
@@ -501,9 +552,12 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     };
 
     // under the wallets' lock: no other window, the stored card, the
-    // month's checkouts, the opened line, checkout-open
+    // month's checkouts, checkout-open claimed
     const open_path = try stateFile(a, ctx.log_path, "checkout-open");
     var last4: [4]u8 = undefined;
+    var open_held: ?Io.File = null;
+    // whatever happens from here: checkout-open let go
+    defer letGo(ctx, &open_held, open_path);
     {
         var held = wallets.lockWallets(ctx) catch |e|
             return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log's lock can't be taken ({s}): no window is opened without it", .{@errorName(e)}));
@@ -518,19 +572,10 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         const month = monthTotal(ctx, r.card, currency) catch |e|
             return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}));
         if (check.overLimits(&ob, card, money, month)) |why| return refuse(a, ctx, k, try a.dupe(u8, why));
-        const claimed = claimOpen(ctx.io, a, open_path) catch |e|
-            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}));
-        if (!claimed) return refuse(a, ctx, k, "a checkout window is already open");
-        logLine(ctx, ctx.now, k.card, k.line("opened", null)) catch |e| {
-            Io.Dir.cwd().deleteFile(ctx.io, open_path) catch {};
-            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be written ({s}); no window was opened", .{@errorName(e)}));
-        };
+        open_held = (claimOpen(ctx.io, open_path) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}))) orelse
+            return refuse(a, ctx, k, "a checkout window is already open");
     }
-
-    // from here on, whatever happens: the outcome line, and checkout-open removed
-    var out: Outcome = .{ .reason = "keygate stopped before the window opened" };
-    const t0 = nowMs(ctx.io);
-    defer finish(ctx, k, open_path, &out, t0);
     const plan: Plan = .{
         .card = k.card,
         .payee = payee,
@@ -538,28 +583,50 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         .providers = providers,
         .first_page = try dataUrl(a, try firstPage(a, k.amount.?, k.currency.?, payee, last4)),
         .cookies = cookies,
-        .profile = try stateFile(a, ctx.log_path, "checkout-profile"),
-        .chrome = chrome,
     };
-    out = runWindow(a, &cfg, &plan);
-    if (out.failed) return .{ .ok = false, .json = try answerWhy(a, out.reason.?) };
+
+    // Chrome, with a profile of its own: a Chrome that doesn't start is a
+    // refusal (no window, nothing toward per_month)
+    const profile = newProfile(a, ctx.io, &cfg) catch |e|
+        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: its profile folder could not be made ({s})", .{@errorName(e)}));
+    var profile_left = true;
+    defer if (profile_left and !cfg.keep_profile) Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
+    const s = cdp.Session.open(ctx.gpa, ctx.io, chrome, profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
+        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
+    var session_open = true;
+    defer if (session_open) s.close();
+    // it started: from here the window counts, whatever its outcome
+    {
+        var held = wallets.lockWallets(ctx) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log's lock can't be taken ({s}); the window was closed", .{@errorName(e)}));
+        defer held.close(ctx.io);
+        logLine(ctx, ctx.now, k.card, k.line("opened", null)) catch |e|
+            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be written ({s}); the window was closed", .{@errorName(e)}));
+    }
+    const t0 = nowMs(ctx.io);
+    const out = runWindow(a, &cfg, &plan, s);
+    // closed, and its profile removed, before the window counts as over
+    session_open = false;
+    s.close();
+    profile_left = false;
+    if (!cfg.keep_profile) Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
+    finish(ctx, k, open_path, &open_held, &out, t0);
     return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
 }
 
 const Outcome = struct {
-    /// The window never opened: the answer is a refusal.
-    failed: bool = false,
     paid: bool = false,
     reason: ?[]const u8 = null,
 };
 
 /// The outcome's log line and checkout-open's removal, under the lock.
-fn finish(ctx: wallets.Ctx, k: Known, open_path: []const u8, out: *const Outcome, t0: i64) void {
+fn finish(ctx: wallets.Ctx, k: Known, open_path: []const u8, held_open: *?Io.File, out: *const Outcome, t0: i64) void {
     const now = ctx.now + @divFloor(nowMs(ctx.io) - t0, std.time.ms_per_s);
     const held: ?Io.File = wallets.lockWallets(ctx) catch null;
     defer if (held) |h| h.close(ctx.io);
     logLine(ctx, now, k.card, k.line(if (out.paid) "paid" else "closed", out.reason)) catch {};
-    Io.Dir.cwd().deleteFile(ctx.io, open_path) catch {};
+    if (held_open.*) |*f| releaseOpen(ctx.io, f, open_path);
+    held_open.* = null;
 }
 
 const Plan = struct {
@@ -569,22 +636,14 @@ const Plan = struct {
     providers: []const []const u8,
     first_page: []const u8,
     cookies: ?[]const u8,
-    profile: []const u8,
-    chrome: []const u8,
 };
 
 fn nowMs(io: Io) i64 {
     return @intCast(@divFloor(Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
-fn runWindow(a: Allocator, cfg: *const Config, plan: *const Plan) Outcome {
+fn runWindow(a: Allocator, cfg: *const Config, plan: *const Plan, s: *cdp.Session) Outcome {
     const ctx = cfg.ctx;
-    prepareProfile(ctx.io, a, plan.profile) catch |e| return .{ .failed = true, .reason = std.fmt.allocPrint(a, "the checkout window could not be opened: its profile folder could not be made ({s})", .{@errorName(e)}) catch "the checkout window could not be opened" };
-    defer Io.Dir.cwd().deleteTree(ctx.io, plan.profile) catch {};
-    const s = cdp.Session.open(ctx.gpa, ctx.io, plan.chrome, plan.profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
-        return .{ .failed = true, .reason = std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}) catch "the checkout window could not be opened" };
-    // closed (its profile's files let go) before the profile is removed
-    defer s.close();
     var w: Window = .{ .gpa = ctx.gpa, .io = ctx.io, .cfg = cfg, .plan = plan, .s = s };
     defer w.deinit();
     // what Chrome sends is parsed here: the card can be in it (a form the
@@ -795,12 +854,20 @@ const Window = struct {
         const page = s.page_session;
         var a = arena_state.allocator();
         const end = nowMs(w.io) + w.cfg.window_ms;
-        // the shop's cookies (the payee's domain's only); a cookie Chrome
-        // won't take costs only a login
-        if (w.plan.cookies) |c| _ = s.call(a, "Storage.setCookies", c, null) catch |e| switch (e) {
-            error.BrowserGone => return e,
-            else => {},
-        };
+        // the shop's cookies (the payee's domain's, and its parents'), in
+        // the window's own context; a cookie Chrome won't take costs only a
+        // login
+        if (w.plan.cookies) |c| {
+            const params = try inContext(w.gpa, c, s.context);
+            defer {
+                std.crypto.secureZero(u8, params);
+                w.gpa.free(params);
+            }
+            _ = s.call(a, "Storage.setCookies", params, null) catch |e| switch (e) {
+                error.BrowserGone => return e,
+                else => {},
+            };
+        }
         const tree = try s.call(a, "Page.getFrameTree", "{}", page);
         w.main_frame = try w.gpa.dupe(u8, str(field(field(field(tree, "frameTree"), "frame"), "id")) orelse return error.NoPage);
 
@@ -1217,7 +1284,21 @@ const Fx = struct {
         try fx.dir.dir.createDirPath(tt.io, "store");
         try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "store/card-shop", .data = good_card });
         try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "store/card-old", .data = old_card });
+        try fx.dir.dir.createDirPath(tt.io, "tmp");
         fx.env = try tt.environ.createMap(al);
+    }
+
+    /// The temporary folder the window's profile goes in (`Config.temp`).
+    fn tmp(fx: *Fx) []const u8 {
+        return std.fs.path.join(fx.a(), &.{ fx.root, "tmp" }) catch unreachable;
+    }
+
+    /// Whether nothing is left in the temporary folder.
+    fn tmpEmpty(fx: *Fx) !bool {
+        var d = try fx.dir.dir.openDir(tt.io, "tmp", .{ .iterate = true });
+        defer d.close(tt.io);
+        var it = d.iterate();
+        return (try it.next(tt.io)) == null;
     }
 
     fn deinit(fx: *Fx) void {
@@ -1252,7 +1333,7 @@ const Fx = struct {
     }
 
     fn cfg(fx: *Fx, card_list: []const rules.Card, chrome: Chrome, allow_local: bool) Config {
-        return .{ .ctx = fx.ctx, .cards = .{ .ok = card_list }, .env = &fx.env, .chrome = chrome, .allow_local = allow_local, .headless = true, .continue_at_once = true };
+        return .{ .ctx = fx.ctx, .cards = .{ .ok = card_list }, .env = &fx.env, .chrome = chrome, .allow_local = allow_local, .headless = true, .continue_at_once = true, .temp = fx.tmp() };
     }
 };
 
@@ -1364,16 +1445,17 @@ test "amounts: only positive decimals in the currency's places, compared exactly
     // over the limit by one cent
     try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42.51", "EUR", "https://shop.example/c"))), "per payment");
     try tt.expect(!fx.has("started"));
-    // accepted: on to the window (the stand-in ends at once)
+    // accepted: on to the window (the stand-in ends at once, so each is
+    // refused after all, with the amount as checked)
     for ([_][]const u8{ "42", "42.5", "42.50" }) |amt| {
         const ans = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", amt, "EUR", "https://shop.example/c"));
         try expectIn(try whyOf(fx.a(), ans), "could not be opened");
     }
     try tt.expect(fx.has("started"));
     const log = try fx.log();
-    try expectIn(log, "\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
-    try expectIn(log, "\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.50\",\"currency\":\"EUR\"}");
-    try tt.expectEqual(3, std.mem.count(u8, log, "\"opened\""));
+    try expectIn(log, "\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"refused\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"the checkout window could not be opened");
+    try expectIn(log, "\"result\":\"refused\",\"payee\":\"shop.example\",\"amount\":\"42.50\",\"currency\":\"EUR\",\"reason\":\"the checkout window could not be opened");
+    try tt.expectEqual(0, std.mem.count(u8, log, "\"opened\""));
     try expectNoCard(log);
 }
 
@@ -1451,11 +1533,21 @@ test "the month's limit: two checkouts opened, a third over it is refused" {
     defer fx.deinit();
     const chrome = try fx.standIn();
     const c = try shopCard(fx.a(), 10000, 15000);
-    for (0..2) |_| try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"))), "could not be opened");
+    // two windows opened this month (a Chrome that started)
+    var tb: [20]u8 = undefined;
+    const now = gate.isoTime(&tb, fx.ctx.now);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = try std.fmt.allocPrint(fx.a(),
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"42.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"42.00","currency":"EUR"}}
+        \\
+    , .{ now, now }) });
     try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "70", "EUR", "https://shop.example/c"))), "month");
-    // the limit itself is allowed
-    try tt.expect((try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "66", "EUR", "https://shop.example/c"))).json.len > 0);
-    try tt.expectEqual(3, std.mem.count(u8, try fx.log(), "\"opened\""));
+    try tt.expect(!fx.has("started"));
+    // the limit itself is allowed (on to the window)
+    try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "66", "EUR", "https://shop.example/c"))), "could not be opened");
+    try tt.expect(fx.has("started"));
+    try tt.expectEqual(2, std.mem.count(u8, try fx.log(), "\"opened\""));
 }
 
 test "no Chrome: the answer says so, and nothing is opened" {
@@ -1474,7 +1566,7 @@ test "no Chrome: the answer says so, and nothing is opened" {
     try tt.expectEqualStrings("{\"ok\":false,\"why\":\"no Chrome or Chromium was found\"}", (try checkout(fx.a(), conf, try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"))).json);
 }
 
-test "Chrome that ends at once: refused with a reason, its profile deleted, checkout-open removed, logged" {
+test "Chrome that ends at once: refused with a reason, not logged opened nor counted, its profile deleted, checkout-open removed" {
     if (is_windows) return error.SkipZigTest;
     var fx: Fx = undefined;
     try fx.init();
@@ -1484,13 +1576,16 @@ test "Chrome that ends at once: refused with a reason, its profile deleted, chec
     try expectIn(try whyOf(fx.a(), ans), "the checkout window could not be opened");
     try tt.expect(fx.has("started"));
     try tt.expect(!fx.has("state/checkout-profile"));
+    try tt.expect(try fx.tmpEmpty());
     try tt.expect(!fx.has("state/checkout-open"));
     const log = try fx.log();
-    try expectIn(log, "\"result\":\"opened\"");
-    try expectIn(log, "\"result\":\"closed\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"the checkout window could not be opened");
+    // no window was opened: nothing toward per_month
+    try tt.expect(std.mem.indexOf(u8, log, "\"opened\"") == null);
+    try expectIn(log, "\"result\":\"refused\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"the checkout window could not be opened");
+    try tt.expectEqual(null, try monthTotal(fx.ctx, "shop", eur));
 }
 
-test "checkout-open: a live keygate's refuses a second window; a gone one's is replaced; removed after" {
+test "checkout-open: a window is open only while a keygate holds its lock, whatever process id the file names" {
     if (is_windows) return error.SkipZigTest;
     var fx: Fx = undefined;
     try fx.init();
@@ -1498,23 +1593,43 @@ test "checkout-open: a live keygate's refuses a second window; a gone one's is r
     const chrome = try fx.standIn();
     const c = try shopCard(fx.a(), 10000, 100000);
     try fx.dir.dir.createDirPath(tt.io, "state");
-    // this process: alive
-    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/checkout-open", .data = try std.fmt.allocPrint(fx.a(), "{d}\n", .{ownPid()}) });
-    try tt.expectEqual(ownPid(), (try openPid(tt.io, fx.a(), fx.ctx.log_path)).?);
-    const busy = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
-    try tt.expectEqualStrings("a checkout window is already open", try whyOf(fx.a(), busy));
-    try tt.expect(!fx.has("started"));
-    try tt.expect(fx.has("state/checkout-open"));
-    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
-    // a process that has ended
-    var child = try std.process.spawn(tt.io, .{ .argv = &.{ "/bin/sh", "-c", "exit 0" } });
-    const dead = child.id.?;
-    _ = try child.wait(tt.io);
-    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/checkout-open", .data = try std.fmt.allocPrint(fx.a(), "{d}\n", .{dead}) });
+    // a file left behind that names a running process (this one: a pid
+    // reused since): no lock is held on it, so no window is open
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/checkout-open", .data = try std.fmt.allocPrint(fx.a(), "\n{d}\n", .{ownPid()}) });
     try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
     const ans = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
     try expectIn(try whyOf(fx.a(), ans), "could not be opened");
     try tt.expect(fx.has("started"));
+    try fx.dir.dir.deleteFile(tt.io, "started");
+    try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
+    // a keygate holding the lock (here the test, as another keygate would):
+    // a window is open, and a second checkout is refused
+    var held = try fx.dir.dir.createFile(tt.io, "state/checkout-open", .{ .truncate = false, .read = true });
+    try tt.expect(try held.tryLock(tt.io, .exclusive));
+    try tt.expect(try openPid(tt.io, fx.a(), fx.ctx.log_path) != null);
+    const busy = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try tt.expectEqualStrings("a checkout window is already open", try whyOf(fx.a(), busy));
+    try tt.expect(!fx.has("started"));
+    // let go (its keygate ended): no window
+    held.close(tt.io);
+    try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
+    try expectIn(try whyOf(fx.a(), try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"))), "could not be opened");
+    try tt.expect(fx.has("started"));
+    try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
+}
+
+
+test "checkout-open: keygate holds its lock while the window is open, with its process id in the file" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const path = try std.fs.path.join(fx.a(), &.{ fx.root, "state", "checkout-open" });
+    var held = (try claimOpen(tt.io, path)).?;
+    try tt.expectEqual(ownPid(), (try openPid(tt.io, fx.a(), fx.ctx.log_path)).?);
+    // a second keygate's claim fails while it is held
+    try tt.expectEqual(null, try claimOpen(tt.io, path));
+    releaseOpen(tt.io, &held, path);
     try tt.expect(!fx.has("state/checkout-open"));
     try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
 }
@@ -1549,6 +1664,28 @@ test "cookies: only the payee's domain's go to the window" {
     try tt.expect(std.mem.indexOf(u8, params, "dropped") == null);
     // none kept: nothing to set
     try tt.expectEqual(null, try cookieParams(tt.allocator, cs[3..], "shop.example"));
+}
+
+test "cookies: a parent domain of the request's is kept, never a public suffix" {
+    const C = struct {
+        fn of(domain: []const u8) Cookie {
+            return .{ .name = "n", .value = "v", .domain = domain, .path = "/", .secure = true, .httpOnly = false };
+        }
+    };
+    // a shop at www.shop.example sets its login on .shop.example
+    try tt.expect(keepCookie(C.of(".shop.example"), "www.shop.example"));
+    try tt.expect(keepCookie(C.of("shop.example"), "www.shop.example"));
+    try tt.expect(keepCookie(C.of("b.shop.example"), "a.b.shop.example"));
+    try tt.expect(keepCookie(C.of("www.shop.example"), "www.shop.example"));
+    try tt.expect(keepCookie(C.of(".shop.co.uk"), "www.shop.co.uk"));
+    // a sibling, a suffix anyone registers under, a single label, an address
+    try tt.expect(!keepCookie(C.of("other.shop.example"), "www.shop.example"));
+    try tt.expect(!keepCookie(C.of(".example"), "www.shop.example"));
+    try tt.expect(!keepCookie(C.of(".co.uk"), "shop.co.uk"));
+    try tt.expect(!keepCookie(C.of("co.uk"), "www.shop.co.uk"));
+    try tt.expect(!keepCookie(C.of(".myshopify.com"), "shop.myshopify.com"));
+    try tt.expect(!keepCookie(C.of(".com"), "shop.com"));
+    try tt.expect(!keepCookie(C.of("0.1"), "10.0.0.1"));
 }
 
 test "the first page says what was approved, with one button" {
@@ -1646,6 +1783,9 @@ const Owner = struct {
     clicked: bool = false,
     paid_seen: bool = false,
     filled_seen: u32 = 0,
+    /// At the first page: whether the page is in a browser context made
+    /// with Target.createBrowserContext (in memory), not Chrome's default.
+    own_context: ?bool = null,
 
     fn hook(o: *Owner) Hook {
         return .{ .ptr = o, .on = on };
@@ -1657,9 +1797,12 @@ const Owner = struct {
         defer arena.deinit();
         const a = arena.allocator();
         switch (stage) {
-            .first_page => if (o.click) {
-                _ = s.call(a, "Runtime.evaluate", "{\"expression\":\"document.getElementById('go').click()\"}", s.page_session) catch {};
-                o.clicked = true;
+            .first_page => {
+                o.own_context = inOwnContext(s, a, target);
+                if (o.click) {
+                    _ = s.call(a, "Runtime.evaluate", "{\"expression\":\"document.getElementById('go').click()\"}", s.page_session) catch {};
+                    o.clicked = true;
+                }
             },
             .filled => o.filled_seen += 1,
             .paid => {
@@ -1676,6 +1819,20 @@ const Owner = struct {
         }
     }
 
+    fn inOwnContext(s: *cdp.Session, a: Allocator, target: []const u8) bool {
+        const made = s.call(a, "Target.getBrowserContexts", "{}", null) catch return false;
+        const targets = s.call(a, "Target.getTargets", "{}", null) catch return false;
+        const infos = field(targets, "targetInfos") orelse return false;
+        if (infos != .array) return false;
+        const ctx_id = for (infos.array.items) |info| {
+            if (eq(str(field(info, "targetId")) orelse "", target)) break str(field(info, "browserContextId")) orelse return false;
+        } else return false;
+        const ids = field(made, "browserContextIds") orelse return false;
+        if (ids != .array) return false;
+        for (ids.array.items) |id| if (eq(str(id) orelse "", ctx_id)) return true;
+        return false;
+    }
+
     fn end(o: *Owner, s: *cdp.Session, a: Allocator, target: []const u8) void {
         if (o.kill) {
             if (!is_windows) std.posix.kill(-s.pid, .KILL) catch {};
@@ -1690,8 +1847,11 @@ const Live = struct {
     fx: Fx,
     shop: *testpage.Server,
     chrome: []const u8,
+    /// The profile's folder is left after the window, for a look in it.
+    keep_profile: bool = false,
 
     fn init(l: *Live) !void {
+        l.keep_profile = false;
         try l.fx.init();
         errdefer l.fx.deinit();
         l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env, null)) orelse return error.SkipZigTest;
@@ -1709,10 +1869,11 @@ const Live = struct {
         c.continue_at_once = !owner.click;
         c.hook = owner.hook();
         c.window_ms = 30_000;
+        c.keep_profile = l.keep_profile;
         const body = try std.fmt.allocPrint(l.fx.a(), "{{\"card\":\"shop\",\"payee_domain\":\"shop.test\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"http://shop.test:{d}{s}\",\"cookies\":{s}}}", .{ l.shop.shop, path, cookies });
         const ans = try checkout(l.fx.a(), c, body);
         // whatever happened: no profile, no checkout-open, no card in the log
-        try tt.expect(!l.fx.has("state/checkout-profile"));
+        try tt.expect(l.keep_profile or try l.fx.tmpEmpty());
         try tt.expect(!l.fx.has("state/checkout-open"));
         try expectNoCard(try l.fx.log());
         try expectNoCard(ans.json);
@@ -1742,6 +1903,41 @@ test "a window: Continue pressed, the shop's cookies, a provider's frame filled 
     const log = try l.fx.log();
     try expectIn(log, "\"result\":\"opened\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
     try expectIn(log, "\"result\":\"paid\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\"}");
+}
+
+/// Every file under `dir` (none is followed through a link), each read
+/// whole: the first that holds `needle`, or null.
+fn fileHolding(a: Allocator, dir: []const u8, needle: []const u8) !?[]const u8 {
+    var d = try Io.Dir.cwd().openDir(tt.io, dir, .{ .iterate = true });
+    defer d.close(tt.io);
+    var walker = try d.walk(a);
+    defer walker.deinit();
+    while (try walker.next(tt.io)) |e| {
+        if (e.kind != .file) continue;
+        const data = d.readFileAlloc(tt.io, e.path, a, .limited(256 << 20)) catch continue;
+        if (std.mem.indexOf(u8, data, needle) != null) return try a.dupe(u8, e.path);
+    }
+    return null;
+}
+
+test "a window's profile is in the temporary folder, and after a fill no file in it holds the card's number" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .click = true, .close_after = 15, .after_paid = true };
+    l.keep_profile = true;
+    const ans = try l.run(&owner, "/checkout-own", "[]");
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    // the shop's pages ran in an in-memory browser context of keygate's
+    try tt.expectEqual(true, owner.own_context.?);
+    // the profile was made in the temporary folder, not beside the log
+    try tt.expect(!l.fx.has("state/checkout-profile"));
+    try tt.expect(!try l.fx.tmpEmpty());
+    if (try fileHolding(l.fx.a(), l.fx.tmp(), "4242424242424242")) |path| {
+        std.debug.print("\nthe card's number is in the profile's file {s}\n", .{path});
+        return error.TestUnexpectedResult;
+    }
 }
 
 test "a window: a provider's hosted page reached from a shown shop page is filled; one reached by redirect alone is not; an expiry in two selects" {

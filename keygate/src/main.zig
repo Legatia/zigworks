@@ -905,7 +905,7 @@ fn checkoutAnswer(app: *App) !checkout.Answer {
 fn checkoutStatus(app: *App) !Exit {
     const w = try app.walletWhere();
     if (try checkout.openPid(app.io, app.arena, w.log)) |pid| {
-        try outAll(app.io, try std.fmt.allocPrint(app.arena, "open {d}\n", .{pid}));
+        try outAll(app.io, if (pid == 0) "open\n" else try std.fmt.allocPrint(app.arena, "open {d}\n", .{pid}));
         return .ok;
     }
     try outAll(app.io, "none\n");

@@ -9,10 +9,14 @@
 //!
 //! The client is small on purpose: `call` (on the browser or a session),
 //! `events` (everything else Chrome sent, drained), `close`. On opening it
-//! attaches to Chrome's page with frame targets auto-attached (flat
-//! sessions), so a payment provider's frame on another site, which runs in
-//! a process of its own, is a session of its own; its address arrives in
-//! `Target.targetInfoChanged` (it attaches before it navigates).
+//! makes a browser context of its own (`Target.createBrowserContext`: kept
+//! in memory, like a private window's, so nothing its pages hold is written
+//! to the profile on disk), opens the page in it, closes Chrome's first page
+//! (in the default context, which is on disk), and attaches to its page with
+//! frame targets auto-attached (flat sessions), so a payment provider's
+//! frame on another site, which runs in a process of its own, is a session
+//! of its own; its address arrives in `Target.targetInfoChanged` (it
+//! attaches before it navigates). The context is disposed of at `close`.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -178,6 +182,9 @@ pub const Session = struct {
     write_mutex: Io.Mutex = .init,
     /// The page's session (flat mode), for `call`.
     page_session: []u8 = &.{},
+    /// The browser context the page is in (Target.createBrowserContext):
+    /// cookies are set in it (Storage.setCookies's browserContextId).
+    context: []u8 = &.{},
     /// The message of the last error.Cdp.
     err_buf: [512]u8 = undefined,
     err_len: usize = 0,
@@ -303,12 +310,14 @@ pub const Session = struct {
         s.from_chrome = replies.read;
     }
 
-    /// Attaches to Chrome's first page; every frame target under it (a
-    /// frame on another site) is attached too, in flat mode, and every
-    /// target's changes (a frame's address among them) are sent as events.
+    /// Waits for Chrome's first page; makes a browser context in memory
+    /// and a page (a window of its own) in it, closes the first page, and
+    /// attaches to the new one. Every frame target under it (a frame on
+    /// another site) is attached too, in flat mode, and every target's
+    /// changes (a frame's address among them) are sent as events.
     fn attach(s: *Session, a: Allocator) !void {
         const until = deadline(s.io, s.timeout_ms);
-        const target = outer: while (true) {
+        const first = outer: while (true) {
             const res = try s.call(a, "Target.getTargets", "{}", null);
             if (field(res, "targetInfos")) |infos| if (infos == .array) for (infos.array.items) |info| {
                 if (!std.mem.eql(u8, str(field(info, "type")) orelse "", "page")) continue;
@@ -318,6 +327,15 @@ pub const Session = struct {
             s.io.sleep(.fromMilliseconds(50), .awake) catch {};
         };
         _ = try s.call(a, "Target.setDiscoverTargets", "{\"discover\":true}", null);
+        const made = try s.call(a, "Target.createBrowserContext", "{\"disposeOnDetach\":true}", null);
+        s.context = try s.gpa.dupe(u8, str(field(made, "browserContextId")) orelse return error.NoContext);
+        const created = try s.call(a, "Target.createTarget", try std.fmt.allocPrint(a, "{{\"url\":\"about:blank\",\"browserContextId\":{f},\"newWindow\":true}}", .{std.json.fmt(s.context, .{})}), null);
+        const target = str(field(created, "targetId")) orelse return error.NoPage;
+        // Chrome's first page is in the default context, kept on disk: it goes
+        _ = s.call(a, "Target.closeTarget", try std.fmt.allocPrint(a, "{{\"targetId\":{f}}}", .{std.json.fmt(first, .{})}), null) catch |e| switch (e) {
+            error.BrowserGone => return e,
+            else => {},
+        };
         const res = try s.call(a, "Target.attachToTarget", try std.fmt.allocPrint(a, "{{\"targetId\":{f},\"flatten\":true}}", .{std.json.fmt(target, .{})}), null);
         const sid = str(field(res, "sessionId")) orelse return error.NoPage;
         s.page_session = try s.gpa.dupe(u8, sid);
@@ -412,10 +430,14 @@ pub const Session = struct {
     pub fn close(s: *Session) void {
         if (s.spawned) {
             if (s.page_session.len > 0 and !s.gone()) {
-                // asked first, so it can let go of the profile's files
+                // asked first, so it can let go of the profile's files: the
+                // context (its pages, cookies and storage) goes first
                 var arena_state: std.heap.ArenaAllocator = .init(s.gpa);
                 defer arena_state.deinit();
                 s.timeout_ms = 1000;
+                if (s.context.len > 0) if (std.fmt.allocPrint(arena_state.allocator(), "{{\"browserContextId\":{f}}}", .{std.json.fmt(s.context, .{})})) |p| {
+                    _ = s.call(arena_state.allocator(), "Target.disposeBrowserContext", p, null) catch {};
+                } else |_| {};
                 if (s.call(arena_state.allocator(), "Browser.close", "{}", null)) |_| {
                     const until = deadline(s.io, 3000);
                     while (!s.gone() and Io.Clock.awake.now(s.io).nanoseconds < until) s.io.sleep(.fromMilliseconds(20), .awake) catch {};
@@ -445,6 +467,7 @@ pub const Session = struct {
         s.job.close();
         s.inbox.deinit();
         if (s.page_session.len > 0) s.gpa.free(s.page_session);
+        if (s.context.len > 0) s.gpa.free(s.context);
         s.gpa.destroy(s);
     }
 
