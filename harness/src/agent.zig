@@ -3326,12 +3326,15 @@ pub const LiveDesk = struct {
 
 /// What purchases need of core.zig (spend.zig): whether away mode is on,
 /// whether keygate's checkout window is open (asked of keygate at most
-/// every 2 s), and where spendmcp is (in `a`; null: not in mcp.ini).
+/// every 2 s), where spendmcp is (in `a`; null: not in mcp.ini), and
+/// whether an mcp.ini server runs a desktop's program (kvmmcp, deskmcp,
+/// headsight) whatever its name.
 pub const CheckoutDesk = struct {
     ctx: *anyopaque,
     away: *const fn (ctx: *anyopaque) bool,
     open: *const fn (ctx: *anyopaque) bool,
     place: *const fn (ctx: *anyopaque, a: std.mem.Allocator) ?spend_mod.Place,
+    desktop: *const fn (ctx: *anyopaque, server: []const u8) bool,
 };
 
 pub fn guestTool(tool: []const u8) bool {
@@ -6633,8 +6636,9 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // purchases: away mode and keygate's checkout window, asked of core.zig
     // only for the calls they decide
     const away = if (r.checkout) |c| gate.awayMatters(tool, arg) and c.away(c.ctx) else false;
-    const checkout_open = if (r.checkout) |c| gate.checkoutMatters(tool, arg, extra.live) and c.open(c.ctx) else false;
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open };
+    const desktop = if (r.checkout) |c| (tool == .mcp or tool == .money) and c.desktop(c.ctx, gate.mcpServerOf(arg)) else false;
+    const checkout_open = if (r.checkout) |c| gate.checkoutMatters(tool, arg, extra.live, desktop) and c.open(c.ctx) else false;
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open, .desktop = desktop };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -7594,6 +7598,8 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
         .tmp_root = r.env.tmp_root,
         .system_vars = r.env.system_vars,
         .stop = r.env.stop,
+        // read for a card number too, where spendmcp is set up
+        .cards = if (r.checkout) |cd| res.images.len > 0 and cd.place(cd.ctx, a) != null else false,
     }, res.images);
     if (passed.kept > 0) {
         text = try std.fmt.allocPrint(a, "{s}{s}", .{ text, passed.said });
@@ -9802,7 +9808,10 @@ const CheckoutStub = struct {
     asked: usize = 0,
 
     fn desk(s: *CheckoutStub) CheckoutDesk {
-        return .{ .ctx = s, .away = away, .open = open, .place = place };
+        return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop };
+    }
+    fn desktop(_: *anyopaque, server: []const u8) bool {
+        return std.mem.eql(u8, server, "screen");
     }
     fn away(_: *anyopaque) bool {
         return false;
@@ -9819,7 +9828,7 @@ const CheckoutStub = struct {
 
 test "while_a_checkout_window_is_open_a_desktop_servers_acting_tool_is_refused" {
     var f: Fix = undefined;
-    try f.init("allow mcp kvmmcp/echo *\nallow mcp fake/echo *\n");
+    try f.init("allow mcp kvmmcp/echo *\nallow mcp fake/echo *\nallow mcp screen/echo *\n");
     defer f.deinit();
     const s = try startFake(&f, "kvmmcp");
     defer s.deinit();
@@ -9840,13 +9849,24 @@ test "while_a_checkout_window_is_open_a_desktop_servers_acting_tool_is_refused" 
     const r2 = try f.say("again");
     freeResult(&f.run, r2);
     try t.expect(std.mem.indexOf(u8, try f.e.request(4), "press-ok") != null);
+    // a desktop's program under another name: refused too
+    stub.open_now = true;
+    const screen = try startFake(&f, "screen");
+    defer screen.deinit();
+    _ = try fakeTools(&f, screen, "");
+    try f.e.script(5, model.toolReply("tu_4", "screen__echo", "{\"text\":\"look\"}"));
+    try f.e.script(6, model.textReply("Refused."));
+    const r4 = try f.say("look");
+    freeResult(&f.run, r4);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "a checkout window is open; desktop control waits until it closes") != null);
+    stub.open_now = false;
     // another server's call doesn't ask keygate at all
     const other = try startFake(&f, "fake");
     defer other.deinit();
     _ = try fakeTools(&f, other, "");
     stub.asked = 0;
-    try f.e.script(5, model.toolReply("tu_3", "fake__echo", "{\"text\":\"elsewhere\"}"));
-    try f.e.script(6, model.textReply("ok"));
+    try f.e.script(7, model.toolReply("tu_3", "fake__echo", "{\"text\":\"elsewhere\"}"));
+    try f.e.script(8, model.textReply("ok"));
     const r3 = try f.say("echo");
     freeResult(&f.run, r3);
     try t.expectEqual(0, stub.asked);

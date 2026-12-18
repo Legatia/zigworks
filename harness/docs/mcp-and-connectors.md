@@ -502,7 +502,8 @@ state folder: its `spend.ini` goes there (or name another with
 - **The tools.** `spend_request`, `spend_status` and `spend_list` are
   reads. `spend_checkout` is a money tool: asked every time, and refused in
   a run nobody watches.
-- **Away mode.** While away mode is on, `spend_checkout` is refused: "a
+- **Away mode.** While away mode is on, `spend_checkout` is refused
+  (listed under `money =` or not): "a
   checkout needs you at this computer; away mode is on". The window needs
   you there to press Pay.
 - **The shop's cookies.** The agent fills the cart with `web`, then calls
@@ -518,15 +519,17 @@ state folder: its `spend.ini` goes there (or name another with
 - **While a checkout window is open**, harness refuses its own desktop
   control: the acting calls of a live session (see [Desktop
   use](desktop.md#live-sessions-experimental-macos)), and every call to
-  the servers named kvmmcp, deskmcp and headsight that is not a read by
-  their `reads =` line (a tool's own read-only mark is not enough): "a
-  checkout window is open; desktop control waits until it closes". A
-  click there could press Pay. harness asks `keygate checkout status`,
+  a server that runs kvmmcp, deskmcp or headsight (by its section's name
+  or its command's program), reads too: "a checkout window is open;
+  desktop control waits until it closes". A click there could press Pay,
+  and a look could carry the filled card. harness asks `keygate checkout status`,
   at most every 2 seconds, from keygate beside harness or on `PATH`; with
   no keygate, or one that fails, it counts as no window. Another program
   that controls this desktop is not stopped by this.
-- **Pictures.** A picture whose text holds a card number is not passed to
-  the model (see [Text in pictures](documents.md#text-in-pictures)).
+- **Pictures.** While spendmcp is in mcp.ini, every picture an MCP server
+  returns is read for a card number, and one that shows one is not passed
+  to the model, nor any of its text (see [Text in
+  pictures](documents.md#text-in-pictures)).
 
 Experimental: run against stand-ins for spendmcp and keygate only.
 

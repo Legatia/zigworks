@@ -177,27 +177,39 @@ pub const away_checkout_why = "a checkout needs you at this computer; away mode 
 /// a click could press Pay.
 pub const checkout_open_why = "a checkout window is open; desktop control waits until it closes";
 
-/// The servers that control a desktop: their calls that are not reads
-/// are refused while a checkout window is open.
-const desktop_servers = [_][]const u8{ "kvmmcp", "deskmcp", "headsight" };
+/// The programs that control a desktop: every call to their servers is
+/// refused while a checkout window is open, reads too (a look at the
+/// screen, or its text, could carry the filled card).
+pub const desktop_programs = [_][]const u8{ "kvmmcp", "deskmcp", "headsight" };
+
+/// Whether a server's name or its program's file name (`.exe` aside) is
+/// one of `desktop_programs`.
+pub fn desktopName(name: []const u8) bool {
+    var base = std.fs.path.basename(name);
+    if (std.ascii.endsWithIgnoreCase(base, ".exe")) base = base[0 .. base.len - 4];
+    for (desktop_programs) |p| if (std.ascii.eqlIgnoreCase(base, p)) return true;
+    return false;
+}
 
 /// The server of an MCP call's subject ("SERVER/TOOL INPUT"); "" none.
-fn mcpServerOf(subject: []const u8) []const u8 {
+pub fn mcpServerOf(subject: []const u8) []const u8 {
     const head = subject[0 .. std.mem.indexOfScalar(u8, subject, ' ') orelse subject.len];
     return head[0 .. std.mem.indexOfScalar(u8, head, '/') orelse return ""];
 }
 
-/// Whether away mode decides this call (`Ctx.away`): spendmcp's checkout.
+/// Whether away mode decides this call (`Ctx.away`): spendmcp's checkout,
+/// listed under `money =` or not.
 pub fn awayMatters(tool: Tool, subject: []const u8) bool {
-    return tool == .money and std.mem.eql(u8, mcpToolOf(subject), "spend_checkout");
+    return (tool == .money or tool == .mcp) and std.mem.eql(u8, mcpToolOf(subject), "spend_checkout");
 }
 
 /// Whether an open checkout window decides this call (`Ctx.checkout_open`):
-/// a desktop's acting call in a live session (`live`), or a call to a
-/// server that controls a desktop.
-pub fn checkoutMatters(tool: Tool, subject: []const u8, live: bool) bool {
+/// a desktop's acting call in a live session (`live`), or any call to a
+/// server that controls a desktop: one named as such a program, or whose
+/// program is one (`desktop`, from mcp.ini's command; agent.zig says).
+pub fn checkoutMatters(tool: Tool, subject: []const u8, live: bool, desktop: bool) bool {
     if (tool == .money and live) return true;
-    return (tool == .mcp or tool == .money) and oneOf(mcpServerOf(subject), &desktop_servers);
+    return (tool == .mcp or tool == .money) and (desktop or desktopName(mcpServerOf(subject)));
 }
 
 /// Why a call a standing permission covers runs.
@@ -516,9 +528,12 @@ pub const Ctx = struct {
     away: bool = false,
     /// keygate's checkout window is open (`keygate checkout status`): a
     /// live session's acting call and every call to kvmmcp, deskmcp and
-    /// headsight that is not a read are refused, whatever a rule says.
+    /// headsight, reads too, are refused, whatever a rule says.
     /// agent.zig asks core.zig only where `checkoutMatters`.
     checkout_open: bool = false,
+    /// The call's server runs a program that controls a desktop (kvmmcp,
+    /// deskmcp, headsight), whatever its section is called in mcp.ini.
+    desktop: bool = false,
 };
 
 /// What a grant covers: the exact argument, or for `fetch`, `browse` and
@@ -891,10 +906,8 @@ pub const Gate = struct {
         // purchases (spendmcp, keygate's checkout window): for anyone's run,
         // whatever a rule, a grant or a live session says
         if (ctx.away and awayMatters(tool, subject)) return .{ .action = .deny, .why = away_checkout_why, .subject = subject };
-        // a read as mcp.ini's `reads =` has it (a tool's own read-only mark
-        // alone is not enough here)
-        const read = tool == .mcp and ctx.mcp_read;
-        if (ctx.checkout_open and checkoutMatters(tool, subject, false) and !read) return .{ .action = .deny, .why = checkout_open_why, .subject = subject };
+        // every call to a desktop's server, reads too
+        if (ctx.checkout_open and checkoutMatters(tool, subject, false, ctx.desktop)) return .{ .action = .deny, .why = checkout_open_why, .subject = subject };
         // roles on folders: a refusal is final, nothing is asked
         if (g.folders) |f| {
             const need: ?struct { rel: []const u8, access: folders_mod.Access } = switch (tool) {
@@ -1810,6 +1823,8 @@ test "a_checkout_is_refused_while_away_mode_is_on" {
     // a live session doesn't lift it, nor does a member's run ask the owner instead
     try t.expectEqual(.deny, f.act(.money, call, .{ .away = true, .live = true }));
     try t.expectEqual(.deny, f.act(.money, call, .{ .away = true, .who = .{ .by = "member:anna" } }));
+    // listed under money = or not
+    try t.expectEqual(.deny, f.act(.mcp, call, .{ .away = true }));
     // spendmcp's reads, and other money tools, are not touched by it
     try t.expectEqual(.allow, f.act(.mcp, "spendmcp/spend_status {\"id\":\"r0000abcd\"}", .{ .away = true, .mcp_read = true }));
     try t.expectEqual(.ask, f.act(.money, "broker/place_order {}", .{ .away = true }));
@@ -1830,21 +1845,27 @@ test "while_a_checkout_window_is_open_desktop_control_is_refused" {
     try t.expectEqual(.deny, f.act(.mcp, "headsight/click {\"x\":1}", .{ .checkout_open = true }));
     try t.expectEqual(.deny, f.act(.money, "deskmcp/desk_type {\"text\":\"x\"}", .{ .checkout_open = true }));
     try t.expectEqual(.deny, f.act(.mcp, "kvmmcp/kvm_click {}", .{ .checkout_open = true, .who = .{ .by = "member:anna" } }));
-    // their reads still run
-    try t.expectEqual(.allow, f.act(.mcp, "kvmmcp/kvm_screenshot {}", .{ .checkout_open = true, .mcp_read = true }));
-    try t.expectEqual(.allow, f.act(.mcp, "headsight/text {}", .{ .checkout_open = true, .mcp_read = true }));
-    // a tool that only marks itself read-only, with no reads = for it: refused
+    // their reads too: a look could carry the filled card
+    try t.expectEqual(.allow, f.act(.mcp, "kvmmcp/kvm_screenshot {}", .{ .mcp_read = true }));
+    try t.expectEqual(.deny, f.act(.mcp, "kvmmcp/kvm_screenshot {}", .{ .checkout_open = true, .mcp_read = true }));
+    try t.expectEqual(.deny, f.act(.mcp, "headsight/text {}", .{ .checkout_open = true, .mcp_read = true }));
     try t.expectEqual(.deny, f.act(.mcp, "deskmcp/desk_look {}", .{ .checkout_open = true, .mcp_read_only = true }));
+    // a desktop's program under another section name
+    try t.expectEqual(.deny, f.act(.mcp, "kvm/kvm_click {}", .{ .checkout_open = true, .desktop = true }));
+    try t.expectEqual(.ask, f.act(.mcp, "kvm/kvm_click {}", .{ .checkout_open = true }));
     // other servers, and a money call asked rather than allowed by a session, as before
     try t.expectEqual(.ask, f.act(.mcp, "notion/notion-update {}", .{ .checkout_open = true }));
     try t.expectEqual(.ask, f.act(.money, "broker/place_order {}", .{ .checkout_open = true }));
     // what agent.zig asks core.zig about
-    try t.expect(checkoutMatters(.money, live_call, true));
-    try t.expect(checkoutMatters(.mcp, "kvmmcp/kvm_click {}", false));
-    try t.expect(!checkoutMatters(.mcp, "notion/notion-update {}", false));
-    try t.expect(!checkoutMatters(.money, "broker/place_order {}", false));
+    try t.expect(checkoutMatters(.money, live_call, true, false));
+    try t.expect(checkoutMatters(.mcp, "kvmmcp/kvm_click {}", false, false));
+    try t.expect(checkoutMatters(.mcp, "kvm/kvm_click {}", false, true));
+    try t.expect(!checkoutMatters(.mcp, "notion/notion-update {}", false, false));
+    try t.expect(!checkoutMatters(.money, "broker/place_order {}", false, false));
     try t.expect(awayMatters(.money, "spendmcp/spend_checkout {}"));
+    try t.expect(awayMatters(.mcp, "spendmcp/spend_checkout {}"));
     try t.expect(!awayMatters(.mcp, "spendmcp/spend_status {}"));
+    try t.expect(desktopName("/opt/bin/KVMMCP.exe") and desktopName("headsight") and !desktopName("kvm"));
 }
 
 test "money_deny_rule_still_applies" {

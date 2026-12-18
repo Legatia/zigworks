@@ -360,12 +360,13 @@ pub const second_said = "[the text is left out: read a second way, the picture h
 pub fn readChecked(a: Allocator, r: Run, secrets: []const scrub.Secret, path: []const u8) error{OutOfMemory}!?Checked {
     const text = read(a, r, path) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
     const first = check(a, secrets, text) catch return error.OutOfMemory;
-    if (first.found or secrets.len == 0 or r.engine.kind != .headsight or r.accurate) return first;
+    if (first.found or first.card or secrets.len == 0 or r.engine.kind != .headsight or r.accurate) return first;
     var again = r;
     again.accurate = true;
     const second = read(a, again, path) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else first;
     const c2 = check(a, secrets, second) catch return error.OutOfMemory;
-    return if (c2.found) .{ .text = second_said, .found = true, .card = first.card or c2.card } else first;
+    if (c2.card) return .{ .text = card_said, .found = c2.found, .card = true };
+    return if (c2.found) .{ .text = second_said, .found = true } else first;
 }
 
 // ---- a stored secret in read text ----
@@ -416,7 +417,9 @@ pub const Checked = struct {
     text: []const u8,
     /// Whether a stored secret was found, either way.
     found: bool = false,
-    /// Whether a card number was found (`hasCard`): its line is left out.
+    /// Whether a card number was found (`hasCard`): then `text` is
+    /// `card_said` alone, since the expiry and the security code stand
+    /// near the number.
     card: bool = false,
 
     /// What it holds, for a note: "a stored secret", "a card number" or
@@ -429,8 +432,9 @@ pub const Checked = struct {
 
 // ---- a card number in read text ----
 
-/// What stands for a line that holds a card number.
-pub const card_line = "[a line left out: it holds a card number]";
+/// What stands for the whole text of a picture that shows a card number:
+/// nothing of it is kept (the expiry and the security code are nearby).
+pub const card_said = "[the text is left out: the picture shows a card number]";
 
 /// The most digits of a card number, and the fewest.
 const card_max = 19;
@@ -512,26 +516,13 @@ pub fn hasCard(text: []const u8) bool {
     return findCard(text) != null;
 }
 
-/// `text` with each line that holds a card number left out; null: none.
-fn cutCards(a: Allocator, text: []const u8) !?[]const u8 {
-    if (findCard(text) == null) return null;
-    var out: std.ArrayList(u8) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    var first = true;
-    while (it.next()) |ln| {
-        if (!first) try out.append(a, '\n');
-        first = false;
-        try out.appendSlice(a, if (findCard(ln) != null) card_line else ln);
-    }
-    return out.items;
-}
-
 /// `text` (read from a picture) searched for the stored secrets: as
-/// written (scrub.zig's forms), then folded; and for a card number.
+/// written (scrub.zig's forms), then folded; and for a card number, which
+/// leaves none of the text (`card_said`).
 pub fn check(a: Allocator, secrets: []const scrub.Secret, text: []const u8) !Checked {
     const c = try checkSecrets(a, secrets, text);
-    const cut = (try cutCards(a, c.text)) orelse return c;
-    return .{ .text = cut, .found = c.found, .card = true };
+    if (!hasCard(text)) return c;
+    return .{ .text = card_said, .found = c.found, .card = true };
 }
 
 fn checkSecrets(a: Allocator, secrets: []const scrub.Secret, text: []const u8) !Checked {
@@ -767,7 +758,7 @@ test "a_card_number_in_read_text_is_found_by_its_check_digit" {
         const got = try check(a, &.{}, try std.fmt.allocPrint(a, "Pay\n{s}\nTotal 42.00", .{line}));
         try t.expect(got.card);
         try t.expect(!got.found);
-        try t.expectEqualStrings("Pay\n" ++ card_line ++ "\nTotal 42.00", got.text);
+        try t.expectEqualStrings(card_said, got.text);
     }
     // check digit wrong, too short, too long, or cut by a letter: passes
     for ([_][]const u8{ "1234 5678 9012 3456", "4242 4242 4242 4241", "4242 4242 424", "42424242424242424242", "4242 4242 x 4242 4242", "Order 2026-12-18 14:03", "+48 600 123 456" }) |line| {
@@ -779,7 +770,7 @@ test "a_card_number_in_read_text_is_found_by_its_check_digit" {
     // with a stored secret on another line: both found
     const both = try check(a, &.{.{ .name = "bank", .value = "Zx0lI5-Qb81OsS2k" }}, "key Zx0lI5-Qb81OsS2k\n4242 4242 4242 4242");
     try t.expect(both.found and both.card);
-    try t.expectEqualStrings("key [secret:bank]\n" ++ card_line, both.text);
+    try t.expectEqualStrings(card_said, both.text);
 }
 
 /// What Windows PowerShell runs to draw the picture the next test reads.

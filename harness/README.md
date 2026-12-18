@@ -111,9 +111,9 @@ Harness acts for you, so what matters is what stops it.
   mode is on. `web`'s `hand_over` gives the shop's cookies for one request
   to spendmcp, and the agent sees only how many. While the window is
   open, harness refuses its own desktop control (a live session's
-  actions, and kvmmcp's, deskmcp's and headsight's calls that are not
-  reads). A picture whose text holds a card number is not sent to the
-  model ([Purchases](docs/mcp-and-connectors.md#purchases-spendmcp)).
+  actions, and every call to kvmmcp, deskmcp and headsight). A picture
+  that shows a card number is not sent to the model, nor any of its
+  text ([Purchases](docs/mcp-and-connectors.md#purchases-spendmcp)).
 - **Text it did not get from you is not obeyed.** After the agent has
   read a page, a file or a mail, calls that could carry your data out or
   change your setup are asked or refused, whatever the text said

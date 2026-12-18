@@ -7201,7 +7201,18 @@ pub const Core = struct {
     // ---- purchases: spendmcp and keygate's checkout window (spend.zig) ----
 
     fn checkoutDesk(c: *Core) agent.CheckoutDesk {
-        return .{ .ctx = c, .away = checkoutAway, .open = checkoutOpenFn, .place = spendPlaceFn };
+        return .{ .ctx = c, .away = checkoutAway, .open = checkoutOpenFn, .place = spendPlaceFn, .desktop = desktopFn };
+    }
+
+    /// Whether mcp.ini's server `name` runs a desktop's program (kvmmcp,
+    /// deskmcp, headsight), whatever its section is called.
+    fn desktopFn(ctx: *anyopaque, name: []const u8) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const sc = c.mcpCfg(name) orelse return false;
+        var buf: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&buf);
+        const argv = mcp.splitCommand(fba.allocator(), sc.command) catch return false;
+        return argv.len > 0 and gate.desktopName(argv[0]);
     }
 
     fn checkoutAway(ctx: *anyopaque) bool {
@@ -45683,6 +45694,11 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     try t.expectEqualStrings(try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "shop", "kept" }), p.dir);
     try t.expectEqualStrings(try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "shop" }), p.cwd);
     try t.expectEqual(3, p.argv.len);
+    // a desktop's program, by its command, whatever its section's name
+    f.core.mcp_cfgs = try mcp.parseConfig(a, "[kvm]\ncommand = /opt/bin/kvmmcp --serve\n\n[notes]\ncommand = notesmcp\n");
+    try t.expect(desk.desktop(desk.ctx, "kvm"));
+    try t.expect(!desk.desktop(desk.ctx, "notes"));
+    try t.expect(!desk.desktop(desk.ctx, "missing"));
     f.core.mcp_cfgs = &.{};
 }
 

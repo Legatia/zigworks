@@ -100,17 +100,23 @@ With a program:
   are hidden.
 - **A picture an MCP server returns is read first too** (a screenshot
   from deskmcp or headsight). One whose text holds a stored secret is not
-  passed on: the tool's answer says so and carries the text, masked. On a
-  text-dense 1920x1080 picture Apple's recognition took 0.15 s for the
-  first reading and 1.2 s for the second, so a screenshot costs about
-  1.4 s while secrets are stored, and about 0.15 s (one reading) while
-  none is (tesseract and Windows's own: not measured).
-- **A card number keeps a picture back too**, stored secrets or none: a
-  run of 13 to 19 digits, in groups with spaces or dashes between them,
-  whose last digit is right by the Luhn check (every card number's is).
-  The picture is not sent; its text comes with the number's line left out
-  ("[a line left out: it holds a card number]"), and the log says "a
-  picture kept back: a card number in its text". A run that fails the
+  passed on: the tool's answer says so and carries the text, masked. They
+  are read while a secret is stored, or while spendmcp is in mcp.ini (for
+  card numbers, below); with neither they are not read. On a text-dense
+  1920x1080 picture Apple's recognition took 0.15 s for the first reading
+  and 1.2 s for the second, so a screenshot costs about 1.4 s while
+  secrets are stored, and about 0.15 s (one reading) with spendmcp alone
+  (tesseract and Windows's own: not measured).
+- **A card number keeps a picture back too**: a run of 13 to 19 digits,
+  in groups with spaces or dashes between them, whose last digit is right
+  by the Luhn check (every card number's is); headsight's second reading
+  is searched too where it runs (while secrets are stored). Such a
+  picture is not sent, and none of its text is either, since the expiry
+  and the security code stand near the number: the model is told only
+  that it shows a card number, and the log says "a picture kept back: a
+  card number in its text". An image read with `read_file` is the same;
+  a scanned PDF with such a page is not sent, and that page's text is
+  left out. A run that fails the
   check passes, and so does one cut by a letter. Other long numbers pass
   the check by chance one time in ten for each stretch of 13 to 19 digits
   in them, so an IBAN or an order number in groups may keep its picture
