@@ -547,6 +547,13 @@ is let go.
 - **Checkout: "paid" doesn't mean the payment went through.** It means
   the page left the address it had when the card was filled. Only the
   shop's receipt says the payment succeeded.
+- **Checkout: a shop's own redirect.** keygate refuses a provider's hosted
+  checkout unless a shop page committed in the window first. A shop's own
+  client-side redirect (a meta refresh or a script) commits a shop page
+  first, so it can still lead on to a provider's page, one made for
+  someone else's account. keygate can't tell that from the shop's own
+  hosted checkout. Reading the merchant's name on that page before you
+  press Pay is the guard.
 - **Checkout: logins.** A checkout that needs a login the cookies don't
   carry, or a shop that blocks a new browser, needs you to log in in the
   window.

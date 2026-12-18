@@ -114,18 +114,20 @@ closes, the profile is deleted.
 `url` itself, and that address must be on the request's domain. It fills
 only when the top page's registrable domain is the one in the request, or
 the top page is a payment provider's hosted checkout (on the providers
-list) that the window reached from the request's domain: by the shop's
-redirect, or by a click in the window on the shop's page. keygate records
-the window's chain of top-page addresses to tell. An address on a
-provider's domain handed in directly is refused, since anyone can make a
-hosted checkout for their own account. The page must be HTTPS, and every card field it fills is either on the top page
+list) reached after a shop page committed in the window (a document on
+the request's domain, seen as `Page.frameNavigated`): by the shop's
+redirect after that, or by a click in the window on the shop's page. keygate
+records the window's chain of top-page addresses to tell. An address on a
+provider's domain handed in directly is refused, and so is one the `url`
+reaches by redirects alone, since anyone can make a hosted checkout for
+their own account. The page must be HTTPS, and every card field it fills is either on the top page
 or in a frame whose origin is on the rules' list of payment providers
 (default: Stripe, Adyen, Braintree, Checkout.com, Mollie, PayPal's card
 fields, Worldpay; editable in the rules). It finds fields by their
 `autocomplete` names (`cc-number`, `cc-exp`, `cc-exp-month`,
 `cc-exp-year`, `cc-csc`, `cc-name`). If any check fails, or no fields are
-found, it fills nothing and says why in the window's bar; the owner can
-still type the card themselves.
+found, it fills nothing and says why in its answer, its log and its
+standard error; the owner can still type the card themselves.
 
 **Call 5: in this version the owner presses Pay.** keygate fills and
 stops. The owner reads the total on the shop's page, presses the shop's
@@ -138,8 +140,8 @@ whose amount a provider caps (Link's one-time cards, phase 2).
 hard limits.** spendmcp's rules (soft, the owner's file): a payees list
 and per-payment and monthly budgets. They don't approve anything (the
 owner pressing Pay does, Call 5); a request outside them is still allowed
-to open a window, with the window's bar saying which rule it is outside,
-and harness's gate asks before it opens (see harness below). keygate's
+to open a window; harness's gate asks before it opens and shows which
+rules the request is outside (see harness below). keygate's
 rules (hard, `[card:NAME]` in its rules file): `payees` (domains, or
 `any`), `max_per_payment` and `per_month`, each written per currency
 (`max_per_payment = 100 EUR, 120 USD`), and `expires`. A request in a
@@ -149,16 +151,17 @@ over its limits. `per_month` counts the amount of every checkout keygate
 opened that month, whatever its outcome (an owner can press Pay and close
 the window before keygate sees the page change), counted from its own log
 under the lock the wallet uses. The amount is the one the request states,
-not the shop's total, so the window's bar shows it ("Approved: 42.00 EUR
-to shop.example") for the owner to compare with the shop's total before
+not the shop's total, so the first page keygate shows ("Approved: 42.00 EUR
+to shop.example") gives it for the owner to compare with the shop's total before
 pressing Pay.
 
 **Call 7: the approval is the checkout window, on this computer.**
 Approving on a phone comes from the provider's own app (Link) or the
 bank's check, never from a chat reply, which the agent can see. While a
-keygate checkout window is open, harness refuses its desktop-control
-tools (live sessions, kvmmcp, headsight's clicks), since those could
-press Pay. It knows a window is open from a file keygate writes in its
+keygate checkout window is open, harness refuses every call, reads
+included, to desktop servers (matched by section name or program name:
+kvmmcp, deskmcp, headsight and the like) and to live sessions' desktop
+tools, since those could press Pay or read the card off the screen. It knows a window is open from a file keygate writes in its
 state folder while a checkout window is open (`checkout-open`, holding
 keygate's process id; a file whose process is gone is stale and
 ignored), so checkouts other agents started count too. Other agents that
@@ -179,7 +182,8 @@ An MCP server on stdio and a CLI. Tools:
   cookie hand-over file exists for the request (below), it is passed to
   keygate; otherwise the window opens with no cookies and the owner logs
   in or refills the cart there.
-- `spend_status {id}` → `waiting`, `open`, `paid` (the owner pressed
+- `spend_status {id}` → `waiting`, `open` (until the owner closes the
+  window, also after `paid`), `paid` (the owner pressed
   Pay and the page left the checkout; see Limits), `closed` or
   `refused`. `spend_list {since?}`.
 
@@ -203,8 +207,11 @@ and the card's last four digits, never more.
   answers `{"ok":true,"outcome":"paid"|"closed"}` or `{"ok":false,"why"}`.
   The card number is in keygate's memory only between reading it from the
   store and typing it; it is not logged.
-- The Chrome it opens is found as harness finds one (the same search
-  order), runs with `--remote-debugging-pipe`, a temporary
+- The Chrome it opens is found only at fixed absolute paths (macOS
+  `/Applications`, Linux `/usr/bin`, `/opt` and `/snap/bin`, Windows
+  Program Files) or at `[checkout] chrome = /absolute/path` in keygate's
+  rules, never through PATH, since the browser receives the card. It runs
+  with `--remote-debugging-pipe`, a temporary
   `--user-data-dir`, and no extensions.
 
 ### harness
@@ -213,7 +220,8 @@ and the card's last four digits, never more.
   gate. `spend_request`, `spend_status` and `spend_list` are reads.
   `spend_checkout` is in the `.money` class (asked every time, refused in
   scheduled runs), with one change: it is refused while harness's away
-  mode is on, since the window needs the owner at this computer. In a
+  mode is on, since the window needs the owner at this computer (also
+when it is a plain `.mcp` connector's tool). In a
   live session it is allowed unasked, as `.money` is; Call 7's refusal of
   desktop control covers that case.
 - harness's web tool gains an action `hand_over {request}`: it takes the
@@ -224,8 +232,10 @@ and the card's last four digits, never more.
   its profile end with the turn; `spend_checkout` may come later. This is
   a general web action keyed by spendmcp's folder, not a special case of
   one MCP tool.
-- harness's pictures check learns the stored cards' last four digits and
-  name, so a screenshot of a filled form is not sent to the model.
+- harness's pictures check looks for any Luhn-valid number of 13 to 19
+  digits in a picture's text; if one is found the whole text is replaced
+  by a note. It needs no card data in harness. The extra reading of MCP
+  pictures for cards runs only when a spendmcp connector is configured.
 
 ## Phases
 
@@ -250,6 +260,8 @@ and the card's last four digits, never more.
 
 - A shop that types the card on its own page can read it after the fill
   (the test's finding 3); that is the shop, which is who the card is for.
+- After "paid" the window stays open until the owner closes it, for a
+  3-D Secure check.
 - "paid" means the owner pressed something and the page left the
   checkout; spendmcp cannot know the payment succeeded until a receipt
   arrives (matching receipts from mail is later work).
@@ -295,8 +307,8 @@ windows lock desktop control (keygate's `checkout-open` file).
 
 The registrable-domain check (a public-suffix list compiled in, or the
 rules naming the exact host); how keygate notices "the page left the
-checkout"; the window's bar (a small page keygate shows before the shop's
-address, or the window title); the Windows and Linux ways to find and
+checkout"; the window's first page (a small page keygate shows before the shop's
+address); the Windows and Linux ways to find and
 open Chrome visibly, following harness's.
 
 ## Owner's decisions still open
@@ -306,3 +318,40 @@ open Chrome visibly, following harness's.
   PCI service-provider scope and PSD2 licensing.
 - Apply to Stripe for a Link OAuth client (phase 2), and contact Prava
   and Crossmint about access for an open-source project.
+
+## As built (2026-12-18)
+
+Where this section and the text above disagree, this section holds.
+
+- **Pictures check.** Any Luhn-valid number of 13 to 19 digits in a
+  picture's text replaces the whole text with a note; harness holds no card
+  data. MCP pictures are read for cards only when a spendmcp connector is
+  configured.
+- **Chrome.** Found only at fixed absolute paths or at `[checkout] chrome =
+  /absolute/path` in keygate's rules; no PATH lookup (a `-Dtest-paths`
+  build also tries PATH).
+- **Provider pages.** A provider's hosted checkout counts only after a shop
+  page committed in the window; redirect-only hops from `url` do not. A
+  `url` that redirects straight to a provider is refused, and the owner
+  clicks the shop's checkout button instead. A shop's own client-side
+  redirect still commits a shop page first (keygate's Limits).
+- **Reasons.** keygate's refusal reasons go to its answer, its log and its
+  standard error, not to a bar on the shop's page; it never changes the
+  shop's page. It shows one first page of its own, with the approved
+  amount. Every error path of `keygate checkout` writes
+  `{"ok":false,"why"}`.
+- **The window stays open after `paid`** until the owner closes it (3-D
+  Secure); `checkout-open` and spendmcp's `open` last until then.
+- **"Outside your rules".** The reasons are shown by harness's gate
+  question before the window opens, not inside the window: keygate's
+  request has no field for them.
+- **Desktop servers.** While a checkout window is open every call to a
+  desktop server, matched by section or program name, is refused, reads
+  included: the agent cannot look at the screen until the window closes.
+- **Away mode** refuses `spend_checkout` also as a plain `.mcp` tool.
+- **Currencies.** Two decimals for every listed currency except JPY (0);
+  HUF has 2 (ISO 4217, and the card networks' exponent).
+- **Optional `providers = host, host`** in `[card:NAME]`; the default list
+  otherwise.
+- **Untested.** The visible window (a normal build), a real shop, a real
+  provider's frames and 3-D Secure; headless runs on macOS only.

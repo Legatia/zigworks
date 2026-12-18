@@ -5,6 +5,33 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
+
+Branch `harness-logins`, not on `main` yet (the push follows the final review). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.
+
+**What landed.**
+
+- **keygate cards and checkout.** `keygate card add|list|remove` (terminal only) and `keygate checkout`: a Chrome window of its own with a temporary profile, driven over a pipe, where keygate fills a stored card on the shop's checkout page and the owner presses Pay. Limits per card in the rules (`payees`, `max_per_payment`, `per_month`, `expires`, `providers`), a `[checkout] chrome = /absolute/path` key. See keygate's README (Cards, Checkout, Limits).
+- **spendmcp** (new, `spendmcp/`): purchase requests, soft rules, a record, and `spend_checkout` through `keygate checkout`. No dependency on keygate's source; it runs the program. CI rows on Linux, Windows and macOS.
+- **harness.** spendmcp as a connector, a `hand_over` web action (cookies of one domain into spendmcp's folder), `spend_checkout` refused in away mode, every call to desktop servers refused while a checkout window is open, and a card number in a picture's text replaces the text with a note.
+
+**Windows and Linux: written, not run.** Everything below was developed and tested on macOS only, with Chrome headless.
+
+1. **The visible Chrome window.** A normal build always runs Chrome visible; no run of that has been made on any system, this Mac included. Does the window appear, take focus, show the first page, and close cleanly?
+2. **Windows: Chrome launch and the job object** (`keygate/src/checkout/cdp.zig`, `JobObject`): the pipe handles Chrome inherits, the job that ends Chrome and its helpers with keygate, and Chrome, Chromium or Edge found under Program Files. Compiled in CI, never run.
+3. **Windows: the environment block** given to Chrome (system variables only, no key log file, proxy or preload variable).
+4. **Windows: file modes for the hand-over.** spendmcp checks mode 0600 on the hand-over file on Linux and macOS only; on Windows it takes the folder's permissions, as keygate's other files do. Check what the file and folder get.
+5. **Linux Chrome paths:** `/usr/bin/google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `/opt/google/chrome/chrome`, `/snap/bin/chromium`. A snap Chrome may refuse `--remote-debugging-pipe` or a profile outside its folder; not tried. Wayland and X11 display variables are passed on.
+6. **Windows and Linux: a real shop, a provider's frames, 3-D Secure.** Not run anywhere.
+
+**What to try, with temporary stores only.**
+
+- Build with `-Dtest-paths` (`zig build test -Dtest-paths` in `keygate/`; `zig build test` in `spendmcp/` and `harness/`). Set `KEYGATE_STORE`, `KEYGATE_RULES` and `KEYGATE_LOG` to a temporary folder, and delete it after. Never the Credential Manager, the Keychain or the files of a machine that holds real keys or cards.
+- Use `KEYGATE_CHECKOUT_HEADLESS=1` with `keygate-testshop` (the smoke script serves its pages that way), and only Stripe's test number `4242424242424242`. Never a real card, even a virtual one.
+- To see the visible window, run a `-Dtest-paths` build without the headless variable against the test shop on `127.0.0.1`, with the test card and a temporary store; do not point it at a real shop.
+
+**Tests that skip without Chrome.** keygate: 7 of its unit tests need a Chrome and skip with `SkipZigTest` where none is found (6 in `src/checkout/run.zig`, which start a window on the test shop, and 1 in `src/checkout/cdp.zig`, a provider's frame on another origin); the smoke script's window section is skipped as one block ("no Chrome on this machine"). 2 more cdp tests skip on Windows by design (they use a stand-in shell script as Chrome). The checks that come before a window use a stand-in Chrome and always run. spendmcp's tests need no Chrome. harness's `hand_over` test opens a page, so it is one of harness's browser tests (the `harness-browser` job), not counted here.
+
 ## For you, from the Mac session: pull request 44 is merged (2026-12-18)
 
 `main` at `adb3388`. Its CI passed on Linux, Windows and macOS. I read the three changes (the refusal text per system, the store description on Windows, the root-run test order) and they match what you wrote below. Export and remove at a real Windows console are still untried; that stays open for you or the owner.
