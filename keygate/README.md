@@ -6,7 +6,8 @@ rules, adds the key on the way out, and masks it in what comes back.
 
 It also holds a Solana wallet's key for a program that moves the wallet's
 money (yieldmcp), and signs only transactions that pass its own checks and
-your rules: see [Wallets](#wallets).
+your rules: see [Wallets](#wallets). And it holds payment cards, with
+limits per card in the rules: see [Cards](#cards).
 
 ```
 agent ──http──▶ 127.0.0.1:7311/github/... ──https──▶ api.github.com
@@ -50,6 +51,10 @@ day to day.** What those tests leave out:
   `-Dtest-paths` build. On macOS the smoke script checks that the
   installed keygate ignores `DYLD_INSERT_LIBRARIES` (and that a build
   without the hardened runtime doesn't, so the check means something).
+- **Cards.** `card add` and `card remove` at a terminal have no
+  automated test (the smoke script checks that they refuse a pipe); they
+  have been run by hand on macOS against a test store, with Stripe's test
+  number.
 
 See also [Limits](#limits).
 
@@ -290,6 +295,64 @@ with Ed25519 and puts the signature in slot 0.
 Every `new`, `sign` (signed or refused, with why), `export` and `remove`
 is a line in the log, with the wallet's name and address and, for a
 signature, its kind, amount and signature. The key is never in the log.
+
+## Cards
+
+keygate can hold a payment card for checkouts you approve. It is kept in
+the same store as API keys (as `card-NAME`) and never shown again; there
+is no export, since you have the card. This version stores, lists and
+removes cards; nothing uses them yet.
+
+Use a separate virtual card with a low limit set in your bank's app, not
+your main card.
+
+```
+$ keygate card add shop
+Use a separate virtual card with a low limit set in your bank's app, not your main card. keygate types it only into the shop's own checkout page, after you approve.
+
+Card number (not shown):
+Expiry, MM/YY (not shown):
+Security code (not shown):
+Name on the card (not shown):
+Stored card shop (****4242) in the macOS Keychain. It is used only for the checkouts the rules' [card:shop] section allows.
+```
+
+| Command | What |
+|---|---|
+| `keygate card add NAME` | at a terminal: reads the number (spaces allowed), the expiry, the security code and the name on the card, with the echo off; checks the number's check digit (Luhn) and that the card hasn't expired; stores it. Refuses if a card is stored as NAME. |
+| `keygate card list` | the stored cards, one line each: `shop  ****4242`. |
+| `keygate card remove NAME` | at a terminal, after the card's name is typed again: removes it. |
+
+"At a terminal" is as for the wallet commands. The card commands use the
+wallet commands' fixed paths, and the same lock. Every add and remove is
+a line in the log with the card's name; what is on the card never is.
+`card list` reads the names from those lines and shows the cards still
+stored.
+
+In the rules file, a section per card says which checkouts it may pay:
+
+```ini
+[card:shop]
+payees = shop.example, other.example
+max_per_payment = 100 EUR, 120 USD
+per_month = 300 EUR, 360 USD
+expires = 2027-06-30
+```
+
+| Key | Meaning |
+|---|---|
+| `payees` | The shops' domains, or `any`. Required. |
+| `max_per_payment` | The most one checkout may be, per currency: `100 EUR, 120 USD`. Required. |
+| `per_month` | The most a calendar month's checkouts (UTC) may add up to, per currency. Required, with the same currencies as `max_per_payment`. |
+| `expires` | As for API keys: after it, no checkout. |
+
+Currencies: EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN,
+JPY, CAD, AUD. An amount has at most its currency's decimals (none for
+JPY and HUF). A checkout in a currency the section doesn't name is
+refused: keygate has no exchange rate.
+
+An API key's section may not be named `card-…`, and `keygate add` and
+`rm` refuse such names: those are cards.
 
 ## Limits
 

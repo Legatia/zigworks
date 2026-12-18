@@ -242,6 +242,26 @@ SEEDHEX=$(od -An -tx1 "$W/store/wallet-yield" | tr -d ' \n')
 if cat "$W"/*.out "$W"/*.err "$W/log.jsonl" | tr -d '\n' | grep -q -i -e "${SEEDHEX%????????????????????????????????????????}"; then bad "the key is in no output and no log line"; else ok "the key is in no output and no log line"; fi
 export KEYGATE_RULES="$W/rules"
 
+# ---- cards: added and removed only at a terminal ----
+"$KG" card > /dev/null 2>&1; code "card without a command: usage" $? 2
+"$KG" card add 'Bad Name' > /dev/null 2>&1; code "card add refuses a name the rules wouldn't take" $? 2
+printf '4242424242424242\n12/30\n123\nA N OWNER\n' | "$KG" card add shop > "$W/card-add.out" 2> "$W/card-add.err"; code "card add through a pipe fails" $? 1
+says "card add through a pipe says it needs a terminal" "$W/card-add.err" "runs only at a terminal"
+[ -s "$W/card-add.out" ] && bad "card add through a pipe prints nothing" || ok "card add through a pipe prints nothing"
+[ -e "$W/store/card-shop" ] && bad "card add through a pipe stores nothing" || ok "card add through a pipe stores nothing"
+"$KG" card list > "$W/card-list.out" 2> "$W/err"; code "card list on a store without cards" $? 0
+[ -s "$W/card-list.out" ] && bad "card list on a store without cards prints nothing: $(cat "$W/card-list.out")" || ok "card list on a store without cards prints nothing"
+"$KG" card remove shop < /dev/null > /dev/null 2> "$W/err"; code "card remove refused away from a terminal" $? 1
+says "card remove says it needs a terminal" "$W/err" "only at a terminal"
+printf 'some_value_0123456789\n' | "$KG" add card-x --stdin 2> "$W/err"; code "add refuses a card's store name" $? 2
+"$KG" rm card-x 2> "$W/err"; code "rm refuses a card's store name" $? 2
+says "rm of a card's store name says what to run" "$W/err" "keygate card remove"
+printf '[card:shop]\npayees = shop.example\nmax_per_payment = 100 EUR\nper_month = 300 EUR\n' > "$W/rules.card"; chmod 600 "$W/rules.card"
+KEYGATE_RULES="$W/rules.card" "$KG" list > /dev/null 2> "$W/err"; code "a rules file with a card section reads" $? 0
+printf '[card-shop]\nupstream = https://x.example\n' > "$W/rules.cardkey"; chmod 600 "$W/rules.cardkey"
+KEYGATE_RULES="$W/rules.cardkey" "$KG" list > /dev/null 2> "$W/err"; code "an API key's section may not take a card's store name" $? 1
+says "a card's store name as a section says to use [card:NAME]" "$W/err" "[card:NAME]"
+
 "$KG" rm > /dev/null 2> "$W/err"; code "rm without a name: usage" $? 2
 "$KG" rm ../rules 2> "$W/err"; code "rm refuses a name that is a path" $? 2
 [ -f "$W/rules" ] && ok "rm with a path as the name removes nothing" || bad "rm with a path as the name removes nothing"

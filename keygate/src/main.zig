@@ -7,6 +7,7 @@ const store_mod = @import("store.zig");
 const scrub = @import("scrub.zig");
 const gate = @import("gate.zig");
 const wallets = @import("wallets.zig");
+const cards = @import("cards.zig");
 const terminal = @import("tty.zig");
 const paths = @import("paths.zig");
 const presence = @import("presence.zig");
@@ -33,6 +34,10 @@ const usage =
     \\  keygate wallet export NAME   At a terminal, after the system's check that you are
     \\                               there: print the key, for a wallet app
     \\  keygate wallet remove NAME   At a terminal, after the same check: remove the key
+    \\  keygate card add NAME        At a terminal: store a payment card, for the checkouts
+    \\                               the rules' [card:NAME] allows
+    \\  keygate card list            The stored cards: name and last four digits
+    \\  keygate card remove NAME     At a terminal, after the name is typed again: remove it
     \\  keygate version
     \\
     \\Files (override with the variable in brackets):
@@ -40,8 +45,8 @@ const usage =
     \\  log    ~/.local/state/keygate/log.jsonl [KEYGATE_LOG]
     \\  values the macOS Keychain, the Windows Credential Manager, or on Linux
     \\         ~/.local/share/keygate/secrets [KEYGATE_STORE: a directory];
-    \\         a wallet's key is stored as wallet-NAME
-    \\The wallet commands ignore these variables (and HOME, XDG_*, APPDATA): they
+    \\         a wallet's key is stored as wallet-NAME, a card as card-NAME
+    \\The wallet and card commands ignore these variables (and HOME, XDG_*, APPDATA): they
     \\use the paths above from your user account, so that whoever runs them can't
     \\hand them other rules or another log.
     \\
@@ -176,6 +181,7 @@ fn run(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "serve")) return serve(app, rest);
     if (eql(cmd, "run")) return runCmd(app, rest);
     if (eql(cmd, "wallet")) return walletCmd(app, rest);
+    if (eql(cmd, "card")) return cardCmd(app, rest);
     complain("unknown command: {s}\nSee `keygate help`.", .{cmd});
     return .usage;
 }
@@ -205,16 +211,20 @@ fn add(app: *App, args: []const []const u8) !Exit {
         complain("names starting with wallet- are wallets' keys, which keygate makes itself: keygate wallet new NAME", .{});
         return .usage;
     }
+    if (rules.isCardStoreName(n)) {
+        complain("names starting with card- are cards: keygate card add NAME", .{});
+        return .usage;
+    }
     const stdin = Io.File.stdin();
     const tty = stdin.isTty(app.io) catch false;
     if (!tty and !from_stdin) {
         complain("type the value at a terminal, or pass --stdin to read it from a pipe", .{});
         return .usage;
     }
-    var echo: ?Echo = null;
+    var echo: ?terminal.Echo = null;
     if (tty) {
         try errPrint(app.io, "Value for {s} (not shown): ", .{n});
-        echo = Echo.off(stdin);
+        echo = terminal.Echo.off(stdin);
     }
     const value = readLine(app, stdin) catch |e| {
         if (echo) |*x| x.restore();
@@ -257,39 +267,6 @@ fn readLine(app: *App, f: Io.File) ![]u8 {
     return v;
 }
 
-/// Terminal echo, off while a value is typed.
-const Echo = struct {
-    saved: Saved,
-    file: Io.File,
-    const Saved = if (builtin.os.tag == .windows) u32 else ?std.posix.termios;
-    const k32 = struct {
-        extern "kernel32" fn GetConsoleMode(h: std.os.windows.HANDLE, mode: *u32) callconv(.winapi) std.os.windows.BOOL;
-        extern "kernel32" fn SetConsoleMode(h: std.os.windows.HANDLE, mode: u32) callconv(.winapi) std.os.windows.BOOL;
-    };
-
-    fn off(f: Io.File) Echo {
-        if (builtin.os.tag == .windows) {
-            var mode: u32 = 0;
-            _ = k32.GetConsoleMode(f.handle, &mode);
-            _ = k32.SetConsoleMode(f.handle, mode & ~@as(u32, 0x0004)); // ENABLE_ECHO_INPUT
-            return .{ .saved = mode, .file = f };
-        }
-        const old = std.posix.tcgetattr(f.handle) catch return .{ .saved = null, .file = f };
-        var tio = old;
-        tio.lflag.ECHO = false;
-        std.posix.tcsetattr(f.handle, .FLUSH, tio) catch {};
-        return .{ .saved = old, .file = f };
-    }
-
-    fn restore(e: *Echo) void {
-        if (builtin.os.tag == .windows) {
-            _ = k32.SetConsoleMode(e.file.handle, e.saved);
-            return;
-        }
-        if (e.saved) |old| std.posix.tcsetattr(e.file.handle, .FLUSH, old) catch {};
-    }
-};
-
 fn remove(app: *App, args: []const []const u8) !Exit {
     if (args.len != 1) {
         complain("usage: keygate rm NAME", .{});
@@ -301,6 +278,10 @@ fn remove(app: *App, args: []const []const u8) !Exit {
     }
     if (rules.isWalletStoreName(args[0])) {
         complain("names starting with wallet- are wallets' keys: keygate wallet remove NAME", .{});
+        return .usage;
+    }
+    if (rules.isCardStoreName(args[0])) {
+        complain("names starting with card- are cards: keygate card remove NAME", .{});
         return .usage;
     }
     const s = try app.store();
@@ -690,6 +671,154 @@ fn walletRemove(app: *App, name: []const u8) !Exit {
     }
 }
 
+const card_usage =
+    \\usage: keygate card add NAME | keygate card list | keygate card remove NAME
+    \\
+;
+
+fn cardCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len == 1 and eql(args[0], "list")) return cardList(app);
+    if (args.len != 2 or !(eql(args[0], "add") or eql(args[0], "remove"))) {
+        complain("{s}", .{card_usage[0 .. card_usage.len - 1]});
+        return .usage;
+    }
+    const name = args[1];
+    if (!rules.validCardName(name)) {
+        complain("a card's name uses a-z, 0-9, - and _, at most 59 characters", .{});
+        return .usage;
+    }
+    return if (eql(args[0], "add")) cardAdd(app, name) else cardRemove(app, name);
+}
+
+/// Shown before the card's number is asked for.
+const card_risk = "Use a separate virtual card with a low limit set in your bank's app, not your main card. keygate types it only into the shop's own checkout page, after you approve.\n\n";
+
+fn cardAdd(app: *App, name: []const u8) !Exit {
+    if (!terminal.interactive(app.io)) {
+        complain("keygate card add runs only at a terminal (standard input and output)", .{});
+        return .failed;
+    }
+    const ctx = try app.walletCtx();
+    if (cards.lastFour(ctx, name) catch null) |_| {
+        complain("a card is stored as {s} already; to replace it, keygate card remove {s} first", .{ name, name });
+        return .failed;
+    }
+    try errAll(app.io, card_risk);
+
+    var raw: [64]u8 = undefined;
+    defer std.crypto.secureZero(u8, &raw);
+    var number: [19]u8 = undefined;
+    defer std.crypto.secureZero(u8, &number);
+    var csc: [4]u8 = undefined;
+    defer std.crypto.secureZero(u8, &csc);
+    var holder: [cards.max_holder]u8 = undefined;
+    defer std.crypto.secureZero(u8, &holder);
+
+    // the number: spaces taken out
+    const typed = terminal.readHidden(app.io, "Card number (not shown): ", &raw) catch "";
+    var n: usize = 0;
+    for (typed) |c| {
+        if (c == ' ') continue;
+        if (n == number.len or !std.ascii.isDigit(c)) {
+            n = 0;
+            break;
+        }
+        number[n] = c;
+        n += 1;
+    }
+    if (!cards.luhnOk(number[0..n])) {
+        complain("that isn't a card number (13 to 19 digits, its last digit the check digit); nothing stored", .{});
+        return .failed;
+    }
+
+    const exp = std.mem.trim(u8, terminal.readHidden(app.io, "Expiry, MM/YY (not shown): ", &raw) catch "", " ");
+    const month = if (exp.len == 5 and exp[2] == '/' and cards.digitsOnly(exp[0..2]) and cards.digitsOnly(exp[3..5]))
+        std.fmt.parseInt(u8, exp[0..2], 10) catch 0
+    else
+        0;
+    if (month < 1 or month > 12) {
+        complain("the expiry is written MM/YY, as on the card; nothing stored", .{});
+        return .failed;
+    }
+    const year: u16 = 2000 + (std.fmt.parseInt(u16, exp[3..5], 10) catch unreachable);
+    if (cards.expired(month, year, ctx.now)) {
+        complain("that card has expired; nothing stored", .{});
+        return .failed;
+    }
+
+    const code = std.mem.trim(u8, terminal.readHidden(app.io, "Security code (not shown): ", &raw) catch "", " ");
+    if (code.len < 3 or code.len > 4 or !cards.digitsOnly(code)) {
+        complain("the security code is the 3 or 4 digits on the card; nothing stored", .{});
+        return .failed;
+    }
+    @memcpy(csc[0..code.len], code);
+
+    const typed_name = std.mem.trim(u8, terminal.readHidden(app.io, "Name on the card (not shown): ", &raw) catch "", " ");
+    if (!cards.holderOk(typed_name)) {
+        complain("the name on the card is 1 to {d} characters; nothing stored", .{cards.max_holder});
+        return .failed;
+    }
+    @memcpy(holder[0..typed_name.len], typed_name);
+
+    const s: cards.Stored = .{ .number = number[0..n], .exp_month = month, .exp_year = year, .csc = csc[0..code.len], .holder = holder[0..typed_name.len] };
+    const added = cards.add(ctx, name, s) catch |e| {
+        complain("could not store card {s} in {s}: {s}", .{ name, ctx.store.describe(), @errorName(e) });
+        return .failed;
+    };
+    if (added == .exists) {
+        complain("a card is stored as {s} already; nothing stored", .{name});
+        return .failed;
+    }
+    try errPrint(app.io, "Stored card {s} (****{s}) in {s}. It is used only for the checkouts the rules' [card:{s}] section allows.\n", .{ name, number[n - 4 .. n], ctx.store.describe(), name });
+    return .ok;
+}
+
+fn cardList(app: *App) !Exit {
+    const ctx = try app.walletCtx();
+    const all = cards.list(ctx, app.arena) catch |e| {
+        complain("could not list the cards: {s}", .{@errorName(e)});
+        return .failed;
+    };
+    var text: Io.Writer.Allocating = .init(app.arena);
+    for (all) |c| try text.writer.print("{s}  ****{s}\n", .{ c.name, &c.last_four });
+    try outAll(app.io, text.written());
+    return .ok;
+}
+
+fn cardRemove(app: *App, name: []const u8) !Exit {
+    if (!terminal.interactive(app.io)) {
+        complain("keygate card remove runs only at a terminal (standard input and output), and then only after the card's name is typed again", .{});
+        return .failed;
+    }
+    const ctx = try app.walletCtx();
+    // an entry that doesn't read as a card can still be removed
+    const four = (cards.lastFour(ctx, name) catch |e| switch (e) {
+        error.NotACard => "????".*,
+        else => {
+            complain("could not read card {s} from {s}: {s}", .{ name, ctx.store.describe(), @errorName(e) });
+            return .failed;
+        },
+    }) orelse {
+        complain("no card is stored as {s}", .{name});
+        return .failed;
+    };
+    const prompt = try std.fmt.allocPrint(app.arena,
+        \\Removing card {s} (****{s}).
+        \\Type the card's name to remove it: 
+    , .{ name, &four });
+    const typed = try confirm(app, prompt);
+    switch (try cards.removeAsked(ctx, app.arena, name, typed)) {
+        .refused => |why| {
+            complain("{s}", .{why});
+            return .failed;
+        },
+        .done => {
+            try errPrint(app.io, "Removed card {s}.\n", .{name});
+            return .ok;
+        },
+    }
+}
+
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -718,6 +847,7 @@ test {
     _ = @import("store.zig");
     _ = @import("gate.zig");
     _ = @import("wallets.zig");
+    _ = @import("cards.zig");
     _ = @import("paths.zig");
     _ = @import("presence.zig");
 }

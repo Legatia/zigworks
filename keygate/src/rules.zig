@@ -23,6 +23,15 @@
 //!     rent_cap = 20000000
 //!     per_day = 8
 //!     expires = 2027-06-30
+//!
+//! A card keygate holds (`keygate card add NAME`) has one too, which says
+//! which checkouts `keygate checkout` may open with it:
+//!
+//!     [card:shop]
+//!     payees = shop.example, other.example
+//!     max_per_payment = 100 EUR, 120 USD
+//!     per_month = 300 EUR, 360 USD
+//!     expires = 2027-06-30
 const std = @import("std");
 const Pubkey = @import("wallet").solana.Pubkey;
 const wallet_rpc = @import("wallet").rpc;
@@ -130,10 +139,70 @@ pub const Wallet = struct {
     }
 };
 
+/// A card is stored as "card-NAME", whose length the store's names bound.
+pub const card_prefix = "card-";
+pub const max_card_name = 64 - card_prefix.len;
+
+/// An amount in a currency's minor units (cents; yen for JPY).
+pub const Money = struct { currency: [3]u8, minor: u64 };
+
+/// The currencies keygate and spendmcp take, with their number of
+/// decimals. HUF is written in whole forints, as its prices are.
+const currencies = [_]struct { code: *const [3]u8, decimals: u8 }{
+    .{ .code = "EUR", .decimals = 2 }, .{ .code = "USD", .decimals = 2 },
+    .{ .code = "GBP", .decimals = 2 }, .{ .code = "PLN", .decimals = 2 },
+    .{ .code = "CHF", .decimals = 2 }, .{ .code = "CZK", .decimals = 2 },
+    .{ .code = "SEK", .decimals = 2 }, .{ .code = "NOK", .decimals = 2 },
+    .{ .code = "DKK", .decimals = 2 }, .{ .code = "HUF", .decimals = 0 },
+    .{ .code = "RON", .decimals = 2 }, .{ .code = "BGN", .decimals = 2 },
+    .{ .code = "JPY", .decimals = 0 }, .{ .code = "CAD", .decimals = 2 },
+    .{ .code = "AUD", .decimals = 2 },
+};
+
+/// The currency's decimals; null for one keygate doesn't take.
+pub fn decimals(currency: [3]u8) ?u8 {
+    for (currencies) |c| if (std.mem.eql(u8, c.code, &currency)) return c.decimals;
+    return null;
+}
+
+/// "42", "42.5", "42.50" in `currency`'s minor units. Null for anything
+/// else: zero, a sign, spaces, an exponent, a comma, more decimals than
+/// the currency has, more than a u64 holds, or a currency keygate doesn't take.
+pub fn parseAmount(text: []const u8, currency: [3]u8) ?u64 {
+    const places = decimals(currency) orelse return null;
+    const dot = std.mem.indexOfScalar(u8, text, '.');
+    const whole = text[0 .. dot orelse text.len];
+    const frac = if (dot) |d| text[d + 1 ..] else "";
+    if (whole.len == 0 or (dot != null and frac.len == 0) or frac.len > places) return null;
+    for (whole) |c| if (!std.ascii.isDigit(c)) return null;
+    for (frac) |c| if (!std.ascii.isDigit(c)) return null;
+    var n: u64 = 0;
+    for (whole) |c| n = std.math.add(u64, std.math.mul(u64, n, 10) catch return null, c - '0') catch return null;
+    for (0..places) |i| {
+        const digit: u64 = if (i < frac.len) frac[i] - '0' else 0;
+        n = std.math.add(u64, std.math.mul(u64, n, 10) catch return null, digit) catch return null;
+    }
+    return if (n == 0) null else n;
+}
+
+pub const Card = struct {
+    name: []const u8,
+    /// The shops' domains; null: any.
+    payees: ?[]const []const u8,
+    /// Per currency; a request in a currency not here is refused.
+    max_per_payment: []const Money,
+    /// The checkouts opened in a calendar month (UTC), per currency; the
+    /// same currencies as max_per_payment.
+    per_month: []const Money,
+    /// Seconds since 1970, UTC; null: never.
+    expires: ?i64 = null,
+};
+
 pub const Rules = struct {
     /// The API keys' sections.
     keys: []const Rule,
     wallets: []const Wallet,
+    cards: []const Card,
 };
 
 pub const Result = union(enum) {
@@ -155,12 +224,27 @@ pub fn isWalletStoreName(s: []const u8) bool {
     return std.mem.startsWith(u8, s, wallet_prefix);
 }
 
+pub fn validCardName(s: []const u8) bool {
+    return s.len <= max_card_name and validName(s);
+}
+
+/// "card-NAME": the name a card has in the store.
+pub fn cardStoreName(buf: *[64]u8, name: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, card_prefix ++ "{s}", .{name}) catch unreachable;
+}
+
+/// Whether a store name is a card's (an API key's may not be).
+pub fn isCardStoreName(s: []const u8) bool {
+    return std.mem.startsWith(u8, s, card_prefix);
+}
+
 /// Parses a rules file. Results point into `text` and `arena`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Result {
     var rules: std.ArrayList(Rule) = .empty;
     var wallets: std.ArrayList(Wallet) = .empty;
+    var cards: std.ArrayList(Card) = .empty;
     var allows: std.ArrayList(Allow) = .empty;
-    var cur: ?union(enum) { key: Draft, wallet: WalletDraft } = null;
+    var cur: ?union(enum) { key: Draft, wallet: WalletDraft, card: CardDraft } = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (lines.next()) |raw| {
@@ -171,6 +255,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
             if (cur) |c| switch (c) {
                 .key => |d| if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
                 .wallet => |d| if (try finishWallet(arena, d, &wallets)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+                .card => |d| if (try finishCard(arena, d, &cards)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
             };
             if (line[line.len - 1] != ']') return bad(n, "a section is written [name]");
             const name = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
@@ -182,8 +267,17 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
                 cur = .{ .wallet = .{ .name = w, .line = n } };
                 continue;
             }
+            if (std.mem.startsWith(u8, name, "card:")) {
+                const cn = name["card:".len..];
+                if (!validName(cn)) return bad(n, "a card's name uses a-z, 0-9, - and _");
+                if (cn.len > max_card_name) return bad(n, "a card's name is at most 59 characters");
+                for (cards.items) |x| if (std.mem.eql(u8, x.name, cn)) return bad(n, "this card already has a section");
+                cur = .{ .card = .{ .name = cn, .line = n } };
+                continue;
+            }
             if (!validName(name)) return bad(n, "secret names use a-z, 0-9, - and _");
             if (isWalletStoreName(name)) return bad(n, "names starting with wallet- are kept for wallets' keys; a wallet's section is [wallet:NAME]");
+            if (isCardStoreName(name)) return bad(n, "names starting with card- are kept for cards; a card's section is [card:NAME]");
             for (rules.items) |r| if (std.mem.eql(u8, r.name, name)) return bad(n, "this secret already has a section");
             cur = .{ .key = .{ .name = name, .line = n } };
             continue;
@@ -195,13 +289,15 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Resu
         switch (c.*) {
             .wallet => |*w| if (try walletLine(arena, w, key, val)) |msg| return bad(n, msg),
             .key => |*d| if (try keyLine(arena, d, &allows, key, val)) |msg| return bad(n, msg),
+            .card => |*d| if (try cardLine(arena, d, key, val)) |msg| return bad(n, msg),
         }
     }
     if (cur) |c| switch (c) {
         .key => |d| if (try finish(arena, d, &allows, &rules)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
         .wallet => |d| if (try finishWallet(arena, d, &wallets)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
+        .card => |d| if (try finishCard(arena, d, &cards)) |msg| return .{ .err = .{ .line = d.line, .msg = msg } },
     };
-    return .{ .ok = .{ .keys = try rules.toOwnedSlice(arena), .wallets = try wallets.toOwnedSlice(arena) } };
+    return .{ .ok = .{ .keys = try rules.toOwnedSlice(arena), .wallets = try wallets.toOwnedSlice(arena), .cards = try cards.toOwnedSlice(arena) } };
 }
 
 /// One line of an API key's section; the complaint, or null.
@@ -313,6 +409,95 @@ fn finishWallet(arena: std.mem.Allocator, d: WalletDraft, wallets: *std.ArrayLis
     if (d.per_day) |x| w.per_day = x;
     w.expires = d.expires;
     try wallets.append(arena, w);
+    return null;
+}
+
+const CardDraft = struct {
+    name: []const u8,
+    line: usize,
+    /// The inner null is `any`.
+    payees: ??[]const []const u8 = null,
+    max_per_payment: ?[]const Money = null,
+    per_month: ?[]const Money = null,
+    expires: ?i64 = null,
+};
+
+/// One line of a card's section; the complaint, or null.
+fn cardLine(arena: std.mem.Allocator, c: *CardDraft, key: []const u8, val: []const u8) error{OutOfMemory}!?[]const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, key, "payees")) {
+        if (c.payees != null) return "payees is given twice";
+        c.payees = (try payeeList(arena, val)) orelse return "payees is the shops' domains (shop.example), separated by commas, each once; or any";
+    } else if (eql(u8, key, "max_per_payment") or eql(u8, key, "per_month")) {
+        const slot = if (eql(u8, key, "max_per_payment")) &c.max_per_payment else &c.per_month;
+        if (slot.* != null) return try std.fmt.allocPrint(arena, "{s} is given twice", .{key});
+        slot.* = (try moneyList(arena, val)) orelse return try std.fmt.allocPrint(arena, "{s} is amounts with their currency, separated by commas, each currency once (100 EUR, 120 USD); an amount above 0 with no more decimals than its currency has; currencies: EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN, JPY, CAD, AUD", .{key});
+    } else if (eql(u8, key, "expires")) {
+        if (c.expires != null) return "expires is given twice";
+        c.expires = parseTime(val) orelse return "expires is YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC)";
+    } else return "unknown key; known in a card's section: payees, max_per_payment, per_month, expires";
+    return null;
+}
+
+/// "any" (the inner null), or domains separated by commas, each once;
+/// null: neither.
+fn payeeList(arena: std.mem.Allocator, val: []const u8) error{OutOfMemory}!??[]const []const u8 {
+    if (std.mem.eql(u8, val, "any")) return @as(?[]const []const u8, null);
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, val, ',');
+    while (it.next()) |raw| {
+        const d = std.mem.trim(u8, raw, " \t");
+        if (!validDomain(d)) return null;
+        for (out.items) |x| if (std.mem.eql(u8, x, d)) return null;
+        try out.append(arena, d);
+    }
+    if (out.items.len == 0) return null;
+    return out.items;
+}
+
+/// "shop.example": lowercase labels of a-z, 0-9 and -, at least two.
+fn validDomain(d: []const u8) bool {
+    if (d.len == 0 or d.len > 253) return false;
+    var labels: usize = 0;
+    var it = std.mem.splitScalar(u8, d, '.');
+    while (it.next()) |l| {
+        if (l.len == 0 or l.len > 63 or l[0] == '-' or l[l.len - 1] == '-') return false;
+        for (l) |ch| if (!(std.ascii.isLower(ch) or std.ascii.isDigit(ch) or ch == '-')) return false;
+        labels += 1;
+    }
+    return labels >= 2;
+}
+
+/// "100 EUR, 120 USD", each currency once; null: not that.
+fn moneyList(arena: std.mem.Allocator, val: []const u8) error{OutOfMemory}!?[]const Money {
+    var out: std.ArrayList(Money) = .empty;
+    var it = std.mem.splitScalar(u8, val, ',');
+    while (it.next()) |raw| {
+        const item = std.mem.trim(u8, raw, " \t");
+        const sp = std.mem.lastIndexOfAny(u8, item, " \t") orelse return null;
+        const code = item[sp + 1 ..];
+        if (code.len != 3) return null;
+        const m: Money = .{ .currency = code[0..3].*, .minor = parseAmount(std.mem.trim(u8, item[0..sp], " \t"), code[0..3].*) orelse return null };
+        for (out.items) |x| if (std.mem.eql(u8, &x.currency, &m.currency)) return null;
+        try out.append(arena, m);
+    }
+    return out.items;
+}
+
+fn hasCurrency(list: []const Money, currency: [3]u8) bool {
+    for (list) |m| if (std.mem.eql(u8, &m.currency, &currency)) return true;
+    return false;
+}
+
+fn finishCard(arena: std.mem.Allocator, d: CardDraft, cards: *std.ArrayList(Card)) !?[]const u8 {
+    const payees = d.payees orelse return "this card's payees is missing: the shops' domains, or any";
+    const one = d.max_per_payment orelse return "this card's max_per_payment is missing: the most one checkout may be, per currency (100 EUR, 120 USD)";
+    const month = d.per_month orelse return "this card's per_month is missing: the most its checkouts may add up to in a month, per currency (300 EUR, 360 USD)";
+    for (one) |m| if (!hasCurrency(month, m.currency))
+        return try std.fmt.allocPrint(arena, "{s} is in max_per_payment but not in per_month: each currency needs both", .{&m.currency});
+    for (month) |m| if (!hasCurrency(one, m.currency))
+        return try std.fmt.allocPrint(arena, "{s} is in per_month but not in max_per_payment: each currency needs both", .{&m.currency});
+    try cards.append(arena, .{ .name = d.name, .payees = payees, .max_per_payment = one, .per_month = month, .expires = d.expires });
     return null;
 }
 
@@ -565,6 +750,117 @@ test "a wallet's name fits the store's names" {
     try t.expect(!validWalletName(&as));
     try t.expect(isWalletStoreName("wallet-yield"));
     try t.expect(!isWalletStoreName("github"));
+}
+
+// ---- cards ----
+
+const card_sample =
+    \\[card:shop]
+    \\payees = shop.example, other.example
+    \\max_per_payment = 100 EUR, 120 USD
+    \\per_month = 300 EUR, 360 USD
+    \\expires = 2027-06-30
+    \\
+;
+
+fn ccy(s: *const [3]u8) [3]u8 {
+    return s.*;
+}
+
+test "card sections parse with per-currency limits" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const r = (try parse(arena.allocator(), card_sample)).ok;
+    try t.expectEqual(0, r.keys.len);
+    try t.expectEqual(0, r.wallets.len);
+    try t.expectEqual(1, r.cards.len);
+    const c = r.cards[0];
+    try t.expectEqualStrings("shop", c.name);
+    try t.expectEqual(2, c.payees.?.len);
+    try t.expectEqualStrings("shop.example", c.payees.?[0]);
+    try t.expectEqualStrings("other.example", c.payees.?[1]);
+    try t.expectEqual(2, c.max_per_payment.len);
+    try t.expectEqual(Money{ .currency = ccy("EUR"), .minor = 10000 }, c.max_per_payment[0]);
+    try t.expectEqual(Money{ .currency = ccy("USD"), .minor = 12000 }, c.max_per_payment[1]);
+    try t.expectEqual(2, c.per_month.len);
+    try t.expectEqual(Money{ .currency = ccy("EUR"), .minor = 30000 }, c.per_month[0]);
+    try t.expectEqual(Money{ .currency = ccy("USD"), .minor = 36000 }, c.per_month[1]);
+    try t.expectEqual(parseTime("2027-06-30").?, c.expires.?);
+    // beside the other sections, and `any`
+    const all = wallet_sample ++ "\n" ++ card_sample ++ "[card:open]\npayees = any\nmax_per_payment = 5000 JPY\nper_month = 20000 JPY\n";
+    const r2 = (try parse(arena.allocator(), all)).ok;
+    try t.expectEqual(1, r2.keys.len);
+    try t.expectEqual(3, r2.wallets.len);
+    try t.expectEqual(2, r2.cards.len);
+    const o = r2.cards[1];
+    try t.expectEqualStrings("open", o.name);
+    try t.expect(o.payees == null);
+    try t.expectEqual(Money{ .currency = ccy("JPY"), .minor = 5000 }, o.max_per_payment[0]);
+    try t.expectEqual(null, o.expires);
+}
+
+test "a card section without max_per_payment, or with a currency only in per_month, is an error" {
+    const p = "[card:c]\npayees = any\n";
+    try expectErr(p ++ "per_month = 300 EUR\n", 1, "max_per_payment is missing");
+    try expectErr("[card:c]\nmax_per_payment = 100 EUR\nper_month = 300 EUR\n", 1, "payees is missing");
+    try expectErr(p ++ "max_per_payment = 100 EUR\n", 1, "per_month is missing");
+    try expectErr(p ++ "max_per_payment = 100 EUR\nper_month = 300 EUR, 360 USD\n", 1, "USD");
+    try expectErr(p ++ "max_per_payment = 100 EUR, 120 USD\nper_month = 300 EUR\n", 1, "USD");
+    // what a line can't say
+    try expectErr(p ++ "max_per_payment = 100 XYZ\n", 3, "max_per_payment");
+    try expectErr(p ++ "max_per_payment = 100.001 EUR\n", 3, "max_per_payment");
+    try expectErr(p ++ "max_per_payment = 100 EUR, 50 EUR\n", 3, "each currency once");
+    try expectErr(p ++ "max_per_payment = EUR 100\n", 3, "max_per_payment");
+    try expectErr(p ++ "max_per_payment =\n", 3, "max_per_payment");
+    try expectErr(p ++ "per_month = 0 EUR\n", 3, "per_month");
+    try expectErr("[card:c]\npayees = shop.example, shop.example\n", 2, "payees");
+    try expectErr("[card:c]\npayees = https://shop.example\n", 2, "payees");
+    try expectErr("[card:c]\npayees = any, shop.example\n", 2, "payees");
+    try expectErr("[card:c]\npayees =\n", 2, "payees");
+    try expectErr("[card:c]\npayees = any\npayees = any\n", 3, "twice");
+    try expectErr("[card:c]\nexpires = soon\n", 2, "expires");
+    try expectErr("[card:c]\nrpc = https://x.example\n", 2, "unknown key");
+    try expectErr("[card:c]\npayees = any\nmax_per_payment = 1 EUR\nper_month = 1 EUR\n[card:c]\n", 5, "already");
+    try expectErr("[card:Bad]\n", 1, "a card's name");
+    const long: [60]u8 = @splat('a');
+    try expectErr("[card:" ++ long ++ "]\n", 1, "at most 59");
+}
+
+test "parseAmount" {
+    const eur = ccy("EUR");
+    const jpy = ccy("JPY");
+    try t.expectEqual(4200, parseAmount("42", eur).?);
+    try t.expectEqual(4250, parseAmount("42.5", eur).?);
+    try t.expectEqual(4250, parseAmount("42.50", eur).?);
+    try t.expectEqual(1, parseAmount("0.01", eur).?);
+    try t.expectEqual(42, parseAmount("42", jpy).?);
+    for ([_][]const u8{ "0", "0.00", "-5", "+5", "1e3", "12.345", "99999999999999999999", " 5", "5 ", "5,00", "", ".5", "5.", "0x10", "4 2" }) |s| {
+        if (parseAmount(s, eur)) |got| {
+            std.debug.print("{s} EUR: {d}\n", .{ s, got });
+            return error.TestUnexpectedResult;
+        }
+    }
+    try t.expectEqual(null, parseAmount("42.5", jpy));
+    try t.expectEqual(null, parseAmount("42.0", jpy));
+    try t.expectEqual(null, parseAmount("42", ccy("XYZ")));
+    try t.expectEqual(null, parseAmount("42", ccy("eur")));
+    // the largest that fits, and one more
+    try t.expectEqual(std.math.maxInt(u64), parseAmount("18446744073709551615", jpy).?);
+    try t.expectEqual(null, parseAmount("18446744073709551616", jpy));
+    try t.expectEqual(null, parseAmount("184467440737095516.16", eur));
+}
+
+test "card- names are refused for API keys" {
+    try expectErr("[card-x]\nupstream = https://x.io\n", 1, "[card:NAME]");
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("card-shop", cardStoreName(&buf, "shop"));
+    try t.expect(isCardStoreName("card-shop"));
+    try t.expect(!isCardStoreName("github"));
+    try t.expect(!isCardStoreName("wallet-x"));
+    const as: [max_card_name + 1]u8 = @splat('a');
+    try t.expect(validName(cardStoreName(&buf, as[0..max_card_name])));
+    try t.expect(validCardName(as[0..max_card_name]));
+    try t.expect(!validCardName(&as));
 }
 
 

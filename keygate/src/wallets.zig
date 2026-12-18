@@ -168,7 +168,10 @@ pub fn remove(ctx: Ctx, a: Allocator, name: []const u8) !bool {
     return true;
 }
 
-fn lockWallets(ctx: Ctx) !Io.File {
+/// The wallets' and cards' lock, a file beside the log: held while a key
+/// is made or signs, and while a card is added, listed or removed. Close
+/// it to give it back.
+pub fn lockWallets(ctx: Ctx) !Io.File {
     if (std.fs.path.dirname(ctx.log_path)) |d| try Io.Dir.cwd().createDirPath(ctx.io, d);
     const p = try std.fmt.allocPrint(ctx.gpa, "{s}.wallet-lock", .{ctx.log_path});
     defer ctx.gpa.free(p);
