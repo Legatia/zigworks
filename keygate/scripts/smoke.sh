@@ -335,7 +335,11 @@ coreq wide shop.test 42 EUR "http://shop.test:1/c" | KEYGATE_CHECKOUT_TEST_FAIL=
 grep -qx '{"ok":false,"why":"keygate could not run the checkout (TestFailure)"}' "$CO/e1.out" && ok "checkout that fails inside answers JSON" || bad "checkout that fails inside answers JSON: $(cat "$CO/e1.out" "$CO/e1.err")"
 # the rules' [checkout] chrome: an absolute path, and the one that is run
 mkdir -p "$CO/other"
-{ cat "$CO/rules"; printf '\n[checkout]\nchrome = %s\n' "$CO/fake-chrome"; } > "$CO/rules.chrome"; chmod 600 "$CO/rules.chrome"
+# (a path in a file is not translated for a Windows program as an
+# environment variable's is: there it is written as C:\...)
+RULES_CHROME="$CO/fake-chrome"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) RULES_CHROME=$(cygpath -w "$RULES_CHROME") ;; esac
+{ cat "$CO/rules"; printf '\n[checkout]\nchrome = %s\n' "$RULES_CHROME"; } > "$CO/rules.chrome"; chmod 600 "$CO/rules.chrome"
 coreq wide shop.test 42 EUR "http://shop.test:1/c" | CORULES="$CO/rules.chrome" COLOG="$CO/other/log.jsonl" cox > "$CO/c1.out" 2> "$CO/c1.err"
 says "checkout runs the rules' chrome" "$CO/c1.out" "the checkout window could not be opened"
 { cat "$CO/rules"; printf '\n[checkout]\nchrome = fake-chrome\n'; } > "$CO/rules.relchrome"; chmod 600 "$CO/rules.relchrome"

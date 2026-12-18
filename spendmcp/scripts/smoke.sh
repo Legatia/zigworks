@@ -8,6 +8,9 @@ set -u
 B=$1
 KG=$2
 cd "$(dirname "$0")/.." || exit 1
+# the stand-in keygate is run by spendmcp from wherever it was started:
+# make a relative path (what zig build passes) absolute first
+case "$KG" in /* | [A-Za-z]:*) ;; *) KG="$PWD/$KG" ;; esac
 T=$(mktemp -d)
 # native Windows binaries need C:/... paths, not MSYS's /tmp/...
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
