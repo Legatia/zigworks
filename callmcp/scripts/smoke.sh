@@ -27,6 +27,8 @@ check() {
 }
 call() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2"; }
 nap() { python3 -c "import time; time.sleep($1)"; }
+# a stand-in that printed no port: what it did print, for the CI log
+said() { [ -n "$1" ] || { echo "# $2 printed:"; sed 's/^/#   /' "$2" | head -20; }; }
 # the line after the first one matching $1 in file $3 is exactly $2
 then_comes() { awk -v a="$1" -v b="$2" 'hit { ok = ($0 == b); exit } index($0, a) == 1 { hit = 1 } END { exit !ok }' "$3"; }
 OPENING='"This is an AI assistant calling on behalf of Example Owner. I will take notes of this call for Example Owner. You can call Example Owner back on +38610000199."'
@@ -188,12 +190,13 @@ rm -rf "$T/state"
 python3 scripts/carrier.py --script "$T/callee.txt" >"$T/carrier" 2>&1 &
 PID=$!
 port=""
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+for _ in $(seq 80); do
 	port=$(sed -n 's/^PORT //p' "$T/carrier" | tr -d '\r')
 	[ -n "$port" ] && break
 	nap 0.25
 done
 check "the stand-in carrier started" '[ -n "$port" ]'
+said "$port" "$T/carrier"
 sed "s|^carrier = [^ ]*|carrier = http://127.0.0.1:$port|" examples/calls.ini >"$T/calls.ini"
 
 "$B" check "$T/calls.ini" >"$T/check2" 2>&1
@@ -391,13 +394,15 @@ python3 scripts/speechd.py --key stand-in-key >"$T/speechd" 2>&1 &
 PIDS="$PIDS $!"
 sport=""
 vport=""
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+for _ in $(seq 80); do
 	sport=$(sed -n 's/^PORT //p' "$T/sipd" | tr -d '\r')
 	vport=$(sed -n 's/^PORT //p' "$T/speechd" | tr -d '\r')
 	[ -n "$sport" ] && [ -n "$vport" ] && break
 	nap 0.25
 done
 check "over SIP: the stand-ins for the provider and for the speech services started" '[ -n "$sport" ] && [ -n "$vport" ]'
+said "$sport" "$T/sipd"
+said "$vport" "$T/speechd"
 sipfile "$sport" "$vport" >"$T/sip.ini"
 export CALLMCP_SIP_SECRET=stand-in-pass SMOKE_TTS_KEY=stand-in-key SMOKE_STT_KEY=stand-in-key
 SPOKEN='"This is an AI assistant calling on behalf of Example Owner. I will take notes of this call for Example Owner. You can call Example Owner back on plus 3 8 6 1 0 0 0 0 1 9 9."'
@@ -590,9 +595,10 @@ Plumbing again. Call me back.
 SCRIPT
 python3 scripts/sipd.py --password stand-in-pass --grant 6 --in-script "$T/caller.txt" >"$T/sipd2" 2>&1 &
 PIDS="$PIDS $!"
-await "^PORT " "$T/sipd2" 20
+await "^PORT " "$T/sipd2"
 iport=$(sed -n 's/^PORT //p' "$T/sipd2" | tr -d '\r')
 check "calls coming in: a second stand-in provider started" '[ -n "$iport" ]'
+said "$iport" "$T/sipd2"
 INOPEN='"This is an AI assistant answering the phone for Example Owner. I can take a message, and I will write down what you say."'
 ASK='"Please say who is calling and what it is about."'
 TAKEN='"Thank you. I have written that down. Goodbye."'
