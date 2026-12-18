@@ -404,7 +404,9 @@ pub fn prepareProfile(io: Io, a: Allocator, dir: []const u8) !void {
     const default = try std.fs.path.join(a, &.{ dir, "Default" });
     try Io.Dir.cwd().createDirPath(io, default);
     if (!is_windows) {
-        var d = try Io.Dir.cwd().openDir(io, dir, .{});
+        // .iterate: on Linux a folder opened without it is an O_PATH
+        // handle, and fchmod on one fails with EBADF (a panic in Debug)
+        var d = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
         defer d.close(io);
         try d.setPermissions(io, .fromMode(0o700));
     }
