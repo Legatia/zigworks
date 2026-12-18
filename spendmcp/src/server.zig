@@ -447,7 +447,15 @@ pub fn serve(s: *Server) !void {
     const buf = try s.gpa.alloc(u8, 1 << 20);
     defer s.gpa.free(buf);
     var r = Io.File.stdin().reader(s.io, buf);
-    while (r.interface.takeDelimiter('\n') catch return) |l| try s.handleLine(l);
+    while (true) {
+        const l = (r.interface.takeDelimiter('\n') catch break) orelse break;
+        try s.handleLine(l);
+    }
+    // a checkout window still open: keygate's answer is not waited for (it
+    // can take half an hour). The process ends here, before anything its
+    // waiter uses is freed; the request's status reads unknown (see
+    // keygate's log).
+    if (s.pending() > 0) std.process.exit(0);
 }
 
 fn eql(x: []const u8, y: []const u8) bool {

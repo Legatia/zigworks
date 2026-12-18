@@ -88,8 +88,9 @@ no exchange rate.
 - `handover/ID.json`: the shop's cookies for request ID, written by
   harness's web tool (`hand_over`): a JSON list of DevTools'
   `Network.Cookie` objects, or the object `Network.getAllCookies`
-  answers (`{"cookies":[...]}`). Mode 0600; spendmcp refuses one that
-  other users could read. It is read when the checkout starts, passed to
+  answers (`{"cookies":[...]}`). A plain file of mode 0600: spendmcp
+  refuses one that other users could read, and a link or a pipe in its
+  place (it is not opened through a link). It is read when the checkout starts, passed to
   keygate on its standard input and deleted, whatever was in it; keygate
   sets only those on the request's domain. spendmcp makes the folder
   (0700) when it starts serving. On Windows the file's and folder's
@@ -127,9 +128,10 @@ the cookies is built in one buffer, wiped once keygate has answered.
   itself is taken over.
 - "paid" means the page left the checkout after the fill; whether the
   payment went through shows in a receipt, which spendmcp doesn't read.
-- If spendmcp stops while a window is open, keygate's window stays and
-  its answer is lost: the status is `unknown (see keygate's log)`.
-  keygate's log has the outcome.
+- If spendmcp stops while a window is open (its input closed, or it was
+  ended), it doesn't wait: keygate's window stays and its answer is
+  lost, so the status is `unknown (see keygate's log)`. keygate's log has
+  the outcome.
 - `open` from another process (`spendmcp status`) is judged by whether
   the spendmcp process that wrote the checkout is running.
 

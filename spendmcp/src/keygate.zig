@@ -118,7 +118,8 @@ pub const max_handover = 1 << 20;
 
 /// keygate's request for `id`, with the cookies of `handover_dir/ID.json`
 /// if that file is there. The file is deleted whatever is in it. `bad`
-/// when it isn't a list of cookies, or other users can read it. `id` is
+/// when it isn't a list of cookies, isn't a plain file (a link to another
+/// file, a pipe), or other users can read it. `id` is
 /// a request's id (checked by the caller: no path in it).
 pub fn prepare(gpa: Allocator, a: Allocator, io: Io, handover_dir: []const u8, id: []const u8, f: Fields) !Prepare {
     const buf = try gpa.alloc(u8, 6 * max_handover);
@@ -133,14 +134,24 @@ pub fn prepare(gpa: Allocator, a: Allocator, io: Io, handover_dir: []const u8, i
     const name = try std.fmt.allocPrint(a, "{s}.json", .{id});
     const path = try std.fs.path.join(a, &.{ handover_dir, name });
     var raw: ?[]u8 = null;
-    if (Io.Dir.cwd().openFile(io, path, .{})) |file| {
-        defer Io.Dir.cwd().deleteFile(io, path) catch {};
+    const cwd = Io.Dir.cwd();
+    // the name itself, not what it may point to: a link or a pipe is refused
+    // before it is opened (opening a pipe would wait for a writer)
+    const named: ?Io.File.Stat = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => null,
+        else => return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be checked ({s})", .{ id, @errorName(e) }) },
+    };
+    if (named) |ls| {
+        defer cwd.deleteFile(io, path) catch {};
+        if (ls.kind != .file) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} isn't a plain file (a link, a pipe or a folder); it was deleted", .{id}) };
+        if (!is_windows and ls.permissions.toMode() & 0o077 != 0) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} could be read by other users (it must be mode 0600); it was deleted, hand the cookies over again", .{id}) };
+        const file = cwd.openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false }) catch |e|
+            return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be opened ({s}); it was deleted", .{ id, @errorName(e) }) };
         defer file.close(io);
-        if (!is_windows) {
-            const st = file.stat(io) catch |e| return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be checked ({s}); it was deleted", .{ id, @errorName(e) }) };
-            if (st.kind != .file) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} isn't a file; it was deleted", .{id}) };
-            if (st.permissions.toMode() & 0o077 != 0) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} could be read by other users (it must be mode 0600); it was deleted, hand the cookies over again", .{id}) };
-        }
+        // the file opened is the one checked, not one put in its place since
+        const st = file.stat(io) catch |e| return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be checked ({s}); it was deleted", .{ id, @errorName(e) }) };
+        if (st.kind != .file or st.inode != ls.inode) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} changed while it was read; it was deleted", .{id}) };
+        if (!is_windows and st.permissions.toMode() & 0o077 != 0) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} could be read by other users (it must be mode 0600); it was deleted, hand the cookies over again", .{id}) };
         const into = try fa.alloc(u8, max_handover + 1);
         var n: usize = 0;
         while (n < into.len) {
@@ -153,9 +164,6 @@ pub fn prepare(gpa: Allocator, a: Allocator, io: Io, handover_dir: []const u8, i
         }
         if (n > max_handover) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} is longer than keygate takes; it was deleted", .{id}) };
         raw = into[0..n];
-    } else |e| switch (e) {
-        error.FileNotFound => {},
-        else => return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be opened ({s})", .{ id, @errorName(e) }) },
     }
 
     var cookies: ?jv.Value = null;
@@ -386,4 +394,40 @@ test "keygate_run_for_real_the_stand_in_records_its_input_and_answers" {
     try t.expectEqualStrings("keygate's reason held a cookie's value; left out", r.refused);
     try t.expect(!alive(0));
     try t.expect(alive(ownPid()));
+}
+
+fn makeFifo(path: [:0]const u8) !void {
+    switch (builtin.os.tag) {
+        .linux => if (std.os.linux.errno(std.os.linux.mknod(path, std.os.linux.S.IFIFO | 0o600, 0)) != .SUCCESS) return error.NoFifo,
+        .macos => if (mkfifo(path, 0o600) != 0) return error.NoFifo,
+        else => return error.SkipZigTest,
+    }
+}
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+test "a_handover_that_is_a_link_or_a_pipe_is_refused_without_reading_through_it" {
+    if (is_windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const hdir = try std.fs.path.join(a, &.{ dir, "handover" });
+    try tmp.dir.createDirPath(t.io, "handover");
+    // a link to an owner-only file elsewhere: its contents never go to keygate
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "elsewhere.json", .data = two_cookies, .flags = .{ .permissions = .fromMode(0o600) } });
+    try tmp.dir.symLink(t.io, try std.fs.path.join(a, &.{ dir, "elsewhere.json" }), "handover/r00000006.json", .{});
+    const l = try prepare(t.allocator, a, t.io, hdir, "r00000006", fields);
+    try t.expect(l == .bad);
+    try t.expect(std.mem.indexOf(u8, l.bad, "isn't a plain file") != null);
+    try t.expect(gone(tmp.dir, "r00000006"));
+    // the file it pointed to is left as it was
+    _ = try tmp.dir.statFile(t.io, "elsewhere.json", .{});
+    // a pipe: refused at once, not waited on
+    try makeFifo(try std.fs.path.joinZ(a, &.{ hdir, "r00000007.json" }));
+    const p = try prepare(t.allocator, a, t.io, hdir, "r00000007", fields);
+    try t.expect(p == .bad);
+    try t.expect(std.mem.indexOf(u8, p.bad, "isn't a plain file") != null);
+    try t.expect(gone(tmp.dir, "r00000007"));
 }

@@ -221,10 +221,20 @@ pub fn spentThisMonth(reqs: []const Request, currency: []const u8, now_s: i64) u
 }
 
 /// The record at `path`; none when the file isn't there yet.
+/// Read under a shared lock, so that a line being added (under the
+/// exclusive one) is read whole or not at all; on Windows a file under
+/// another handle's exclusive lock can't be read at all.
 pub fn load(a: Allocator, io: Io, path: []const u8, diag: *Diag) ![]Request {
-    const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(256 << 20)) catch |e| switch (e) {
+    const f = Io.Dir.cwd().openFile(io, path, .{ .lock = .shared }) catch |e| switch (e) {
         error.FileNotFound => return &.{},
         else => return e,
+    };
+    defer f.close(io);
+    var buf: [16 * 1024]u8 = undefined;
+    var r = f.reader(io, &buf);
+    const text = r.interface.allocRemaining(a, .limited(256 << 20)) catch |e| switch (e) {
+        error.ReadFailed => return r.err orelse error.ReadFailed,
+        else => |x| return x,
     };
     return parse(a, text, diag);
 }

@@ -47,7 +47,7 @@ check "a request the record doesn't have: exit 1" '! "$B" status r00000000 >/dev
 check "the list of an empty record" '"$B" list | grep -qx "No requests."'
 
 cat >"$T/mcp.py" <<'EOF'
-import json, os, stat, subprocess, sys, time
+import json, os, select, stat, subprocess, sys, time
 
 binary, root = sys.argv[1], sys.argv[2]
 state = os.path.join(root, "state")
@@ -62,7 +62,9 @@ class Server:
     def __init__(self, env=None, args=()):
         e = dict(os.environ)
         e.update(env or {})
-        self.p = subprocess.Popen([binary, *args, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(os.path.join(root, "mcp.err"), "a"), env=e)
+        Server.count = getattr(Server, "count", 0) + 1
+        self.err = os.path.join(root, "mcp-%d.err" % Server.count)
+        self.p = subprocess.Popen([binary, *args, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.err, "w"), env=e)
         self.n = 0
         self.log = open(os.path.join(root, "answers.txt"), "a")
 
@@ -83,9 +85,19 @@ class Server:
             v = None
         return r["isError"], text, v
 
-    def close(self):
+    def answers_within(self, secs):
+        return bool(select.select([self.p.stdout], [], [], secs)[0]) if os.name != "nt" else True
+
+    def close(self, why="", secs=10):
+        """Ends the server by closing its input: exit 0 within secs, nothing on stderr."""
         self.p.stdin.close()
-        self.p.wait(timeout=10)
+        try:
+            rc = self.p.wait(timeout=secs)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            rc = "still running"
+        err = open(self.err).read()
+        check("server %d ends cleanly%s: exit 0, nothing on stderr" % (Server.count, why), rc == 0 and err == "", (rc, err[:400]))
 
 def cli(*args):
     r = subprocess.run([binary, *args], capture_output=True)
@@ -194,6 +206,47 @@ if os.name != "nt":
     check("a hand-over file others can read: refused, deleted", err and "other users" in text and not os.path.exists(hpath), text)
 s.close()
 
+# a hand-over that is a link to another file, or a pipe: refused, and the server keeps answering
+if os.name != "nt":
+    s = Server()
+    err, text, v = s.tool("spend_request", dict(req, amount="7"))
+    rid5 = v["id"]
+    target = os.path.join(root, "elsewhere.json")
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(fd, json.dumps([{"name": "n", "value": cookie}]).encode())
+    os.close(fd)
+    link = os.path.join(state, "handover", rid5 + ".json")
+    os.symlink(target, link)
+    err, text, _ = s.tool("spend_checkout", {"id": rid5, "url": "https://shop.example/checkout"})
+    check("a hand-over that is a link: refused, the link deleted, its target left", err and "isn't a plain file" in text and not os.path.lexists(link) and os.path.exists(target), text)
+    os.unlink(target)
+    fifo = os.path.join(state, "handover", rid5 + ".json")
+    os.mkfifo(fifo, 0o600)
+    s.n += 1
+    s.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": s.n, "method": "tools/call", "params": {"name": "spend_checkout", "arguments": {"id": rid5, "url": "https://shop.example/checkout"}}}) + "\n").encode())
+    s.p.stdin.flush()
+    if s.answers_within(5):
+        r = json.loads(s.p.stdout.readline())["result"]
+        check("a hand-over that is a pipe: refused at once, deleted", r["isError"] and "isn't a plain file" in r["content"][0]["text"] and not os.path.lexists(fifo), r)
+        check("and the server keeps answering", s.tool("spend_status", {"id": rid5})[2]["status"] == "waiting")
+        s.close()
+    else:
+        check("a hand-over that is a pipe: refused at once", False, "no answer within 5 s")
+        s.p.kill()
+
+# input closed while a window is open: the server ends at once, cleanly; the outcome is unknown
+s = Server({"STANDIN_KEYGATE_MS": "3000"})
+err, text, v = s.tool("spend_request", dict(req, amount="8"))
+rid6 = v["id"]
+err, text, v = s.tool("spend_checkout", {"id": rid6, "url": "https://shop.example/checkout"})
+check("a checkout opened", not err, text)
+t0 = time.time()
+s.close(" with a window open", secs=2)
+check("it ended without waiting for keygate", time.time() - t0 < 2)
+code, out = cli("status", rid6, "--json")
+check("that checkout's status: unknown (see keygate's log)", code == 0 and json.loads(out)["status"] == "unknown (see keygate's log)", out)
+time.sleep(3.2)  # the stand-in finishes; nothing is listening
+
 # the example rules file is read
 s = Server(args=("--rules", os.path.join(os.getcwd(), "examples", "spend.ini")))
 err, text, v = s.tool("spend_request", dict(req, domain="other.example"))
@@ -205,6 +258,8 @@ bad = []
 for d, _, files in os.walk(root):
     for f in files:
         path = os.path.join(d, f)
+        if os.path.islink(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+            continue
         if f in ("keygate-stdin.txt", "mcp.py") or os.path.dirname(path) == os.path.join(state, "handover"):
             continue
         data = open(path, "rb").read()
@@ -217,6 +272,6 @@ python3 -I "$T/mcp.py" "$B" "$T" || fail=1
 
 if [ $fail = 0 ]; then echo "smoke: all ok ($n checks and the mcp ones)"; else
 	echo "smoke: FAILED"
-	cat "$T/mcp.err" 2>/dev/null
+	cat "$T"/mcp-*.err 2>/dev/null
 	exit 1
 fi
