@@ -286,10 +286,12 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
 /// The stand-ins for keygate and spendmcp, by the name this file was
 /// copied to (null: neither). `keygate checkout status` prints `open 4242`
 /// (exit 0) when a file `checkout-open` is beside it, else `none` (exit
-/// 1). `spendmcp [--state DIR] status ID --json` prints the file
-/// `status/ID.json` of DIR, else of the folder it runs in (exit 0), or
-/// exits 1 when there is none; it notes its arguments in `spendmcp-args`
-/// there.
+/// 1). `spendmcp [--state DIR] [--rules FILE] status ID --json` prints
+/// the file `status/ID.json` of DIR, else of the folder it runs in (exit
+/// 0), or exits 1 when there is none; `spendmcp [...] checkout-status`
+/// answers as the file `checkout-status` there says: none (no file: `none`,
+/// exit 1), `open` (`open`, exit 0), anything else an error (exit 3, its
+/// text on stderr). It notes its arguments in `spendmcp-args` there.
 fn spend(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
     const base = std.fs.path.basename(args[0]);
     const out = std.Io.File.stdout();
@@ -308,13 +310,24 @@ fn spend(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
     if (!std.ascii.startsWithIgnoreCase(base, "spendmcp")) return null;
     var state: []const u8 = ".";
     var i: usize = 1;
-    if (args.len > 2 and eql(u8, args[1], "--state")) {
-        state = args[2];
-        i = 3;
+    while (i + 1 < args.len and (eql(u8, args[i], "--state") or eql(u8, args[i], "--rules"))) : (i += 2) {
+        if (eql(u8, args[i], "--state")) state = args[i + 1];
     }
     var noted: std.ArrayList(u8) = .empty;
     for (args[1..]) |x| noted.print(a, "{s}\n", .{x}) catch return 2;
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = std.fs.path.join(a, &.{ state, "spendmcp-args" }) catch return 2, .data = noted.items }) catch {};
+    if (args.len == i + 1 and eql(u8, args[i], "checkout-status")) {
+        const said = std.Io.Dir.cwd().readFileAlloc(io, std.fs.path.join(a, &.{ state, "checkout-status" }) catch return 2, a, .limited(1 << 10)) catch {
+            out.writeStreamingAll(io, "none\n") catch return 2;
+            return 1;
+        };
+        if (eql(u8, std.mem.trim(u8, said, " \r\n"), "open")) {
+            out.writeStreamingAll(io, "open\n") catch return 2;
+            return 0;
+        }
+        std.Io.File.stderr().writeStreamingAll(io, said) catch {};
+        return 3;
+    }
     if (!(args.len == i + 3 and eql(u8, args[i], "status") and eql(u8, args[i + 2], "--json"))) return 2;
     const name = std.fmt.allocPrint(a, "{s}.json", .{args[i + 1]}) catch return 2;
     const text = std.Io.Dir.cwd().readFileAlloc(io, std.fs.path.join(a, &.{ state, "status", name }) catch return 2, a, .limited(1 << 16)) catch {

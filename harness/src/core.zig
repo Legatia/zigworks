@@ -1416,6 +1416,9 @@ pub const Core = struct {
     home_var: []const u8 = "",
     /// On Windows, the system's own variables, for commands and MCP servers.
     system_vars: []const util.Var = &.{},
+    /// On Linux, the desktop's display, for the MCP servers it starts
+    /// (`util.display_var_names`).
+    display_vars: []const util.Var = &.{},
     paths_arena: std.heap.ArenaAllocator,
     home_owned: []u8,
     /// state/lock, open and locked while this core holds the folder.
@@ -1440,7 +1443,10 @@ pub const Core = struct {
     /// `checkout_ms`: a desktop loop asks the gate many times a second.
     checkout_mutex: Io.Mutex = .init,
     checkout_at_ms: i64 = 0,
-    checkout_was: bool = false,
+    checkout_was: spend.Window = .none,
+    /// Why it was `unsure`, as last told.
+    checkout_why_buf: [256]u8 = undefined,
+    checkout_why_len: usize = 0,
     checkout_ms: i64 = 2000,
     /// One step of the butler's setup at a time.
     setup_mutex: Io.Mutex = .init,
@@ -1857,6 +1863,7 @@ pub const Core = struct {
         c.path_var = "/usr/local/bin:/usr/bin:/bin";
         c.home_var = "";
         c.system_vars = &.{};
+        c.display_vars = &.{};
         c.audio_vars = &.{};
         c.here_queue = .{};
         c.here_srv = null;
@@ -1868,7 +1875,8 @@ pub const Core = struct {
         c.keygate = null;
         c.checkout_mutex = .init;
         c.checkout_at_ms = 0;
-        c.checkout_was = false;
+        c.checkout_was = .none;
+        c.checkout_why_len = 0;
         c.checkout_ms = 2000;
         c.setup_mutex = .init;
         c.signin_thread = null;
@@ -7205,14 +7213,18 @@ pub const Core = struct {
     }
 
     /// Whether mcp.ini's server `name` runs a desktop's program (kvmmcp,
-    /// deskmcp, headsight), whatever its section is called.
+    /// deskmcp, headsight), whatever its section is called: any word of
+    /// its command, a launcher's (env, npx, node) included. A command that
+    /// can't be split, or is longer than is looked at, counts as one.
     fn desktopFn(ctx: *anyopaque, name: []const u8) bool {
         const c: *Core = @ptrCast(@alignCast(ctx));
         const sc = c.mcpCfg(name) orelse return false;
-        var buf: [4096]u8 = undefined;
+        if (sc.command.len == 0) return false;
+        var buf: [16 * 1024]u8 = undefined;
+        if (sc.command.len > buf.len / 4) return true;
         var fba: std.heap.FixedBufferAllocator = .init(&buf);
-        const argv = mcp.splitCommand(fba.allocator(), sc.command) catch return false;
-        return argv.len > 0 and gate.desktopName(argv[0]);
+        const argv = mcp.splitCommand(fba.allocator(), sc.command) catch return true;
+        return gate.desktopCommand(argv);
     }
 
     fn checkoutAway(ctx: *anyopaque) bool {
@@ -7220,29 +7232,41 @@ pub const Core = struct {
         return c.awayOn();
     }
 
-    fn checkoutOpenFn(ctx: *anyopaque) bool {
+    fn checkoutOpenFn(ctx: *anyopaque, a: std.mem.Allocator) spend.Seen {
         const c: *Core = @ptrCast(@alignCast(ctx));
-        return c.checkoutOpen();
+        return c.checkoutOpen(a);
     }
 
-    /// Whether keygate's checkout window is open, as keygate said at most
-    /// `checkout_ms` ago. No keygate, or one that fails: no window.
-    pub fn checkoutOpen(c: *Core) bool {
+    /// Whether keygate's checkout window is open, as told at most
+    /// `checkout_ms` ago (`why` copied into `a`). With a spendmcp connector
+    /// spendmcp is asked (`spendmcp checkout-status`, which runs the
+    /// keygate its rules name): only a definite none, or no keygate program,
+    /// is no window; anything else is `unsure` (desktop tools wait). With
+    /// none, keygate beside harness or on PATH is asked; no keygate, or one
+    /// that fails: no window.
+    pub fn checkoutOpen(c: *Core, a: std.mem.Allocator) spend.Seen {
         c.checkout_mutex.lockUncancelable(c.io);
         defer c.checkout_mutex.unlock(c.io);
         const now_ms = util.nowMs(c.io);
-        if (c.checkout_at_ms != 0 and now_ms - c.checkout_at_ms < c.checkout_ms) return c.checkout_was;
-        var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena_state.deinit();
-        const a = arena_state.allocator();
-        const program = c.keygate orelse (if (builtin.is_test) null else spend.findKeygate(c.io, a, c.exe_dir, c.path_var));
-        var vars: std.ArrayList(util.Var) = .empty;
-        vars.appendSlice(a, c.system_vars) catch {};
-        vars.append(a, .{ .name = "PATH", .value = c.path_var }) catch {};
-        if (c.home_var.len > 0) vars.append(a, .{ .name = "HOME", .value = c.home_var }) catch {};
-        c.checkout_was = if (program) |p| spend.checkoutOpen(c.io, a, p, vars.items) else false;
-        c.checkout_at_ms = util.nowMs(c.io);
-        return c.checkout_was;
+        if (c.checkout_at_ms == 0 or now_ms - c.checkout_at_ms >= c.checkout_ms) {
+            var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+            defer arena_state.deinit();
+            const ta = arena_state.allocator();
+            var why: []const u8 = "";
+            c.checkout_was = if (c.spendPlace(ta)) |p| spend.spendWindow(c.io, ta, p, &why) else blk: {
+                const program = c.keygate orelse (if (builtin.is_test) null else spend.findKeygate(c.io, ta, c.exe_dir, c.path_var));
+                var vars: std.ArrayList(util.Var) = .empty;
+                vars.appendSlice(ta, c.system_vars) catch {};
+                vars.append(ta, .{ .name = "PATH", .value = c.path_var }) catch {};
+                if (c.home_var.len > 0) vars.append(ta, .{ .name = "HOME", .value = c.home_var }) catch {};
+                break :blk if (program) |p| (if (spend.checkoutOpen(c.io, ta, p, vars.items)) .open else .none) else .none;
+            };
+            const n = @min(why.len, c.checkout_why_buf.len);
+            @memcpy(c.checkout_why_buf[0..n], why[0..n]);
+            c.checkout_why_len = n;
+            c.checkout_at_ms = util.nowMs(c.io);
+        }
+        return .{ .window = c.checkout_was, .why = a.dupe(u8, c.checkout_why_buf[0..c.checkout_why_len]) catch "" };
     }
 
     fn spendPlaceFn(ctx: *anyopaque, a: std.mem.Allocator) ?spend.Place {
@@ -7584,6 +7608,7 @@ pub const Core = struct {
                 .path_var = c.path_var,
                 .home = c.home_var,
                 .system_vars = c.system_vars,
+                .display_vars = c.display_vars,
                 .secret_values = st.values,
                 .start_timeout_ms = st.timeout_ms,
                 .deadline_ns = st.deadline_ns,
@@ -45675,18 +45700,18 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     try f.core.away.put(.{ .on = true, .since = util.nowSeconds(t.io), .why = .owner });
     try t.expect(desk.away(desk.ctx));
     // no keygate (the tests never look on PATH): no window
-    try t.expect(!desk.open(desk.ctx));
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
     // keygate's stand-in: asked again only after checkout_ms
     const dir = try std.fs.path.join(a, &.{ f.e.dir, "kg" });
     try Io.Dir.cwd().createDirPath(t.io, dir);
     f.core.keygate = try spend.testProgram(a, t.io, dir, "keygate");
     f.core.system_vars = try spend.testVars(a);
     f.core.checkout_at_ms = 0;
-    try t.expect(!desk.open(desk.ctx));
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
-    try t.expect(!desk.open(desk.ctx));
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
     f.core.checkout_ms = 0;
-    try t.expect(desk.open(desk.ctx));
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
     // spendmcp: none in mcp.ini, then a section whose program is spendmcp
     try t.expect(desk.place(desk.ctx, a) == null);
     f.core.mcp_cfgs = try mcp.parseConfig(a, "[notes]\ncommand = notesmcp\n\n[shop]\ncommand = spendmcp --state kept serve\nmoney = spend_checkout\n");
@@ -45698,6 +45723,70 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     f.core.mcp_cfgs = try mcp.parseConfig(a, "[kvm]\ncommand = /opt/bin/kvmmcp --serve\n\n[notes]\ncommand = notesmcp\n");
     try t.expect(desk.desktop(desk.ctx, "kvm"));
     try t.expect(!desk.desktop(desk.ctx, "notes"));
+    try t.expect(!desk.desktop(desk.ctx, "missing"));
+    // with a spendmcp connector, spendmcp is asked: only its definite none
+    // is no window
+    const sdir = try std.fs.path.join(a, &.{ f.e.dir, "sp" });
+    try Io.Dir.cwd().createDirPath(t.io, sdir);
+    const sprog = try spend.testProgram(a, t.io, sdir, "spendmcp");
+    f.core.mcp_cfgs = try mcp.parseConfig(a, try std.fmt.allocPrint(a, "[spendmcp]\ncommand = \"{s}\" --state \"{s}\" serve\n", .{ sprog, sdir }));
+    f.core.checkout_ms = 0;
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ sdir, "checkout-status" }), .data = "open" });
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ sdir, "checkout-status" }), .data = "keygate went wrong" });
+    const unsure = desk.open(desk.ctx, a);
+    try t.expectEqual(spend.Window.unsure, unsure.window);
+    try t.expect(std.mem.indexOf(u8, unsure.why, "ended with 3: keygate went wrong") != null);
+    // a spendmcp that can't be run: unsure too, not no window
+    f.core.mcp_cfgs = try mcp.parseConfig(a, try std.fmt.allocPrint(a, "[spendmcp]\ncommand = \"{s}\" serve\n", .{try std.fs.path.join(a, &.{ sdir, "no-such-spendmcp" })}));
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    f.core.mcp_cfgs = &.{};
+}
+
+test "a_desktop_server_is_matched_by_every_word_of_its_command_and_one_that_cant_be_read_counts_as_one" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const desk = f.core.checkoutDesk();
+    const long = try a.alloc(u8, 9000);
+    @memset(long, 'x');
+    const parsed = try mcp.parseConfig(a,
+        \\[env]
+        \\command = /usr/bin/env kvmmcp --serve
+        \\
+        \\[npx]
+        \\command = npx -y kvmmcp@latest
+        \\
+        \\[node]
+        \\command = node /opt/deskmcp/dist/index.js
+        \\
+        \\[py]
+        \\command = python3 C:\\tools\\Headsight.EXE serve
+        \\
+        \\[notes]
+        \\command = node /opt/notes/index.js --desk mine
+        \\
+        \\[plain]
+        \\command = notesmcp
+        \\
+    );
+    // a command that can't be split, and one longer than is looked at
+    // (mcp.ini refuses the first; a config from elsewhere may not)
+    var cfgs: std.ArrayList(mcp.ServerConfig) = .empty;
+    try cfgs.appendSlice(a, parsed);
+    try cfgs.append(a, .{ .name = "quoted", .command = "\"unterminated", .secrets = &.{}, .money = &.{} });
+    try cfgs.append(a, .{ .name = "long", .command = try std.fmt.allocPrint(a, "notesmcp {s}", .{long}), .secrets = &.{}, .money = &.{} });
+    f.core.mcp_cfgs = cfgs.items;
+    for ([_][]const u8{ "env", "npx", "node", "py", "quoted", "long" }) |n| {
+        if (!desk.desktop(desk.ctx, n)) {
+            std.debug.print("\n{s} is not taken for a desktop server\n", .{n});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try t.expect(!desk.desktop(desk.ctx, "notes"));
+    try t.expect(!desk.desktop(desk.ctx, "plain"));
     try t.expect(!desk.desktop(desk.ctx, "missing"));
     f.core.mcp_cfgs = &.{};
 }

@@ -815,6 +815,9 @@ pub const StartOptions = struct {
     home: []const u8,
     /// On Windows, the system's own variables (`util.system_var_names`).
     system_vars: []const util.Var = &.{},
+    /// On Linux, the desktop's display (`util.display_var_names`): a server
+    /// that opens a window needs it. Not given to a server in a sandbox.
+    display_vars: []const util.Var = &.{},
     /// `secret_values[i]` is the value for `cfg.secrets[i]`.
     secret_values: []const []const u8,
     start_timeout_ms: u32 = 20000,
@@ -1019,6 +1022,7 @@ pub const Server = struct {
         const argv = try splitCommand(tmp, cfg.command);
         var vars = std.process.Environ.Map.init(tmp);
         for (opts.system_vars) |v| try vars.put(v.name, v.value);
+        for (opts.display_vars) |v| try vars.put(v.name, v.value);
         try vars.put("PATH", opts.path_var);
         if (opts.home.len > 0) try vars.put("HOME", opts.home);
         try vars.put("LANG", "C.UTF-8");
@@ -1026,8 +1030,11 @@ pub const Server = struct {
         for (cfg.env) |v| try vars.put(v.name, v.value);
         for (cfg.secrets, opts.secret_values) |sec, val| try vars.put(sec.env, val);
 
-        // Windows: in a job before it can start anything (see proc.zig)
-        var job = proc.Job.create();
+        // Windows: in a job before it can start anything (see proc.zig);
+        // one a process may leave when it asks to (spendmcp starts
+        // keygate's checkout window so: the window stays when the server
+        // is stopped). A sandbox's is closed to that.
+        var job = if (opts.box == null) proc.Job.createAllowingBreakaway() else proc.Job.create();
         var door: ?*netproxy.Door = null;
         var child = (if (opts.box) |box| boxed: {
             // its own folder is its workspace, read-write; the rest is the
@@ -2318,6 +2325,24 @@ test "system_vars_reach_the_server" {
     defer s.deinit();
     const r = try f.call(s, "echo", "{\"text\":\"env\"}", 5000);
     try t.expectEqualStrings("secret= home=/home/tester user=from-the-system", r.text);
+}
+
+test "display_vars_reach_the_server" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    const cmd = try std.fmt.allocPrint(f.a(), "\"{s}\" --mcp", .{f.fake});
+    const s = try Server.start(t.allocator, t.io, .{ .name = "fake", .command = cmd, .secrets = &.{}, .money = &.{} }, .{
+        .cwd = f.ws,
+        .path_var = "/usr/bin:/bin",
+        .home = "/home/tester",
+        .display_vars = &.{ .{ .name = "DISPLAY", .value = ":7" }, .{ .name = "XAUTHORITY", .value = "/run/user/1000/xauth" } },
+        .secret_values = &.{},
+        .start_timeout_ms = 10000,
+    });
+    defer s.deinit();
+    try t.expectEqualStrings(":7", (try f.call(s, "echo", "{\"text\":\"env:DISPLAY\"}", 5000)).text);
+    try t.expectEqualStrings("/run/user/1000/xauth", (try f.call(s, "echo", "{\"text\":\"env:XAUTHORITY\"}", 5000)).text);
 }
 
 fn stopLater(flag: *std.atomic.Value(bool)) void {

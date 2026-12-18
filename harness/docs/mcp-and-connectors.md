@@ -501,7 +501,10 @@ state folder: its `spend.ini` goes there (or name another with
 
 - **The tools.** `spend_request`, `spend_status` and `spend_list` are
   reads. `spend_checkout` is a money tool: asked every time, and refused in
-  a run nobody watches.
+  a run nobody watches. Its question names the request as spendmcp has it
+  (`spendmcp status ID --json`): "42.50 EUR to Shop (shop.example);
+  outside your rules: over your budget per payment", or "within your
+  rules".
 - **Away mode.** While away mode is on, `spend_checkout` is refused
   (listed under `money =` or not): "a
   checkout needs you at this computer; away mode is on". The window needs
@@ -511,7 +514,9 @@ state folder: its `spend.ini` goes there (or name another with
   browser ends with the turn; `spend_checkout` can come later). harness
   asks spendmcp for the request's domain (`spendmcp status ID --json`, run
   as its server is: its command up to `serve`, its `env =`), takes the
-  browser's cookies on that domain or under it, and writes them to
+  browser's cookies on that domain, under it, or on a parent of it a shop
+  can have (`.shop.example` for `www.shop.example`; never a public suffix
+  such as `co.uk`), and writes them to
   spendmcp's `handover/ID.json`: readable by you only (0600), written
   whole, never through a link. The checkout window then opens with that
   cart. The agent is told "handed over N cookies for DOMAIN", and the log
@@ -520,12 +525,27 @@ state folder: its `spend.ini` goes there (or name another with
   control: the acting calls of a live session (see [Desktop
   use](desktop.md#live-sessions-experimental-macos)), and every call to
   a server that runs kvmmcp, deskmcp or headsight (by its section's name
-  or its command's program), reads too: "a checkout window is open;
-  desktop control waits until it closes". A click there could press Pay,
-  and a look could carry the filled card. harness asks `keygate checkout status`,
-  at most every 2 seconds, from keygate beside harness or on `PATH`; with
-  no keygate, or one that fails, it counts as no window. Another program
-  that controls this desktop is not stopped by this.
+  or any word of its command, a launcher's such as `npx kvmmcp` or `node
+  /opt/deskmcp/index.js` included; a command harness can't read counts
+  as one), reads too: "a checkout window is open; desktop control waits
+  until it closes". A click there could press Pay, and a look could carry
+  the filled card. harness asks spendmcp (`spendmcp checkout-status`, run
+  as its server is; it runs the keygate its `spend.ini` names), at most
+  every 2 seconds. Only its "none", or no keygate program to run, counts
+  as no window: when it can't tell (keygate or spendmcp failing, or no
+  answer in 10 seconds), desktop control is refused all the same, saying
+  why, until it answers. Without a spendmcp connector harness asks
+  `keygate checkout status` itself, from keygate beside harness or on
+  `PATH`. Another program that controls this desktop is not stopped by
+  this.
+- **Stopping spendmcp leaves the window.** spendmcp starts keygate apart
+  from its own process group (on Windows outside its job, which harness
+  lets an MCP server leave when it asks), so `/reload` or quitting
+  harness doesn't close a checkout window the owner is using; that
+  checkout's outcome is then in keygate's log only.
+- **On Linux** harness gives every MCP server it starts (not one in a
+  sandbox) the desktop's `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`
+  and `XAUTHORITY`, so keygate's window can open.
 - **Pictures.** While spendmcp is in mcp.ini, every picture an MCP server
   returns is read for a card number, and one that shows one is not passed
   to the model, nor any of its text (see [Text in

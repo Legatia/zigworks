@@ -38,6 +38,23 @@ pub const Job = struct {
         return .{ .handle = h };
     }
 
+    /// A job as `create` makes, that a process in it may leave when it asks
+    /// to (CREATE_BREAKAWAY_FROM_JOB; JOB_OBJECT_LIMIT_BREAKAWAY_OK): an MCP
+    /// server's, so that spendmcp can start keygate's checkout window
+    /// outside it and the window stays when the server is stopped. What a
+    /// process starts without asking is in the job as before.
+    pub fn createAllowingBreakaway() Job {
+        if (!is_windows) return .{};
+        const h = win.CreateJobObjectW(null, null) orelse return .{};
+        var info: win.ExtendedLimit = .{};
+        info.basic.limit_flags = win.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | win.JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        if (!win.SetInformationJobObject(h, win.JobObjectExtendedLimitInformation, &info, @sizeOf(win.ExtendedLimit)).toBool()) {
+            windows.CloseHandle(h);
+            return .{};
+        }
+        return .{ .handle = h };
+    }
+
     /// Puts `child`, spawned with `.start_suspended = is_windows`, in the
     /// job and lets it run. If it can't go in the job it runs anyway, and
     /// the job is let go (only the child can be ended then).
@@ -533,6 +550,7 @@ const win = struct {
     extern "kernel32" fn ExitProcess(code: u32) callconv(.winapi) noreturn;
     pub extern "kernel32" fn GetLogicalDrives() callconv(.winapi) u32;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x800;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
     const DUPLICATE_SAME_ACCESS: u32 = 2;
     extern "kernel32" fn GetCurrentProcess() callconv(.winapi) windows.HANDLE;
@@ -695,6 +713,24 @@ test "a_process_in_the_job_may_not_start_one_outside_it" {
     // 5: access denied, which is Windows' no
     try t.expectEqual(std.process.Child.Term{ .exited = 5 }, try child.wait(t.io));
     try t.expect(job.waitEmpty(t.io, 5000, null));
+}
+
+test "a_process_in_an_mcp_servers_job_may_start_one_outside_it_when_it_asks" {
+    if (!is_windows) return error.SkipZigTest;
+    var job = Job.createAllowingBreakaway();
+    defer job.close();
+    try t.expect(job.handle != null);
+    var child = try std.process.spawn(t.io, .{
+        .argv = &.{ @import("build_options").fake_path, "--breakaway", "ping -n 2 127.0.0.1" },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .start_suspended = true,
+        .create_no_window = true,
+    });
+    job.adopt(&child);
+    // 0: Windows let it start outside the job (and it was ended again)
+    try t.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(t.io));
 }
 
 test "waitEmpty_waits_for_every_process_of_the_job_to_end_by_itself" {

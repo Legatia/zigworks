@@ -3332,7 +3332,9 @@ pub const LiveDesk = struct {
 pub const CheckoutDesk = struct {
     ctx: *anyopaque,
     away: *const fn (ctx: *anyopaque) bool,
-    open: *const fn (ctx: *anyopaque) bool,
+    /// Whether a window is open; `unsure` (with why, in `a`) when it
+    /// couldn't be told, which counts as open.
+    open: *const fn (ctx: *anyopaque, a: std.mem.Allocator) spend_mod.Seen,
     place: *const fn (ctx: *anyopaque, a: std.mem.Allocator) ?spend_mod.Place,
     desktop: *const fn (ctx: *anyopaque, server: []const u8) bool,
 };
@@ -4827,6 +4829,15 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
             const desc = jv.str(jv.get(v, "description")) orelse "";
             const body = jv.str(jv.get(v, "body")) orelse "";
             break :blk try std.fmt.allocPrint(a, "description: {s}\nbody, {d} bytes:\n{s}", .{ desc, body.len, body });
+        },
+        // spendmcp's checkout: the amount, the payee and the owner's rules
+        // it is outside, as spendmcp has the request
+        .money, .mcp => blk: {
+            const m = mt orelse break :blk guest_detail;
+            if (!std.mem.eql(u8, m.tool, "spend_checkout")) break :blk guest_detail;
+            const cd = r.checkout orelse break :blk guest_detail;
+            const place = cd.place(cd.ctx, a) orelse break :blk "spendmcp is not set up here: what the request is can't be said";
+            break :blk try spend_mod.checkoutQuestion(a, r.io, place, input_json);
         },
         else => guest_detail,
     };
@@ -6637,8 +6648,10 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     // only for the calls they decide
     const away = if (r.checkout) |c| gate.awayMatters(tool, arg) and c.away(c.ctx) else false;
     const desktop = if (r.checkout) |c| (tool == .mcp or tool == .money) and c.desktop(c.ctx, gate.mcpServerOf(arg)) else false;
-    const checkout_open = if (r.checkout) |c| gate.checkoutMatters(tool, arg, extra.live, desktop) and c.open(c.ctx) else false;
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open, .desktop = desktop };
+    const seen: spend_mod.Seen = if (r.checkout) |c| (if (gate.checkoutMatters(tool, arg, extra.live, desktop)) c.open(c.ctx, a) else .{ .window = .none }) else .{ .window = .none };
+    const checkout_open = seen.window != .none;
+    const checkout_unsure: ?[]const u8 = if (seen.window == .unsure) (if (seen.why.len > 0) seen.why else "no reason given") else null;
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open, .checkout_unsure = checkout_unsure, .desktop = desktop };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -9805,7 +9818,11 @@ test "mcp_tool_is_offered_and_runs_after_the_gate" {
 /// and how many times keygate was asked.
 const CheckoutStub = struct {
     open_now: bool = false,
+    /// It can't be told (spendmcp failed).
+    unsure_now: bool = false,
     asked: usize = 0,
+    /// Where spendmcp is (a stand-in's), or none.
+    place_now: ?spend_mod.Place = null,
 
     fn desk(s: *CheckoutStub) CheckoutDesk {
         return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop };
@@ -9816,15 +9833,50 @@ const CheckoutStub = struct {
     fn away(_: *anyopaque) bool {
         return false;
     }
-    fn open(ctx: *anyopaque) bool {
+    fn open(ctx: *anyopaque, _: std.mem.Allocator) spend_mod.Seen {
         const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
         s.asked += 1;
-        return s.open_now;
+        if (s.unsure_now) return .{ .window = .unsure, .why = "spendmcp checkout-status ended with 3" };
+        return .{ .window = if (s.open_now) .open else .none };
     }
-    fn place(_: *anyopaque, _: std.mem.Allocator) ?spend_mod.Place {
-        return null;
+    fn place(ctx: *anyopaque, _: std.mem.Allocator) ?spend_mod.Place {
+        const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
+        return s.place_now;
     }
 };
+
+test "the_question_for_spend_checkout_names_the_amount_the_payee_and_the_rules_it_is_outside" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const s = try startFake(&f, "spendmcp");
+    defer s.deinit();
+    const offer = try fakeTools(&f, s, "money = echo\n");
+    // the server's echo stands in for spendmcp's spend_checkout
+    for (offer.tools) |*m| if (std.mem.eql(u8, m.tool, "echo")) {
+        m.tool = "spend_checkout";
+    };
+    // spendmcp's stand-in, with the request's status
+    const dir = try std.fs.path.join(a, &.{ f.e.dir, "spend" });
+    try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ dir, "status" }));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "status", "r0000abcd.json" }), .data = "{\"id\":\"r0000abcd\",\"status\":\"waiting\",\"payee\":\"Shop\\u0007\",\"domain\":\"shop.example\",\"amount\":\"42.50\",\"currency\":\"EUR\",\"outside\":[\"not on your payees list\",\"over your budget per payment\"]}\n" });
+    var stub: CheckoutStub = .{ .place_now = .{ .dir = dir, .cwd = dir, .argv = &.{try spend_mod.testProgram(a, t.io, dir, "spendmcp")}, .env = try spend_mod.testVars(a) } };
+    f.run.checkout = stub.desk();
+    try f.e.script(1, model.toolReply("tu_1", "spendmcp__echo", "{\"id\":\"r0000abcd\",\"url\":\"https://shop.example/checkout\"}"));
+    try f.e.script(2, model.textReply("Asked."));
+    const r = try f.say("check out");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    try expectIn(f.asked_texts.items, "42.50 EUR to Shop (shop.example)");
+    try expectIn(f.asked_texts.items, "outside your rules: not on your payees list, over your budget per payment");
+    // a request spendmcp doesn't have: said so in the question
+    try f.e.script(3, model.toolReply("tu_2", "spendmcp__echo", "{\"id\":\"r00000009\",\"url\":\"https://shop.example/checkout\"}"));
+    try f.e.script(4, model.textReply("Asked."));
+    const r2 = try f.say("again");
+    freeResult(&f.run, r2);
+    try expectIn(f.asked_texts.items, "spendmcp has no request r00000009");
+}
 
 test "while_a_checkout_window_is_open_a_desktop_servers_acting_tool_is_refused" {
     var f: Fix = undefined;
@@ -9859,14 +9911,22 @@ test "while_a_checkout_window_is_open_a_desktop_servers_acting_tool_is_refused" 
     const r4 = try f.say("look");
     freeResult(&f.run, r4);
     try t.expect(std.mem.indexOf(u8, try f.e.request(6), "a checkout window is open; desktop control waits until it closes") != null);
+    // it can't be told: refused too, saying why
     stub.open_now = false;
+    stub.unsure_now = true;
+    try f.e.script(7, model.toolReply("tu_5", "screen__echo", "{\"text\":\"look-again\"}"));
+    try f.e.script(8, model.textReply("Refused."));
+    const r5 = try f.say("look again");
+    freeResult(&f.run, r5);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(8), "whether a checkout window is open can't be told (spendmcp checkout-status ended with 3)") != null);
+    stub.unsure_now = false;
     // another server's call doesn't ask keygate at all
     const other = try startFake(&f, "fake");
     defer other.deinit();
     _ = try fakeTools(&f, other, "");
     stub.asked = 0;
-    try f.e.script(7, model.toolReply("tu_3", "fake__echo", "{\"text\":\"elsewhere\"}"));
-    try f.e.script(8, model.textReply("ok"));
+    try f.e.script(9, model.toolReply("tu_3", "fake__echo", "{\"text\":\"elsewhere\"}"));
+    try f.e.script(10, model.textReply("ok"));
     const r3 = try f.say("echo");
     freeResult(&f.run, r3);
     try t.expectEqual(0, stub.asked);

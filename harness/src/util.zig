@@ -195,6 +195,18 @@ pub const system_var_names: []const []const u8 = if (@import("builtin").os.tag =
     "NUMBER_OF_PROCESSORS",
 } else &.{};
 
+/// A Linux desktop's display, for the MCP servers harness starts (a
+/// server that opens a window, as keygate's checkout under spendmcp does,
+/// needs it): where the X or Wayland display is, and its key. No secrets.
+/// Other systems need none.
+pub const linux_display_var_names: []const []const u8 = &.{ "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY" };
+pub const display_var_names: []const []const u8 = if (@import("builtin").os.tag == .linux) linux_display_var_names else &.{};
+
+test "a_linux_desktops_display_variables_go_to_mcp_servers_there_only" {
+    try std.testing.expectEqual(4, linux_display_var_names.len);
+    try std.testing.expectEqual(@import("builtin").os.tag == .linux, display_var_names.len == 4);
+}
+
 /// The named variables that are set in `map`, in the order named.
 /// A program harness starts: `set` when a setting names it (null when no
 /// file is there), else `name` beside harness (`exe_dir`), else on

@@ -166,6 +166,15 @@ pub const Decision = struct {
     standing: bool = false,
 };
 
+/// Why desktop control is refused while it can't be told whether a
+/// checkout window is open; `{s}`: what went wrong.
+pub const checkout_unsure_why = "whether a checkout window is open can't be told ({s}); desktop control waits until spendmcp checkout-status answers";
+
+fn checkoutWhy(arena: std.mem.Allocator, ctx: Ctx) []const u8 {
+    const w = ctx.checkout_unsure orelse return checkout_open_why;
+    return std.fmt.allocPrint(arena, checkout_unsure_why, .{w}) catch "whether a checkout window is open can't be told; desktop control waits";
+}
+
 /// Why a desktop's acting call inside a live session runs unasked.
 pub const live_why = "a live session on that desktop, started by the owner (/live)";
 
@@ -188,6 +197,24 @@ pub fn desktopName(name: []const u8) bool {
     var base = std.fs.path.basename(name);
     if (std.ascii.endsWithIgnoreCase(base, ".exe")) base = base[0 .. base.len - 4];
     for (desktop_programs) |p| if (std.ascii.eqlIgnoreCase(base, p)) return true;
+    return false;
+}
+
+/// Whether a server's command (its words) runs a desktop's program: any
+/// word, or any folder or file name in a word's path, is one of
+/// `desktop_programs`, an `@version` and an extension aside. So a
+/// launcher's (`/usr/bin/env kvmmcp`, `npx kvmmcp@latest`, `node
+/// /opt/deskmcp/dist/index.js`, `python3 headsight.py`) counts too.
+pub fn desktopCommand(argv: []const []const u8) bool {
+    for (argv) |w| {
+        var it = std.mem.tokenizeAny(u8, w, "/\\");
+        while (it.next()) |part| {
+            var p = part;
+            if (std.mem.indexOfScalarPos(u8, p, 1, '@')) |at| p = p[0..at];
+            if (std.mem.indexOfScalar(u8, p, '.')) |dot| p = p[0..dot];
+            for (desktop_programs) |d| if (std.ascii.eqlIgnoreCase(p, d)) return true;
+        }
+    }
     return false;
 }
 
@@ -531,6 +558,9 @@ pub const Ctx = struct {
     /// headsight, reads too, are refused, whatever a rule says.
     /// agent.zig asks core.zig only where `checkoutMatters`.
     checkout_open: bool = false,
+    /// Set with `checkout_open` when it could not be told whether a window
+    /// is open (spendmcp checkout-status failed): why, said in the refusal.
+    checkout_unsure: ?[]const u8 = null,
     /// The call's server runs a program that controls a desktop (kvmmcp,
     /// deskmcp, headsight), whatever its section is called in mcp.ini.
     desktop: bool = false,
@@ -907,7 +937,7 @@ pub const Gate = struct {
         // whatever a rule, a grant or a live session says
         if (ctx.away and awayMatters(tool, subject)) return .{ .action = .deny, .why = away_checkout_why, .subject = subject };
         // every call to a desktop's server, reads too
-        if (ctx.checkout_open and checkoutMatters(tool, subject, false, ctx.desktop)) return .{ .action = .deny, .why = checkout_open_why, .subject = subject };
+        if (ctx.checkout_open and checkoutMatters(tool, subject, false, ctx.desktop)) return .{ .action = .deny, .why = checkoutWhy(arena, ctx), .subject = subject };
         // roles on folders: a refusal is final, nothing is asked
         if (g.folders) |f| {
             const need: ?struct { rel: []const u8, access: folders_mod.Access } = switch (tool) {
@@ -937,7 +967,7 @@ pub const Gate = struct {
         // mail is never sent from a run nobody watches
         if (tool == .money and ctx.scheduled and mail_mod.isSendCall(subject)) return .{ .action = .deny, .why = "mail is never sent from a run nobody watches", .subject = subject };
         if (tool == .money and ctx.live and !ctx.scheduled) {
-            if (ctx.checkout_open) return .{ .action = .deny, .why = checkout_open_why, .subject = subject };
+            if (ctx.checkout_open) return .{ .action = .deny, .why = checkoutWhy(arena, ctx), .subject = subject };
             return .{ .action = .allow, .why = live_why, .subject = subject };
         }
         if (tool == .money) {
@@ -1866,6 +1896,17 @@ test "while_a_checkout_window_is_open_desktop_control_is_refused" {
     try t.expect(awayMatters(.mcp, "spendmcp/spend_checkout {}"));
     try t.expect(!awayMatters(.mcp, "spendmcp/spend_status {}"));
     try t.expect(desktopName("/opt/bin/KVMMCP.exe") and desktopName("headsight") and !desktopName("kvm"));
+}
+
+test "while_it_cant_be_told_whether_a_checkout_window_is_open_desktop_control_is_refused_saying_why" {
+    var f: Fixture = undefined;
+    try f.init("allow mcp kvmmcp/*\n");
+    defer f.deinit();
+    const d = f.gate.decide(f.arena.allocator(), .mcp, "kvmmcp/kvm_click {}", 1000, .{ .checkout_open = true, .checkout_unsure = "spendmcp checkout-status ended with 3" });
+    try t.expectEqual(.deny, d.action);
+    try t.expectEqualStrings("whether a checkout window is open can't be told (spendmcp checkout-status ended with 3); desktop control waits until spendmcp checkout-status answers", d.why);
+    try t.expect(desktopCommand(&.{ "/usr/bin/env", "kvmmcp" }) and desktopCommand(&.{ "npx", "-y", "@acme/deskmcp@2" }) and desktopCommand(&.{ "node", "C:\\opt\\headsight\\main.js" }));
+    try t.expect(!desktopCommand(&.{ "node", "/opt/notes/index.js" }) and !desktopCommand(&.{"kvm"}));
 }
 
 test "money_deny_rule_still_applies" {

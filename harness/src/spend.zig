@@ -24,7 +24,8 @@ pub const Place = struct {
     dir: []const u8,
     /// Where it is run: its server's own folder.
     cwd: []const u8,
-    /// Its command up to `serve`: the program, and `--state DIR`.
+    /// Its command up to `serve`: the program, `--state DIR` and
+    /// `--rules FILE` (checkout-status reads the rules for its keygate).
     argv: []const []const u8,
     /// Its environment, as its server gets it (PATH, HOME, `env =`).
     env: []const util.Var = &.{},
@@ -56,7 +57,10 @@ pub fn placeOf(a: Allocator, sc: mcp.ServerConfig, cwd: []const u8, base: []cons
             dir = all[i + 1];
             try argv.appendSlice(a, all[i .. i + 2]);
             i += 1;
-        } else if (std.mem.eql(u8, all[i], "--rules")) i += 1;
+        } else if (std.mem.eql(u8, all[i], "--rules") and i + 1 < all.len) {
+            try argv.appendSlice(a, all[i .. i + 2]);
+            i += 1;
+        }
     }
     var env: std.ArrayList(util.Var) = .empty;
     try env.appendSlice(a, base);
@@ -91,8 +95,51 @@ pub const Domain = union(enum) {
     why: []const u8,
 };
 
+/// What `spendmcp status ID --json` says of a request. The payee, amount,
+/// currency and rules are the model's words or spendmcp's: one line each,
+/// no control characters, cut.
+pub const Info = struct {
+    domain: []const u8,
+    payee: []const u8,
+    amount: []const u8,
+    currency: []const u8,
+    /// The owner's rules it is outside ("not on your payees list").
+    outside: []const []const u8,
+};
+
+pub const Found = union(enum) {
+    ok: Info,
+    /// Why it isn't known, to say.
+    why: []const u8,
+};
+
 /// Request `id`'s domain, as `spendmcp status ID --json` gives it.
 pub fn requestDomain(a: Allocator, io: Io, p: Place, id: []const u8) !Domain {
+    return switch (try requestInfo(a, io, p, id)) {
+        .ok => |i| .{ .ok = i.domain },
+        .why => |w| .{ .why = w },
+    };
+}
+
+/// `text` as one line for a question: control characters (C0, DEL, C1)
+/// become spaces, the ends trimmed, at most `max` bytes.
+fn plain(a: Allocator, text: []const u8, max: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c < 0x20 or c == 0x7f) {
+            try out.append(a, ' ');
+        } else if (c == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9f) {
+            try out.append(a, ' ');
+            i += 1;
+        } else try out.append(a, c);
+    }
+    return util.cut(std.mem.trim(u8, out.items, " "), max);
+}
+
+/// Request `id` as `spendmcp status ID --json` gives it.
+pub fn requestInfo(a: Allocator, io: Io, p: Place, id: []const u8) !Found {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, p.argv);
     try argv.appendSlice(a, &.{ "status", id, "--json" });
@@ -110,9 +157,34 @@ pub fn requestDomain(a: Allocator, io: Io, p: Place, id: []const u8) !Domain {
         .exited => |code| if (code == 1) return .{ .why = try std.fmt.allocPrint(a, "spendmcp has no request {s}", .{id}) } else if (code != 0) return .{ .why = try std.fmt.allocPrint(a, "spendmcp status ended with {d}", .{code}) },
         else => return .{ .why = "spendmcp status did not end normally" },
     }
-    const d = jv.str(jv.get(jv.parse(a, r.stdout), "domain")) orelse return .{ .why = "spendmcp's answer has no domain" };
+    const v = jv.parse(a, r.stdout);
+    const d = jv.str(jv.get(v, "domain")) orelse return .{ .why = "spendmcp's answer has no domain" };
     if (!validDomain(d)) return .{ .why = "spendmcp's answer has no domain harness can use" };
-    return .{ .ok = d };
+    var outside: std.ArrayList([]const u8) = .empty;
+    for (jv.arr(jv.get(v, "outside")) orelse &.{}) |o| if (jv.str(o)) |x| if (outside.items.len < 10) try outside.append(a, try plain(a, x, 100));
+    return .{ .ok = .{
+        .domain = d,
+        .payee = try plain(a, jv.str(jv.get(v, "payee")) orelse "", 200),
+        .amount = try plain(a, jv.str(jv.get(v, "amount")) orelse "?", 32),
+        .currency = try plain(a, jv.str(jv.get(v, "currency")) orelse "", 8),
+        .outside = outside.items,
+    } };
+}
+
+/// What the owner is shown when asked about spend_checkout with
+/// `input_json`: "42.50 EUR to Shop (shop.example); outside your rules:
+/// over your budget per payment" (or "within your rules"), read from
+/// spendmcp; what went wrong when it can't be read.
+pub fn checkoutQuestion(a: Allocator, io: Io, p: Place, input_json: []const u8) ![]const u8 {
+    const id = jv.str(jv.get(jv.parse(a, input_json), "id")) orelse return "no request id given";
+    if (!validId(id)) return "its id is not a request's id (r and 8 hex digits)";
+    return switch (try requestInfo(a, io, p, id)) {
+        .ok => |i| try std.fmt.allocPrint(a, "{s} {s} to {s} ({s}); {s}{s}", .{
+            i.amount,                                                                           i.currency, i.payee, i.domain,
+            if (i.outside.len > 0) "outside your rules: " else "within your rules", try std.mem.join(a, ", ", i.outside),
+        }),
+        .why => |w| try std.fmt.allocPrint(a, "what request {s} is can't be said: {s}", .{ id, w }),
+    };
 }
 
 /// Whether `host` is `domain` or a subdomain of it (keygate's
@@ -124,12 +196,40 @@ pub fn hostMatches(host: []const u8, domain: []const u8) bool {
     return host[host.len - domain.len - 1] == '.' and std.ascii.eqlIgnoreCase(host[host.len - domain.len ..], domain);
 }
 
+/// Suffixes of more than one label under which anyone can register a name
+/// or get a subdomain (keygate's list, kept the same).
+const public_suffixes = [_][]const u8{
+    "co.uk",          "org.uk",      "me.uk",         "ac.uk",        "gov.uk",      "com.pl",          "net.pl",       "org.pl",
+    "biz.pl",         "waw.pl",      "info.pl",       "com.au",       "net.au",      "org.au",          "co.jp",        "or.jp",
+    "ne.jp",          "co.nz",       "com.br",        "com.cn",       "co.in",       "com.tr",          "co.za",        "com.mx",
+    "co.kr",          "com.sg",      "com.hk",        "co.il",        "com.ar",      "com.ua",          "com.ru",       "com.es",
+    "uk.com",         "eu.com",      "us.com",        "de.com",       "co.com",      "myshopify.com",   "github.io",    "pages.dev",
+    "vercel.app",     "netlify.app", "herokuapp.com", "blogspot.com", "web.app",     "firebaseapp.com", "workers.dev",  "azurewebsites.net",
+    "cloudfront.net", "appspot.com", "wixsite.com",   "weebly.com",   "square.site", "myshopify.dev",   "onrender.com", "fly.dev",
+};
+
+/// Whether `d` is a domain a shop can have: two labels or more, not an
+/// address (its last label all digits), not a public suffix.
+fn shopDomain(d: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, d, '.') orelse return false;
+    const last = d[dot + 1 ..];
+    if (last.len == 0 or dot == 0) return false;
+    for (last) |c| {
+        if (!std.ascii.isDigit(c)) break;
+    } else return false;
+    for (public_suffixes) |p| if (std.ascii.eqlIgnoreCase(p, d)) return false;
+    return true;
+}
+
 /// Whether a cookie of domain `cookie_domain` (`.shop.example` for one a
-/// site's subdomains get too) is for `domain`: on it or under it, as
-/// keygate sets them.
+/// site's subdomains get too) is for `domain`: on it, under it, or a parent
+/// of it a shop can have (`.shop.example` for `www.shop.example`; never a
+/// public suffix), as keygate sets them.
 pub fn keepCookie(cookie_domain: []const u8, domain: []const u8) bool {
     const d = if (cookie_domain.len > 0 and cookie_domain[0] == '.') cookie_domain[1..] else cookie_domain;
-    return d.len > 0 and hostMatches(d, domain);
+    if (d.len == 0) return false;
+    if (hostMatches(d, domain)) return true;
+    return hostMatches(domain, d) and shopDomain(d);
 }
 
 /// The cookies of `all` (Network.getAllCookies's result) that are for
@@ -229,9 +329,54 @@ pub fn findKeygate(io: Io, a: Allocator, exe_dir: []const u8, path_var: []const 
     return util.findProgram(io, a, "keygate", "", exe_dir, path_var);
 }
 
+/// Whether a checkout window is open, as harness can tell: `unsure` when
+/// it couldn't be told (counted as open: desktop tools wait).
+pub const Window = enum { none, open, unsure };
+
+/// A window as told, and why it is `unsure`.
+pub const Seen = struct { window: Window, why: []const u8 = "" };
+
+/// Whether spendmcp says keygate's checkout window is open (`spendmcp
+/// checkout-status`, which runs the keygate its rules name: `open`, exit
+/// 0; `none`, exit 1, also when there is no keygate program). Anything
+/// else, a spendmcp that can't be run or doesn't answer in 10 s
+/// included, is `unsure`, with why in `why`.
+pub fn spendWindow(io: Io, a: Allocator, p: Place, why: *[]const u8) Window {
+    var argv: std.ArrayList([]const u8) = .empty;
+    argv.appendSlice(a, p.argv) catch return .unsure;
+    argv.append(a, "checkout-status") catch return .unsure;
+    var vars = std.process.Environ.Map.init(a);
+    for (p.env) |v| vars.put(v.name, v.value) catch return .unsure;
+    // its server's folder, which harness makes when it starts the server
+    Io.Dir.cwd().createDirPath(io, p.cwd) catch {};
+    const r = std.process.run(a, io, .{
+        .argv = argv.items,
+        .cwd = .{ .path = p.cwd },
+        .environ_map = &vars,
+        .stdout_limit = .limited(1 << 10),
+        .stderr_limit = .limited(1 << 12),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+    }) catch |e| {
+        why.* = std.fmt.allocPrint(a, "spendmcp checkout-status could not be run ({s})", .{@errorName(e)}) catch "spendmcp checkout-status could not be run";
+        return .unsure;
+    };
+    const said = std.mem.trim(u8, r.stdout, " \t\r\n");
+    switch (r.term) {
+        .exited => |code| {
+            if (code == 0 and std.mem.eql(u8, said, "open")) return .open;
+            if (code == 1 and std.mem.eql(u8, said, "none")) return .none;
+            const err_line = std.mem.trim(u8, r.stderr[0 .. std.mem.indexOfScalar(u8, r.stderr, '\n') orelse r.stderr.len], " \t\r");
+            why.* = std.fmt.allocPrint(a, "spendmcp checkout-status ended with {d}{s}{s}", .{ code, if (err_line.len > 0) ": " else "", plain(a, err_line, 200) catch "" }) catch "spendmcp checkout-status failed";
+        },
+        else => why.* = "spendmcp checkout-status did not end normally (or took more than 10 s)",
+    }
+    return .unsure;
+}
+
 /// Whether keygate says its checkout window is open (`keygate checkout
-/// status`: `open PID`, exit 0). A keygate that can't be run, or says
-/// anything else, is taken as no window.
+/// status`: `open PID`, exit 0), for a harness with no spendmcp
+/// connector. A keygate that can't be run, or says anything else, is
+/// taken as no window.
 pub fn checkoutOpen(io: Io, a: Allocator, program: []const u8, env: []const util.Var) bool {
     var vars = std.process.Environ.Map.init(a);
     for (env) |v| vars.put(v.name, v.value) catch return false;
@@ -281,6 +426,34 @@ test "ids_domains_and_cookies_are_matched_as_spendmcp_and_keygate_do" {
     try t.expect(!keepCookie("", "shop.example"));
     try t.expect(validDomain("shop.example") and validDomain("127.0.0.1"));
     for ([_][]const u8{ "", ".shop.example", "shop.example.", "Shop.example", "shop example", "a/b" }) |bad| try t.expect(!validDomain(bad));
+}
+
+test "a_cookie_of_a_parent_domain_of_the_requests_is_kept_never_a_public_suffix" {
+    // a shop at www.shop.example keeps its login on .shop.example
+    try t.expect(keepCookie(".shop.example", "www.shop.example"));
+    try t.expect(keepCookie("shop.example", "www.shop.example"));
+    try t.expect(keepCookie("b.shop.example", "a.b.shop.example"));
+    try t.expect(keepCookie(".shop.co.uk", "www.shop.co.uk"));
+    // a sibling, a suffix anyone registers under, a single label, an address
+    try t.expect(!keepCookie("other.shop.example", "www.shop.example"));
+    try t.expect(!keepCookie(".example", "www.shop.example"));
+    try t.expect(!keepCookie(".co.uk", "shop.co.uk"));
+    try t.expect(!keepCookie("co.uk", "www.shop.co.uk"));
+    try t.expect(!keepCookie(".myshopify.com", "shop.myshopify.com"));
+    try t.expect(!keepCookie(".github.io", "shop.github.io"));
+    try t.expect(!keepCookie(".com", "shop.com"));
+    try t.expect(!keepCookie("0.1", "10.0.0.1"));
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const all = jv.parse(a,
+        \\{"cookies":[{"name":"login","value":"l-1","domain":".shop.example","path":"/"},
+        \\{"name":"t","value":"x-2","domain":".example","path":"/"}]}
+    ).?;
+    var k = try cookiesFor(t.allocator, all, "www.shop.example");
+    defer k.wipe(t.allocator);
+    try t.expectEqual(1, k.n);
+    try t.expect(std.mem.indexOf(u8, k.json, "l-1") != null and std.mem.indexOf(u8, k.json, "x-2") == null);
 }
 
 test "only_the_requests_cookies_go_into_the_hand_over" {
@@ -368,7 +541,8 @@ test "spendmcp_is_asked_for_a_requests_domain_where_harness_starts_it" {
     try t.expect(!isSpendmcp(a, .{ .name = "x", .command = "deskmcp", .secrets = &.{}, .money = &.{} }));
     const p = try placeOf(a, sc, cwd, try testVars(a));
     try t.expectEqualStrings(cwd, p.dir);
-    try t.expectEqual(1, p.argv.len);
+    // the program and its --rules (checkout-status reads the rules)
+    try t.expectEqual(3, p.argv.len);
     switch (try requestDomain(a, t.io, p, "r0a1b2c3d")) {
         .ok => |d| try t.expectEqualStrings("shop.example", d),
         .why => |w| {
@@ -376,7 +550,7 @@ test "spendmcp_is_asked_for_a_requests_domain_where_harness_starts_it" {
             return error.TestUnexpectedResult;
         },
     }
-    try t.expectEqualStrings("status\nr0a1b2c3d\n--json\n", try tmp.dir.readFileAlloc(t.io, "mcp/spendmcp/spendmcp-args", a, .limited(256)));
+    try t.expectEqualStrings("--rules\nspend.ini\nstatus\nr0a1b2c3d\n--json\n", try tmp.dir.readFileAlloc(t.io, "mcp/spendmcp/spendmcp-args", a, .limited(256)));
     try t.expectEqualStrings("spendmcp has no request r00000009", (try requestDomain(a, t.io, p, "r00000009")).why);
     // --state in its command: that folder (relative to its own), and passed on
     try tmp.dir.createDirPath(t.io, "mcp/spendmcp/kept/status");
@@ -390,6 +564,30 @@ test "spendmcp_is_asked_for_a_requests_domain_where_harness_starts_it" {
     // a program that isn't there
     const gone = Place{ .dir = cwd, .cwd = cwd, .argv = &.{try std.fs.path.join(a, &.{ root, "nothing" })} };
     try t.expect(std.mem.startsWith(u8, (try requestDomain(a, t.io, gone, "r0a1b2c3d")).why, "spendmcp could not be run"));
+}
+
+test "spendmcp_is_asked_whether_a_checkout_window_is_open_and_only_a_definite_none_is_none" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const prog = try testProgram(a, t.io, root, "spendmcp");
+    const p = try placeOf(a, .{ .name = "spendmcp", .command = try std.fmt.allocPrint(a, "\"{s}\" --rules spend.ini serve", .{prog}), .secrets = &.{}, .money = &.{} }, root, try testVars(a));
+    var why: []const u8 = "";
+    try t.expectEqual(Window.none, spendWindow(t.io, a, p, &why));
+    try t.expectEqualStrings("--rules\nspend.ini\ncheckout-status\n", try tmp.dir.readFileAlloc(t.io, "spendmcp-args", a, .limited(256)));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "checkout-status", .data = "open" });
+    try t.expectEqual(Window.open, spendWindow(t.io, a, p, &why));
+    // keygate couldn't tell: not taken as no window
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "checkout-status", .data = "spendmcp: keygate checkout status (keygate) ended with 1\n" });
+    try t.expectEqual(Window.unsure, spendWindow(t.io, a, p, &why));
+    try t.expect(std.mem.indexOf(u8, why, "ended with 3: spendmcp: keygate checkout status") != null);
+    // a spendmcp that can't be run: the same
+    const gone = Place{ .dir = root, .cwd = root, .argv = &.{try std.fs.path.join(a, &.{ root, "nothing" })} };
+    try t.expectEqual(Window.unsure, spendWindow(t.io, a, gone, &why));
+    try t.expect(std.mem.startsWith(u8, why, "spendmcp checkout-status could not be run"));
 }
 
 test "keygate_is_asked_whether_its_checkout_window_is_open" {
