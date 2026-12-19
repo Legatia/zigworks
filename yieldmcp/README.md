@@ -152,9 +152,12 @@ of it. For each move, in order:
    to 4 again, with its own rules and RPC, and signs only when they pass;
    yieldmcp checks that what comes back is the transaction it asked
    about, signed by the wallet;
-6. sends it, and polls until it is confirmed; one not found after its
-   blockhash can no longer be valid (90 seconds) is asked of Kamino
-   again, once.
+6. sends it, and polls until it is confirmed (90 seconds). One not
+   confirmed by then is never asked for again: it may still land until
+   its blockhash expires, and a second one could move the same money
+   twice. The run stops there, and no run or accept moves anything
+   until five minutes after it was sent; the next reads the wallet as it
+   is then, with that transaction or without it.
 
 Steps 2 to 4 are one function, `txcheck` in keygate's wallet module
 (`keygate/src/wallet/`), which yieldmcp imports through a path
@@ -164,6 +167,12 @@ A deposit never asks for more than the wallet holds when it is made (of
 SOL, `keep_sol` and the transaction's fee and rent cap stay). Any
 refusal, error or failed confirmation stops the run there, with the
 reason in the record.
+
+A run that moves, an accept and a stop hold a lock beside the record
+(`<log>.lock`) while they move, so that two never move at once: a run
+or an accept that finds it held does nothing and says so, and a stop
+waits for it. A stop recorded while a run moves ends that run before
+its next move.
 
 ## The tools
 
@@ -175,7 +184,7 @@ reason in the record.
 | `yield_run` | plans; with `autonomous = yes` makes the moves, with `no` records a proposal | not read-only, not destructive |
 | `yield_accept` | `id`: makes a proposal's moves, if it is under 60 minutes old, made under the file's goal and limits as they are now, not accepted yet, and within the day's limit | asks the owner every time (`_meta` `anthropic/requiresUserInteraction`) |
 | `yield_stop` | everything back to the wallet; plans nothing until started | not read-only, not destructive, not asked |
-| `yield_start` | plans again after a stop | not read-only, not destructive |
+| `yield_start` | plans again after a stop | asks the owner every time (`_meta` `anthropic/requiresUserInteraction`) |
 
 Every description says that it never sends money out of the wallet.
 Answers are plain text with numbers. Names of products come from Kamino

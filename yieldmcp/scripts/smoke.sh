@@ -150,7 +150,7 @@ check "Kamino refusing an oracle: said and recorded with its code" '! "$B" run "
 ctl "$P5" '{"fault":"send_fails"}'
 check "a send that fails stops the run" '! "$B" run "$T/bad.ini" >"$T/send.out" 2>>"$T/stderr.log" && grep -q "wasn.t sent" "$T/send.out"'
 ctl "$P5" '{"fault":"never_confirmed"}'
-check "never confirmed: asked again once, then the run stops" '! "$B" run "$T/bad.ini" >"$T/never.out" 2>>"$T/stderr.log" && grep -q "not confirmed within 1 seconds, twice" "$T/never.out" && grep -q "asked for it again, once" "$T/bad.jsonl"'
+check "never confirmed: not asked for again, the run stops, and the next waits while it may land" '! "$B" run "$T/bad.ini" >"$T/never.out" 2>>"$T/stderr.log" && grep -q "not confirmed within 1 seconds. It may still land" "$T/never.out" && ! "$B" run "$T/bad.ini" >"$T/never2.out" 2>>"$T/stderr.log" && grep -q "neither confirmed nor failed: it may still land" "$T/never2.out"'
 
 sim P7 'markets = 11111111111111111111111111111111'
 ini kgno "$P7" kgno.jsonl 'goal = lower_risk\nautonomous = yes'
@@ -195,7 +195,7 @@ check("the seven tools", sorted(tools) == sorted(["yield_status", "yield_product
 ann = lambda t: tools[t]["annotations"]
 check("status, products and plan are read-only", all(ann(t)["readOnlyHint"] is True and ann(t)["openWorldHint"] is True for t in ("yield_status", "yield_products", "yield_plan")))
 check("run, accept, stop, start are not read-only and not destructive", all(ann(t)["readOnlyHint"] is False and ann(t)["destructiveHint"] is False for t in ("yield_run", "yield_accept", "yield_stop", "yield_start")))
-check("only accept asks the owner every time", [t for t in sorted(tools) if tools[t].get("_meta", {}).get("anthropic/requiresUserInteraction")] == ["yield_accept"])
+check("accept and start ask the owner every time", [t for t in sorted(tools) if tools[t].get("_meta", {}).get("anthropic/requiresUserInteraction")] == ["yield_accept", "yield_start"])
 check("every description says it never sends money out", all("never sends money out of the wallet" in t["description"] for t in tools.values()))
 m = rpc("tools/call", {"name": "yield_status", "arguments": {}})["result"]
 text = m["content"][0]["text"]

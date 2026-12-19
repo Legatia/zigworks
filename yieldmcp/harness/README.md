@@ -67,7 +67,7 @@ harness/
 - **A run and a stop** go unasked in runs you start (`[owner]`), so that
   "stop the money" is done at once. A stop brings everything back to the
   wallet and plans nothing until you start it again. **Starting it again
-  is asked**, and helpers, other agents reaching harness's tools, voices
+  is asked every time**, in the chat, whatever the rules say, and helpers, other agents reaching harness's tools, voices
   in the house and schedules are allowed none of these without a
   question.
 - **Nothing sends money out of the wallet.** yieldmcp has no tool, no

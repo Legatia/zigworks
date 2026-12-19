@@ -103,11 +103,22 @@ pub const Book = struct {
     stopped: bool = false,
     runs: u32 = 0,
     last_run: ?i64 = null,
+    /// The latest transaction sent that the record shows neither
+    /// confirmed nor failed on the chain: it may still land until its
+    /// blockhash expires (see `settle_s`).
+    unsettled_at: ?i64 = null,
+    unsettled_sig: []const u8 = "",
     /// The file as it was read.
     raw: []const u8 = "",
 };
 
 pub const Diag = struct { line: usize = 0 };
+
+/// How long after it was sent a transaction may still land: a blockhash
+/// is valid for about 60 to 90 seconds from when Kamino took it, so after
+/// five minutes one that wasn't seen landing never will, and the wallet
+/// read then shows whether it did.
+pub const settle_s: i64 = 300;
 
 fn day(at: i64) i64 {
     return @divFloor(at, 86_400);
@@ -143,6 +154,8 @@ const Streaks = struct {
 pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
     var b: Book = .{ .raw = text };
     var st: Streaks = .{ .a = a };
+    // transactions sent, by signature, until confirmed or failed on the chain
+    var open: std.StringArrayHashMapUnmanaged(i64) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (it.next()) |raw| {
@@ -168,8 +181,16 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
                 b.runs += 1;
                 b.last_run = at;
             },
-            .sent => if (day(at) == day(now_s)) {
-                b.moves_today += 1;
+            .sent => {
+                if (day(at) == day(now_s)) b.moves_today += 1;
+                if (jv.str(jv.get(v, "signature"))) |sig| if (sig.len > 0) try open.put(a, sig, at);
+            },
+            .confirmed => if (jv.str(jv.get(v, "signature"))) |sig| {
+                _ = open.swapRemove(sig);
+            },
+            .failed => if (jv.str(jv.get(v, "signature"))) |sig| {
+                // (only a failure on the chain settles it: "not confirmed" doesn't)
+                if (std.mem.startsWith(u8, jv.str(jv.get(v, "text")) orelse "", "failed on the chain")) _ = open.swapRemove(sig);
             },
             .stop => b.stopped = true,
             .start => b.stopped = false,
@@ -181,6 +202,10 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
         }
     }
     try st.close();
+    for (open.keys(), open.values()) |sig, at| if (b.unsettled_at == null or at >= b.unsettled_at.?) {
+        b.unsettled_at = at;
+        b.unsettled_sig = sig;
+    };
     var out: std.ArrayList(alloc.Streak) = .empty;
     for (st.runs.keys(), st.runs.values()) |p, runs| if (runs > 0) try out.append(a, .{ .product = p, .runs = runs });
     b.streaks = out.items;
@@ -245,6 +270,30 @@ test "lines_and_the_book_read_back" {
     try t.expectEqual(@as(u32, 0), (try parse(a, text.items, day0 + 86_400, &d)).moves_today);
     try text.appendSlice(a, try line(a, .{ .at = day0 + 20, .event = .start }));
     try t.expect(!(try parse(a, text.items, day0 + 3600, &d)).stopped);
+}
+
+test "a_transaction_sent_is_unsettled_until_confirmed_or_failed_on_the_chain" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const day0: i64 = 1_797_033_600;
+    var text: std.ArrayList(u8) = .empty;
+    var d: Diag = .{};
+    for ([_]Event{
+        .{ .at = day0 + 1, .event = .sent, .signature = "S1" },
+        .{ .at = day0 + 2, .event = .confirmed, .signature = "S1" },
+        .{ .at = day0 + 3, .event = .sent, .signature = "S2" },
+        .{ .at = day0 + 4, .event = .failed, .signature = "S2", .text = "failed on the chain: InstructionError" },
+    }) |e| try text.appendSlice(a, try line(a, e));
+    try t.expect((try parse(a, text.items, day0 + 10, &d)).unsettled_at == null);
+    // not confirmed in time is not settled: it may still land
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 5, .event = .sent, .signature = "S3" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 95, .event = .failed, .signature = "S3", .text = "not confirmed within 90 seconds" }));
+    const b = try parse(a, text.items, day0 + 100, &d);
+    try t.expectEqual(@as(?i64, day0 + 5), b.unsettled_at);
+    try t.expectEqualStrings("S3", b.unsettled_sig);
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 96, .event = .confirmed, .signature = "S3" }));
+    try t.expect((try parse(a, text.items, day0 + 100, &d)).unsettled_at == null);
 }
 
 test "a_line_that_isnt_yieldmcps_stops_the_reading" {
