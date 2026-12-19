@@ -482,14 +482,21 @@ fn profileName(name: []const u8) bool {
 /// Removes the profile folder a killed keygate's note names, when the
 /// note names one of keygate's (an absolute path to a folder named as
 /// `newProfile` names them), then the note. Called with checkout-open
-/// held, so no window of this wallet is open.
-fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) void {
-    const path = stateFile(a, log_path, profile_note) catch return;
+/// held, so no window of this wallet is open. null: none is left; else
+/// why the checkout is refused: a folder that can't be removed stays
+/// noted, and no new window opens while it is there (it may hold a
+/// shop's cookies, and a second note would take the first one's place).
+fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) ?[]const u8 {
+    const path = stateFile(a, log_path, profile_note) catch return "keygate ran out of memory";
     var b: [4096]u8 = undefined;
-    const left = Io.Dir.cwd().readFile(io, path, &b) catch return;
-    // one that can't be removed now stays noted, for the next checkout
-    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch return;
+    const left = Io.Dir.cwd().readFile(io, path, &b) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return std.fmt.allocPrint(a, "{s}, which names the profile folder a checkout window left, can't be read ({s}): remove that folder and this note, then try again", .{ path, @errorName(e) }) catch "keygate ran out of memory",
+    };
+    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch |e|
+        return std.fmt.allocPrint(a, "the profile folder an earlier checkout window left, {s}, could not be removed ({s}); it may hold a shop's cookies: remove it (close any Chrome still using it), then try again", .{ left, @errorName(e) }) catch "keygate ran out of memory";
     Io.Dir.cwd().deleteFile(io, path) catch {};
+    return null;
 }
 
 /// A new, empty profile at `dir` (whatever was there is removed) with
@@ -680,7 +687,7 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
             return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}))) orelse
             return refuse(a, ctx, k, "a checkout window is already open");
         // no window of this wallet is open: one a killed keygate left goes
-        removeLeftProfile(ctx.io, a, ctx.log_path);
+        if (removeLeftProfile(ctx.io, a, ctx.log_path)) |why| return refuse(a, ctx, k, why);
     }
     const plan: Plan = .{
         .card = k.card,
@@ -1761,11 +1768,22 @@ test "a profile that could not be removed stays noted, and no checkout opens a w
     dropProfile(tt.io, a, fx.ctx.log_path, profile);
     if (!fx.has("keygate-checkout-0123456789abcdef/Default/Cookies")) return error.SkipZigTest;
     try tt.expect(fx.has("state/" ++ profile_note));
-    removeLeftProfile(tt.io, a, fx.ctx.log_path);
+    const why = removeLeftProfile(tt.io, a, fx.ctx.log_path) orelse return error.TestUnexpectedResult;
+    try expectIn(why, "could not be removed");
+    try expectIn(why, profile);
     try tt.expect(fx.has("state/" ++ profile_note));
+    // a checkout is refused with that reason, before any Chrome
+    const chrome = try fx.standIn();
+    const ans = try checkout(a, fx.cfg(&.{try shopCard(a, 10000, 100000)}, .{ .path = chrome }, false), try req(a, "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try expectIn(try whyOf(a, ans), "could not be removed");
+    try tt.expect(!fx.has("started"));
+    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
+    // the note still names it
+    var nb: [4096]u8 = undefined;
+    try tt.expectEqualStrings(profile, try fx.dir.dir.readFile(tt.io, "state/" ++ profile_note, &nb));
     // once it can be removed, it is, and the note goes
     try ro.set(fx.dir.dir, 0o700);
-    removeLeftProfile(tt.io, a, fx.ctx.log_path);
+    try tt.expectEqual(null, removeLeftProfile(tt.io, a, fx.ctx.log_path));
     try tt.expect(!fx.has("keygate-checkout-0123456789abcdef"));
     try tt.expect(!fx.has("state/" ++ profile_note));
     // and dropProfile forgets one it removed
