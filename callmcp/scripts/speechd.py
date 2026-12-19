@@ -15,9 +15,18 @@ sentence it made into sound and STT "text" for every one it read back; with
 "(cut)" after it when the sound stopped before its end. With --key, a request
 without "Authorization: Bearer KEY" is answered 401 and printed as NOKEY.
 """
-import argparse, json, sys
+import argparse, json, socketserver, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tonecode
+
+
+class QuickThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer without its look-up of the host's name (socket.getfqdn in
+    server_bind), which can take many seconds on a CI machine."""
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 ap = argparse.ArgumentParser(description="Stand-in speech services for callmcp.")
 ap.add_argument("--port", type=int, default=0)
@@ -91,7 +100,7 @@ class Speech(BaseHTTPRequestHandler):
 
 
 # callmcp keeps one connection open to each of the two services: both are served at once
-srv = ThreadingHTTPServer(("127.0.0.1", args.port), Speech)
+srv = QuickThreadingHTTPServer(("127.0.0.1", args.port), Speech)
 srv.daemon_threads = True
 say("PORT", srv.server_address[1])
 try:

@@ -1,8 +1,17 @@
 """A stand-in for the app "SMS Gateway for Android" in its local-server mode:
 POST /message, GET /message/ID and GET /inbox with basic auth, as its documentation describes
 them. Prints its port, then every text it was asked to send."""
-import base64, json, sys
+import base64, json, socketserver, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class QuickHTTPServer(HTTPServer):
+    """HTTPServer without its look-up of the host's name (socket.getfqdn in
+    server_bind), which can take many seconds on a CI machine."""
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 AUTH = "Basic " + base64.b64encode(b"sms:not-a-real-password").decode()
 INBOX = [
@@ -48,6 +57,6 @@ class Phone(BaseHTTPRequestHandler):
         SENT[body["id"]] = numbers[0]
         self.answer(202, {"id": body["id"], "state": "Pending", "recipients": [{"phoneNumber": numbers[0], "state": "Pending"}]})
 
-srv = HTTPServer(("127.0.0.1", 0), Phone)
+srv = QuickHTTPServer(("127.0.0.1", 0), Phone)
 print("PORT %d" % srv.server_address[1], flush=True)
 srv.serve_forever()

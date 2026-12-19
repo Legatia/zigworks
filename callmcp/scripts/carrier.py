@@ -20,8 +20,17 @@ A script is a text file, one line for each time callmcp listens:
 --say gives the lines of the first call without a file. When a call's lines
 are used up, the other person says nothing more.
 """
-import argparse, json, sys, time
+import argparse, json, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class QuickHTTPServer(HTTPServer):
+    """HTTPServer without its look-up of the host's name (socket.getfqdn in
+    server_bind), which can take many seconds on a CI machine."""
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 ap = argparse.ArgumentParser(description="A stand-in carrier for callmcp. Places no call.")
 ap.add_argument("--port", type=int, default=0)
@@ -111,7 +120,7 @@ class Carrier(BaseHTTPRequestHandler):
             return self.answer(200, {"heard": line})
         self.answer(404, {"message": "not found"})
 
-srv = HTTPServer(("127.0.0.1", args.port), Carrier)
+srv = QuickHTTPServer(("127.0.0.1", args.port), Carrier)
 say("PORT", srv.server_address[1])
 try:
     srv.serve_forever()
