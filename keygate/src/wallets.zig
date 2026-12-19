@@ -144,18 +144,18 @@ pub fn address(ctx: Ctx, name: []const u8) !?Pubkey {
 }
 
 /// The key as wallet apps import it: base58 of the 64-byte secret key
-/// (seed, then public key). Null when none is stored. Logged. The caller
-/// prints it once and wipes it.
+/// (seed, then public key). Null when none is stored. Logged first: with
+/// no log line there is no copy of the key. The caller prints it once
+/// and wipes it.
 pub fn exportKey(ctx: Ctx, a: Allocator, name: []const u8) !?[]u8 {
     var kp = (try loadKey(ctx, name)) orelse return null;
     defer wipe(&kp);
+    try logLine(ctx, name, .{ .action = "export", .address = kp.pubkey() });
     var secret = kp.kp.secret_key.toBytes();
     defer std.crypto.secureZero(u8, &secret);
     var buf: [sol.base58_max_bytes]u8 = undefined;
     defer std.crypto.secureZero(u8, &buf);
-    const text = try a.dupe(u8, sol.base58Encode(&buf, &secret) catch unreachable);
-    try logLine(ctx, name, .{ .action = "export", .address = kp.pubkey() });
-    return text;
+    return try a.dupe(u8, sol.base58Encode(&buf, &secret) catch unreachable);
 }
 
 /// Removes the key; false when none was stored. Logged.
@@ -430,6 +430,25 @@ test "export_gives_the_secret_key_as_wallet_apps_take_it" {
     try tt.expectEqual(@as(usize, 64), bytes.len);
     try tt.expect((try sol.Keypair.fromSecretKey(bytes[0..64].*)).pubkey().eql(w));
     try expectIn(try fx.logText(), "\"wallet\":\"yield\",\"action\":\"export\"");
+}
+
+test "an_export_that_cant_be_logged_leaves_no_copy_of_the_key" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    _ = (try create(fx.ctx, a, "yield")).made;
+    // the log can't be written: a folder where the file was
+    try fx.dir.dir.deleteFile(tt.io, "log.jsonl");
+    try fx.dir.dir.createDir(tt.io, "log.jsonl", .default_dir);
+    // (the testing allocator fails the test if a copy is left behind)
+    if (exportKey(fx.ctx, tt.allocator, "yield")) |got| {
+        if (got) |text| {
+            std.crypto.secureZero(u8, text);
+            tt.allocator.free(text);
+        }
+        return error.TestUnexpectedResult;
+    } else |_| {}
 }
 
 test "good_requests_of_every_kind_are_signed_in_slot_0_and_nothing_else_changes" {
