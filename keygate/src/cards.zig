@@ -229,10 +229,11 @@ pub fn list(ctx: wallets.Ctx, a: Allocator) ![]Listed {
         for (out.items) |x| {
             if (std.mem.eql(u8, x.name, name)) break;
         } else {
-            // one entry that doesn't read as a card doesn't hide the others
+            // one entry that doesn't read as a card doesn't hide the
+            // others; a store that can't be read is the list's error
             const four = (lastFour(ctx, name) catch |e| switch (e) {
-                error.OutOfMemory => return e,
-                else => "????".*,
+                error.NotACard => "????".*,
+                else => return e,
             }) orelse continue;
             try out.append(a, .{ .name = try a.dupe(u8, name), .last_four = four });
         }
@@ -406,6 +407,19 @@ test "the list goes on past an entry that doesn't read as a card, shown with ???
     try tt.expectEqualStrings("????", &cards[0].last_four);
     try tt.expectEqualStrings("spare", cards[1].name);
     try tt.expectEqualStrings("4242", &cards[1].last_four);
+}
+
+test "a store that can't be read is the list's error, not every card shown with ????" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    _ = try add(fx.ctx, "shop", fx.card());
+    _ = try add(fx.ctx, "spare", fx.card());
+    // the store's folder is a file now: nothing in it can be read
+    var ctx = fx.ctx;
+    ctx.store = .{ .dir = ctx.log_path };
+    try tt.expectError(error.StoreFailed, list(ctx, a));
 }
 
 test "core dumps are off once noCoreDumps has run" {

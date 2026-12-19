@@ -793,7 +793,7 @@ fn askHidden(app: *App, prompt: []const u8, buf: []u8) ?[]u8 {
 fn cardList(app: *App) !Exit {
     const ctx = try app.walletCtx();
     const all = cards.list(ctx, app.arena) catch |e| {
-        complain("could not list the cards: {s}", .{@errorName(e)});
+        complain("could not list the cards: the store could not be read ({s}; the store: {s})", .{ @errorName(e), ctx.store.describe() });
         return .failed;
     };
     var text: Io.Writer.Allocating = .init(app.arena);
