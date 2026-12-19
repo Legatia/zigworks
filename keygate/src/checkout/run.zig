@@ -719,6 +719,13 @@ const get_document = "{\"depth\":-1,\"pierce\":true}";
 pub const network_enable = "{\"maxTotalBufferSize\":1,\"maxResourceBufferSize\":1,\"maxPostDataSize\":1}";
 const auto_attach = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}";
 const empty_fn = "function(){return this.value===''}";
+/// Types `v` into the field, in one task of the field's own document: the
+/// focus is put on it and checked there, and the text goes into that
+/// document's selection, so nothing can take the focus in between and a
+/// frame of another site never gets it (Input.insertText goes to whatever
+/// frame has the focus when it arrives). false: not typed.
+const type_fn = "function(v){this.focus();if(document.activeElement!==this||!document.hasFocus())return false;" ++
+    "return document.execCommand('insertText',false,v)===true}";
 /// Chooses the option whose value (or text, when it has no value) is `v`
 /// as a number: "07" or "7" for July, "2030" or "30" for 2030.
 const select_fn = "function(v){var n=parseInt(v,10);function m(s){s=s.trim();if(s===v)return true;if(!/^\\d+$/.test(s))return false;" ++
@@ -1196,9 +1203,20 @@ const Window = struct {
     }
 
     fn typeInto(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
-        _ = try w.s.call(a, "DOM.focus", try std.fmt.allocPrint(a, "{{\"nodeId\":{d}}}", .{f.node}), f.session);
+        // The window may be behind another one, or headless: its documents
+        // are told they have the focus, so hasFocus() means the field has it
+        // within its page. A frame of another site that takes the focus
+        // becomes the page's activeElement, and the check below refuses.
+        _ = w.s.call(a, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", f.session) catch |e| switch (e) {
+            error.BrowserGone => return e,
+            else => {},
+        };
         w.filled = true;
-        try w.send(a, "Input.insertText", "{{\"text\":{f}}}", .{std.json.fmt(text, .{})}, f.session);
+        const r = try w.sendResult(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
+            std.json.fmt(f.object, .{}), std.json.fmt(type_fn, .{}), std.json.fmt(text, .{}),
+        }, f.session);
+        const v = field(field(r, "result"), "value") orelse return error.NotTyped;
+        if (!(v == .bool and v.bool)) return error.NotTyped;
     }
 
     fn choose(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
@@ -1218,6 +1236,17 @@ const Window = struct {
         }
         _ = std.fmt.bufPrint(buf, fmt, args) catch unreachable;
         _ = try w.s.call(a, method, buf, session);
+    }
+
+    /// As `send`, and the call's result.
+    fn sendResult(w: *Window, a: Allocator, method: []const u8, comptime fmt: []const u8, args: anytype, session: []const u8) !std.json.Value {
+        const buf = try w.gpa.alloc(u8, @intCast(std.fmt.count(fmt, args)));
+        defer {
+            std.crypto.secureZero(u8, buf);
+            w.gpa.free(buf);
+        }
+        _ = std.fmt.bufPrint(buf, fmt, args) catch unreachable;
+        return try w.s.call(a, method, buf, session);
     }
 };
 
@@ -2037,6 +2066,23 @@ test "a window: a provider's hosted page reached from a shown shop page is fille
     var owner2: Owner = .{ .close_on_paid = true };
     try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner2, "/checkout-select", "[]")).json);
     try tt.expectEqual(1, owner2.filled_seen);
+}
+
+test "a window: a stranger's frame on the shop's page that takes the focus back gets none of the card" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .click = true, .close_after = 30, .after_paid = true };
+    const ans = try l.run(&owner, "/checkout-steal", "[]");
+    // the stranger's frame was there, taking the focus
+    try tt.expect(l.shop.hits(.attacker, "/grab") >= 1);
+    // and nothing typed went into it
+    try tt.expectEqual(0, l.shop.hits(.attacker, "/got"));
+    // the shop's own form was filled, or nothing was
+    const paid = std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}");
+    const closed = std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"closed\"}");
+    if (!paid and !closed) std.debug.print("\nanswer: {s}\n", .{ans.json});
+    try tt.expect(paid or closed);
 }
 
 test "a window: an attacker's page framing the provider, or a shop framing a stranger's form, gets nothing; closed" {
