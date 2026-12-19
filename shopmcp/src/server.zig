@@ -45,6 +45,22 @@ pub const Server = struct {
         return s.send(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}", .{id}));
     }
 
+    /// Answers each line of `r` until it ends. A line longer than its
+    /// buffer is answered -32600 and skipped; serving goes on.
+    fn serve(s: *Server, r: *Io.Reader) !void {
+        while (true) {
+            const l = r.takeDelimiter('\n') catch |e| switch (e) {
+                error.StreamTooLong => {
+                    _ = r.discardDelimiterInclusive('\n') catch {};
+                    try s.send(std.fmt.comptimePrint("{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32600,\"message\":\"request longer than {d} bytes\"}}}}", .{max_line}));
+                    continue;
+                },
+                error.ReadFailed => return,
+            } orelse return;
+            try s.handleLine(l);
+        }
+    }
+
     fn reply(s: *Server, a: Allocator, id: []const u8, result: []const u8) !void {
         return s.send(try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{s}}}", .{ id, result }));
     }
@@ -61,13 +77,17 @@ pub const Server = struct {
     }
 };
 
+/// The longest request line: room for guide_mark's 256 KB of evidence
+/// even when every byte of it is escaped.
+pub const max_line = 2 << 20;
+
 /// Serves until stdin ends.
 pub fn run(gpa: Allocator, env: tools.Env) !void {
     var s: Server = .{ .gpa = gpa, .env = env };
-    const buf = try gpa.alloc(u8, 1 << 20);
+    const buf = try gpa.alloc(u8, max_line);
     defer gpa.free(buf);
     var r = Io.File.stdin().reader(env.io, buf);
-    while (r.interface.takeDelimiter('\n') catch return) |l| try s.handleLine(l);
+    try s.serve(&r.interface);
 }
 
 fn eql(x: []const u8, y: []const u8) bool {
@@ -103,4 +123,19 @@ test "initialize_the_list_a_call_and_lines_that_are_not_json" {
     out.clearRetainingCapacity();
     try s.handleLine("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/list\"}");
     try tt.expect(std.mem.indexOf(u8, out.items, "-32601") != null);
+}
+
+test "audit_a_line_longer_than_the_buffer_is_answered_and_serving_goes_on" {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(tt.allocator);
+    var s: Server = .{ .gpa = tt.allocator, .env = .{ .io = tt.io, .state = ".", .today = 20806 }, .captured = &out };
+    const pad: [200]u8 = @splat('x');
+    var buf: [64]u8 = undefined;
+    var r: std.testing.Reader = .init(&buf, &.{
+        .{ .buffer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"pad\":\"" ++ &pad ++ "\"}}\n" },
+        .{ .buffer = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n" },
+    });
+    try s.serve(&r.interface);
+    try tt.expect(std.mem.indexOf(u8, out.items, "-32600") != null);
+    try tt.expect(std.mem.indexOf(u8, out.items, "\"id\":2,\"result\":{}") != null);
 }

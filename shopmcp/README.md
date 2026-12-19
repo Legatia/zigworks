@@ -5,8 +5,8 @@ The agent writes down what a project needs, part by part, with the facts
 each part must have and the parts that must match (an antenna's
 connector and its radio's). It records offers it found on shops' pages.
 shopmcp then checks whether the parts work together and compares whole
-baskets as delivered: shipping once a seller, import VAT for goods from
-outside the EU priced without it, a flag where customs duty may apply.
+baskets as delivered: shipping once a seller, VAT for prices without it,
+a flag where customs duty may apply.
 It answers the cheapest basket, the fastest, and the one from the fewest
 sellers.
 
@@ -71,9 +71,11 @@ EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN, JPY, CAD, AUD,
 CNY.
 
 A basket's total is, for each seller: the goods (price × quantity,
-converted at the given rate and rounded half up), import VAT at 23% for
-goods from outside the EU whose price is without VAT (only for delivery
-to Poland; elsewhere the basket says it isn't added), and shipping once:
+converted at the given rate and rounded half up), VAT at 23% for a price
+without VAT, on the goods and on the seller's shipping: import VAT for
+goods from outside the EU, Polish VAT for a net price from a shop in the
+EU (only for delivery to Poland; elsewhere the seller's `vat_note` says
+it isn't added), and shipping once:
 the highest a seller's lines quote, or nothing when the seller's goods
 in the basket (converted, before import VAT) reach the lowest
 `free_shipping_over` any of its offers states; the seller's line says
@@ -83,11 +85,12 @@ duty is only flagged, when a
 seller outside the EU sends more than EUR 150 of goods (or when no EUR
 rate was given to check). Delivery is the slowest part's; `need_by` (or
 the project's `deadline`) marks a basket that would arrive late, and the
-cheapest prefers one on time.
+cheapest prefers one on time, then one whose timing isn't known
+(`on_time: unknown`), then a late one.
 
 Up to 50,000 combinations are tried one by one. Above that, each basket
-is picked need by need and the answer says so: a cheaper or faster set
-may exist.
+is picked need by need (by each offer's price × quantity, VAT and
+shipping) and the answer says so: a cheaper or faster set may exist.
 
 ## Guides
 
@@ -153,10 +156,14 @@ usage: shopmcp [--state DIR] [serve]          MCP on stdio (the default)
        shopmcp version
 ```
 
-Projects are kept in `DIR/projects/NAME.json`. `DIR` is `--state`, else
-`SHOPMCP_STATE`, else the folder shopmcp runs in. Each file is written
-whole (a new file, renamed over the old). `SHOPMCP_TODAY=YYYY-MM-DD`
-fixes today's date, for tests.
+Projects are kept in `DIR/projects/NAME.json` and guides in
+`DIR/guides/NAME.json`. `DIR` is `--state`, else `SHOPMCP_STATE`, else
+the folder shopmcp runs in. Each file is written whole (a new file,
+renamed over the old), and the tools that change a file take turns on
+`DIR/shop.lock`, so two agents adding offers at once both land.
+`SHOPMCP_TODAY=YYYY-MM-DD` fixes today's date, for tests; otherwise the
+date is read at each call. A request line is at most 2 MiB; a longer
+one is answered with an error and skipped.
 
 ## With harness
 

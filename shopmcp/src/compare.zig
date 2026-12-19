@@ -46,6 +46,15 @@ pub const Seller = struct {
     vat: u64 = 0,
     shipping: u64 = 0,
     outside_eu: bool = false,
+    /// Some of its prices are without VAT, delivered to Poland: VAT is
+    /// added to its shipping too.
+    net: bool = false,
+    /// Some of its prices are without VAT (any country).
+    net_any: bool = false,
+    /// The VAT on its shipping (in `vat` too).
+    shipping_vat: u64 = 0,
+    /// A sentence when VAT that is due isn't added; "" when not.
+    vat_note: []const u8 = "",
     /// The lowest order value above which the seller ships free, in the
     /// project's currency, with what the page said ("500.00 PLN").
     free_over: ?u64 = null,
@@ -66,6 +75,8 @@ pub const Basket = struct {
     days_unknown: bool,
     returns_days: ?u16,
     late: bool,
+    /// A day is needed by, and some part has no delivery time.
+    timing_unknown: bool = false,
     checks: []fit.Check,
     combo: u64,
 };
@@ -80,6 +91,8 @@ pub const Result = struct {
     excluded: []Excluded,
     combinations: u64,
     capped: bool,
+    /// Too many combinations to count (combinations is then the largest number).
+    overflow: bool = false,
     /// Combinations left out because their parts don't fit together.
     unfit: u64,
     cheapest: ?Basket,
@@ -114,8 +127,24 @@ fn toProject(p: *const project.Project, rates: []const Rate, minor: u64, c: [3]u
     return money.convert(minor, from, rateOf(rates, c).?, to);
 }
 
-fn partOf(a: Allocator, o: *const project.Offer) !fit.Part {
-    return .{ .need = o.need, .label = try std.fmt.allocPrint(a, "{s} ({s}, {s})", .{ o.id, o.seller, o.title }), .spec = o.spec };
+fn partOf(a: Allocator, p: *const project.Project, o: *const project.Offer) !fit.Part {
+    return .{ .need = o.need, .label = try std.fmt.allocPrint(a, "{s} ({s}, {s})", .{ o.id, o.seller, o.title }), .spec = o.spec, .qty = p.need(o.need).?.qty };
+}
+
+/// A price without VAT, delivered to Poland: VAT is added (Polish VAT on
+/// a net price from an EU shop, import VAT on goods from outside the EU,
+/// both 23%).
+fn addsVat(p: *const project.Project, o: *const project.Offer) bool {
+    return !o.vat_included and std.mem.eql(u8, &p.country, "PL");
+}
+
+/// What one offer costs for its need, alone: price × quantity and its
+/// shipping, with VAT where it is added (for picking need by need).
+fn offerCost(p: *const project.Project, in: Input, o: *const project.Offer) u64 {
+    const goods = toProject(p, in.rates, o.price *| p.need(o.need).?.qty, o.currency);
+    const ship = toProject(p, in.rates, o.shipping, o.currency);
+    const vat = if (addsVat(p, o)) money.percentOf(goods +| ship, import_vat_percent) else 0;
+    return goods +| ship +| vat;
 }
 
 pub fn run(a: Allocator, p: *const project.Project, in: Input) Error!Result {
@@ -137,7 +166,7 @@ pub fn run(a: Allocator, p: *const project.Project, in: Input) Error!Result {
                 try excluded.append(a, .{ .offer = o.id, .why = "out of stock" });
                 continue;
             };
-            const r = try fit.requires(a, n, try partOf(a, o));
+            const r = try fit.requires(a, n, try partOf(a, p, o));
             if (fit.worst(r) == .fail) {
                 var why: []const u8 = "";
                 for (r) |c| if (c.status == .fail) {
@@ -168,15 +197,19 @@ pub fn run(a: Allocator, p: *const project.Project, in: Input) Error!Result {
 
     var total: u64 = 1;
     var capped = false;
+    var overflow = false;
     for (cands.items) |c| {
         total = std.math.mul(u64, total, c.len) catch {
             capped = true;
+            overflow = true;
+            total = std.math.maxInt(u64);
             break;
         };
     }
     if (total > in.cap) capped = true;
     res.combinations = total;
     res.capped = capped;
+    res.overflow = overflow;
 
     const pick = try a.alloc(*const project.Offer, buy.items.len);
     if (!capped) {
@@ -219,8 +252,8 @@ pub fn run(a: Allocator, p: *const project.Project, in: Input) Error!Result {
 /// For a capped search: whether `o` is a better pick than `cur` for kind 0
 /// (cheapest), 1 (fastest) or 2 (fewest sellers: one already used).
 fn better(kind: usize, p: *const project.Project, in: Input, o: *const project.Offer, cur: *const project.Offer, used: []const []const u8) bool {
-    const oc = toProject(p, in.rates, o.price, o.currency) +| toProject(p, in.rates, o.shipping, o.currency);
-    const cc = toProject(p, in.rates, cur.price, cur.currency) +| toProject(p, in.rates, cur.shipping, cur.currency);
+    const oc = offerCost(p, in, o);
+    const cc = offerCost(p, in, cur);
     switch (kind) {
         1 => {
             const od = o.days_max orelse std.math.maxInt(u16);
@@ -249,7 +282,7 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
     for (p.have) |h| if (h.need.len > 0) try parts.append(a, .{ .need = h.need, .label = try std.fmt.allocPrint(a, "what you have ({s})", .{h.what}), .spec = h.spec });
     var checks: std.ArrayList(fit.Check) = .empty;
     for (pick) |o| {
-        const part = try partOf(a, o);
+        const part = try partOf(a, p, o);
         try parts.append(a, part);
         try checks.appendSlice(a, try fit.requires(a, p.need(o.need).?, part));
     }
@@ -264,7 +297,7 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         const qty = p.need(o.need).?.qty;
         const goods = toProject(p, in.rates, o.price *| qty, o.currency);
         const outside = !project.inEu(o.ships_from);
-        const vat = if (outside and !o.vat_included and std.mem.eql(u8, &p.country, "PL")) money.percentOf(goods, import_vat_percent) else 0;
+        const vat = if (addsVat(p, o)) money.percentOf(goods, import_vat_percent) else 0;
         lines[i] = .{ .offer = o, .goods = goods, .vat = vat };
         const ship = toProject(p, in.rates, o.shipping, o.currency);
         const s = for (sellers.items) |*x| {
@@ -289,6 +322,8 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
             }
         }
         if (outside) s.outside_eu = true;
+        if (addsVat(p, o)) s.net = true;
+        if (!o.vat_included) s.net_any = true;
         if (o.days_max) |mx| {
             b.days_max = @max(b.days_max orelse 0, mx);
             b.days_min = @max(b.days_min orelse 0, o.days_min.?);
@@ -303,6 +338,11 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
                 s.shipping_note = try std.fmt.allocPrint(a, "free above {s}", .{s.free_over_text});
             } else s.shipping_note = try std.fmt.allocPrint(a, "free above {s}; this order is under it", .{s.free_over_text});
         }
+        // VAT is due on the transport too (import VAT on goods and transport)
+        if (s.net) {
+            s.shipping_vat = money.percentOf(s.shipping, import_vat_percent);
+            s.vat +|= s.shipping_vat;
+        }
         b.total +|= s.goods +| s.vat +| s.shipping;
         if (!s.outside_eu) continue;
         const eur_cents: ?u64 = if (std.mem.eql(u8, &p.currency, "EUR"))
@@ -316,13 +356,19 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         } else s.customs = "customs duty may apply above EUR 150 of goods from outside the EU; no EUR rate was given to check";
     }
     if (!std.mem.eql(u8, &p.country, "PL")) {
-        for (sellers.items) |*s| if (s.outside_eu and s.customs.len == 0) {
-            s.customs = "import VAT isn't added: shopmcp knows Poland's rate only";
-        };
+        for (sellers.items) |*s| {
+            if (s.outside_eu)
+                s.vat_note = "import VAT isn't added: shopmcp knows Poland's rate only"
+            else if (s.net_any)
+                s.vat_note = "VAT isn't added to its prices without VAT: shopmcp knows Poland's rate only";
+        }
     }
     b.sellers = sellers.items;
     if (in.need_by) |nb| if (in.today) |td| {
-        if (b.days_unknown) b.late = false else if (b.days_max) |mx| b.late = td + mx > nb;
+        if (b.days_unknown) {
+            b.late = false;
+            b.timing_unknown = true;
+        } else if (b.days_max) |mx| b.late = td + mx > nb;
     };
     return b;
 }
@@ -337,8 +383,13 @@ fn slowest(b: Basket) u32 {
     return if (b.days_unknown) std.math.maxInt(u32) else b.days_max orelse 0;
 }
 
+/// On time first, then a basket whose timing isn't known, then late.
+fn timing(b: Basket) u2 {
+    return if (b.late) 2 else if (b.timing_unknown) 1 else 0;
+}
+
 fn lessCheap(x: Basket, y: Basket) bool {
-    if (x.late != y.late) return !x.late;
+    if (timing(x) != timing(y)) return timing(x) < timing(y);
     if (x.total != y.total) return x.total < y.total;
     return x.combo < y.combo;
 }
@@ -543,4 +594,78 @@ test "need_by_marks_a_late_basket_and_the_cheapest_prefers_one_on_time" {
     try t.expect(!r.cheapest.?.late);
     const loose = try run(fx.a(), &fx.p, .{ .today = today, .need_by = today + 30 });
     try t.expectEqualStrings("o1", try ids(fx.a(), loose.cheapest.?));
+}
+
+test "audit_net_prices_get_vat_import_vat_covers_shipping_and_the_capped_pick_counts_qty" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan(
+        \\{"name":"p","purpose":"x","needs":[{"id":"part","what":"part","qty":10}]}
+    );
+    // a Polish shop's net price: 10 × 100 + 23% VAT = 1230.00
+    try fx.offer("{\"need\":\"part\",\"seller\":\"Net\",\"domain\":\"net.example\",\"title\":\"part\",\"url\":\"https://net.example/p\",\"price\":\"100\",\"currency\":\"PLN\",\"vat_included\":false,\"shipping\":\"0\",\"ships_from\":\"PL\"}");
+    const r = try run(fx.a(), &fx.p, .{});
+    try t.expectEqual(@as(u64, 123000), r.cheapest.?.total);
+
+    var fy: Fx = .{ .arena = .init(t.allocator) };
+    defer fy.arena.deinit();
+    try fy.plan(
+        \\{"name":"p","purpose":"x","needs":[{"id":"part","what":"part"}]}
+    );
+    // from China without VAT: VAT on goods and transport, (200 + 40) × 1.23 = 295.20
+    try fy.offer("{\"need\":\"part\",\"seller\":\"Far\",\"domain\":\"far.example\",\"title\":\"part\",\"url\":\"https://far.example/p\",\"price\":\"200\",\"currency\":\"PLN\",\"vat_included\":false,\"shipping\":\"40\",\"ships_from\":\"CN\"}");
+    const r2 = try run(fy.a(), &fy.p, .{});
+    try t.expectEqual(@as(u64, 29520), r2.cheapest.?.total);
+
+    var fz: Fx = .{ .arena = .init(t.allocator) };
+    defer fz.arena.deinit();
+    try fz.plan(
+        \\{"name":"p","purpose":"x","needs":[{"id":"part","what":"part","qty":10}]}
+    );
+    // A: 10 × 10 + 20 shipping = 120; B: 10 × 13, free = 130. Capped, the pick must still be A.
+    try fz.offer("{\"need\":\"part\",\"seller\":\"A\",\"domain\":\"a.example\",\"title\":\"part\",\"url\":\"https://a.example/p\",\"price\":\"10\",\"currency\":\"PLN\",\"shipping\":\"20\",\"ships_from\":\"PL\"}");
+    try fz.offer("{\"need\":\"part\",\"seller\":\"B\",\"domain\":\"b.example\",\"title\":\"part\",\"url\":\"https://b.example/p\",\"price\":\"13\",\"currency\":\"PLN\",\"shipping\":\"0\",\"ships_from\":\"PL\"}");
+    const r3 = try run(fz.a(), &fz.p, .{ .cap = 0 });
+    try t.expect(r3.capped);
+    try t.expectEqual(@as(u64, 12000), r3.cheapest.?.total);
+}
+
+test "audit_unknown_delivery_after_on_time_the_vat_note_stays_and_an_overflowing_count_says_so" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan(
+        \\{"name":"p","purpose":"x","needs":[{"id":"part","what":"part"}]}
+    );
+    try fx.offer("{\"need\":\"part\",\"seller\":\"Cheap\",\"domain\":\"cheap.example\",\"title\":\"part\",\"url\":\"https://cheap.example/p\",\"price\":\"10\",\"currency\":\"PLN\",\"shipping\":\"0\",\"ships_from\":\"PL\"}");
+    try fx.offer("{\"need\":\"part\",\"seller\":\"Sure\",\"domain\":\"sure.example\",\"title\":\"part\",\"url\":\"https://sure.example/p\",\"price\":\"20\",\"currency\":\"PLN\",\"shipping\":\"0\",\"ships_from\":\"PL\",\"delivery_days\":{\"min\":1,\"max\":2}}");
+    const r = try run(fx.a(), &fx.p, .{ .today = 100, .need_by = 105 });
+    try t.expectEqualStrings("o2", r.cheapest.?.lines[0].offer.id);
+    try t.expect(r.cheapest.?.timing_unknown == false);
+
+    var fy: Fx = .{ .arena = .init(t.allocator) };
+    defer fy.arena.deinit();
+    try fy.plan(
+        \\{"name":"p","purpose":"x","country":"DE","currency":"EUR","needs":[{"id":"part","what":"part"}]}
+    );
+    try fy.offer("{\"need\":\"part\",\"seller\":\"Far\",\"domain\":\"far.example\",\"title\":\"part\",\"url\":\"https://far.example/p\",\"price\":\"200\",\"currency\":\"EUR\",\"vat_included\":false,\"shipping\":\"0\",\"ships_from\":\"CN\"}");
+    const r2 = try run(fy.a(), &fy.p, .{});
+    try t.expect(std.mem.indexOf(u8, r2.cheapest.?.sellers[0].customs, "customs duty") != null);
+    try t.expect(std.mem.indexOf(u8, r2.cheapest.?.sellers[0].vat_note, "import VAT isn't added") != null);
+
+    var fz: Fx = .{ .arena = .init(t.allocator) };
+    defer fz.arena.deinit();
+    var plan_json: std.ArrayList(u8) = .empty;
+    try plan_json.appendSlice(fz.a(), "{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[");
+    for (0..20) |i| {
+        if (i > 0) try plan_json.append(fz.a(), ',');
+        try plan_json.print(fz.a(), "{{\"id\":\"n{d}\",\"what\":\"n\"}}", .{i});
+    }
+    try plan_json.appendSlice(fz.a(), "]}");
+    try fz.plan(plan_json.items);
+    for (0..20) |i| for (0..25) |k| {
+        try fz.offer(try std.fmt.allocPrint(fz.a(), "{{\"need\":\"n{d}\",\"seller\":\"S{d}\",\"domain\":\"s{d}.example\",\"title\":\"x\",\"url\":\"https://s{d}.example/x\",\"price\":\"1\",\"currency\":\"PLN\",\"shipping\":\"0\",\"ships_from\":\"PL\"}}", .{ i, k, k, k }));
+    };
+    const r3 = try run(fz.a(), &fz.p, .{});
+    try t.expect(r3.capped and r3.overflow);
+    try t.expectEqual(std.math.maxInt(u64), r3.combinations);
 }
