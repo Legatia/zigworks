@@ -13,3 +13,6 @@ zig-out/
 
 # the new Alfie portrait pack: not committed until its images' terms are checked
 alfie-avatar/
+
+# crash logs that Git for Windows tools write next to themselves
+*.stackdump
