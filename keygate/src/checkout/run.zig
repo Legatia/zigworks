@@ -397,6 +397,44 @@ fn newProfile(a: Allocator, io: Io, cfg: *const Config) ![]const u8 {
     return dir;
 }
 
+/// Where the open window's profile folder is noted, beside the log:
+/// a keygate killed with its window open leaves its profile (the shop's
+/// cookies among it), and the next checkout removes it from this note.
+const profile_note = "checkout-profile-path";
+
+/// Notes `profile` as the open window's, owner-only. A note that can't be
+/// written leaves only what a killed keygate would have left before.
+fn noteProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) void {
+    const path = stateFile(a, log_path, profile_note) catch return;
+    Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = profile, .flags = .{ .permissions = if (is_windows) .default_file else .fromMode(0o600) } }) catch {};
+}
+
+fn forgetProfile(io: Io, a: Allocator, log_path: []const u8) void {
+    const path = stateFile(a, log_path, profile_note) catch return;
+    Io.Dir.cwd().deleteFile(io, path) catch {};
+}
+
+/// Whether `name` is one `newProfile` gives: keygate-checkout- and 16
+/// lowercase hex digits.
+fn profileName(name: []const u8) bool {
+    const prefix = "keygate-checkout-";
+    if (name.len != prefix.len + 16 or !std.mem.startsWith(u8, name, prefix)) return false;
+    for (name[prefix.len..]) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
+    return true;
+}
+
+/// Removes the profile folder a killed keygate's note names, when the
+/// note names one of keygate's (an absolute path to a folder named as
+/// `newProfile` names them), then the note. Called with checkout-open
+/// held, so no window of this wallet is open.
+fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) void {
+    const path = stateFile(a, log_path, profile_note) catch return;
+    var b: [4096]u8 = undefined;
+    const left = Io.Dir.cwd().readFile(io, path, &b) catch return;
+    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch {};
+    Io.Dir.cwd().deleteFile(io, path) catch {};
+}
+
 /// A new, empty profile at `dir` (whatever was there is removed) with
 /// keygate's preferences.
 pub fn prepareProfile(io: Io, a: Allocator, dir: []const u8) !void {
@@ -577,6 +615,8 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         open_held = (claimOpen(ctx.io, open_path) catch |e|
             return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}))) orelse
             return refuse(a, ctx, k, "a checkout window is already open");
+        // no window of this wallet is open: one a killed keygate left goes
+        removeLeftProfile(ctx.io, a, ctx.log_path);
     }
     const plan: Plan = .{
         .card = k.card,
@@ -592,7 +632,11 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     const profile = newProfile(a, ctx.io, &cfg) catch |e|
         return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: its profile folder could not be made ({s})", .{@errorName(e)}));
     var profile_left = true;
-    defer if (profile_left and !cfg.keep_profile) Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
+    if (!cfg.keep_profile) noteProfile(ctx.io, a, ctx.log_path, profile);
+    defer if (profile_left and !cfg.keep_profile) {
+        Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
+        forgetProfile(ctx.io, a, ctx.log_path);
+    };
     const s = cdp.Session.open(ctx.gpa, ctx.io, chrome, profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
         return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
     var session_open = true;
@@ -611,7 +655,10 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     session_open = false;
     s.close();
     profile_left = false;
-    if (!cfg.keep_profile) Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
+    if (!cfg.keep_profile) {
+        Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
+        forgetProfile(ctx.io, a, ctx.log_path);
+    }
     finish(ctx, k, open_path, &open_held, &out, t0);
     return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
 }
@@ -1620,6 +1667,34 @@ test "checkout-open: a window is open only while a keygate holds its lock, whate
     try tt.expectEqual(null, try openPid(tt.io, fx.a(), fx.ctx.log_path));
 }
 
+test "a profile left by a keygate killed with its window open is removed by the next checkout, nothing else" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const chrome = try fx.standIn();
+    const c = try shopCard(fx.a(), 10000, 100000);
+    // the killed keygate's profile, with the shop's cookies in it, and its note
+    try fx.dir.dir.createDirPath(tt.io, "tmp/keygate-checkout-0123456789abcdef/Default");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "tmp/keygate-checkout-0123456789abcdef/Default/Cookies", .data = "a shop session" });
+    try fx.dir.dir.createDirPath(tt.io, "tmp/photos");
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const note = "state/checkout-profile-path";
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = note, .data = try std.fs.path.join(fx.a(), &.{ fx.tmp(), "keygate-checkout-0123456789abcdef" }) });
+    const ans = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try expectIn(try whyOf(fx.a(), ans), "could not be opened");
+    try tt.expect(!fx.has("tmp/keygate-checkout-0123456789abcdef"));
+    try tt.expect(!fx.has(note));
+    try tt.expect(fx.has("tmp/photos"));
+    // a note naming a folder that isn't a window's profile: the folder is kept
+    for ([_][]const u8{ "photos", "keygate-checkout-0123", "keygate-checkout-0123456789ABCDEF", "keygate-checkout-0123456789abcdef/.." }) |name| {
+        try fx.dir.dir.writeFile(tt.io, .{ .sub_path = note, .data = try std.fs.path.join(fx.a(), &.{ fx.tmp(), name }) });
+        _ = try checkout(fx.a(), fx.cfg(&.{c}, .{ .path = chrome }, false), try req(fx.a(), "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+        try tt.expect(fx.has("tmp/photos"));
+        try tt.expect(!fx.has(note));
+    }
+    try tt.expect(fx.has("tmp"));
+}
 
 test "checkout-open: keygate holds its lock while the window is open, with its process id in the file" {
     var fx: Fx = undefined;

@@ -421,7 +421,9 @@ What it does:
    `/usr/bin/chromium-browser`, `/opt/google/chrome/chrome`,
    `/snap/bin/chromium`; Windows: Chrome, Chromium or Edge under Program
    Files). The profile is deleted when the window
-   closes. It sets the shop's cookies in the window's context.
+   closes; if keygate is killed first, the next checkout deletes it (its
+   path is noted in `checkout-profile-path` beside the log). It sets the
+   shop's cookies in the window's context.
 3. Logs `opened` once Chrome has started. Every opened checkout counts
    toward `per_month`, whatever its outcome: you may press Pay and close
    the window before keygate sees the page change. A Chrome that doesn't

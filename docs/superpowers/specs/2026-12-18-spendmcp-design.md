@@ -376,7 +376,9 @@ Where this section and the text above disagree, this section holds.
   that doesn't start is logged `refused` and not counted toward
   `per_month`.
 - **The window's profile.** A new folder in the system's temporary
-  folder, deleted after the window. The shop's pages run in a browser
+  folder, deleted after the window; one a killed keygate left is deleted
+  by the next checkout, from `checkout-profile-path` beside the log
+  (only a folder named `keygate-checkout-` and 16 hex digits). The shop's pages run in a browser
   context made with `Target.createBrowserContext` (in memory, like a
   private window's): the shop's cookies are set in it, Chrome's first
   page (default context, on disk) is closed, and the context is disposed
