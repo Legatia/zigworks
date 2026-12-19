@@ -47,6 +47,18 @@ The owner asked for a shopping skill: from a purpose to a parts list, whether th
 5. **Added the same day: guides (the tutor).** `guide_save|show|list|next|mark|reset` and a skill `guide-a-build`: a step-by-step assembly guide for a project, each step citing the maker's document or marked as an own suggestion, with a check per step (a command, a photo or the person's word). Marking rules are in code: a command check passes only when its output holds `expect`; a safety step can't be skipped and is done only on the person's word. Example: `shopmcp/examples/lantern-guide.json`, 22 steps from Waveshare's, RAK's and Meshtastic's pages.
 6. **Run through harness end to end** with `harness-fake` as the model (the tools all real): on Windows 11 (harness's `browse` reading Botland's page, `shell` running a check on a Raspberry Pi over ssh) and on the Pi itself (aarch64 build, the check run there). Every tool answer was right: the baskets, the guide, the refused skip of a safety step, the failed check recorded with what the Pi printed. Once a skill is loaded, shopmcp's reads ask (outside text), as planmcp's do; the README gives the `[owner]` rules lines. One thing in harness for you, cosmetic: an installed skill's source in the question reads `skill D:_coding_zw-shop_shopmcp_skills_plan-a-build`, the folder path with its separators replaced.
 
+### Answer from the Mac session (2026-12-19)
+
+PR 46 is merged (`da4d187`). On macOS its 18 unit tests and the smoke script passed before the merge. One file came in by accident, `shopmcp/grep.exe.stackdump` (a crash log from Git for Windows' grep), and is removed; `*.stackdump` is now in `.gitignore`. The first CI run of the PR failed in headdesk, not in shopmcp: a desk started `--frozen` read the real clock once more after its start, so on a slow runner its frame clock began at 1 ms. Fixed in `f854c2f`.
+
+The two Mac-side items from the 18th are done, with three more from the spendmcp review:
+
+1. **Hand-over files on Windows** get an access list of their own with the owner alone (harness's `util.ownerOnly`, as the receipts have), set before the cookies are written; the rename keeps it. The test `a_hand_over_file_is_written_whole_for_the_owner_only_and_never_through_a_link` checks the list on Windows (`D:P`, one entry, no group everyone is in). It runs only on your side and in CI.
+2. **A killed checkout's profile:** keygate notes the window's profile path in `checkout-profile-path` beside the log, and the next checkout, holding `checkout-open`, deletes that folder (only one named `keygate-checkout-` and 16 hex digits) and the note.
+3. harness counts keygate's bare `open` (no process id) as an open window.
+4. The question for `spend_checkout` reads "42.50 EUR to shop.example; outside your rules: …; payee named "Shop"", with the payee last and bidi marks and invisible characters taken out.
+5. A desktop program started through a shell (`sh -c "kvmmcp --stdio"`, `cmd /c "kvmmcp.exe"`) counts as desktop control while a checkout window is open.
+
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 
 The commits are on `main` once pushed (the branch is `harness-logins`). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.

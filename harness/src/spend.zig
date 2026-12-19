@@ -293,7 +293,8 @@ pub fn cookiesFor(gpa: Allocator, all: jv.Value, domain: []const u8) !Kept {
 }
 
 /// Writes `json` as spendmcp's hand-over file for request `id`:
-/// `DIR/handover/ID.json`, readable by the owner only (0600), whole or not
+/// `DIR/handover/ID.json`, readable by the owner only (0600; on Windows an
+/// access list with the owner alone), whole or not
 /// at all (a file of its own, then renamed). Never through a link: a
 /// `handover` that is one is refused, and the file's own name is
 /// replaced, not followed.
@@ -320,6 +321,12 @@ pub fn writeHandover(io: Io, a: Allocator, dir: []const u8, id: []const u8, json
     {
         var f = try h.createFile(io, tmp_name, .{ .exclusive = true, .permissions = if (is_windows) .default_file else .fromMode(0o600) });
         defer f.close(io);
+        // Windows: the owner's alone before the cookies go in (the rename
+        // keeps it)
+        util.ownerOnly(f, try std.fs.path.join(a, &.{ dir, "handover", tmp_name })) catch |e| {
+            h.deleteFile(io, tmp_name) catch {};
+            return e;
+        };
         f.writeStreamingAll(io, json) catch |e| {
             h.deleteFile(io, tmp_name) catch {};
             return e;
@@ -553,6 +560,15 @@ test "a_hand_over_file_is_written_whole_for_the_owner_only_and_never_through_a_l
         try tmp.dir.symLink(t.io, try std.fs.path.join(a, &.{ root, "other", "elsewhere-dir" }), "other/state/handover", .{});
         try t.expectError(error.HandoverNotAFolder, writeHandover(t.io, a, try std.fs.path.join(a, &.{ root, "other", "state" }), "r0a1b2c3d", "[]"));
         try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "other/elsewhere-dir/r0a1b2c3d.json", .{}));
+    } else {
+        // Windows: an access list of the file's own, one entry, the owner's
+        // (see util's an_owner_only_file_has_one_entry_of_its_own_windows)
+        const text = try util.accessListText(a, try std.fs.path.join(a, &.{ dir, "handover", "r0a1b2c3d.json" }));
+        errdefer std.debug.print("access list: {s}\n", .{text});
+        try t.expect(std.mem.startsWith(u8, text, "D:P"));
+        try t.expectEqual(1, std.mem.count(u8, text, "("));
+        try t.expect(std.mem.indexOf(u8, text, "(A;;FA;;;") != null);
+        for ([_][]const u8{ ";;;WD)", ";;;AU)", ";;;BU)", ";;;IU)", ";;;AC)" }) |wide| try t.expect(std.mem.indexOf(u8, text, wide) == null);
     }
     // not an id, or too much
     try t.expectError(error.BadId, writeHandover(t.io, a, dir, "../x", "[]"));
