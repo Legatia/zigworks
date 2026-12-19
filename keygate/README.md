@@ -418,9 +418,12 @@ What it does:
    `[checkout] chrome` if set, else Google Chrome or Chromium where they
    install (macOS: `/Applications`; Linux: `/usr/bin/google-chrome`,
    `/usr/bin/google-chrome-stable`, `/usr/bin/chromium`,
-   `/usr/bin/chromium-browser`, `/opt/google/chrome/chrome`,
-   `/snap/bin/chromium`; Windows: Chrome, Chromium or Edge under Program
-   Files). The profile is deleted when the window
+   `/usr/bin/chromium-browser`, `/opt/google/chrome/chrome`; Windows:
+   Chrome, Chromium or Edge under Program Files). A Chromium that runs as
+   a snap is passed over (it has a /tmp of its own, where the window's
+   profile isn't); with only that one, the checkout is refused and says
+   why. Core dumps are off while keygate holds the card. The profile is
+   deleted when the window
    closes; if keygate is killed first, the next checkout deletes it (its
    path is noted in `checkout-profile-path` beside the log). It sets the
    shop's cookies in the window's context.

@@ -578,7 +578,11 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     const chrome: []const u8 = switch (cfg.chrome) {
         .path => |p| p,
         .missing => return refuse(a, ctx, k, "no Chrome or Chromium was found"),
-        .find => |configured| (browser.find(a, ctx.io, cfg.env, configured) catch null) orelse return refuse(a, ctx, k, "no Chrome or Chromium was found"),
+        .find => |configured| blk: {
+            var snap = false;
+            break :blk (browser.find(a, ctx.io, cfg.env, configured, &snap) catch null) orelse
+                return refuse(a, ctx, k, if (snap) browser.snap_refusal else "no Chrome or Chromium was found");
+        },
     };
 
     // the card's rules
@@ -2030,7 +2034,8 @@ const Live = struct {
         l.keep_profile = false;
         try l.fx.init();
         errdefer l.fx.deinit();
-        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env, null)) orelse return error.SkipZigTest;
+        var snap = false;
+        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env, null, &snap)) orelse return error.SkipZigTest;
         l.shop = try testpage.Server.start(tt.allocator, tt.io);
     }
 
