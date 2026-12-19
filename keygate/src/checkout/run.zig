@@ -419,6 +419,13 @@ fn forgetProfile(io: Io, a: Allocator, log_path: []const u8) void {
     Io.Dir.cwd().deleteFile(io, path) catch {};
 }
 
+/// Removes the window's profile folder, then its note; a folder that
+/// could not be removed stays noted, for the next checkout to remove.
+fn dropProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) void {
+    Io.Dir.cwd().deleteTree(io, profile) catch return;
+    forgetProfile(io, a, log_path);
+}
+
 /// Whether `name` is one `newProfile` gives: keygate-checkout- and 16
 /// lowercase hex digits.
 fn profileName(name: []const u8) bool {
@@ -436,7 +443,8 @@ fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) void {
     const path = stateFile(a, log_path, profile_note) catch return;
     var b: [4096]u8 = undefined;
     const left = Io.Dir.cwd().readFile(io, path, &b) catch return;
-    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch {};
+    // one that can't be removed now stays noted, for the next checkout
+    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch return;
     Io.Dir.cwd().deleteFile(io, path) catch {};
 }
 
@@ -640,10 +648,7 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: its profile folder could not be made ({s})", .{@errorName(e)}));
     var profile_left = true;
     if (!cfg.keep_profile) noteProfile(ctx.io, a, ctx.log_path, profile);
-    defer if (profile_left and !cfg.keep_profile) {
-        Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
-        forgetProfile(ctx.io, a, ctx.log_path);
-    };
+    defer if (profile_left and !cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     const s = cdp.Session.open(ctx.gpa, ctx.io, chrome, profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
         return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
     var session_open = true;
@@ -662,10 +667,7 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     session_open = false;
     s.close();
     profile_left = false;
-    if (!cfg.keep_profile) {
-        Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
-        forgetProfile(ctx.io, a, ctx.log_path);
-    }
+    if (!cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     finish(ctx, k, open_path, &open_held, &out, t0);
     return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
 }
@@ -1627,6 +1629,49 @@ test "per_month: an opened line glued to one cut short still counts; one that ca
     const bad = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":42}}\n", .{now});
     try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = bad });
     try tt.expectError(error.LogUnreadable, monthTotal(fx.ctx, "shop", eur));
+}
+
+test "a profile that could not be removed stays noted, for the next checkout to remove" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    // a folder whose files can't be removed: one inside it is read-only
+    // (not to root, who can remove it anyway)
+    if (is_windows) return error.SkipZigTest;
+    const root = try fx.dir.dir.realPathFileAlloc(tt.io, ".", a);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    try fx.dir.dir.createDirPath(tt.io, "keygate-checkout-0123456789abcdef/Default");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "keygate-checkout-0123456789abcdef/Default/Cookies", .data = "x" });
+    const ro = struct {
+        fn set(dir: Io.Dir, mode: u32) !void {
+            var d = try dir.openDir(tt.io, "keygate-checkout-0123456789abcdef/Default", .{ .iterate = true });
+            defer d.close(tt.io);
+            try d.setPermissions(tt.io, .fromMode(mode));
+        }
+    };
+    try ro.set(fx.dir.dir, 0o500);
+    defer ro.set(fx.dir.dir, 0o700) catch {};
+    const profile = try std.fs.path.join(a, &.{ root, "keygate-checkout-0123456789abcdef" });
+    noteProfile(tt.io, a, fx.ctx.log_path, profile);
+    try tt.expect(fx.has("state/" ++ profile_note));
+    dropProfile(tt.io, a, fx.ctx.log_path, profile);
+    if (!fx.has("keygate-checkout-0123456789abcdef/Default/Cookies")) return error.SkipZigTest;
+    try tt.expect(fx.has("state/" ++ profile_note));
+    removeLeftProfile(tt.io, a, fx.ctx.log_path);
+    try tt.expect(fx.has("state/" ++ profile_note));
+    // once it can be removed, it is, and the note goes
+    try ro.set(fx.dir.dir, 0o700);
+    removeLeftProfile(tt.io, a, fx.ctx.log_path);
+    try tt.expect(!fx.has("keygate-checkout-0123456789abcdef"));
+    try tt.expect(!fx.has("state/" ++ profile_note));
+    // and dropProfile forgets one it removed
+    try fx.dir.dir.createDirPath(tt.io, "keygate-checkout-0123456789abcdef/Default");
+    const gone = profile;
+    noteProfile(tt.io, a, fx.ctx.log_path, gone);
+    dropProfile(tt.io, a, fx.ctx.log_path, gone);
+    try tt.expect(!fx.has("keygate-checkout-0123456789abcdef"));
+    try tt.expect(!fx.has("state/" ++ profile_note));
 }
 
 test "the month's limit: two checkouts opened, a third over it is refused" {
