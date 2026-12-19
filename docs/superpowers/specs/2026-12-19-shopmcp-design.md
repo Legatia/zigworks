@@ -124,3 +124,79 @@ Unit tests (money, validation, fit, compare, the tools, the server) and
 `scripts/smoke.sh` over MCP with three made-up shops, on Windows 11 and
 Linux (WSL). Not run: macOS (CI's servers group runs it), a real shop's
 page, a real agent running the skill.
+
+## Guides (added 2026-12-19, later)
+
+The owner asked for a butler that helps someone put together a set of
+electronics they bought, step by step. shopmcp already knows the
+project's parts, links, pins and power, so the guides live there too:
+`guides/NAME.json` in the state folder, optionally tied to a project.
+
+- **Steps**: id, title, do, why, `safety` (the hazard), `source` (an
+  https address of the maker's document, or "own suggestion") and a
+  check (`command` with `expect`, `photo` with `see`, or `owner`). At
+  most 60 steps; strict validation as for offers.
+- **A safety step's check must be `owner`** (decided here: the brief
+  let any check sit on a safety step, but a safety step is done only on
+  the person's word, which a command's output can't give, so the two
+  would contradict). Saved otherwise, the guide is refused.
+- **Marking rules in code** (`guide.mark`): a command check is done only
+  with `command_output` holding `expect` (case-sensitive; any non-empty
+  output when there is none), otherwise it is recorded as failed and the
+  answer says the check didn't pass. A safety step can't be skipped and
+  is done only with `owner_said`. A photo check takes `photo` or
+  `owner_said`; an owner check takes `owner_said` or `photo`. A refused
+  mark records nothing. The last five failures are kept, their text cut
+  at 400 bytes; evidence at 2000; control characters become spaces.
+- **Progress across saves**: a step whose id and `do` are unchanged keeps
+  its progress; any other starts again.
+- **The safety note**: a guide tied to a project with a power or lithium
+  part (a power budget, or a need or thing it has whose words name a
+  battery, cell, 18650, UPS, charger, power supply or mains) and no step
+  with a safety line saves, and the answer says so.
+- **No expect without a source.** An empty `expect` passes on any output,
+  an error message too; shopmcp can't see exit codes (the agent passes
+  only the output). The skill tells the agent to read such output and
+  mark an error as failed.
+
+### The example guide
+
+`shopmcp/examples/lantern-guide.json`, 22 steps, 7 of them safety steps.
+Read on 2026-12-19:
+
+- Waveshare's wiki, SIM7600G-H 4G HAT (B)
+  (https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)): the SIM and
+  earphone go in with the HAT powered off; the LTE antenna is connected
+  before power-on; on boards other than the Pi Zero the HAT connects by
+  micro USB; PWR on and NET flashing; minicom on /dev/ttyUSB2 at 115200;
+  AT+CPIN? and AT+CSQ in its troubleshooting. `expect` "ttyUSB2" for
+  `ls /dev/ttyUSB*` comes from that page. The page gives no USB ID, so
+  `lsusb` isn't a step.
+- Waveshare's wiki, UPS HAT (https://www.waveshare.com/wiki/UPS_HAT),
+  matched to the 18306 by its description (two 18650 cells, 5 V 2.5 A,
+  8.4 V 2 A charger); the product number isn't on the page: the safety
+  cautions (polarity, no mixing old and new or different brands, the
+  WARNING LEDs for a reversed cell, only the charger provided, charge
+  once before first use), I2C on with raspi-config, the INA219.py demo
+  and the sign of its current. The page doesn't give the INA219's I2C
+  address, so `i2cdetect -y 1` has no `expect`.
+- RAK's RAK4631 installation guide
+  (https://docs.rakwireless.com/product-categories/wisblock/rak4631/installation-guide/):
+  never power the module without an antenna on the IPEX connector.
+  RAK's Meshtastic setup page for the RAK4631: the device connects
+  through USB. RAK's starter-kit pages answered 404 at the addresses
+  tried.
+- Meshtastic's CLI pages (https://meshtastic.org/docs/software/python/cli/
+  and its installation page): `pip3 install --upgrade "meshtastic[cli]"`,
+  pipx when pip refuses, `meshtastic --info` finding the port itself.
+  Meshtastic's LoRa page: the region is unset by default and the node
+  doesn't transmit until it is set; EU_868 is one of the regions; the
+  `--set lora.region` form comes from its example.
+- Own suggestions (4 steps): power off before fitting boards,
+  `i2cdetect -y 1`, `mmcli -L`, and `arecord -l && aplay -l` for the
+  speakerphone. None of their outputs is in a maker's document, so none
+  has an `expect`.
+
+Not verified: no step has been done on real hardware; the parts' real
+behaviour (the NET light, the ports, the region in `--info`'s output)
+was not seen.

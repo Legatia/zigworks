@@ -89,6 +89,50 @@ Up to 50,000 combinations are tried one by one. Above that, each basket
 is picked need by need and the answer says so: a cheaper or faster set
 may exist.
 
+## Guides
+
+A guide takes a person through putting the parts together, one step at
+a time, optionally for a project. Each step has what to do, why, a
+`safety` line when it guards against a hazard, its `source` (the https
+address of the maker's document, or "own suggestion"), and a check:
+
+- `command`: a command for the agent to run on the machine the parts are
+  on (shopmcp runs nothing), with `expect`, text its output must contain
+  (case-sensitive), or none;
+- `photo`: what a photo should show;
+- `owner`: what the person confirms.
+
+| Tool | What it does | Reads only |
+|---|---|---|
+| `guide_save` | Saves a guide (`name`, `project`, `title`, `level` short or explain, `steps`, at most 60). Saving again keeps the progress of steps whose id and `do` are unchanged, and starts the others again. A guide for a project with a power or lithium part and no safety step saves, with a note saying so. | no |
+| `guide_show` | The guide with every step's progress. | yes |
+| `guide_list` | The guides, and how many steps of each are done. | yes |
+| `guide_next` | The first step not done, with its check, its failed attempts, and "n of m done"; when all are done, it says so. | yes |
+| `guide_mark` | Marks a step done, failed or skipped, with evidence (`command_output`, `owner_said` or `photo`, and its text). | no |
+| `guide_reset` | Starts a step again, or the whole guide. | no |
+
+The rules are in code:
+
+- a command check is done only with `command_output` evidence holding
+  `expect` (any output when there is none); anything else is recorded as
+  a failed attempt, and the answer says the check didn't pass;
+- a step with a `safety` line can't be skipped, its check is the
+  person's word, and it is done only with `owner_said` evidence;
+- a photo check takes `photo` evidence (the agent's description of the
+  picture) or `owner_said`;
+- the last five failed attempts are kept for troubleshooting;
+- evidence and notes are data: control characters become spaces, and
+  they are cut at 2000 bytes (400 in the failure history).
+
+A check with no `expect` passes on any output, an error message too: the
+skill tells the agent to read the output and mark an error as failed.
+
+`examples/lantern-guide.json` is an example guide for the lantern parts
+(Waveshare's SIM7600G-H 4G HAT (B) and UPS HAT with two 18650 cells,
+RAK's WisBlock Meshtastic kit over USB, a USB speakerphone) on a
+Raspberry Pi 4, with each step's source from Waveshare's wiki, RAK's
+documentation or Meshtastic's, or marked own suggestion.
+
 ## Quick start
 
 ```
@@ -131,8 +175,14 @@ watch; the three that write ask as any write does. harness runs it in
 **Do not set `own = yes` for shopmcp.** The offers in its answers are
 copied from shops' pages: other people's text.
 
-The skill: `harness skill add /path/to/shopmcp/skills` installs
-`plan-a-build`. It asks what the build is for, writes the needs, looks
+The skills: `harness skill add /path/to/shopmcp/skills` installs
+`plan-a-build` and `guide-a-build`. `guide-a-build` starts from the
+project (or what the person has, or a photo), reads the makers'
+documents before writing a step, puts the safety steps first, writes no
+steps for mains wiring or for charging or repairing lithium cells, and
+then goes one step at a time: the agent runs each command check with
+`shell` (the gate asks) on the machine the parts are on, and marks it
+with the output. `plan-a-build` It asks what the build is for, writes the needs, looks
 for offers on Polish shops' pages first (a comparison site for the
 range, then the shops), records them, gets exchange rates from the
 Polish central bank's table A, checks the fit, compares the baskets and

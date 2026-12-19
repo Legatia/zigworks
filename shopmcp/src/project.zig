@@ -111,7 +111,7 @@ pub const Project = struct {
 /// Why a value was refused: the sentence a tool answers with.
 pub const Diag = struct { what: []const u8 = "" };
 
-fn bad(d: *Diag, a: Allocator, comptime f: []const u8, args: anytype) error{ Bad, OutOfMemory } {
+pub fn bad(d: *Diag, a: Allocator, comptime f: []const u8, args: anytype) error{ Bad, OutOfMemory } {
     d.what = try std.fmt.allocPrint(a, f, args);
     return error.Bad;
 }
@@ -133,7 +133,7 @@ pub fn validKey(k: []const u8) bool {
 
 /// Plain text of at most `max` bytes: valid UTF-8 with no control
 /// characters (pages' text is kept as one line of data).
-fn text(d: *Diag, a: Allocator, v: ?jv.Value, field: []const u8, max: usize, required: bool) ![]const u8 {
+pub fn text(d: *Diag, a: Allocator, v: ?jv.Value, field: []const u8, max: usize, required: bool) ![]const u8 {
     const s = jv.str(v) orelse {
         if (v != null) return bad(d, a, "{s} is text", .{field});
         if (required) return bad(d, a, "{s} is missing", .{field});

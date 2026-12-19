@@ -109,5 +109,13 @@ shops' pages.
 
 Its skill, `plan-a-build` (`harness skill add PATH/shopmcp/skills`),
 asks what the build is for, writes the needs, finds and records offers,
-checks the fit, shows two or three baskets and stops. A purchase is the
+checks the fit, shows two or three baskets and stops.
+
+shopmcp also keeps guides for putting the parts together, step by step,
+and its `guide-a-build` skill takes a person through one: steps written
+from the makers' documents (each step names its source), safety steps
+first, and a check for each step that the agent runs with `shell` on the
+machine the parts are on. A step is marked done only by its check's
+output, or, for a safety step, by the person's word; failed attempts are
+kept for troubleshooting. A purchase is the
 owner's call, seller by seller through spendmcp ([Purchases](mcp-and-connectors.md#purchases-spendmcp)).

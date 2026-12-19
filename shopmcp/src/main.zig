@@ -16,7 +16,8 @@ const usage =
     \\       shopmcp tools                          the tools/list answer
     \\       shopmcp version
     \\
-    \\Projects are kept in DIR/projects/NAME.json; DIR is --state, else
+    \\Projects are kept in DIR/projects/NAME.json and guides in DIR/guides/NAME.json;
+    \\DIR is --state, else
     \\SHOPMCP_STATE, else the folder shopmcp runs in. SHOPMCP_TODAY=YYYY-MM-DD
     \\fixes today's date (for need_by), for tests.
     \\
@@ -58,7 +59,7 @@ pub fn main(init: std.process.Init) !u8 {
         project.dayNumber(today_text) orelse return fail(io, try std.fmt.allocPrint(a, "shopmcp: SHOPMCP_TODAY is {s}: a date, YYYY-MM-DD\n", .{today_text}), 1)
     else
         @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s * 86400));
-    const env: tools.Env = .{ .io = io, .state = if (state.len > 0) state else ".", .today = today };
+    const env: tools.Env = .{ .io = io, .state = if (state.len > 0) state else ".", .today = today, .now = @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s)) };
     if (eql(cmd, "serve")) {
         if (words.len > 1) return fail(io, usage, 2);
         try server.run(init.gpa, env);
@@ -94,6 +95,7 @@ test {
     _ = @import("project.zig");
     _ = @import("fit.zig");
     _ = @import("compare.zig");
+    _ = @import("guide.zig");
     _ = @import("tools.zig");
     _ = @import("server.zig");
 }

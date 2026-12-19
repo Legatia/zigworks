@@ -9,6 +9,7 @@ const project = @import("project.zig");
 const money = @import("money.zig");
 const fit = @import("fit.zig");
 const compare = @import("compare.zig");
+const guide = @import("guide.zig");
 
 pub const Env = struct {
     io: Io,
@@ -16,6 +17,8 @@ pub const Env = struct {
     state: []const u8,
     /// Days since 1970-01-01, for need_by (SHOPMCP_TODAY in tests).
     today: i64,
+    /// Unix seconds, for when a guide's step was marked.
+    now: i64 = 0,
 };
 
 pub const Result = struct { text: []const u8, is_error: bool = false };
@@ -40,11 +43,26 @@ pub const list_json =
     "{\"name\":\"shop_offer_remove\",\"description\":\"Remove an offer recorded by mistake (by its id, o3).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"offer\":{\"type\":\"string\"}},\"required\":[\"project\",\"offer\"]}," ++ rw ++ "}," ++
     "{\"name\":\"shop_fit\",\"description\":\"Whether the parts work together: each offer against what its need requires, and, for a chosen set (one offer a need), pins used twice, the power budget and the facts linked parts must share. Each check passes, fails, or is unconfirmed when a fact isn't stated.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"choose\":{\"type\":\"object\",\"description\":\"{need id: offer id}: a set to check as a whole\"}},\"required\":[\"project\"]}," ++ ro ++ "}," ++
+    guide_tools_json ++
     "{\"name\":\"shop_compare\",\"description\":\"Whole baskets, one offer a need, priced as delivered in the project's currency: shipping once a seller, import VAT for goods from outside the EU priced without it, a flag where customs duty may apply. Sets whose parts don't fit are left out. Answers the cheapest, the fastest and the one from the fewest sellers. Exchange rates come with the call.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"rates\":{\"type\":\"object\",\"description\":\"{\\\"EUR\\\": \\\"4.2611\\\"}: units of the project's currency for one unit of each other currency\"},\"rates_source\":{\"type\":\"string\",\"description\":\"where the rates are from, and their date\"},\"need_by\":{\"type\":\"string\",\"description\":\"YYYY-MM-DD\"}},\"required\":[\"project\"]}," ++ ro ++ "}" ++
     "]}";
 
 const nbp = "https://api.nbp.pl/api/exchangerates/tables/A?format=json";
+
+const evidence_schema = "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"command_output\",\"owner_said\",\"photo\"]},\"text\":{\"type\":\"string\",\"description\":\"the command's whole output, the person's words, or what the photo shows\"}},\"required\":[\"kind\",\"text\"]}";
+
+const guide_tools_json =
+    "{\"name\":\"guide_save\",\"description\":\"Save a guide for putting a set of parts together, step by step, optionally for a shop project. Each step says what to do, why, the hazard it guards against (safety), where it comes from (the https address of the maker's document, or own suggestion) and its check: a command (shown for you to run; its output must contain expect), a photo, or the person's word. A safety step's check is the person's word. Saving again keeps the progress of steps whose id and do are unchanged.\"," ++
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"level\":{\"type\":\"string\",\"enum\":[\"short\",\"explain\"]}," ++
+    "\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"do\":{\"type\":\"string\"},\"why\":{\"type\":\"string\"},\"safety\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}," ++
+    "\"check\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"command\",\"photo\",\"owner\"]},\"command\":{\"type\":\"string\"},\"expect\":{\"type\":\"string\"},\"see\":{\"type\":\"string\"}},\"required\":[\"kind\"]}},\"required\":[\"id\",\"title\",\"do\",\"source\",\"check\"]}}},\"required\":[\"name\",\"title\",\"steps\"]}," ++ rw ++ "}," ++
+    "{\"name\":\"guide_show\",\"description\":\"A guide with every step and its progress.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}," ++ ro ++ "}," ++
+    "{\"name\":\"guide_list\",\"description\":\"The saved guides and how far each is.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}," ++ ro ++ "}," ++
+    "{\"name\":\"guide_next\",\"description\":\"The first step not done yet, with its check and the failed attempts so far, and how many steps are done.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}," ++ ro ++ "}," ++
+    "{\"name\":\"guide_mark\",\"description\":\"Mark a step done, failed or skipped, with its evidence. A command check is done only with the command's output holding expect; otherwise it is recorded as failed. A safety step can't be skipped and is done only with the person's word. A photo check takes a description of the photo or the person's word.\"," ++
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"},\"result\":{\"type\":\"string\",\"enum\":[\"done\",\"failed\",\"skipped\"]},\"evidence\":" ++ evidence_schema ++ ",\"note\":{\"type\":\"string\"}},\"required\":[\"name\",\"step\",\"result\"]}," ++ rw ++ "}," ++
+    "{\"name\":\"guide_reset\",\"description\":\"Start a step again, or the whole guide when no step is named.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"}},\"required\":[\"name\"]}," ++ rw ++ "},";
 
 pub fn call(e: *const Env, a: Allocator, name: []const u8, args: ?jv.Value) !Result {
     if (name.len == 0) return .{ .text = "no tool name", .is_error = true };
@@ -55,6 +73,12 @@ pub fn call(e: *const Env, a: Allocator, name: []const u8, args: ?jv.Value) !Res
     if (eql(name, "shop_offer_remove")) return offerRemove(e, a, args);
     if (eql(name, "shop_fit")) return fitTool(e, a, args);
     if (eql(name, "shop_compare")) return compareTool(e, a, args);
+    if (eql(name, "guide_save")) return guideSave(e, a, args);
+    if (eql(name, "guide_show")) return guideShow(e, a, args);
+    if (eql(name, "guide_list")) return guideList(e, a);
+    if (eql(name, "guide_next")) return guideNext(e, a, args);
+    if (eql(name, "guide_mark")) return guideMark(e, a, args);
+    if (eql(name, "guide_reset")) return guideReset(e, a, args);
     return .{ .text = try std.fmt.allocPrint(a, "no tool called {s}", .{name}), .is_error = true };
 }
 
@@ -232,6 +256,222 @@ fn offerRemove(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
     p.offers = offers.items;
     try store(e, a, &p);
     return .{ .text = try std.fmt.allocPrint(a, "Removed {s} from {s}.", .{ id, p.name }) };
+}
+
+// ---- guides ----
+
+fn guidePath(e: *const Env, a: Allocator, name: []const u8) ![]const u8 {
+    return std.fs.path.join(a, &.{ e.state, "guides", try std.fmt.allocPrint(a, "{s}.json", .{name}) });
+}
+
+const LoadedGuide = union(enum) { ok: guide.Guide, missing, broken: []const u8 };
+
+fn loadGuide(e: *const Env, a: Allocator, name: []const u8) !LoadedGuide {
+    const bytes = Io.Dir.cwd().readFileAlloc(e.io, try guidePath(e, a, name), a, .limited(8 << 20)) catch |x| switch (x) {
+        error.FileNotFound => return .missing,
+        else => return .{ .broken = @errorName(x) },
+    };
+    var d: project.Diag = .{};
+    const g = guide.fromJson(&d, a, jv.parse(a, bytes), true) catch return .{ .broken = d.what };
+    return .{ .ok = g };
+}
+
+fn guideArg(e: *const Env, a: Allocator, args: ?jv.Value) !union(enum) { ok: guide.Guide, bad: Result } {
+    const name = jv.str(jv.get(args, "name")) orelse return .{ .bad = try err(a, "name is missing: a guide's name", .{}) };
+    if (!project.validName(name)) return .{ .bad = try err(a, "name is a guide's name: a-z, 0-9 and -", .{}) };
+    return switch (try loadGuide(e, a, name)) {
+        .ok => |g| .{ .ok = g },
+        .missing => .{ .bad = try err(a, "no guide called {s} (guide_list shows them)", .{name}) },
+        .broken => |why| .{ .bad = try err(a, "the guide {s} can't be read: {s}", .{ name, why }) },
+    };
+}
+
+fn storeGuide(e: *const Env, a: Allocator, g: *const guide.Guide) !void {
+    const dir = try std.fs.path.join(a, &.{ e.state, "guides" });
+    try Io.Dir.cwd().createDirPath(e.io, dir);
+    const final = try guidePath(e, a, g.name);
+    var rnd: [6]u8 = undefined;
+    e.io.random(&rnd);
+    const tmp = try std.fmt.allocPrint(a, "{s}.tmp-{s}", .{ final, &std.fmt.bytesToHex(rnd, .lower) });
+    const cwd = Io.Dir.cwd();
+    try cwd.writeFile(e.io, .{ .sub_path = tmp, .data = try guide.toJson(a, g) });
+    errdefer cwd.deleteFile(e.io, tmp) catch {};
+    try cwd.rename(tmp, cwd, final, e.io);
+}
+
+fn guideSave(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
+    var d: project.Diag = .{};
+    var g = guide.fromJson(&d, a, args, false) catch |x| switch (x) {
+        error.Bad => return err(a, "Nothing was saved: {s}.", .{d.what}),
+        else => return x,
+    };
+    var warn: []const u8 = "";
+    if (g.project.len > 0) {
+        switch (try load(e, a, g.project)) {
+            .ok => |p| if (guide.hasPowerParts(&p) and !guide.hasSafetyStep(&g)) {
+                warn = try std.fmt.allocPrint(a, " Note: the project {s} has a power or lithium part, and no step of this guide has a safety line. Add the safety steps (power off before seating a board, the cells' polarity, antennas on before a radio transmits) before the person starts.", .{p.name});
+            },
+            .missing => return err(a, "Nothing was saved: no project called {s} (shop_project_list shows them).", .{g.project}),
+            .broken => |why| return err(a, "Nothing was saved: the project {s} can't be read ({s}).", .{ g.project, why }),
+        }
+    }
+    var kept: usize = 0;
+    switch (try loadGuide(e, a, g.name)) {
+        .ok => |old| kept = guide.keepProgress(&g, &old),
+        .missing => {},
+        .broken => |why| return err(a, "Nothing was saved: the guide {s} exists and can't be read ({s}).", .{ g.name, why }),
+    }
+    try storeGuide(e, a, &g);
+    var safety: usize = 0;
+    var own: usize = 0;
+    for (g.steps) |s| {
+        if (s.safety.len > 0) safety += 1;
+        if (eql(s.source, "own suggestion")) own += 1;
+    }
+    return .{ .text = try std.fmt.allocPrint(a, "Saved the guide {s}: {d} steps, {d} of them safety steps, {d} marked own suggestion; {d} done of {d}{s}.{s}", .{ g.name, g.steps.len, safety, own, guide.doneCount(&g), g.steps.len, if (kept > 0) try std.fmt.allocPrint(a, " (progress kept for {d} unchanged steps)", .{kept}) else "", warn }) };
+}
+
+fn guideShow(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
+    const g = switch (try guideArg(e, a, args)) {
+        .ok => |x| x,
+        .bad => |r| return r,
+    };
+    return .{ .text = try guide.toJson(a, &g) };
+}
+
+fn guideList(e: *const Env, a: Allocator) !Result {
+    const dir_path = try std.fs.path.join(a, &.{ e.state, "guides" });
+    var names: std.ArrayList([]const u8) = .empty;
+    if (Io.Dir.cwd().openDir(e.io, dir_path, .{ .iterate = true })) |dir_| {
+        var dir = dir_;
+        defer dir.close(e.io);
+        var it = dir.iterate();
+        while (try it.next(e.io)) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".json")) continue;
+            const n = entry.name[0 .. entry.name.len - ".json".len];
+            if (project.validName(n)) try names.append(a, try a.dupe(u8, n));
+        }
+    } else |_| {}
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.lt);
+    var aw: Io.Writer.Allocating = .init(a);
+    var s: std.json.Stringify = .{ .writer = &aw.writer, .options = .{ .whitespace = .indent_1 } };
+    try s.beginObject();
+    try s.objectField("guides");
+    try s.beginArray();
+    for (names.items) |n| {
+        try s.beginObject();
+        try s.objectField("name");
+        try s.write(n);
+        switch (try loadGuide(e, a, n)) {
+            .ok => |g| {
+                try s.objectField("title");
+                try s.write(g.title);
+                if (g.project.len > 0) {
+                    try s.objectField("project");
+                    try s.write(g.project);
+                }
+                try s.objectField("progress");
+                try s.write(try std.fmt.allocPrint(a, "{d} of {d} done", .{ guide.doneCount(&g), g.steps.len }));
+            },
+            .missing => {},
+            .broken => |why| {
+                try s.objectField("unreadable");
+                try s.write(why);
+            },
+        }
+        try s.endObject();
+    }
+    try s.endArray();
+    try s.endObject();
+    return .{ .text = aw.written() };
+}
+
+fn guideNext(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
+    const g = switch (try guideArg(e, a, args)) {
+        .ok => |x| x,
+        .bad => |r| return r,
+    };
+    var aw: Io.Writer.Allocating = .init(a);
+    var s: std.json.Stringify = .{ .writer = &aw.writer, .options = .{ .whitespace = .indent_1 } };
+    try s.beginObject();
+    try s.objectField("guide");
+    try s.write(g.name);
+    try s.objectField("level");
+    try s.write(@tagName(g.level));
+    try s.objectField("progress");
+    try s.write(try std.fmt.allocPrint(a, "{d} of {d} done", .{ guide.doneCount(&g), g.steps.len }));
+    if (guide.next(&g)) |st| {
+        var pos: usize = 0;
+        for (g.steps, 0..) |*x, i| {
+            if (x == st) pos = i + 1;
+        }
+        try s.objectField("position");
+        try s.write(try std.fmt.allocPrint(a, "step {d} of {d}", .{ pos, g.steps.len }));
+        try s.objectField("step");
+        try guide.writeStep(&s, st, true);
+        try s.objectField("how_to_mark");
+        try s.write(switch (st.check.kind) {
+            .command => "run the command on the machine the parts are on, then guide_mark with evidence kind command_output and its whole output",
+            .photo => "ask for a photo, then guide_mark with evidence kind photo and what the photo shows, or owner_said",
+            .owner => if (st.safety.len > 0) "a safety step: guide_mark done only with evidence kind owner_said, the person's words that they did it; it can't be skipped" else "guide_mark with evidence kind owner_said, the person's words",
+        });
+    } else {
+        try s.objectField("all_done");
+        try s.write(try std.fmt.allocPrint(a, "All {d} steps are done.", .{g.steps.len}));
+    }
+    try s.endObject();
+    return .{ .text = aw.written() };
+}
+
+fn guideMark(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
+    var g = switch (try guideArg(e, a, args)) {
+        .ok => |x| x,
+        .bad => |r| return r,
+    };
+    const id = jv.str(jv.get(args, "step")) orelse return err(a, "step is missing: the step's id", .{});
+    const st = g.step(id) orelse return err(a, "the guide {s} has no step {s}", .{ g.name, id });
+    const res_s = jv.str(jv.get(args, "result")) orelse "";
+    var m: guide.Mark = .{ .result = if (eql(res_s, "done")) .done else if (eql(res_s, "failed")) .failed else if (eql(res_s, "skipped")) .skipped else return err(a, "result is done, failed or skipped", .{}), .at = e.now };
+    if (jv.get(args, "evidence")) |ev| {
+        const k = jv.str(jv.get(ev, "kind")) orelse return err(a, "evidence.kind is command_output, owner_said or photo", .{});
+        m.evidence_kind = if (eql(k, "command_output")) .command_output else if (eql(k, "owner_said")) .owner_said else if (eql(k, "photo")) .photo else return err(a, "evidence.kind is command_output, owner_said or photo", .{});
+        m.evidence = jv.str(jv.get(ev, "text")) orelse return err(a, "evidence.text is the output, the person's words or what the photo shows", .{});
+        if (m.evidence.len > 1 << 20) return err(a, "evidence.text is longer than 1 MB: pass the part of the output that matters", .{});
+    }
+    if (jv.get(args, "note")) |nv| m.note = jv.str(nv) orelse return err(a, "note is text", .{});
+    switch (try guide.mark(a, st, m)) {
+        .refused => |why| return err(a, "Not marked: {s}.", .{why}),
+        .check_failed => |why| {
+            try storeGuide(e, a, &g);
+            return err(a, "The check didn't pass: {s}. Recorded as a failed attempt ({d} kept). Troubleshoot, then run the check again.", .{ why, st.failures.len });
+        },
+        .marked => |state| {
+            try storeGuide(e, a, &g);
+            const after = if (guide.next(&g)) |n| try std.fmt.allocPrint(a, " Next: {s}.", .{n.id}) else " All steps are done.";
+            return .{ .text = try std.fmt.allocPrint(a, "Marked {s} {s}; {d} of {d} done.{s}", .{ st.id, @tagName(state), guide.doneCount(&g), g.steps.len, after }) };
+        },
+    }
+}
+
+fn guideReset(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
+    var g = switch (try guideArg(e, a, args)) {
+        .ok => |x| x,
+        .bad => |r| return r,
+    };
+    if (jv.get(args, "step")) |sv| {
+        const id = jv.str(sv) orelse return err(a, "step is a step's id", .{});
+        const st = g.step(id) orelse return err(a, "the guide {s} has no step {s}", .{ g.name, id });
+        guide.resetStep(st);
+        try storeGuide(e, a, &g);
+        return .{ .text = try std.fmt.allocPrint(a, "Step {s} starts again; {d} of {d} done.", .{ id, guide.doneCount(&g), g.steps.len }) };
+    }
+    for (g.steps) |*st| guide.resetStep(st);
+    try storeGuide(e, a, &g);
+    return .{ .text = try std.fmt.allocPrint(a, "The guide {s} starts again from its first step.", .{g.name}) };
 }
 
 fn writeChecks(s: *std.json.Stringify, checks: []const fit.Check) !void {
@@ -548,11 +788,12 @@ test "the_tool_list_marks_what_only_reads" {
     defer arena.deinit();
     const v = jv.parse(arena.allocator(), list_json).?;
     const tools = jv.arr(jv.get(v, "tools")).?;
-    try t.expectEqual(@as(usize, 7), tools.len);
+    try t.expectEqual(@as(usize, 13), tools.len);
     for (tools) |tool| {
         const name = jv.str(jv.get(tool, "name")).?;
         const ro_ = jv.boolean(jv.at(tool, &.{ "annotations", "readOnlyHint" })).?;
-        const writes = eql(name, "shop_project_save") or eql(name, "shop_offer_add") or eql(name, "shop_offer_remove");
+        const writes = eql(name, "shop_project_save") or eql(name, "shop_offer_add") or eql(name, "shop_offer_remove") or
+            eql(name, "guide_save") or eql(name, "guide_mark") or eql(name, "guide_reset");
         try t.expectEqual(!writes, ro_);
         try t.expect(jv.get(tool, "_meta") == null);
     }
@@ -590,4 +831,40 @@ test "save_add_compare_and_the_refusals_through_the_tools" {
     try t.expect(r.is_error and std.mem.indexOf(u8, r.text, "a-z, 0-9 and -") != null);
     r = try fx.run("shop_buy", "{}");
     try t.expectEqualStrings("no tool called shop_buy", r.text);
+}
+
+test "a_guide_through_the_tools_save_next_mark_reset" {
+    var fx: Fx = .{ .tmp = undefined, .arena = undefined };
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.run("shop_project_save", "{\"name\":\"box\",\"purpose\":\"x\",\"needs\":[{\"id\":\"ups\",\"what\":\"UPS HAT with two 18650 cells\"}]}");
+    // a guide for a project with cells and no safety step: saved, with a note
+    var r = try fx.run("guide_save", "{\"name\":\"box-build\",\"project\":\"box\",\"title\":\"Build\",\"steps\":[{\"id\":\"seen\",\"title\":\"Seen\",\"do\":\"List the I2C bus.\",\"source\":\"own suggestion\",\"check\":{\"kind\":\"command\",\"command\":\"i2cdetect -y 1\",\"expect\":\"42\"}}]}");
+    try t.expect(!r.is_error and std.mem.indexOf(u8, r.text, "has a power or lithium part, and no step of this guide has a safety line") != null);
+    r = try fx.run("guide_save", "{\"name\":\"x\",\"project\":\"nope\",\"title\":\"t\",\"steps\":[{\"id\":\"a\",\"title\":\"t\",\"do\":\"d\",\"source\":\"own suggestion\",\"check\":{\"kind\":\"owner\"}}]}");
+    try t.expect(r.is_error and std.mem.indexOf(u8, r.text, "no project called nope") != null);
+    // with a safety step first
+    r = try fx.run("guide_save", "{\"name\":\"box-build\",\"project\":\"box\",\"title\":\"Build\",\"level\":\"explain\",\"steps\":[{\"id\":\"cells\",\"title\":\"Cells\",\"do\":\"Fit the cells the way the board marks them.\",\"safety\":\"cells the wrong way round\",\"source\":\"https://www.waveshare.com/wiki/UPS_HAT\",\"check\":{\"kind\":\"owner\"}},{\"id\":\"seen\",\"title\":\"Seen\",\"do\":\"List the I2C bus.\",\"source\":\"own suggestion\",\"check\":{\"kind\":\"command\",\"command\":\"i2cdetect -y 1\",\"expect\":\"42\"}}]}");
+    try t.expect(!r.is_error and std.mem.indexOf(u8, r.text, "Note:") == null);
+    r = try fx.run("guide_next", "{\"name\":\"box-build\"}");
+    try t.expect(std.mem.indexOf(u8, r.text, "\"id\": \"cells\"") != null and std.mem.indexOf(u8, r.text, "0 of 2 done") != null);
+    r = try fx.run("guide_mark", "{\"name\":\"box-build\",\"step\":\"cells\",\"result\":\"skipped\"}");
+    try t.expect(r.is_error and std.mem.indexOf(u8, r.text, "can't be skipped") != null);
+    r = try fx.run("guide_mark", "{\"name\":\"box-build\",\"step\":\"cells\",\"result\":\"done\",\"evidence\":{\"kind\":\"owner_said\",\"text\":\"both in, plus to plus\"}}");
+    try t.expectEqualStrings("Marked cells done; 1 of 2 done. Next: seen.", r.text);
+    r = try fx.run("guide_mark", "{\"name\":\"box-build\",\"step\":\"seen\",\"result\":\"done\",\"evidence\":{\"kind\":\"command_output\",\"text\":\"Error: Could not open file /dev/i2c-1\"}}");
+    try t.expect(r.is_error and std.mem.indexOf(u8, r.text, "The check didn't pass") != null);
+    r = try fx.run("guide_next", "{\"name\":\"box-build\"}");
+    try t.expect(std.mem.indexOf(u8, r.text, "Could not open file") != null);
+    r = try fx.run("guide_mark", "{\"name\":\"box-build\",\"step\":\"seen\",\"result\":\"done\",\"evidence\":{\"kind\":\"command_output\",\"text\":\"40: -- -- 42 -- --\"}}");
+    try t.expectEqualStrings("Marked seen done; 2 of 2 done. All steps are done.", r.text);
+    r = try fx.run("guide_next", "{\"name\":\"box-build\"}");
+    try t.expect(std.mem.indexOf(u8, r.text, "All 2 steps are done.") != null);
+    // saving the same steps again keeps the progress
+    r = try fx.run("guide_save", "{\"name\":\"box-build\",\"project\":\"box\",\"title\":\"Build\",\"steps\":[{\"id\":\"cells\",\"title\":\"Cells\",\"do\":\"Fit the cells the way the board marks them.\",\"safety\":\"cells the wrong way round\",\"source\":\"https://www.waveshare.com/wiki/UPS_HAT\",\"check\":{\"kind\":\"owner\"}}]}");
+    try t.expect(std.mem.indexOf(u8, r.text, "1 done of 1 (progress kept for 1 unchanged steps)") != null);
+    r = try fx.run("guide_reset", "{\"name\":\"box-build\"}");
+    try t.expect(!r.is_error);
+    r = try fx.run("guide_list", "{}");
+    try t.expect(std.mem.indexOf(u8, r.text, "0 of 1 done") != null);
 }
