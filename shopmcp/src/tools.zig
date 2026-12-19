@@ -36,7 +36,7 @@ pub const list_json =
     "{\"name\":\"shop_project_list\",\"description\":\"The saved projects: name, purpose, how many needs and offers.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}," ++ ro ++ "}," ++
     "{\"name\":\"shop_offer_add\",\"description\":\"Record one offer for a need, copied from a shop's page: seller, page address, price of one piece, currency, shipping, where it ships from, delivery days, returns, stock and the part's facts (spec). Only what the page says: write nothing you didn't read there.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"need\":{\"type\":\"string\"},\"seller\":{\"type\":\"string\"},\"domain\":{\"type\":\"string\",\"description\":\"the shop's domain, botland.com.pl\"},\"title\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"},\"price\":{\"type\":\"string\",\"description\":\"one piece, 129.99\"},\"currency\":{\"type\":\"string\"},\"vat_included\":{\"type\":\"boolean\"},\"shipping\":{\"type\":\"string\",\"description\":\"0 for free\"},\"ships_from\":{\"type\":\"string\",\"description\":\"country code, PL, DE, CN\"}," ++
-    "\"delivery_days\":{\"type\":\"object\",\"properties\":{\"min\":{\"type\":\"integer\"},\"max\":{\"type\":\"integer\"}}},\"returns_days\":{\"type\":\"integer\"},\"in_stock\":{\"type\":\"boolean\"},\"spec\":" ++ spec_schema ++ ",\"source\":{\"type\":\"string\",\"enum\":[\"page\",\"owner\"]}},\"required\":[\"project\",\"need\",\"seller\",\"domain\",\"title\",\"url\",\"price\",\"currency\",\"ships_from\"]}," ++ rw ++ "}," ++
+    "\"delivery_days\":{\"type\":\"object\",\"properties\":{\"min\":{\"type\":\"integer\"},\"max\":{\"type\":\"integer\"}}},\"returns_days\":{\"type\":\"integer\"},\"in_stock\":{\"type\":\"boolean\"},\"spec\":" ++ spec_schema ++ ",\"source\":{\"type\":\"string\",\"enum\":[\"page\",\"owner\"]},\"free_shipping_over\":{\"type\":\"string\",\"description\":\"the order value from which this seller ships free, in the offer's currency, 500.00\"},\"listed_on\":{\"type\":\"string\",\"description\":\"the comparison site the offer was seen on (ceneo.pl): url may be its page; domain and seller stay the selling shop's\"}},\"required\":[\"project\",\"need\",\"seller\",\"domain\",\"title\",\"url\",\"price\",\"currency\",\"ships_from\"]}," ++ rw ++ "}," ++
     "{\"name\":\"shop_offer_remove\",\"description\":\"Remove an offer recorded by mistake (by its id, o3).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"offer\":{\"type\":\"string\"}},\"required\":[\"project\",\"offer\"]}," ++ rw ++ "}," ++
     "{\"name\":\"shop_fit\",\"description\":\"Whether the parts work together: each offer against what its need requires, and, for a chosen set (one offer a need), pins used twice, the power budget and the facts linked parts must share. Each check passes, fails, or is unconfirmed when a fact isn't stated.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"choose\":{\"type\":\"object\",\"description\":\"{need id: offer id}: a set to check as a whole\"}},\"required\":[\"project\"]}," ++ ro ++ "}," ++
@@ -473,6 +473,10 @@ fn writeBasket(a: Allocator, s: *std.json.Stringify, p: *const project.Project, 
         }
         try s.objectField("url");
         try s.write(o.url);
+        if (o.listed_on.len > 0) {
+            try s.objectField("listed_on");
+            try s.write(o.listed_on);
+        }
         try s.endObject();
     }
     try s.endArray();
@@ -488,6 +492,10 @@ fn writeBasket(a: Allocator, s: *std.json.Stringify, p: *const project.Project, 
         try s.write(try std.fmt.allocPrint(a, "{s} {s}", .{ money.fmtAmount(&buf, sl.shipping, places), &p.currency }));
         try s.objectField("subtotal");
         try s.write(try std.fmt.allocPrint(a, "{s} {s}", .{ money.fmtAmount(&buf, sl.goods +| sl.vat +| sl.shipping, places), &p.currency }));
+        if (sl.shipping_note.len > 0) {
+            try s.objectField("shipping_note");
+            try s.write(sl.shipping_note);
+        }
         if (sl.customs.len > 0) {
             try s.objectField("customs");
             try s.write(sl.customs);

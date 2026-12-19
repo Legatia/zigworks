@@ -36,7 +36,7 @@ plan-a-build skill yet.**
 | `shop_project_save` | Saves a project's plan: its purpose, the needs (with `requires`, `links` and `qty`), what the household has (`have`, which covers a need), `limits.power_budget_w`, the currency (PLN) and the country (PL). A plan saved again keeps the offers of the needs that stay. | no |
 | `shop_project_show` | A project's plan and its offers. | yes |
 | `shop_project_list` | The projects. | yes |
-| `shop_offer_add` | One offer for a need, from a shop's page: seller, domain, title, page address, the price of one piece, currency, VAT included or not, shipping, the country it ships from, delivery days, returns, stock, and the part's facts (`spec`). | no |
+| `shop_offer_add` | One offer for a need, from a shop's page: seller, domain, title, page address, the price of one piece, currency, VAT included or not, shipping, the order value from which the seller ships free (`free_shipping_over`), the country it ships from, delivery days, returns, stock, and the part's facts (`spec`). An offer seen on a price comparison site keeps the selling shop as `seller` and `domain`, with the site in `listed_on` (`ceneo.pl`): its `url` may then be the site's page. | no |
 | `shop_offer_remove` | Removes an offer by its id (`o3`). | no |
 | `shop_fit` | Each offer against what its need requires; with `choose` (`{need: offer}`), a whole set: pins used twice, the power budget, and the facts linked parts must share. | yes |
 | `shop_compare` | The baskets: one offer a need, sets that don't fit left out, totals in the project's currency. Rates for other currencies come with the call (`rates`, `rates_source`). | yes |
@@ -74,7 +74,12 @@ A basket's total is, for each seller: the goods (price × quantity,
 converted at the given rate and rounded half up), import VAT at 23% for
 goods from outside the EU whose price is without VAT (only for delivery
 to Poland; elsewhere the basket says it isn't added), and shipping once:
-the highest a seller's lines quote. Customs duty is only flagged, when a
+the highest a seller's lines quote, or nothing when the seller's goods
+in the basket (converted, before import VAT) reach the lowest
+`free_shipping_over` any of its offers states; the seller's line says
+which ("free above 500.00 PLN", or "...; this order is under it"). A
+threshold in another currency is converted at the same rate. Customs
+duty is only flagged, when a
 seller outside the EU sends more than EUR 150 of goods (or when no EUR
 rate was given to check). Delivery is the slowest part's; `need_by` (or
 the project's `deadline`) marks a basket that would arrive late, and the
@@ -142,7 +147,8 @@ In Claude Code: `claude mcp add shop -- shopmcp serve`.
 - Read shops' pages, search, or follow links: the agent does that with
   its own tools, and shopmcp keeps what it records.
 - Know any shop's prices, stock or delivery, or check them again:
-  everything is as recorded. Check a page again before buying.
+  everything is as recorded. Check a page again before buying, on the
+  shop's own site when the offer was seen on a comparison site.
 - Compute customs duty, or import VAT for a country other than Poland.
 - Buy, pay, or hold a card.
 

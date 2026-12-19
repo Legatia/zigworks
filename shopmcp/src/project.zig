@@ -74,6 +74,12 @@ pub const Offer = struct {
     spec: Spec = &.{},
     /// "page" (read from a shop's page) or "owner" (the owner said it).
     source: []const u8 = "page",
+    /// The seller ships free when the order from it reaches this, in
+    /// `currency`'s minor units.
+    free_shipping_over: ?u64 = null,
+    /// A price comparison site whose page `url` is on (ceneo.pl), when the
+    /// offer was seen there; `domain` stays the selling shop's. "" for none.
+    listed_on: []const u8 = "",
 };
 
 pub const Project = struct {
@@ -386,7 +392,16 @@ pub fn offerFromJson(d: *Diag, a: Allocator, p: *const Project, v: jv.Value, id:
     if (!validDomain(domain)) return bad(d, a, "domain is a lower-case domain name (botland.com.pl), not {s}", .{domain});
     const url = jv.str(jv.get(v, "url")) orelse return bad(d, a, "url is missing: the offer's page", .{});
     const host = urlHost(url) orelse return bad(d, a, "url is an https address (http only to this computer), with no spaces or user name, at most 2000 bytes", .{});
-    if (!hostUnder(host, domain)) return bad(d, a, "url's host {s} isn't the domain {s} or a name below it", .{ host, domain });
+    var listed_on: []const u8 = "";
+    if (jv.get(v, "listed_on")) |lv| {
+        const lo = jv.str(lv) orelse return bad(d, a, "listed_on is the domain of the site the offer was seen on (ceneo.pl)", .{});
+        if (!validDomain(lo)) return bad(d, a, "listed_on is a lower-case domain name (ceneo.pl), not {s}", .{lo});
+        listed_on = try a.dupe(u8, lo);
+    }
+    if (!hostUnder(host, domain) and !(listed_on.len > 0 and hostUnder(host, listed_on))) {
+        if (listed_on.len > 0) return bad(d, a, "url's host {s} is neither the shop's domain {s} nor listed_on {s}, or a name below one of them", .{ host, domain, listed_on });
+        return bad(d, a, "url's host {s} isn't the domain {s} or a name below it (an offer seen on a comparison site: set listed_on to its domain)", .{ host, domain });
+    }
     const price_s = amountText(a, jv.get(v, "price")) orelse return bad(d, a, "price is missing: the price of one piece, as on the page", .{});
     const price = money.parseAmount(price_s, cur, false) orelse return bad(d, a, "price {s} isn't a positive amount in {s} (42.50: a dot, at most the currency's decimals)", .{ price_s, cur });
     var shipping: u64 = 0;
@@ -415,6 +430,11 @@ pub fn offerFromJson(d: *Diag, a: Allocator, p: *const Project, v: jv.Value, id:
         if (o.days_min == null and o.days_max != null) o.days_min = o.days_max;
         if (o.days_max == null and o.days_min != null) o.days_max = o.days_min;
         if (o.days_min != null and o.days_min.? > o.days_max.?) return bad(d, a, "delivery_days.min is above max", .{});
+    }
+    o.listed_on = listed_on;
+    if (jv.get(v, "free_shipping_over")) |fv| {
+        const fs = amountText(a, fv) orelse return bad(d, a, "free_shipping_over is an amount (\"500.00\")", .{});
+        o.free_shipping_over = money.parseAmount(fs, cur, false) orelse return bad(d, a, "free_shipping_over {s} isn't a positive amount in {s}", .{ fs, cur });
     }
     if (jv.get(v, "source")) |sv| {
         const s = jv.str(sv) orelse "";
@@ -522,6 +542,14 @@ pub fn writeOffer(s: *std.json.Stringify, o: Offer) !void {
     try writeSpec(s, o.spec);
     try s.objectField("source");
     try s.write(o.source);
+    if (o.free_shipping_over) |f| {
+        try s.objectField("free_shipping_over");
+        try s.write(money.fmtAmount(&buf, f, places));
+    }
+    if (o.listed_on.len > 0) {
+        try s.objectField("listed_on");
+        try s.write(o.listed_on);
+    }
     try s.endObject();
 }
 
@@ -703,6 +731,27 @@ test "an_offer_is_data_of_bounded_shape" {
         try t.expectError(error.Bad, offerFromJson(&d, a, &p, v, "o2"));
         if (std.mem.indexOf(u8, d.what, c.says) == null) {
             std.debug.print("want '{s}' in '{s}'\n", .{ c.says, d.what });
+            return error.TestUnexpectedResult;
+        }
+    }
+    // seen on a comparison site: the page may be there, the seller stays the shop
+    const listed = try offerFromJson(&d, a, &p, jv.parse(a, "{\"need\":\"hat\",\"seller\":\"x-kom.pl\",\"domain\":\"x-kom.pl\",\"listed_on\":\"ceneo.pl\",\"title\":\"HAT\",\"url\":\"https://www.ceneo.pl/123456\",\"price\":\"300\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"free_shipping_over\":\"500\"}").?, "o3");
+    try t.expectEqualStrings("x-kom.pl", listed.domain);
+    try t.expectEqualStrings("ceneo.pl", listed.listed_on);
+    try t.expectEqual(@as(?u64, 50000), listed.free_shipping_over);
+    for ([_][2][]const u8{
+        .{ "{\"listed_on\":\"ceneo.pl\",\"url\":\"https://other.example/x\"}", "neither the shop's domain x-kom.pl nor listed_on ceneo.pl" },
+        .{ "{\"listed_on\":\"Ceneo PL\",\"url\":\"https://www.ceneo.pl/1\"}", "listed_on is a lower-case domain name" },
+        .{ "{\"url\":\"https://www.ceneo.pl/1\"}", "set listed_on to its domain" },
+        .{ "{\"url\":\"https://x-kom.pl/1\",\"free_shipping_over\":\"0\"}", "free_shipping_over 0 isn't a positive amount" },
+    }) |c| {
+        const patch = jv.parse(a, c[0]).?;
+        var obj = try jv.parse(a, "{\"need\":\"hat\",\"seller\":\"x-kom.pl\",\"domain\":\"x-kom.pl\",\"title\":\"HAT\",\"price\":\"300\",\"currency\":\"PLN\",\"ships_from\":\"PL\"}").?.object.clone(a);
+        var it = patch.object.iterator();
+        while (it.next()) |e| try obj.put(a, e.key_ptr.*, e.value_ptr.*);
+        try t.expectError(error.Bad, offerFromJson(&d, a, &p, .{ .object = obj }, "o4"));
+        if (std.mem.indexOf(u8, d.what, c[1]) == null) {
+            std.debug.print("want '{s}' in '{s}'\n", .{ c[1], d.what });
             return error.TestUnexpectedResult;
         }
     }

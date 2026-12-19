@@ -35,7 +35,10 @@ have) and its offers. Offer ids are `o1`, `o2`, … and never reused.
 Every value is checked on the way in, from a call and from the file:
 names and keys of a-z, 0-9, `-` or `_`; text of bounded length with no
 control characters; https addresses (http only to this computer) whose
-host is the offer's domain or a name below it; amounts as plain decimals
+host is the offer's domain or a name below it, or the `listed_on` site's
+when the offer was seen on a price comparison site (Ceneo names the
+selling shop and links to its own page: the shop stays `seller` and
+`domain`, added after the same run); amounts as plain decimals
 in the currency's minor units; ISO country codes; whole numbers of days.
 Offers are copied from shops' pages, so they are other people's text:
 kept and shown as data, and the server's instructions say so.
@@ -69,7 +72,12 @@ alone; fastest; a seller already used), and the answer says so.
 A basket's total, per seller: goods converted at the call's rate (rounded
 half up, integers only), import VAT of 23% for goods from outside the EU
 priced without VAT (Poland only), and shipping once: the highest the
-seller's lines quote. Customs duty is flagged (and left out of the total) when a seller
+seller's lines quote, or nothing when the seller's goods in the basket
+(converted, before import VAT) reach the lowest `free_shipping_over` any
+of its offers states (added after the first real run on the lantern
+project, 2026-12-19, where a basket charged 13.99 PLN of shipping on
+947.69 PLN of goods from a shop that ships free from 500 PLN). The
+seller's line says so. Customs duty is flagged (and left out of the total) when a seller
 outside the EU sends more than EUR 150 of goods, or when no EUR rate came
 to check. Delivery is the slowest line's; returns the shortest.
 

@@ -54,8 +54,15 @@ For each need, look on the shops' own pages with `browse` or `fetch`:
 
 Record each real offer with `shop__shop_offer_add`. Write only what the
 page says: the price of one piece, the currency, VAT included or not,
-shipping, where it ships from, delivery days, returns, stock, and the
-facts the need requires as `spec`. Leave a fact out when the page
+shipping, the order value from which the shop ships free
+(`free_shipping_over`, when the page or the shop's delivery page states
+one), where it ships from, delivery days, returns, stock, and the facts
+the need requires as `spec`.
+
+An offer seen on a comparison site (Ceneo) is the selling shop's: put
+the shop in `seller` and `domain` (x-kom.pl), the comparison site in
+`listed_on` (ceneo.pl), and its page in `url`. Shipping and free
+shipping are the shop's, as the site shows them. Leave a fact out when the page
 doesn't state it: shopmcp then marks that check unconfirmed. Never
 invent an offer, a price or a fact. Two or three offers a need are
 enough.
@@ -83,5 +90,7 @@ Say which you would choose and why, in one or two sentences. Then stop.
 Buy nothing on your own. Only when the owner says to buy a basket, go
 seller by seller: `spend__spend_request` with the seller's total, then,
 when the owner is there, `spend__spend_checkout`. The owner presses Pay
-in keygate's window. Prices and stock change: check the page again
-before that request.
+in keygate's window. Prices and stock change: before that request, open
+the offer on the shop's own site (for an offer `listed_on` a comparison
+site, find it there, never through the site's "buy" link) and check the
+price, stock and shipping again.

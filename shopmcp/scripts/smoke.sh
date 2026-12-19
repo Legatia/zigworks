@@ -95,7 +95,7 @@ def offer(**kw):
     base.update(kw)
     return tool("shop_offer_add", base)
 
-err, text = offer(need="lte", seller="Kram", domain="kram.example", title="4G HAT, SMA", url="https://kram.example/hat", price="320", shipping="15",
+err, text = offer(need="lte", seller="Kram", domain="kram.example", title="4G HAT, SMA", url="https://kram.example/hat", price="320", shipping="15", free_shipping_over="350",
                   delivery_days={"min": 1, "max": 2}, returns_days=14, spec={"band": ["B1", "B3", "B20"], "connector": "SMA", "pins": ["GPIO14", "GPIO15"], "power_w": 5})
 check("an offer is recorded as o1", not err and text.startswith("Recorded o1 for lte"), text)
 offer(need="ant", seller="Kram", domain="kram.example", title="SMA antenna", url="https://kram.example/ant", price="25", shipping="15",
@@ -136,7 +136,9 @@ check("cheapest: the HAT from Kram, antennas from Teile", [l["offer"] for l in c
 check("cheapest total, shipping once a seller", cheap["total"] == "364.75 PLN", cheap["total"])
 check("the RP-SMA set is left out as unfit", r.get("sets_left_out_unfit") == 1, r)
 fast = kinds["fastest"]
-check("fastest: all from Kram in 1 to 2 days, 15 PLN shipping once", [l["offer"] for l in fast["lines"]] == ["o1", "o2"] and fast["total"] == "385.00 PLN" and fast["delivery_days"] == "1 to 2" and fast["sellers"][0]["shipping"] == "15.00 PLN", fast)
+check("fastest: all from Kram in 1 to 2 days, free shipping above 350", [l["offer"] for l in fast["lines"]] == ["o1", "o2"] and fast["total"] == "370.00 PLN" and fast["delivery_days"] == "1 to 2" and fast["sellers"][0]["shipping"] == "0.00 PLN" and fast["sellers"][0]["shipping_note"] == "free above 350.00 PLN", fast)
+kram = [s for s in cheap["sellers"] if s["domain"] == "kram.example"][0]
+check("cheapest: Kram's 320 is under its 350, so 15 PLN shipping", kram["shipping"] == "15.00 PLN" and kram["shipping_note"] == "free above 350.00 PLN; this order is under it", kram)
 check("fewest sellers: the same basket as the fastest", kinds["fewest_sellers"].get("same_as") == "fastest", kinds["fewest_sellers"])
 err, text = tool("shop_fit", {"project": "kit", "choose": {"lte": "o1", "ant": "o3"}})
 f = json.loads(text)
@@ -144,6 +146,14 @@ check("fit of a chosen set: the connectors don't match", not err and f["set"]["s
 err, text = tool("shop_fit", {"project": "kit", "choose": {"lte": "o1", "ant": "o2"}})
 f = json.loads(text)
 check("fit of a set that works: pass", not err and f["set"]["status"] == "pass", f.get("set"))
+err, text = offer(need="ant", seller="x-kom.pl", domain="x-kom.pl", listed_on="ceneo.pl", title="SMA antenna", url="https://www.ceneo.pl/1234567", price="30", in_stock=False)
+check("an offer seen on Ceneo: the shop as seller, Ceneo's page as url", not err and text.startswith("Recorded o6 for ant"), text)
+show = json.loads(tool("shop_project_show", {"name": "kit"})[1])
+o6 = [o for o in show["offers"] if o["id"] == "o6"][0]
+check("it shows the shop's domain and listed_on", o6["domain"] == "x-kom.pl" and o6["listed_on"] == "ceneo.pl", o6)
+err, text = offer(need="ant", seller="x-kom.pl", domain="x-kom.pl", title="SMA antenna", url="https://www.ceneo.pl/7654321", price="30")
+check("a Ceneo page without listed_on: refused, saying how", err and "set listed_on to its domain" in text, text)
+tool("shop_offer_remove", {"project": "kit", "offer": "o6"})
 err, text = tool("shop_offer_remove", {"project": "kit", "offer": "o5"})
 check("remove an offer", not err and text == "Removed o5 from kit.", text)
 err, text = tool("shop_project_list", {})

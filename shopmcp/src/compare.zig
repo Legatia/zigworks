@@ -46,6 +46,12 @@ pub const Seller = struct {
     vat: u64 = 0,
     shipping: u64 = 0,
     outside_eu: bool = false,
+    /// The lowest order value above which the seller ships free, in the
+    /// project's currency, with what the page said ("500.00 PLN").
+    free_over: ?u64 = null,
+    free_over_text: []const u8 = "",
+    /// What happened to the shipping: "" when there is no threshold.
+    shipping_note: []const u8 = "",
     /// A sentence when customs duty may apply; "" when not.
     customs: []const u8 = "",
 };
@@ -270,6 +276,18 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         s.goods +|= goods;
         s.vat +|= vat;
         s.shipping = @max(s.shipping, ship);
+        if (o.free_shipping_over) |f| {
+            const conv = toProject(p, in.rates, f, o.currency);
+            if (s.free_over == null or conv < s.free_over.?) {
+                s.free_over = conv;
+                var fb: [40]u8 = undefined;
+                const own = try std.fmt.allocPrint(a, "{s} {s}", .{ money.fmtAmount(&fb, f, money.decimals(o.currency).?), &o.currency });
+                s.free_over_text = if (std.mem.eql(u8, &o.currency, &p.currency))
+                    own
+                else
+                    try std.fmt.allocPrint(a, "{s} ({s} {s})", .{ own, money.fmtAmount(&fb, conv, money.decimals(p.currency).?), &p.currency });
+            }
+        }
         if (outside) s.outside_eu = true;
         if (o.days_max) |mx| {
             b.days_max = @max(b.days_max orelse 0, mx);
@@ -278,6 +296,13 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         if (o.returns_days) |r| b.returns_days = @min(b.returns_days orelse r, r);
     }
     for (sellers.items) |*s| {
+        // free shipping from an order value: the goods before import VAT
+        if (s.free_over) |f| {
+            if (s.goods >= f) {
+                s.shipping = 0;
+                s.shipping_note = try std.fmt.allocPrint(a, "free above {s}", .{s.free_over_text});
+            } else s.shipping_note = try std.fmt.allocPrint(a, "free above {s}; this order is under it", .{s.free_over_text});
+        }
         b.total +|= s.goods +| s.vat +| s.shipping;
         if (!s.outside_eu) continue;
         const eur_cents: ?u64 = if (std.mem.eql(u8, &p.currency, "EUR"))
@@ -407,6 +432,41 @@ test "shipping_once_a_seller_import_vat_and_the_three_baskets" {
     // 200 PLN of goods from China at 4.25 PLN/EUR is 47.06 EUR: under the customs threshold
     for (cheap.sellers) |s| try t.expectEqualStrings("", s.customs);
     try t.expect(cheap.returns_days == null);
+}
+
+test "free_shipping_from_an_order_value_under_at_above_and_in_another_currency" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan("{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"A\"},{\"id\":\"b\",\"what\":\"B\"}]}");
+    // a shop that ships free from 500.00 PLN; shipping 13.99 otherwise
+    const cases = [_]struct { a: []const u8, b: []const u8, ship: u64, note: []const u8 }{
+        .{ .a = "200", .b = "100", .ship = 1399, .note = "free above 500.00 PLN; this order is under it" },
+        .{ .a = "400", .b = "100", .ship = 0, .note = "free above 500.00 PLN" },
+        .{ .a = "847.69", .b = "100", .ship = 0, .note = "free above 500.00 PLN" },
+    };
+    for (cases) |c| {
+        fx.p.offers = &.{};
+        fx.p.next_offer = 1;
+        try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"a\",\"seller\":\"Shop\",\"domain\":\"shop.example\",\"title\":\"A\",\"url\":\"https://shop.example/a\",\"price\":\"{s}\",\"currency\":\"PLN\",\"shipping\":\"13.99\",\"free_shipping_over\":\"500\",\"ships_from\":\"PL\"}}", .{c.a}));
+        try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"b\",\"seller\":\"Shop\",\"domain\":\"shop.example\",\"title\":\"B\",\"url\":\"https://shop.example/b\",\"price\":\"{s}\",\"currency\":\"PLN\",\"shipping\":\"13.99\",\"ships_from\":\"PL\"}}", .{c.b}));
+        const r = try run(fx.a(), &fx.p, .{});
+        const s = r.cheapest.?.sellers[0];
+        try t.expectEqual(c.ship, s.shipping);
+        try t.expectEqualStrings(c.note, s.shipping_note);
+        try t.expectEqual(s.goods + c.ship, r.cheapest.?.total);
+    }
+    // a threshold in euro, compared in złoty: 100 EUR at 4.25 is 425.00 PLN
+    for ([_]struct { price: []const u8, ship: u64 }{ .{ .price = "400", .ship = 2125 }, .{ .price = "403.75", .ship = 0 } }) |c| {
+        fx.p.offers = &.{};
+        fx.p.next_offer = 1;
+        try fx.offer("{\"need\":\"a\",\"seller\":\"Teile\",\"domain\":\"teile.example\",\"title\":\"A\",\"url\":\"https://teile.example/a\",\"price\":\"5\",\"currency\":\"EUR\",\"shipping\":\"5\",\"free_shipping_over\":\"100\",\"ships_from\":\"DE\"}");
+        try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"b\",\"seller\":\"Teile\",\"domain\":\"teile.example\",\"title\":\"B\",\"url\":\"https://teile.example/b\",\"price\":\"{s}\",\"currency\":\"PLN\",\"ships_from\":\"DE\"}}", .{c.price}));
+        const r = try run(fx.a(), &fx.p, .{ .rates = &.{.{ .currency = "EUR".*, .micro = 4_250_000 }} });
+        const s = r.cheapest.?.sellers[0];
+        // goods: 5 EUR (21.25 PLN) + the B line: 421.25 is under 425.00, 425.00 is at it
+        try t.expectEqual(c.ship, s.shipping);
+        try t.expect(std.mem.indexOf(u8, s.shipping_note, "free above 100.00 EUR (425.00 PLN)") != null);
+    }
 }
 
 test "customs_flag_and_a_missing_rate" {
