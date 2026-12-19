@@ -187,7 +187,7 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
                     r.why = s(v, "why");
                     // before 2026-12-19 keygate's silence was written as
                     // refused: what came of that window is not known
-                    if (std.mem.eql(u8, r.outcome, "refused") and std.mem.startsWith(u8, r.why, "keygate gave no answer"))
+                    if (std.mem.eql(u8, r.outcome, "refused") and oldUnknown(r.why))
                         r.outcome = "unknown";
                     if (std.mem.eql(u8, r.outcome, "refused") and r.checkouts.items.len > 0)
                         r.checkouts.items[r.checkouts.items.len - 1].refused = true;
@@ -388,6 +388,18 @@ test "the_months_checkouts_count_toward_the_monthly_budget" {
     try t.expectEqual(0, spentThisMonth(reqs, "EUR", dec1 + 100, "r0000000b"));
 }
 
+/// Whether `why` is one of the ends written as refused before 2026-12-19
+/// while keygate had been asked, so a window may have been open: keygate
+/// gave no answer, answered ok without an outcome, its end couldn't be
+/// read, or spendmcp ran out of memory while waiting for it. ("spendmcp
+/// ran out of memory" alone came before keygate was asked: refused.)
+fn oldUnknown(why: []const u8) bool {
+    return std.mem.startsWith(u8, why, "keygate gave no answer") or
+        std.mem.eql(u8, why, "keygate's answer named no outcome") or
+        std.mem.startsWith(u8, why, "keygate's end couldn't be read") or
+        std.mem.eql(u8, why, "spendmcp ran out of memory while waiting for keygate");
+}
+
 test "audit_an_old_refused_for_keygates_silence_reads_as_unknown_and_counts" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -406,6 +418,22 @@ test "audit_an_old_refused_for_keygates_silence_reads_as_unknown_and_counts" {
         .{ .at = dec1 + 7, .event = .request, .id = "r0000000c", .payee = "C", .domain = "c.example", .amount = "30.00", .currency = "EUR", .reason = "x" },
         .{ .at = dec1 + 8, .event = .checkout, .id = "r0000000c", .pid = 1 },
         .{ .at = dec1 + 9, .event = .outcome, .id = "r0000000c", .outcome = "refused", .why = "over the card's limit" },
+        // the other ends that were written as refused while a window may
+        // have been open: keygate answered ok without an outcome, its end
+        // couldn't be read, spendmcp ran out of memory while waiting
+        .{ .at = dec1 + 10, .event = .request, .id = "r0000000d", .payee = "D", .domain = "d.example", .amount = "1.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 11, .event = .checkout, .id = "r0000000d", .pid = 1 },
+        .{ .at = dec1 + 12, .event = .outcome, .id = "r0000000d", .outcome = "refused", .why = "keygate's answer named no outcome" },
+        .{ .at = dec1 + 13, .event = .request, .id = "r0000000e", .payee = "E", .domain = "e.example", .amount = "2.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 14, .event = .checkout, .id = "r0000000e", .pid = 1 },
+        .{ .at = dec1 + 15, .event = .outcome, .id = "r0000000e", .outcome = "refused", .why = "keygate's end couldn't be read (Unexpected)" },
+        .{ .at = dec1 + 16, .event = .request, .id = "r0000000f", .payee = "F", .domain = "f.example", .amount = "4.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 17, .event = .checkout, .id = "r0000000f", .pid = 1 },
+        .{ .at = dec1 + 18, .event = .outcome, .id = "r0000000f", .outcome = "refused", .why = "spendmcp ran out of memory while waiting for keygate" },
+        // ran out of memory before keygate was asked: no window, refused
+        .{ .at = dec1 + 19, .event = .request, .id = "r00000010", .payee = "G", .domain = "g.example", .amount = "8.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 20, .event = .checkout, .id = "r00000010", .pid = 1 },
+        .{ .at = dec1 + 21, .event = .outcome, .id = "r00000010", .outcome = "refused", .why = "spendmcp ran out of memory" },
     }) |e| try text.appendSlice(a, try line(a, e));
     var d: Diag = .{};
     const reqs = try parse(a, text.items, &d);
@@ -413,7 +441,11 @@ test "audit_an_old_refused_for_keygates_silence_reads_as_unknown_and_counts" {
     try t.expectEqual(Status.unknown, status(find(reqs, "r0000000b").?, {}, noOne));
     try t.expectEqualStrings("keygate gave no answer (exit 3)", find(reqs, "r0000000a").?.why);
     try t.expectEqual(Status.refused, status(find(reqs, "r0000000c").?, {}, noOne));
-    try t.expectEqual(3000, spentThisMonth(reqs, "EUR", dec1 + 100, ""));
+    try t.expectEqual(Status.unknown, status(find(reqs, "r0000000d").?, {}, noOne));
+    try t.expectEqual(Status.unknown, status(find(reqs, "r0000000e").?, {}, noOne));
+    try t.expectEqual(Status.unknown, status(find(reqs, "r0000000f").?, {}, noOne));
+    try t.expectEqual(Status.refused, status(find(reqs, "r00000010").?, {}, noOne));
+    try t.expectEqual(3700, spentThisMonth(reqs, "EUR", dec1 + 100, ""));
 }
 
 test "a_line_that_isnt_spendmcps_stops_the_reading" {
