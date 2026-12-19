@@ -153,7 +153,7 @@ check("its status: waiting", s.tool("spend_status", {"id": rid})[2]["status"] ==
 cookie = "smoke-cookie-value-5f1e"
 hpath = handover(rid, json.dumps({"cookies": [{"name": "sid", "value": cookie, "domain": ".shop.example", "path": "/", "secure": True, "httpOnly": True, "expires": -1, "session": True, "size": 26, "priority": "Medium", "sameParty": False, "sourceScheme": "Secure", "sourcePort": 443}]}))
 err, text, v = s.tool("spend_checkout", {"id": rid, "url": "https://shop.example/checkout"})
-check("checkout: opened at once, one cookie handed over", not err and v == {"id": rid, "status": "opened", "cookies": 1}, text)
+check("checkout: opened at once, one cookie handed over", not err and v == {"id": rid, "status": "opened", "cookies": 1, "outside": ["over your budget per payment"]}, text)
 st = s.tool("spend_status", {"id": rid})[2]
 check("status: open", st["status"] == "open" and st["card"] == "shop", st)
 check("the hand-over file is deleted", not os.path.exists(hpath))

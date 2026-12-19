@@ -148,6 +148,22 @@ pub const Server = struct {
         return .{ .ok = reqs };
     }
 
+    /// Answers each line of `r` until it ends. A line longer than its
+    /// buffer is answered -32700 and skipped; serving goes on.
+    pub fn serveLines(s: *Server, r: *Io.Reader) !void {
+        while (true) {
+            const l = r.takeDelimiter('\n') catch |e| switch (e) {
+                error.StreamTooLong => {
+                    _ = r.discardDelimiterInclusive('\n') catch {};
+                    try s.send("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error: the line is longer than spendmcp reads\"}}");
+                    continue;
+                },
+                error.ReadFailed => return,
+            } orelse return;
+            try s.handleLine(l);
+        }
+    }
+
     fn write(s: *Server, a: Allocator, e: record.Event) !void {
         try record.append(s.io, try s.recordPath(a), try record.line(a, e));
     }
@@ -239,7 +255,7 @@ pub const Server = struct {
         };
         const at = s.now();
         const money: rules.Money = .{ .currency = cur[0..3].*, .minor = minor };
-        const outside = try rules.outside(a, r, domain, money, record.spentThisMonth(reqs, cur, at));
+        const outside = try rules.outside(a, r, domain, money, record.spentThisMonth(reqs, cur, at, ""));
         const id = try s.newId(a, reqs);
         var ab: [32]u8 = undefined;
         s.write(a, .{
@@ -272,12 +288,23 @@ pub const Server = struct {
             .ok => |x| x,
             .bad => |b| return b,
         };
+        // hand-over files nobody will use (an hour old, a request gone);
+        // this request's own is prepare's to read or refuse
+        s.cleanHandovers(r.id);
         const url = jv.str(jv.get(args, "url")) orelse return err(a, "spend_checkout needs url: the shop's checkout page (https)", .{});
         if (!validUrl(url)) return err(a, "url is the shop's checkout page: https://, at most 2048 bytes, no spaces", .{});
         switch (s.statusOf(r)) {
             .open => return err(a, "a checkout for {s} is open; spend_status tells when it is over", .{r.id}),
-            .paid => return err(a, "{s} was paid; make a new request for another payment", .{r.id}),
-            .unknown => return err(a, "the last checkout for {s} has no outcome (spendmcp stopped while it was open); see keygate's log, or make a new request", .{r.id}),
+            // no window will be opened for it again: the cookies handed over
+            // for it are not left lying in the folder
+            .paid => {
+                s.dropHandover(a, r.id);
+                return err(a, "{s} was paid; make a new request for another payment", .{r.id});
+            },
+            .unknown => {
+                s.dropHandover(a, r.id);
+                return err(a, "the last checkout for {s} has no clear outcome (keygate gave no clear answer, or spendmcp stopped while it was open); see keygate's log, or make a new request", .{r.id});
+            },
             .waiting, .closed, .refused => {},
         }
         {
@@ -290,6 +317,7 @@ pub const Server = struct {
             .ok => |x| x,
             .bad => |b| return b,
         };
+        const outside = try s.outsideNow(a, r);
         var prep = switch (try keygate.prepare(s.gpa, a, s.io, try s.handoverDir(a), r.id, .{
             .card = ru.card,
             .payee_domain = r.domain,
@@ -306,7 +334,7 @@ pub const Server = struct {
         var id_owned = true;
         defer if (id_owned) s.gpa.free(id);
 
-        s.write(a, .{ .at = s.now(), .event = .checkout, .id = r.id, .card = ru.card, .url = url, .pid = keygate.ownPid(), .cookies = prep.cookies }) catch |e|
+        s.write(a, .{ .at = s.now(), .event = .checkout, .id = r.id, .card = ru.card, .url = url, .pid = keygate.ownPid(), .cookies = prep.cookies, .outside = outside }) catch |e|
             return err(a, "not opened: the checkout couldn't be recorded: {s}", .{@errorName(e)});
         {
             s.lock.lockUncancelable(s.io);
@@ -336,7 +364,88 @@ pub const Server = struct {
         };
         th.detach();
         handed = true;
-        return .{ .text = try std.json.Stringify.valueAlloc(a, .{ .id = r.id, .status = "opened", .cookies = prep.cookies }, .{}) };
+        return .{ .text = try std.json.Stringify.valueAlloc(a, .{ .id = r.id, .status = "opened", .cookies = prep.cookies, .outside = outside }, .{}) };
+    }
+
+    /// Deletes the hand-over file of `id`, if there is one.
+    fn dropHandover(s: *Server, a: Allocator, id: []const u8) void {
+        const dir = s.handoverDir(a) catch return;
+        const name = std.fmt.allocPrint(a, "{s}.json", .{id}) catch return;
+        const path = std.fs.path.join(a, &.{ dir, name }) catch return;
+        Io.Dir.cwd().deleteFile(s.io, path) catch {};
+    }
+
+    /// The rules `r` is outside as it stands: as of now while a window
+    /// can still be opened for it (today's rules, what this month's other
+    /// checkouts opened, and its own amount once), else as of its last
+    /// window.
+    fn outsideOf(s: *Server, a: Allocator, r: *const record.Request) ![]const []const u8 {
+        return switch (s.statusOf(r)) {
+            .paid, .open, .unknown => r.outside,
+            .waiting, .closed, .refused => s.outsideNow(a, r),
+        };
+    }
+
+    /// The rules `r` is outside now. When the rules or the record can't
+    /// be read, what was said before and that they can't be read.
+    fn outsideNow(s: *Server, a: Allocator, r: *const record.Request) ![]const []const u8 {
+        const unreadable = struct {
+            fn f(al: Allocator, before: []const []const u8) ![]const []const u8 {
+                return std.mem.concat(al, []const u8, &.{ before, &.{"your rules can't be read now"} });
+            }
+        }.f;
+        const ru = switch (s.loadRules(a)) {
+            .ok => |x| x,
+            .bad => return unreadable(a, r.outside),
+        };
+        const reqs = switch (s.load(a)) {
+            .ok => |x| x,
+            .bad => return unreadable(a, r.outside),
+        };
+        if (r.currency.len != 3) return r.outside;
+        const cur = r.currency[0..3].*;
+        const minor = rules.parseAmount(r.amount, cur) orelse return r.outside;
+        return rules.outside(a, ru, r.domain, .{ .currency = cur, .minor = minor }, record.spentThisMonth(reqs, r.currency, s.now(), r.id));
+    }
+
+    /// Hand-over files nobody will use: for no request in the record, for
+    /// one that can't be checked out again (paid, unknown), not a request's
+    /// name, or older than an hour (harness writes one just before the
+    /// checkout). Run when serving starts and before each checkout (but
+    /// for the file of `except`, the request being checked out); a window
+    /// open elsewhere keeps its file's request open, so its file stays.
+    pub fn cleanHandovers(s: *Server, except: []const u8) void {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const dir_path = s.handoverDir(a) catch return;
+        var dir = Io.Dir.cwd().openDir(s.io, dir_path, .{ .iterate = true }) catch return;
+        defer dir.close(s.io);
+        const reqs: []record.Request = switch (s.load(a)) {
+            .ok => |x| x,
+            .bad => &.{},
+        };
+        var drop: std.ArrayList([]const u8) = .empty;
+        var it = dir.iterate();
+        while (it.next(s.io) catch null) |e| {
+            const name = a.dupe(u8, e.name) catch return;
+            const id = if (std.mem.endsWith(u8, name, ".json")) name[0 .. name.len - 5] else "";
+            if (except.len > 0 and eql(id, except)) continue;
+            const keep = blk: {
+                if (e.kind != .file or !isId(id)) break :blk false;
+                const r = record.find(reqs, id) orelse break :blk false;
+                switch (s.statusOf(r)) {
+                    .paid, .unknown => break :blk false,
+                    .open => break :blk true,
+                    .waiting, .closed, .refused => {},
+                }
+                const st = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch break :blk false;
+                const age = s.now() - @as(i64, @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s)));
+                break :blk age < 3600;
+            };
+            if (!keep) drop.append(a, name) catch return;
+        }
+        for (drop.items) |name| dir.deleteFile(s.io, name) catch {};
     }
 
     /// The checkout of `id` ended before a thread waited for it: its
@@ -361,9 +470,9 @@ pub const Server = struct {
             .domain = r.domain,
             .amount = r.amount,
             .currency = r.currency,
-            .outside = r.outside,
+            .outside = try s.outsideOf(a, r),
             .card = if (r.card.len > 0) r.card else null,
-            .why = if (st == .refused and r.why.len > 0) r.why else null,
+            .why = if ((st == .refused or st == .unknown) and r.why.len > 0) r.why else null,
         }, .{ .emit_null_optional_fields = false }) };
     }
 
@@ -402,12 +511,13 @@ const Waiter = struct {
         var arena_state = std.heap.ArenaAllocator.init(s.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
-        const out = keygate.finish(s.io, a, &w.child, w.prep.request, w.prep.values) catch keygate.Outcome{ .refused = "spendmcp ran out of memory while waiting for keygate" };
+        const out = keygate.finish(s.io, a, &w.child, w.prep.request, w.prep.values, keygate.answer_limit_ms) catch keygate.Outcome{ .unknown = "spendmcp ran out of memory while waiting for keygate" };
         w.prep.deinit(s.gpa);
         s.write(a, switch (out) {
             .paid => .{ .at = s.now(), .event = .outcome, .id = w.id, .outcome = "paid" },
             .closed => .{ .at = s.now(), .event = .outcome, .id = w.id, .outcome = "closed" },
             .refused => |why| .{ .at = s.now(), .event = .outcome, .id = w.id, .outcome = "refused", .why = why },
+            .unknown => |why| .{ .at = s.now(), .event = .outcome, .id = w.id, .outcome = "unknown", .why = why },
         }) catch {};
         {
             s.lock.lockUncancelable(s.io);
@@ -422,7 +532,8 @@ const Waiter = struct {
 
 /// The seven fields `spendmcp status ID --json` prints (harness reads
 /// them, and shows the amount, payee and the rules it is outside when it
-/// asks the owner about spend_checkout).
+/// asks the owner about spend_checkout). `outside` is as of now while a
+/// window can still be opened: what was opened since the request counts.
 pub fn statusJson(s: *Server, a: Allocator, id: []const u8) !Result {
     const r = switch (s.find(a, id)) {
         .ok => |x| x,
@@ -435,7 +546,7 @@ pub fn statusJson(s: *Server, a: Allocator, id: []const u8) !Result {
         .domain = r.domain,
         .amount = r.amount,
         .currency = r.currency,
-        .outside = r.outside,
+        .outside = try s.outsideOf(a, r),
     }, .{}) };
 }
 
@@ -536,13 +647,11 @@ pub fn serve(s: *Server) !void {
     // one server per state folder; held until this process ends
     const held = try lockServeWaiting(s);
     defer held.close(s.io);
+    s.cleanHandovers("");
     const buf = try s.gpa.alloc(u8, 1 << 20);
     defer s.gpa.free(buf);
     var r = Io.File.stdin().reader(s.io, buf);
-    while (true) {
-        const l = (r.interface.takeDelimiter('\n') catch break) orelse break;
-        try s.handleLine(l);
-    }
+    try s.serveLines(&r.interface);
     // a checkout window still open: keygate's answer is not waited for (it
     // can take half an hour). The process ends here, before anything its
     // waiter uses is freed; the request's status reads unknown (see
@@ -578,7 +687,10 @@ fn errNoFail(a: Allocator, comptime fmt: []const u8, args: anytype) Result {
 /// At most `n` bytes of text the model gave, said back as one line, a
 /// run of 12 digits or more left out.
 fn cut(a: Allocator, v: []const u8, n: usize) ![]const u8 {
-    const c = try keygate.clean(a, v[0..@min(v.len, n)], &.{});
+    var end = @min(v.len, n);
+    // not in the middle of a character
+    while (end > 0 and end < v.len and (v[end] & 0xc0) == 0x80) end -= 1;
+    const c = try keygate.clean(a, v[0..end], &.{});
     return if (v.len <= n) c else std.fmt.allocPrint(a, "{s}...", .{c});
 }
 
@@ -984,4 +1096,135 @@ test "checkout_status_asks_the_configured_keygate_only_none_or_no_keygate_is_non
     // a rules file that can't be read: it can't be told which keygate
     try t.tmp.dir.writeFile(tt.io, .{ .sub_path = "spend.ini", .data = "card = shop\nbogus line\n" });
     try tt.expectEqual(Window.unknown, (try checkoutStatus(&t.s, a)).window);
+}
+
+fn waitAll(t: *T) !void {
+    var waited: u32 = 0;
+    while (t.s.pending() > 0 and waited < 10_000) : (waited += 20) try tt.io.sleep(.fromMilliseconds(20), .awake);
+}
+
+test "audit_outside_is_recomputed_when_the_owner_is_asked_and_recorded_at_checkout" {
+    var t: T = undefined;
+    const standin = @import("test_options").standin;
+    const text = try std.fmt.allocPrint(tt.allocator, "card = shop\nkeygate = {s}\nbudget_per_month = 100 EUR\n", .{standin});
+    defer tt.allocator.free(text);
+    try t.init(text);
+    defer t.deinit();
+    const a = t.arena.allocator();
+    try t.env.put("STANDIN_KEYGATE_MS", "0");
+    const req90 = "{\"payee\":\"Shop\",\"domain\":\"shop.example\",\"amount\":\"90\",\"currency\":\"EUR\",\"reason\":\"socks\"}";
+    const r1 = try t.call("spend_request", req90);
+    const r2 = try t.call("spend_request", req90);
+    try tt.expectEqual(0, jv.arr(jv.get(r1.v, "outside")).?.len);
+    try tt.expectEqual(0, jv.arr(jv.get(r2.v, "outside")).?.len);
+    const id1 = jv.str(jv.get(r1.v, "id")).?;
+    const id2 = jv.str(jv.get(r2.v, "id")).?;
+    try tt.expect(!(try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/c\"}}", .{id1}))).err);
+    try waitAll(&t);
+    // 90 opened this month: the second 90 is over the 100 budget now
+    const v = jv.parse(a, (try statusJson(&t.s, a, id2)).text).?;
+    try tt.expectEqualStrings("over your monthly budget", jv.str(jv.arr(jv.get(v, "outside")).?[0]).?);
+    const st = try t.call("spend_status", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\"}}", .{id2}));
+    try tt.expectEqual(1, jv.arr(jv.get(st.v, "outside")).?.len);
+    // the first, paid: within the rules when its window opened
+    const v1 = jv.parse(a, (try statusJson(&t.s, a, id1)).text).?;
+    try tt.expectEqual(0, jv.arr(jv.get(v1, "outside")).?.len);
+    // the second's window: the checkout line has the rules it is outside
+    try tt.expect(!(try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/c\"}}", .{id2}))).err);
+    try waitAll(&t);
+    try expectIn(t.file("record.jsonl"), try std.fmt.allocPrint(a, "\"event\":\"checkout\",\"id\":\"{s}\",\"outside\":[\"over your monthly budget\"]", .{id2}));
+}
+
+test "audit_a_request_tried_again_counts_its_own_amount_once" {
+    var t: T = undefined;
+    const standin = @import("test_options").standin;
+    const text = try std.fmt.allocPrint(tt.allocator, "card = shop\nkeygate = {s}\nbudget_per_month = 100 EUR\n", .{standin});
+    defer tt.allocator.free(text);
+    try t.init(text);
+    defer t.deinit();
+    const a = t.arena.allocator();
+    try t.env.put("STANDIN_KEYGATE_MS", "0");
+    try t.env.put("STANDIN_KEYGATE_ANSWER", "{\"ok\":true,\"outcome\":\"closed\"}");
+    const id = jv.str(jv.get((try t.call("spend_request", "{\"payee\":\"Shop\",\"domain\":\"shop.example\",\"amount\":\"60\",\"currency\":\"EUR\",\"reason\":\"x\"}")).v, "id")).?;
+    try tt.expect(!(try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/c\"}}", .{id}))).err);
+    try waitAll(&t);
+    try tt.expectEqualStrings("closed", try t.status(id));
+    const v = jv.parse(a, (try statusJson(&t.s, a, id)).text).?;
+    try tt.expectEqual(0, jv.arr(jv.get(v, "outside")).?.len);
+}
+
+test "audit_keygate_without_a_clear_answer_is_unknown_and_its_window_counts" {
+    var t: T = undefined;
+    const standin = @import("test_options").standin;
+    const text = try std.fmt.allocPrint(tt.allocator, "card = shop\nkeygate = {s}\nbudget_per_month = 100 EUR\n", .{standin});
+    defer tt.allocator.free(text);
+    try t.init(text);
+    defer t.deinit();
+    const a = t.arena.allocator();
+    try t.env.put("STANDIN_KEYGATE_MS", "0");
+    try t.env.put("STANDIN_KEYGATE_ANSWER", "not keygate's kind of answer");
+    const id = jv.str(jv.get((try t.call("spend_request", "{\"payee\":\"Shop\",\"domain\":\"shop.example\",\"amount\":\"60\",\"currency\":\"EUR\",\"reason\":\"x\"}")).v, "id")).?;
+    const co = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/c\"}}", .{id});
+    try tt.expect(!(try t.call("spend_checkout", co)).err);
+    try waitAll(&t);
+    try tt.expectEqualStrings("unknown (see keygate's log)", try t.status(id));
+    const again = try t.call("spend_checkout", co);
+    try tt.expect(again.err);
+    try expectIn(again.text, "no clear outcome");
+    // its 60 counts: another 60 is over the 100 budget
+    const g = try t.call("spend_request", "{\"payee\":\"Shop\",\"domain\":\"shop.example\",\"amount\":\"60\",\"currency\":\"EUR\",\"reason\":\"y\"}");
+    try tt.expectEqualStrings("over your monthly budget", jv.str(jv.arr(jv.get(g.v, "outside")).?[0]).?);
+}
+
+test "audit_text_said_back_is_cut_at_a_character_boundary" {
+    var arena = std.heap.ArenaAllocator.init(tt.allocator);
+    defer arena.deinit();
+    const c = try cut(arena.allocator(), "EUR\u{e9}\u{e9}\u{e9}", 8);
+    try tt.expect(std.unicode.utf8ValidateSlice(c));
+    try tt.expectEqualStrings("EUR\u{e9}\u{e9}...", c);
+}
+
+test "audit_handover_files_nobody_will_use_are_deleted" {
+    var t: T = undefined;
+    try t.init("card = shop\n");
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const waiting = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    const paid = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    const path = try std.fs.path.join(a, &.{ t.dir, "record.jsonl" });
+    try record.append(tt.io, path, try record.line(a, .{ .at = 1, .event = .checkout, .id = paid, .card = "shop", .pid = 0 }));
+    try record.append(tt.io, path, try record.line(a, .{ .at = 2, .event = .outcome, .id = paid, .outcome = "paid" }));
+    try t.tmp.dir.createDirPath(tt.io, "handover");
+    const names = [_][]const u8{ try std.fmt.allocPrint(a, "handover/{s}.json", .{waiting}), try std.fmt.allocPrint(a, "handover/{s}.json", .{paid}), "handover/r0badbad0.json", "handover/notes.txt" };
+    for (names) |n| try t.tmp.dir.writeFile(tt.io, .{ .sub_path = n, .data = "[]" });
+    t.s.cleanHandovers("");
+    _ = try t.tmp.dir.statFile(tt.io, names[0], .{});
+    for (names[1..]) |n| try tt.expectError(error.FileNotFound, t.tmp.dir.statFile(tt.io, n, .{}));
+    // an hour later the waiting one's file goes too
+    t.s.fixed_now = @as(i64, @intCast(@divFloor(Io.Clock.real.now(tt.io).nanoseconds, std.time.ns_per_s))) + 7200;
+    t.s.cleanHandovers(waiting);
+    _ = try t.tmp.dir.statFile(tt.io, names[0], .{});
+    t.s.cleanHandovers("");
+    try tt.expectError(error.FileNotFound, t.tmp.dir.statFile(tt.io, names[0], .{}));
+    // a checkout refused early drops the file handed over for it
+    t.s.fixed_now = null;
+    try t.tmp.dir.writeFile(tt.io, .{ .sub_path = names[1], .data = "[]" });
+    const g = try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/c\"}}", .{paid}));
+    try tt.expect(g.err);
+    try tt.expectError(error.FileNotFound, t.tmp.dir.statFile(tt.io, names[1], .{}));
+}
+
+test "audit_a_line_longer_than_the_buffer_is_answered_and_serving_goes_on" {
+    var t: T = undefined;
+    try t.init("card = shop\n");
+    defer t.deinit();
+    const pad: [200]u8 = @splat('x');
+    var buf: [64]u8 = undefined;
+    var r: std.testing.Reader = .init(&buf, &.{
+        .{ .buffer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"pad\":\"" ++ &pad ++ "\"}}\n" },
+        .{ .buffer = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n" },
+    });
+    try t.s.serveLines(&r.interface);
+    try expectIn(t.out.items, "-32700");
+    try expectIn(t.out.items, "\"id\":2,\"result\":{}");
 }

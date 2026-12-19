@@ -62,7 +62,8 @@ pub fn line(a: Allocator, e: Event) ![]u8 {
         .reason = orNull(e.reason),
         .items = listOrNull(e.items),
         .reference = orNull(e.reference),
-        .outside = if (e.event == .request) e.outside else listOrNull(e.outside),
+        // a request's and a checkout's list is always written (empty: within the rules)
+        .outside = if (e.event == .request or e.event == .checkout) e.outside else listOrNull(e.outside),
         .card = orNull(e.card),
         .url = orNull(e.url),
         .pid = e.pid,
@@ -174,6 +175,12 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
                     r.pid = if (jv.int(jv.get(v, "pid"))) |p| std.math.cast(u32, p) else null;
                     r.outcome = "";
                     r.why = "";
+                    // the rules it was outside when its window opened
+                    if (jv.arr(jv.get(v, "outside"))) |list| {
+                        var outside: std.ArrayList([]const u8) = .empty;
+                        for (list) |o| if (jv.str(o)) |x| try outside.append(a, x);
+                        r.outside = outside.items;
+                    }
                     try r.checkouts.append(a, .{ .at = at });
                 } else {
                     r.outcome = s(v, "outcome");
@@ -221,14 +228,17 @@ fn month(at: i64) struct { u16, u4 } {
 
 /// The amounts, in minor units of `currency`, of the checkouts opened in
 /// the calendar month (UTC) of `now_s`, whatever came of them; those
-/// keygate refused opened no window and are not counted.
-pub fn spentThisMonth(reqs: []const Request, currency: []const u8, now_s: i64) u64 {
+/// keygate refused opened no window and are not counted. The request
+/// `except` (its id; "" for none) is left out: its own amount is added by
+/// the caller once, however many windows it opened.
+pub fn spentThisMonth(reqs: []const Request, currency: []const u8, now_s: i64, except: []const u8) u64 {
     const rules = @import("rules.zig");
     if (currency.len != 3) return 0;
     const now_m = month(now_s);
     var total: u64 = 0;
     for (reqs) |r| {
         if (!std.mem.eql(u8, r.currency, currency)) continue;
+        if (std.mem.eql(u8, r.id, except)) continue;
         const minor = rules.parseAmount(r.amount, currency[0..3].*) orelse continue;
         for (r.checkouts.items) |c| {
             if (c.refused) continue;
@@ -310,7 +320,7 @@ test "lines_and_statuses_read_back" {
     for ([_]Event{
         .{ .at = 1, .event = .request, .id = "r00000001", .payee = "Shop", .domain = "shop.example", .amount = "42.00", .currency = "EUR", .reason = "socks", .items = &.{"socks"}, .outside = &.{"over your monthly budget"} },
         .{ .at = 2, .event = .request, .id = "r00000002", .payee = "B", .domain = "b.example", .amount = "5.00", .currency = "USD", .reason = "a book", .reference = "order 7" },
-        .{ .at = 3, .event = .checkout, .id = "r00000001", .card = "shop", .url = "https://shop.example/c", .pid = 77, .cookies = 2 },
+        .{ .at = 3, .event = .checkout, .id = "r00000001", .card = "shop", .url = "https://shop.example/c", .pid = 77, .cookies = 2, .outside = &.{"over your monthly budget"} },
         .{ .at = 4, .event = .request, .id = "r00000003", .payee = "C", .domain = "c.example", .amount = "1.00", .currency = "EUR", .reason = "x" },
         .{ .at = 5, .event = .checkout, .id = "r00000003", .card = "shop", .url = "https://c.example/", .pid = 77 },
         .{ .at = 6, .event = .outcome, .id = "r00000003", .outcome = "refused", .why = "over the card's limit" },
@@ -367,9 +377,11 @@ test "the_months_checkouts_count_toward_the_monthly_budget" {
     }) |e| try text.appendSlice(a, try line(a, e));
     var d: Diag = .{};
     const reqs = try parse(a, text.items, &d);
-    try t.expectEqual(2050, spentThisMonth(reqs, "EUR", dec1 + 100));
-    try t.expectEqual(100, spentThisMonth(reqs, "USD", dec1 + 100));
-    try t.expectEqual(1000, spentThisMonth(reqs, "EUR", dec1 - 1));
+    try t.expectEqual(2050, spentThisMonth(reqs, "EUR", dec1 + 100, ""));
+    try t.expectEqual(100, spentThisMonth(reqs, "USD", dec1 + 100, ""));
+    try t.expectEqual(1000, spentThisMonth(reqs, "EUR", dec1 - 1, ""));
+    // a request's own windows left out
+    try t.expectEqual(0, spentThisMonth(reqs, "EUR", dec1 + 100, "r0000000b"));
 }
 
 test "a_line_that_isnt_spendmcps_stops_the_reading" {

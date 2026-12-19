@@ -31,16 +31,27 @@ checkout. Windows and Linux builds compile; neither has run there yet.
 | Tool | Fields | Answer |
 |---|---|---|
 | `spend_request` | `payee`, `domain`, `amount` (a string: `"42"`, `"42.50"`), `currency`, `reason`; `items` (strings), `reference` | `{"id":"r1a2b3c4d","outside":[...]}`: the rules the request is outside, of `not on your payees list`, `over your budget per payment`, `over your monthly budget`. Being outside one doesn't block the request. |
-| `spend_checkout` | `id`, `url` (the shop's checkout page, https) | `{"id","status":"opened","cookies":N}` at once, or an error saying why not. keygate's own refusal comes later, as the status `refused`. |
-| `spend_status` | `id` | `{"id","status","payee","domain","amount","currency","outside"}`, with `card` after a checkout and `why` when refused. |
+| `spend_checkout` | `id`, `url` (the shop's checkout page, https) | `{"id","status":"opened","cookies":N,"outside":[...]}` at once, or an error saying why not. keygate's own refusal comes later, as the status `refused`. |
+| `spend_status` | `id` | `{"id","status","payee","domain","amount","currency","outside"}`, with `card` after a checkout and `why` when refused or unknown. |
+
+`outside` is worked out again whenever it is shown while a window can
+still be opened for the request (waiting, closed, refused): from the
+rules as they are now and what this month's other checkouts opened,
+with the request's own amount once. A request within the budget when it
+was made can be over it by its checkout, when another was paid between.
+The checkout line records the list as it was when the window opened, and
+that is what a paid, open or unknown request shows. `spendmcp status ID
+--json`, which harness reads for its question, gives the same.
 | `spend_list` | `since` (YYYY-MM-DD, UTC) | `{"requests":[{"id","status","payee","domain","amount","currency","at"}]}`, oldest first, the latest 200. |
 
 Statuses: `waiting` (no checkout yet), `open` (its window is open),
 `paid` (keygate filled the card and then the page left the checkout:
 the owner pressed Pay; not a receipt), `closed` (the window closed
-otherwise), `refused` (keygate refused it, or couldn't be run, with
-`why`), `unknown (see keygate's log)` (a checkout whose spendmcp stopped
-before keygate answered).
+otherwise), `refused` (keygate said no, or couldn't be run, with
+`why`), `unknown (see keygate's log)` (no clear answer: keygate's answer
+was missing or not its kind, it gave none in 2 hours and spendmcp ended
+it, or spendmcp stopped before it answered). An unknown checkout counts
+toward the monthly budget, and the request can't be checked out again.
 
 A request is refused when its amount is not a positive decimal with at
 most the currency's decimals (`0`, `-5`, `1e3`, `12.345` EUR, `5,00`, `
@@ -92,8 +103,12 @@ no exchange rate.
   refuses one that other users could read, and a link or a pipe in its
   place (it is not opened through a link). It is read when the checkout starts, passed to
   keygate on its standard input and deleted, whatever was in it; keygate
-  sets only those on the request's domain. spendmcp makes the folder
-  (0700) when it starts serving. On Windows the file's and folder's
+  sets only those on the request's domain. A file nobody will use is
+  deleted when spendmcp starts serving and before each checkout (but the
+  file of the request being checked out, which is read or refused as
+  above): one an hour old, one for no request, and one for a request that is paid or
+  unknown (also when its checkout is refused for that). spendmcp makes
+  the folder (0700) when it starts serving. On Windows the file's and folder's
   permissions are not checked or set.
 
 ## Command line
