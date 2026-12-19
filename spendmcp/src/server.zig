@@ -419,8 +419,17 @@ pub const Server = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const dir_path = s.handoverDir(a) catch return;
-        var dir = Io.Dir.cwd().openDir(s.io, dir_path, .{ .iterate = true }) catch return;
+        // the folder itself, never what a link or a junction there leads
+        // to: anything but a real folder is left alone (as harness's
+        // writeHandover and keygate's prepare refuse it)
+        const cwd = Io.Dir.cwd();
+        const named = cwd.statFile(s.io, dir_path, .{ .follow_symlinks = false }) catch return;
+        if (named.kind != .directory) return;
+        var dir = cwd.openDir(s.io, dir_path, .{ .iterate = true, .follow_symlinks = false }) catch return;
         defer dir.close(s.io);
+        // the folder opened is the one checked, not one put in its place since
+        const opened = dir.stat(s.io) catch return;
+        if (opened.kind != .directory or opened.inode != named.inode) return;
         const reqs: []record.Request = switch (s.load(a)) {
             .ok => |x| x,
             .bad => &.{},
@@ -432,20 +441,29 @@ pub const Server = struct {
             const id = if (std.mem.endsWith(u8, name, ".json")) name[0 .. name.len - 5] else "";
             if (except.len > 0 and eql(id, except)) continue;
             const keep = blk: {
-                if (e.kind != .file or !isId(id)) break :blk false;
+                if (e.kind != .file) break :blk false;
+                // harness writes .<id>.json.<hex> and renames it: one
+                // younger than a minute may be on its way in
+                if (name.len > 0 and name[0] == '.') break :blk s.ageOf(dir, name) < 60;
+                if (!isId(id)) break :blk false;
                 const r = record.find(reqs, id) orelse break :blk false;
                 switch (s.statusOf(r)) {
                     .paid, .unknown => break :blk false,
                     .open => break :blk true,
                     .waiting, .closed, .refused => {},
                 }
-                const st = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch break :blk false;
-                const age = s.now() - @as(i64, @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s)));
-                break :blk age < 3600;
+                break :blk s.ageOf(dir, name) < 3600;
             };
             if (!keep) drop.append(a, name) catch return;
         }
         for (drop.items) |name| dir.deleteFile(s.io, name) catch {};
+    }
+
+    /// Seconds since `name` in `dir` was last written; one that can't be
+    /// checked counts as old.
+    fn ageOf(s: *Server, dir: Io.Dir, name: []const u8) i64 {
+        const st = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch return std.math.maxInt(i64);
+        return s.now() - @as(i64, @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s)));
     }
 
     /// The checkout of `id` ended before a thread waited for it: its
@@ -1212,6 +1230,47 @@ test "audit_handover_files_nobody_will_use_are_deleted" {
     const g = try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/c\"}}", .{paid}));
     try tt.expect(g.err);
     try tt.expectError(error.FileNotFound, t.tmp.dir.statFile(tt.io, names[1], .{}));
+}
+
+test "audit_handover_cleanup_leaves_a_linked_folder_alone" {
+    var t: T = undefined;
+    try t.init("card = shop\n");
+    defer t.deinit();
+    const a = t.arena.allocator();
+    try t.tmp.dir.createDirPath(tt.io, "elsewhere");
+    for ([_][]const u8{ "elsewhere/r0badbad0.json", "elsewhere/notes.txt" }) |n| try t.tmp.dir.writeFile(tt.io, .{ .sub_path = n, .data = "mine" });
+    const real = try std.fs.path.join(a, &.{ t.dir, "elsewhere" });
+    const link = try std.fs.path.join(a, &.{ t.dir, "handover" });
+    if (@import("builtin").os.tag == .windows) {
+        // a junction: no privilege needed to make one
+        var child = try std.process.spawn(tt.io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", link, real }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+        const term = try child.wait(tt.io);
+        if (!(term == .exited and term.exited == 0)) return error.SkipZigTest;
+    } else try t.tmp.dir.symLink(tt.io, real, "handover", .{ .is_directory = true });
+    t.s.cleanHandovers("");
+    for ([_][]const u8{ "elsewhere/r0badbad0.json", "elsewhere/notes.txt" }) |n| try tt.expectEqualStrings("mine", try t.tmp.dir.readFileAlloc(tt.io, n, a, .limited(16)));
+    // a file in its place: nothing done either
+    if (@import("builtin").os.tag == .windows) try t.tmp.dir.deleteDir(tt.io, "handover") else try t.tmp.dir.deleteFile(tt.io, "handover");
+    try t.tmp.dir.writeFile(tt.io, .{ .sub_path = "handover", .data = "a file" });
+    t.s.cleanHandovers("");
+    try tt.expectEqualStrings("a file", try t.tmp.dir.readFileAlloc(tt.io, "handover", a, .limited(16)));
+}
+
+test "audit_handover_cleanup_leaves_a_temp_file_being_written" {
+    var t: T = undefined;
+    try t.init("card = shop\n");
+    defer t.deinit();
+    const id = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    try t.tmp.dir.createDirPath(tt.io, "handover");
+    const name = try std.fmt.allocPrint(t.arena.allocator(), "handover/.{s}.json.0123456789abcdef", .{id});
+    try t.tmp.dir.writeFile(tt.io, .{ .sub_path = name, .data = "[]" });
+    // harness is between writing and renaming it: left
+    t.s.cleanHandovers("");
+    _ = try t.tmp.dir.statFile(tt.io, name, .{});
+    // a minute later it is a leftover: deleted
+    t.s.fixed_now = @as(i64, @intCast(@divFloor(Io.Clock.real.now(tt.io).nanoseconds, std.time.ns_per_s))) + 61;
+    t.s.cleanHandovers("");
+    try tt.expectError(error.FileNotFound, t.tmp.dir.statFile(tt.io, name, .{}));
 }
 
 test "audit_a_line_longer_than_the_buffer_is_answered_and_serving_goes_on" {

@@ -185,6 +185,10 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
                 } else {
                     r.outcome = s(v, "outcome");
                     r.why = s(v, "why");
+                    // before 2026-12-19 keygate's silence was written as
+                    // refused: what came of that window is not known
+                    if (std.mem.eql(u8, r.outcome, "refused") and std.mem.startsWith(u8, r.why, "keygate gave no answer"))
+                        r.outcome = "unknown";
                     if (std.mem.eql(u8, r.outcome, "refused") and r.checkouts.items.len > 0)
                         r.checkouts.items[r.checkouts.items.len - 1].refused = true;
                 }
@@ -382,6 +386,34 @@ test "the_months_checkouts_count_toward_the_monthly_budget" {
     try t.expectEqual(1000, spentThisMonth(reqs, "EUR", dec1 - 1, ""));
     // a request's own windows left out
     try t.expectEqual(0, spentThisMonth(reqs, "EUR", dec1 + 100, "r0000000b"));
+}
+
+test "audit_an_old_refused_for_keygates_silence_reads_as_unknown_and_counts" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dec1: i64 = 1_796_083_200; // 2026-12-01 00:00 UTC
+    var text: std.ArrayList(u8) = .empty;
+    // written before 2026-12-19, when keygate's silence was recorded as refused
+    for ([_]Event{
+        .{ .at = dec1 + 1, .event = .request, .id = "r0000000a", .payee = "A", .domain = "a.example", .amount = "10.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 2, .event = .checkout, .id = "r0000000a", .pid = 1 },
+        .{ .at = dec1 + 3, .event = .outcome, .id = "r0000000a", .outcome = "refused", .why = "keygate gave no answer (exit 3)" },
+        .{ .at = dec1 + 4, .event = .request, .id = "r0000000b", .payee = "B", .domain = "b.example", .amount = "20.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 5, .event = .checkout, .id = "r0000000b", .pid = 1 },
+        .{ .at = dec1 + 6, .event = .outcome, .id = "r0000000b", .outcome = "refused", .why = "keygate gave no answer (no exit code)" },
+        // keygate's own refusal stays refused, and not counted
+        .{ .at = dec1 + 7, .event = .request, .id = "r0000000c", .payee = "C", .domain = "c.example", .amount = "30.00", .currency = "EUR", .reason = "x" },
+        .{ .at = dec1 + 8, .event = .checkout, .id = "r0000000c", .pid = 1 },
+        .{ .at = dec1 + 9, .event = .outcome, .id = "r0000000c", .outcome = "refused", .why = "over the card's limit" },
+    }) |e| try text.appendSlice(a, try line(a, e));
+    var d: Diag = .{};
+    const reqs = try parse(a, text.items, &d);
+    try t.expectEqual(Status.unknown, status(find(reqs, "r0000000a").?, {}, noOne));
+    try t.expectEqual(Status.unknown, status(find(reqs, "r0000000b").?, {}, noOne));
+    try t.expectEqualStrings("keygate gave no answer (exit 3)", find(reqs, "r0000000a").?.why);
+    try t.expectEqual(Status.refused, status(find(reqs, "r0000000c").?, {}, noOne));
+    try t.expectEqual(3000, spentThisMonth(reqs, "EUR", dec1 + 100, ""));
 }
 
 test "a_line_that_isnt_spendmcps_stops_the_reading" {

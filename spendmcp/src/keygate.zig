@@ -26,6 +26,9 @@ pub const Outcome = union(enum) {
 /// checkout's outcome is unknown.
 pub const answer_limit_ms: u64 = 2 * 60 * 60 * 1000;
 
+/// Tests only: the watch thread can't be started.
+var test_no_watch_thread = false;
+
 /// keygate's answer (its standard output) read; `code` is its exit code
 /// (null: it didn't exit by itself). Its reason goes through `clean`.
 pub fn parseAnswer(a: Allocator, out: []const u8, code: ?u8, secrets: []const []const u8) !Outcome {
@@ -274,12 +277,26 @@ fn endProcess(id: std.process.Child.Id) void {
 /// unknown.
 pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const u8, secrets: []const []const u8, limit_ms: u64) !Outcome {
     var watch: Watch = .{ .io = io, .id = child.id.?, .limit_ms = limit_ms };
-    const th = std.Thread.spawn(.{}, Watch.run, .{&watch}) catch null;
-    var ended = false;
-    defer if (th) |x| {
-        if (!ended) _ = watch.finished();
-        x.join();
+    const spawned: std.Thread.SpawnError!std.Thread = if (builtin.is_test and test_no_watch_thread)
+        error.SystemResources
+    else
+        std.Thread.spawn(.{}, Watch.run, .{&watch});
+    // nothing would end keygate after limit_ms: it gets no request, so it
+    // opens no window
+    const th = spawned catch |e| {
+        if (child.stdin) |in| {
+            in.close(io);
+            child.stdin = null;
+        }
+        endProcess(child.id.?);
+        _ = child.wait(io) catch {};
+        return .{ .refused = try std.fmt.allocPrint(a, "spendmcp couldn't start the watch that ends keygate after {d} minutes ({s}); no window was opened", .{ answer_limit_ms / 60_000, @errorName(e) }) };
     };
+    var ended = false;
+    defer {
+        if (!ended) _ = watch.finished();
+        th.join();
+    }
     // a request is read whole before keygate does anything else
     if (child.stdin) |in| {
         in.writeStreamingAll(io, request) catch {};
@@ -300,12 +317,10 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
             child.stdout = null;
         }
     }
-    if (th != null) {
-        ended = true;
-        if (watch.finished()) {
-            _ = child.wait(io) catch {};
-            return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it", .{limit_ms / 60_000}) };
-        }
+    ended = true;
+    if (watch.finished()) {
+        _ = child.wait(io) catch {};
+        return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it", .{limit_ms / 60_000}) };
     }
     const term = child.wait(io) catch |e| return .{ .unknown = try std.fmt.allocPrint(a, "keygate's end couldn't be read ({s})", .{@errorName(e)}) };
     const code: ?u8 = switch (term) {
@@ -514,6 +529,28 @@ test "keygate_is_started_in_a_process_group_of_its_own_so_ending_spendmcps_ends_
     try t.expectEqual(@as(i64, pid), pgidOf(pid));
     try t.expect(pgidOf(pid) != pgidOf(0));
     try t.expectEqual(Outcome.paid, try finish(t.io, a, &child, "{}", &.{}, answer_limit_ms));
+}
+
+test "audit_without_the_watch_keygate_gets_no_request_and_no_window_opens" {
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const got = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "stdin.txt" });
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("STANDIN_KEYGATE_STDIN", got);
+    try env.put("STANDIN_KEYGATE_MS", "10");
+    test_no_watch_thread = true;
+    defer test_no_watch_thread = false;
+    var child = try start(t.io, standin, &env);
+    const r = try finish(t.io, a, &child, "{\"card\":\"shop\"}", &.{}, answer_limit_ms);
+    try t.expect(std.mem.indexOf(u8, r.refused, "no window was opened") != null);
+    try t.expect(std.mem.indexOf(u8, r.refused, "120 minutes") != null);
+    // the request never reached keygate
+    const seen = tmp.dir.readFileAlloc(t.io, "stdin.txt", a, .limited(1 << 10)) catch "";
+    try t.expect(std.mem.indexOf(u8, seen, "card") == null);
 }
 
 test "audit_keygate_that_doesnt_answer_in_time_is_ended_and_the_outcome_is_unknown" {
