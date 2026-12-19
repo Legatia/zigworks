@@ -107,9 +107,14 @@ With a program:
   and 1.2 s for the second, so a screenshot costs about 1.4 s while
   secrets are stored, and about 0.15 s (one reading) with spendmcp alone
   (tesseract and Windows's own: not measured).
-- **A card number keeps a picture back too**: a run of 13 to 19 digits,
-  in groups with spaces or dashes between them, whose last digit is right
-  by the Luhn check (every card number's is); headsight's second reading
+- **A card number keeps a picture back too**: written as cards and
+  forms write one (one run of 13 to 19 digits, or groups of 4-4-4-4, with
+  up to 3 more digits after, 4-6-5 or 4-6-4, between them one kind of
+  separator: a dash, or one or two spaces), starting with 2 to 6, whose
+  last digit is right by the Luhn check (every card number's is). The
+  letters a reading puts for digits among digits count as them (O, l, I,
+  S, B). A calendar's or a table's numbers, in groups of 1 to 3 digits,
+  never count. headsight's second reading
   is searched too where it runs (while secrets are stored). Such a
   picture is not sent, and none of its text is either, since the expiry
   and the security code stand near the number: the model is told only

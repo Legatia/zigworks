@@ -24,22 +24,38 @@ pub const Place = struct {
     dir: []const u8,
     /// Where it is run: its server's own folder.
     cwd: []const u8,
-    /// Its command up to `serve`: the program, `--state DIR` and
-    /// `--rules FILE` (checkout-status reads the rules for its keygate).
+    /// Its command up to the word that is spendmcp (a launcher's words,
+    /// `npx -y`, `node`, included), then every `--state DIR` and `--rules
+    /// FILE` after it, wherever they stand, as spendmcp reads them
+    /// (checkout-status reads the rules for its keygate).
     argv: []const []const u8,
     /// Its environment, as its server gets it (PATH, HOME, `env =`).
     env: []const util.Var = &.{},
 };
 
-/// Whether mcp.ini's section `sc` starts spendmcp: its program's file
-/// name is spendmcp.
+/// Whether mcp.ini's section `sc` starts spendmcp: any word of its
+/// command names it (`spendmcp`, `/opt/bin/spendmcp.exe`, `npx -y
+/// spendmcp@1`, `node /opt/spendmcp/main.js`), a launcher's too, so that
+/// one started through another program is asked like one started itself.
 pub fn isSpendmcp(a: Allocator, sc: mcp.ServerConfig) bool {
     if (sc.command.len == 0) return false;
     const argv = mcp.splitCommand(a, sc.command) catch return false;
-    if (argv.len == 0) return false;
-    var base = std.fs.path.basename(argv[0]);
-    if (std.ascii.endsWithIgnoreCase(base, ".exe")) base = base[0 .. base.len - 4];
-    return std.ascii.eqlIgnoreCase(base, "spendmcp");
+    return spendmcpAt(argv) != null;
+}
+
+/// The first word of `argv` that names spendmcp: a path's part, without
+/// its extension or `@version`, is spendmcp (gate.desktopCommand's way).
+pub fn spendmcpAt(argv: []const []const u8) ?usize {
+    for (argv, 0..) |w, i| {
+        var it = std.mem.tokenizeAny(u8, w, "/\\ \t\r\n;&|'\"`()<>=,{}$");
+        while (it.next()) |part| {
+            var p = part;
+            if (std.mem.indexOfScalarPos(u8, p, 1, '@')) |at| p = p[0..at];
+            if (std.mem.indexOfScalar(u8, p, '.')) |dot| p = p[0..dot];
+            if (std.ascii.eqlIgnoreCase(p, "spendmcp")) return i;
+        }
+    }
+    return null;
 }
 
 /// spendmcp's place for section `sc`, its server started in `cwd` with
@@ -47,12 +63,15 @@ pub fn isSpendmcp(a: Allocator, sc: mcp.ServerConfig) bool {
 pub fn placeOf(a: Allocator, sc: mcp.ServerConfig, cwd: []const u8, base: []const util.Var) !Place {
     const all = try mcp.splitCommand(a, sc.command);
     if (all.len == 0) return error.BadCommand;
+    // spendmcp reads --state and --rules anywhere among its words, the
+    // last of each counting: so are they read here, all of them after
+    // the word that is spendmcp (a launcher's before it are the launcher's)
+    const at = spendmcpAt(all) orelse 0;
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(a, all[0]);
+    try argv.appendSlice(a, all[0 .. at + 1]);
     var dir: []const u8 = "";
-    var i: usize = 1;
+    var i: usize = at + 1;
     while (i < all.len) : (i += 1) {
-        if (std.mem.eql(u8, all[i], "serve")) break;
         if (std.mem.eql(u8, all[i], "--state") and i + 1 < all.len) {
             dir = all[i + 1];
             try argv.appendSlice(a, all[i .. i + 2]);
@@ -226,6 +245,20 @@ const public_suffixes = [_][]const u8{
     "cloudfront.net", "appspot.com", "wixsite.com",   "weebly.com",   "square.site", "myshopify.dev",   "onrender.com", "fly.dev",
 };
 
+/// Whether the cookies for `d` may be handed over: an address (its last
+/// label all digits: no other site sits under it), or a domain a shop can
+/// have (`shopDomain`). A public suffix (co.uk, github.io) or a name of
+/// one label (com, localhost) would take the cookies of every site under
+/// it.
+pub fn handOverDomain(d: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, d, '.') orelse return false;
+    const last = d[dot + 1 ..];
+    if (last.len > 0) for (last) |c| {
+        if (!std.ascii.isDigit(c)) break;
+    } else return true;
+    return shopDomain(d);
+}
+
 /// Whether `d` is a domain a shop can have: two labels or more, not an
 /// address (its last label all digits), not a public suffix.
 fn shopDomain(d: []const u8) bool {
@@ -309,7 +342,7 @@ pub fn writeHandover(io: Io, a: Allocator, dir: []const u8, id: []const u8, json
         error.PathAlreadyExists => {},
         else => return e,
     };
-    var h = state.openDir(io, "handover", .{ .follow_symlinks = false }) catch |e| return switch (e) {
+    var h = state.openDir(io, "handover", .{ .follow_symlinks = false, .iterate = true }) catch |e| return switch (e) {
         error.SymLinkLoop, error.NotDir => error.HandoverNotAFolder,
         else => e,
     };
@@ -336,6 +369,36 @@ pub fn writeHandover(io: Io, a: Allocator, dir: []const u8, id: []const u8, json
         h.deleteFile(io, tmp_name) catch {};
         return e;
     };
+    sweepHandovers(io, h, final);
+}
+
+/// How long a hand-over file spendmcp never took is kept: a day.
+pub const handover_keep_ms: i64 = 24 * 3600 * 1000;
+
+/// Deletes from `h` the hand-over files (and half-written ones) older
+/// than `handover_keep_ms`, `keep` aside: a request never checked out
+/// leaves its cookies no longer than that. Links and folders are left.
+fn sweepHandovers(io: Io, h: Io.Dir, keep: []const u8) void {
+    const now_ns: i128 = @as(i128, util.nowMs(io)) * std.time.ns_per_ms;
+    const keep_ns: i128 = @as(i128, handover_keep_ms) * std.time.ns_per_ms;
+    var it = h.iterate();
+    var n: usize = 0;
+    while (it.next(io) catch null) |e| {
+        n += 1;
+        if (n > 4096) break;
+        if (e.kind != .file or std.mem.eql(u8, e.name, keep)) continue;
+        if (!handoverName(e.name)) continue;
+        const st = h.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue;
+        if (now_ns - st.mtime.nanoseconds < keep_ns) continue;
+        h.deleteFile(io, e.name) catch {};
+    }
+}
+
+/// A name `writeHandover` writes: `ID.json`, or `.ID.json.HEX` on the way.
+fn handoverName(name: []const u8) bool {
+    if (name.len == 14 and std.mem.endsWith(u8, name, ".json")) return validId(name[0..9]);
+    if (name.len > 16 and name[0] == '.' and std.mem.eql(u8, name[10..16], ".json.")) return validId(name[1..10]);
+    return false;
 }
 
 /// Why writing failed, to say.
@@ -575,6 +638,68 @@ test "a_hand_over_file_is_written_whole_for_the_owner_only_and_never_through_a_l
     const big = try a.alloc(u8, max_handover + 1);
     @memset(big, ' ');
     try t.expectError(error.TooLarge, writeHandover(t.io, a, dir, "r0a1b2c3d", big));
+}
+
+test "spendmcp_is_found_in_any_word_of_its_command_and_its_options_anywhere_after_it" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const sc = struct {
+        fn of(cmd: []const u8) mcp.ServerConfig {
+            return .{ .name = "shop", .command = cmd, .secrets = &.{}, .money = &.{} };
+        }
+    }.of;
+    // through a launcher, by its path, with a version
+    for ([_][]const u8{ "spendmcp serve", "/opt/bin/spendmcp --state s serve", "C:\\tools\\spendmcp.exe serve", "npx -y spendmcp@1 serve", "node /opt/spendmcp/main.js serve", "env SPENDMCP_STATE=s spendmcp serve" }) |cmd| {
+        if (!isSpendmcp(a, sc(cmd))) {
+            std.debug.print("not spendmcp: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+    for ([_][]const u8{ "deskmcp", "npx -y notes-mcp", "spendmcpx serve", "my-spendmcp serve", "" }) |cmd| try t.expect(!isSpendmcp(a, sc(cmd)));
+    // --state and --rules after serve count, as spendmcp reads them; the
+    // last of each; a launcher's words kept before it
+    const cwd = if (is_windows) "C:\\h\\mcp\\shop" else "/h/mcp/shop";
+    const p = try placeOf(a, sc("npx -y spendmcp serve --state kept --rules r.ini --state later"), cwd, &.{});
+    try t.expectEqualStrings(try std.fs.path.join(a, &.{ cwd, "later" }), p.dir);
+    try t.expectEqualStrings("npx|-y|spendmcp|--state|kept|--rules|r.ini|--state|later", try std.mem.join(a, "|", p.argv));
+    // a --state before the program is the launcher's
+    const q = try placeOf(a, sc("launcher --state elsewhere spendmcp serve"), cwd, &.{});
+    try t.expectEqualStrings(cwd, q.dir);
+    try t.expectEqualStrings("launcher|--state|elsewhere|spendmcp", try std.mem.join(a, "|", q.argv));
+}
+
+test "cookies_are_handed_over_for_one_shop_never_for_a_name_many_sit_under" {
+    for ([_][]const u8{ "shop.example", "www.shop.co.uk", "shop.co.uk", "127.0.0.1", "a.b.c.example" }) |d| try t.expect(handOverDomain(d));
+    for ([_][]const u8{ "co.uk", "github.io", "myshopify.com", "com", "localhost", "", "uk" }) |d| try t.expect(!handOverDomain(d));
+}
+
+test "a_hand_over_never_taken_is_deleted_a_day_after_when_the_next_is_written" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const dir = try std.fs.path.join(a, &.{ root, "st" });
+    try writeHandover(t.io, a, dir, "r00000001", "[1]");
+    try writeHandover(t.io, a, dir, "r00000002", "[2]");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "st/handover/.r00000003.json.ab", .data = "[3" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "st/handover/notes.txt", .data = "mine" });
+    // two days old: the first, the half-written one, and the other file
+    const old_ns: i96 = (@as(i96, util.nowMs(t.io)) - 2 * handover_keep_ms) * std.time.ns_per_ms;
+    for ([_][]const u8{ "st/handover/r00000001.json", "st/handover/.r00000003.json.ab", "st/handover/notes.txt" }) |name| {
+        var file = try tmp.dir.openFile(t.io, name, .{ .mode = .read_write });
+        defer file.close(t.io);
+        try file.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = old_ns } } });
+    }
+    try writeHandover(t.io, a, dir, "r00000004", "[4]");
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "st/handover/r00000001.json", .{}));
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "st/handover/.r00000003.json.ab", .{}));
+    // a day not over, the new one, a file not a hand-over's: kept
+    _ = try tmp.dir.statFile(t.io, "st/handover/r00000002.json", .{});
+    _ = try tmp.dir.statFile(t.io, "st/handover/r00000004.json", .{});
+    _ = try tmp.dir.statFile(t.io, "st/handover/notes.txt", .{});
 }
 
 test "spendmcp_is_asked_for_a_requests_domain_where_harness_starts_it" {

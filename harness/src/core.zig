@@ -1443,6 +1443,9 @@ pub const Core = struct {
     /// `checkout_ms`: a desktop loop asks the gate many times a second.
     checkout_mutex: Io.Mutex = .init,
     checkout_at_ms: i64 = 0,
+    /// spend_checkout calls under way (`checkoutCallFn`): none is told
+    /// from the cache while one is.
+    checkout_calls: u32 = 0,
     checkout_was: spend.Window = .none,
     /// Why it was `unsure`, as last told.
     checkout_why_buf: [256]u8 = undefined,
@@ -1875,6 +1878,7 @@ pub const Core = struct {
         c.keygate = null;
         c.checkout_mutex = .init;
         c.checkout_at_ms = 0;
+        c.checkout_calls = 0;
         c.checkout_was = .none;
         c.checkout_why_len = 0;
         c.checkout_ms = 2000;
@@ -7209,7 +7213,19 @@ pub const Core = struct {
     // ---- purchases: spendmcp and keygate's checkout window (spend.zig) ----
 
     fn checkoutDesk(c: *Core) agent.CheckoutDesk {
-        return .{ .ctx = c, .away = checkoutAway, .open = checkoutOpenFn, .place = spendPlaceFn, .desktop = desktopFn };
+        return .{ .ctx = c, .away = checkoutAway, .open = checkoutOpenFn, .place = spendPlaceFn, .desktop = desktopFn, .checkout_call = checkoutCallFn };
+    }
+
+    /// A spend_checkout call starts or has returned: while one is under
+    /// way every question about the window is asked anew, and what was
+    /// told before it is forgotten once it returns (a window it opened
+    /// must not hide behind a "none" told a moment before).
+    fn checkoutCallFn(ctx: *anyopaque, starting: bool) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.checkout_mutex.lockUncancelable(c.io);
+        defer c.checkout_mutex.unlock(c.io);
+        if (starting) c.checkout_calls += 1 else c.checkout_calls -|= 1;
+        c.checkout_at_ms = 0;
     }
 
     /// Whether mcp.ini's server `name` runs a desktop's program (kvmmcp,
@@ -7248,7 +7264,7 @@ pub const Core = struct {
         c.checkout_mutex.lockUncancelable(c.io);
         defer c.checkout_mutex.unlock(c.io);
         const now_ms = util.nowMs(c.io);
-        if (c.checkout_at_ms == 0 or now_ms - c.checkout_at_ms >= c.checkout_ms) {
+        if (c.checkout_at_ms == 0 or c.checkout_calls > 0 or now_ms - c.checkout_at_ms >= c.checkout_ms) {
             var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
             defer arena_state.deinit();
             const ta = arena_state.allocator();
@@ -11370,10 +11386,12 @@ pub const Core = struct {
             const l: *ListedReads = @ptrCast(@alignCast(ctx));
             const r = l.run;
             const now_s = util.nowSeconds(r.io);
+            // away mode and keygate's window decide a poll as any call
+            const p = agent.purchaseFor(r, a, tool, arg, false);
             const d = blk: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
-                break :blk r.gate.decide(a, tool, arg, now_s, .{ .scheduled = true, .who = r.who });
+                break :blk r.gate.decide(a, tool, arg, now_s, .{ .scheduled = true, .who = r.who, .away = p.away, .checkout_open = p.checkout_open, .checkout_unsure = p.checkout_unsure, .desktop = p.desktop });
             };
             r.logRun(.gate, false, .{ .tool = @tagName(tool), .decision = @tagName(d.action), .why = d.why, .arg = arg }) catch {};
             if (d.action == .allow) return null;
@@ -11382,7 +11400,7 @@ pub const Core = struct {
             const attended = blk: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
-                break :blk r.gate.decide(a, tool, arg, now_s, .{ .who = r.who });
+                break :blk r.gate.decide(a, tool, arg, now_s, .{ .who = r.who, .away = p.away, .checkout_open = p.checkout_open, .checkout_unsure = p.checkout_unsure, .desktop = p.desktop });
             };
             if (attended.action != .ask) return .{ .why = d.why };
             const item = l.core.keepSkip(a, .{
@@ -11404,10 +11422,11 @@ pub const Core = struct {
         fn decide(ctx: *anyopaque, a: std.mem.Allocator, tool: gate.Tool, arg: []const u8) ?sources.Refused {
             const l: *ListedReads = @ptrCast(@alignCast(ctx));
             const r = l.run;
+            const p = agent.purchaseFor(r, a, tool, arg, false);
             const d = blk: {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
-                break :blk r.gate.decide(a, tool, arg, util.nowSeconds(r.io), .{ .scheduled = true, .listed = "triggers.ini", .who = r.who });
+                break :blk r.gate.decide(a, tool, arg, util.nowSeconds(r.io), .{ .scheduled = true, .listed = "triggers.ini", .who = r.who, .away = p.away, .checkout_open = p.checkout_open, .checkout_unsure = p.checkout_unsure, .desktop = p.desktop });
             };
             r.logRun(.gate, false, .{ .tool = @tagName(tool), .decision = @tagName(d.action), .why = d.why, .arg = arg }) catch {};
             if (d.action == .allow) return null;
@@ -31807,6 +31826,37 @@ test "a_polled_mcp_tool_needs_a_rule_or_a_grant_for_its_trigger" {
     try f.rec.waitFor("[issues] #2 second");
 }
 
+test "a_trigger_does_not_poll_a_desktop_while_a_checkout_window_is_open" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // the stand-in server as a desktop's (kvmmcp), a rule that allows its reads
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[kvmmcp]\ncommand = \"{s}\" --mcp\n", .{fake}) });
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.state, "mcp", "kvmmcp" });
+    try Io.Dir.cwd().createDirPath(t.io, dir);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "screen.json" }), .data = "[{\"id\":1,\"text\":\"Pay 42.00\"}]" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "allow mcp kvmmcp/echo *\n" });
+    try setTriggers(&f, "[screen]\nmcp = kvmmcp/echo {\"text\":\"file:screen.json\"}\nkey = id\nsay = {text}\n");
+    // keygate's stand-in: a checkout window is open
+    const kg = try std.fs.path.join(a, &.{ f.e.dir, "kg" });
+    try Io.Dir.cwd().createDirPath(t.io, kg);
+    f.core.keygate = try spend.testProgram(a, t.io, kg, "keygate");
+    f.core.system_vars = try spend.testVars(a);
+    f.core.checkout_ms = 0;
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ kg, "checkout-open" }), .data = "4242" });
+    const got = try f.core.pollNow("screen");
+    try t.expectEqual(0, got.new);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"decision\":\"allow\"") == null);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"decision\":\"deny\",\"why\":\"" ++ gate.checkout_open_why) != null);
+    // closed: polled as its rule says
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ kg, "checkout-open" }));
+    const again = try f.core.pollNow("screen");
+    try t.expectEqual(null, again.failed);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"decision\":\"allow\",\"why\":\"rule on line 1\",\"arg\":\"kvmmcp/echo") != null);
+}
+
 test "a_polled_money_tool_pauses_its_trigger" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -45710,6 +45760,20 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
     try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    // a spend_checkout call under way, and once it has returned: what was
+    // told before it no longer holds
+    desk.checkout_call(desk.ctx, true);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
+    desk.checkout_call(desk.ctx, false);
+    try t.expectEqual(0, f.core.checkout_calls);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    // the cache again: told once, kept for checkout_ms
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
     f.core.checkout_ms = 0;
     try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
     // spendmcp: none in mcp.ini, then a section whose program is spendmcp

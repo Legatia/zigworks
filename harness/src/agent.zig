@@ -3337,7 +3337,35 @@ pub const CheckoutDesk = struct {
     open: *const fn (ctx: *anyopaque, a: std.mem.Allocator) spend_mod.Seen,
     place: *const fn (ctx: *anyopaque, a: std.mem.Allocator) ?spend_mod.Place,
     desktop: *const fn (ctx: *anyopaque, server: []const u8) bool,
+    /// A spend_checkout call the gate let through starts (`true`) or has
+    /// returned (`false`): what was told of the window before it no longer
+    /// holds, so the next desktop call asks again.
+    checkout_call: *const fn (ctx: *anyopaque, starting: bool) void,
 };
+
+/// Away mode and keygate's checkout window as they decide one call,
+/// asked of core.zig (`Run.checkout`) only for the calls they decide.
+/// Every direct `gate.decide` of an MCP or money call takes its context
+/// from here: `decideAndAskWith`, a trigger's polls.
+pub const Purchase = struct {
+    away: bool = false,
+    desktop: bool = false,
+    checkout_open: bool = false,
+    checkout_unsure: ?[]const u8 = null,
+};
+
+pub fn purchaseFor(r: *Run, a: std.mem.Allocator, tool: gate.Tool, arg: []const u8, live: bool) Purchase {
+    const c = r.checkout orelse return .{};
+    const away = gate.awayMatters(tool, arg) and c.away(c.ctx);
+    const desktop = (tool == .mcp or tool == .money) and c.desktop(c.ctx, gate.mcpServerOf(arg));
+    const seen: spend_mod.Seen = if (gate.checkoutMatters(tool, arg, live, desktop)) c.open(c.ctx, a) else .{ .window = .none };
+    return .{
+        .away = away,
+        .desktop = desktop,
+        .checkout_open = seen.window != .none,
+        .checkout_unsure = if (seen.window == .unsure) (if (seen.why.len > 0) seen.why else "no reason given") else null,
+    };
+}
 
 pub fn guestTool(tool: []const u8) bool {
     return std.mem.eql(u8, tool, "call_guest") or std.mem.eql(u8, tool, "sms_guest");
@@ -4866,6 +4894,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .live = live_ok, .asked = &was_asked, .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
+    // a checkout window is about to open: what core.zig was told of the
+    // window before no longer holds, now or once the call has returned
+    const checkout_call = r.checkout != null and if (mt) |m| std.mem.eql(u8, m.tool, "spend_checkout") else false;
+    if (checkout_call) r.checkout.?.checkout_call(r.checkout.?.ctx, true);
+    defer if (checkout_call) r.checkout.?.checkout_call(r.checkout.?.ctx, false);
     // a live session's action: when it was handed on, for its times
     const called_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // speech's line on the speakers: one a minute a room
@@ -6646,11 +6679,11 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     const outside_line = try outside_mod.line(a, marks);
     // purchases: away mode and keygate's checkout window, asked of core.zig
     // only for the calls they decide
-    const away = if (r.checkout) |c| gate.awayMatters(tool, arg) and c.away(c.ctx) else false;
-    const desktop = if (r.checkout) |c| (tool == .mcp or tool == .money) and c.desktop(c.ctx, gate.mcpServerOf(arg)) else false;
-    const seen: spend_mod.Seen = if (r.checkout) |c| (if (gate.checkoutMatters(tool, arg, extra.live, desktop)) c.open(c.ctx, a) else .{ .window = .none }) else .{ .window = .none };
-    const checkout_open = seen.window != .none;
-    const checkout_unsure: ?[]const u8 = if (seen.window == .unsure) (if (seen.why.len > 0) seen.why else "no reason given") else null;
+    const purchase = purchaseFor(r, a, tool, arg, extra.live);
+    const away = purchase.away;
+    const desktop = purchase.desktop;
+    const checkout_open = purchase.checkout_open;
+    const checkout_unsure = purchase.checkout_unsure;
     const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open, .checkout_unsure = checkout_unsure, .desktop = desktop };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
@@ -9824,8 +9857,16 @@ const CheckoutStub = struct {
     /// Where spendmcp is (a stand-in's), or none.
     place_now: ?spend_mod.Place = null,
 
+    /// spend_checkout calls started and returned.
+    calls_started: usize = 0,
+    calls_ended: usize = 0,
+
     fn desk(s: *CheckoutStub) CheckoutDesk {
-        return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop };
+        return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop, .checkout_call = checkoutCall };
+    }
+    fn checkoutCall(ctx: *anyopaque, starting: bool) void {
+        const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
+        if (starting) s.calls_started += 1 else s.calls_ended += 1;
     }
     fn desktop(_: *anyopaque, server: []const u8) bool {
         return std.mem.eql(u8, server, "screen");
@@ -9868,6 +9909,9 @@ test "the_question_for_spend_checkout_names_the_amount_the_payee_and_the_rules_i
     const r = try f.say("check out");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
+    // core.zig was told the call started and returned (its window cache)
+    try t.expectEqual(1, stub.calls_started);
+    try t.expectEqual(1, stub.calls_ended);
     // the shop's own name for itself comes last, after what harness checked
     try expectIn(f.asked_texts.items, "42.50 EUR to shop.example; outside your rules: not on your payees list, over your budget per payment; payee named \"Shop\"");
     // a request spendmcp doesn't have: said so in the question

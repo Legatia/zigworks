@@ -123,6 +123,28 @@ under `harness-vVERSION`.
   Wrong PINs end the call, and five in a row stop the PIN for an hour.
   Experimental: stand-ins only.
 
+### Purchases (fixes from the audit of 2026-12-19)
+
+- A trigger's poll of a server that controls the desktop waits while
+  keygate's checkout window is open, as the agent's own calls do.
+- While `spend_checkout` runs and right after it returns, harness asks
+  again whether a checkout window is open: an answer from up to 2
+  seconds before no longer lets a desktop call through.
+- spendmcp started through a launcher (`npx -y spendmcp`, `node
+  /opt/spendmcp/main.js`) is known as spendmcp, and its `--state` and
+  `--rules` are read wherever they stand in its command, as spendmcp
+  reads them.
+- `web` `hand_over` refuses a request whose domain is a public suffix
+  (`co.uk`) or one label, and a hand-over file spendmcp never took is
+  deleted a day later.
+- On Windows only spendmcp's server may let a program leave its job
+  (keygate's window); what any other server starts ends with it.
+- A card number in a picture counts only when it is written as cards
+  and forms write one (4-4-4-4, 4-6-5, 4-6-4, or one run of 13 to 19
+  digits, starting with 2 to 6): calendars and tables of numbers were
+  kept back as cards before. Letters a reading puts for digits (O, l,
+  I, S, B) count as digits.
+
 ### The companion programs
 
 - `/setup mail` writes `log = mail-sends.jsonl` into mail.ini: mailmcp

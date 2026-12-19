@@ -451,57 +451,104 @@ fn luhn(digits: []const u8) bool {
     return sum % 10 == 0;
 }
 
-/// Where the first card number in `text` stands: a run of 13 to 19 digits
-/// in groups, with one or two spaces or dashes between groups, that
-/// passes the Luhn check. It starts and ends at a group's edge, so
-/// "4242 4242 4242 4242 12/34" holds one (the expiry is a group of its
-/// own); a run of digits with no space in it counts only whole.
+/// The groupings a card number is written in, longest first: 4-4-4-4
+/// with a last group of 1 to 3 more (17 to 19 digits), 4-4-4-4, 4-6-5
+/// (American Express), 4-6-4 (Diners Club). One run of 13 to 19 digits
+/// counts too (`cardAt`).
+const card_shapes = [_][]const u8{
+    &.{ 4, 4, 4, 4, 3 }, &.{ 4, 4, 4, 4, 2 }, &.{ 4, 4, 4, 4, 1 }, &.{ 4, 4, 4, 4 }, &.{ 4, 6, 5 }, &.{ 4, 6, 4 },
+};
+
+/// The digit a reading may put a letter in place of: O for 0, l and I
+/// for 1, S for 5, B for 8.
+fn folded(c: u8) ?u8 {
+    return switch (c) {
+        '0'...'9' => c,
+        'O' => '0',
+        'l', 'I' => '1',
+        'S' => '5',
+        'B' => '8',
+        else => null,
+    };
+}
+
+/// Whether `text[i]` is a digit as read: one, or a letter `folded` takes
+/// that stands among digits (a run of digits and such letters, looked at
+/// 20 bytes either way, holds a digit).
+fn digitAt(text: []const u8, i: usize) bool {
+    const c = text[i];
+    if (std.ascii.isDigit(c)) return true;
+    if (folded(c) == null) return false;
+    var l = i;
+    while (l > 0 and i - l < 20 and folded(text[l - 1]) != null) l -= 1;
+    var r = i + 1;
+    while (r < text.len and r - i < 20 and folded(text[r]) != null) r += 1;
+    for (text[l..r]) |x| if (std.ascii.isDigit(x)) return true;
+    return false;
+}
+
+/// Where the first card number in `text` stands: one run of 13 to 19
+/// digits, or groups in a card's shape (`card_shapes`) with one kind of
+/// separator between them (a dash, or one or two spaces), that starts
+/// with 2 to 6 (the card networks' first digits) and passes the Luhn
+/// check. Letters a reading puts for digits count as them (`folded`).
+/// A calendar's or a table's numbers, in groups of 1 to 3, never fit; a
+/// shape ends where its last group does, so "4242 4242 4242 4242 12/34"
+/// holds one (the expiry is a group of its own).
 fn findCard(text: []const u8) ?[2]usize {
     var i: usize = 0;
-    while (i < text.len) {
-        if (!std.ascii.isDigit(text[i])) {
-            i += 1;
-            continue;
-        }
-        // the groups of this run so far, the last `card_max` of them
-        // (each has a digit at least, so no window holds more)
-        var from: [card_max]usize = undefined;
-        var to: [card_max]usize = undefined;
-        var n: usize = 0;
-        var j = i;
-        while (true) {
-            const g = j;
-            while (j < text.len and std.ascii.isDigit(text[j])) j += 1;
-            if (n == card_max) {
-                std.mem.copyForwards(usize, from[0 .. card_max - 1], from[1..]);
-                std.mem.copyForwards(usize, to[0 .. card_max - 1], to[1..]);
-                n -= 1;
-            }
-            from[n] = g;
-            to[n] = j;
-            n += 1;
-            // the windows that end with this group
-            var digits: [card_max]u8 = undefined;
-            var count: usize = 0;
-            var k = n;
-            while (k > 0) {
-                k -= 1;
-                const len = to[k] - from[k];
-                if (count + len > card_max) break;
-                std.mem.copyBackwards(u8, digits[len .. count + len], digits[0..count]);
-                @memcpy(digits[0..len], text[from[k]..to[k]]);
-                count += len;
-                if (count >= card_min and luhn(digits[0..count])) return .{ from[k], to[n - 1] };
-            }
-            // one or two spaces or dashes, then a digit: the run goes on
-            var s = j;
-            while (s < text.len and s - j < 2 and (text[s] == ' ' or text[s] == '-')) s += 1;
-            if (s == j or s >= text.len or !std.ascii.isDigit(text[s])) break;
-            j = s;
-        }
-        i = j;
+    while (i < text.len) : (i += 1) {
+        if (!digitAt(text, i) or (i > 0 and digitAt(text, i - 1))) continue;
+        if (cardAt(text, i)) |end| return .{ i, end };
     }
     return null;
+}
+
+/// The end of a card number that starts at `start` (a group's first
+/// digit), or null.
+fn cardAt(text: []const u8, start: usize) ?usize {
+    const first = folded(text[start]).?;
+    if (first < '2' or first > '6') return null;
+    var j = start;
+    while (j < text.len and digitAt(text, j)) j += 1;
+    const n = j - start;
+    if (n >= card_min and n <= card_max) {
+        var digits: [card_max]u8 = undefined;
+        for (text[start..j], 0..) |c, k| digits[k] = folded(c).?;
+        if (luhn(digits[0..n])) return j;
+    }
+    if (n != 4) return null;
+    for (card_shapes) |shape| if (shaped(text, start, shape)) |end| return end;
+    return null;
+}
+
+/// The end of the groups of `shape` from `start`, one kind of separator
+/// between them, when their digits pass the Luhn check.
+fn shaped(text: []const u8, start: usize, shape: []const u8) ?usize {
+    var digits: [card_max]u8 = undefined;
+    var count: usize = 0;
+    var p = start;
+    var sep: u8 = 0;
+    for (shape, 0..) |len, gi| {
+        if (gi > 0) {
+            if (p >= text.len) return null;
+            const c = text[p];
+            if (c != ' ' and c != '-') return null;
+            if (sep == 0) sep = c else if (sep != c) return null;
+            p += 1;
+            if (c == ' ' and p < text.len and text[p] == ' ') p += 1;
+        }
+        var q = p;
+        while (q < text.len and digitAt(text, q)) q += 1;
+        if (q - p != len) return null;
+        for (text[p..q]) |c| {
+            digits[count] = folded(c).?;
+            count += 1;
+        }
+        p = q;
+    }
+    if (!luhn(digits[0..count])) return null;
+    return p;
 }
 
 /// Whether `text` holds a card number (see `findCard`).
@@ -761,7 +808,7 @@ test "a_card_number_in_read_text_is_found_by_its_check_digit" {
         try t.expectEqualStrings(card_said, got.text);
     }
     // check digit wrong, too short, too long, or cut by a letter: passes
-    for ([_][]const u8{ "1234 5678 9012 3456", "4242 4242 4242 4241", "4242 4242 424", "42424242424242424242", "4242 4242 x 4242 4242", "Order 2026-12-18 14:03", "+48 600 123 456" }) |line| {
+    for ([_][]const u8{ "1234 5678 9012 3456", "4242 4242 4242 4241", "4242 4242 424", "42424242424242424242", "4242 4242 x 4242 4242", "Order 2026-12-18 14:03", "+48 600 123 456", "4242 4242-4242 4242", "4242 4242 4242 42424" }) |line| {
         try t.expect(!hasCard(line));
         const got = try check(a, &.{}, line);
         try t.expect(!got.card);
@@ -771,6 +818,78 @@ test "a_card_number_in_read_text_is_found_by_its_check_digit" {
     const both = try check(a, &.{.{ .name = "bank", .value = "Zx0lI5-Qb81OsS2k" }}, "key Zx0lI5-Qb81OsS2k\n4242 4242 4242 4242");
     try t.expect(both.found and both.card);
     try t.expectEqualStrings(card_said, both.text);
+}
+
+test "card_numbers_are_found_in_every_shape_a_card_or_a_form_writes_them" {
+    // the networks' test numbers: 16 in fours, American Express 4-6-5,
+    // Diners Club 4-6-4, spaced, dashed, run together
+    for ([_][]const u8{
+        "5555 5555 5555 4444",   "5555-5555-5555-4444", "3782 822463 10005", "3782-822463-10005", "378282246310005",
+        "3056 930902 5904",      "6011 1111 1111 1117", "2223 0031 2200 3222", "6011  1111  1111  1117",
+        // a reading's letters for digits: O, l, I, S, B
+        "3782 822463 1OOO5",     "5S55 5555 5555 4444", "4242 4242 4242 4242 O5/27",
+    }) |line| {
+        if (!hasCard(line)) {
+            std.debug.print("not found: {s}\n", .{line});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // a first digit no network uses, separators mixed, a letter that
+    // stands alone
+    for ([_][]const u8{ "7992 7398 7130", "0000 0000 0000 0000", "8000 0000 0000 0002", "5555 5555-5555 4444", "SSSS SSSS SSSS 4444" }) |line| {
+        if (hasCard(line)) {
+            std.debug.print("found: {s}\n", .{line});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "a_calendars_or_a_tables_numbers_are_no_card_number" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // every month of 2026 to 2028 as a calendar shows it, weeks in rows
+    var months: usize = 0;
+    var year: u32 = 2026;
+    while (year <= 2028) : (year += 1) {
+        var month: u32 = 1;
+        while (month <= 12) : (month += 1) {
+            const days: u32 = switch (month) {
+                2 => if (year % 4 == 0) 29 else 28,
+                4, 6, 9, 11 => 30,
+                else => 31,
+            };
+            var text: std.ArrayList(u8) = .empty;
+            try text.print(a, "{d} {d}\nMo Tu We Th Fr Sa Su\n", .{ month, year });
+            const lead = (month * 3 + year) % 7;
+            for (0..lead) |_| try text.appendSlice(a, "   ");
+            var d: u32 = 1;
+            while (d <= days) : (d += 1) {
+                try text.print(a, "{d:>2} ", .{d});
+                if ((lead + d) % 7 == 0) try text.append(a, '\n');
+            }
+            if (hasCard(text.items)) {
+                std.debug.print("a calendar read as a card:\n{s}\n", .{text.items});
+                return error.TestUnexpectedResult;
+            }
+            months += 1;
+        }
+    }
+    try t.expectEqual(36, months);
+    // a table's rows of eight numbers of 1 to 999, spaced and dashed
+    var prng: std.Random.DefaultPrng = .init(1219);
+    const rnd = prng.random();
+    for (0..2000) |row| {
+        var text: std.ArrayList(u8) = .empty;
+        for (0..8) |k| {
+            if (k > 0) try text.appendSlice(a, if (row % 3 == 0) "-" else if (row % 3 == 1) " " else "  ");
+            try text.print(a, "{d}", .{rnd.intRangeAtMost(u32, 1, 999)});
+        }
+        if (hasCard(text.items)) {
+            std.debug.print("a table row read as a card: {s}\n", .{text.items});
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 /// What Windows PowerShell runs to draw the picture the next test reads.
