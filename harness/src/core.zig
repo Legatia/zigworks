@@ -7281,7 +7281,8 @@ pub const Core = struct {
     /// `opened`, until keygate shows a window or `checkout_settle_ms` has
     /// passed, each question is asked anew and its "none" is `unsure`:
     /// spendmcp answers as soon as it has started keygate, which holds its
-    /// window a moment later.
+    /// window a moment later. While a spend_checkout call is under way its
+    /// "none" is `unsure` too (a run beside it asks then).
     pub fn checkoutOpen(c: *Core, a: std.mem.Allocator) spend.Seen {
         c.checkout_mutex.lockUncancelable(c.io);
         defer c.checkout_mutex.unlock(c.io);
@@ -7305,6 +7306,10 @@ pub const Core = struct {
             if (settling and c.checkout_was == .none) {
                 c.checkout_was = .unsure;
                 why = std.fmt.allocPrint(ta, "a checkout window was opened {d} s ago and keygate doesn't show it yet", .{@divFloor(now_ms - c.checkout_opened_ms, 1000)}) catch "a checkout window was opened and keygate doesn't show it yet";
+            } else if (c.checkout_calls > 0 and c.checkout_was == .none) {
+                // a run beside it asks while the window may be opening
+                c.checkout_was = .unsure;
+                why = "a spend_checkout call is under way and may be opening a checkout window";
             }
             const n = @min(why.len, c.checkout_why_buf.len);
             @memcpy(c.checkout_why_buf[0..n], why[0..n]);
@@ -45793,11 +45798,15 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
     try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
     // a spend_checkout call under way, and once it has returned: what was
-    // told before it no longer holds
+    // told before it no longer holds; while it is under way a "none" is no
+    // answer (a run beside it must not use the desktop while the window
+    // may be opening)
     desk.checkout_call(desk.ctx, true);
     try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    const during = desk.open(desk.ctx, a);
+    try t.expectEqual(spend.Window.unsure, during.window);
+    try t.expect(std.mem.indexOf(u8, during.why, "spend_checkout") != null);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
     desk.checkout_call(desk.ctx, false);
     try t.expectEqual(0, f.core.checkout_calls);
