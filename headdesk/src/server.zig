@@ -530,6 +530,13 @@ pub const Server = struct {
         s.note("freeze", .{});
     }
 
+    /// A desk started frozen: its apps' clock begins at nought, however
+    /// long the desk took to set up.
+    pub fn startFrozen(s: *Server) void {
+        s.freeze();
+        s.frame_clock = 0;
+    }
+
     pub fn thaw(s: *Server) void {
         if (!s.frozen) return;
         s.frozen = false;
@@ -1848,6 +1855,18 @@ pub const Server = struct {
 };
 
 const testing = std.testing;
+
+test "a desk started frozen starts its apps' clock at nought" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var s = try Server.init(arena.allocator(), 320, 200);
+    defer sys.close(s.keymap_fd);
+    // as if the real clock had moved on while the desk was set up
+    s.start_ms -= 5;
+    s.startFrozen();
+    try testing.expect(s.frozen);
+    try testing.expectEqual(@as(u32, 0), s.clockMs());
+}
 
 test "a popup is placed by its anchor and gravity" {
     // below the bottom left corner of a 100x30 button at 10,20

@@ -143,7 +143,7 @@ pub const Desk = struct {
             .control_fd = control,
             .rt_dir = rt_dir,
         };
-        if (opts.frozen) d.srv.freeze();
+        if (opts.frozen) d.srv.startFrozen();
         if (opts.keyboard) |kb| try d.srv.useKeyboard(kb);
         if (d.opts.sandbox) |*spec| {
             spec.rt_dir = rt_dir;
