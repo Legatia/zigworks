@@ -19,7 +19,31 @@ pub const Env = struct {
     today: i64,
     /// Unix seconds, for when a guide's step was marked.
     now: i64 = 0,
+    /// Read the clock again at each call for `today` and `now` (a server
+    /// runs for days); off when SHOPMCP_TODAY fixes the day, and in tests.
+    clock_today: bool = false,
+    clock_now: bool = false,
 };
+
+/// `e` with today and now read from the clock where it says so.
+pub fn current(e: *const Env) Env {
+    var c = e.*;
+    if (!c.clock_today and !c.clock_now) return c;
+    const secs: i64 = @intCast(@divFloor(Io.Clock.real.now(e.io).nanoseconds, std.time.ns_per_s));
+    if (c.clock_now) c.now = secs;
+    if (c.clock_today) c.today = @divFloor(secs, 86400);
+    return c;
+}
+
+/// The tools that change a file: one at a time a state folder, so two
+/// agents adding offers at once both land.
+const writers = [_][]const u8{ "shop_project_save", "shop_offer_add", "shop_offer_remove", "guide_save", "guide_mark", "guide_reset" };
+
+fn lockState(e: *const Env, a: Allocator) !Io.File {
+    try Io.Dir.cwd().createDirPath(e.io, e.state);
+    const p = try std.fs.path.join(a, &.{ e.state, "shop.lock" });
+    return Io.Dir.cwd().createFile(e.io, p, .{ .truncate = false, .lock = .exclusive });
+}
 
 pub const Result = struct { text: []const u8, is_error: bool = false };
 
@@ -44,7 +68,7 @@ pub const list_json =
     "{\"name\":\"shop_fit\",\"description\":\"Whether the parts work together: each offer against what its need requires, and, for a chosen set (one offer a need), pins used twice, the power budget and the facts linked parts must share. Each check passes, fails, or is unconfirmed when a fact isn't stated.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"choose\":{\"type\":\"object\",\"description\":\"{need id: offer id}: a set to check as a whole\"}},\"required\":[\"project\"]}," ++ ro ++ "}," ++
     guide_tools_json ++
-    "{\"name\":\"shop_compare\",\"description\":\"Whole baskets, one offer a need, priced as delivered in the project's currency: shipping once a seller, import VAT for goods from outside the EU priced without it, a flag where customs duty may apply. Sets whose parts don't fit are left out. Answers the cheapest, the fastest and the one from the fewest sellers. Exchange rates come with the call.\"," ++
+    "{\"name\":\"shop_compare\",\"description\":\"Whole baskets, one offer a need, priced as delivered in the project's currency: shipping once a seller, VAT added to prices without it (Poland: 23%, on the shipping too), a flag where customs duty may apply. Sets whose parts don't fit are left out. Answers the cheapest, the fastest and the one from the fewest sellers. Exchange rates come with the call.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"rates\":{\"type\":\"object\",\"description\":\"{\\\"EUR\\\": \\\"4.2611\\\"}: units of the project's currency for one unit of each other currency\"},\"rates_source\":{\"type\":\"string\",\"description\":\"where the rates are from, and their date\"},\"need_by\":{\"type\":\"string\",\"description\":\"YYYY-MM-DD\"}},\"required\":[\"project\"]}," ++ ro ++ "}" ++
     "]}";
 
@@ -64,8 +88,14 @@ const guide_tools_json =
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"},\"result\":{\"type\":\"string\",\"enum\":[\"done\",\"failed\",\"skipped\"]},\"evidence\":" ++ evidence_schema ++ ",\"note\":{\"type\":\"string\"}},\"required\":[\"name\",\"step\",\"result\"]}," ++ rw ++ "}," ++
     "{\"name\":\"guide_reset\",\"description\":\"Start a step again, or the whole guide when no step is named.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"}},\"required\":[\"name\"]}," ++ rw ++ "},";
 
-pub fn call(e: *const Env, a: Allocator, name: []const u8, args: ?jv.Value) !Result {
+pub fn call(given: *const Env, a: Allocator, name: []const u8, args: ?jv.Value) !Result {
     if (name.len == 0) return .{ .text = "no tool name", .is_error = true };
+    const env = current(given);
+    const e = &env;
+    const held: ?Io.File = for (writers) |w| {
+        if (eql(w, name)) break try lockState(e, a);
+    } else null;
+    defer if (held) |f| f.close(e.io);
     if (eql(name, "shop_project_save")) return save(e, a, args);
     if (eql(name, "shop_project_show")) return show(e, a, args);
     if (eql(name, "shop_project_list")) return list(e, a);
@@ -440,7 +470,7 @@ fn guideMark(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
         const k = jv.str(jv.get(ev, "kind")) orelse return err(a, "evidence.kind is command_output, owner_said or photo", .{});
         m.evidence_kind = if (eql(k, "command_output")) .command_output else if (eql(k, "owner_said")) .owner_said else if (eql(k, "photo")) .photo else return err(a, "evidence.kind is command_output, owner_said or photo", .{});
         m.evidence = jv.str(jv.get(ev, "text")) orelse return err(a, "evidence.text is the output, the person's words or what the photo shows", .{});
-        if (m.evidence.len > 1 << 20) return err(a, "evidence.text is longer than 1 MB: pass the part of the output that matters", .{});
+        if (m.evidence.len > 256 << 10) return err(a, "evidence.text is longer than 256 KB: pass the part of the output that matters", .{});
     }
     if (jv.get(args, "note")) |nv| m.note = jv.str(nv) orelse return err(a, "note is text", .{});
     switch (try guide.mark(a, st, m)) {
@@ -493,8 +523,8 @@ fn writeChecks(s: *std.json.Stringify, checks: []const fit.Check) !void {
     try s.endArray();
 }
 
-fn partOf(a: Allocator, o: *const project.Offer) !fit.Part {
-    return .{ .need = o.need, .label = try std.fmt.allocPrint(a, "{s} ({s}, {s})", .{ o.id, o.seller, o.title }), .spec = o.spec };
+fn partOf(a: Allocator, p: *const project.Project, o: *const project.Offer) !fit.Part {
+    return .{ .need = o.need, .label = try std.fmt.allocPrint(a, "{s} ({s}, {s})", .{ o.id, o.seller, o.title }), .spec = o.spec, .qty = p.need(o.need).?.qty };
 }
 
 fn fitTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
@@ -510,7 +540,7 @@ fn fitTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
     try s.objectField("offers");
     try s.beginArray();
     for (p.offers) |*o| {
-        const r = try fit.requires(a, p.need(o.need).?, try partOf(a, o));
+        const r = try fit.requires(a, p.need(o.need).?, try partOf(a, &p, o));
         try s.beginObject();
         try s.objectField("offer");
         try s.write(o.id);
@@ -536,7 +566,7 @@ fn fitTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
             const o = for (p.offers) |*x| {
                 if (eql(x.id, oid) and eql(x.need, n.id)) break x;
             } else return err(a, "choose: {s} isn't an offer for {s}", .{ oid, n.id });
-            const part = try partOf(a, o);
+            const part = try partOf(a, &p, o);
             try parts.append(a, part);
             try checks.appendSlice(a, try fit.requires(a, n, part));
         }
@@ -589,7 +619,9 @@ fn compareTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
             if (i > 0) try names.appendSlice(a, ", ");
             try names.appendSlice(a, &c);
         }
-        return err(a, "No comparison: offers are in {s}, and rates has no rate for it. Give rates in {s} per unit, with rates_source. The Polish central bank's table A has them: {s}", .{ names.items, &p.currency, nbp });
+        if (std.mem.eql(u8, &p.currency, "PLN"))
+            return err(a, "No comparison: offers are in {s}, and rates has no rate for it. Give rates in PLN per unit, with rates_source. The Polish central bank's table A has them (its mid values): {s}", .{ names.items, nbp });
+        return err(a, "No comparison: offers are in {s}, and rates has no rate for it. Give rates in {s} per unit of each, with rates_source. The Polish central bank's table A gives PLN per unit ({s}): divide each currency's mid by {s}'s mid, and give PLN as 1 divided by {s}'s mid.", .{ names.items, &p.currency, nbp, &p.currency, &p.currency });
     }
     const r = try compare.run(a, &p, .{
         .rates = rates.items,
@@ -633,7 +665,10 @@ fn compareTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
     try s.write(r.combinations);
     if (r.capped) {
         try s.objectField("capped");
-        try s.write(try std.fmt.allocPrint(a, "{d} combinations is over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, compare.default_cap }));
+        if (r.overflow)
+            try s.write(try std.fmt.allocPrint(a, "too many combinations to count, over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{compare.default_cap}))
+        else
+            try s.write(try std.fmt.allocPrint(a, "{d} combinations is over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, compare.default_cap }));
     }
     if (r.unfit > 0) {
         try s.objectField("sets_left_out_unfit");
@@ -686,6 +721,10 @@ fn writeBasket(a: Allocator, s: *std.json.Stringify, p: *const project.Project, 
         try s.objectField("late");
         try s.write(true);
     }
+    if (b.timing_unknown) {
+        try s.objectField("on_time");
+        try s.write("unknown: some part has no delivery time");
+    }
     try s.objectField("returns_days");
     if (b.returns_days) |r| try s.write(r) else try s.write("not stated for some part");
     try s.objectField("lines");
@@ -708,7 +747,7 @@ fn writeBasket(a: Allocator, s: *std.json.Stringify, p: *const project.Project, 
         try s.objectField("goods");
         try s.write(try std.fmt.allocPrint(a, "{s} {s}", .{ money.fmtAmount(&buf, l.goods, places), &p.currency }));
         if (l.vat > 0) {
-            try s.objectField("import_vat");
+            try s.objectField(if (project.inEu(o.ships_from)) "vat" else "import_vat");
             try s.write(try std.fmt.allocPrint(a, "{s} {s}", .{ money.fmtAmount(&buf, l.vat, places), &p.currency }));
         }
         try s.objectField("url");
@@ -736,9 +775,17 @@ fn writeBasket(a: Allocator, s: *std.json.Stringify, p: *const project.Project, 
             try s.objectField("shipping_note");
             try s.write(sl.shipping_note);
         }
+        if (sl.shipping_vat > 0) {
+            try s.objectField("vat_on_shipping");
+            try s.write(try std.fmt.allocPrint(a, "{s} {s}", .{ money.fmtAmount(&buf, sl.shipping_vat, places), &p.currency }));
+        }
         if (sl.customs.len > 0) {
             try s.objectField("customs");
             try s.write(sl.customs);
+        }
+        if (sl.vat_note.len > 0) {
+            try s.objectField("vat_note");
+            try s.write(sl.vat_note);
         }
         try s.endObject();
     }
@@ -867,4 +914,39 @@ test "a_guide_through_the_tools_save_next_mark_reset" {
     try t.expect(!r.is_error);
     r = try fx.run("guide_list", "{}");
     try t.expect(std.mem.indexOf(u8, r.text, "0 of 1 done") != null);
+}
+
+test "audit_the_clock_is_read_at_each_call" {
+    const fixed: Env = .{ .io = t.io, .state = ".", .today = 5, .now = 7 };
+    try t.expectEqual(@as(i64, 5), current(&fixed).today);
+    const live: Env = .{ .io = t.io, .state = ".", .today = 5, .now = 7, .clock_today = true, .clock_now = true };
+    const c = current(&live);
+    try t.expect(c.today > project.dayNumber("2026-01-01").?);
+    try t.expect(c.now > 1_700_000_000);
+}
+
+fn addMany(fx: *Fx, from: usize) void {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (from..from + 15) |i| {
+        const json = std.fmt.allocPrint(a, "{{\"project\":\"kit\",\"need\":\"hat\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"HAT\",\"url\":\"https://s.example/{d}\",\"price\":\"10\",\"currency\":\"PLN\",\"ships_from\":\"PL\"}}", .{i}) catch return;
+        _ = call(&fx.e, a, "shop_offer_add", jv.parse(a, json)) catch return;
+    }
+}
+
+test "audit_two_writers_at_once_both_land" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.run("shop_project_save", "{\"name\":\"kit\",\"purpose\":\"A test kit\",\"needs\":[{\"id\":\"hat\",\"what\":\"HAT\"}]}");
+    const th1 = try std.Thread.spawn(.{}, addMany, .{ &fx, 0 });
+    const th2 = try std.Thread.spawn(.{}, addMany, .{ &fx, 100 });
+    th1.join();
+    th2.join();
+    const p = switch (try load(&fx.e, fx.arena.allocator(), "kit")) {
+        .ok => |x| x,
+        else => return error.TestUnexpectedResult,
+    };
+    try t.expectEqual(@as(usize, 30), p.offers.len);
 }

@@ -197,7 +197,7 @@ EOF
 python3 "$T/mcp.py" "$B" || fail=1
 
 # the files hold the offers as data, under the state folder only
-check "the state folder holds the projects and the guides" '[ "$(ls "$T/state" | tr "\n" " ")" = "guides projects " ]'
+check "the state folder holds the projects, the guides and the writers' lock" '[ "$(ls "$T/state" | tr "\n" " ")" = "guides projects shop.lock " ]'
 check "the file of kit lists 4 offers" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1], encoding=\"utf-8\")); sys.exit(0 if len(d[\"offers\"]) == 4 else 1)" "$T/state/projects/kit.json"'
 
 if [ $fail = 0 ]; then echo "smoke: all ok ($n checks and the mcp ones)"; else

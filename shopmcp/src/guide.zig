@@ -198,13 +198,20 @@ pub fn clean(a: Allocator, s: []const u8, max: usize) []const u8 {
     return trimmed;
 }
 
-/// Saving a guide again: steps whose id and `do` are the same keep their
-/// progress; the others start again.
+/// Saving a guide again: a step keeps its progress when its id, its
+/// `do`, whether it is a safety step, and its check (kind, command,
+/// expect, see) are all the same; the others start again, so a mark is
+/// never kept under a rule it wasn't made under.
 pub fn keepProgress(new: *Guide, old: *const Guide) usize {
     var kept: usize = 0;
     for (new.steps) |*s| {
         const o = old.step(s.id) orelse continue;
         if (!std.mem.eql(u8, o.do, s.do)) continue;
+        if (!std.mem.eql(u8, o.safety, s.safety)) continue;
+        if (o.check.kind != s.check.kind) continue;
+        if (!std.mem.eql(u8, o.check.command, s.check.command)) continue;
+        if (!std.mem.eql(u8, o.check.expect, s.check.expect)) continue;
+        if (!std.mem.eql(u8, o.check.see, s.check.see)) continue;
         s.state = o.state;
         s.evidence_kind = o.evidence_kind;
         s.evidence = o.evidence;
@@ -643,4 +650,43 @@ test "power_or_lithium_parts_are_noticed_in_a_project" {
     try t.expect(hasPowerParts(&with));
     const without = try project.planFromJson(&d, a, jv.parse(a, "{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"c\",\"what\":\"Cupsholder\"}]}"));
     try t.expect(!hasPowerParts(&without));
+}
+
+test "audit_a_resave_that_makes_a_step_safety_or_changes_its_check_starts_it_again" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var old = try parse(a, sample);
+    _ = try mark(a, old.step("any-output").?, .{ .result = .done, .evidence_kind = .command_output, .evidence = "bash: error" });
+    try t.expectEqual(State.done, old.step("any-output").?.state);
+    // the same id and text, now a safety step with an owner check: its done can't stand
+    const safety = try std.mem.replaceOwned(u8, a, sample,
+        \\"source":"own suggestion","check":{"kind":"command","command":"lsusb"}}
+    ,
+        \\"safety":"a live header shorts","source":"own suggestion","check":{"kind":"owner","see":"unplugged"}}
+    );
+    var new = try parse(a, safety);
+    _ = keepProgress(&new, &old);
+    try t.expectEqual(State.todo, new.step("any-output").?.state);
+    // the same step with an expect added: the old output was never held against it
+    const expect = try std.mem.replaceOwned(u8, a, sample, "\"command\":\"lsusb\"}", "\"command\":\"lsusb\",\"expect\":\"1e0e\"}");
+    var new2 = try parse(a, expect);
+    _ = keepProgress(&new2, &old);
+    try t.expectEqual(State.todo, new2.step("any-output").?.state);
+    // a step skipped while it wasn't a safety step, then saved as one: it can't stay skipped
+    const plain = try std.mem.replaceOwned(u8, a, sample, "\"safety\":\"seating a board on a live header can short it\",", "");
+    var before = try parse(a, plain);
+    try t.expectEqual(State.skipped, (try mark(a, before.step("power-off").?, .{ .result = .skipped })).marked);
+    var after = try parse(a, sample);
+    _ = keepProgress(&after, &before);
+    try t.expectEqual(State.todo, after.step("power-off").?.state);
+    // the person's yes was to what they were shown: a new `see` asks again
+    var seen = try parse(a, sample);
+    _ = try mark(a, seen.step("power-off").?, .{ .result = .done, .evidence_kind = .owner_said, .evidence = "the light is off" });
+    var same_see = try parse(a, sample);
+    _ = keepProgress(&same_see, &seen);
+    try t.expectEqual(State.done, same_see.step("power-off").?.state);
+    var new_see = try parse(a, try std.mem.replaceOwned(u8, a, sample, "the Pi's red light is off", "the Pi's cable is out"));
+    _ = keepProgress(&new_see, &seen);
+    try t.expectEqual(State.todo, new_see.step("power-off").?.state);
 }

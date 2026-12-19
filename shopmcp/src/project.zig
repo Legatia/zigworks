@@ -144,7 +144,15 @@ pub fn text(d: *Diag, a: Allocator, v: ?jv.Value, field: []const u8, max: usize,
     if (trimmed.len > max) return bad(d, a, "{s} is longer than {d} bytes", .{ field, max });
     if (!std.unicode.utf8ValidateSlice(trimmed)) return bad(d, a, "{s} isn't valid UTF-8", .{field});
     for (trimmed) |c| if (c < 0x20 or c == 0x7f) return bad(d, a, "{s} has a control character (a line break or a tab)", .{field});
+    var it = (std.unicode.Utf8View.init(trimmed) catch unreachable).iterator();
+    while (it.nextCodepoint()) |cp| if (splitsOrTurns(cp)) return bad(d, a, "{s} has a character that breaks a line or turns the text around (U+{X:0>4})", .{ field, cp });
     return a.dupe(u8, trimmed);
+}
+
+/// C1 controls, Unicode's line and paragraph separators, and the marks
+/// that turn text around: none belongs in one line of data.
+fn splitsOrTurns(cp: u21) bool {
+    return (cp >= 0x80 and cp <= 0x9f) or cp == 0x2028 or cp == 0x2029 or cp == 0x200e or cp == 0x200f or (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
 }
 
 /// EU member states, for import VAT.
@@ -779,4 +787,16 @@ test "a_project_survives_its_file" {
     try t.expect(!back.offers[0].vat_included);
     try t.expectEqualStrings("CN", &back.offers[0].ships_from);
     try t.expectEqualStrings(json, try toJson(a, &back, true));
+}
+
+test "audit_one_line_fields_refuse_unicode_line_breaks_c1_controls_and_direction_overrides" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "a\u{2028}b", "a\u{2029}b", "a\u{85}b", "a\u{202E}b", "a\u{2066}b", "a\u{200F}b" }) |s| {
+        var d: Diag = .{};
+        try std.testing.expectError(error.Bad, text(&d, a, .{ .string = s }, "title", 200, true));
+    }
+    var d: Diag = .{};
+    try std.testing.expectEqualStrings("Zażółć gęślą", try text(&d, a, .{ .string = "Zażółć gęślą" }, "title", 200, true));
 }

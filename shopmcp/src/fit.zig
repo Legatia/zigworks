@@ -25,6 +25,8 @@ pub const Part = struct {
     /// What to call it in a sentence ("o3, Shop's 4G HAT", "what you have: Pi 4").
     label: []const u8,
     spec: Spec,
+    /// How many of it the need takes (power counts each piece).
+    qty: u32 = 1,
 };
 
 pub fn worst(checks: []const Check) Status {
@@ -46,12 +48,34 @@ fn showVal(a: Allocator, v: SpecVal) ![]const u8 {
     };
 }
 
+/// A stated number: finite only (a page's "nan" or "-inf" states nothing).
 fn asNumber(v: SpecVal) ?f64 {
-    return switch (v) {
+    const n: f64 = switch (v) {
         .num => |x| x,
-        .text => |x| std.fmt.parseFloat(f64, std.mem.trim(u8, x, " ")) catch null,
-        else => null,
+        .text => |x| std.fmt.parseFloat(f64, std.mem.trim(u8, x, " ")) catch return null,
+        else => return null,
     };
+    return if (std.math.isFinite(n)) n else null;
+}
+
+/// Whether `want` asks for a number: a number, or text "<=N", ">=N", "<N", ">N".
+fn numericWant(want: SpecVal) bool {
+    return switch (want) {
+        .num => true,
+        .text => |w| for ([_][]const u8{ "<=", ">=", "<", ">" }) |op| {
+            if (!std.mem.startsWith(u8, w, op)) continue;
+            _ = std.fmt.parseFloat(f64, std.mem.trim(u8, w[op.len..], " ")) catch break false;
+            break true;
+        } else false,
+        else => false,
+    };
+}
+
+/// Whether a number can be read from `have` (or from an item of a list).
+fn readsAsNumber(have: SpecVal) bool {
+    if (asNumber(have) != null) return true;
+    if (have == .list) for (have.list) |h| if (asNumber(.{ .text = h }) != null) return true;
+    return false;
 }
 
 /// Two single values the same: numbers by value, text without regard to
@@ -101,6 +125,10 @@ fn meets(want: SpecVal, have: SpecVal) bool {
             };
         },
         .num => |n| {
+            if (have == .list) {
+                for (have.list) |h| if (asNumber(.{ .text = h })) |m| if (m == n) return true;
+                return false;
+            }
             const m = asNumber(have) orelse return false;
             return m == n;
         },
@@ -117,7 +145,23 @@ pub fn requires(a: Allocator, need: *const project.Need, part: Part) ![]Check {
     var out: std.ArrayList(Check) = .empty;
     for (need.requires) |r| {
         const want = try showVal(a, r.val);
-        if (project.specGet(part.spec, r.key)) |have| {
+        const stated: ?SpecVal = blk: {
+            const h = project.specGet(part.spec, r.key) orelse break :blk null;
+            // a negative draw states nothing (as the power check has it)
+            if (std.mem.eql(u8, r.key, "power_w")) if (asNumber(h)) |n| if (n < 0) break :blk null;
+            break :blk h;
+        };
+        if (stated) |have| {
+            if (numericWant(r.val) and !readsAsNumber(have)) {
+                // text a number can't be read from ("4.5 W", "5V"): not stated as a number
+                try out.append(a, .{
+                    .kind = "requires",
+                    .need = need.id,
+                    .status = .unconfirmed,
+                    .detail = try std.fmt.allocPrint(a, "{s}: {s} wanted {s}, and it says {s}, which isn't a number to check", .{ part.label, r.key, want, try showVal(a, have) }),
+                });
+                continue;
+            }
             const ok = meets(r.val, have);
             try out.append(a, .{
                 .kind = "requires",
@@ -144,7 +188,7 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
     var listed: usize = 0;
     var clash = false;
     for (parts, 0..) |x, i| {
-        const pins = (project.specGet(x.spec, "pins") orelse {
+        const stated = (project.specGet(x.spec, "pins") orelse {
             if (project.specGet(x.spec, "uses_pins")) |u| if (u == .flag and u.flag) try out.append(a, .{
                 .kind = "pins",
                 .need = x.need,
@@ -153,12 +197,23 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
             });
             continue;
         });
-        if (pins != .list) continue;
+        const pins = pinList(a, stated) catch |e| switch (e) {
+            error.NotPins => {
+                try out.append(a, .{
+                    .kind = "pins",
+                    .need = x.need,
+                    .status = .unconfirmed,
+                    .detail = try std.fmt.allocPrint(a, "{s} states pins as {s}, not as pin names", .{ x.label, try showVal(a, stated) }),
+                });
+                continue;
+            },
+            else => |o| return o,
+        };
         listed += 1;
         for (parts[i + 1 ..]) |y| {
-            const other = project.specGet(y.spec, "pins") orelse continue;
-            if (other != .list) continue;
-            for (pins.list) |pin| for (other.list) |o| if (std.ascii.eqlIgnoreCase(pin, o)) {
+            const other_v = project.specGet(y.spec, "pins") orelse continue;
+            const other = pinList(a, other_v) catch continue;
+            for (pins) |pin| for (other) |o| if (std.ascii.eqlIgnoreCase(pin, o)) {
                 clash = true;
                 try out.append(a, .{
                     .kind = "pins",
@@ -180,10 +235,11 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
         var unknown: std.ArrayList([]const u8) = .empty;
         for (parts) |x| {
             if (project.specGet(x.spec, "power_w")) |w| {
-                if (asNumber(w)) |n| {
-                    sum += n;
+                // a negative draw states nothing
+                if (asNumber(w)) |n| if (n >= 0) {
+                    sum += n * @as(f64, @floatFromInt(x.qty));
                     continue;
-                }
+                };
             }
             try unknown.append(a, x.label);
         }
@@ -206,7 +262,8 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
             continue;
         }
         const xs = try showVal(a, xv.?);
-        const ok = same(xs, yv.?) or (xv.? == .list and meets(xv.?, yv.?));
+        // either side may list what it comes with ("SMA" and ["SMA","RP-SMA"])
+        const ok = meets(xv.?, yv.?) or meets(yv.?, xv.?);
         try out.append(a, .{
             .kind = "link",
             .need = n.id,
@@ -215,6 +272,15 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
         });
     };
     return out.items;
+}
+
+/// A part's pins as names: a list, or one name given as text.
+fn pinList(a: Allocator, v: SpecVal) error{ NotPins, OutOfMemory }![]const []const u8 {
+    return switch (v) {
+        .list => |l| l,
+        .text => |s| try a.dupe([]const u8, &.{s}),
+        else => error.NotPins,
+    };
 }
 
 fn partFor(parts: []const Part, need: []const u8) ?Part {
@@ -297,4 +363,60 @@ test "a_set_pins_used_twice_power_and_links" {
     const ups3: Part = .{ .need = "ups", .label = "o7 UPS", .spec = try specOf(a, "{\"uses_pins\":true}") };
     const u = try set(a, &p, &.{ lte, quiet, ups3 });
     try t.expectEqual(Status.unconfirmed, worst(u));
+}
+
+test "audit_power_counts_each_piece_links_match_either_way_numbers_and_pins" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try plan(a,
+        \\{"name":"p","purpose":"x","limits":{"power_budget_w":5},"needs":[
+        \\ {"id":"servo","what":"servo","qty":4},
+        \\ {"id":"hat","what":"HAT","links":[{"to":"ant","via":"connector"}]},
+        \\ {"id":"ant","what":"antenna"}]}
+    );
+    // four servos at 4 W each are 16 W, over a 5 W budget
+    const servo: Part = .{ .need = "servo", .label = "o1 servo", .spec = try specOf(a, "{\"power_w\":4}"), .qty = 4 };
+    var found = false;
+    for (try set(a, &p, &.{servo})) |c| if (std.mem.eql(u8, c.kind, "power")) {
+        try t.expectEqual(Status.fail, c.status);
+        found = true;
+    };
+    try t.expect(found);
+    // an antenna that comes with either connector fits a SMA HAT
+    const hat: Part = .{ .need = "hat", .label = "o2 HAT", .spec = try specOf(a, "{\"connector\":\"SMA\"}") };
+    const both: Part = .{ .need = "ant", .label = "o3 antenna", .spec = try specOf(a, "{\"connector\":[\"SMA\",\"RP-SMA\"]}") };
+    for (try set(a, &p, &.{ hat, both })) |c| if (std.mem.eql(u8, c.kind, "link")) try t.expectEqual(Status.pass, c.status);
+    // a number wanted, a list stated that holds it
+    const q = try plan(a,
+        \\{"name":"q","purpose":"x","limits":{"power_budget_w":5},"needs":[{"id":"lora","what":"radio","requires":{"band":868,"power_w":"<=5","volts":5}}]}
+    );
+    const lora: Part = .{ .need = "lora", .label = "o4 radio", .spec = try specOf(a, "{\"band\":[\"868\",\"915\"],\"power_w\":\"4.5 W\",\"volts\":\"5V\"}") };
+    const r = try requires(a, &q.needs[0], lora);
+    try t.expectEqual(Status.pass, r[0].status);
+    // text a number can't be read from: unconfirmed, not failed
+    try t.expectEqual(Status.unconfirmed, r[1].status);
+    try t.expectEqual(Status.unconfirmed, r[2].status);
+    // nan, inf and negative power are no facts
+    const weird: Part = .{ .need = "lora", .label = "o5 radio", .spec = try specOf(a, "{\"power_w\":\"-inf\"}") };
+    try t.expectEqual(Status.unconfirmed, (try requires(a, &q.needs[0], weird))[1].status);
+    // a negative draw meets no "<=5": it states nothing, as the power check has it
+    for ([_][]const u8{ "{\"power_w\":-3}", "{\"power_w\":\"-0.5\"}" }) |sj| {
+        const neg: Part = .{ .need = "lora", .label = "o5 radio", .spec = try specOf(a, sj) };
+        const c = (try requires(a, &q.needs[0], neg))[1];
+        try t.expectEqual(Status.unconfirmed, c.status);
+        try t.expect(std.mem.indexOf(u8, c.detail, "not stated") != null);
+    }
+    for ([_][]const u8{ "{\"power_w\":\"nan\"}", "{\"power_w\":-3}" }) |sj| {
+        const w: Part = .{ .need = "lora", .label = "o6 radio", .spec = try specOf(a, sj) };
+        for (try set(a, &q, &.{w})) |c| if (std.mem.eql(u8, c.kind, "power")) try t.expectEqual(Status.unconfirmed, c.status);
+    }
+    // pins given as one string still count
+    const one: Part = .{ .need = "hat", .label = "o7 HAT", .spec = try specOf(a, "{\"pins\":\"GPIO14\"}") };
+    const two: Part = .{ .need = "ant", .label = "o8 board", .spec = try specOf(a, "{\"pins\":[\"GPIO14\"]}") };
+    var clash = false;
+    for (try set(a, &p, &.{ one, two })) |c| if (std.mem.eql(u8, c.kind, "pins") and c.status == .fail) {
+        clash = true;
+    };
+    try t.expect(clash);
 }

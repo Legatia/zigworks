@@ -14,9 +14,20 @@ const is_windows = builtin.os.tag == .windows;
 pub const Outcome = union(enum) {
     paid,
     closed,
-    /// keygate refused (no window), or couldn't be asked; why, in words.
+    /// keygate said no ({"ok":false}: no window), or couldn't be run;
+    /// why, in words.
     refused: []const u8,
+    /// No clear answer (none, not keygate's kind, or none in time): a
+    /// window may have been open, so its amount counts as spent.
+    unknown: []const u8,
 };
+
+/// How long keygate's window may stay open; then keygate is ended and the
+/// checkout's outcome is unknown.
+pub const answer_limit_ms: u64 = 2 * 60 * 60 * 1000;
+
+/// Tests only: the watch thread can't be started.
+var test_no_watch_thread = false;
 
 /// keygate's answer (its standard output) read; `code` is its exit code
 /// (null: it didn't exit by itself). Its reason goes through `clean`.
@@ -34,12 +45,12 @@ pub fn parseAnswer(a: Allocator, out: []const u8, code: ?u8, secrets: []const []
     const outcome = jv.str(jv.get(v, "outcome")) orelse "";
     if (std.mem.eql(u8, outcome, "paid")) return .paid;
     if (std.mem.eql(u8, outcome, "closed")) return .closed;
-    return .{ .refused = "keygate's answer named no outcome" };
+    return .{ .unknown = "keygate's answer named no outcome" };
 }
 
 fn noAnswer(a: Allocator, code: ?u8) !Outcome {
-    if (code) |c| return .{ .refused = try std.fmt.allocPrint(a, "keygate gave no answer (exit {d})", .{c}) };
-    return .{ .refused = "keygate gave no answer (no exit code)" };
+    if (code) |c| return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer (exit {d})", .{c}) };
+    return .{ .unknown = "keygate gave no answer (no exit code)" };
 }
 
 /// keygate's reason as one line for the record and the model: control
@@ -214,9 +225,78 @@ pub fn start(io: Io, program: []const u8, env: ?*const std.process.Environ.Map) 
     });
 }
 
+/// Ends keygate when its answer hasn't come in `limit_ms`. `lock` keeps
+/// it from ending a process whose id was already given back.
+const Watch = struct {
+    io: Io,
+    id: std.process.Child.Id,
+    limit_ms: u64,
+    lock: Io.Mutex = .init,
+    done: bool = false,
+    ended: bool = false,
+
+    fn run(w: *Watch) void {
+        var waited: u64 = 0;
+        while (waited < w.limit_ms) {
+            w.lock.lockUncancelable(w.io);
+            const done = w.done;
+            w.lock.unlock(w.io);
+            if (done) return;
+            const step = @min(100, w.limit_ms - waited);
+            w.io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch {};
+            waited += step;
+        }
+        w.lock.lockUncancelable(w.io);
+        defer w.lock.unlock(w.io);
+        if (w.done) return;
+        w.ended = true;
+        endProcess(w.id);
+    }
+
+    /// The answer is in (or the pipe ended): no ending after this.
+    fn finished(w: *Watch) bool {
+        w.lock.lockUncancelable(w.io);
+        defer w.lock.unlock(w.io);
+        w.done = true;
+        return w.ended;
+    }
+};
+
+fn endProcess(id: std.process.Child.Id) void {
+    if (is_windows) {
+        _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(@as(u32, 1)));
+    } else {
+        // its group (keygate leads one of its own): the browser it started too
+        std.posix.kill(-id, .KILL) catch std.posix.kill(id, .KILL) catch {};
+    }
+}
+
 /// Writes `request` to the child, reads its answer to the end (it comes
-/// when the window has closed: minutes) and waits for it to exit.
-pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const u8, secrets: []const []const u8) !Outcome {
+/// when the window has closed: minutes) and waits for it to exit. After
+/// `limit_ms` without an answer keygate is ended and the outcome is
+/// unknown.
+pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const u8, secrets: []const []const u8, limit_ms: u64) !Outcome {
+    var watch: Watch = .{ .io = io, .id = child.id.?, .limit_ms = limit_ms };
+    const spawned: std.Thread.SpawnError!std.Thread = if (builtin.is_test and test_no_watch_thread)
+        error.SystemResources
+    else
+        std.Thread.spawn(.{}, Watch.run, .{&watch});
+    // nothing would end keygate after limit_ms: it gets no request, so it
+    // opens no window
+    const th = spawned catch |e| {
+        if (child.stdin) |in| {
+            in.close(io);
+            child.stdin = null;
+        }
+        endProcess(child.id.?);
+        _ = child.wait(io) catch {};
+        return .{ .refused = try std.fmt.allocPrint(a, "spendmcp couldn't start the watch that ends keygate after {d} minutes ({s}); no window was opened", .{ answer_limit_ms / 60_000, @errorName(e) }) };
+    };
+    var ended = false;
+    defer {
+        if (!ended) _ = watch.finished();
+        th.join();
+    }
     // a request is read whole before keygate does anything else
     if (child.stdin) |in| {
         in.writeStreamingAll(io, request) catch {};
@@ -237,7 +317,12 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
             child.stdout = null;
         }
     }
-    const term = child.wait(io) catch |e| return .{ .refused = try std.fmt.allocPrint(a, "keygate's end couldn't be read ({s})", .{@errorName(e)}) };
+    ended = true;
+    if (watch.finished()) {
+        _ = child.wait(io) catch {};
+        return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it", .{limit_ms / 60_000}) };
+    }
+    const term = child.wait(io) catch |e| return .{ .unknown = try std.fmt.allocPrint(a, "keygate's end couldn't be read ({s})", .{@errorName(e)}) };
     const code: ?u8 = switch (term) {
         .exited => |c| c,
         else => null,
@@ -267,10 +352,12 @@ test "keygates_answers" {
     try t.expectEqual(Outcome.closed, try parseAnswer(a, "{\"ok\":true,\"outcome\":\"closed\"}\n", 0, &.{}));
     const r = try parseAnswer(a, "{\"ok\":false,\"why\":\"the payee is not on the card's payees list\"}\n", 1, &.{});
     try t.expectEqualStrings("the payee is not on the card's payees list", r.refused);
-    try t.expectEqualStrings("keygate gave no answer (exit 3)", (try parseAnswer(a, "Segmentation fault", 3, &.{})).refused);
-    try t.expectEqualStrings("keygate gave no answer (no exit code)", (try parseAnswer(a, "", null, &.{})).refused);
+    // no clear answer: unknown (a window may have been open), never refused
+    try t.expectEqualStrings("keygate gave no answer (exit 3)", (try parseAnswer(a, "Segmentation fault", 3, &.{})).unknown);
+    try t.expectEqualStrings("keygate gave no answer (no exit code)", (try parseAnswer(a, "", null, &.{})).unknown);
+    try t.expectEqualStrings("keygate gave no answer (exit 0)", (try parseAnswer(a, "[1,2]", 0, &.{})).unknown);
     try t.expectEqualStrings("keygate refused and gave no reason", (try parseAnswer(a, "{\"ok\":false}", 1, &.{})).refused);
-    try t.expectEqualStrings("keygate's answer named no outcome", (try parseAnswer(a, "{\"ok\":true,\"outcome\":\"maybe\"}", 0, &.{})).refused);
+    try t.expectEqualStrings("keygate's answer named no outcome", (try parseAnswer(a, "{\"ok\":true,\"outcome\":\"maybe\"}", 0, &.{})).unknown);
 }
 
 test "a_reason_never_carries_a_cookie_or_a_card_number" {
@@ -371,13 +458,13 @@ test "keygate_run_for_real_the_stand_in_records_its_input_and_answers" {
     var p = (try prepare(t.allocator, a, t.io, try std.fs.path.join(a, &.{ dir, "handover" }), "r00000005", fields)).ok;
     defer p.deinit(t.allocator);
     var child = try start(t.io, standin, &env);
-    try t.expectEqual(Outcome.paid, try finish(t.io, a, &child, p.request, p.values));
+    try t.expectEqual(Outcome.paid, try finish(t.io, a, &child, p.request, p.values, answer_limit_ms));
     const seen = try tmp.dir.readFileAlloc(t.io, "stdin.txt", a, .limited(1 << 20));
     try t.expectEqualStrings(p.request, std.mem.trimEnd(u8, seen, "\n"));
     // a refusal, with a reason that holds a cookie's value
     try env.put("STANDIN_KEYGATE_ANSWER", "{\"ok\":false,\"why\":\"no: cookie-value-one\"}");
     var c2 = try start(t.io, standin, &env);
-    const r = try finish(t.io, a, &c2, p.request, p.values);
+    const r = try finish(t.io, a, &c2, p.request, p.values, answer_limit_ms);
     try t.expectEqualStrings("keygate's reason held a cookie's value; left out", r.refused);
 }
 
@@ -441,5 +528,42 @@ test "keygate_is_started_in_a_process_group_of_its_own_so_ending_spendmcps_ends_
     const pid = child.id.?;
     try t.expectEqual(@as(i64, pid), pgidOf(pid));
     try t.expect(pgidOf(pid) != pgidOf(0));
-    try t.expectEqual(Outcome.paid, try finish(t.io, a, &child, "{}", &.{}));
+    try t.expectEqual(Outcome.paid, try finish(t.io, a, &child, "{}", &.{}, answer_limit_ms));
+}
+
+test "audit_without_the_watch_keygate_gets_no_request_and_no_window_opens" {
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const got = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "stdin.txt" });
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("STANDIN_KEYGATE_STDIN", got);
+    try env.put("STANDIN_KEYGATE_MS", "10");
+    test_no_watch_thread = true;
+    defer test_no_watch_thread = false;
+    var child = try start(t.io, standin, &env);
+    const r = try finish(t.io, a, &child, "{\"card\":\"shop\"}", &.{}, answer_limit_ms);
+    try t.expect(std.mem.indexOf(u8, r.refused, "no window was opened") != null);
+    try t.expect(std.mem.indexOf(u8, r.refused, "120 minutes") != null);
+    // the request never reached keygate
+    const seen = tmp.dir.readFileAlloc(t.io, "stdin.txt", a, .limited(1 << 10)) catch "";
+    try t.expect(std.mem.indexOf(u8, seen, "card") == null);
+}
+
+test "audit_keygate_that_doesnt_answer_in_time_is_ended_and_the_outcome_is_unknown" {
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("STANDIN_KEYGATE_MS", "60000");
+    var child = try start(t.io, standin, &env);
+    const t0 = Io.Clock.awake.now(t.io);
+    const r = try finish(t.io, a, &child, "{}", &.{}, 300);
+    const took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    try t.expect(std.mem.indexOf(u8, r.unknown, "spendmcp ended it") != null);
+    try t.expect(took_ms < 20_000);
 }

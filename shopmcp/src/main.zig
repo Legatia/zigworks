@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !u8 {
         project.dayNumber(today_text) orelse return fail(io, try std.fmt.allocPrint(a, "shopmcp: SHOPMCP_TODAY is {s}: a date, YYYY-MM-DD\n", .{today_text}), 1)
     else
         @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s * 86400));
-    const env: tools.Env = .{ .io = io, .state = if (state.len > 0) state else ".", .today = today, .now = @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s)) };
+    const env: tools.Env = .{ .io = io, .state = if (state.len > 0) state else ".", .today = today, .now = @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s)), .clock_today = today_text.len == 0, .clock_now = true };
     if (eql(cmd, "serve")) {
         if (words.len > 1) return fail(io, usage, 2);
         try server.run(init.gpa, env);

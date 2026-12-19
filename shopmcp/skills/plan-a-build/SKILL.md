@@ -71,8 +71,11 @@ enough.
 
 - Exchange rates: fetch the Polish central bank's table A
   (`https://api.nbp.pl/api/exchangerates/tables/A?format=json`) when an
-  offer isn't in the project's currency. Pass `mid` for each currency as
-  `rates`, and `rates_source` with the table's date.
+  offer isn't in the project's currency. Its `mid` values are PLN per
+  unit. For a PLN project pass them as `rates`. For a project in another
+  currency, `rates` are in that currency: divide each currency's `mid` by
+  the project currency's `mid`, and give PLN as 1 divided by it. Add
+  `rates_source` with the table's date.
 - `shop__shop_fit` shows each offer against its need, and a chosen set as
   a whole (`choose`).
 - `shop__shop_compare` gives the cheapest basket, the fastest, and the one
