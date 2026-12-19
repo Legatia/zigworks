@@ -204,10 +204,12 @@ pub fn desktopName(name: []const u8) bool {
 /// word, or any folder or file name in a word's path, is one of
 /// `desktop_programs`, an `@version` and an extension aside. So a
 /// launcher's (`/usr/bin/env kvmmcp`, `npx kvmmcp@latest`, `node
-/// /opt/deskmcp/dist/index.js`, `python3 headsight.py`) counts too.
+/// /opt/deskmcp/dist/index.js`, `python3 headsight.py`) counts too, and
+/// a shell's (`sh -c "kvmmcp --stdio"`, `cmd /c "kvmmcp.exe"`): words are
+/// split at spaces and shell punctuation as well.
 pub fn desktopCommand(argv: []const []const u8) bool {
     for (argv) |w| {
-        var it = std.mem.tokenizeAny(u8, w, "/\\");
+        var it = std.mem.tokenizeAny(u8, w, "/\\ \t\r\n;&|'\"`()<>=,{}$");
         while (it.next()) |part| {
             var p = part;
             if (std.mem.indexOfScalarPos(u8, p, 1, '@')) |at| p = p[0..at];
@@ -1907,6 +1909,13 @@ test "while_it_cant_be_told_whether_a_checkout_window_is_open_desktop_control_is
     try t.expectEqualStrings("whether a checkout window is open can't be told (spendmcp checkout-status ended with 3); desktop control waits until spendmcp checkout-status answers", d.why);
     try t.expect(desktopCommand(&.{ "/usr/bin/env", "kvmmcp" }) and desktopCommand(&.{ "npx", "-y", "@acme/deskmcp@2" }) and desktopCommand(&.{ "node", "C:\\opt\\headsight\\main.js" }));
     try t.expect(!desktopCommand(&.{ "node", "/opt/notes/index.js" }) and !desktopCommand(&.{"kvm"}));
+    // a shell's command line is one word: the program is found inside it
+    try t.expect(desktopCommand(&.{ "sh", "-c", "kvmmcp --stdio" }));
+    try t.expect(desktopCommand(&.{ "bash", "-lc", "cd /srv && exec ./headsight" }));
+    try t.expect(desktopCommand(&.{ "cmd", "/c", "\"C:\\Tools\\kvmmcp.exe\" --stdio" }));
+    try t.expect(desktopCommand(&.{ "sh", "-c", "FOO=1 deskmcp|tee log" }));
+    try t.expect(desktopCommand(&.{ "sh", "-c", "true;kvmmcp" }));
+    try t.expect(!desktopCommand(&.{ "sh", "-c", "notkvmmcp --stdio; kvmmcpx" }));
 }
 
 test "money_deny_rule_still_applies" {
