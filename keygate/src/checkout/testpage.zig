@@ -198,6 +198,12 @@ pub const Server = struct {
                 top ++ card_fields ++ "<button id=paybtn>Pay</button>" ++ comptime watcher("location='/done'")
             else if (eq(path, "/checkout-steal"))
                 std.fmt.bufPrint(buf, "{s}{s}<iframe id=ad src=\"http://evil.test:{d}/grab\" width=300 height=60></iframe><button id=paybtn>Pay</button>{s}", .{ top, card_fields, s.attacker, comptime watcher("location='/done'") }) catch null
+            else if (eq(path, "/checkout-shadow"))
+                top ++ "<div id=host></div><script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML='" ++ card_fields ++
+                    "'</script><button id=paybtn>Pay</button>" ++ comptime watcherIn("document.getElementById('host').shadowRoot", "location='/done'")
+            else if (eq(path, "/checkout-refuse"))
+                top ++ "<input id=number autocomplete=cc-number onfocus=this.blur()><input id=exp autocomplete=cc-exp>" ++
+                    "<input id=csc autocomplete=cc-csc><input id=name autocomplete=cc-name><button id=paybtn>Pay</button>" ++ comptime watcher("location='/done'")
             else if (eq(path, "/checkout-select"))
                 top ++ select_fields ++ "<button id=paybtn>Pay</button>" ++ comptime watcher("location='/done'")
             else if (eq(path, "/to-provider"))
@@ -266,7 +272,13 @@ const select_fields = "<input id=number autocomplete=cc-number>" ++
 /// 16-digit number, an expiry (MM/YY, or a month and a year chosen), a
 /// security code and a name.
 fn watcher(comptime go: []const u8) []const u8 {
-    return "<script>var iv=setInterval(function(){var q=function(i){var e=document.getElementById(i);return e?e.value:''};" ++
+    return watcherIn("document", go);
+}
+
+/// `watcher`, for the fields under `root` (a script expression: a
+/// document or a shadow root).
+fn watcherIn(comptime root: []const u8, comptime go: []const u8) []const u8 {
+    return "<script>var iv=setInterval(function(){var q=function(i){var e=(" ++ root ++ ").getElementById(i);return e?e.value:''};" ++
         "var n=q('number').replace(/\\D/g,''),x=q('exp'),c=q('csc'),m=q('name');" ++
         "var exp=/^\\d\\d\\/\\d\\d$/.test(x)||(q('month')!=''&&q('year')!='');" ++
         "if(n.length==16&&exp&&/^\\d{3,4}$/.test(c)&&m.length>0){clearInterval(iv);" ++ go ++ "}},100)</script>";

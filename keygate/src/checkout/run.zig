@@ -736,8 +736,11 @@ const empty_fn = "function(){return this.value===''}";
 /// focus is put on it and checked there, and the text goes into that
 /// document's selection, so nothing can take the focus in between and a
 /// frame of another site never gets it (Input.insertText goes to whatever
-/// frame has the focus when it arrives). false: not typed.
-const type_fn = "function(v){this.focus();if(document.activeElement!==this||!document.hasFocus())return false;" ++
+/// frame has the focus when it arrives). A field in a shadow root: the
+/// document's activeElement is its host, so the focused element is looked
+/// for down through the shadow roots. false: not typed.
+const type_fn = "function(v){this.focus();var e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;" ++
+    "if(e!==this||!document.hasFocus())return false;" ++
     "return document.execCommand('insertText',false,v)===true}";
 /// Chooses the option whose value (or text, when it has no value) is `v`
 /// as a number: "07" or "7" for July, "2030" or "30" for 2030.
@@ -1220,23 +1223,36 @@ const Window = struct {
         // are told they have the focus, so hasFocus() means the field has it
         // within its page. A frame of another site that takes the focus
         // becomes the page's activeElement, and the check below refuses.
-        _ = w.s.call(a, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", f.session) catch |e| switch (e) {
-            error.BrowserGone => return e,
-            else => {},
-        };
-        w.filled = true;
-        const r = try w.sendResult(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
+        // Sent to the page's session too: a frame's own target may not take
+        // it, and its document's hasFocus() follows the page's.
+        for ([_][]const u8{ w.s.page_session, f.session }, 0..) |session, i| {
+            if (i == 1 and eq(session, w.s.page_session)) break;
+            _ = w.s.call(a, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", session) catch |e| switch (e) {
+                error.BrowserGone => return e,
+                else => {},
+            };
+        }
+        // a call that got no answer may have typed: counted as filled; a
+        // field that answered false, or a call Chrome refused, was not
+        const r = w.sendResult(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
             std.json.fmt(f.object, .{}), std.json.fmt(type_fn, .{}), std.json.fmt(text, .{}),
-        }, f.session);
+        }, f.session) catch |e| {
+            if (e == error.Timeout or e == error.BrowserGone) w.filled = true;
+            return e;
+        };
         const v = field(field(r, "result"), "value") orelse return error.NotTyped;
         if (!(v == .bool and v.bool)) return error.NotTyped;
+        w.filled = true;
     }
 
     fn choose(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
-        w.filled = true;
-        try w.send(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
+        w.send(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
             std.json.fmt(f.object, .{}), std.json.fmt(select_fn, .{}), std.json.fmt(text, .{}),
-        }, f.session);
+        }, f.session) catch |e| {
+            if (e == error.Timeout or e == error.BrowserGone) w.filled = true;
+            return e;
+        };
+        w.filled = true;
     }
 
     /// A call whose params hold the card: made in one buffer of its exact
@@ -2051,6 +2067,9 @@ const Live = struct {
         c.hook = owner.hook();
         c.window_ms = 30_000;
         c.keep_profile = l.keep_profile;
+        // KEYGATE_TEST_VISIBLE=1: the windows are shown, for a run by hand
+        // (with the window behind another one, focus is only emulated)
+        c.headless = !eq(l.fx.env.get("KEYGATE_TEST_VISIBLE") orelse "", "1");
         const body = try std.fmt.allocPrint(l.fx.a(), "{{\"card\":\"shop\",\"payee_domain\":\"shop.test\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"http://shop.test:{d}{s}\",\"cookies\":{s}}}", .{ l.shop.shop, path, cookies });
         const ans = try checkout(l.fx.a(), c, body);
         // whatever happened: no profile, no checkout-open, no card in the log
@@ -2153,11 +2172,37 @@ test "a window: a stranger's frame on the shop's page that takes the focus back 
     try tt.expect(l.shop.hits(.attacker, "/grab") >= 1);
     // and nothing typed went into it
     try tt.expectEqual(0, l.shop.hits(.attacker, "/got"));
-    // the shop's own form was filled, or nothing was
-    const paid = std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}");
-    const closed = std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"closed\"}");
-    if (!paid and !closed) std.debug.print("\nanswer: {s}\n", .{ans.json});
-    try tt.expect(paid or closed);
+    // the shop's own form was filled (its page went on to /done)
+    if (!std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}")) std.debug.print("\nanswer: {s}\nlog: {s}\n", .{ ans.json, try l.fx.log() });
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+}
+
+test "a window: card fields inside a shadow root are typed; paid" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_on_paid = true };
+    const ans = try l.run(&owner, "/checkout-shadow", "[]");
+    if (!std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}")) std.debug.print("\nanswer: {s}\nlog: {s}\n", .{ ans.json, try l.fx.log() });
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+}
+
+test "a window: a card field that will not keep the focus is not typed, and the card is not called filled" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_after = 30 };
+    const ans = try l.run(&owner, "/checkout-refuse", "[]");
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", ans.json);
+    try tt.expectEqual(0, owner.filled_seen);
+    try tt.expectEqual(0, l.shop.hits(.shop, "/done"));
+    const log = try l.fx.log();
+    try expectIn(log, "nothing was filled: a card field could not be filled");
+    try tt.expect(std.mem.indexOf(u8, log, "the card was filled") == null);
 }
 
 test "a window: an attacker's page framing the provider, or a shop framing a stranger's form, gets nothing; closed" {
