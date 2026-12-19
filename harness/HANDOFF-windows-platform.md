@@ -58,6 +58,7 @@ The two Mac-side items from the 18th are done, with three more from the spendmcp
 3. harness counts keygate's bare `open` (no process id) as an open window.
 4. The question for `spend_checkout` reads "42.50 EUR to shop.example; outside your rules: …; payee named "Shop"", with the payee last and bidi marks and invisible characters taken out.
 5. A desktop program started through a shell (`sh -c "kvmmcp --stdio"`, `cmd /c "kvmmcp.exe"`) counts as desktop control while a checkout window is open.
+6. Your cosmetic item: a source's backslashes now read as `/`, so the question says `skill D:/coding/zw-shop/shopmcp/skills/plan-a-build`. An `[owner]` rules line written for the old `D:_coding_…` spelling needs the new one.
 
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 

@@ -19,7 +19,8 @@ pub const conv_max = 64;
 
 /// "KIND WHAT" ("page blog.example"), or "KIND" when `what` is empty:
 /// one printable line of at most `name_max` bytes, whatever `what` holds
-/// (a byte outside `!`…`~`, `"` and `\\` become `_`).
+/// (`\\` becomes `/`, so a Windows folder reads as a path; a byte outside
+/// `!`…`~` and `"` become `_`).
 pub fn named(a: Allocator, kind: []const u8, what: []const u8) ![]const u8 {
     if (what.len == 0) return a.dupe(u8, kind[0..@min(kind.len, name_max)]);
     const room = name_max -| (kind.len + 1);
@@ -27,7 +28,7 @@ pub fn named(a: Allocator, kind: []const u8, what: []const u8) ![]const u8 {
     const out = try a.alloc(u8, kind.len + 1 + w.len);
     @memcpy(out[0..kind.len], kind);
     out[kind.len] = ' ';
-    for (w, out[kind.len + 1 ..]) |c, *o| o.* = if (c < 0x21 or c > 0x7e or c == '"' or c == '\\') '_' else c;
+    for (w, out[kind.len + 1 ..]) |c, *o| o.* = if (c == '\\') '/' else if (c < 0x21 or c > 0x7e or c == '"') '_' else c;
     return out;
 }
 
@@ -235,6 +236,9 @@ test "outside_names_are_short_single_lines" {
     const a = arena.allocator();
     try t.expectEqualStrings("page blog.example", try named(a, "page", "blog.example"));
     try t.expectEqualStrings("search", try named(a, "search", ""));
+    // a Windows folder reads as a path, not as one long word
+    try t.expectEqualStrings("skill D:/coding/zw-shop/shopmcp/skills/plan-a-build", try named(a, "skill", "D:\\coding\\zw-shop\\shopmcp\\skills\\plan-a-build"));
+    try t.expectEqualStrings("skill C:/My_Skills/x__y__", try named(a, "skill", "C:\\My Skills\\x \"y\"\n"));
     const long = try a.alloc(u8, 10 * 1024);
     @memset(long, 'x');
     long[5] = '\n';
