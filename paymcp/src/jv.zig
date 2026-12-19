@@ -47,7 +47,7 @@ pub fn wrote(a: std.mem.Allocator, msg: []const u8) ![]const u8 {
             cut = true;
             break;
         }
-        if (cp.len == 1 and (cp[0] < 0x20 or cp[0] == 0x7f)) {
+        if ((cp.len == 1 and (cp[0] < 0x20 or cp[0] == 0x7f)) or hidesOrBreaks(cp)) {
             if (o.items.len > 0 and o.items[o.items.len - 1] != ' ') try o.append(a, ' ');
         } else if (cp.len == 1 and cp[0] == '"') {
             try o.append(a, '\'');
@@ -55,6 +55,16 @@ pub fn wrote(a: std.mem.Allocator, msg: []const u8) ![]const u8 {
     }
     if (o.items.len == 0) return "";
     return std.fmt.allocPrint(a, "; it wrote: \"{s}{s}\"", .{ std.mem.trimEnd(u8, o.items, " "), if (cut) "..." else "" });
+}
+
+/// A character that breaks a line or turns text around without being an
+/// ASCII control: C1 controls (U+0080-U+009F, NEL among them), the line
+/// and paragraph separators, and the bidirectional marks, embeddings,
+/// overrides and isolates.
+fn hidesOrBreaks(cp: []const u8) bool {
+    const c = std.unicode.utf8Decode(cp) catch return true;
+    return (c >= 0x80 and c <= 0x9f) or c == 0x2028 or c == 0x2029 or c == 0x200e or c == 0x200f or
+        (c >= 0x202a and c <= 0x202e) or (c >= 0x2066 and c <= 0x2069) or c == 0x061c;
 }
 
 test "what_a_provider_wrote_is_one_short_quoted_line" {
@@ -76,6 +86,8 @@ test "what_a_provider_wrote_is_one_short_quoted_line" {
     const wide = try wrote(a, ws.items);
     try std.testing.expect(std.unicode.utf8ValidateSlice(wide));
     try std.testing.expectEqualStrings("; what it wrote isn't text", try wrote(a, "\xff\xfe"));
+    // line breaks and turning marks outside ASCII don't pass either
+    try std.testing.expectEqualStrings("; it wrote: \"a b c d e f\"", try wrote(a, "a\u{2028}b\u{2029}c\u{85}d\u{202E}e\u{2066}f"));
 }
 
 pub fn str(v: ?Value) ?[]const u8 {

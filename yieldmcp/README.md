@@ -91,7 +91,7 @@ line left out takes its default.
 | `[goal] moves_per_day` | 4 | transactions a day (UTC), at most |
 | `[goal] max_move_usd` | 0 (no limit) | USD a move, at most |
 | `[goal] keep_sol` | 0.05 | SOL always left in the wallet for fees |
-| `[goal] max_priority_microlamports` | 100000 | the highest compute-unit price a transaction may pay |
+| `[goal] max_priority_microlamports` | 100000 | the highest compute-unit price a transaction may pay; at most 10000000 |
 | `[goal] rent_cap_lamports` | 10000000 | the most one transaction may put into new accounts (a first lending deposit opens the wallet's lookup table, metadata and obligation: about 1.3 million lamports for the table alone) |
 | `[goal] only`, `never` | none | products by address: only these (wins over the market and vault rules, never over the safety limits), never these |
 | `[record] log` | required | the record, relative to the file |
@@ -152,9 +152,15 @@ of it. For each move, in order:
    to 4 again, with its own rules and RPC, and signs only when they pass;
    yieldmcp checks that what comes back is the transaction it asked
    about, signed by the wallet;
-6. sends it, and polls until it is confirmed; one not found after its
-   blockhash can no longer be valid (90 seconds) is asked of Kamino
-   again, once.
+6. records it as signed, sends it, and polls until it is confirmed (90
+   seconds). One not confirmed by then, or whose send failed with no
+   status from the node, is never asked for again: it may still land
+   until its blockhash expires, and a second one could move the same
+   money twice. The run stops there, and no run, accept or stop moves
+   anything until five minutes after it was signed; the next reads the
+   wallet as it is then, with that transaction or without it. A process
+   that dies while sending leaves the signed line, and that holds the
+   next run the same way.
 
 Steps 2 to 4 are one function, `txcheck` in keygate's wallet module
 (`keygate/src/wallet/`), which yieldmcp imports through a path
@@ -164,6 +170,12 @@ A deposit never asks for more than the wallet holds when it is made (of
 SOL, `keep_sol` and the transaction's fee and rent cap stay). Any
 refusal, error or failed confirmation stops the run there, with the
 reason in the record.
+
+A run that moves, an accept and a stop hold a lock beside the record
+(`<log>.lock`) while they move, so that two never move at once: a run
+or an accept that finds it held does nothing and says so, and a stop
+waits for it. A stop recorded while a run moves ends that run before
+its next move.
 
 ## The tools
 
@@ -175,7 +187,7 @@ reason in the record.
 | `yield_run` | plans; with `autonomous = yes` makes the moves, with `no` records a proposal | not read-only, not destructive |
 | `yield_accept` | `id`: makes a proposal's moves, if it is under 60 minutes old, made under the file's goal and limits as they are now, not accepted yet, and within the day's limit | asks the owner every time (`_meta` `anthropic/requiresUserInteraction`) |
 | `yield_stop` | everything back to the wallet; plans nothing until started | not read-only, not destructive, not asked |
-| `yield_start` | plans again after a stop | not read-only, not destructive |
+| `yield_start` | plans again after a stop | asks the owner every time (`_meta` `anthropic/requiresUserInteraction`) |
 
 Every description says that it never sends money out of the wallet.
 Answers are plain text with numbers. Names of products come from Kamino
@@ -216,9 +228,10 @@ begins a run, with the moves and their reasons, what waits, the products
 left out, the notes; a proposal's id, an acceptance, or a stop),
 `move_asked`, `kamino_refused` (the product, Kamino's code and text),
 `built`, `check_refused` (its code: the step, or `keygate` when keygate
-refused to sign) or `check_passed`, `simulated`, `sent` (the
-signature), `confirmed` or `failed`, `stop`, `start`. The day's
-transactions are counted from `sent`, the oracle streaks from
+refused to sign) or `check_passed`, `simulated`, `signed` (the
+signature, just before the send), `sent`, `confirmed` or `failed`,
+`stop`, `start`. The day's transactions are counted from `signed` and
+`sent` (once per signature), the oracle streaks from
 `kamino_refused`, the stop from `stop` and `start`. A line yieldmcp
 didn't write stops every run until it is mended. No event has a place
 for the key; only the wallet's public address appears.

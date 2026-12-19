@@ -10,6 +10,7 @@
 //!   {"at":1797000002,"event":"built","product":"D6q6..."}
 //!   {"at":1797000002,"event":"check_passed","product":"D6q6..."}
 //!   {"at":1797000003,"event":"simulated","product":"D6q6...","text":"USDC -1.0"}
+//!   {"at":1797000003,"event":"signed","product":"D6q6...","signature":"5h..."}
 //!   {"at":1797000003,"event":"sent","product":"D6q6...","signature":"5h..."}
 //!   {"at":1797000010,"event":"confirmed","signature":"5h..."}
 //!   {"at":1797000400,"event":"stop","text":"the owner's /money stop"}
@@ -32,6 +33,9 @@ pub const Kind = enum {
     check_refused,
     check_passed,
     simulated,
+    /// A transaction signed, recorded just before it is sent: from here it
+    /// may land, whatever the record says after (or doesn't).
+    signed,
     /// A transaction sent: one of the day's moves.
     sent,
     confirmed,
@@ -94,7 +98,8 @@ pub fn planLine(a: Allocator, p: alloc.Plan) ![]u8 {
 }
 
 pub const Book = struct {
-    /// Transactions sent on the UTC day of `now`.
+    /// Transactions signed or sent on the UTC day of `now` (one signed
+    /// may have been sent even when the record says nothing more of it).
     moves_today: u32 = 0,
     /// Per product, the runs in a row (the latest included) in which Kamino
     /// refused its oracle.
@@ -103,11 +108,22 @@ pub const Book = struct {
     stopped: bool = false,
     runs: u32 = 0,
     last_run: ?i64 = null,
+    /// The latest transaction signed or sent that the record shows neither
+    /// confirmed nor failed on the chain: it may still land until its
+    /// blockhash expires (see `settle_s`).
+    unsettled_at: ?i64 = null,
+    unsettled_sig: []const u8 = "",
     /// The file as it was read.
     raw: []const u8 = "",
 };
 
 pub const Diag = struct { line: usize = 0 };
+
+/// How long after it was sent a transaction may still land: a blockhash
+/// is valid for about 60 to 90 seconds from when Kamino took it, so after
+/// five minutes one that wasn't seen landing never will, and the wallet
+/// read then shows whether it did.
+pub const settle_s: i64 = 300;
 
 fn day(at: i64) i64 {
     return @divFloor(at, 86_400);
@@ -143,6 +159,10 @@ const Streaks = struct {
 pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
     var b: Book = .{ .raw = text };
     var st: Streaks = .{ .a = a };
+    // transactions signed or sent, by signature, until confirmed or failed
+    // on the chain; and those counted among the day's moves
+    var open: std.StringArrayHashMapUnmanaged(i64) = .empty;
+    var counted: std.StringArrayHashMapUnmanaged(void) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (it.next()) |raw| {
@@ -168,8 +188,22 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
                 b.runs += 1;
                 b.last_run = at;
             },
-            .sent => if (day(at) == day(now_s)) {
-                b.moves_today += 1;
+            // (a signed line is written just before the send: a process
+            // that dies sending leaves it alone, and the transaction may
+            // have gone all the same)
+            .signed, .sent => {
+                const sig = jv.str(jv.get(v, "signature")) orelse "";
+                const again = sig.len > 0 and (try counted.getOrPut(a, sig)).found_existing;
+                if (!again and day(at) == day(now_s)) b.moves_today += 1;
+                // (held from its latest line)
+                if (sig.len > 0) try open.put(a, sig, at);
+            },
+            .confirmed => if (jv.str(jv.get(v, "signature"))) |sig| {
+                _ = open.swapRemove(sig);
+            },
+            .failed => if (jv.str(jv.get(v, "signature"))) |sig| {
+                // (only a failure on the chain settles it: "not confirmed" doesn't)
+                if (std.mem.startsWith(u8, jv.str(jv.get(v, "text")) orelse "", "failed on the chain")) _ = open.swapRemove(sig);
             },
             .stop => b.stopped = true,
             .start => b.stopped = false,
@@ -181,6 +215,10 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
         }
     }
     try st.close();
+    for (open.keys(), open.values()) |sig, at| if (b.unsettled_at == null or at >= b.unsettled_at.?) {
+        b.unsettled_at = at;
+        b.unsettled_sig = sig;
+    };
     var out: std.ArrayList(alloc.Streak) = .empty;
     for (st.runs.keys(), st.runs.values()) |p, runs| if (runs > 0) try out.append(a, .{ .product = p, .runs = runs });
     b.streaks = out.items;
@@ -245,6 +283,62 @@ test "lines_and_the_book_read_back" {
     try t.expectEqual(@as(u32, 0), (try parse(a, text.items, day0 + 86_400, &d)).moves_today);
     try text.appendSlice(a, try line(a, .{ .at = day0 + 20, .event = .start }));
     try t.expect(!(try parse(a, text.items, day0 + 3600, &d)).stopped);
+}
+
+test "a_transaction_sent_is_unsettled_until_confirmed_or_failed_on_the_chain" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const day0: i64 = 1_797_033_600;
+    var text: std.ArrayList(u8) = .empty;
+    var d: Diag = .{};
+    for ([_]Event{
+        .{ .at = day0 + 1, .event = .sent, .signature = "S1" },
+        .{ .at = day0 + 2, .event = .confirmed, .signature = "S1" },
+        .{ .at = day0 + 3, .event = .sent, .signature = "S2" },
+        .{ .at = day0 + 4, .event = .failed, .signature = "S2", .text = "failed on the chain: InstructionError" },
+    }) |e| try text.appendSlice(a, try line(a, e));
+    try t.expect((try parse(a, text.items, day0 + 10, &d)).unsettled_at == null);
+    // not confirmed in time is not settled: it may still land
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 5, .event = .sent, .signature = "S3" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 95, .event = .failed, .signature = "S3", .text = "not confirmed within 90 seconds" }));
+    const b = try parse(a, text.items, day0 + 100, &d);
+    try t.expectEqual(@as(?i64, day0 + 5), b.unsettled_at);
+    try t.expectEqualStrings("S3", b.unsettled_sig);
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 96, .event = .confirmed, .signature = "S3" }));
+    try t.expect((try parse(a, text.items, day0 + 100, &d)).unsettled_at == null);
+}
+
+test "a_transaction_signed_is_unsettled_and_a_move_until_the_chain_says_otherwise" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const day0: i64 = 1_797_033_600;
+    var text: std.ArrayList(u8) = .empty;
+    var d: Diag = .{};
+    // signed, then the process died before the send was recorded
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 1, .event = .signed, .signature = "S1" }));
+    var b = try parse(a, text.items, day0 + 10, &d);
+    try t.expectEqual(@as(?i64, day0 + 1), b.unsettled_at);
+    try t.expectEqualStrings("S1", b.unsettled_sig);
+    try t.expectEqual(@as(u32, 1), b.moves_today);
+    // the node's answer lost and no status: "not sent" is no proof it wasn't
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 2, .event = .failed, .signature = "S1", .text = "not sent: Node is behind by 42 slots" }));
+    b = try parse(a, text.items, day0 + 10, &d);
+    try t.expectEqual(@as(?i64, day0 + 1), b.unsettled_at);
+    try t.expectEqual(@as(u32, 1), b.moves_today);
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 3, .event = .confirmed, .signature = "S1" }));
+    try t.expect((try parse(a, text.items, day0 + 10, &d)).unsettled_at == null);
+    // signed and sent is one move, held from the later line
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 4, .event = .signed, .signature = "S2" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 5, .event = .sent, .signature = "S2" }));
+    b = try parse(a, text.items, day0 + 10, &d);
+    try t.expectEqual(@as(u32, 2), b.moves_today);
+    try t.expectEqual(@as(?i64, day0 + 5), b.unsettled_at);
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 6, .event = .failed, .signature = "S2", .text = "failed on the chain: InstructionError" }));
+    b = try parse(a, text.items, day0 + 10, &d);
+    try t.expect(b.unsettled_at == null);
+    try t.expectEqual(@as(u32, 2), b.moves_today);
 }
 
 test "a_line_that_isnt_yieldmcps_stops_the_reading" {

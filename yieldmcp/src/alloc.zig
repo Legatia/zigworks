@@ -255,18 +255,22 @@ fn baseOf(usd: f64, price: f64, decimals: u8) u64 {
 
 /// `base` units written as a decimal of the token: 1234500 with 6 decimals
 /// is "1.2345".
+/// Done on the digits, so any number of decimals a mint may say (up to
+/// 255) is written.
 pub fn amountText(a: Allocator, base: u64, decimals: u8) ![]u8 {
-    if (decimals == 0) return std.fmt.allocPrint(a, "{d}", .{base});
-    const den = std.math.powi(u64, 10, decimals) catch return error.OutOfMemory;
-    const whole = base / den;
-    var frac = base % den;
-    if (frac == 0) return std.fmt.allocPrint(a, "{d}", .{whole});
-    var width: usize = decimals;
-    while (frac % 10 == 0) {
-        frac /= 10;
-        width -= 1;
-    }
-    return std.fmt.allocPrint(a, "{d}.{d:0>[2]}", .{ whole, frac, width });
+    var db: [20]u8 = undefined;
+    const digits = std.fmt.bufPrint(&db, "{d}", .{base}) catch unreachable;
+    const d: usize = decimals;
+    if (d == 0) return a.dupe(u8, digits);
+    const whole = if (digits.len > d) digits[0 .. digits.len - d] else "0";
+    // the fraction: the last `d` digits, zeros in front where there are fewer
+    var fb: [255]u8 = undefined;
+    const tail = digits[digits.len - @min(d, digits.len) ..];
+    @memset(fb[0 .. d - tail.len], '0');
+    @memcpy(fb[d - tail.len .. d], tail);
+    const frac = std.mem.trimEnd(u8, fb[0..d], "0");
+    if (frac.len == 0) return a.dupe(u8, whole);
+    return std.fmt.allocPrint(a, "{s}.{s}", .{ whole, frac });
 }
 
 fn pct(f: f64) f64 {
@@ -1197,6 +1201,16 @@ test "amounts_as_decimals" {
     defer arena.deinit();
     const a = arena.allocator();
     try t.expectEqualStrings("1.2345", try amountText(a, 1_234_500, 6));
+    try t.expectEqualStrings("0", try amountText(a, 0, 6));
+    try t.expectEqualStrings("7", try amountText(a, 7, 0));
+    try t.expectEqualStrings("1", try amountText(a, 100, 2));
+    try t.expectEqualStrings("0.05", try amountText(a, 5, 2));
+    try t.expectEqualStrings("18446744073709551615", try amountText(a, std.math.maxInt(u64), 0));
+    try t.expectEqualStrings("1.8446744073709551615", try amountText(a, std.math.maxInt(u64), 19));
+    // a mint may say 20 decimals or more: written, not taken for no memory
+    try t.expectEqualStrings("0.18446744073709551615", try amountText(a, std.math.maxInt(u64), 20));
+    try t.expectEqualStrings("0.0000000000000000000000001", try amountText(a, 1, 25));
+    try t.expect((try amountText(a, 1, 255)).len == 257);
     try t.expectEqualStrings("0.000001", try amountText(a, 1, 6));
     try t.expectEqualStrings("5", try amountText(a, 5_000_000, 6));
     try t.expectEqualStrings("0", try amountText(a, 0, 9));

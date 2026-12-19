@@ -49,7 +49,8 @@ pub const Config = struct {
     commitment: Commitment = .confirmed,
     api: []const u8 = default_api,
     autonomous: bool = false,
-    /// The most a compute unit may be priced at, in micro-lamports.
+    /// The most a compute unit may be priced at, in micro-lamports
+    /// (at most `max_priority_cap`).
     max_priority_microlamports: u64 = 100_000,
     /// The most a transaction may pay in rent for new accounts, in lamports.
     rent_cap_lamports: u64 = 10_000_000,
@@ -59,6 +60,11 @@ pub const Config = struct {
 };
 
 pub const Diag = struct { line: usize = 0, what: []const u8 = "" };
+
+/// The highest max_priority_microlamports the file may set: ten times
+/// keygate's default, far above what busy hours ask, and a sum a fee
+/// estimate can count without overflowing. A higher one is a mistake.
+pub const max_priority_cap: u64 = 10_000_000;
 
 fn bad(diag: *Diag, line: usize, what: []const u8) error{BadConfig} {
     diag.* = .{ .line = line, .what = what };
@@ -369,7 +375,10 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) !Config {
         } else if (eql(k, "keep_sol")) {
             n.keep_sol = lamports(v) orelse return bad(diag, e.line, "keep_sol is an amount of SOL, as 0.05 (at most 9 decimals)");
         } else if (eql(k, "max_priority_microlamports")) {
-            c.max_priority_microlamports = std.fmt.parseInt(u64, v, 10) catch return bad(diag, e.line, "max_priority_microlamports is a whole number of micro-lamports per compute unit");
+            const why = "max_priority_microlamports is at most 10000000 micro-lamports per compute unit (10 lamports a unit: 0.004 SOL for a 400,000-unit move), a whole number";
+            const p = std.fmt.parseInt(u64, v, 10) catch return bad(diag, e.line, why);
+            if (p > max_priority_cap) return bad(diag, e.line, why);
+            c.max_priority_microlamports = p;
         } else if (eql(k, "rent_cap_lamports")) {
             c.rent_cap_lamports = std.fmt.parseInt(u64, v, 10) catch return bad(diag, e.line, "rent_cap_lamports is a whole number of lamports");
         } else if (eql(k, "log")) {
@@ -556,7 +565,7 @@ test "every_setting_is_read" {
         \\moves_per_day = 2
         \\max_move_usd = 1000
         \\keep_sol = 0.1
-        \\max_priority_microlamports = 5000
+        \\max_priority_microlamports = 10000000
         \\rent_cap_lamports = 3000000
         \\only = {s}
         \\never = {s}
@@ -581,7 +590,8 @@ test "every_setting_is_read" {
     try t.expectEqual(@as(u32, 2), c.rules.moves_per_day);
     try t.expectEqual(@as(f64, 1000), c.rules.max_move_usd);
     try t.expectEqual(@as(u64, 100_000_000), c.rules.keep_sol_lamports);
-    try t.expectEqual(@as(u64, 5000), c.max_priority_microlamports);
+    // (the highest the file may set is taken)
+    try t.expectEqual(@as(u64, 10_000_000), c.max_priority_microlamports);
     try t.expectEqual(@as(u64, 3_000_000), c.rent_cap_lamports);
     try t.expectEqualStrings(sol, c.rules.only[0]);
     try t.expectEqualStrings(usdc, c.rules.never[0]);
@@ -608,6 +618,8 @@ test "what_the_file_cant_say_is_refused_with_its_line" {
         .{ .extra = "moves_per_day = many", .says = "moves_per_day" },
         .{ .extra = "keep_sol = 0.0000000001", .says = "keep_sol" },
         .{ .extra = "max_priority_microlamports = -5", .says = "max_priority_microlamports" },
+        .{ .extra = "max_priority_microlamports = 10000001", .says = "max_priority_microlamports is at most 10000000" },
+        .{ .extra = "max_priority_microlamports = 18446744073709551615", .says = "max_priority_microlamports is at most 10000000" },
         .{ .extra = "rent_cap_lamports = 1.5", .says = "rent_cap_lamports" },
         .{ .extra = "autonomous = maybe", .says = "autonomous" },
         .{ .extra = "goal = max_profit", .says = "goal is" },

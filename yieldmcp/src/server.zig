@@ -143,7 +143,7 @@ const tools_json = "{\"tools\":[" ++
     tool("yield_run", "Plans and, with autonomous = yes in the owner's file, makes the moves: deposits from the wallet into allowed Kamino products, withdrawals back to the wallet, and moves between products of the same token, each transaction checked and simulated before it is signed, every step in the record. With autonomous = no it records the plan as a proposal for the owner to accept with yield_accept and moves nothing. When nothing is to move, the answer is the same text every time the situation is the same. It cannot change the goal or the limits, swap, borrow, or send money anywhere but between the wallet and Kamino." ++ never_out, no_args, moves) ++ "," ++
     tool("yield_accept", "Makes the moves of proposal `id` (from yield_run with autonomous = no): only when it is younger than 60 minutes, was made under the file's goal and limits as they are now, hasn't been accepted yet, and fits the day's limit. The owner's decision, every time: it moves the owner's money between the wallet and Kamino." ++ never_out, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"The proposal's id, 8 letters and digits\"}},\"required\":[\"id\"]}", "\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":true},\"_meta\":{\"anthropic/requiresUserInteraction\":true}") ++ "," ++
     tool("yield_stop", "Withdraws everything the wallet holds in Kamino back to the wallet, and sets yieldmcp to plan nothing until yield_start. It only brings money back to the wallet." ++ never_out, no_args, moves) ++ "," ++
-    tool("yield_start", "After yield_stop: runs plan again. Writes the record only; moves nothing." ++ never_out, no_args, "\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":false}") ++
+    tool("yield_start", "After yield_stop: runs plan again, and with autonomous = yes move money again. The owner's decision, every time. Writes the record only; moves nothing itself." ++ never_out, no_args, "\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"openWorldHint\":false},\"_meta\":{\"anthropic/requiresUserInteraction\":true}") ++
     "]}";
 
 fn tool(comptime name: []const u8, comptime desc: []const u8, comptime schema: []const u8, comptime ann: []const u8) []const u8 {
@@ -505,7 +505,7 @@ test "tools_list_has_exactly_the_tools_with_their_declarations" {
         .{ .name = "yield_run", .ro = false, .destructive = false, .open = true, .ask = false },
         .{ .name = "yield_accept", .ro = false, .destructive = false, .open = true, .ask = true },
         .{ .name = "yield_stop", .ro = false, .destructive = false, .open = true, .ask = false },
-        .{ .name = "yield_start", .ro = false, .destructive = false, .open = false, .ask = false },
+        .{ .name = "yield_start", .ro = false, .destructive = false, .open = false, .ask = true },
     };
     for (want, list) |w, t| {
         try tt.expectEqualStrings(w.name, jv.str(jv.get(t, "name")).?);

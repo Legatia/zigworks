@@ -491,14 +491,18 @@ AWS: 1062.10 USD in those days, 771.60 USD of it in 2026-11.
   line of the bill, and AWS's Cost Explorer by service, for whole days
   before today, `days` (35) back. Anthropic and OpenAI get GETs; AWS gets
   one signed POST, which is how its reads are sent, and **charges USD
-  0.01 for each**: once a day is enough.
-- **So the tool asks AWS once a day.** `bills_watch` keeps AWS's lines of
-  the day's first reading in a file beside paymcp's record
-  (`pay.record.jsonl.aws-day.json`), and the day's later calls take them
-  from there and say so; the figures are of whole days, so they are the
-  same. `fresh` true asks AWS again, for another USD 0.01. With `record =
-  none` there is nowhere to keep it, and every call asks AWS. `paymcp
-  bills` on the command line asks every provider each time you run it.
+  0.01 for each**: a few times a day is enough.
+- **So the tool keeps AWS's reading for 6 hours.** `bills_watch` keeps
+  AWS's lines of a reading in a file beside paymcp's record
+  (`pay.record.jsonl.aws-day.json`), with when it was read and a hash of
+  the AWS key id, secret and address that read it (never the secret
+  itself). The calls of the next 6 hours, the same day, with the same
+  key and address, take them from there and say so. After 6 hours AWS is
+  asked again, since it goes on filling in the last day for some hours;
+  another key or address is asked at once. `fresh` true asks AWS again,
+  for another USD 0.01. With `record = none` there is nowhere to keep it,
+  and every call asks AWS. `paymcp bills` on the command line asks every
+  provider each time you run it.
 - **The keys,** from the environment, each optional: a provider with no
   key, or one that refuses it, is said and left out, and the rest is read.
   - `ANTHROPIC_ADMIN_KEY` and `OPENAI_ADMIN_KEY`: an organisation's admin
@@ -566,7 +570,7 @@ thing paymcp writes.
 | `dispute_evidence` | For one dispute to answer: what the bank wants, what the account already shows, what only you have. Nothing is sent. Only reads. |
 | `payrun_check`, `payrun_lookback` | **With a `[payrun]` section.** A batch of payments to suppliers checked before it is paid; past payments searched for ones made twice. They read files on this computer only. With `whitelist = yes` in the pay file, `payrun_check` also sends each supplier's tax number and bank account to Poland's list of VAT payers, and its description then says so. |
 | `payrun_books` | **With a `[ledger]` section.** The same check from the books: the bills awaiting payment, and bank details that changed since the reading before. Only reads the books. |
-| `bills_watch` | **With a `[bills]` section.** What cloud services and AI models cost, and what moved. Reads at the providers; a request to AWS costs USD 0.01, so AWS is asked once a day unless `fresh` says to ask again. Not declared as only reading. |
+| `bills_watch` | **With a `[bills]` section.** What cloud services and AI models cost, and what moved. Reads at the providers; a request to AWS costs USD 0.01, so a reading of AWS is kept for 6 hours with the same key unless `fresh` says to ask again. Not declared as only reading. |
 | `billing_change` | **Only with changes on.** Does the one thing paymcp can do about a finding ([Changing things](#changing-things)). Marked so that a person is asked before every call. |
 | `dispute_stage` | **Only with changes on.** Keeps a dispute's evidence draft at the provider, not sent. Marked so that a person is asked before every call. |
 
@@ -637,7 +641,7 @@ says so"):
 |---|---|
 | A discount with no end; free through a discount | the discount is taken off the subscription |
 | More seats than paid for | the item's quantity is set to the seats in your file |
-| A higher plan than paid for; a price no longer sold | the item is moved to the other price, its quantity kept |
+| A higher plan than paid for; a price no longer sold | the item is moved to the other price, its quantity kept; when the quantity at Stripe is no longer the one the amount was worked out for, nothing is changed |
 | Collection paused | collection is resumed |
 | An invoice never sent | the draft is finalised: sent to the customer to pay, or charged by Stripe to the payment method on file |
 | Invoices past due (up to five) | Stripe sends each invoice to the customer again |
@@ -832,7 +836,7 @@ record through the command line and over MCP against `paymcp-sim`. And
 for what 0.5.0 adds: the bill watch's rules and its three providers
 (pages, a missing key, a refused key, AWS's signature against the
 example in AWS's documentation and checked by the stand-in, AWS asked
-once a day through the tool), a KSeF
+once per kept reading through the tool), a KSeF
 invoice read and a batch set beside its invoices and corrections (and
 an invoice marked as paid), the
 question to the list of VAT payers (registered, not, refused, the day's

@@ -227,6 +227,14 @@ pub const Sim = struct {
     }
 
     /// Sets a fault (control and tests).
+    /// Time passing on the chain: `n` slots, and with them a new
+    /// blockhash (a transaction made before is then never applied).
+    pub fn pass(s: *Sim, n: u64) void {
+        s.lock.lockUncancelable(s.io);
+        defer s.lock.unlock(s.io);
+        s.slot += n;
+    }
+
     pub fn setFault(s: *Sim, f: Fault) void {
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);

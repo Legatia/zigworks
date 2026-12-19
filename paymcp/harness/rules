@@ -25,9 +25,8 @@ allow mcp billing/bills_watch *
 allow mcp billing/payrun_books *
 
 # bills_watch is not a read-only tool: a request to AWS costs USD 0.01.
-# The tool asks AWS once a day and keeps that reading, so these lines
-# (here and for the page above) cost at most that a day, unless a call
-# says fresh. Take them out if you want to be asked each time.
+# The tool keeps AWS's reading for 6 hours, so these lines (here and for
+# the page above) cost at most USD 0.04 a day, unless a call says fresh. Take them out if you want to be asked each time.
 [schedule:bill-watch]
 allow mcp billing/bills_watch *
 
