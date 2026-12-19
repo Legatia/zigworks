@@ -361,12 +361,14 @@ else
   SHOP_PID=$!
   for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CO/ports" ] && break; sleep 0.2; done
   read -r SP PP AP < "$CO/ports"
-  coreq wide shop.test 42 EUR "http://shop.test:$SP/checkout" | cox > "$CO/w1.out" 2> "$CO/w1.err"
+  # the two windows that end paid get 20 s: a paid window ends at once, and
+  # a slow runner's first Chrome can take most of 6 s to load the frame
+  coreq wide shop.test 42 EUR "http://shop.test:$SP/checkout" | LIMIT=20000 cox > "$CO/w1.out" 2> "$CO/w1.err"
   if grep -q 'no Chrome or Chromium was found' "$CO/w1.out"; then
     echo "# skipped the checkout windows: no Chrome on this machine"
   else
     grep -qx '{"ok":true,"outcome":"paid"}' "$CO/w1.out" && ok "checkout fills a provider's frame; the shop's Pay leaves the page: paid" || bad "checkout fills a provider's frame: $(cat "$CO/w1.out" "$CO/w1.err")"
-    coreq wide shop.test 42.5 EUR "http://shop.test:$SP/checkout-own" | cox > "$CO/w2.out" 2> "$CO/w2.err"
+    coreq wide shop.test 42.5 EUR "http://shop.test:$SP/checkout-own" | LIMIT=20000 cox > "$CO/w2.out" 2> "$CO/w2.err"
     grep -qx '{"ok":true,"outcome":"paid"}' "$CO/w2.out" && ok "checkout fills the shop's own form: paid" || bad "checkout fills the shop's own form: $(cat "$CO/w2.out" "$CO/w2.err")"
     # the shop sends the window to a page that frames the provider: nothing filled; and meanwhile a second checkout is refused
     coreq wide shop.test 42 EUR "http://shop.test:$SP/redirect-evil" | LIMIT=9000 cox > "$CO/w3.out" 2> "$CO/w3.err" &
