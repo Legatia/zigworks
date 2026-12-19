@@ -159,6 +159,7 @@ pub fn apply(a: Allocator, c: *stripe.Client, f: audit.Finding, now: i64) !Outco
             if (inv.status != .draft) return stopped(a, "invoice {s} is no longer a draft (it is {s}). Read the account again.", .{ x.invoice, @tagName(inv.status) });
             if (inv.total != f.amount) return stopped(a, "invoice {s} is now for {s}, not {s} as when it was found. Read the account again.", .{ x.invoice, try model.money(a, inv.total, inv.currency), try model.money(a, f.amount, f.currency) });
             if (inv.collects_itself == x.by_hand) return stopped(a, "how invoice {s} is collected has changed since it was found. Read the account again.", .{x.invoice});
+            if (inv.amount_due != inv.total) return stopped(a, "invoice {s} would collect {s} (its amount due, with the customer's balance), not its total {s}. That is for a person to look at at the provider.", .{ x.invoice, try model.money(a, inv.amount_due, inv.currency), try model.money(a, inv.total, inv.currency) });
             _ = c.post(a, try std.fmt.allocPrint(a, "{s}/finalize", .{path}), &.{.{ "auto_advance", "true" }}, try idem(a, f.key, now, 0)) catch |e| return if (e == error.OutOfMemory) e else failed(a, c);
             var what = try std.fmt.allocPrint(a, "finalised invoice {s}", .{x.invoice});
             var sent_note: []const u8 = "The provider now charges the payment method on file by itself. If the customer has none, or it is refused, the invoice stays open and a later reading says so.";
@@ -291,6 +292,39 @@ test "no_change_is_made_without_an_amount_shown_and_within_the_limit" {
     for ([_]Shown{ .{ .said = null }, .{ .said = 0 }, .seen }) |who| for ([_]i64{ 0, 5000 }) |max| {
         try expectIn((try refusal(a, dim, who, max)).?, "the audit couldn't read an amount for paused:sub_x");
     };
+}
+
+test "a_plan_change_holds_the_quantity_it_moves_and_a_draft_holds_what_it_collects" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const was = fx.finding("higher_plan:sub_birch").?;
+    // the business file says one seat; the subscription item has 4, and the change keeps 4
+    const rows = try a.dupe(@import("who.zig").Row, fx.d.rows);
+    for (rows) |*r| if (r.seats != null and r.seats.? == 4 and std.mem.indexOf(u8, r.email, "birch") != null) {
+        r.seats = 1;
+    };
+    fx.d.rows = rows;
+    fx.fs = try audit.run(a, fx.d, fx.cfg.rules, day0);
+    const one_seat = fx.finding("higher_plan:sub_birch").?;
+    try t.expectEqual(was.amount, one_seat.amount);
+    // and 0 seats is no way to a change of 0
+    for (rows) |*r| if (r.seats != null and r.seats.? == 1 and std.mem.indexOf(u8, r.email, "birch") != null) {
+        r.seats = 0;
+    };
+    fx.fs = try audit.run(a, fx.d, fx.cfg.rules, day0);
+    try t.expectEqual(was.amount, fx.finding("higher_plan:sub_birch").?.amount);
+    try t.expect(was.amount > 0);
+    // a draft whose amount due isn't its total (a customer's balance added) gets no change
+    const invs = try a.dupe(model.Invoice, fx.d.invoices);
+    for (invs) |*inv| if (std.mem.eql(u8, inv.id, "in_gorse_draft")) {
+        inv.amount_due = inv.total + 1000;
+    };
+    fx.d.invoices = invs;
+    fx.fs = try audit.run(a, fx.d, fx.cfg.rules, day0);
+    const draft = fx.finding("draft_invoice:in_gorse_draft").?;
+    try t.expect(draft.change == null);
 }
 
 test "each_change_is_made_once_and_the_next_reading_no_longer_finds_it" {

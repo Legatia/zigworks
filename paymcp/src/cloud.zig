@@ -53,7 +53,7 @@ pub const Reading = struct {
 
 /// How a reading treats AWS, whose Cost Explorer charges for each
 /// request. The figures are of whole days before today, so one reading
-/// serves the day.
+/// serves a while (`kept_s`; AWS fills in the last day for some hours).
 pub const Keep = struct {
     /// Where AWS's lines of today's reading are kept; "": nowhere, and
     /// AWS is asked every time.
@@ -246,9 +246,9 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
         const who = bills.label(p);
         if (std.mem.eql(u8, p, "aws") and keep.path.len > 0) {
             // (a kept reading is used only by someone who holds the keys to ask for it)
-            if (!keep.fresh and keys.aws_id.len > 0 and keys.aws_secret.len > 0 and try takeKept(&c, keep.path, first, today)) {
+            if (!keep.fresh and keys.aws_id.len > 0 and keys.aws_secret.len > 0 and try takeKept(&c, keep.path, first, today, now, keptBy(keys, cfg.aws_url))) {
                 try done.append(a, p);
-                try from_kept.append(a, "AWS: as read earlier today and kept on this computer. AWS charges USD 0.01 for each request, and the figures are of whole days, so it is asked once a day; fresh asks it again");
+                try from_kept.append(a, "AWS: as read earlier today, in the last 6 hours, with the same key, and kept on this computer. AWS charges USD 0.01 for each request, so a reading serves 6 hours (AWS fills in the last day for a while); fresh asks it again");
                 continue;
             }
         }
@@ -260,7 +260,7 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
             (if (keys.aws_id.len == 0 or keys.aws_secret.len == 0) missing(&c, "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY aren't set") else aws(&c, cfg.aws_url, keys, first, today, now));
         if (got) |_| {
             try done.append(a, p);
-            if (std.mem.eql(u8, p, "aws") and keep.path.len > 0) putKept(&c, keep.path, first, today) catch |e| {
+            if (std.mem.eql(u8, p, "aws") and keep.path.len > 0) putKept(&c, keep.path, first, today, now, keptBy(keys, cfg.aws_url)) catch |e| {
                 if (e == error.OutOfMemory) return e;
                 try from_kept.append(a, try std.fmt.allocPrint(a, "AWS's reading couldn't be kept for the day ({s}, {s}): the next reading today asks AWS again, for USD 0.01", .{ std.fs.path.basename(keep.path), @errorName(e) }));
             };
@@ -280,13 +280,38 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
     return .{ .costs = c.out.items, .first = first, .now = now, .read = done.items, .gaps = gaps.items, .kept = from_kept.items, .requests = c.requests };
 }
 
-/// AWS's lines of a reading made today for the same days, from `path`
-/// into the reading; false when there is none (no file, another day,
-/// other days read, or a file that isn't one of these).
-fn takeKept(c: *Ctx, path: []const u8, first: i64, today: i64) !bool {
+/// How long a kept AWS reading serves: AWS goes on filling in the last
+/// day's figures for some hours, so a reading taken just after midnight
+/// is not kept for the whole day.
+pub const kept_s: i64 = 6 * 3600;
+
+/// Whose a kept reading is: a hash of the AWS key id, its secret and
+/// the address asked, so another key (a rotated or revoked one, another
+/// account) or another address never gets this one's figures. The
+/// secret itself is never written.
+fn keptBy(keys: Keys, url: []const u8) [64]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update(keys.aws_id);
+    h.update(&.{0});
+    h.update(keys.aws_secret);
+    h.update(&.{0});
+    h.update(url);
+    var d: [32]u8 = undefined;
+    h.final(&d);
+    return std.fmt.bytesToHex(d, .lower);
+}
+
+/// AWS's lines of a reading made today for the same days, by the same
+/// key and address, in the last `kept_s`, from `path` into the reading;
+/// false when there is none (no file, another day, other days read,
+/// another key or address, too old, or a file that isn't one of these).
+fn takeKept(c: *Ctx, path: []const u8, first: i64, today: i64, now: i64, by: [64]u8) !bool {
     const text = Io.Dir.cwd().readFileAlloc(c.io, path, c.a, .limited(16 << 20)) catch |e| return if (e == error.OutOfMemory) e else false;
     const v = jv.parse(c.a, text) orelse return false;
     if ((jv.int(jv.get(v, "read_on")) orelse -1) != today or (jv.int(jv.get(v, "first")) orelse -1) != first) return false;
+    const read_at = jv.int(jv.get(v, "read_at")) orelse return false;
+    if (now < read_at or now - read_at >= kept_s) return false;
+    if (!std.mem.eql(u8, jv.str(jv.get(v, "by")) orelse "", &by)) return false;
     const rows = jv.arr(jv.get(v, "aws")) orelse return false;
     // all of it or none: a row that can't be read makes the file no reading
     for (rows) |r| {
@@ -297,10 +322,11 @@ fn takeKept(c: *Ctx, path: []const u8, first: i64, today: i64) !bool {
     return true;
 }
 
-/// Writes AWS's lines of this reading to `path`, for the rest of the day.
-fn putKept(c: *Ctx, path: []const u8, first: i64, today: i64) !void {
+/// Writes AWS's lines of this reading to `path`, for the next `kept_s`
+/// of today, with whose they are (`keptBy`).
+fn putKept(c: *Ctx, path: []const u8, first: i64, today: i64, now: i64, by: [64]u8) !void {
     var o: std.ArrayList(u8) = .empty;
-    try o.print(c.a, "{{\"read_on\":{d},\"first\":{d},\"aws\":[", .{ today, first });
+    try o.print(c.a, "{{\"read_on\":{d},\"first\":{d},\"read_at\":{d},\"by\":\"{s}\",\"aws\":[", .{ today, first, now, &by });
     var n: usize = 0;
     for (c.out.items) |x| {
         if (!std.mem.eql(u8, x.provider, "aws")) continue;

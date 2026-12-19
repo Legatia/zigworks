@@ -513,7 +513,10 @@ fn invoices(c: *Ctx) !void {
                     .{ .source = try c.p("invoice {s}", .{inv.id}), .value = try c.p("status draft, created {s}, total {s}, auto_advance {}", .{ try c.date(inv.created), try c.money(inv.total, inv.currency), inv.auto_advance }) },
                 }),
                 .proposal = "Look at it, then send it or delete it. A draft that should not go out is better deleted than left.",
-                .change = .{ .finalize = .{ .invoice = inv.id, .by_hand = !inv.collects_itself } },
+                // (the provider collects amount_due, which a customer's
+                // balance moves away from the total: then the amount shown
+                // and held against max_amount would not be what is charged)
+                .change = if (inv.amount_due == inv.total) .{ .finalize = .{ .invoice = inv.id, .by_hand = !inv.collects_itself } } else null,
                 .does = if (inv.collects_itself)
                     try c.p("Finalise the draft invoice {s} for {s}: the provider then charges the payment method {s} has on file, by itself (with none on file it stays open).", .{ inv.id, try c.money(inv.total, inv.currency), c.nameOf(inv.customer) })
                 else
@@ -948,13 +951,16 @@ fn seatsAndPlan(c: *Ctx, row: who.Row, cu: model.Customer, sub: model.Subscripti
             const new_m = pp.monthly();
             const old_m = it.price.monthly();
             if (new_m != null and old_m != null and new_m.? > old_m.?) {
-                const seats = row.seats orelse qty;
+                // (the change keeps the item's quantity: that is what it
+                // moves to the higher price, and what the amount and the
+                // pay file's max_amount must hold, whatever seats the
+                // business file says)
                 try c.add(.{
                     .kind = .higher_plan,
                     .key = try c.p("higher_plan:{s}", .{sub.id}),
                     .customer = cu.id,
                     .name = cu.label(),
-                    .amount = (new_m.? - old_m.?) * seats,
+                    .amount = (new_m.? - old_m.?) * qty,
                     .currency = sub.currency,
                     .per = .month,
                     .what = try c.p("{s} has the plan \"{s}\" in the product and is billed for {s}.", .{ cu.label(), row.plan, it.price.label() }),
