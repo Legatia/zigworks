@@ -62,7 +62,12 @@ pub fn spendmcpAt(argv: []const []const u8) ?usize {
         }
         if (value) {
             value = false;
-            if (std.ascii.eqlIgnoreCase(programName(w), "spendmcp")) return i;
+            if (std.ascii.eqlIgnoreCase(programName(w), "spendmcp")) {
+                // `npx --package spendmcp@2 spendmcp serve`: the value
+                // names the package, the word after it is the program
+                if (i + 1 < argv.len and std.ascii.eqlIgnoreCase(programName(argv[i + 1]), "spendmcp")) continue;
+                return i;
+            }
             continue;
         }
         // a shell's command string: its own words
@@ -758,6 +763,13 @@ test "spendmcp_is_found_by_its_program_a_launchers_included_and_its_options_anyw
     const q = try placeOf(a, sc("nice --state elsewhere spendmcp serve"), cwd, &.{});
     try t.expectEqualStrings(cwd, q.dir);
     try t.expectEqualStrings("nice|--state|elsewhere|spendmcp", try std.mem.join(a, "|", q.argv));
+    // an option's value that names the package, the program after it:
+    // the program is the word that runs
+    const r = try placeOf(a, sc("npx --package spendmcp@2 spendmcp serve --state s"), cwd, &.{});
+    try t.expectEqualStrings("npx|--package|spendmcp@2|spendmcp|--state|s", try std.mem.join(a, "|", r.argv));
+    // an option's value that is the program (`npx --yes spendmcp`)
+    const y = try placeOf(a, sc("npx --yes spendmcp serve"), cwd, &.{});
+    try t.expectEqualStrings("npx|--yes|spendmcp", try std.mem.join(a, "|", y.argv));
 }
 
 test "cookies_are_handed_over_for_one_shop_never_for_a_name_many_sit_under" {
