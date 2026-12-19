@@ -200,8 +200,8 @@ pub fn clean(a: Allocator, s: []const u8, max: usize) []const u8 {
 
 /// Saving a guide again: a step keeps its progress when its id, its
 /// `do`, whether it is a safety step, and its check (kind, command,
-/// expect) are all the same; the others start again, so a mark is never
-/// kept under a rule it wasn't made under.
+/// expect, see) are all the same; the others start again, so a mark is
+/// never kept under a rule it wasn't made under.
 pub fn keepProgress(new: *Guide, old: *const Guide) usize {
     var kept: usize = 0;
     for (new.steps) |*s| {
@@ -211,6 +211,7 @@ pub fn keepProgress(new: *Guide, old: *const Guide) usize {
         if (o.check.kind != s.check.kind) continue;
         if (!std.mem.eql(u8, o.check.command, s.check.command)) continue;
         if (!std.mem.eql(u8, o.check.expect, s.check.expect)) continue;
+        if (!std.mem.eql(u8, o.check.see, s.check.see)) continue;
         s.state = o.state;
         s.evidence_kind = o.evidence_kind;
         s.evidence = o.evidence;
@@ -679,4 +680,13 @@ test "audit_a_resave_that_makes_a_step_safety_or_changes_its_check_starts_it_aga
     var after = try parse(a, sample);
     _ = keepProgress(&after, &before);
     try t.expectEqual(State.todo, after.step("power-off").?.state);
+    // the person's yes was to what they were shown: a new `see` asks again
+    var seen = try parse(a, sample);
+    _ = try mark(a, seen.step("power-off").?, .{ .result = .done, .evidence_kind = .owner_said, .evidence = "the light is off" });
+    var same_see = try parse(a, sample);
+    _ = keepProgress(&same_see, &seen);
+    try t.expectEqual(State.done, same_see.step("power-off").?.state);
+    var new_see = try parse(a, try std.mem.replaceOwned(u8, a, sample, "the Pi's red light is off", "the Pi's cable is out"));
+    _ = keepProgress(&new_see, &seen);
+    try t.expectEqual(State.todo, new_see.step("power-off").?.state);
 }

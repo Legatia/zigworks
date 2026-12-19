@@ -145,7 +145,13 @@ pub fn requires(a: Allocator, need: *const project.Need, part: Part) ![]Check {
     var out: std.ArrayList(Check) = .empty;
     for (need.requires) |r| {
         const want = try showVal(a, r.val);
-        if (project.specGet(part.spec, r.key)) |have| {
+        const stated: ?SpecVal = blk: {
+            const h = project.specGet(part.spec, r.key) orelse break :blk null;
+            // a negative draw states nothing (as the power check has it)
+            if (std.mem.eql(u8, r.key, "power_w")) if (asNumber(h)) |n| if (n < 0) break :blk null;
+            break :blk h;
+        };
+        if (stated) |have| {
             if (numericWant(r.val) and !readsAsNumber(have)) {
                 // text a number can't be read from ("4.5 W", "5V"): not stated as a number
                 try out.append(a, .{
@@ -394,6 +400,13 @@ test "audit_power_counts_each_piece_links_match_either_way_numbers_and_pins" {
     // nan, inf and negative power are no facts
     const weird: Part = .{ .need = "lora", .label = "o5 radio", .spec = try specOf(a, "{\"power_w\":\"-inf\"}") };
     try t.expectEqual(Status.unconfirmed, (try requires(a, &q.needs[0], weird))[1].status);
+    // a negative draw meets no "<=5": it states nothing, as the power check has it
+    for ([_][]const u8{ "{\"power_w\":-3}", "{\"power_w\":\"-0.5\"}" }) |sj| {
+        const neg: Part = .{ .need = "lora", .label = "o5 radio", .spec = try specOf(a, sj) };
+        const c = (try requires(a, &q.needs[0], neg))[1];
+        try t.expectEqual(Status.unconfirmed, c.status);
+        try t.expect(std.mem.indexOf(u8, c.detail, "not stated") != null);
+    }
     for ([_][]const u8{ "{\"power_w\":\"nan\"}", "{\"power_w\":-3}" }) |sj| {
         const w: Part = .{ .need = "lora", .label = "o6 radio", .spec = try specOf(a, sj) };
         for (try set(a, &q, &.{w})) |c| if (std.mem.eql(u8, c.kind, "power")) try t.expectEqual(Status.unconfirmed, c.status);

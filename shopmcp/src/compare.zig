@@ -331,9 +331,12 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         if (o.returns_days) |r| b.returns_days = @min(b.returns_days orelse r, r);
     }
     for (sellers.items) |*s| {
-        // free shipping from an order value: the goods before import VAT
+        // free shipping from an order value: what the shop charges for the
+        // goods, so with the VAT a net-priced EU shop adds (import VAT is
+        // paid at the border, not to the shop)
         if (s.free_over) |f| {
-            if (s.goods >= f) {
+            const order = if (s.net and !s.outside_eu) s.goods +| s.vat else s.goods;
+            if (order >= f) {
                 s.shipping = 0;
                 s.shipping_note = try std.fmt.allocPrint(a, "free above {s}", .{s.free_over_text});
             } else s.shipping_note = try std.fmt.allocPrint(a, "free above {s}; this order is under it", .{s.free_over_text});
@@ -520,6 +523,29 @@ test "free_shipping_from_an_order_value_under_at_above_and_in_another_currency" 
     }
 }
 
+test "audit_a_net_priced_sellers_free_shipping_is_reached_by_the_gross_order" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan("{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"A\"}]}");
+    // free from 500.00, prices without VAT: 450.00 net is 553.50 with 23%
+    const cases = [_]struct { from: []const u8, price: []const u8, ship: u64 }{
+        .{ .from = "DE", .price = "450", .ship = 0 },
+        // 400.00 net is 492.00: under it, shipping and its VAT charged
+        .{ .from = "DE", .price = "400", .ship = 2000 },
+        // from outside the EU the VAT is paid at the border, not to the shop
+        .{ .from = "CN", .price = "450", .ship = 2000 },
+    };
+    for (cases) |c| {
+        fx.p.offers = &.{};
+        fx.p.next_offer = 1;
+        try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"a\",\"seller\":\"Netto\",\"domain\":\"netto.example\",\"title\":\"A\",\"url\":\"https://netto.example/a\",\"price\":\"{s}\",\"currency\":\"PLN\",\"vat_included\":false,\"shipping\":\"20\",\"free_shipping_over\":\"500\",\"ships_from\":\"{s}\"}}", .{ c.price, c.from }));
+        const r = try run(fx.a(), &fx.p, .{});
+        const s = r.cheapest.?.sellers[0];
+        try t.expectEqual(c.ship, s.shipping);
+        try t.expectEqual(money.percentOf(c.ship, import_vat_percent), s.shipping_vat);
+    }
+}
+
 test "customs_flag_and_a_missing_rate" {
     var fx: Fx = .{ .arena = .init(t.allocator) };
     defer fx.arena.deinit();
@@ -641,6 +667,17 @@ test "audit_unknown_delivery_after_on_time_the_vat_note_stays_and_an_overflowing
     const r = try run(fx.a(), &fx.p, .{ .today = 100, .need_by = 105 });
     try t.expectEqualStrings("o2", r.cheapest.?.lines[0].offer.id);
     try t.expect(r.cheapest.?.timing_unknown == false);
+    // with no offer on time: one whose delivery isn't known ranks before a late one
+    var fl: Fx = .{ .arena = .init(t.allocator) };
+    defer fl.arena.deinit();
+    try fl.plan(
+        \\{"name":"p","purpose":"x","needs":[{"id":"part","what":"part"}]}
+    );
+    try fl.offer("{\"need\":\"part\",\"seller\":\"Late\",\"domain\":\"late.example\",\"title\":\"part\",\"url\":\"https://late.example/p\",\"price\":\"5\",\"currency\":\"PLN\",\"shipping\":\"0\",\"ships_from\":\"PL\",\"delivery_days\":{\"min\":10,\"max\":14}}");
+    try fl.offer("{\"need\":\"part\",\"seller\":\"Vague\",\"domain\":\"vague.example\",\"title\":\"part\",\"url\":\"https://vague.example/p\",\"price\":\"20\",\"currency\":\"PLN\",\"shipping\":\"0\",\"ships_from\":\"PL\"}");
+    const rl = try run(fl.a(), &fl.p, .{ .today = 100, .need_by = 105 });
+    try t.expectEqualStrings("o2", rl.cheapest.?.lines[0].offer.id);
+    try t.expect(rl.cheapest.?.timing_unknown and !rl.cheapest.?.late);
 
     var fy: Fx = .{ .arena = .init(t.allocator) };
     defer fy.arena.deinit();
