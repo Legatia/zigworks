@@ -258,6 +258,9 @@ own (`src/connectors.ini`):
 - **A program on this computer:** deskmcp (desktops, see [Desktop
   use](desktop.md#desktop-use)). Its section is `command = deskmcp`, with no sign-in.
   spendmcp (purchases, see [Purchases](#purchases-spendmcp) below).
+  shopmcp (planning a purchase: the parts a project needs, whether they
+  fit, and whole baskets compared as delivered; see
+  [Skills and planners](skills.md#planning-a-purchase)).
 
 `harness connect` lists them all, as does the desk's Settings, under
 Connectors. Each address and its sign-in page were checked on 2026-11-30

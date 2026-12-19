@@ -1,0 +1,182 @@
+{
+ "name": "lantern-build",
+ "project": "lantern-proto",
+ "title": "An example: putting the lantern prototype together on a Raspberry Pi 4",
+ "level": "explain",
+ "steps": [
+  {
+   "id": "power-off",
+   "title": "Power the Pi off",
+   "do": "Shut the Pi down with 'sudo shutdown -h now', wait until its green light stops blinking, then pull its power cable. Do every fitting step below with the Pi off.",
+   "why": "The HATs plug into the Pi's 40-pin header, which carries 5 V and 3.3 V.",
+   "safety": "Fitting or removing a board on a powered header can short a pin and damage the Pi or the board.",
+   "source": "own suggestion",
+   "check": { "kind": "owner", "see": "the Pi's power cable is out" }
+  },
+  {
+   "id": "ups-cells",
+   "title": "Fit the two 18650 cells",
+   "do": "Put two 3.7 V 18650 Li-ion cells of the same brand and age into the UPS HAT's holders, each the way the holder's + and - marks show. Then look at the WARNING LEDs: they light when a cell is in the wrong way round. If one lights, take the cells out and fit them again; do not charge them. Use no cell whose wrap is torn or dented, or that is swollen.",
+   "why": "Waveshare's safety notes say a reversed or mixed set of Li-ion cells can cause fire, injury or damage, and the WARNING LEDs are there to catch a reversed cell.",
+   "safety": "A Li-ion cell in the wrong way round, mixed with an older one, or damaged can overheat or catch fire.",
+   "source": "https://www.waveshare.com/wiki/UPS_HAT",
+   "check": { "kind": "owner", "see": "both cells in as marked, and both WARNING LEDs off" }
+  },
+  {
+   "id": "ups-seat",
+   "title": "Seat the UPS HAT on the Pi",
+   "do": "With the Pi off, press the UPS HAT onto the Pi's 40-pin GPIO header, every pin in its socket, and fit the standoffs.",
+   "source": "https://www.waveshare.com/wiki/UPS_HAT",
+   "check": { "kind": "photo", "see": "the HAT seated level on all 40 pins, no pin showing beside the socket" }
+  },
+  {
+   "id": "ups-charger",
+   "title": "Charge with the charger that came with it",
+   "do": "Plug the 8.4 V 2 A charger that came with the UPS HAT into its 8.4 V port and let the cells charge for a while before the first use. The charger's light is red while charging and green when full.",
+   "why": "Waveshare notes the board may not work until the cells are charged once, and that other adapters may destroy the module.",
+   "safety": "Another charger or adapter can destroy the board or overcharge the cells.",
+   "source": "https://www.waveshare.com/wiki/UPS_HAT",
+   "check": { "kind": "owner", "see": "the charger that came with the HAT is plugged in, and its light was red, then green" }
+  },
+  {
+   "id": "i2c-on",
+   "title": "Turn on I2C",
+   "do": "Switch the UPS HAT on with its switch, so the Pi starts. Run 'sudo raspi-config', choose Interfacing Options, then I2C, answer yes, and reboot with 'sudo reboot'.",
+   "why": "The UPS HAT reports the cells' voltage, current and charge over I2C.",
+   "source": "https://www.waveshare.com/wiki/UPS_HAT",
+   "check": { "kind": "owner", "see": "raspi-config said I2C is enabled, and the Pi has rebooted" }
+  },
+  {
+   "id": "ups-bus",
+   "title": "The UPS chip answers on the I2C bus",
+   "do": "Run 'sudo apt-get install i2c-tools' if i2cdetect is missing, then list the devices on bus 1.",
+   "why": "A device address in the grid shows the HAT's INA219 meter is seen.",
+   "source": "own suggestion",
+   "check": { "kind": "command", "command": "i2cdetect -y 1", "see": "a grid with one address filled in; read the output: an error such as 'Could not open file' is a failed check" }
+  },
+  {
+   "id": "ups-reading",
+   "title": "Read the cells",
+   "do": "Run Waveshare's demo: 'sudo apt-get install p7zip', 'wget https://files.waveshare.com/upload/d/d9/UPS_HAT.7z', '7zr x UPS_HAT.7z -r -o./UPS_HAT', 'cd UPS_HAT', then 'python3 INA219.py'. Stop it with Ctrl+C after a few lines.",
+   "why": "Waveshare says it prints the battery voltage, current and percentage; a negative current means the cells power the Pi, a positive one that they charge.",
+   "source": "https://www.waveshare.com/wiki/UPS_HAT",
+   "check": { "kind": "command", "command": "cd ~/UPS_HAT && timeout 10 python3 INA219.py", "see": "lines with a voltage, a current and a percentage" }
+  },
+  {
+   "id": "lte-off",
+   "title": "Power off again for the 4G HAT",
+   "do": "Shut the Pi down ('sudo shutdown -h now') and switch the UPS HAT off with its switch.",
+   "safety": "The SIM and the antenna go in with the HAT unpowered.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "owner", "see": "the Pi is off and the UPS switch is off" }
+  },
+  {
+   "id": "lte-sim",
+   "title": "Insert the SIM",
+   "do": "Insert an activated standard-size SIM card into the 4G HAT's SIM holder while the HAT is off.",
+   "why": "Waveshare says to insert the SIM with the HAT powered off; the 4G HAT (B) takes a standard SIM.",
+   "safety": "A SIM inserted or removed while the HAT is powered can be damaged or not be read.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "owner", "see": "the SIM is in, the HAT still off" }
+  },
+  {
+   "id": "lte-antenna",
+   "title": "Fit the LTE antenna",
+   "do": "Screw the LTE antenna onto the HAT's MAIN antenna socket before the HAT gets power. An AUX antenna, if you have one, goes on AUX; the GPS antenna only if you will use GPS.",
+   "why": "Waveshare's steps connect the LTE antenna before power-on, and their troubleshooting starts with checking the MAIN antenna.",
+   "safety": "A radio that transmits with no antenna can damage its RF stage.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "owner", "see": "the LTE antenna is screwed onto MAIN" }
+  },
+  {
+   "id": "lte-usb",
+   "title": "Connect the 4G HAT by USB",
+   "do": "On a Pi 4 the HAT talks over USB: connect its micro USB port to one of the Pi's USB ports with the cable that came with it.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "photo", "see": "the micro USB cable from the HAT's USB port to a Pi USB port" }
+  },
+  {
+   "id": "lte-lights",
+   "title": "Power on and watch the lights",
+   "do": "Switch the UPS HAT on so the Pi starts. On the 4G HAT, the PWR light should stay on and the NET light should start flashing once it finds the network. If the HAT stays dark, press its PWRKEY button.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "owner", "see": "PWR on, NET flashing" }
+  },
+  {
+   "id": "lte-ports",
+   "title": "The modem's serial ports are there",
+   "do": "List the USB serial ports. Waveshare's AT steps use /dev/ttyUSB2.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "command", "command": "ls /dev/ttyUSB*", "expect": "ttyUSB2" }
+  },
+  {
+   "id": "lte-at",
+   "title": "Talk to the modem",
+   "do": "Install minicom ('sudo apt-get install minicom'), open the modem with 'sudo minicom -D /dev/ttyUSB2' (115200 baud), and type AT+CPIN? (is the SIM read) and AT+CSQ (signal). Leave minicom with Ctrl+A, then X.",
+   "why": "Waveshare uses these commands to check the SIM's contact and the signal.",
+   "source": "https://www.waveshare.com/wiki/SIM7600G-H_4G_HAT_(B)",
+   "check": { "kind": "owner", "see": "the modem answers both commands, and AT+CPIN? reports the SIM ready" }
+  },
+  {
+   "id": "lte-modemmanager",
+   "title": "ModemManager sees the modem",
+   "do": "List the modems ModemManager knows.",
+   "why": "The butler will reach the modem through ModemManager for SMS and data.",
+   "source": "own suggestion",
+   "check": { "kind": "command", "command": "mmcli -L", "see": "a line naming a SIMCOM modem; 'No modems were found' is a failed check" }
+  },
+  {
+   "id": "lora-antenna",
+   "title": "Fit the LoRa antenna first",
+   "do": "Connect the 868 MHz LoRa antenna to the RAK4631's LoRa IPEX socket (the module's label shows which) before the WisBlock gets any power, USB included.",
+   "why": "RAK says not to power the module without an antenna on the IPEX connector.",
+   "safety": "Powering the LoRa radio with no antenna can damage the RF section of the chip.",
+   "source": "https://docs.rakwireless.com/product-categories/wisblock/rak4631/installation-guide/",
+   "check": { "kind": "owner", "see": "the LoRa antenna is on the IPEX socket labelled for LoRa" }
+  },
+  {
+   "id": "lora-usb",
+   "title": "Connect the WisBlock by USB",
+   "do": "Connect the WisBlock base board's USB port to one of the Pi's USB ports.",
+   "source": "https://docs.rakwireless.com/product-categories/wisblock/rak4631/meshtastic-setup/",
+   "check": { "kind": "photo", "see": "the USB cable from the WisBlock base board to the Pi" }
+  },
+  {
+   "id": "meshtastic-cli",
+   "title": "Install the Meshtastic command line",
+   "do": "Install it with 'pip3 install --upgrade \"meshtastic[cli]\"'. If pip refuses with externally-managed-environment, use pipx as Meshtastic's install page says.",
+   "source": "https://meshtastic.org/docs/software/python/cli/installation/",
+   "check": { "kind": "command", "command": "meshtastic --version", "see": "a version number" }
+  },
+  {
+   "id": "meshtastic-info",
+   "title": "The node answers",
+   "do": "Read the node's settings. Without --port the command looks for the device itself; name the port (--port /dev/ttyACM0, or whatever 'ls /dev/ttyACM* /dev/ttyUSB*' shows) if it doesn't find it.",
+   "source": "https://meshtastic.org/docs/software/python/cli/",
+   "check": { "kind": "command", "command": "meshtastic --info", "see": "the node's owner name and its settings; a timeout or 'No serial Meshtastic device detected' is a failed check" }
+  },
+  {
+   "id": "lora-region",
+   "title": "Set the region to EU_868",
+   "do": "Run 'meshtastic --set lora.region EU_868'. Until a region is set, the node doesn't transmit.",
+   "why": "Meshtastic: the region keeps the node within the legal limits of the area; it is unset by default.",
+   "source": "https://meshtastic.org/docs/configuration/radio/lora/",
+   "check": { "kind": "command", "command": "meshtastic --info", "see": "EU_868 as the LoRa region in the settings" }
+  },
+  {
+   "id": "speakerphone",
+   "title": "The speakerphone is seen",
+   "do": "Plug the USB speakerphone into a Pi USB port, then list the recording and playback devices.",
+   "source": "own suggestion",
+   "check": { "kind": "command", "command": "arecord -l && aplay -l", "see": "a card naming the speakerphone in both lists" }
+  },
+  {
+   "id": "ups-battery",
+   "title": "The Pi runs on the cells",
+   "do": "Unplug the charger and run the reading again ('cd ~/UPS_HAT && timeout 10 python3 INA219.py').",
+   "why": "Waveshare: a negative current means the cells are powering the Pi.",
+   "source": "https://www.waveshare.com/wiki/UPS_HAT",
+   "check": { "kind": "command", "command": "cd ~/UPS_HAT && timeout 10 python3 INA219.py", "see": "a negative current while the charger is out" }
+  }
+ ]
+}
