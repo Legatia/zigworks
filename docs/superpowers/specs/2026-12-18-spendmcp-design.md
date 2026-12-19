@@ -343,8 +343,9 @@ Where this section and the text above disagree, this section holds.
 - **The window stays open after `paid`** until the owner closes it (3-D
   Secure); `checkout-open` and spendmcp's `open` last until then.
 - **"Outside your rules".** harness's question for `spend_checkout`
-  names the request as spendmcp has it: "AMOUNT CURRENCY to PAYEE
-  (domain)" and the rules it is outside (or "within your rules"), read
+  names the request as spendmcp has it: "AMOUNT CURRENCY to DOMAIN", the
+  rules it is outside (or "within your rules"), then "payee named
+  "PAYEE"" last, since the payee is the shop's own words; read
   with `spendmcp status ID --json`, which has an `outside` field. Nothing
   is shown inside the window: keygate's request has no field for them.
   Another MCP client shows what its own question shows.

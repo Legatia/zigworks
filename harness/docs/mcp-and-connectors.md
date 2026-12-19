@@ -505,9 +505,10 @@ state folder: its `spend.ini` goes there (or name another with
 - **The tools.** `spend_request`, `spend_status` and `spend_list` are
   reads. `spend_checkout` is a money tool: asked every time, and refused in
   a run nobody watches. Its question names the request as spendmcp has it
-  (`spendmcp status ID --json`): "42.50 EUR to Shop (shop.example);
-  outside your rules: over your budget per payment", or "within your
-  rules".
+  (`spendmcp status ID --json`): "42.50 EUR to shop.example; outside
+  your rules: over your budget per payment; payee named "Shop"", or
+  "within your rules". The payee's name is the shop's own words, so it
+  comes last, with bidi marks and invisible characters taken out.
 - **Away mode.** While away mode is on, `spend_checkout` is refused
   (listed under `money =` or not): "a
   checkout needs you at this computer; away mode is on". The window needs

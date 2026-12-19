@@ -121,8 +121,10 @@ pub fn requestDomain(a: Allocator, io: Io, p: Place, id: []const u8) !Domain {
     };
 }
 
-/// `text` as one line for a question: control characters (C0, DEL, C1)
-/// become spaces, the ends trimmed, at most `max` bytes.
+/// `text` as one line for a question: control characters (C0, DEL, C1),
+/// bidi marks, overrides and isolates, zero-width characters and line
+/// and paragraph separators become spaces, the ends trimmed, at most
+/// `max` bytes.
 fn plain(a: Allocator, text: []const u8, max: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
@@ -130,12 +132,25 @@ fn plain(a: Allocator, text: []const u8, max: usize) ![]const u8 {
         const c = text[i];
         if (c < 0x20 or c == 0x7f) {
             try out.append(a, ' ');
-        } else if (c == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9f) {
+        } else if (unseen(text[i..])) |n| {
             try out.append(a, ' ');
-            i += 1;
+            i += n - 1;
         } else try out.append(a, c);
     }
     return util.cut(std.mem.trim(u8, out.items, " "), max);
+}
+
+/// The length of the character `s` starts with when it is one a reader
+/// can't see but that changes what is shown: C1 controls, U+061C,
+/// U+200B-U+200F, U+2028-U+202E, U+2060, U+2066-U+2069, U+FEFF.
+fn unseen(s: []const u8) ?usize {
+    if (s.len >= 2 and s[0] == 0xc2 and s[1] >= 0x80 and s[1] <= 0x9f) return 2;
+    if (s.len >= 2 and s[0] == 0xd8 and s[1] == 0x9c) return 2;
+    if (s.len < 3) return null;
+    if (s[0] == 0xe2 and s[1] == 0x80 and ((s[2] >= 0x8b and s[2] <= 0x8f) or (s[2] >= 0xa8 and s[2] <= 0xae))) return 3;
+    if (s[0] == 0xe2 and s[1] == 0x81 and (s[2] == 0xa0 or (s[2] >= 0xa6 and s[2] <= 0xa9))) return 3;
+    if (s[0] == 0xef and s[1] == 0xbb and s[2] == 0xbf) return 3;
+    return null;
 }
 
 /// Request `id` as `spendmcp status ID --json` gives it.
@@ -172,16 +187,19 @@ pub fn requestInfo(a: Allocator, io: Io, p: Place, id: []const u8) !Found {
 }
 
 /// What the owner is shown when asked about spend_checkout with
-/// `input_json`: "42.50 EUR to Shop (shop.example); outside your rules:
-/// over your budget per payment" (or "within your rules"), read from
-/// spendmcp; what went wrong when it can't be read.
+/// `input_json`: "42.50 EUR to shop.example; outside your rules: over
+/// your budget per payment; payee named "Shop"" (or "within your
+/// rules"), read from spendmcp; what went wrong when it can't be read.
+/// The payee's name is the shop's own words, so it comes last: whatever
+/// it says can't pass for the domain or the rules.
 pub fn checkoutQuestion(a: Allocator, io: Io, p: Place, input_json: []const u8) ![]const u8 {
     const id = jv.str(jv.get(jv.parse(a, input_json), "id")) orelse return "no request id given";
     if (!validId(id)) return "its id is not a request's id (r and 8 hex digits)";
     return switch (try requestInfo(a, io, p, id)) {
-        .ok => |i| try std.fmt.allocPrint(a, "{s} {s} to {s} ({s}); {s}{s}", .{
-            i.amount,                                                                           i.currency, i.payee, i.domain,
-            if (i.outside.len > 0) "outside your rules: " else "within your rules", try std.mem.join(a, ", ", i.outside),
+        .ok => |i| try std.fmt.allocPrint(a, "{s} {s} to {s}; {s}{s}{s}{s}{s}", .{
+            i.amount,                                                               i.currency,                           i.domain,
+            if (i.outside.len > 0) "outside your rules: " else "within your rules", try std.mem.join(a, ", ", i.outside), if (i.payee.len > 0) "; payee named \"" else "",
+            i.payee,                                                                if (i.payee.len > 0) "\"" else "",
         }),
         .why => |w| try std.fmt.allocPrint(a, "what request {s} is can't be said: {s}", .{ id, w }),
     };
@@ -427,6 +445,24 @@ test "ids_domains_and_cookies_are_matched_as_spendmcp_and_keygate_do" {
     try t.expect(!keepCookie("", "shop.example"));
     try t.expect(validDomain("shop.example") and validDomain("127.0.0.1"));
     for ([_][]const u8{ "", ".shop.example", "shop.example.", "Shop.example", "shop example", "a/b" }) |bad| try t.expect(!validDomain(bad));
+}
+
+test "text_for_a_question_has_no_controls_bidi_marks_or_line_breaks" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // C0, DEL and C1 controls
+    try t.expectEqualStrings("Shop  x", try plain(a, "Shop\x07\x7fx", 50));
+    try t.expectEqualStrings("a b", try plain(a, "a\xc2\x85b", 50));
+    // a right-to-left override would show "elpmaxe.pohs" backwards; marks,
+    // isolates, zero-width characters and line and paragraph separators go too
+    try t.expectEqualStrings("Shop  elpmaxe.pohs", try plain(a, "Shop \u{202e}elpmaxe.pohs\u{202c}", 50));
+    for ([_][]const u8{ "\u{200e}", "\u{200f}", "\u{061c}", "\u{202a}", "\u{202b}", "\u{202d}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{200b}", "\u{200d}", "\u{2060}", "\u{feff}", "\u{2028}", "\u{2029}" }) |mark| {
+        const got = try plain(a, try std.mem.concat(a, u8, &.{ "a", mark, "b" }), 50);
+        try t.expectEqualStrings("a b", got);
+    }
+    // other text is kept
+    try t.expectEqualStrings("Café Łódź", try plain(a, "Café Łódź", 50));
 }
 
 test "a_cookie_of_a_parent_domain_of_the_requests_is_kept_never_a_public_suffix" {

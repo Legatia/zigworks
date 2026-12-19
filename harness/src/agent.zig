@@ -9868,8 +9868,8 @@ test "the_question_for_spend_checkout_names_the_amount_the_payee_and_the_rules_i
     const r = try f.say("check out");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    try expectIn(f.asked_texts.items, "42.50 EUR to Shop (shop.example)");
-    try expectIn(f.asked_texts.items, "outside your rules: not on your payees list, over your budget per payment");
+    // the shop's own name for itself comes last, after what harness checked
+    try expectIn(f.asked_texts.items, "42.50 EUR to shop.example; outside your rules: not on your payees list, over your budget per payment; payee named \"Shop\"");
     // a request spendmcp doesn't have: said so in the question
     try f.e.script(3, model.toolReply("tu_2", "spendmcp__echo", "{\"id\":\"r00000009\",\"url\":\"https://shop.example/checkout\"}"));
     try f.e.script(4, model.textReply("Asked."));
