@@ -177,7 +177,9 @@ pub const Letter = struct {
 pub const Change = union(enum) {
     end_discount: struct { subscription: []const u8, discount: []const u8 },
     set_quantity: struct { item: []const u8, to: i64, was: i64 },
-    set_price: struct { item: []const u8, to: []const u8, was: []const u8 },
+    /// `qty`: the item's quantity the amount was worked out for (null for
+    /// a metered price); a different one at the provider stops the change.
+    set_price: struct { item: []const u8, to: []const u8, was: []const u8, qty: ?i64 },
     unpause: struct { subscription: []const u8 },
     /// `by_hand`: the customer pays it themselves; else the provider
     /// charges the payment method on file.
@@ -456,7 +458,7 @@ fn oldPrices(c: *Ctx, sub: model.Subscription) !void {
                 .{ .source = if (now_price) |np| try c.p("price {s}", .{np.id}) else "the price list", .value = if (now_price) |np| try c.p("active, {s} a unit a month", .{if (np.monthly()) |m| try c.money(m, sub.currency) else "not one amount"}) else "no single current price for this product and interval" },
             }),
             .proposal = "Old customers often keep old prices on purpose: if so, dismiss this as intended. Otherwise move the subscription to the price sold now from the next period, with notice.",
-            .change = if (now_price != null and amount != null) .{ .set_price = .{ .item = it.id, .to = now_price.?.id, .was = it.price.id } } else null,
+            .change = if (now_price != null and amount != null) .{ .set_price = .{ .item = it.id, .to = now_price.?.id, .was = it.price.id, .qty = it.quantity } } else null,
             .does = if (now_price != null and amount != null) try c.p("Move subscription item {s} from {s} to {s}, keeping its quantity: the next invoice is at the new price. Nothing is charged for the time already invoiced.", .{ it.id, it.price.label(), now_price.?.label() }) else "",
             .letter = blk: {
                 const np = now_price orelse break :blk null;
@@ -970,7 +972,7 @@ fn seatsAndPlan(c: *Ctx, row: who.Row, cu: model.Customer, sub: model.Subscripti
                     }),
                     .proposal = "Move the subscription to the plan the customer has, from the next period, and tell them first. Or put the product back to the plan they pay for.",
                     // (from a yearly price to a monthly one is a new billing period: a person's to do)
-                    .change = if (sameInterval(pp, it.price)) .{ .set_price = .{ .item = it.id, .to = pp.id, .was = it.price.id } } else null,
+                    .change = if (sameInterval(pp, it.price)) .{ .set_price = .{ .item = it.id, .to = pp.id, .was = it.price.id, .qty = it.quantity } } else null,
                     .does = if (sameInterval(pp, it.price)) try c.p("Move subscription item {s} from {s} to {s}, keeping its quantity: the next invoice is at the new price. Nothing is charged for the time already invoiced.", .{ it.id, it.price.label(), pp.label() }) else "",
                     .letter = try c.letter(cu.id, "Your plan", "Your account has the plan \"{s}\", and your subscription is for {s}. From your next billing period we would like to bill the plan you have: {s} instead of {s} a unit a month.\n\nIf you would rather go back to {s}, reply to this message and we will change the account instead.", .{ row.plan, it.price.label(), try c.money(new_m.?, sub.currency), try c.money(old_m.?, sub.currency), it.price.label() }),
                 });

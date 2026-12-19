@@ -83,6 +83,10 @@ pub fn refusal(a: Allocator, f: audit.Finding, shown: Shown, max: i64) !?[]const
     return null;
 }
 
+fn qtyText(a: Allocator, q: ?i64) ![]const u8 {
+    return if (q) |n| std.fmt.allocPrint(a, "{d}", .{n}) else "none (metered)";
+}
+
 /// Does what finding `f` says paymcp can do (`f.change`), at time `now`.
 pub fn apply(a: Allocator, c: *stripe.Client, f: audit.Finding, now: i64) !Outcome {
     const ch = f.change orelse return stopped(a, "there is nothing paymcp can do about {s}: what is proposed is for a person.", .{f.key});
@@ -127,16 +131,19 @@ pub fn apply(a: Allocator, c: *stripe.Client, f: audit.Finding, now: i64) !Outco
             const before = c.get(a, path) catch |e| return if (e == error.OutOfMemory) e else failed(a, c);
             const has = jv.str(jv.at(before, &.{ "price", "id" })) orelse "";
             if (!std.mem.eql(u8, has, x.was)) return stopped(a, "subscription item {s} is now on the price {s}, not {s} as when it was found. Read the account again.", .{ x.item, has, x.was });
+            // the quantity the amount was priced for, and no other, moves
+            const has_q = jv.int(jv.get(before, "quantity"));
+            if (has_q != x.qty) return stopped(a, "subscription item {s} now has the quantity {s}, not {s} as when it was priced. Read the account again.", .{ x.item, try qtyText(a, has_q), try qtyText(a, x.qty) });
             var fields: std.ArrayList([2][]const u8) = .empty;
             try fields.append(a, .{ "price", x.to });
             // (a new price alone would set the quantity to 1)
-            if (jv.int(jv.get(before, "quantity"))) |q| try fields.append(a, .{ "quantity", try std.fmt.allocPrint(a, "{d}", .{q}) });
+            if (x.qty) |q| try fields.append(a, .{ "quantity", try std.fmt.allocPrint(a, "{d}", .{q}) });
             try fields.append(a, .{ "proration_behavior", "none" });
             _ = c.post(a, path, fields.items, try idem(a, f.key, now, 0)) catch |e| return if (e == error.OutOfMemory) e else failed(a, c);
             const what = try std.fmt.allocPrint(a, "moved {s} from price {s} to {s}", .{ x.item, x.was, x.to });
             const after = c.get(a, path) catch |e| return if (e == error.OutOfMemory) e else unseen(a, c, what);
             const now_on = jv.str(jv.at(after, &.{ "price", "id" })) orelse "";
-            if (!std.mem.eql(u8, now_on, x.to) or jv.int(jv.get(after, "quantity")) != jv.int(jv.get(before, "quantity")))
+            if (!std.mem.eql(u8, now_on, x.to) or jv.int(jv.get(after, "quantity")) != x.qty)
                 return .{ .done = false, .text = try std.fmt.allocPrint(a, "The provider answered the change without an error, and subscription item {s} doesn't show the price {s} with its quantity as before. Look at it at the provider.", .{ x.item, x.to }) };
             return .{ .done = true, .note = what, .text = try std.fmt.allocPrint(a, "Done: subscription item {s} is on the price {s} (it was {s}), with its quantity as before. Its next invoice is at the new price; nothing was charged for the time already invoiced.", .{ x.item, x.to, x.was }) };
         },
@@ -325,6 +332,30 @@ test "a_plan_change_holds_the_quantity_it_moves_and_a_draft_holds_what_it_collec
     fx.fs = try audit.run(a, fx.d, fx.cfg.rules, day0);
     const draft = fx.finding("draft_invoice:in_gorse_draft").?;
     try t.expect(draft.change == null);
+}
+
+test "a_new_price_moves_only_the_quantity_it_was_priced_for" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const f = fx.finding("higher_plan:sub_birch").?;
+    try t.expectEqual(@as(?i64, 4), f.change.?.set_price.qty);
+    // someone adds seats at the provider after the reading: the change
+    // priced for 4 must not move 7 to the higher price
+    var more = f;
+    more.change = .{ .set_quantity = .{ .item = "si_birch_1", .to = 7, .was = 4 } };
+    try t.expect((try apply(a, &fx.c, more, day0)).done);
+    const posts = fx.c.posts;
+    const got = try apply(a, &fx.c, f, day0);
+    try t.expect(!got.done);
+    try expectIn(got.text, "Nothing was changed: subscription item si_birch_1 now has the quantity 7, not 4 as when it was priced.");
+    try t.expectEqual(posts, fx.c.posts);
+    try fx.read();
+    for (fx.d.subscriptions) |sub| if (std.mem.eql(u8, sub.id, "sub_birch")) {
+        try t.expectEqualStrings("price_team", sub.items[0].price.id);
+        try t.expectEqual(@as(?i64, 7), sub.items[0].quantity);
+    };
 }
 
 test "each_change_is_made_once_and_the_next_reading_no_longer_finds_it" {

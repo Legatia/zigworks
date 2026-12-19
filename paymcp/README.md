@@ -641,7 +641,7 @@ says so"):
 |---|---|
 | A discount with no end; free through a discount | the discount is taken off the subscription |
 | More seats than paid for | the item's quantity is set to the seats in your file |
-| A higher plan than paid for; a price no longer sold | the item is moved to the other price, its quantity kept |
+| A higher plan than paid for; a price no longer sold | the item is moved to the other price, its quantity kept; when the quantity at Stripe is no longer the one the amount was worked out for, nothing is changed |
 | Collection paused | collection is resumed |
 | An invoice never sent | the draft is finalised: sent to the customer to pay, or charged by Stripe to the payment method on file |
 | Invoices past due (up to five) | Stripe sends each invoice to the customer again |
