@@ -5,6 +5,21 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: an audit of everything since d998633, and the fixes (2026-12-19)
+
+The owner asked to audit everything and fix the problems. Seven read-only reviews covered what changed since the audit of the 16th (86 commits): keygate's wallets with yieldmcp, keygate's cards and checkout, spendmcp, shopmcp, harness's changes, paymcp, and omnigate's Monid adapter. About 49 findings; none let money leave a wallet or a card reach a site the rules refuse. Each fix has a test that fails without it; each branch passes on Windows 11 and Linux (WSL; keygate's Chrome windows as a normal user).
+
+| Branch | What |
+|---|---|
+| `platform/audit-1219-harness` | 6: trigger polls skipped the checkout-window refusal (a desktop read could run while the card was on screen); the card detector hid calendars and tables (card shapes, Luhn, first digit 2-6 now); the 2 s "none" cache across a checkout; spendmcp's command read as spendmcp reads it; hand_over refuses a public suffix; job breakaway only for spendmcp |
+| `platform/audit-1219-keygate` | 6: **typing went to whatever had focus** (on Windows a stranger's frame that grabs focus got 4 of the card's characters; each field is now typed in one checked call in its own document); per_month fails closed on a line it can't read; profile note kept until the folder is gone; card list past a bad entry; core dumps off; snap Chromium passed over |
+| `platform/audit-1219-pay-yield` | paymcp 6 (kept AWS reading tied to its key and 6 h; higher_plan's amount from the kept quantity; amount_due; jv.wrote; payrun_check not read-only with whitelist); yieldmcp 5 (no second transaction for an unconfirmed move; a lock for run, accept and stop; yield_start asks; saturating fees; 20+ decimals); keygate's export logged before the copy |
+| `platform/audit-1219-shop-spend` | shopmcp 17 (re-save kept a safety step done; VAT on net EU prices and on import shipping; power x qty; links both ways; capped ranking; a long line killed the server; clock per call; a lock; ...); spendmcp 6 (**the question at checkout showed the rules as at the request**: now worked out again at checkout and in status; no answer from keygate is unknown, not refused; hand-over cleanup; long lines; a 2 h limit) |
+
+omnigate's Monid adapter got 7 fixes on its own branch (cancel, STOPPING, sync retries and 409, nested durations, answer size, odd error shapes, config); it is not pushed: omnigate pushes are the owner's.
+
+Linux: harness shows the 41 known failures plus `web_hand_over_writes_spendmcps_file_with_the_requests_cookies_only`, a browser test newer than the known list that fails the same way there (Chrome as root). macOS: none of it run.
+
 ## From the Windows session: spendmcp and keygate checkout on Windows and Linux (2026-12-18)
 
 Branch `platform/windows-spend-checks`, from `main` at `5a07d60`, three commits before this one. Only throwaway `-Dtest-paths` stores, the local `keygate-testshop` and Stripe's test number were used; no real card, shop or Credential Manager.
