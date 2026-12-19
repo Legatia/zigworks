@@ -230,6 +230,13 @@ pub fn errorAnswer(a: Allocator, err: anyerror) []const u8 {
     return answerWhy(a, why) catch "{\"ok\":false,\"why\":\"keygate could not run the checkout\"}";
 }
 
+/// The refusal for an opened checkout at line `n` of the log that can't be
+/// read and may be this card's this month.
+fn unreadableWhy(a: Allocator, n: usize, log_path: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "line {d} of the log ({s}) is an opened checkout that can't be read and may be this card's this month, " ++
+        "so this month's total isn't known: mend that line by hand, or remove it if that checkout's window never opened, then try again", .{ n, log_path });
+}
+
 /// Logged as refused, and answered.
 fn refuse(a: Allocator, ctx: wallets.Ctx, k: Known, why: []const u8) !Answer {
     logLine(ctx, ctx.now, k.card, k.line("refused", why)) catch {};
@@ -259,6 +266,13 @@ pub fn fmtAmount(buf: *[32]u8, minor: u64, places: u8) []const u8 {
 /// month (`ctx.now`'s), from the log; null: none. Read under a shared lock
 /// on the log, as `countSigned` reads it.
 pub fn monthTotal(ctx: wallets.Ctx, card: []const u8, currency: [3]u8) !?u64 {
+    var bad: usize = 0;
+    return monthTotalAt(ctx, card, currency, &bad);
+}
+
+/// `monthTotal`; on error.LogUnreadable, `bad_line` is the number (from 1)
+/// of the log's line that can't be read.
+pub fn monthTotalAt(ctx: wallets.Ctx, card: []const u8, currency: [3]u8, bad_line: *usize) !?u64 {
     var tb: [20]u8 = undefined;
     const month = gate.isoTime(&tb, ctx.now)[0..7];
     var f = Io.Dir.cwd().openFile(ctx.io, ctx.log_path, .{ .lock = .shared }) catch |e| switch (e) {
@@ -278,19 +292,54 @@ pub fn monthTotal(ctx: wallets.Ctx, card: []const u8, currency: [3]u8) !?u64 {
         currency: ?[]const u8 = null,
         reason: ?[]const u8 = null,
     };
+    const opened = "\"action\":\"checkout\",\"result\":\"opened\"";
     var total: ?u64 = null;
+    var n: usize = 0;
     while (try r.interface.takeDelimiter('\n')) |line| {
-        if (std.mem.indexOf(u8, line, "\"action\":\"checkout\",\"result\":\"opened\"") == null) continue;
-        var pbuf: [8192]u8 = undefined;
-        var fba: std.heap.FixedBufferAllocator = .init(&pbuf);
-        const l = std.json.parseFromSliceLeaky(L, fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
-        if (l.time.len < 7 or !std.mem.eql(u8, l.time[0..7], month)) continue;
-        if (!std.mem.eql(u8, l.card, card) or !std.mem.eql(u8, l.action, "checkout") or !std.mem.eql(u8, l.result, "opened")) continue;
-        if (!std.mem.eql(u8, l.currency orelse continue, &currency)) continue;
-        const minor = rules.parseAmount(l.amount orelse continue, currency) orelse continue;
-        total = std.math.add(u64, total orelse 0, minor) catch std.math.maxInt(u64);
+        n += 1;
+        if (std.mem.indexOf(u8, line, opened) == null) continue;
+        // a line holds one entry, or a killed writer's cut one glued to the
+        // next: each starts at {"time": (in the lines' strings a quote is
+        // escaped, so nothing else does)
+        var rest = line;
+        while (rest.len > 0) {
+            const next = std.mem.indexOfPos(u8, rest, 1, "{\"time\":") orelse rest.len;
+            const part = rest[0..next];
+            rest = rest[next..];
+            if (std.mem.indexOf(u8, part, opened) == null) continue;
+            var pbuf: [8192]u8 = undefined;
+            var fba: std.heap.FixedBufferAllocator = .init(&pbuf);
+            const l = std.json.parseFromSliceLeaky(L, fba.allocator(), part, .{ .ignore_unknown_fields = true }) catch {
+                // an opened entry that doesn't read: the month's total is
+                // unknown, unless it is plainly another month's or card's
+                if (!mayBeOf(part, month, card)) continue;
+                bad_line.* = n;
+                return error.LogUnreadable;
+            };
+            if (l.time.len < 7 or !std.mem.eql(u8, l.time[0..7], month)) continue;
+            if (!std.mem.eql(u8, l.card, card) or !std.mem.eql(u8, l.action, "checkout") or !std.mem.eql(u8, l.result, "opened")) continue;
+            if (!std.mem.eql(u8, l.currency orelse continue, &currency)) continue;
+            const minor = rules.parseAmount(l.amount orelse continue, currency) orelse continue;
+            total = std.math.add(u64, total orelse 0, minor) catch std.math.maxInt(u64);
+        }
     }
     return total;
+}
+
+/// Whether a log entry that doesn't read could be `card`'s in `month`
+/// ("2026-12"): yes unless its time and card can be read and one differs.
+fn mayBeOf(part: []const u8, month: []const u8, card: []const u8) bool {
+    const tp = "{\"time\":\"";
+    if (!std.mem.startsWith(u8, part, tp) or part.len < tp.len + 7) return true;
+    const m = part[tp.len..][0..7];
+    for (m, 0..) |c, i| if (if (i == 4) c != '-' else !std.ascii.isDigit(c)) return true;
+    if (!std.mem.eql(u8, m, month)) return false;
+    const cp = "\"card\":\"";
+    const ci = std.mem.indexOf(u8, part, cp) orelse return true;
+    const v = part[ci + cp.len ..];
+    const end = std.mem.indexOfScalar(u8, v, '"') orelse return true;
+    if (std.mem.indexOfScalar(u8, v[0..end], '\\') != null) return true;
+    return std.mem.eql(u8, v[0..end], card);
 }
 
 // ---- checkout-open ----
@@ -414,6 +463,13 @@ fn forgetProfile(io: Io, a: Allocator, log_path: []const u8) void {
     Io.Dir.cwd().deleteFile(io, path) catch {};
 }
 
+/// Removes the window's profile folder, then its note; a folder that
+/// could not be removed stays noted, for the next checkout to remove.
+fn dropProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) void {
+    Io.Dir.cwd().deleteTree(io, profile) catch return;
+    forgetProfile(io, a, log_path);
+}
+
 /// Whether `name` is one `newProfile` gives: keygate-checkout- and 16
 /// lowercase hex digits.
 fn profileName(name: []const u8) bool {
@@ -426,13 +482,21 @@ fn profileName(name: []const u8) bool {
 /// Removes the profile folder a killed keygate's note names, when the
 /// note names one of keygate's (an absolute path to a folder named as
 /// `newProfile` names them), then the note. Called with checkout-open
-/// held, so no window of this wallet is open.
-fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) void {
-    const path = stateFile(a, log_path, profile_note) catch return;
+/// held, so no window of this wallet is open. null: none is left; else
+/// why the checkout is refused: a folder that can't be removed stays
+/// noted, and no new window opens while it is there (it may hold a
+/// shop's cookies, and a second note would take the first one's place).
+fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) ?[]const u8 {
+    const path = stateFile(a, log_path, profile_note) catch return "keygate ran out of memory";
     var b: [4096]u8 = undefined;
-    const left = Io.Dir.cwd().readFile(io, path, &b) catch return;
-    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch {};
+    const left = Io.Dir.cwd().readFile(io, path, &b) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return std.fmt.allocPrint(a, "{s}, which names the profile folder a checkout window left, can't be read ({s}): remove that folder and this note, then try again", .{ path, @errorName(e) }) catch "keygate ran out of memory",
+    };
+    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch |e|
+        return std.fmt.allocPrint(a, "the profile folder an earlier checkout window left, {s}, could not be removed ({s}); it may hold a shop's cookies: remove it (close any Chrome still using it), then try again", .{ left, @errorName(e) }) catch "keygate ran out of memory";
     Io.Dir.cwd().deleteFile(io, path) catch {};
+    return null;
 }
 
 /// A new, empty profile at `dir` (whatever was there is removed) with
@@ -565,7 +629,11 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     const chrome: []const u8 = switch (cfg.chrome) {
         .path => |p| p,
         .missing => return refuse(a, ctx, k, "no Chrome or Chromium was found"),
-        .find => |configured| (browser.find(a, ctx.io, cfg.env, configured) catch null) orelse return refuse(a, ctx, k, "no Chrome or Chromium was found"),
+        .find => |configured| blk: {
+            var snap = false;
+            break :blk (browser.find(a, ctx.io, cfg.env, configured, &snap) catch null) orelse
+                return refuse(a, ctx, k, if (snap) browser.snap_refusal else "no Chrome or Chromium was found");
+        },
     };
 
     // the card's rules
@@ -609,14 +677,17 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         defer s.free(ctx.gpa);
         if (cards.expired(s.exp_month, s.exp_year, ctx.now)) return refuse(a, ctx, k, "the card has expired");
         last4 = s.number[s.number.len - 4 ..][0..4].*;
-        const month = monthTotal(ctx, r.card, currency) catch |e|
-            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}));
+        var bad_line: usize = 0;
+        const month = monthTotalAt(ctx, r.card, currency, &bad_line) catch |e| return refuse(a, ctx, k, switch (e) {
+            error.LogUnreadable => try unreadableWhy(a, bad_line, ctx.log_path),
+            else => try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}),
+        });
         if (check.overLimits(&ob, card, money, month)) |why| return refuse(a, ctx, k, try a.dupe(u8, why));
         open_held = (claimOpen(ctx.io, open_path) catch |e|
             return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}))) orelse
             return refuse(a, ctx, k, "a checkout window is already open");
         // no window of this wallet is open: one a killed keygate left goes
-        removeLeftProfile(ctx.io, a, ctx.log_path);
+        if (removeLeftProfile(ctx.io, a, ctx.log_path)) |why| return refuse(a, ctx, k, why);
     }
     const plan: Plan = .{
         .card = k.card,
@@ -633,10 +704,7 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: its profile folder could not be made ({s})", .{@errorName(e)}));
     var profile_left = true;
     if (!cfg.keep_profile) noteProfile(ctx.io, a, ctx.log_path, profile);
-    defer if (profile_left and !cfg.keep_profile) {
-        Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
-        forgetProfile(ctx.io, a, ctx.log_path);
-    };
+    defer if (profile_left and !cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     const s = cdp.Session.open(ctx.gpa, ctx.io, chrome, profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
         return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
     var session_open = true;
@@ -655,10 +723,7 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     session_open = false;
     s.close();
     profile_left = false;
-    if (!cfg.keep_profile) {
-        Io.Dir.cwd().deleteTree(ctx.io, profile) catch {};
-        forgetProfile(ctx.io, a, ctx.log_path);
-    }
+    if (!cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     finish(ctx, k, open_path, &open_held, &out, t0);
     return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
 }
@@ -719,6 +784,16 @@ const get_document = "{\"depth\":-1,\"pierce\":true}";
 pub const network_enable = "{\"maxTotalBufferSize\":1,\"maxResourceBufferSize\":1,\"maxPostDataSize\":1}";
 const auto_attach = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}";
 const empty_fn = "function(){return this.value===''}";
+/// Types `v` into the field, in one task of the field's own document: the
+/// focus is put on it and checked there, and the text goes into that
+/// document's selection, so nothing can take the focus in between and a
+/// frame of another site never gets it (Input.insertText goes to whatever
+/// frame has the focus when it arrives). A field in a shadow root: the
+/// document's activeElement is its host, so the focused element is looked
+/// for down through the shadow roots. false: not typed.
+const type_fn = "function(v){this.focus();var e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;" ++
+    "if(e!==this||!document.hasFocus())return false;" ++
+    "return document.execCommand('insertText',false,v)===true}";
 /// Chooses the option whose value (or text, when it has no value) is `v`
 /// as a number: "07" or "7" for July, "2030" or "30" for 2030.
 const select_fn = "function(v){var n=parseInt(v,10);function m(s){s=s.trim();if(s===v)return true;if(!/^\\d+$/.test(s))return false;" ++
@@ -1196,16 +1271,40 @@ const Window = struct {
     }
 
     fn typeInto(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
-        _ = try w.s.call(a, "DOM.focus", try std.fmt.allocPrint(a, "{{\"nodeId\":{d}}}", .{f.node}), f.session);
+        // The window may be behind another one, or headless: its documents
+        // are told they have the focus, so hasFocus() means the field has it
+        // within its page. A frame of another site that takes the focus
+        // becomes the page's activeElement, and the check below refuses.
+        // Sent to the page's session too: a frame's own target may not take
+        // it, and its document's hasFocus() follows the page's.
+        for ([_][]const u8{ w.s.page_session, f.session }, 0..) |session, i| {
+            if (i == 1 and eq(session, w.s.page_session)) break;
+            _ = w.s.call(a, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", session) catch |e| switch (e) {
+                error.BrowserGone => return e,
+                else => {},
+            };
+        }
+        // a call that got no answer may have typed: counted as filled; a
+        // field that answered false, or a call Chrome refused, was not
+        const r = w.sendResult(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
+            std.json.fmt(f.object, .{}), std.json.fmt(type_fn, .{}), std.json.fmt(text, .{}),
+        }, f.session) catch |e| {
+            if (e == error.Timeout or e == error.BrowserGone) w.filled = true;
+            return e;
+        };
+        const v = field(field(r, "result"), "value") orelse return error.NotTyped;
+        if (!(v == .bool and v.bool)) return error.NotTyped;
         w.filled = true;
-        try w.send(a, "Input.insertText", "{{\"text\":{f}}}", .{std.json.fmt(text, .{})}, f.session);
     }
 
     fn choose(w: *Window, a: Allocator, f: Found, text: []const u8) !void {
-        w.filled = true;
-        try w.send(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
+        w.send(a, "Runtime.callFunctionOn", "{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{
             std.json.fmt(f.object, .{}), std.json.fmt(select_fn, .{}), std.json.fmt(text, .{}),
-        }, f.session);
+        }, f.session) catch |e| {
+            if (e == error.Timeout or e == error.BrowserGone) w.filled = true;
+            return e;
+        };
+        w.filled = true;
     }
 
     /// A call whose params hold the card: made in one buffer of its exact
@@ -1218,6 +1317,17 @@ const Window = struct {
         }
         _ = std.fmt.bufPrint(buf, fmt, args) catch unreachable;
         _ = try w.s.call(a, method, buf, session);
+    }
+
+    /// As `send`, and the call's result.
+    fn sendResult(w: *Window, a: Allocator, method: []const u8, comptime fmt: []const u8, args: anytype, session: []const u8) !std.json.Value {
+        const buf = try w.gpa.alloc(u8, @intCast(std.fmt.count(fmt, args)));
+        defer {
+            std.crypto.secureZero(u8, buf);
+            w.gpa.free(buf);
+        }
+        _ = std.fmt.bufPrint(buf, fmt, args) catch unreachable;
+        return try w.s.call(a, method, buf, session);
     }
 };
 
@@ -1573,6 +1683,116 @@ test "per_month counts the amounts of the card's opened checkouts this UTC month
     try tt.expectEqual(1000, (try monthTotal(fx.ctx, "shop", usd)).?);
     try tt.expectEqual(null, try monthTotal(fx.ctx, "shop", "JPY".*));
     try tt.expectEqual(null, try monthTotal(fx.ctx, "nobody", eur));
+}
+
+test "per_month: an opened line glued to one cut short still counts; one that can't be read refuses" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    // a line a killed writer cut short, then an opened one on the same line
+    const glued = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"res" ++
+        "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\"}}\n", .{ now, now });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = glued });
+    try tt.expectEqual(@as(?u64, 4200), try monthTotal(fx.ctx, "shop", eur));
+    // an opened line that doesn't read at all: the total isn't known
+    const bad = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":42}}\n", .{now});
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = bad });
+    try tt.expectError(error.LogUnreadable, monthTotal(fx.ctx, "shop", eur));
+}
+
+test "per_month: an opened entry that can't be read refuses only when it may be this card's this month, and the refusal names its line" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    var pb: [20]u8 = undefined;
+    const last_month = @import("../gate.zig").isoTime(&pb, fx.ctx.now - 32 * 86400);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const ok_lines = try std.fmt.allocPrint(fx.a(),
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"42.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":42}}
+        \\{{"time":"{s}","card":"other","action":"checkout","result":"opened","payee":"shop.example","amount":42}}
+        \\{{"time":"{s}","card":"other","action":"checkout","result":"opened","payee":"sh{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"1.00","currency":"EUR"}}
+        \\
+    , .{ now, last_month, now, now, now });
+    // last month's, and another card's: this card's total is still known
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = ok_lines });
+    try tt.expectEqual(@as(?u64, 4300), try monthTotal(fx.ctx, "shop", eur));
+    // a cut opened entry of this card this month, glued before a complete
+    // line: not skipped
+    const cut = try std.fmt.allocPrint(fx.a(), "{s}{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"sh" ++
+        "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"refused\",\"reason\":\"x\"}}\n", .{ ok_lines, now, now });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = cut });
+    var bad: usize = 0;
+    try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
+    try tt.expectEqual(5, bad);
+    // one whose time can't be read may be anyone's, any month's
+    const no_time = "{\"time\":12,\"card\":\"other\",\"action\":\"checkout\",\"result\":\"opened\"}\n";
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = no_time });
+    try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
+    try tt.expectEqual(1, bad);
+    // the refusal says which line, and what to do
+    const why = try unreadableWhy(fx.a(), 5, fx.ctx.log_path);
+    try tt.expect(std.mem.startsWith(u8, why, "line 5 of the log ("));
+    try expectIn(why, "mend that line by hand, or remove it");
+}
+
+test "a profile that could not be removed stays noted, and no checkout opens a window until it is gone" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    // a folder whose files can't be removed: one inside it is read-only
+    // (not to root, who can remove it anyway)
+    if (is_windows) return error.SkipZigTest;
+    const root = try fx.dir.dir.realPathFileAlloc(tt.io, ".", a);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    try fx.dir.dir.createDirPath(tt.io, "keygate-checkout-0123456789abcdef/Default");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "keygate-checkout-0123456789abcdef/Default/Cookies", .data = "x" });
+    const ro = struct {
+        fn set(dir: Io.Dir, mode: u32) !void {
+            var d = try dir.openDir(tt.io, "keygate-checkout-0123456789abcdef/Default", .{ .iterate = true });
+            defer d.close(tt.io);
+            try d.setPermissions(tt.io, .fromMode(mode));
+        }
+    };
+    try ro.set(fx.dir.dir, 0o500);
+    defer ro.set(fx.dir.dir, 0o700) catch {};
+    const profile = try std.fs.path.join(a, &.{ root, "keygate-checkout-0123456789abcdef" });
+    noteProfile(tt.io, a, fx.ctx.log_path, profile);
+    try tt.expect(fx.has("state/" ++ profile_note));
+    dropProfile(tt.io, a, fx.ctx.log_path, profile);
+    if (!fx.has("keygate-checkout-0123456789abcdef/Default/Cookies")) return error.SkipZigTest;
+    try tt.expect(fx.has("state/" ++ profile_note));
+    const why = removeLeftProfile(tt.io, a, fx.ctx.log_path) orelse return error.TestUnexpectedResult;
+    try expectIn(why, "could not be removed");
+    try expectIn(why, profile);
+    try tt.expect(fx.has("state/" ++ profile_note));
+    // a checkout is refused with that reason, before any Chrome
+    const chrome = try fx.standIn();
+    const ans = try checkout(a, fx.cfg(&.{try shopCard(a, 10000, 100000)}, .{ .path = chrome }, false), try req(a, "shop", "shop.example", "42", "EUR", "https://shop.example/c"));
+    try expectIn(try whyOf(a, ans), "could not be removed");
+    try tt.expect(!fx.has("started"));
+    try tt.expect(std.mem.indexOf(u8, try fx.log(), "\"opened\"") == null);
+    // the note still names it
+    var nb: [4096]u8 = undefined;
+    try tt.expectEqualStrings(profile, try fx.dir.dir.readFile(tt.io, "state/" ++ profile_note, &nb));
+    // once it can be removed, it is, and the note goes
+    try ro.set(fx.dir.dir, 0o700);
+    try tt.expectEqual(null, removeLeftProfile(tt.io, a, fx.ctx.log_path));
+    try tt.expect(!fx.has("keygate-checkout-0123456789abcdef"));
+    try tt.expect(!fx.has("state/" ++ profile_note));
+    // and dropProfile forgets one it removed
+    try fx.dir.dir.createDirPath(tt.io, "keygate-checkout-0123456789abcdef/Default");
+    const gone = profile;
+    noteProfile(tt.io, a, fx.ctx.log_path, gone);
+    dropProfile(tt.io, a, fx.ctx.log_path, gone);
+    try tt.expect(!fx.has("keygate-checkout-0123456789abcdef"));
+    try tt.expect(!fx.has("state/" ++ profile_note));
 }
 
 test "the month's limit: two checkouts opened, a third over it is refused" {
@@ -1931,7 +2151,8 @@ const Live = struct {
         l.keep_profile = false;
         try l.fx.init();
         errdefer l.fx.deinit();
-        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env, null)) orelse return error.SkipZigTest;
+        var snap = false;
+        l.chrome = (try browser.find(l.fx.a(), tt.io, &l.fx.env, null, &snap)) orelse return error.SkipZigTest;
         l.shop = try testpage.Server.start(tt.allocator, tt.io);
     }
 
@@ -1947,6 +2168,9 @@ const Live = struct {
         c.hook = owner.hook();
         c.window_ms = 30_000;
         c.keep_profile = l.keep_profile;
+        // KEYGATE_TEST_VISIBLE=1: the windows are shown, for a run by hand
+        // (with the window behind another one, focus is only emulated)
+        c.headless = !eq(l.fx.env.get("KEYGATE_TEST_VISIBLE") orelse "", "1");
         const body = try std.fmt.allocPrint(l.fx.a(), "{{\"card\":\"shop\",\"payee_domain\":\"shop.test\",\"amount\":\"42\",\"currency\":\"EUR\",\"url\":\"http://shop.test:{d}{s}\",\"cookies\":{s}}}", .{ l.shop.shop, path, cookies });
         const ans = try checkout(l.fx.a(), c, body);
         // whatever happened: no profile, no checkout-open, no card in the log
@@ -2037,6 +2261,49 @@ test "a window: a provider's hosted page reached from a shown shop page is fille
     var owner2: Owner = .{ .close_on_paid = true };
     try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", (try l.run(&owner2, "/checkout-select", "[]")).json);
     try tt.expectEqual(1, owner2.filled_seen);
+}
+
+test "a window: a stranger's frame on the shop's page that takes the focus back gets none of the card" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .click = true, .close_after = 30, .after_paid = true };
+    const ans = try l.run(&owner, "/checkout-steal", "[]");
+    // the stranger's frame was there, taking the focus
+    try tt.expect(l.shop.hits(.attacker, "/grab") >= 1);
+    // and nothing typed went into it
+    try tt.expectEqual(0, l.shop.hits(.attacker, "/got"));
+    // the shop's own form was filled (its page went on to /done)
+    if (!std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}")) std.debug.print("\nanswer: {s}\nlog: {s}\n", .{ ans.json, try l.fx.log() });
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+}
+
+test "a window: card fields inside a shadow root are typed; paid" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_on_paid = true };
+    const ans = try l.run(&owner, "/checkout-shadow", "[]");
+    if (!std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}")) std.debug.print("\nanswer: {s}\nlog: {s}\n", .{ ans.json, try l.fx.log() });
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+}
+
+test "a window: a card field that will not keep the focus is not typed, and the card is not called filled" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_after = 30 };
+    const ans = try l.run(&owner, "/checkout-refuse", "[]");
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", ans.json);
+    try tt.expectEqual(0, owner.filled_seen);
+    try tt.expectEqual(0, l.shop.hits(.shop, "/done"));
+    const log = try l.fx.log();
+    try expectIn(log, "nothing was filled: a card field could not be filled");
+    try tt.expect(std.mem.indexOf(u8, log, "the card was filled") == null);
 }
 
 test "a window: an attacker's page framing the provider, or a shop framing a stranger's form, gets nothing; closed" {

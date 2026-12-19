@@ -158,13 +158,23 @@ pub const Log = struct {
         l.writeBytes(io, w.buffered()) catch return;
     }
 
-    /// One line, ending in a newline, added at the file's end.
+    /// One line, ending in a newline, added at the file's end; on a line
+    /// of its own when the last one was cut short (a writer killed in the
+    /// middle of it).
     pub fn writeBytes(l: *Log, io: Io, bytes: []const u8) !void {
         l.mutex.lockUncancelable(io);
         defer l.mutex.unlock(io);
         try l.file.lock(io, .exclusive);
         defer l.file.unlock(io);
-        try l.file.writePositionalAll(io, bytes, try l.file.length(io));
+        var at = try l.file.length(io);
+        if (at > 0) {
+            var last: [1]u8 = undefined;
+            if (try l.file.readPositionalAll(io, &last, at - 1) == 1 and last[0] != '\n') {
+                try l.file.writePositionalAll(io, "\n", at);
+                at += 1;
+            }
+        }
+        try l.file.writePositionalAll(io, bytes, at);
     }
 
     pub fn format(w: *Io.Writer, line: Line) !void {
@@ -556,6 +566,23 @@ test "two logs open on one file add lines and never write over each other" {
     defer t.allocator.free(text);
     try t.expectEqual(@as(usize, 3), std.mem.count(u8, text, "\n"));
     for ([_][]const u8{ "\"one\"", "\"two\"", "\"three\"" }) |x| try t.expect(std.mem.indexOf(u8, text, x) != null);
+}
+
+test "a line added after one that was cut short (no newline) starts on a line of its own" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const p = try std.fs.path.join(t.allocator, &.{ dir, "log.jsonl" });
+    defer t.allocator.free(p);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "log.jsonl", .data = "{\"cut\":" });
+    var l = try Log.open(t.io, p);
+    try l.writeBytes(t.io, "{\"two\":2}\n");
+    try l.writeBytes(t.io, "{\"three\":3}\n");
+    l.close(t.io);
+    const text = try tmp.dir.readFileAlloc(t.io, "log.jsonl", t.allocator, .limited(1 << 16));
+    defer t.allocator.free(text);
+    try t.expectEqualStrings("{\"cut\":\n{\"two\":2}\n{\"three\":3}\n", text);
 }
 
 test "a long path or reason is cut at a character's boundary and the line is kept" {

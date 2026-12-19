@@ -683,6 +683,7 @@ const card_usage =
 ;
 
 fn cardCmd(app: *App, args: []const []const u8) !Exit {
+    cards.noCoreDumps();
     if (args.len == 1 and eql(args[0], "list")) return cardList(app);
     if (args.len != 2 or !(eql(args[0], "add") or eql(args[0], "remove"))) {
         complain("{s}", .{card_usage[0 .. card_usage.len - 1]});
@@ -792,7 +793,7 @@ fn askHidden(app: *App, prompt: []const u8, buf: []u8) ?[]u8 {
 fn cardList(app: *App) !Exit {
     const ctx = try app.walletCtx();
     const all = cards.list(ctx, app.arena) catch |e| {
-        complain("could not list the cards: {s}", .{@errorName(e)});
+        complain("could not list the cards: the store could not be read ({s}; the store: {s})", .{ @errorName(e), ctx.store.describe() });
         return .failed;
     };
     var text: Io.Writer.Allocating = .init(app.arena);
@@ -846,6 +847,7 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
         complain("{s}", .{checkout_usage[0 .. checkout_usage.len - 1]});
         return .usage;
     }
+    cards.noCoreDumps();
     // whatever goes wrong, the caller (spendmcp) gets its one JSON line
     const answer = checkoutAnswer(app) catch |e| checkout.Answer{ .ok = false, .json = checkout.errorAnswer(app.arena, e) };
     try outAll(app.io, answer.json);

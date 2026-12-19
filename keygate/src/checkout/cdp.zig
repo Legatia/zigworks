@@ -942,7 +942,8 @@ test "a provider frame on another origin is its own target and takes typed text"
     defer arena.deinit();
     const a = arena.allocator();
     var env = try t.environ.createMap(a);
-    const chrome = (try browser.find(a, t.io, &env, null)) orelse return error.SkipZigTest;
+    var snap = false;
+    const chrome = (try browser.find(a, t.io, &env, null, &snap)) orelse return error.SkipZigTest;
     const shop = try testpage.Server.start(t.allocator, t.io);
     defer shop.stop();
     var tmp = t.tmpDir(.{});

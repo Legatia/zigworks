@@ -4,6 +4,7 @@
 //! add and remove is a line in the log, by the card's name; what is on the
 //! card never is. Answers name a card by its name and last four digits.
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const rules = @import("rules.zig");
@@ -185,6 +186,21 @@ pub fn lastFour(ctx: wallets.Ctx, name: []const u8) !?[4]u8 {
     return s.number[s.number.len - 4 ..][0..4].*;
 }
 
+/// Core dumps off for this process and the Chrome it starts: a dump
+/// would hold the card. Linux: not dumpable (no core, no ptrace by other
+/// processes of the user) and no core file; macOS: no core file. Windows
+/// writes none unless the machine is set up to.
+pub fn noCoreDumps() void {
+    switch (builtin.os.tag) {
+        .linux => {
+            _ = std.os.linux.prctl(@intFromEnum(std.os.linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
+            std.posix.setrlimit(.CORE, .{ .cur = 0, .max = 0 }) catch {};
+        },
+        .macos => std.posix.setrlimit(.CORE, .{ .cur = 0, .max = 0 }) catch {},
+        else => {},
+    }
+}
+
 pub const Listed = struct { name: []const u8, last_four: [4]u8 };
 
 /// The stored cards, by name and last four digits: the names the log's
@@ -213,7 +229,12 @@ pub fn list(ctx: wallets.Ctx, a: Allocator) ![]Listed {
         for (out.items) |x| {
             if (std.mem.eql(u8, x.name, name)) break;
         } else {
-            const four = (try lastFour(ctx, name)) orelse continue;
+            // one entry that doesn't read as a card doesn't hide the
+            // others; a store that can't be read is the list's error
+            const four = (lastFour(ctx, name) catch |e| switch (e) {
+                error.NotACard => "????".*,
+                else => return e,
+            }) orelse continue;
             try out.append(a, .{ .name = try a.dupe(u8, name), .last_four = four });
         }
     }
@@ -366,6 +387,51 @@ test "remove needs the card's name typed back" {
     try tt.expectEqual(2, cards.len);
     try tt.expectEqualStrings("shop", cards[0].name);
     try tt.expectEqualStrings("spare", cards[1].name);
+}
+
+test "the list goes on past an entry that doesn't read as a card, shown with ????" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    _ = try add(fx.ctx, "shop", fx.card());
+    _ = try add(fx.ctx, "spare", fx.card());
+    // the shop's entry, overwritten with what isn't a card
+    var nb: [64]u8 = undefined;
+    const sn = rules.cardStoreName(&nb, "shop");
+    try tt.expect(try fx.ctx.store.remove(tt.io, sn));
+    try tt.expectEqual(.added, try fx.ctx.store.add(tt.io, sn, "not a card"));
+    const cards = try list(fx.ctx, a);
+    try tt.expectEqual(2, cards.len);
+    try tt.expectEqualStrings("shop", cards[0].name);
+    try tt.expectEqualStrings("????", &cards[0].last_four);
+    try tt.expectEqualStrings("spare", cards[1].name);
+    try tt.expectEqualStrings("4242", &cards[1].last_four);
+}
+
+test "a store that can't be read is the list's error, not every card shown with ????" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    _ = try add(fx.ctx, "shop", fx.card());
+    _ = try add(fx.ctx, "spare", fx.card());
+    // the store's folder is a file now: nothing in it can be read
+    var ctx = fx.ctx;
+    ctx.store = .{ .dir = ctx.log_path };
+    try tt.expectError(error.StoreFailed, list(ctx, a));
+}
+
+test "core dumps are off once noCoreDumps has run" {
+    noCoreDumps();
+    switch (@import("builtin").os.tag) {
+        .linux => {
+            try tt.expectEqual(0, std.os.linux.prctl(@intFromEnum(std.os.linux.PR.GET_DUMPABLE), 0, 0, 0, 0));
+            try tt.expectEqual(0, (try std.posix.getrlimit(.CORE)).max);
+        },
+        .macos => try tt.expectEqual(0, (try std.posix.getrlimit(.CORE)).max),
+        else => return error.SkipZigTest,
+    }
 }
 
 test "the expiry: through the end of its month" {
