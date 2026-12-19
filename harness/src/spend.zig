@@ -388,7 +388,8 @@ pub fn checkoutOpen(io: Io, a: Allocator, program: []const u8, env: []const util
         .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } },
     }) catch return false;
     return switch (r.term) {
-        .exited => |code| code == 0 and std.mem.startsWith(u8, r.stdout, "open "),
+        // `open PID`, or a bare `open` when keygate has no process id
+        .exited => |code| code == 0 and std.mem.eql(u8, std.mem.sliceTo(std.mem.trimEnd(u8, r.stdout, "\r\n"), ' '), "open"),
         else => false,
     };
 }
@@ -601,6 +602,9 @@ test "keygate_is_asked_whether_its_checkout_window_is_open" {
     const vars = try testVars(a);
     try t.expect(!checkoutOpen(t.io, a, prog, vars));
     try tmp.dir.writeFile(t.io, .{ .sub_path = "checkout-open", .data = "4242" });
+    try t.expect(checkoutOpen(t.io, a, prog, vars));
+    // keygate knows a window is open but not its process: a bare `open`
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "checkout-open", .data = "" });
     try t.expect(checkoutOpen(t.io, a, prog, vars));
     // no keygate: no window
     try t.expect(!checkoutOpen(t.io, a, try std.fs.path.join(a, &.{ root, "nothing" }), vars));

@@ -285,8 +285,8 @@ fn playerNote(io: std.Io, a: std.mem.Allocator, dir: []const u8, event: []const 
 
 /// The stand-ins for keygate and spendmcp, by the name this file was
 /// copied to (null: neither). `keygate checkout status` prints `open 4242`
-/// (exit 0) when a file `checkout-open` is beside it, else `none` (exit
-/// 1). `spendmcp [--state DIR] [--rules FILE] status ID --json` prints
+/// (exit 0) when a file `checkout-open` is beside it (`open` when that
+/// file is empty), else `none` (exit 1). `spendmcp [--state DIR] [--rules FILE] status ID --json` prints
 /// the file `status/ID.json` of DIR, else of the folder it runs in (exit
 /// 0), or exits 1 when there is none; `spendmcp [...] checkout-status`
 /// answers as the file `checkout-status` there says: none (no file: `none`,
@@ -299,8 +299,9 @@ fn spend(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8) ?u8 {
     if (std.ascii.startsWithIgnoreCase(base, "keygate")) {
         if (!(args.len == 3 and eql(u8, args[1], "checkout") and eql(u8, args[2], "status"))) return 2;
         const beside = std.fs.path.join(a, &.{ std.fs.path.dirname(args[0]) orelse ".", "checkout-open" }) catch return 2;
-        if (std.Io.Dir.cwd().statFile(io, beside, .{})) |_| {
-            out.writeStreamingAll(io, "open 4242\n") catch return 2;
+        if (std.Io.Dir.cwd().statFile(io, beside, .{})) |st| {
+            // an empty file: keygate's answer when it has no process id
+            out.writeStreamingAll(io, if (st.size == 0) "open\n" else "open 4242\n") catch return 2;
             return 0;
         } else |_| {
             out.writeStreamingAll(io, "none\n") catch return 2;
