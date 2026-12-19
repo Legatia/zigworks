@@ -201,6 +201,9 @@ pub const Server = struct {
             else if (eq(path, "/checkout-shadow"))
                 top ++ "<div id=host></div><script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML='" ++ card_fields ++
                     "'</script><button id=paybtn>Pay</button>" ++ comptime watcherIn("document.getElementById('host').shadowRoot", "location='/done'")
+            else if (eq(path, "/checkout-shadow-closed"))
+                top ++ "<div id=host></div><script>var sr=document.getElementById('host').attachShadow({mode:'closed'});sr.innerHTML='" ++ card_fields ++
+                    "'</script><button id=paybtn>Pay</button>" ++ comptime watcherIn("sr", "location='/done'")
             else if (eq(path, "/checkout-refuse"))
                 top ++ "<input id=number autocomplete=cc-number onfocus=this.blur()><input id=exp autocomplete=cc-exp>" ++
                     "<input id=csc autocomplete=cc-csc><input id=name autocomplete=cc-name><button id=paybtn>Pay</button>" ++ comptime watcher("location='/done'")

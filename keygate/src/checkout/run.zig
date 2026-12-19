@@ -789,10 +789,13 @@ const empty_fn = "function(){return this.value===''}";
 /// document's selection, so nothing can take the focus in between and a
 /// frame of another site never gets it (Input.insertText goes to whatever
 /// frame has the focus when it arrives). A field in a shadow root: the
-/// document's activeElement is its host, so the focused element is looked
-/// for down through the shadow roots. false: not typed.
-const type_fn = "function(v){this.focus();var e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;" ++
-    "if(e!==this||!document.hasFocus())return false;" ++
+/// document's activeElement is its host, so the check goes up from the
+/// field: each root's activeElement is the field or the host below, to
+/// the document (a closed shadow root too, which the host doesn't show).
+/// false: not typed.
+const type_fn = "function(v){this.focus();var n=this,r=n.getRootNode();" ++
+    "while(r!==document){if(!r.host||r.activeElement!==n)return false;n=r.host;r=n.getRootNode()}" ++
+    "if(document.activeElement!==n||!document.hasFocus())return false;" ++
     "return document.execCommand('insertText',false,v)===true}";
 /// Chooses the option whose value (or text, when it has no value) is `v`
 /// as a number: "07" or "7" for July, "2030" or "30" for 2030.
@@ -2286,6 +2289,18 @@ test "a window: card fields inside a shadow root are typed; paid" {
     defer l.deinit();
     var owner: Owner = .{ .close_on_paid = true };
     const ans = try l.run(&owner, "/checkout-shadow", "[]");
+    if (!std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}")) std.debug.print("\nanswer: {s}\nlog: {s}\n", .{ ans.json, try l.fx.log() });
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
+    try tt.expectEqual(1, owner.filled_seen);
+    try tt.expect(l.shop.hits(.shop, "/done") >= 1);
+}
+
+test "a window: card fields inside a closed shadow root are typed; paid" {
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    var owner: Owner = .{ .close_on_paid = true };
+    const ans = try l.run(&owner, "/checkout-shadow-closed", "[]");
     if (!std.mem.eql(u8, ans.json, "{\"ok\":true,\"outcome\":\"paid\"}")) std.debug.print("\nanswer: {s}\nlog: {s}\n", .{ ans.json, try l.fx.log() });
     try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"paid\"}", ans.json);
     try tt.expectEqual(1, owner.filled_seen);
