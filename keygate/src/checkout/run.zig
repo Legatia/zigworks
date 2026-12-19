@@ -283,7 +283,12 @@ pub fn monthTotal(ctx: wallets.Ctx, card: []const u8, currency: [3]u8) !?u64 {
         if (std.mem.indexOf(u8, line, "\"action\":\"checkout\",\"result\":\"opened\"") == null) continue;
         var pbuf: [8192]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&pbuf);
-        const l = std.json.parseFromSliceLeaky(L, fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
+        // a line glued to one a killed writer cut short starts at its last
+        // {"time": (in the lines' strings a quote is escaped); an opened
+        // line that still doesn't read leaves the month's total unknown
+        const start = std.mem.lastIndexOf(u8, line, "{\"time\":") orelse return error.LogUnreadable;
+        if (std.mem.indexOf(u8, line[start..], "\"action\":\"checkout\",\"result\":\"opened\"") == null) return error.LogUnreadable;
+        const l = std.json.parseFromSliceLeaky(L, fba.allocator(), line[start..], .{ .ignore_unknown_fields = true }) catch return error.LogUnreadable;
         if (l.time.len < 7 or !std.mem.eql(u8, l.time[0..7], month)) continue;
         if (!std.mem.eql(u8, l.card, card) or !std.mem.eql(u8, l.action, "checkout") or !std.mem.eql(u8, l.result, "opened")) continue;
         if (!std.mem.eql(u8, l.currency orelse continue, &currency)) continue;
@@ -609,8 +614,10 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         defer s.free(ctx.gpa);
         if (cards.expired(s.exp_month, s.exp_year, ctx.now)) return refuse(a, ctx, k, "the card has expired");
         last4 = s.number[s.number.len - 4 ..][0..4].*;
-        const month = monthTotal(ctx, r.card, currency) catch |e|
-            return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}));
+        const month = monthTotal(ctx, r.card, currency) catch |e| return refuse(a, ctx, k, switch (e) {
+            error.LogUnreadable => "a checkout line in the log can't be read, so this month's total isn't known",
+            else => try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}),
+        });
         if (check.overLimits(&ob, card, money, month)) |why| return refuse(a, ctx, k, try a.dupe(u8, why));
         open_held = (claimOpen(ctx.io, open_path) catch |e|
             return refuse(a, ctx, k, try std.fmt.allocPrint(a, "checkout-open could not be written ({s})", .{@errorName(e)}))) orelse
@@ -1602,6 +1609,24 @@ test "per_month counts the amounts of the card's opened checkouts this UTC month
     try tt.expectEqual(1000, (try monthTotal(fx.ctx, "shop", usd)).?);
     try tt.expectEqual(null, try monthTotal(fx.ctx, "shop", "JPY".*));
     try tt.expectEqual(null, try monthTotal(fx.ctx, "nobody", eur));
+}
+
+test "per_month: an opened line glued to one cut short still counts; one that can't be read refuses" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    // a line a killed writer cut short, then an opened one on the same line
+    const glued = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"res" ++
+        "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\"}}\n", .{ now, now });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = glued });
+    try tt.expectEqual(@as(?u64, 4200), try monthTotal(fx.ctx, "shop", eur));
+    // an opened line that doesn't read at all: the total isn't known
+    const bad = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":42}}\n", .{now});
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = bad });
+    try tt.expectError(error.LogUnreadable, monthTotal(fx.ctx, "shop", eur));
 }
 
 test "the month's limit: two checkouts opened, a third over it is refused" {
