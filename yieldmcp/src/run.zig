@@ -102,7 +102,7 @@ pub const Runner = struct {
         const at = book.unsettled_at orelse return;
         const t_now = r.now();
         if (t_now >= at and t_now - at >= record.settle_s) return;
-        return r.fail(a, "transaction {s} was sent at {d} and the record shows it neither confirmed nor failed: it may still land until its blockhash expires, so nothing is moved until {d} seconds after it was sent; then the wallet is read again", .{ book.unsettled_sig, at, record.settle_s });
+        return r.fail(a, "transaction {s} was signed to be sent at {d}, and the record shows it neither confirmed nor failed: it may still land until its blockhash expires, so nothing is moved until {d} seconds after then; then the wallet is read again", .{ book.unsettled_sig, at, record.settle_s });
     }
 
     fn loadBook(r: *Runner, a: Allocator) Error!record.Book {
@@ -560,6 +560,16 @@ pub fn stop(r: *Runner, a: Allocator) Error!Outcome {
         return .{ .stopped = true, .halted = r.why };
     };
     defer held.close(r.io);
+    // a transaction that may still land would make the wallet read now
+    // wrong: the withdrawals wait for it, as a run does
+    const book = r.loadBook(a) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return .{ .stopped = true, .halted = r.why };
+    };
+    r.settled(a, book) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return .{ .stopped = true, .halted = try std.fmt.allocPrint(a, "{s}. The stop is in force: nothing more is planned, and yield_stop again after then brings everything back to the wallet.", .{r.why}) };
+    };
     const snap = read(r, a, .everything) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .stopped = true, .halted = r.why };
@@ -775,6 +785,10 @@ fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, m: alloc.Move, amoun
     const sig = signed.signature;
     var sbuf: [90]u8 = undefined;
     const sig_text = try a.dupe(u8, sol.base58Encode(&sbuf, &sig) catch unreachable);
+    // recorded before it is sent: from here it may land, even if this
+    // process dies before the send is answered or recorded (record.parse
+    // holds the next move until it is settled)
+    try r.rec(a, .{ .at = 0, .event = .signed, .action = m.action, .product = m.product, .mint = m.mint, .amount = amount, .signature = sig_text });
     if (r.node.sendTransaction(a, signed.raw)) |got| {
         if (!std.mem.eql(u8, &got, &sig)) return failStep(r, a, m, "the RPC node answered another signature than the transaction's", .{});
     } else |e| {
@@ -1059,12 +1073,24 @@ test "send_fails_and_never_confirmed_stop_the_run" {
     fx.sm.setFault(.send_fails);
     const out = try run(&fx.r, a);
     try expectIn(out.halted.?, "wasn't sent");
+    // no status for it is no proof the node didn't take it: a second run,
+    // an accept or a stop at once moves nothing
+    fx.sm.setFault(.none);
+    try tt.expectError(error.Failed, run(&fx.r, a));
+    try expectIn(fx.r.why, "the record shows it neither confirmed nor failed: it may still land");
+    try tt.expectError(error.Failed, accept(&fx.r, a, "0123abcd"));
+    try expectIn(fx.r.why, "may still land");
+    try tt.expectEqual(@as(u32, 1), fx.ts.asked);
+    try expectIn(try fx.recordText(), "\"event\":\"signed\"");
+    fx.sm.pass(300);
+    fx.r.fixed_now.? += record.settle_s + 1;
     fx.sm.setFault(.never_confirmed);
     const out2 = try run(&fx.r, a);
     try expectIn(out2.halted.?, "was not confirmed within 1 seconds. It may still land until its blockhash expires, so it isn't asked for again");
     // asked once, sent once: never a second transaction for the same move
     try tt.expectEqual(@as(u32, 2), fx.ts.asked);
     try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try fx.recordText(), "\"event\":\"sent\""));
+    try tt.expectEqual(@as(usize, 2), std.mem.count(u8, try fx.recordText(), "\"event\":\"signed\""));
     try tt.expectEqual(@as(u32, 0), fx.sm.counts().applied);
     // the next run, and an accept, wait while it may still land
     fx.sm.setFault(.none);
@@ -1084,6 +1110,41 @@ test "send_fails_and_never_confirmed_stop_the_run" {
     fx.r.fixed_now.? += record.settle_s + 1;
     const out3 = try run(&fx.r, a);
     try tt.expect(out3.halted == null and out3.steps.len == 1 and out3.steps[0].ok);
+}
+
+test "a_transaction_signed_and_never_recorded_further_holds_runs_and_stops" {
+    var fx: Fx = undefined;
+    try fx.init("goal = higher_yield\nautonomous = yes\nmax_share = 50%");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    try tt.expect(fx.sm.change("usdc-prime", .{ .apy = 0.06 }));
+    const first = try run(&fx.r, a);
+    try tt.expect(first.halted == null and first.steps.len > 0);
+    const asked = fx.ts.asked;
+    const sent = fx.sm.counts().sent;
+    // the process died after recording the signed transaction, while
+    // sending it: the record has no word of the send
+    try record.append(tt.io, fx.cfg.log_path, try record.line(a, .{ .at = fx.r.fixed_now.? + 10, .event = .signed, .product = "P", .signature = "5hSignedNotRecordedFurther" }));
+    fx.r.fixed_now.? += 20;
+    try tt.expectError(error.Failed, run(&fx.r, a));
+    try expectIn(fx.r.why, "transaction 5hSignedNotRecordedFurther");
+    try expectIn(fx.r.why, "the record shows it neither confirmed nor failed: it may still land");
+    // a stop is recorded and in force, and withdraws nothing yet
+    const s = try stop(&fx.r, a);
+    try tt.expect(s.stopped);
+    try expectIn(s.halted.?, "may still land");
+    try expectIn(s.halted.?, "The stop is in force");
+    try tt.expect((try fx.r.loadBook(a)).stopped);
+    try tt.expectEqual(asked, fx.ts.asked);
+    try tt.expectEqual(sent, fx.sm.counts().sent);
+    try tt.expect(fx.sm.holds(fx.wallet(), "usdc-prime") > 0);
+    // after the window, the stop withdraws everything
+    fx.sm.pass(300);
+    fx.r.fixed_now.? += record.settle_s;
+    const s2 = try stop(&fx.r, a);
+    if (s2.halted) |h| std.debug.print("{s}\n", .{h});
+    try tt.expect(s2.halted == null);
+    try tt.expectEqual(@as(u64, 0), fx.sm.holds(fx.wallet(), "usdc-prime"));
 }
 
 test "two_runs_never_move_at_once_and_a_stop_ends_a_run_before_its_next_move" {

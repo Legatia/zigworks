@@ -149,8 +149,12 @@ ctl "$P5" '{"fault":"oracle"}'
 check "Kamino refusing an oracle: said and recorded with its code" '! "$B" run "$T/bad.ini" >"$T/oracle.out" 2>>"$T/stderr.log" && grep -q "ORACLE_PRICE_UNAVAILABLE" "$T/oracle.out" && grep -q "\"event\":\"kamino_refused\".*\"code\":\"ORACLE_PRICE_UNAVAILABLE\"" "$T/bad.jsonl"'
 ctl "$P5" '{"fault":"send_fails"}'
 check "a send that fails stops the run" '! "$B" run "$T/bad.ini" >"$T/send.out" 2>>"$T/stderr.log" && grep -q "wasn.t sent" "$T/send.out"'
+# (the node may have taken it all the same: it was recorded signed first)
+ctl "$P5" '{"fault":"none"}'
+check "after a send that failed, the next run waits while it may land" '! "$B" run "$T/bad.ini" >"$T/send2.out" 2>>"$T/stderr.log" && grep -q "neither confirmed nor failed: it may still land" "$T/send2.out" && grep -q "\"event\":\"signed\"" "$T/bad.jsonl"'
+ini bad2 "$P5" bad2.jsonl 'goal = lower_risk\nautonomous = yes'
 ctl "$P5" '{"fault":"never_confirmed"}'
-check "never confirmed: not asked for again, the run stops, and the next waits while it may land" '! "$B" run "$T/bad.ini" >"$T/never.out" 2>>"$T/stderr.log" && grep -q "not confirmed within 1 seconds. It may still land" "$T/never.out" && ! "$B" run "$T/bad.ini" >"$T/never2.out" 2>>"$T/stderr.log" && grep -q "neither confirmed nor failed: it may still land" "$T/never2.out"'
+check "never confirmed: not asked for again, the run stops, and the next waits while it may land" '! "$B" run "$T/bad2.ini" >"$T/never.out" 2>>"$T/stderr.log" && grep -q "not confirmed within 1 seconds. It may still land" "$T/never.out" && ! "$B" run "$T/bad2.ini" >"$T/never2.out" 2>>"$T/stderr.log" && grep -q "neither confirmed nor failed: it may still land" "$T/never2.out"'
 
 sim P7 'markets = 11111111111111111111111111111111'
 ini kgno "$P7" kgno.jsonl 'goal = lower_risk\nautonomous = yes'
