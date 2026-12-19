@@ -230,6 +230,13 @@ pub fn errorAnswer(a: Allocator, err: anyerror) []const u8 {
     return answerWhy(a, why) catch "{\"ok\":false,\"why\":\"keygate could not run the checkout\"}";
 }
 
+/// The refusal for an opened checkout at line `n` of the log that can't be
+/// read and may be this card's this month.
+fn unreadableWhy(a: Allocator, n: usize, log_path: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "line {d} of the log ({s}) is an opened checkout that can't be read and may be this card's this month, " ++
+        "so this month's total isn't known: mend that line by hand, or remove it if that checkout's window never opened, then try again", .{ n, log_path });
+}
+
 /// Logged as refused, and answered.
 fn refuse(a: Allocator, ctx: wallets.Ctx, k: Known, why: []const u8) !Answer {
     logLine(ctx, ctx.now, k.card, k.line("refused", why)) catch {};
@@ -259,6 +266,13 @@ pub fn fmtAmount(buf: *[32]u8, minor: u64, places: u8) []const u8 {
 /// month (`ctx.now`'s), from the log; null: none. Read under a shared lock
 /// on the log, as `countSigned` reads it.
 pub fn monthTotal(ctx: wallets.Ctx, card: []const u8, currency: [3]u8) !?u64 {
+    var bad: usize = 0;
+    return monthTotalAt(ctx, card, currency, &bad);
+}
+
+/// `monthTotal`; on error.LogUnreadable, `bad_line` is the number (from 1)
+/// of the log's line that can't be read.
+pub fn monthTotalAt(ctx: wallets.Ctx, card: []const u8, currency: [3]u8, bad_line: *usize) !?u64 {
     var tb: [20]u8 = undefined;
     const month = gate.isoTime(&tb, ctx.now)[0..7];
     var f = Io.Dir.cwd().openFile(ctx.io, ctx.log_path, .{ .lock = .shared }) catch |e| switch (e) {
@@ -278,24 +292,54 @@ pub fn monthTotal(ctx: wallets.Ctx, card: []const u8, currency: [3]u8) !?u64 {
         currency: ?[]const u8 = null,
         reason: ?[]const u8 = null,
     };
+    const opened = "\"action\":\"checkout\",\"result\":\"opened\"";
     var total: ?u64 = null;
+    var n: usize = 0;
     while (try r.interface.takeDelimiter('\n')) |line| {
-        if (std.mem.indexOf(u8, line, "\"action\":\"checkout\",\"result\":\"opened\"") == null) continue;
-        var pbuf: [8192]u8 = undefined;
-        var fba: std.heap.FixedBufferAllocator = .init(&pbuf);
-        // a line glued to one a killed writer cut short starts at its last
-        // {"time": (in the lines' strings a quote is escaped); an opened
-        // line that still doesn't read leaves the month's total unknown
-        const start = std.mem.lastIndexOf(u8, line, "{\"time\":") orelse return error.LogUnreadable;
-        if (std.mem.indexOf(u8, line[start..], "\"action\":\"checkout\",\"result\":\"opened\"") == null) return error.LogUnreadable;
-        const l = std.json.parseFromSliceLeaky(L, fba.allocator(), line[start..], .{ .ignore_unknown_fields = true }) catch return error.LogUnreadable;
-        if (l.time.len < 7 or !std.mem.eql(u8, l.time[0..7], month)) continue;
-        if (!std.mem.eql(u8, l.card, card) or !std.mem.eql(u8, l.action, "checkout") or !std.mem.eql(u8, l.result, "opened")) continue;
-        if (!std.mem.eql(u8, l.currency orelse continue, &currency)) continue;
-        const minor = rules.parseAmount(l.amount orelse continue, currency) orelse continue;
-        total = std.math.add(u64, total orelse 0, minor) catch std.math.maxInt(u64);
+        n += 1;
+        if (std.mem.indexOf(u8, line, opened) == null) continue;
+        // a line holds one entry, or a killed writer's cut one glued to the
+        // next: each starts at {"time": (in the lines' strings a quote is
+        // escaped, so nothing else does)
+        var rest = line;
+        while (rest.len > 0) {
+            const next = std.mem.indexOfPos(u8, rest, 1, "{\"time\":") orelse rest.len;
+            const part = rest[0..next];
+            rest = rest[next..];
+            if (std.mem.indexOf(u8, part, opened) == null) continue;
+            var pbuf: [8192]u8 = undefined;
+            var fba: std.heap.FixedBufferAllocator = .init(&pbuf);
+            const l = std.json.parseFromSliceLeaky(L, fba.allocator(), part, .{ .ignore_unknown_fields = true }) catch {
+                // an opened entry that doesn't read: the month's total is
+                // unknown, unless it is plainly another month's or card's
+                if (!mayBeOf(part, month, card)) continue;
+                bad_line.* = n;
+                return error.LogUnreadable;
+            };
+            if (l.time.len < 7 or !std.mem.eql(u8, l.time[0..7], month)) continue;
+            if (!std.mem.eql(u8, l.card, card) or !std.mem.eql(u8, l.action, "checkout") or !std.mem.eql(u8, l.result, "opened")) continue;
+            if (!std.mem.eql(u8, l.currency orelse continue, &currency)) continue;
+            const minor = rules.parseAmount(l.amount orelse continue, currency) orelse continue;
+            total = std.math.add(u64, total orelse 0, minor) catch std.math.maxInt(u64);
+        }
     }
     return total;
+}
+
+/// Whether a log entry that doesn't read could be `card`'s in `month`
+/// ("2026-12"): yes unless its time and card can be read and one differs.
+fn mayBeOf(part: []const u8, month: []const u8, card: []const u8) bool {
+    const tp = "{\"time\":\"";
+    if (!std.mem.startsWith(u8, part, tp) or part.len < tp.len + 7) return true;
+    const m = part[tp.len..][0..7];
+    for (m, 0..) |c, i| if (if (i == 4) c != '-' else !std.ascii.isDigit(c)) return true;
+    if (!std.mem.eql(u8, m, month)) return false;
+    const cp = "\"card\":\"";
+    const ci = std.mem.indexOf(u8, part, cp) orelse return true;
+    const v = part[ci + cp.len ..];
+    const end = std.mem.indexOfScalar(u8, v, '"') orelse return true;
+    if (std.mem.indexOfScalar(u8, v[0..end], '\\') != null) return true;
+    return std.mem.eql(u8, v[0..end], card);
 }
 
 // ---- checkout-open ----
@@ -626,8 +670,9 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         defer s.free(ctx.gpa);
         if (cards.expired(s.exp_month, s.exp_year, ctx.now)) return refuse(a, ctx, k, "the card has expired");
         last4 = s.number[s.number.len - 4 ..][0..4].*;
-        const month = monthTotal(ctx, r.card, currency) catch |e| return refuse(a, ctx, k, switch (e) {
-            error.LogUnreadable => "a checkout line in the log can't be read, so this month's total isn't known",
+        var bad_line: usize = 0;
+        const month = monthTotalAt(ctx, r.card, currency, &bad_line) catch |e| return refuse(a, ctx, k, switch (e) {
+            error.LogUnreadable => try unreadableWhy(a, bad_line, ctx.log_path),
             else => try std.fmt.allocPrint(a, "the log could not be read ({s})", .{@errorName(e)}),
         });
         if (check.overLimits(&ob, card, money, month)) |why| return refuse(a, ctx, k, try a.dupe(u8, why));
@@ -1651,7 +1696,45 @@ test "per_month: an opened line glued to one cut short still counts; one that ca
     try tt.expectError(error.LogUnreadable, monthTotal(fx.ctx, "shop", eur));
 }
 
-test "a profile that could not be removed stays noted, for the next checkout to remove" {
+test "per_month: an opened entry that can't be read refuses only when it may be this card's this month, and the refusal names its line" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    var pb: [20]u8 = undefined;
+    const last_month = @import("../gate.zig").isoTime(&pb, fx.ctx.now - 32 * 86400);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const ok_lines = try std.fmt.allocPrint(fx.a(),
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"42.00","currency":"EUR"}}
+        \\{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":42}}
+        \\{{"time":"{s}","card":"other","action":"checkout","result":"opened","payee":"shop.example","amount":42}}
+        \\{{"time":"{s}","card":"other","action":"checkout","result":"opened","payee":"sh{{"time":"{s}","card":"shop","action":"checkout","result":"opened","payee":"shop.example","amount":"1.00","currency":"EUR"}}
+        \\
+    , .{ now, last_month, now, now, now });
+    // last month's, and another card's: this card's total is still known
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = ok_lines });
+    try tt.expectEqual(@as(?u64, 4300), try monthTotal(fx.ctx, "shop", eur));
+    // a cut opened entry of this card this month, glued before a complete
+    // line: not skipped
+    const cut = try std.fmt.allocPrint(fx.a(), "{s}{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"sh" ++
+        "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"refused\",\"reason\":\"x\"}}\n", .{ ok_lines, now, now });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = cut });
+    var bad: usize = 0;
+    try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
+    try tt.expectEqual(5, bad);
+    // one whose time can't be read may be anyone's, any month's
+    const no_time = "{\"time\":12,\"card\":\"other\",\"action\":\"checkout\",\"result\":\"opened\"}\n";
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = no_time });
+    try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
+    try tt.expectEqual(1, bad);
+    // the refusal says which line, and what to do
+    const why = try unreadableWhy(fx.a(), 5, fx.ctx.log_path);
+    try tt.expect(std.mem.startsWith(u8, why, "line 5 of the log ("));
+    try expectIn(why, "mend that line by hand, or remove it");
+}
+
+test "a profile that could not be removed stays noted, and no checkout opens a window until it is gone" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
