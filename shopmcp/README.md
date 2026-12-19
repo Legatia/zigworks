@@ -167,10 +167,32 @@ Build it and put it on your PATH. In harness's mcp.ini
     command = shopmcp serve
     reads = hints
 
-Keep the name `shop`: the skill calls the tools by it. `reads = hints`
-lets the four tools that only read run without a question in runs you
-watch; the three that write ask as any write does. harness runs it in
+Keep the name `shop`: the skills call the tools by it. `reads = hints`
+lets the seven tools that only read (the project's show, list, fit and
+compare, the guide's show, list and next) run without a question in runs
+you watch; the six that write (save, offer add and remove, guide save,
+mark and reset) ask as any write does. harness runs it in
 `state/mcp/shop` in the data folder, where the projects are kept.
+
+Loading one of the skills marks the run as outside text (an installed
+skill does), and so does an answer from shopmcp, which holds what shops'
+pages said: after that the reads ask too, as planmcp's do. In a run
+driven through harness on 2026-12-19 that was four extra questions in
+one build (show the project, next step twice, show the guide). To let
+the reads run unasked in your own runs only, add to rules:
+
+    [owner]
+    allow mcp shop/shop_project_show *
+    allow mcp shop/shop_project_list *
+    allow mcp shop/shop_fit *
+    allow mcp shop/shop_compare *
+    allow mcp shop/guide_show *
+    allow mcp shop/guide_list *
+    allow mcp shop/guide_next *
+    [all]
+
+and send /reload. Leave the writes asked: they record what a page said
+and what a step's check showed.
 
 **Do not set `own = yes` for shopmcp.** The offers in its answers are
 copied from shops' pages: other people's text.
@@ -182,7 +204,7 @@ documents before writing a step, puts the safety steps first, writes no
 steps for mains wiring or for charging or repairing lithium cells, and
 then goes one step at a time: the agent runs each command check with
 `shell` (the gate asks) on the machine the parts are on, and marks it
-with the output. `plan-a-build` It asks what the build is for, writes the needs, looks
+with the output. `plan-a-build` asks what the build is for, writes the needs, looks
 for offers on Polish shops' pages first (a comparison site for the
 range, then the shops), records them, gets exchange rates from the
 Polish central bank's table A, checks the fit, compares the baskets and

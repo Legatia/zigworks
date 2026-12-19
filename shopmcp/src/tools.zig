@@ -444,7 +444,7 @@ fn guideMark(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
     }
     if (jv.get(args, "note")) |nv| m.note = jv.str(nv) orelse return err(a, "note is text", .{});
     switch (try guide.mark(a, st, m)) {
-        .refused => |why| return err(a, "Not marked: {s}.", .{why}),
+        .refused => |why| return err(a, "Not marked: {s}.", .{std.mem.trimEnd(u8, why, ".")}),
         .check_failed => |why| {
             try storeGuide(e, a, &g);
             return err(a, "The check didn't pass: {s}. Recorded as a failed attempt ({d} kept). Troubleshoot, then run the check again.", .{ why, st.failures.len });
