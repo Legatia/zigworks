@@ -683,6 +683,7 @@ const card_usage =
 ;
 
 fn cardCmd(app: *App, args: []const []const u8) !Exit {
+    cards.noCoreDumps();
     if (args.len == 1 and eql(args[0], "list")) return cardList(app);
     if (args.len != 2 or !(eql(args[0], "add") or eql(args[0], "remove"))) {
         complain("{s}", .{card_usage[0 .. card_usage.len - 1]});
@@ -846,6 +847,7 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
         complain("{s}", .{checkout_usage[0 .. checkout_usage.len - 1]});
         return .usage;
     }
+    cards.noCoreDumps();
     // whatever goes wrong, the caller (spendmcp) gets its one JSON line
     const answer = checkoutAnswer(app) catch |e| checkout.Answer{ .ok = false, .json = checkout.errorAnswer(app.arena, e) };
     try outAll(app.io, answer.json);
