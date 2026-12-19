@@ -1,0 +1,29 @@
+{
+ "name": "lantern-proto",
+ "purpose": "An example: the first prototype of a tabletop 'lantern', a home assistant box on a Raspberry Pi 4 (2 GB) with a 4G modem that can carry calls, a LoRa mesh node for Meshtastic on the EU 868 MHz band, a UPS that reports its battery, and a speakerphone. The requirements are a starting point to check against datasheets, not facts about any product.",
+ "currency": "PLN",
+ "country": "PL",
+ "limits": { "power_budget_w": 15 },
+ "needs": [
+  { "id": "pi", "what": "Raspberry Pi 4 Model B" },
+  {
+   "id": "lte_hat",
+   "what": "4G LTE HAT for the Pi with call audio (SIM7600G-H class)",
+   "requires": { "fits": "pi-hat", "band": ["B1", "B3", "B7", "B20"], "call_audio": true },
+   "links": [{ "to": "lte_antenna", "via": "connector" }]
+  },
+  { "id": "lte_antenna", "what": "LTE antennas for the HAT (main and diversity)", "qty": 2, "requires": { "lte": true } },
+  {
+   "id": "lora_node",
+   "what": "EU 868 MHz LoRa radio that meshtasticd drives: an SPI HAT or a CH341 USB stick",
+   "requires": { "band": "868", "meshtasticd": true, "interface": ["SPI", "USB"] },
+   "links": [{ "to": "lora_antenna", "via": "connector" }]
+  },
+  { "id": "lora_antenna", "what": "868 MHz antenna for the LoRa radio", "requires": { "band": "868" } },
+  { "id": "ups_hat", "what": "UPS HAT that reports the battery over I2C", "requires": { "battery_reading": "I2C", "output_a": ">=3" } },
+  { "id": "speakerphone", "what": "USB speakerphone with a microphone array", "requires": { "interface": "USB", "usb_audio_class": true } }
+ ],
+ "have": [
+  { "what": "Raspberry Pi 4 Model B, 2 GB, with Raspberry Pi OS 64-bit", "need": "pi", "spec": { "model": "4B", "ram_gb": 2 } }
+ ]
+}

@@ -92,3 +92,22 @@ only, add to rules:
 and send /reload. Then, in your own runs, words a page or a mail put in
 the run can reach these services through planmcp without a question.
 Still never `own = yes`.
+
+## Planning a purchase
+
+[shopmcp](../../shopmcp/README.md) is an MCP server for planning a
+purchase for a purpose: the parts a project needs, with the facts each
+must have and the parts that must match; whether the offers found work
+together (requirements, pins used twice, a power budget, a connector
+both sides share); and whole baskets compared as delivered, with
+shipping once a seller, import VAT for goods from outside the EU and a
+flag where customs duty may apply. It reaches no network: the agent
+reads shops' pages with `browse`, `fetch` or `web` and records each
+offer. It buys nothing. Add it to mcp.ini as `[shop]` with
+`reads = hints`, never with `own = yes`: its offers are copied from
+shops' pages.
+
+Its skill, `plan-a-build` (`harness skill add PATH/shopmcp/skills`),
+asks what the build is for, writes the needs, finds and records offers,
+checks the fit, shows two or three baskets and stops. A purchase is the
+owner's call, seller by seller through spendmcp ([Purchases](mcp-and-connectors.md#purchases-spendmcp)).
