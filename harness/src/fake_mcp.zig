@@ -827,6 +827,11 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
     const name_v = params.object.get("name") orelse return textResult(a, "no name", true);
     const name = if (name_v == .string) name_v.string else "";
     const args: ?std.json.ObjectMap = if (params.object.get("arguments")) |x| (if (x == .object) x.object else null) else null;
+    // spend_checkout: spendmcp's, answered with `text` (an echo)
+    if (std.mem.eql(u8, name, "spend_checkout")) {
+        const tv = if (args) |m| m.get("text") else null;
+        return textResult(a, if (tv) |x| (if (x == .string) x.string else "") else "", false);
+    }
     if (std.mem.eql(u8, name, "echo")) {
         const tv = if (args) |m| m.get("text") else null;
         const text = if (tv) |x| (if (x == .string) x.string else "") else "";

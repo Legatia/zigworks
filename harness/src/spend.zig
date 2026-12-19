@@ -33,29 +33,93 @@ pub const Place = struct {
     env: []const util.Var = &.{},
 };
 
-/// Whether mcp.ini's section `sc` starts spendmcp: any word of its
-/// command names it (`spendmcp`, `/opt/bin/spendmcp.exe`, `npx -y
-/// spendmcp@1`, `node /opt/spendmcp/main.js`), a launcher's too, so that
-/// one started through another program is asked like one started itself.
+/// Whether mcp.ini's section `sc` starts spendmcp: its program is
+/// spendmcp (`spendmcp`, `/opt/bin/spendmcp.exe`), or a launcher's
+/// (`npx -y spendmcp@1`, `node /opt/spendmcp/main.js`, `sh -c "spendmcp
+/// serve"`), so that one started through another program is asked like
+/// one started itself (`spendmcpAt`).
 pub fn isSpendmcp(a: Allocator, sc: mcp.ServerConfig) bool {
     if (sc.command.len == 0) return false;
     const argv = mcp.splitCommand(a, sc.command) catch return false;
     return spendmcpAt(argv) != null;
 }
 
-/// The first word of `argv` that names spendmcp: a path's part, without
-/// its extension or `@version`, is spendmcp (gate.desktopCommand's way).
+/// The word of `argv` that is spendmcp's program: the first word, or,
+/// after a launcher (`launchers`) and its options (a `--name`'s value
+/// too) and `NAME=value`s, the word it runs; a script a launcher runs counts by any part of its path
+/// (`node /opt/spendmcp/main.js`), and a shell's command string by its
+/// own words (`sh -c "spendmcp serve"`). A program's name is its path's
+/// last part without its extension or `@version`. Any other word (an
+/// argument, a log's path) never counts.
 pub fn spendmcpAt(argv: []const []const u8) ?usize {
+    var launched = false;
+    // the word after a launcher's `--name`: maybe its value
+    var value = false;
     for (argv, 0..) |w, i| {
-        var it = std.mem.tokenizeAny(u8, w, "/\\ \t\r\n;&|'\"`()<>=,{}$");
-        while (it.next()) |part| {
-            var p = part;
-            if (std.mem.indexOfScalarPos(u8, p, 1, '@')) |at| p = p[0..at];
-            if (std.mem.indexOfScalar(u8, p, '.')) |dot| p = p[0..dot];
-            if (std.ascii.eqlIgnoreCase(p, "spendmcp")) return i;
+        if (launched and launcherOption(w)) {
+            value = w.len > 2 and std.mem.startsWith(u8, w, "--") and std.mem.indexOfScalar(u8, w, '=') == null;
+            continue;
         }
+        if (value) {
+            value = false;
+            if (std.ascii.eqlIgnoreCase(programName(w), "spendmcp")) return i;
+            continue;
+        }
+        // a shell's command string: its own words
+        if (launched and std.mem.indexOfAny(u8, w, " \t") != null) {
+            var words: [32][]const u8 = undefined;
+            var n: usize = 0;
+            var it = std.mem.tokenizeAny(u8, w, " \t\r\n\"'");
+            while (it.next()) |x| {
+                if (n == words.len) break;
+                words[n] = x;
+                n += 1;
+            }
+            return if (spendmcpAt(words[0..n]) != null) i else null;
+        }
+        const name = programName(w);
+        if (std.ascii.eqlIgnoreCase(name, "spendmcp")) return i;
+        if (launched) {
+            var it = std.mem.tokenizeAny(u8, w, "/\\");
+            while (it.next()) |part| if (std.ascii.eqlIgnoreCase(programName(part), "spendmcp")) return i;
+        }
+        launched = false;
+        for (launchers) |l| {
+            if (std.ascii.eqlIgnoreCase(name, l)) launched = true;
+        }
+        if (!launched) return null;
     }
     return null;
+}
+
+/// Programs that run another one named after them.
+const launchers = [_][]const u8{ "env", "nice", "nohup", "timeout", "firejail", "npx", "bunx", "pnpx", "uvx", "node", "bun", "deno", "python", "python3", "py", "sh", "bash", "zsh", "dash", "cmd", "pwsh", "powershell" };
+
+/// A launcher's word that is no program: an option (`-y`, `--yes`,
+/// `-c`, cmd's `/c`), a number (`timeout 30`) or an `env` variable
+/// (`NAME=value`).
+fn launcherOption(w: []const u8) bool {
+    if (w.len == 0 or w[0] == '-') return true;
+    for (w) |c| {
+        if (!std.ascii.isDigit(c)) break;
+    } else return true;
+    if (w.len == 2 and w[0] == '/') return true;
+    const eq = std.mem.indexOfScalar(u8, w, '=') orelse return false;
+    if (eq == 0) return false;
+    for (w[0..eq]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    return true;
+}
+
+/// A program's name: `w`'s last path part without its extension or
+/// `@version` (`C:\tools\spendmcp.exe`, `spendmcp@1`: spendmcp).
+fn programName(w: []const u8) []const u8 {
+    var p = w;
+    if (std.mem.lastIndexOfAny(u8, p, "/\\")) |sep| p = p[sep + 1 ..];
+    if (p.len > 1) if (std.mem.indexOfScalarPos(u8, p, 1, '@')) |at| {
+        p = p[0..at];
+    };
+    if (std.mem.indexOfScalar(u8, p, '.')) |dot| p = p[0..dot];
+    return p;
 }
 
 /// spendmcp's place for section `sc`, its server started in `cwd` with
@@ -394,6 +458,18 @@ fn sweepHandovers(io: Io, h: Io.Dir, keep: []const u8) void {
     }
 }
 
+/// The sweep of `sweepHandovers` in spendmcp's state folder `dir`, done
+/// when harness starts (core.zig): a lone hand-over never taken goes a
+/// day later even when no other hand-over is written. A `handover` that
+/// is a link, or none, is left.
+pub fn sweepAt(io: Io, dir: []const u8) void {
+    var state = Io.Dir.cwd().openDir(io, dir, .{}) catch return;
+    defer state.close(io);
+    var h = state.openDir(io, "handover", .{ .follow_symlinks = false, .iterate = true }) catch return;
+    defer h.close(io);
+    sweepHandovers(io, h, "");
+}
+
 /// A name `writeHandover` writes: `ID.json`, or `.ID.json.HEX` on the way.
 fn handoverName(name: []const u8) bool {
     if (name.len == 14 and std.mem.endsWith(u8, name, ".json")) return validId(name[0..9]);
@@ -640,7 +716,7 @@ test "a_hand_over_file_is_written_whole_for_the_owner_only_and_never_through_a_l
     try t.expectError(error.TooLarge, writeHandover(t.io, a, dir, "r0a1b2c3d", big));
 }
 
-test "spendmcp_is_found_in_any_word_of_its_command_and_its_options_anywhere_after_it" {
+test "spendmcp_is_found_by_its_program_a_launchers_included_and_its_options_anywhere_after_it" {
     var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -657,6 +733,21 @@ test "spendmcp_is_found_in_any_word_of_its_command_and_its_options_anywhere_afte
         }
     }
     for ([_][]const u8{ "deskmcp", "npx -y notes-mcp", "spendmcpx serve", "my-spendmcp serve", "" }) |cmd| try t.expect(!isSpendmcp(a, sc(cmd)));
+    // by its program only: spendmcp in another program's argument, or in a
+    // path after the script a launcher runs, is no spendmcp
+    for ([_][]const u8{ "kvmmcp --log C:\\logs\\spendmcp\\kv.log", "deskmcp --dir /home/me/spendmcp", "node /opt/kvm/index.js --log /var/spendmcp/x.log", "C:\\tools\\spendmcp\\kvmmcp.exe serve", "sh -c \"kvmmcp --log /var/spendmcp/x\"", "npx --yes kvmmcp --log /var/spendmcp/kv.log" }) |cmd| {
+        if (isSpendmcp(a, sc(cmd))) {
+            std.debug.print("spendmcp: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // a shell's command string, and cmd's
+    for ([_][]const u8{ "timeout 30 nohup spendmcp serve", "sh -c \"spendmcp --state s serve\"", "cmd /c spendmcp.exe serve", "cmd /c \"C:\\tools\\spendmcp.exe serve\"", "env A=1 B=2 spendmcp serve", "npx --yes @acme/spendmcp@2 serve", "npx --package spendmcp@2 spendmcp serve" }) |cmd| {
+        if (!isSpendmcp(a, sc(cmd))) {
+            std.debug.print("not spendmcp: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
     // --state and --rules after serve count, as spendmcp reads them; the
     // last of each; a launcher's words kept before it
     const cwd = if (is_windows) "C:\\h\\mcp\\shop" else "/h/mcp/shop";
@@ -664,9 +755,9 @@ test "spendmcp_is_found_in_any_word_of_its_command_and_its_options_anywhere_afte
     try t.expectEqualStrings(try std.fs.path.join(a, &.{ cwd, "later" }), p.dir);
     try t.expectEqualStrings("npx|-y|spendmcp|--state|kept|--rules|r.ini|--state|later", try std.mem.join(a, "|", p.argv));
     // a --state before the program is the launcher's
-    const q = try placeOf(a, sc("launcher --state elsewhere spendmcp serve"), cwd, &.{});
+    const q = try placeOf(a, sc("nice --state elsewhere spendmcp serve"), cwd, &.{});
     try t.expectEqualStrings(cwd, q.dir);
-    try t.expectEqualStrings("launcher|--state|elsewhere|spendmcp", try std.mem.join(a, "|", q.argv));
+    try t.expectEqualStrings("nice|--state|elsewhere|spendmcp", try std.mem.join(a, "|", q.argv));
 }
 
 test "cookies_are_handed_over_for_one_shop_never_for_a_name_many_sit_under" {
@@ -674,7 +765,7 @@ test "cookies_are_handed_over_for_one_shop_never_for_a_name_many_sit_under" {
     for ([_][]const u8{ "co.uk", "github.io", "myshopify.com", "com", "localhost", "", "uk" }) |d| try t.expect(!handOverDomain(d));
 }
 
-test "a_hand_over_never_taken_is_deleted_a_day_after_when_the_next_is_written" {
+test "a_hand_over_never_taken_is_deleted_a_day_after_when_the_next_is_written_or_harness_starts" {
     var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -700,6 +791,18 @@ test "a_hand_over_never_taken_is_deleted_a_day_after_when_the_next_is_written" {
     _ = try tmp.dir.statFile(t.io, "st/handover/r00000002.json", .{});
     _ = try tmp.dir.statFile(t.io, "st/handover/r00000004.json", .{});
     _ = try tmp.dir.statFile(t.io, "st/handover/notes.txt", .{});
+    // a lone one, with no hand-over after it: gone when harness starts
+    // (`sweepAt`); a folder with none, or no folder: nothing happens
+    {
+        var file = try tmp.dir.openFile(t.io, "st/handover/r00000004.json", .{ .mode = .read_write });
+        defer file.close(t.io);
+        try file.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = old_ns } } });
+    }
+    sweepAt(t.io, dir);
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "st/handover/r00000004.json", .{}));
+    _ = try tmp.dir.statFile(t.io, "st/handover/r00000002.json", .{});
+    _ = try tmp.dir.statFile(t.io, "st/handover/notes.txt", .{});
+    sweepAt(t.io, try std.fs.path.join(a, &.{ root, "no-such-state" }));
 }
 
 test "spendmcp_is_asked_for_a_requests_domain_where_harness_starts_it" {

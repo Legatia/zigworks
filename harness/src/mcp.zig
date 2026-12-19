@@ -1777,6 +1777,10 @@ test "only_spendmcps_job_lets_a_process_leave_it" {
     try std.testing.expect(!mayBreakAway(&.{"spendmcp"}, true));
     // any other server: closed, a desktop's, a launcher's, a look-alike
     for ([_][]const []const u8{ &.{"kvmmcp"}, &.{ "npx", "-y", "@acme/notes-mcp" }, &.{ "node", "server.js" }, &.{"spendmcpx"}, &.{"my-spendmcp"} }) |argv| try std.testing.expect(!mayBreakAway(argv, false));
+    // spendmcp in another server's argument: closed too
+    try std.testing.expect(!mayBreakAway(&.{ "kvmmcp", "--log", "C:\\logs\\spendmcp\\kv.log" }, false));
+    try std.testing.expect(!mayBreakAway(&.{ "sh", "-c", "kvmmcp --log /var/spendmcp/kv.log" }, false));
+    try std.testing.expect(mayBreakAway(&.{ "cmd", "/c", "spendmcp.exe serve" }, false));
 }
 
 test "parse_config_reads_servers_secrets_and_money_tools" {

@@ -528,7 +528,14 @@ launcher's too (`npx -y spendmcp`, `node /opt/spendmcp/main.js`).
   such as `co.uk`), and writes them to
   spendmcp's `handover/ID.json`: readable by you only (0600), written
   whole, never through a link. A hand-over file spendmcp never took (no
-  checkout followed) is deleted a day later, when the next is written.
+  checkout followed) is deleted a day later, when the next is written or
+  when harness starts. The public suffixes harness knows are keygate's
+  short list (about 56: `co.uk`, `com.au`, `github.io`,
+  `myshopify.com` and such), not the whole public suffix list: a request
+  whose domain is a suffix it lacks (`com.tw`, `net.br`,
+  `s3.amazonaws.com`) is handed the cookies on that name, which every
+  site under it shares. spendmcp's requests name a shop's own domain, so
+  this matters only for a request made for such a name.
   The checkout window then opens with that
   cart. The agent is told "handed over N cookies for DOMAIN", and the log
   says the same; no cookie's name or value is shown or logged.
