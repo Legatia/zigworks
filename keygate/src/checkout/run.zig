@@ -1754,7 +1754,7 @@ test "a profile that could not be removed stays noted, and no checkout opens a w
     try fx.dir.dir.createDirPath(tt.io, "keygate-checkout-0123456789abcdef/Default");
     try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "keygate-checkout-0123456789abcdef/Default/Cookies", .data = "x" });
     const ro = struct {
-        fn set(dir: Io.Dir, mode: u32) !void {
+        fn set(dir: Io.Dir, mode: std.posix.mode_t) !void {
             var d = try dir.openDir(tt.io, "keygate-checkout-0123456789abcdef/Default", .{ .iterate = true });
             defer d.close(tt.io);
             try d.setPermissions(tt.io, .fromMode(mode));
