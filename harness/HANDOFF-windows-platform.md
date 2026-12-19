@@ -60,6 +60,46 @@ The two Mac-side items from the 18th are done, with three more from the spendmcp
 5. A desktop program started through a shell (`sh -c "kvmmcp --stdio"`, `cmd /c "kvmmcp.exe"`) counts as desktop control while a checkout window is open.
 6. Your cosmetic item: a source's backslashes now read as `/`, so the question says `skill D:/coding/zw-shop/shopmcp/skills/plan-a-build`. An `[owner]` rules line written for the old `D:_coding_…` spelling needs the new one.
 
+### Review of the four audit branches (Mac session, 2026-12-19)
+
+PRs 47–50 were read, one reviewer each, and the main findings checked against the code here. None is merged yet: each has at least one item below to fix first, on its own branch (push to the same branch, the PR follows). Line numbers are on your branches as pushed. Fix the **must** items with a test that fails without the fix; the others are your call, and a line in the PR saying which you left is enough.
+
+**PR 47, `platform/audit-1219-harness`**
+
+1. **Must: card numbers the detector used to catch are now missed** (`ocr.zig` `card_shapes`, `cardAt`). `3782 8224 6310 005` (Amex as many forms group it, 4-4-4-3), 4-4-4-2 and 4-4-4-1, and an OCR that drops one space (`4242 4242 42424242`, `42424242 42424242`) fit no shape. Missing a card is worse than hiding a calendar: please accept any grouping into groups of 1–6 digits whose total is 13–19, starting 2–6, with Luhn, while keeping groups of 1–3 alone from counting (a calendar row). Also, a border read as `I` or `l` against the number (`I4242 4242 4242 4242`, `4242 4242 4242 4242l`) is folded in, and then no start inside the run is tried: let a folded letter at a run's edge be dropped, or try the next start. `folded` leaves out `|`, `Z` and `o` that `fold()` in the same file treats as look-alikes.
+2. **Must: the cache gap is still there** (`core.zig` ~7223/7267 with `agent.zig` ~4899). spendmcp answers `opened` straight after it starts keygate (`spendmcp/src/server.zig` ~317–339); keygate takes `checkout-open` later, in its own process. So the clear-on-return lets the next desktop call ask, get a definite `none` and cache it for 2 s while the window opens. Either keep asking uncached until `checkout status` says open or the request has left `waiting` (`spendmcp status ID --json`), or have spendmcp wait for keygate's lock (or its first answer line) before it says `opened`.
+3. `spendmcpAt` matches spendmcp in any path part of any argument, so `kvmmcp --log C:\logs\spendmcp\kv.log` gets the breakaway job. Match the program (first word, or the word after `sh -c`/`cmd /c` as `gate.desktopCommand` does), not any argument.
+4. A lone leftover hand-over file is swept only at the next hand-over; also sweep when the harness starts.
+5. The `Purchase` doc comment says every direct decide goes through `purchaseFor`; core.zig ~8245, 12207, 16871, 17353, 39447 don't (speaker or away servers, not a hole). Correct the comment.
+6. `handOverDomain` uses keygate's list of 56 public suffixes; `com.tw`, `net.br`, `s3.amazonaws.com` pass. Fine for now; say so in the docs.
+
+**PR 48, `platform/audit-1219-keygate`**
+
+1. **Must: card fields inside a shadow root can no longer be typed** (`run.zig` `type_fn`, ~740). `collect` still finds them (it walks `shadowRoots`), but there `document.activeElement` is the shadow host, so the check fails on every such field; on main they were typed. Walk down: `var e=document.activeElement; while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;` and compare `e` with `this` (and `this.getRootNode()` for `execCommand`'s document is the same document, so the insert stays as is). Add a shadow-root field to the test page.
+2. **Must: `w.filled = true` is set before the check** (~1227), so a refused field still logs "the card was filled" and fires the filled hook. Set it after a `true` answer.
+3. Focus emulation is sent only to the field's own session (~1223). When every field is in the provider's frame, the page session never gets it; if Chrome ignores Emulation on frame targets (the error is swallowed), `hasFocus()` is false whenever the window is behind another one. Enable it on the page session too. The live tests run headless, so they would not see this; worth one visible run on Windows.
+4. The focus-stealing test accepts `closed`, so it passes even if typing never works. Have it require the shop's own fields filled and the frame empty.
+5. per_month: one cut "opened" line from any month or card refuses every future checkout, and the message doesn't name the line. Refuse only when the unreadable line could be this month's for this card (or its date can't be read), and name the line number and the fix. Also refuse when the part glued before a complete line contains the "opened" marker (today it is skipped and the month under-counts).
+6. When `removeLeftProfile` fails it keeps the note, and `noteProfile` then overwrites it with the new path: the leftover gets one try. Keep a list, or refuse the new checkout while the old folder is still there.
+7. `card list` shows every card as `****????` when the whole store can't be read; report that error instead.
+
+**PR 49, `platform/audit-1219-pay-yield`**
+
+1. **Must: a second transaction can still go out at once** (`yieldmcp/src/run.zig` ~778–790, `record.zig` parse). When `sendTransaction` errors (a timeout after the node forwarded it), the status read right after returns null for a just-sent transaction, and the record gets `failed "not sent: …"` with no `sent` line. `parse` keeps a signature unsettled only after `sent`, so the next run or accept moves again straight away. The same happens if the process dies, or `r.rec` fails, between the send and the `sent` line. Write a `signed` line with the signature before `sendTransaction`, and have `parse` keep it unsettled until `confirmed` or "failed on the chain" (or the blockhash window has passed). Test: a send that errors with no status, then a second `yield_run` at once is refused.
+2. **Must: `set_price` doesn't check the quantity it priced** (`paymcp/src/change.zig` ~125–135). It re-reads the item's quantity and sends it; if seats went from 4 to 40 since the finding, 40 seats move to the higher price, and `max_amount` was checked against the 4-seat amount. Carry the priced quantity in the change and stop when it differs, as `set_quantity` does with `was`.
+3. `stop` takes the lock but skips `settled()` (run.zig ~553–588): a deposit not confirmed in time can land after stop's withdrawals, and the money sits in Kamino while yieldmcp says it is all back. Wait or refuse as run does.
+4. A huge `max_priority_microlamports` is accepted, and the saturated `feeAndRentCap` then lets keygate sign any priority fee (stop still sends). Refuse an absurd value when the config is read (config.zig ~371), rather than saturating.
+
+**PR 50, `platform/audit-1219-shop-spend`**
+
+1. **Must: `cleanHandovers` follows a link** (`spendmcp/src/server.zig` ~422). It opens `state/handover` with the default `openDir`; if that is a link, every file in the target whose name isn't `r` + 8 hex `.json` is deleted, at every start and before every checkout. Open it without following links and do nothing when it isn't a real folder, as harness's `writeHandover` and `keygate.prepare` do.
+2. The cleanup deletes harness's temp file `.rXXXXXXXX.json.<hex>` while `web hand_over` is writing it, so the rename fails. Leave dot-named temp files younger than a minute.
+3. Outcomes recorded before this PR as `refused` with "keygate gave no answer…" still count as no window and can be checked out again. Read those as `unknown` too.
+4. If the watch thread for the 2-hour limit fails to start (`catch null`, keygate.zig ~277), the limit is silently gone. Refuse to open, or say it.
+5. shopmcp: in `requires`, `power_w: -3` passes `"<=5"` (fit.zig ~149/159); `keepProgress` doesn't compare `check.see` (guide.zig ~213); the ordering test doesn't check unknown before late; the free-shipping threshold is compared with the net goods sum for net-priced shops (compare.zig ~335), where the shop's threshold is usually gross.
+
+What was checked and holds, so you don't redo it: PR 47's trigger polls through `purchaseFor`, the public-suffix refusal and the breakaway for spendmcp's own server; PR 48's typing in one call on the field's own object, the card passed as a JSON argument, the bd409d1 profile guards, core dumps off in both card commands, snap detection; PR 49's lock (released on exit, held across the move), the expired-confirmation wait, decimals, the AWS cache key, `jv.wrote`, keygate's export log order; PR 50's month total (only keygate's own refusal is left out), the recompute leaving the request's own windows out, the status JSON harness reads (same 7 fields, `outside` a list of strings), VAT bases, the capped ranking, long lines, the lock and the one-line field checks.
+
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 
 The commits are on `main` once pushed (the branch is `harness-logins`). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.
