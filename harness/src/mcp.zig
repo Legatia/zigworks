@@ -22,6 +22,7 @@ const environments = @import("environments.zig");
 const sandbox = @import("sandbox.zig");
 const netproxy = @import("netproxy.zig");
 const log_mod = @import("log.zig");
+const spend = @import("spend.zig");
 const Io = std.Io;
 
 const is_windows = builtin.os.tag == .windows;
@@ -1031,10 +1032,11 @@ pub const Server = struct {
         for (cfg.secrets, opts.secret_values) |sec, val| try vars.put(sec.env, val);
 
         // Windows: in a job before it can start anything (see proc.zig);
-        // one a process may leave when it asks to (spendmcp starts
-        // keygate's checkout window so: the window stays when the server
-        // is stopped). A sandbox's is closed to that.
-        var job = if (opts.box == null) proc.Job.createAllowingBreakaway() else proc.Job.create();
+        // spendmcp's alone is one a process may leave when it asks to (it
+        // starts keygate's checkout window so: the window stays when the
+        // server is stopped). Every other server's, and a sandbox's, is
+        // closed to that: what it starts ends with it.
+        var job = if (mayBreakAway(argv, opts.box != null)) proc.Job.createAllowingBreakaway() else proc.Job.create();
         var door: ?*netproxy.Door = null;
         var child = (if (opts.box) |box| boxed: {
             // its own folder is its workspace, read-write; the rest is the
@@ -1760,6 +1762,26 @@ fn cap(arena: std.mem.Allocator, s: []const u8, max: usize) []const u8 {
 // ---- tests ----
 
 const t = std.testing;
+
+/// Whether a server started with `argv` gets a job a process may leave
+/// (Windows): spendmcp's, outside a sandbox, only.
+pub fn mayBreakAway(argv: []const []const u8, boxed: bool) bool {
+    return !boxed and spend.spendmcpAt(argv) != null;
+}
+
+test "only_spendmcps_job_lets_a_process_leave_it" {
+    try std.testing.expect(mayBreakAway(&.{"spendmcp"}, false));
+    try std.testing.expect(mayBreakAway(&.{ "C:\\tools\\spendmcp.exe", "--state", "s", "serve" }, false));
+    try std.testing.expect(mayBreakAway(&.{ "npx", "-y", "spendmcp@1", "serve" }, false));
+    // in a sandbox: closed
+    try std.testing.expect(!mayBreakAway(&.{"spendmcp"}, true));
+    // any other server: closed, a desktop's, a launcher's, a look-alike
+    for ([_][]const []const u8{ &.{"kvmmcp"}, &.{ "npx", "-y", "@acme/notes-mcp" }, &.{ "node", "server.js" }, &.{"spendmcpx"}, &.{"my-spendmcp"} }) |argv| try std.testing.expect(!mayBreakAway(argv, false));
+    // spendmcp in another server's argument: closed too
+    try std.testing.expect(!mayBreakAway(&.{ "kvmmcp", "--log", "C:\\logs\\spendmcp\\kv.log" }, false));
+    try std.testing.expect(!mayBreakAway(&.{ "sh", "-c", "kvmmcp --log /var/spendmcp/kv.log" }, false));
+    try std.testing.expect(mayBreakAway(&.{ "cmd", "/c", "spendmcp.exe serve" }, false));
+}
 
 test "parse_config_reads_servers_secrets_and_money_tools" {
     var arena_state = std.heap.ArenaAllocator.init(t.allocator);

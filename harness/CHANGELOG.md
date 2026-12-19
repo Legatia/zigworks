@@ -123,6 +123,36 @@ under `harness-vVERSION`.
   Wrong PINs end the call, and five in a row stop the PIN for an hour.
   Experimental: stand-ins only.
 
+### Purchases (fixes from the audit of 2026-12-19)
+
+- A trigger's poll of a server that controls the desktop waits while
+  keygate's checkout window is open, as the agent's own calls do.
+- While `spend_checkout` runs and right after it returns, harness asks
+  again whether a checkout window is open: an answer from up to 2
+  seconds before no longer lets a desktop call through. Once it has
+  answered `opened`, desktop control waits until keygate shows the
+  window (up to 30 seconds): spendmcp says `opened` as soon as it has
+  started keygate, a moment before keygate holds its window.
+- spendmcp started through a launcher (`npx -y spendmcp`, `node
+  /opt/spendmcp/main.js`, `sh -c "spendmcp serve"`) is known as
+  spendmcp, and its `--state` and `--rules` are read wherever they
+  stand in its command, as spendmcp reads them. It is known by its
+  program only: another server with spendmcp in an argument (a log's
+  path) is not.
+- `web` `hand_over` refuses a request whose domain is a public suffix
+  (`co.uk`) or one label, and a hand-over file spendmcp never took is
+  deleted a day later (when the next is written, or harness starts).
+  The suffixes are keygate's list of 56, not the whole public suffix
+  list ([limits](docs/limits.md)).
+- On Windows only spendmcp's server may let a program leave its job
+  (keygate's window); what any other server starts ends with it.
+- A card number in a picture counts only when it is written as cards
+  and forms write one (13 to 19 digits, starting with 2 to 6, every
+  group but the last of 4 digits or more: 4-4-4-4, 4-4-4-3, 4-6-5,
+  4242 4242 42424242, one run): calendars and tables of numbers were
+  kept back as cards before. Letters a reading puts for digits (O, o,
+  l, I, |, Z, S, B) count as digits, or at a run's end as a border.
+
 ### The companion programs
 
 - `/setup mail` writes `log = mail-sends.jsonl` into mail.ini: mailmcp

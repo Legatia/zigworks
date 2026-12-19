@@ -307,6 +307,9 @@ pub const Web = struct {
             .ok => |d| d,
             .why => |why| return fail(a, "not handed over: {s}", .{why}),
         };
+        // a public suffix's or a one-label name's cookies are every site's
+        // under it
+        if (!spend_mod.handOverDomain(domain)) return fail(a, "not handed over: {s} is a name many sites sit under (a public suffix, or one label), not one shop's", .{domain});
         const all = try w.s.?.call(a, "Network.getAllCookies", "{}");
         var kept = try spend_mod.cookiesFor(w.gpa, all, domain);
         defer kept.wipe(w.gpa);
@@ -1241,6 +1244,11 @@ test "web_hand_over_writes_spendmcps_file_with_the_requests_cookies_only" {
     try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"r00000009\"}")).text, "not handed over: spendmcp has no request r00000009");
     try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"../x\"}")).text, "not a request id");
     try expectHas((try f.act("{\"action\":\"hand_over\"}")).text, "hand_over needs a request");
+    // a request for a public suffix's name: every site's cookies under it,
+    // so none
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "mcp/spendmcp/status/r0000000c.json", .data = "{\"id\":\"r0000000c\",\"status\":\"waiting\",\"payee\":\"Shop\",\"domain\":\"co.uk\",\"amount\":\"1.00\",\"currency\":\"GBP\"}" });
+    try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"r0000000c\"}")).text, "not handed over: co.uk is a name many sites sit under");
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.statFile(t.io, "mcp/spendmcp/handover/r0000000c.json", .{}));
     f.spend_place = null;
     try expectHas((try f.act("{\"action\":\"hand_over\",\"request\":\"r0a1b2c3d\"}")).text, "spendmcp is not set up");
 }
