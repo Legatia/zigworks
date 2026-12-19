@@ -1,0 +1,7 @@
+.{
+    .name = .shopmcp,
+    .version = "0.1.0",
+    .fingerprint = 0x8accc9d40ce6021d,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "scripts", "examples", "skills", "harness", "README.md", "LICENSE" },
+}
