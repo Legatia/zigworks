@@ -37,6 +37,70 @@ fn closeOpen(t: *store.Task) void {
     for (t.human) |*r| r.open = false;
 }
 
+/// Replans with `text`. The text is saved first as `replan_text`, so a
+/// runner that dies during the planner request leaves it for the next
+/// drive; it is cleared once a plan is accepted.
+fn replanWith(env: *Env, arena: Allocator, t: *store.Task, text: []const u8) !void {
+    closeOpen(t);
+    t.replan_text = text;
+    try env.store.save(arena, t);
+    try runner.plan(env, arena, t, text);
+    if (t.state == .running) {
+        t.replan_text = null;
+        try env.store.save(arena, t);
+    }
+}
+
+/// An unattended task never waits for a person about an act that may or
+/// may not have taken effect: an unanswered recovery request opened during
+/// a run is closed and reconciled (a verify-first replan, or
+/// reconcile_exhausted). True when it acted.
+fn unattendedRecovery(env: *Env, arena: Allocator, t: *store.Task) !bool {
+    if (!t.unattended or t.state != .awaiting_input) return false;
+    var any = false;
+    var list: std.ArrayList(usize) = .empty;
+    for (t.human) |*r| {
+        if (!r.open or r.kind != .recovery or r.answer != null) continue;
+        r.open = false;
+        any = true;
+        for (t.observations, 0..) |o, i| {
+            if (o.status == .uncertain and o.plan_version == r.plan_version and eql(o.step_id, r.step_id) and eql(o.call_id, r.call_id)) try list.append(arena, i);
+        }
+    }
+    if (!any) return false;
+    try reconcile(env, arena, t, list.items);
+    return true;
+}
+
+/// The index of the open request `resume` cannot go on without (it has no
+/// answer yet), or null.
+pub fn needsAnswer(t: *const store.Task) ?usize {
+    if (t.state != .awaiting_input or t.replan_text != null) return null;
+    for (t.human, 0..) |r, i| {
+        if (!r.open) continue;
+        if (r.answer != null) return null;
+        if (t.unattended and r.kind == .recovery) return null;
+        return i;
+    }
+    return null;
+}
+
+/// Whether a call may or may not have taken effect with nobody asked yet:
+/// one still `in_flight`, or `uncertain` in the current plan without a
+/// recovery request.
+fn needsRecovery(t: *const store.Task) bool {
+    for (t.observations) |o| {
+        if (o.status == .in_flight) return true;
+        if (o.status != .uncertain or assess_mod.currentStep(t, o) == null) continue;
+        var asked = false;
+        for (t.human) |r| {
+            if (r.kind == .recovery and eql(r.step_id, o.step_id) and eql(r.call_id, o.call_id)) asked = true;
+        }
+        if (!asked) return true;
+    }
+    return false;
+}
+
 // ---- the loop ----
 
 /// Runs the task until it ends, pauses or waits for a person: plans (a
@@ -44,17 +108,13 @@ fn closeOpen(t: *store.Task) void {
 /// the result once every step is done.
 pub fn drive(env: *Env, arena: Allocator, t: *store.Task) !void {
     while (true) {
+        if (try unattendedRecovery(env, arena, t)) continue;
         switch (t.state) {
             .planning, .running => {},
             else => return,
         }
         if (t.replan_text) |text| {
-            closeOpen(t);
-            try runner.plan(env, arena, t, text);
-            if (t.state == .running) {
-                t.replan_text = null;
-                try env.store.save(arena, t);
-            }
+            try replanWith(env, arena, t, text);
             continue;
         }
         if (t.state == .planning) {
@@ -191,7 +251,7 @@ fn conclude(env: *Env, arena: Allocator, t: *store.Task, v: assess_mod.Verdict) 
         t.replans += 1;
         try env.store.save(arena, t);
         const extra = try std.fmt.allocPrint(arena, "The assessor found these requirements not met:\n{s}Plan the work that is left.", .{reasons.items});
-        return runner.plan(env, arena, t, extra);
+        return replanWith(env, arena, t, extra);
     }
     var open_calls: std.ArrayList(usize) = .empty;
     for (t.observations, 0..) |o, i| {
@@ -247,7 +307,7 @@ fn reconcile(env: *Env, arena: Allocator, t: *store.Task, list: []const usize) !
         if (t.reconciles > max_reconciles) return runner.fail(env, arena, t, "reconcile_exhausted", try obsIdsJson(arena, t, list));
         try env.store.save(arena, t);
         try event(env, arena, t, "reconcile", try std.fmt.allocPrint(arena, "{{\"count\":{d},\"observations\":{s}}}", .{ t.reconciles, try obsIdsJson(arena, t, list) }));
-        return runner.plan(env, arena, t, try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ head, calls, prompts.verify_first }));
+        return replanWith(env, arena, t, try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ head, calls, prompts.verify_first }));
     }
     const first = t.observations[list[0]];
     const id = try runner.newRequest(arena, t, .{
@@ -372,11 +432,24 @@ pub fn resumeTask(env: *Env, arena: Allocator, t: *store.Task, cfg_sha: [64]u8, 
         .paused => {
             t.state = if (t.plan_version == 0) .planning else .running;
             try env.store.save(arena, t);
+            // a task paused with no runner may have been left by a crash
+            if (needsRecovery(t)) {
+                try recover(env, arena, t);
+                if (t.state != .planning and t.state != .running) return;
+            }
         },
-        .awaiting_input => try answered(env, arena, t),
+        // an unattended task's recovery request is reconciled by drive
+        .awaiting_input => if (!(t.unattended and openRecovery(t))) try answered(env, arena, t),
         .succeeded, .failed, .stopped => unreachable,
     }
     try drive(env, arena, t);
+}
+
+fn openRecovery(t: *const store.Task) bool {
+    for (t.human) |r| {
+        if (r.open and r.kind == .recovery and r.answer == null) return true;
+    }
+    return false;
 }
 
 fn answered(env: *Env, arena: Allocator, t: *store.Task) !void {
@@ -426,7 +499,7 @@ fn answered(env: *Env, arena: Allocator, t: *store.Task) !void {
                 if (x.open and x.kind == .recovery) x.open = false;
             }
             const extra = try std.fmt.allocPrint(arena, "Some calls were sent and no answer was recorded; they may or may not have taken effect. About them the person says:\n{s}\n{s}", .{ r.answer_text orelse "", prompts.verify_first });
-            try runner.plan(env, arena, t, extra);
+            try replanWith(env, arena, t, extra);
         },
         .assessment_invalid => {
             t.human[i].open = false;
@@ -981,4 +1054,168 @@ test "resume_takes_the_stricter_limits" {
     try testing.expectEqual(@as(u32, 3), disk.limits.max_turns);
     try testing.expectEqual(@as(?u32, 7), disk.limits.max_requests);
     try testing.expectEqual(store.State.succeeded, disk.state);
+}
+
+// ---- review round 1 ----
+
+const click_plan = "{\"requirements\":[{\"id\":\"r1\",\"text\":\"the file is saved\"}],\"steps\":[{\"id\":\"s1\",\"description\":\"click save\",\"profile\":\"desktop\"}]}";
+
+fn plannedTask(fx: *Fx, id: []const u8) !store.Task {
+    var t: store.Task = .{ .id = id, .request = "save the file", .target = "lab", .state = .planning, .unattended = true, .approve_tools = true };
+    try fx.s.create(fx.a(), &t);
+    return t;
+}
+
+test "an_unattended_act_that_goes_uncertain_replans_to_verify_without_asking" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var planner = model.Scripted.init(testing.allocator, &.{
+        say(a, click_plan),
+        say(a, "{\"requirements\":[{\"id\":\"r1\",\"text\":\"the file is saved\"}],\"steps\":[{\"id\":\"s1\",\"description\":\"look whether it is saved\",\"profile\":\"desktop\"}]}"),
+        say(a, "{\"conclusion\":\"saved\",\"requirements\":[{\"id\":\"r1\",\"status\":\"satisfied\",\"reason\":\"seen\",\"evidence\":[{\"step_id\":\"s1\",\"observation_id\":\"obs-2\"}]}]}"),
+    });
+    defer planner.deinit();
+    var executor = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+        use(a, "c2", "desk_look", "{\"desk\":\"d\"}"),
+        use(a, "c3", "finish_step", "{\"outcome\":\"done\",\"state\":\"saved\",\"facts\":[{\"text\":\"saved\",\"evidence\":[\"obs-2\"]}]}"),
+    });
+    defer executor.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &desk_tools, &.{ .transport, okPic("frame: F2 saved") });
+    defer desk.deinit();
+    var env = envOf(&fx, &planner, &executor, &desk);
+    var t = try plannedTask(&fx, "t1");
+    try drive(&env, a, &t);
+    try testing.expectEqual(store.State.succeeded, t.state);
+    try testing.expectEqual(@as(u32, 1), t.reconciles);
+    try testing.expectEqual(@as(usize, 2), desk.calls.items.len);
+    try testing.expectEqualStrings("desk_click", desk.calls.items[0].name);
+    try testing.expectEqualStrings("desk_look", desk.calls.items[1].name);
+    try testing.expect(std.mem.indexOf(u8, userText(planner.requests.items[1], 0), "Verify the target first") != null);
+    for (t.human) |r| try testing.expect(!r.open);
+}
+
+test "unattended_uncertain_acts_fail_with_reconcile_exhausted_after_the_fourth" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var planner = model.Scripted.init(testing.allocator, &.{ say(a, click_plan), say(a, click_plan), say(a, click_plan), say(a, click_plan) });
+    defer planner.deinit();
+    var executor = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+        use(a, "c2", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+        use(a, "c3", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+        use(a, "c4", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+    });
+    defer executor.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &desk_tools, &.{ .transport, .transport, .transport, .transport });
+    defer desk.deinit();
+    var env = envOf(&fx, &planner, &executor, &desk);
+    var t = try plannedTask(&fx, "t1");
+    try drive(&env, a, &t);
+    try testing.expectEqual(store.State.failed, t.state);
+    try testing.expectEqualStrings("reconcile_exhausted", t.failure.?);
+    // one click per plan, none sent again
+    try testing.expectEqual(@as(usize, 4), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 4), planner.requests.items.len);
+    try testing.expectEqual(@as(usize, 4), executor.requests.items.len);
+}
+
+/// A planner that, at each request, reads the task from disk (as a runner
+/// that crashed now would find it) and records its replan_text.
+const Probe = struct {
+    s: *store.Store,
+    id: []const u8,
+    inner: model.Client,
+    seen: std.ArrayList(?[]const u8) = .empty,
+    a: Allocator,
+
+    fn client(p: *Probe) model.Client {
+        return .{ .ctx = p, .vt = &vt };
+    }
+    const vt: model.Client.VTable = .{ .send = send };
+    fn send(ctx: *anyopaque, arena: Allocator, req: model.Request) model.Error!model.Reply {
+        const p: *Probe = @ptrCast(@alignCast(ctx));
+        const disk = p.s.load(p.a, p.id) catch @panic("load");
+        p.seen.append(p.a, disk.replan_text) catch return error.OutOfMemory;
+        return p.inner.send(arena, req);
+    }
+};
+
+test "a_replan_text_is_saved_before_the_planner_is_asked" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var desk = tools.Scripted.init(testing.allocator, &desk_tools, &.{});
+    defer desk.deinit();
+
+    // a recovery answer: the planner request finds it saved
+    var none = model.Scripted.init(testing.allocator, &.{}); // the replan "crashes" (BadReply)
+    defer none.deinit();
+    var t = try doneTask(&fx, "t1", false);
+    t.steps[0].status = .interrupted;
+    var o = obs("obs-3", "s1", "desk_click", .uncertain, 1);
+    o.call_id = "c9";
+    try addObs(&fx, &t, o);
+    t.human = try a.dupe(store.Request, &.{.{ .id = "req-1", .kind = .recovery, .step_id = "s1", .call_id = "c9", .answer = .text, .answer_text = "it saved twice" }});
+    t.state = .awaiting_input;
+    try fx.s.save(a, &t);
+    var p1: Probe = .{ .s = &fx.s, .id = "t1", .inner = none.client(), .a = a };
+    var env = envOf(&fx, &none, &none, &desk);
+    env.planner = p1.client();
+    try resumeTask(&env, a, &t, t.config_sha, t.limits);
+    try testing.expectEqual(@as(usize, 1), p1.seen.items.len);
+    const saved = p1.seen.items[0] orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOf(u8, saved, "it saved twice") != null);
+    try testing.expect(std.mem.indexOf(u8, saved, "Verify the target first") != null);
+
+    // an unmet requirement: the replan's reasons are saved too
+    const unmet =
+        \\{"conclusion":"no","requirements":[
+        \\{"id":"r1","status":"satisfied","reason":"open","evidence":[{"step_id":"s1","observation_id":"obs-1"}]},
+        \\{"id":"r2","status":"unmet","reason":"no report.pdf seen","evidence":[]}]}
+    ;
+    var verdict = model.Scripted.init(testing.allocator, &.{say(a, unmet)});
+    defer verdict.deinit();
+    var u = try doneTask(&fx, "t2", false);
+    var p2: Probe = .{ .s = &fx.s, .id = "t2", .inner = verdict.client(), .a = a };
+    env.planner = p2.client();
+    try drive(&env, a, &u);
+    try testing.expectEqual(@as(usize, 2), p2.seen.items.len);
+    const reasons = p2.seen.items[1] orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOf(u8, reasons, "no report.pdf seen") != null);
+}
+
+test "a_paused_task_with_a_call_in_flight_is_recovered_on_resume" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var planner = model.Scripted.init(testing.allocator, &.{});
+    defer planner.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &desk_tools, &.{});
+    defer desk.deinit();
+    var env = envOf(&fx, &planner, &planner, &desk);
+    var t = try doneTask(&fx, "t1", false);
+    t.approve_tools = true;
+    t.steps[0].status = .running;
+    var o = obs("obs-3", "s1", "desk_click", .in_flight, 1);
+    o.args_redacted_json = "{\"intent\":\"save\"}";
+    try addObs(&fx, &t, o);
+    try fx.s.save(a, &t);
+    // the runner died; `pause` with no runner moved it straight to paused
+    t.state = .paused;
+    try fx.s.save(a, &t);
+    try resumeTask(&env, a, &t, t.config_sha, t.limits);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expect(!t.approve_tools);
+    try testing.expectEqual(store.ObsStatus.uncertain, t.observations[2].status);
+    try testing.expectEqual(@as(usize, 1), t.human.len);
+    try testing.expectEqual(store.RequestKind.recovery, t.human[0].kind);
+    try testing.expect(t.human[0].open);
+    try testing.expectEqual(@as(usize, 0), planner.requests.items.len);
 }

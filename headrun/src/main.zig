@@ -420,7 +420,6 @@ fn cmdRun(ctx: Ctx, args: []const []const u8, w: *Io.Writer) !u8 {
 
     var live: Live = undefined;
     if (try startLive(ctx, &live, &db, setup, w)) |code| return code;
-    defer live.close();
     var t: store.Task = .{
         .id = tid,
         .request = req,
@@ -430,12 +429,20 @@ fn cmdRun(ctx: Ctx, args: []const []const u8, w: *Io.Writer) !u8 {
         .config_sha = setup.sha,
         .limits = limits,
     };
-    db.create(a, &t) catch |e| switch (e) {
-        error.Exists => return refused(w, "a task with this id exists"),
-        else => return e,
+    db.create(a, &t) catch |e| {
+        live.close();
+        return switch (e) {
+            error.Exists => refused(w, "a task with this id exists"),
+            else => e,
+        };
     };
-    var lock = try db.lock(tid);
+    // the lock right after the folder exists, held until the servers are gone
+    var lock = db.lock(tid) catch |e| {
+        live.close();
+        return e;
+    };
     defer lock.release();
+    defer live.close(); // runs before the release
     drive.drive(&live.env, a, &t) catch |e| return stoppedOut(w, tid, e);
     return report(ctx, w, &t, &live);
 }
@@ -465,13 +472,9 @@ fn cmdResume(ctx: Ctx, args: []const []const u8, w: *Io.Writer) !u8 {
     var lock = try db.lock(id);
     defer lock.release();
     t = try db.load(a, id); // as it is now that nothing else runs
-    if (t.state == .awaiting_input and t.replan_text == null) {
-        if (openRequest(a, &t)) |r| for (t.human) |h| {
-            if (std.mem.eql(u8, h.id, r.id) and h.answer == null) {
-                try out(w, .{ .@"error" = "the open request has no answer yet: respond first", .open_request = r });
-                return exit_refused;
-            }
-        };
+    if (drive.needsAnswer(&t) != null) {
+        try out(w, .{ .@"error" = "the open request has no answer yet: respond first", .open_request = openRequest(a, &t) });
+        return exit_refused;
     }
     var live: Live = undefined;
     if (try startLive(ctx, &live, &db, setup, w)) |code| return code;
@@ -554,6 +557,16 @@ fn cmdReplan(ctx: Ctx, args: []const []const u8, w: *Io.Writer) !u8 {
     return exit_ok;
 }
 
+/// `dispatch`, with any error it lets out printed as one JSON object (exit 3).
+fn entry(ctx: Ctx, args: []const []const u8, w: *Io.Writer) u8 {
+    return dispatch(ctx, args, w) catch |e| fatal(w, e);
+}
+
+fn fatal(w: *Io.Writer, e: anyerror) u8 {
+    out(w, .{ .@"error" = @errorName(e) }) catch {};
+    return exit_failed;
+}
+
 fn probe() void {}
 
 /// Whether `io` runs work concurrently (the MCP reader thread and the model
@@ -564,7 +577,7 @@ fn concurrencyWorks(io: Io) bool {
     return true;
 }
 
-pub fn main(init: std.process.Init.Minimal) !u8 {
+pub fn main(init: std.process.Init.Minimal) u8 {
     // thread-safe: the MCP client reads on a thread of its own
     const gpa = std.heap.smp_allocator;
     var threaded: Io.Threaded = .init(gpa, .{ .argv0 = .init(init.args), .environ = init.environ });
@@ -572,23 +585,26 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
     const io = threaded.io();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    const a = arena_state.allocator();
     var buf: [4096]u8 = undefined;
     // streaming: appended to a file stdout is redirected to, never written at offset 0
     var fw = Io.File.stdout().writerStreaming(io, &buf);
     const w = &fw.interface;
+    const code = mainInner(init, io, gpa, arena_state.allocator(), w) catch |e| fatal(w, e);
+    w.flush() catch {};
+    return code;
+}
+
+fn mainInner(init: std.process.Init.Minimal, io: Io, gpa: std.mem.Allocator, a: std.mem.Allocator, w: *Io.Writer) !u8 {
     if (!concurrencyWorks(io)) {
         try out(w, .{ .@"error" = "this system runs no work concurrently (threads); headrun needs it" });
-        try w.flush();
         return exit_failed;
     }
-    var env_map = try init.environ.createMap(a);
+    const env_map = try a.create(std.process.Environ.Map);
+    env_map.* = try init.environ.createMap(a);
     const args = try init.args.toSlice(a);
-    const home = config.home(a, &env_map) catch "";
-    const ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = a, .home = home, .env_map = &env_map };
-    const code = try dispatch(ctx, args[1..], w);
-    try w.flush();
-    return code;
+    const home = config.home(a, env_map) catch "";
+    const ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = a, .home = home, .env_map = env_map };
+    return entry(ctx, args[1..], w);
 }
 
 fn runIn(home: []const u8, args: []const []const u8, code: *u8) ![]u8 {
@@ -889,4 +905,19 @@ test "run_and_resume_refuse_with_exit_2" {
     std.testing.allocator.free(o);
     l.release();
     try std.testing.expectEqual(store.State.paused, (try s.load(a, "t1")).state);
+}
+
+test "an_error_that_escapes_dispatch_is_one_json_object_with_exit_3" {
+    var h: Home = undefined;
+    try h.init();
+    defer h.deinit();
+    var t: store.Task = .{ .id = "t1", .request = "r", .target = "lab" };
+    try h.db().create(h.arena.allocator(), &t);
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    const ctx: Ctx = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = failing.allocator(), .home = h.path };
+    const code = entry(ctx, &.{"list"}, &aw.writer);
+    try std.testing.expectEqual(exit_failed, code);
+    try expectJson("{\"error\":\"OutOfMemory\"}", aw.written());
 }
