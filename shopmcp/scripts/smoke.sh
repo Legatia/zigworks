@@ -202,6 +202,18 @@ python3 "$T/mcp.py" "$B" || fail=1
 check "the state folder holds the projects, the guides and the writers' lock" '[ "$(ls "$T/state" | tr "\n" " ")" = "guides projects shop.lock " ]'
 check "the file of kit lists 4 offers" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1], encoding=\"utf-8\")); sys.exit(0 if len(d[\"offers\"]) == 4 else 1)" "$T/state/projects/kit.json"'
 
+# a big answer into a shell pipe that reads slowly (Git Bash's pipes are
+# asynchronous handles: a write that has to wait must not crash)
+python3 - "$T/big.jsonl" <<'PY'
+import json, sys
+steps = [{"id": "s%d" % i, "title": "step %d" % i, "do": "d" * 2000, "why": "w" * 1000, "source": "own suggestion", "check": {"kind": "command", "command": "ls", "expect": "ok"}} for i in range(60)]
+save = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "guide_save", "arguments": {"name": "big", "title": "big", "steps": steps}}}
+show = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "guide_show", "arguments": {"name": "big"}}}
+open(sys.argv[1], "w").write(json.dumps(save) + "\n" + json.dumps(show) + "\n")
+PY
+check "serve: a 180 KB answer into a slow pipe arrives whole" '{ "$B" serve <"$T/big.jsonl" 2>"$T/err"; echo $? >"$T/rc"; } | { sleep 1; cat >"$T/big.out"; } && [ "$(cat "$T/rc")" = 0 ] && [ "$(wc -c <"$T/big.out" | tr -d " ")" -gt 180000 ]'
+check "call: a 180 KB answer into a slow pipe arrives whole" '{ "$B" call guide_show "{\"name\":\"big\"}" 2>"$T/err"; echo $? >"$T/rc"; } | { sleep 1; cat >"$T/big.out"; } && [ "$(cat "$T/rc")" = 0 ] && [ "$(wc -c <"$T/big.out" | tr -d " ")" -gt 180000 ]'
+
 if [ $fail = 0 ]; then echo "smoke: all ok ($n checks and the mcp ones)"; else
 	echo "smoke: FAILED"
 	exit 1
