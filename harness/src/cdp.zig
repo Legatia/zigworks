@@ -226,13 +226,32 @@ pub const Inbox = struct {
         var rest = bytes;
         while (std.mem.indexOfScalar(u8, rest, 0)) |end| {
             if (b.partial.items.len > 0) {
-                b.partial.appendSlice(b.gpa, rest[0..end]) catch {};
+                b.addPartial(rest[0..end]);
                 b.keep(io, b.partial.items);
+                // a reply may hold cookies: none left behind
+                std.crypto.secureZero(u8, b.partial.items);
                 b.partial.clearRetainingCapacity();
             } else b.keep(io, rest[0..end]);
             rest = rest[end + 1 ..];
         }
-        b.partial.appendSlice(b.gpa, rest) catch {};
+        b.addPartial(rest);
+    }
+
+    /// `bytes` after the message put together so far; a buffer outgrown is
+    /// zeroed before it is freed.
+    fn addPartial(b: *Inbox, bytes: []const u8) void {
+        if (bytes.len == 0) return;
+        const need = b.partial.items.len + bytes.len;
+        if (need > b.partial.capacity) {
+            const bigger = b.gpa.alloc(u8, @max(need, b.partial.capacity * 2)) catch return;
+            @memcpy(bigger[0..b.partial.items.len], b.partial.items);
+            const len = b.partial.items.len;
+            std.crypto.secureZero(u8, b.partial.allocatedSlice());
+            b.partial.deinit(b.gpa);
+            b.partial = .fromOwnedSlice(bigger);
+            b.partial.items.len = len;
+        }
+        b.partial.appendSliceAssumeCapacity(bytes);
     }
 
     fn keep(b: *Inbox, io: Io, msg: []const u8) void {
@@ -481,6 +500,8 @@ pub const Session = struct {
             const got = f.readStreaming(s.io, &.{&buf}) catch break;
             if (got == 0) break;
             s.inbox.feed(s.io, buf[0..got]);
+            // what was read may be a reply holding cookies
+            std.crypto.secureZero(u8, buf[0..got]);
             s.answerDialogs();
             s.handleTabs();
         }
@@ -570,12 +591,23 @@ pub const Session = struct {
 
     /// A method on the page; returns its `result`.
     pub fn call(s: *Session, arena: Allocator, method: []const u8, params_json: []const u8) !jv.Value {
-        return s.callIn(arena, method, params_json, s.page_session);
+        return s.callWith(arena, method, params_json, s.page_session, false);
+    }
+
+    /// `call` for a reply that holds secrets (Network.getAllCookies): the
+    /// reply as it came is zeroed before it is freed; what it is parsed
+    /// into is `arena`'s (one that zeroes what it frees: spend.ZeroOnFree).
+    pub fn callWiped(s: *Session, arena: Allocator, method: []const u8, params_json: []const u8) !jv.Value {
+        return s.callWith(arena, method, params_json, s.page_session, true);
     }
 
     /// A method on the browser (`sid` null) or a session; returns its
     /// `result`. A reply with `error` is error.Cdp (see lastError).
     pub fn callIn(s: *Session, arena: Allocator, method: []const u8, params_json: []const u8, sid: ?[]const u8) !jv.Value {
+        return s.callWith(arena, method, params_json, sid, false);
+    }
+
+    fn callWith(s: *Session, arena: Allocator, method: []const u8, params_json: []const u8, sid: ?[]const u8, wipe: bool) !jv.Value {
         if (s.stop.load(.acquire)) return error.Stopped;
         if (s.inbox.closed.load(.acquire) or s.closed) return error.BrowserGone;
         const id = s.next_id;
@@ -600,7 +632,10 @@ pub const Session = struct {
         const until = s.waitEnd(s.timeout_ms);
         while (true) {
             if (s.inbox.take(s.io, id)) |reply| {
-                defer s.gpa.free(reply);
+                defer {
+                    if (wipe) std.crypto.secureZero(u8, reply);
+                    s.gpa.free(reply);
+                }
                 const v = jv.parse(arena, reply) orelse return error.Cdp;
                 if (jv.get(v, "error")) |e| {
                     s.setError(jv.str(jv.get(e, "message")) orelse "error");
