@@ -22,6 +22,29 @@ pub const Server = struct {
     io: Io,
     runner: *run.Runner,
     captured: ?*std.ArrayList(u8) = null,
+    /// yield_stop calls whose stop `noteEarly` recorded as they arrived,
+    /// not yet answered (the thread that reads stdin adds them).
+    stops_noted: std.atomic.Value(u32) = .init(0),
+
+    /// A line as it arrives, before the calls ahead of it are answered: a
+    /// yield_stop call has its stop recorded at once, so that a run moving
+    /// money now makes no further move (it reads the record before each).
+    /// The call itself is answered in its turn and withdraws then.
+    pub fn noteEarly(s: *Server, raw: []const u8) void {
+        if (std.mem.indexOf(u8, raw, "yield_stop") == null) return;
+        var buf: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&buf);
+        const v = jv.parse(fba.allocator(), std.mem.trim(u8, raw, " \t\r")) orelse return;
+        if (!eql(jv.str(jv.get(v, "method")) orelse "", "tools/call")) return;
+        if (jv.get(v, "id") == null) return;
+        if (!eql(jv.str(jv.at(v, &.{ "params", "name" })) orelse "", "yield_stop")) return;
+        // (only a call `call` takes: yield_stop has no fields)
+        if (jv.at(v, &.{ "params", "arguments" })) |args| {
+            if (args != .object or args.object.count() > 0) return;
+        }
+        run.noteStop(s.io, s.runner.cfg.log_path, s.runner.now()) catch return;
+        _ = s.stops_noted.fetchAdd(1, .acq_rel);
+    }
 
     pub fn handleLine(s: *Server, raw: []const u8) !void {
         const line = std.mem.trim(u8, raw, " \t\r");
@@ -87,8 +110,23 @@ pub const Server = struct {
             const id = jv.str(jv.get(args, "id")) orelse return .{ .text = "yield_accept needs id: the proposal's id, as yield_run gave it.", .is_error = true };
             return runText(a, r, try run.accept(r, a, id));
         }
-        if (eql(name, "yield_stop")) return stopText(a, r, try run.stop(r, a));
+        if (eql(name, "yield_stop")) {
+            // (its stop recorded as it arrived, by noteEarly: not again)
+            var noted = false;
+            var n = s.stops_noted.load(.acquire);
+            while (n > 0) : (n = s.stops_noted.load(.acquire)) {
+                if (s.stops_noted.cmpxchgWeak(n, n - 1, .acq_rel, .acquire) == null) {
+                    noted = true;
+                    break;
+                }
+            }
+            return stopText(a, r, try run.stopNoted(r, a, noted));
+        }
         if (eql(name, "yield_start")) {
+            // a yield_stop sent after this call was recorded as it arrived:
+            // the owner's last word is the stop
+            if (s.stops_noted.load(.acquire) > 0)
+                return .{ .text = "Not started: a yield_stop sent after this yield_start is waiting its turn, and the stop stands. yield_start again once that stop is answered.", .is_error = true };
             const was = try run.start(r, a);
             return .{ .text = if (was) "Started: the next yield_run plans again." else "yieldmcp wasn't stopped; runs plan as before." };
         }
@@ -115,12 +153,47 @@ pub const Server = struct {
     }
 };
 
+/// What the thread that reads stdin shares with the one that answers.
+const Inbox = struct {
+    slots: [64][]u8 = undefined,
+    q: Io.Queue([]u8) = undefined,
+    buf: [1 << 20]u8 = undefined,
+    in: Io.File.Reader = undefined,
+};
+
+/// Serves MCP on stdin and stdout. One thread reads the lines and notes
+/// a yield_stop as it comes (`noteEarly`); this one answers them in turn.
 pub fn serve(gpa: Allocator, io: Io, runner: *run.Runner) !void {
-    var s: Server = .{ .gpa = gpa, .io = io, .runner = runner };
-    const buf = try gpa.alloc(u8, 1 << 20);
-    defer gpa.free(buf);
-    var r = Io.File.stdin().reader(io, buf);
-    while (r.interface.takeDelimiter('\n') catch return) |l| try s.handleLine(l);
+    // (on the heap and never freed on an error: the reading thread may
+    // still be waiting on stdin when this returns)
+    const s = try std.heap.page_allocator.create(Server);
+    s.* = .{ .gpa = gpa, .io = io, .runner = runner };
+    const box = try std.heap.page_allocator.create(Inbox);
+    box.* = .{};
+    box.q = .init(&box.slots);
+    box.in = Io.File.stdin().reader(io, &box.buf);
+    const th = try std.Thread.spawn(.{}, readLines, .{ s, &box.q, &box.in.interface });
+    while (box.q.getOneUncancelable(io)) |l| {
+        defer std.heap.page_allocator.free(l);
+        try s.handleLine(l);
+    } else |_| {}
+    th.join();
+    std.heap.page_allocator.destroy(box);
+    std.heap.page_allocator.destroy(s);
+}
+
+/// The reading thread: each line to `q`, a yield_stop noted first; `q`
+/// closed at the end of the input.
+fn readLines(s: *Server, q: *Io.Queue([]u8), in: *Io.Reader) void {
+    defer q.close(s.io);
+    while (in.takeDelimiter('\n') catch return) |l| {
+        const copy = std.heap.page_allocator.dupe(u8, l) catch return;
+        s.noteEarly(copy);
+        q.putOneUncancelable(s.io, copy) catch {
+            std.heap.page_allocator.free(copy);
+            return;
+        };
+    }
 }
 
 fn eql(x: []const u8, y: []const u8) bool {
@@ -574,4 +647,77 @@ test "status_products_plan_and_a_proposal_over_mcp" {
     try expectIn((try t.call("yield_start", "{}")).text, "Started");
     // nothing the server said holds the key
     try run.expectNoKey(t.fx.arena.allocator(), try t.fx.recordText());
+}
+
+test "a_yield_stop_that_arrives_during_a_run_ends_it_before_its_next_move" {
+    var t: T = undefined;
+    try t.init("goal = higher_yield\nautonomous = yes\nmax_share = 50%");
+    defer t.deinit();
+    try tt.expect(t.fx.sm.change("usdc-prime", .{ .apy = 0.06 }));
+    // the stop arrives on stdin while the run signs its first move: the
+    // reading thread notes it then, as here
+    const Hook = struct {
+        fn f(ctx: *anyopaque) void {
+            const srv: *Server = @ptrCast(@alignCast(ctx));
+            srv.noteEarly("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"yield_stop\",\"arguments\":{}}}");
+        }
+    };
+    t.fx.ts.on_first = .{ .ctx = &t.s, .f = Hook.f };
+    const ran = try t.call("yield_run", "{}");
+    try expectIn(ran.text, "yield_stop was called during the run");
+    try tt.expectEqual(@as(u32, 1), t.fx.ts.asked);
+    try tt.expectEqual(@as(u32, 1), t.s.stops_noted.load(.acquire));
+    // then the stop's call, in its turn: it withdraws, and records no second stop
+    const sp = try t.call("yield_stop", "{}");
+    try expectIn(sp.text, "Stopped: everything is back in the wallet");
+    try tt.expectEqual(@as(u32, 0), t.s.stops_noted.load(.acquire));
+    try tt.expectEqual(@as(u64, 0), t.fx.sm.holds(t.fx.wallet(), "usdc-main"));
+    try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try t.fx.recordText(), "\"event\":\"stop\""));
+}
+
+test "a_yield_start_ahead_of_a_stop_noted_early_never_undoes_that_stop" {
+    var t: T = undefined;
+    try t.init("goal = higher_yield\nautonomous = yes\nmax_share = 50%");
+    defer t.deinit();
+    try tt.expect(t.fx.sm.change("usdc-prime", .{ .apy = 0.06 }));
+    // the owner sent yield_start and then yield_stop; the reading thread
+    // notes the stop as it arrives, before the start is answered
+    t.s.noteEarly("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"yield_stop\",\"arguments\":{}}}");
+    const st = try t.call("yield_start", "{}");
+    try tt.expect(st.err);
+    try expectIn(st.text, "Not started: a yield_stop sent after this yield_start is waiting its turn");
+    _ = try t.call("yield_stop", "{}");
+    // the stop is the last word: the next run plans nothing and moves nothing
+    try expectIn((try t.call("yield_run", "{}")).text, "Stopped: yield_stop is in force");
+    try tt.expectEqual(@as(u32, 0), t.fx.ts.asked);
+    try tt.expectEqual(@as(usize, 0), std.mem.count(u8, try t.fx.recordText(), "\"event\":\"start\""));
+}
+
+test "the_reading_thread_passes_every_line_on_in_order_and_notes_only_a_real_stop" {
+    var t: T = undefined;
+    try t.init("goal = lower_risk");
+    defer t.deinit();
+    const input =
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"yield_status","arguments":{"why":"yield_stop"}}}
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"yield_stop","arguments":{"x":1}}}
+        \\{"jsonrpc":"2.0","method":"tools/call","params":{"name":"yield_stop"}}
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"yield_stop"}}
+        \\
+    ;
+    var in: Io.Reader = .fixed(input);
+    var slots: [8][]u8 = undefined;
+    var q: Io.Queue([]u8) = .init(&slots);
+    const th = try std.Thread.spawn(.{}, readLines, .{ &t.s, &q, &in });
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, input, '\n');
+    while (q.getOneUncancelable(tt.io)) |l| {
+        defer std.heap.page_allocator.free(l);
+        try tt.expectEqualStrings(it.next().?, l);
+        n += 1;
+    } else |_| {}
+    th.join();
+    try tt.expectEqual(@as(usize, 4), n);
+    // a stop with fields its call refuses, and a notification, aren't noted
+    try tt.expectEqual(@as(u32, 1), t.s.stops_noted.load(.acquire));
+    try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try t.fx.recordText(), "\"event\":\"stop\""));
 }

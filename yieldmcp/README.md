@@ -152,15 +152,18 @@ of it. For each move, in order:
    to 4 again, with its own rules and RPC, and signs only when they pass;
    yieldmcp checks that what comes back is the transaction it asked
    about, signed by the wallet;
-6. records it as signed, sends it, and polls until it is confirmed (90
-   seconds). One not confirmed by then, or whose send failed with no
-   status from the node, is never asked for again: it may still land
-   until its blockhash expires, and a second one could move the same
-   money twice. The run stops there, and no run, accept or stop moves
-   anything until five minutes after it was signed; the next reads the
-   wallet as it is then, with that transaction or without it. A process
-   that dies while sending leaves the signed line, and that holds the
-   next run the same way.
+6. records it as signed, sends it, and polls until it is confirmed, for
+   90 seconds by the clock however slow the node is to answer. One not
+   confirmed by then, or whose send failed with no status from the
+   node, is never asked for again: it may still land until its
+   blockhash expires, and a second one could move the same money twice.
+   The run stops there, and no run, accept or stop moves anything until
+   five minutes after it was signed; the next reads the wallet as it is
+   then, with that transaction or without it. A process that dies while
+   sending leaves the signed line, and that holds the next run the same
+   way. One the node's preflight check refused (JSON-RPC -32002,
+   "Transaction simulation failed") was never passed on: it holds
+   nothing and isn't one of the day's moves.
 
 Steps 2 to 4 are one function, `txcheck` in keygate's wallet module
 (`keygate/src/wallet/`), which yieldmcp imports through a path
@@ -175,7 +178,12 @@ A run that moves, an accept and a stop hold a lock beside the record
 (`<log>.lock`) while they move, so that two never move at once: a run
 or an accept that finds it held does nothing and says so, and a stop
 waits for it. A stop recorded while a run moves ends that run before
-its next move.
+its next move: before each, the run reads what was added to the record
+since it read it. Over MCP a yield_stop is recorded as soon as it
+arrives on stdin, even while a run is being answered; its withdrawals
+come when that run has ended. A yield_start sent before it and answered
+after it is refused (the stop came last), and the stop's own call
+records the stop again if anything undid it.
 
 ## The tools
 
@@ -231,7 +239,8 @@ left out, the notes; a proposal's id, an acceptance, or a stop),
 refused to sign) or `check_passed`, `simulated`, `signed` (the
 signature, just before the send), `sent`, `confirmed` or `failed`,
 `stop`, `start`. The day's transactions are counted from `signed` and
-`sent` (once per signature), the oracle streaks from
+`sent` (once per signature, and not one the node's preflight check
+refused), the oracle streaks from
 `kamino_refused`, the stop from `stop` and `start`. A line yieldmcp
 didn't write stops every run until it is mended. No event has a place
 for the key; only the wallet's public address appears.

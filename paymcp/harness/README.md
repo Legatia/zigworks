@@ -81,7 +81,10 @@ The Money page: http://127.0.0.1:8744/  (no gate here: this is for looking at th
   in its rules.
 - **The page** (`[app:money]`) may read, and may write your decision:
   the buttons are pressed by you. Take the `billing_decide` line out and
-  each decision is asked once more in the bar above the page.
+  each decision is asked once more in the bar above the page. With
+  `whitelist = yes` in the pay file, the page's payment-run check also
+  sends each supplier's tax number and bank account to Poland's list of
+  VAT payers unasked; take the `payrun_check` line out to be asked.
 - **The agent in the chat** has no rule here: when you ask it about your
   billing, harness asks you before the first call, as for any MCP tool.
 - **The daily readings** of the books and of the bills

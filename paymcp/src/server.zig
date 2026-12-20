@@ -495,7 +495,7 @@ fn booksTool(a: Allocator, o: *std.ArrayList(u8), read_only: []const u8, comma: 
 /// Not declared as only reading: asking AWS costs money, and the
 /// findings go into paymcp's record.
 fn billsTool(a: Allocator, o: *std.ArrayList(u8), comma: bool) !void {
-    try o.print(a, "{s}{{\"name\":\"bills_watch\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"fresh\":{{\"type\":\"boolean\"}}}}}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}}}", .{ if (comma) "," else "", std.json.fmt("The bill watch: what cloud services and AI models cost on each of the last days, as the providers the pay file names report it (Anthropic, OpenAI, AWS), and what moved by fixed rules: a day far above the usual for its weekday, a line (a model, a service) whose week cost twice the week before, a month on its way past the budget. Each with its rows, what to look at, and its key in brackets for billing_decide. At the providers it only reads what was spent: no limit is lowered, no key withdrawn, nothing stopped. IT CAN COST MONEY: AWS charges USD 0.01 for each request to its cost report. So a reading of AWS is kept on this computer and serves the calls of the next 6 hours, with the same AWS key (where the pay file keeps a record; without one, every call asks AWS); `fresh` true asks AWS again and pays again, only when a person asks for it. It writes what it finds into paymcp's record on this computer.", .{}) });
+    try o.print(a, "{s}{{\"name\":\"bills_watch\",\"description\":{f},\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"fresh\":{{\"type\":\"boolean\"}}}}}},\"annotations\":{{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}}}", .{ if (comma) "," else "", std.json.fmt("The bill watch: what cloud services and AI models cost on each of the last days, as the providers the pay file names report it (Anthropic, OpenAI, AWS), and what moved by fixed rules: a day far above the usual for its weekday, a line (a model, a service) whose week cost twice the week before, a month on its way past the budget. Each with its rows, what to look at, and its key in brackets for billing_decide. At the providers it only reads what was spent: no limit is lowered, no key withdrawn, nothing stopped. IT CAN COST MONEY: AWS charges USD 0.01 for each request to its cost report, one for each page of it. So a reading of AWS is kept on this computer and serves the calls of the next 6 hours, with the same AWS key (where the pay file keeps a record; without one, every call asks AWS); `fresh` true asks AWS again and pays again, only when a person asks for it. It writes what it finds into paymcp's record on this computer.", .{}) });
 }
 
 /// `asks_tax_list`: the pay file says `whitelist = yes`, and the check
@@ -960,7 +960,7 @@ test "the_bill_watch_through_the_tool" {
     const got = try fx.call("bills_watch", "{}");
     try tt.expect(!got.err);
     // two pages at Anthropic and at AWS, one at OpenAI
-    try expectIn(got.text, "Bill watch, read 2026-11-23: Anthropic, OpenAI and AWS, the 35 days from 2026-10-19. Nothing was changed: paymcp only read what was spent (5 requests).");
+    try expectIn(got.text, "Bill watch, read 2026-11-23: Anthropic, OpenAI and AWS, the 35 days from 2026-10-19. Nothing was changed: paymcp only read what was spent (5 requests; 2 of them to AWS, at USD 0.01 each).");
     try expectIn(got.text, "Anthropic: 534.18 USD in those days, 362.51 USD of it in 2026-11.");
     try expectIn(got.text, "2026-11 so far: 1263.11 USD. The last 7 days cost 97.84 USD a day; at that rate the month ends at 2045.80 USD (budget: 1500.00 USD).");
     try expectIn(got.text, "4 things to look at.");
@@ -982,12 +982,12 @@ test "the_bill_watch_through_the_tool" {
     try expectIn(next.text, "1 dismissed as intended is not listed.");
     // AWS charges for each request: the day's later calls take its lines from the reading kept, and find the same
     try expectIn(next.text, "Bill watch, read 2026-11-23: Anthropic, OpenAI and AWS, the 35 days from 2026-10-19. Nothing was changed: paymcp only read what was spent (3 requests).");
-    try expectIn(next.text, "AWS: as read earlier today, in the last 6 hours, with the same key, and kept on this computer. AWS charges USD 0.01 for each request, so a reading serves 6 hours (AWS fills in the last day for a while); fresh asks it again.\n");
+    try expectIn(next.text, "AWS: as read earlier today, in the last 6 hours, with the same key, and kept on this computer. AWS charges USD 0.01 for each request, one for each page of its report, so a reading serves 6 hours (AWS fills in the last day for a while); fresh asks it again.\n");
     try expectIn(next.text, "Amazon Elastic Compute Cloud - Compute at AWS cost 420.00 USD in the last 7 days and 140.00 USD in the 7 before.");
     try expectIn(next.text, "2026-11 so far: 1263.11 USD.");
     try expectNotIn(got.text, "as read earlier today");
     // asked for, AWS is asked again; the next day it is asked again by itself, and other days read are no reading of these
-    try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "(5 requests)");
+    try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
     try expectIn((try fx.call("bills_watch", "{\"fresh\":false}")).text, "(3 requests)");
     fx.cfg.bills.days = 28;
     try expectNotIn((try fx.call("bills_watch", "{}")).text, "as read earlier today");
@@ -1027,12 +1027,12 @@ test "the_bill_watch_through_the_tool" {
     // a kept file that isn't a reading is not used
     const kept_path = try bills_cmd.keptPath(a, &fx.cfg);
     try std.Io.Dir.cwd().writeFile(tt.io, .{ .sub_path = kept_path, .data = "{\"read_on\":1795392000,\"first\":1792368000,\"aws\":[{\"day\":1795305600,\"line\":\"x\",\"amount\":\"a lot\",\"currency\":\"usd\"}]}" });
-    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests)");
+    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
     // with no record kept there is nowhere to keep the day's reading, and every call asks
     const with_record = fx.cfg.record_path;
     fx.cfg.record_path = "";
-    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests)");
-    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests)");
+    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
+    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
     fx.cfg.record_path = with_record;
     try expectIn((try fx.call("bills_watch", "{\"again\":true}")).text, "bills_watch has no field again");
     // the tool is not declared as only reading: it can cost money
@@ -1177,4 +1177,65 @@ test "the_books_read_for_the_payment_run_check" {
     const third = try fx.call("payrun_books", "{}");
     try expectIn(third.text, "2 things to look at before paying.");
     try expectIn(third.text, "1 dismissed as intended is not listed.");
+}
+
+test "a_cost_report_longer_than_paymcp_reads_is_said_left_out_and_never_kept" {
+    var fx: Fx = .{ .arena = undefined };
+    try fx.init(false, .{ .key = "rk_test_sim", .now = day0, .cloud_key = "admin_sim" });
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{fx.sm.port});
+    fx.cfg.record_path = try std.fs.path.join(a, &.{ try fx.dir.dir.realPathFileAlloc(tt.io, ".", a), "pay.record.jsonl" });
+    fx.cfg.bills_on = true;
+    fx.cfg.bills.budget = 150_000;
+    fx.cfg.anthropic_url = url;
+    fx.cfg.openai_url = url;
+    fx.cfg.aws_url = url;
+    fx.s.cloud_wait_ms = 0;
+    fx.s.cloud_keys = .{ .anthropic = "admin_sim", .openai = "admin_sim", .aws_id = "AKIASIMSIMSIMSIMSIM0", .aws_secret = "admin_sim" };
+    _ = try fx.rpc("tools/list", "{}");
+    const kept_path = try bills_cmd.keptPath(a, &fx.cfg);
+
+    // AWS answers a day a page: 35 days are 35 pages, and paymcp asks for 20
+    fx.sm.cloud_day_pages = "aws";
+    const got = try fx.call("bills_watch", "{}");
+    try tt.expect(!got.err);
+    try expectIn(got.text, "AWS was read only in part: its report ran past 20 pages, the most paymcp asks for. What it gave is left out, since figures without the last days would mislead, and nothing is kept for the day, so each reading asks AWS again, at USD 0.01 a page; a shorter days in [bills] reads it whole.\n");
+    try expectIn(got.text, "(23 requests; 20 of them to AWS, at USD 0.01 each)");
+    try expectIn(got.text, "Bill watch, read 2026-11-23: Anthropic and OpenAI, the 35 days from 2026-10-19.");
+    try expectNotIn(got.text, "Amazon Elastic Compute Cloud");
+    // the month's line says what it is without
+    try expectIn(got.text, "2026-11 so far, without AWS: ");
+    try expectIn(got.text, " AWS isn't in these figures, so the month may cost more.\n");
+    try tt.expectError(error.FileNotFound, std.Io.Dir.cwd().access(tt.io, kept_path, .{}));
+    try expectNotIn((try fx.call("bills_watch", "{}")).text, "as read earlier today");
+
+    // a whole reading is kept; one in part asked for afresh leaves it as it was
+    fx.sm.cloud_day_pages = "";
+    const whole_text = (try fx.call("bills_watch", "{}")).text;
+    try expectIn(whole_text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
+    try expectNotIn(whole_text, "without");
+    const whole = try std.Io.Dir.cwd().readFileAlloc(tt.io, kept_path, a, .limited(1 << 20));
+    fx.sm.cloud_day_pages = "aws";
+    try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "AWS was read only in part");
+    try tt.expectEqualStrings(whole, try std.Io.Dir.cwd().readFileAlloc(tt.io, kept_path, a, .limited(1 << 20)));
+    try expectIn((try fx.call("bills_watch", "{}")).text, "as read earlier today");
+
+    // Anthropic and OpenAI the same way
+    fx.sm.cloud_day_pages = "anthropic";
+    const an = try fx.call("bills_watch", "{\"fresh\":true}");
+    try expectIn(an.text, "Anthropic was read only in part: its report ran past 20 pages, the most paymcp asks for. What it gave is left out, since figures without the last days would mislead; a shorter days in [bills] reads it whole.\n");
+    // (no line of its figures; the month's line names it as left out)
+    try expectNotIn(an.text, "\nAnthropic: ");
+    try expectIn(an.text, "so far, without Anthropic: ");
+    fx.sm.cloud_day_pages = "openai";
+    try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "OpenAI was read only in part");
+
+    // a page that says there is more and gives no next page: read in part too
+    for ([_][]const u8{ "anthropic!", "openai!" }, [_][]const u8{ "Anthropic", "OpenAI" }) |pages, who| {
+        fx.sm.cloud_day_pages = pages;
+        const nn = try fx.call("bills_watch", "{\"fresh\":true}");
+        try expectIn(nn.text, try std.fmt.allocPrint(a, "{s} was read only in part: its report said there was more and gave no next page. What it gave is left out, since figures without the last days would mislead.\n", .{who}));
+        try expectIn(nn.text, try std.fmt.allocPrint(a, "so far, without {s}: ", .{who}));
+    }
 }

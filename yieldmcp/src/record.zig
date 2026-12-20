@@ -17,7 +17,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const jv = @import("wallet").jv;
 const alloc = @import("alloc.zig");
 
 pub const Kind = enum {
@@ -115,6 +114,8 @@ pub const Book = struct {
     unsettled_sig: []const u8 = "",
     /// The file as it was read.
     raw: []const u8 = "",
+    /// Its length: `stopSince` reads what was added after it.
+    size: u64 = 0,
 };
 
 pub const Diag = struct { line: usize = 0 };
@@ -153,36 +154,69 @@ const Streaks = struct {
     }
 };
 
+/// The fields of a line the book reads; a plan's moves and ranked
+/// products are skipped over unread.
+const Fields = struct {
+    at: i64,
+    event: []const u8,
+    product: ?[]const u8 = null,
+    signature: ?[]const u8 = null,
+    code: ?[]const u8 = null,
+    text: ?[]const u8 = null,
+};
+
+/// One line read in `scratch`; null when it isn't one of yieldmcp's.
+fn fieldsOf(scratch: Allocator, l: []const u8) ?struct { f: Fields, kind: Kind } {
+    const f = std.json.parseFromSliceLeaky(Fields, scratch, l, .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed }) catch return null;
+    const kind = std.meta.stringToEnum(Kind, f.event) orelse return null;
+    return .{ .f = f, .kind = kind };
+}
+
+/// The text a "failed" line has when the node refused the transaction in
+/// its preflight check (JSON-RPC -32002, "Transaction simulation failed",
+/// sent with skipPreflight false): the node never passed it on, so it
+/// never lands. That alone settles a signed transaction and takes it out
+/// of the day's moves.
+pub const preflight_refused = "not sent: the node's preflight check refused it";
+
 /// The record read back as of `now_s`. A line that isn't one of
 /// yieldmcp's stops it with the line's number: the day's moves are never
-/// guessed at.
+/// guessed at. Each line is read in a scratch arena of its own; only what
+/// the book keeps is copied to `a`, so reading a year's record costs about
+/// its own size, never ten times it.
 pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
-    var b: Book = .{ .raw = text };
+    var b: Book = .{ .raw = text, .size = text.len };
     var st: Streaks = .{ .a = a };
+    var scratch_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer scratch_state.deinit();
+    // the names kept, each once
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    const keep = struct {
+        fn f(al: Allocator, set: *std.StringHashMapUnmanaged(void), s: []const u8) ![]const u8 {
+            const gop = try set.getOrPut(al, s);
+            if (!gop.found_existing) gop.key_ptr.* = try al.dupe(u8, s);
+            return gop.key_ptr.*;
+        }
+    }.f;
     // transactions signed or sent, by signature, until confirmed or failed
-    // on the chain; and those counted among the day's moves
+    // on the chain; and, of those near today, whether one was counted
+    // among the day's moves (a signed and a sent line are one move)
     var open: std.StringArrayHashMapUnmanaged(i64) = .empty;
-    var counted: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var counted: std.StringArrayHashMapUnmanaged(bool) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (it.next()) |raw| {
         n += 1;
         const l = std.mem.trim(u8, raw, " \t\r");
         if (l.len == 0) continue;
-        const v = jv.parse(a, l) orelse {
+        _ = scratch_state.reset(.retain_capacity);
+        const got = fieldsOf(scratch_state.allocator(), l) orelse {
             diag.line = n;
             return error.BadRecord;
         };
-        const at = jv.int(jv.get(v, "at")) orelse {
-            diag.line = n;
-            return error.BadRecord;
-        };
-        const kind = std.meta.stringToEnum(Kind, jv.str(jv.get(v, "event")) orelse "") orelse {
-            diag.line = n;
-            return error.BadRecord;
-        };
-        const product = jv.str(jv.get(v, "product")) orelse "";
-        switch (kind) {
+        const at = got.f.at;
+        const product = got.f.product orelse "";
+        switch (got.kind) {
             .plan => {
                 if (b.runs > 0) try st.close();
                 b.runs += 1;
@@ -192,25 +226,48 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
             // that dies sending leaves it alone, and the transaction may
             // have gone all the same)
             .signed, .sent => {
-                const sig = jv.str(jv.get(v, "signature")) orelse "";
-                const again = sig.len > 0 and (try counted.getOrPut(a, sig)).found_existing;
-                if (!again and day(at) == day(now_s)) b.moves_today += 1;
-                // (held from its latest line)
-                if (sig.len > 0) try open.put(a, sig, at);
+                const sig = got.f.signature orelse "";
+                const today = day(at) == day(now_s);
+                if (sig.len == 0) {
+                    if (today) b.moves_today += 1;
+                } else {
+                    // (only signatures of today and yesterday are kept for
+                    // this: a move's lines are seconds apart)
+                    const again = if (day(at) + 1 >= day(now_s)) blk: {
+                        const gop = try counted.getOrPut(a, try keep(a, &names, sig));
+                        if (gop.found_existing) break :blk true;
+                        gop.value_ptr.* = today;
+                        break :blk false;
+                    } else false;
+                    if (!again and today) b.moves_today += 1;
+                    // (held from its latest line)
+                    try open.put(a, try keep(a, &names, sig), at);
+                }
             },
-            .confirmed => if (jv.str(jv.get(v, "signature"))) |sig| {
+            .confirmed => if (got.f.signature) |sig| {
                 _ = open.swapRemove(sig);
             },
-            .failed => if (jv.str(jv.get(v, "signature"))) |sig| {
-                // (only a failure on the chain settles it: "not confirmed" doesn't)
-                if (std.mem.startsWith(u8, jv.str(jv.get(v, "text")) orelse "", "failed on the chain")) _ = open.swapRemove(sig);
+            .failed => if (got.f.signature) |sig| {
+                const why = got.f.text orelse "";
+                // (only a failure on the chain settles it: "not confirmed"
+                // doesn't; nor does "not sent", unless the node's preflight
+                // check refused it and so never passed it on)
+                if (std.mem.startsWith(u8, why, "failed on the chain")) _ = open.swapRemove(sig);
+                if (std.mem.startsWith(u8, why, preflight_refused)) {
+                    _ = open.swapRemove(sig);
+                    // (the same transaction signed again later, as the next
+                    // run may make it, is a move of its own)
+                    if (counted.fetchSwapRemove(sig)) |kv| if (kv.value) {
+                        b.moves_today -|= 1;
+                    };
+                }
             },
             .stop => b.stopped = true,
             .start => b.stopped = false,
-            .kamino_refused => if (std.mem.startsWith(u8, jv.str(jv.get(v, "code")) orelse "", "ORACLE_") and product.len > 0) {
-                try st.refused.put(a, product, {});
+            .kamino_refused => if (std.mem.startsWith(u8, got.f.code orelse "", "ORACLE_") and product.len > 0) {
+                try st.refused.put(a, try keep(a, &names, product), {});
             },
-            .built => if (product.len > 0) try st.built.put(a, product, {}),
+            .built => if (product.len > 0) try st.built.put(a, try keep(a, &names, product), {}),
             else => {},
         }
     }
@@ -227,11 +284,51 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
 
 /// The record at `path`; an empty one when the file isn't there yet.
 pub fn load(a: Allocator, io: Io, path: []const u8, now_s: i64, diag: *Diag) !Book {
-    const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(256 << 20)) catch |e| switch (e) {
+    // under a shared lock, as `stopSince`: a line `append` is adding (the
+    // reading thread notes a stop at any time) is never read half written
+    const f = Io.Dir.cwd().openFile(io, path, .{ .lock = .shared }) catch |e| switch (e) {
         error.FileNotFound => return .{},
         else => return e,
     };
+    defer f.close(io);
+    const size = try f.length(io);
+    if (size > 256 << 20) return error.FileTooBig;
+    const text = try a.alloc(u8, @intCast(size));
+    if (try f.readPositionalAll(io, text, 0) != text.len) return error.BadRecord;
     return parse(a, text, now_s, diag);
+}
+
+/// Whether the owner's stop (or a start after it) was added to the record
+/// after its first `from` bytes, and the record's length now: a run checks
+/// it before each move without reading the whole record again. A line it
+/// can't read fails it, as `parse` would.
+pub fn stopSince(io: Io, path: []const u8, from: u64, was: bool) !struct { stopped: bool, size: u64 } {
+    const f = try Io.Dir.cwd().openFile(io, path, .{ .lock = .shared });
+    defer f.close(io);
+    const size = try f.length(io);
+    if (size < from) return error.BadRecord;
+    if (size == from) return .{ .stopped = was, .size = size };
+    if (size - from > 64 << 20) return error.BadRecord;
+    var scratch_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer scratch_state.deinit();
+    const scratch = scratch_state.allocator();
+    const added = try scratch.alloc(u8, @intCast(size - from));
+    if (try f.readPositionalAll(io, added, from) != added.len) return error.BadRecord;
+    var stopped = was;
+    var it = std.mem.splitScalar(u8, added, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trim(u8, raw, " \t\r");
+        if (l.len == 0) continue;
+        // (only a line that names a stop or a start is read whole)
+        if (std.mem.indexOf(u8, l, "stop") == null and std.mem.indexOf(u8, l, "start") == null) continue;
+        const got = fieldsOf(scratch, l) orelse return error.BadRecord;
+        switch (got.kind) {
+            .stop => stopped = true,
+            .start => stopped = false,
+            else => {},
+        }
+    }
+    return .{ .stopped = stopped, .size = size };
 }
 
 /// Adds `lines` (each ending in a newline) at the end of the file, under
@@ -481,4 +578,166 @@ test "a_record_of_a_run_never_holds_the_key" {
     while (i + 24 <= hex.len) : (i += 2) try t.expect(std.mem.indexOf(u8, rec.items, hex[i .. i + 24]) == null);
     // the public address is there, as it should be
     try t.expect(std.mem.indexOf(u8, rec.items, wallet) != null);
+}
+
+/// The bytes a test's allocations held at most.
+const Counting = struct {
+    child: Allocator,
+    now: usize = 0,
+    peak: usize = 0,
+    fn allocator(c: *Counting) Allocator {
+        return .{ .ptr = c, .vtable = &.{ .alloc = al, .resize = rs, .remap = rm, .free = fr } };
+    }
+    fn al(p: *anyopaque, n: usize, al_: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const c: *Counting = @ptrCast(@alignCast(p));
+        const r = c.child.rawAlloc(n, al_, ra) orelse return null;
+        c.now += n;
+        c.peak = @max(c.peak, c.now);
+        return r;
+    }
+    fn rs(p: *anyopaque, m: []u8, al_: std.mem.Alignment, n: usize, ra: usize) bool {
+        const c: *Counting = @ptrCast(@alignCast(p));
+        if (!c.child.rawResize(m, al_, n, ra)) return false;
+        c.now = c.now - m.len + n;
+        c.peak = @max(c.peak, c.now);
+        return true;
+    }
+    fn rm(p: *anyopaque, m: []u8, al_: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
+        const c: *Counting = @ptrCast(@alignCast(p));
+        const r = c.child.rawRemap(m, al_, n, ra) orelse return null;
+        c.now = c.now - m.len + n;
+        c.peak = @max(c.peak, c.now);
+        return r;
+    }
+    fn fr(p: *anyopaque, m: []u8, al_: std.mem.Alignment, ra: usize) void {
+        const c: *Counting = @ptrCast(@alignCast(p));
+        c.child.rawFree(m, al_, ra);
+        c.now -= m.len;
+    }
+};
+
+test "reading_a_long_record_costs_about_its_size_in_memory" {
+    // a month of hourly runs, each plan line ranking eight products, and a
+    // move every third run with its seven lines
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(t.allocator);
+    const start_at: i64 = 1_765_000_000;
+    var sig_n: u32 = 0;
+    for (0..30 * 24) |h| {
+        const at = start_at + @as(i64, @intCast(h)) * 3600;
+        try text.print(t.allocator, "{{\"at\":{d},\"event\":\"plan\",\"goal\":\"higher_yield\",\"moves\":[],\"deferred\":[],\"ranked\":[", .{at});
+        for (0..8) |k| {
+            if (k > 0) try text.append(t.allocator, ',');
+            try text.print(t.allocator, "{{\"product\":\"Prod{d}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"market\":\"Mkt{d}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"mint\":\"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v\",\"kind\":\"reserve\",\"name\":\"USDC product {d}\",\"apy\":0.0{d}1234,\"apy_7d\":0.0{d}5678,\"tvl_usd\":12345678,\"utilization\":0.{d}5,\"score\":0.{d}25}}", .{ k, k, k, k + 1, k + 1, k, k });
+        }
+        try text.appendSlice(t.allocator, "],\"left_out\":[],\"notes\":[\"Kamino's numbers as read at the run\"],\"limits\":\"goal=higher_yield\"}\n");
+        if (h % 3 == 0) {
+            sig_n += 1;
+            for ([_][]const u8{ "move_asked", "built", "check_passed", "simulated", "signed", "sent", "confirmed" }) |ev|
+                try text.print(t.allocator, "{{\"at\":{d},\"event\":\"{s}\",\"product\":\"Prod1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"signature\":\"Sig{d}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"text\":\"1180 bytes, 9 instructions, 1 lookup tables\"}}\n", .{ at + 1, ev, sig_n });
+        }
+    }
+    var cnt: Counting = .{ .child = std.heap.page_allocator };
+    var arena: std.heap.ArenaAllocator = .init(cnt.allocator());
+    defer arena.deinit();
+    var d: Diag = .{};
+    const b = try parse(arena.allocator(), text.items, start_at + 30 * 86_400, &d);
+    try t.expectEqual(@as(u32, 30 * 24), b.runs);
+    // the arena's own heap (the record itself is the caller's): a small
+    // part of the record's size, where reading every line whole held ten
+    // times it
+    try t.expect(cnt.peak < text.items.len / 2);
+}
+
+test "a_transaction_the_nodes_preflight_refused_is_settled_and_not_one_of_the_days_moves" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const day0: i64 = 1_797_033_600;
+    var text: std.ArrayList(u8) = .empty;
+    var d: Diag = .{};
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 1, .event = .signed, .signature = "S1" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 2, .event = .failed, .signature = "S1", .text = "not sent: the node's preflight check refused it (the RPC node refused: Transaction simulation failed: Blockhash not found)" }));
+    var b = try parse(a, text.items, day0 + 10, &d);
+    try t.expect(b.unsettled_at == null);
+    try t.expectEqual(@as(u32, 0), b.moves_today);
+    // any other "not sent" holds it, and it stays one of the day's moves
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 3, .event = .signed, .signature = "S2" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 4, .event = .failed, .signature = "S2", .text = "not sent: the RPC node refused: Node is behind by 42 slots" }));
+    b = try parse(a, text.items, day0 + 10, &d);
+    try t.expectEqualStrings("S2", b.unsettled_sig);
+    try t.expectEqual(@as(u32, 1), b.moves_today);
+    // the refused transaction signed again and sent (the same blockhash
+    // makes the same signature) is a move
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 5, .event = .signed, .signature = "S1" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 6, .event = .sent, .signature = "S1" }));
+    try text.appendSlice(a, try line(a, .{ .at = day0 + 7, .event = .confirmed, .signature = "S1" }));
+    b = try parse(a, text.items, day0 + 10, &d);
+    try t.expectEqual(@as(u32, 2), b.moves_today);
+}
+
+test "a_reading_waits_for_a_line_being_added_and_never_sees_half_of_it" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const path = try std.fs.path.join(a, &.{ dir, "yield.jsonl" });
+    try append(t.io, path, try line(a, .{ .at = 1, .event = .start }));
+    // a writer holds the record (as `append` does) and has written half a stop
+    const stop_line = try line(a, .{ .at = 2, .event = .stop });
+    const f = try Io.Dir.cwd().createFile(t.io, path, .{ .truncate = false, .read = true, .lock = .exclusive });
+    const end = try f.length(t.io);
+    const half = stop_line.len / 2;
+    try f.writePositionalAll(t.io, stop_line[0..half], end);
+    const Reader = struct {
+        path: []const u8,
+        stopped: bool = false,
+        failed: ?anyerror = null,
+        fn go(r: *@This()) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            var d: Diag = .{};
+            const b = load(ar.allocator(), t.io, r.path, 2, &d) catch |e| {
+                r.failed = e;
+                return;
+            };
+            r.stopped = b.stopped;
+        }
+    };
+    var rd: Reader = .{ .path = path };
+    const th = try std.Thread.spawn(.{}, Reader.go, .{&rd});
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try f.writePositionalAll(t.io, stop_line[half..], end + half);
+    try f.sync(t.io);
+    f.close(t.io);
+    th.join();
+    try t.expectEqual(@as(?anyerror, null), rd.failed);
+    try t.expect(rd.stopped);
+}
+
+test "a_stop_added_after_a_reading_is_seen_without_reading_the_record_again" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const path = try std.fs.path.join(a, &.{ dir, "yield.jsonl" });
+    try append(t.io, path, try line(a, .{ .at = 1, .event = .start }));
+    var d: Diag = .{};
+    const b = try load(a, t.io, path, 1, &d);
+    try t.expect(!(try stopSince(t.io, path, b.size, false)).stopped);
+    // a line that only quotes the words is no stop
+    try append(t.io, path, try line(a, .{ .at = 2, .event = .move_asked, .text = "\"event\":\"stop\"" }));
+    var got = try stopSince(t.io, path, b.size, false);
+    try t.expect(!got.stopped);
+    try append(t.io, path, try line(a, .{ .at = 3, .event = .stop }));
+    got = try stopSince(t.io, path, got.size, false);
+    try t.expect(got.stopped);
+    try append(t.io, path, try line(a, .{ .at = 4, .event = .start }));
+    try t.expect(!(try stopSince(t.io, path, got.size, true)).stopped);
+    // a record shorter than what was read fails it
+    try t.expectError(error.BadRecord, stopSince(t.io, path, 1 << 30, false));
 }
