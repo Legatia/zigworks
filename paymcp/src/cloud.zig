@@ -5,9 +5,9 @@
 //! model, a line of the bill, a service.
 //!
 //! It only reads. Anthropic and OpenAI get GETs to their cost reports; AWS
-//! gets one signed POST, which is how its reads are sent (and which AWS
-//! charges USD 0.01 for). A provider that can't be read is a gap that is
-//! said, not a failure of the rest.
+//! gets a signed POST for each page of its report, which is how its reads
+//! are sent (and which AWS charges USD 0.01 each for). A provider that
+//! can't be read is a gap that is said, not a failure of the rest.
 //!
 //! Written from the providers' documentation as read on 2026-11-27, and
 //! tried against the stand-in only.
@@ -49,6 +49,8 @@ pub const Reading = struct {
     /// What was taken from a reading kept earlier today, a line each.
     kept: []const []const u8 = &.{},
     requests: u32 = 0,
+    /// Of those, the ones to AWS, which charges USD 0.01 for each.
+    aws_requests: u32 = 0,
 };
 
 /// How a reading treats AWS, whose Cost Explorer charges for each
@@ -72,6 +74,8 @@ const Ctx = struct {
     io: Io,
     out: std.ArrayList(bills.Cost) = .empty,
     requests: u32 = 0,
+    /// Of those, the ones to AWS (each page and each try is one).
+    aws_requests: u32 = 0,
     /// Waits between tries, in ms (tests: none).
     wait_ms: u32 = 1000,
     why: []const u8 = "",
@@ -191,6 +195,8 @@ fn openai(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) !vo
 }
 
 fn aws(c: *Ctx, url: []const u8, keys: Keys, first: i64, today: i64, now: i64) !void {
+    const before = c.requests;
+    defer c.aws_requests += c.requests - before;
     var hc = try client(c, url);
     defer hc.deinit();
     const target = http.Target.parse(url) catch unreachable;
@@ -248,7 +254,7 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
             // (a kept reading is used only by someone who holds the keys to ask for it)
             if (!keep.fresh and keys.aws_id.len > 0 and keys.aws_secret.len > 0 and try takeKept(&c, keep.path, first, today, now, keptBy(keys, cfg.aws_url))) {
                 try done.append(a, p);
-                try from_kept.append(a, "AWS: as read earlier today, in the last 6 hours, with the same key, and kept on this computer. AWS charges USD 0.01 for each request, so a reading serves 6 hours (AWS fills in the last day for a while); fresh asks it again");
+                try from_kept.append(a, "AWS: as read earlier today, in the last 6 hours, with the same key, and kept on this computer. AWS charges USD 0.01 for each request, one for each page of its report, so a reading serves 6 hours (AWS fills in the last day for a while); fresh asks it again");
                 continue;
             }
         }
@@ -262,7 +268,7 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
             try done.append(a, p);
             if (std.mem.eql(u8, p, "aws") and keep.path.len > 0) putKept(&c, keep.path, first, today, now, keptBy(keys, cfg.aws_url)) catch |e| {
                 if (e == error.OutOfMemory) return e;
-                try from_kept.append(a, try std.fmt.allocPrint(a, "AWS's reading couldn't be kept for the day ({s}, {s}): the next reading today asks AWS again, for USD 0.01", .{ std.fs.path.basename(keep.path), @errorName(e) }));
+                try from_kept.append(a, try std.fmt.allocPrint(a, "AWS's reading couldn't be kept for the day ({s}, {s}): the next reading today asks AWS again, at USD 0.01 a request ({d} this time)", .{ std.fs.path.basename(keep.path), @errorName(e), c.aws_requests }));
             };
         } else |e| {
             if (e != error.Provider) return e;
@@ -277,7 +283,7 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
         why.* = if (gaps.items.len > 0) try std.mem.join(a, "; ", gaps.items) else "the pay file's [bills] read names no provider";
         return error.Failed;
     }
-    return .{ .costs = c.out.items, .first = first, .now = now, .read = done.items, .gaps = gaps.items, .kept = from_kept.items, .requests = c.requests };
+    return .{ .costs = c.out.items, .first = first, .now = now, .read = done.items, .gaps = gaps.items, .kept = from_kept.items, .requests = c.requests, .aws_requests = c.aws_requests };
 }
 
 /// How long a kept AWS reading serves: AWS goes on filling in the last

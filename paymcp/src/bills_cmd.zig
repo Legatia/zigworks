@@ -46,7 +46,8 @@ pub fn run(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys
     const today = @divFloor(now, bills.day_s) * bills.day_s;
 
     var o: std.ArrayList(u8) = .empty;
-    try o.print(a, "Bill watch, read {s}: {s}, the {d} days from {s}. Nothing was changed: paymcp only read what was spent ({d} request{s}).\n", .{ try model.day(a, now), try list(a, r.read), cfg.bills.days, try model.day(a, r.first), r.requests, if (r.requests == 1) "" else "s" });
+    const to_aws: []const u8 = if (r.aws_requests > 0) try std.fmt.allocPrint(a, "; {d} of them to AWS, at USD 0.01 each", .{r.aws_requests}) else "";
+    try o.print(a, "Bill watch, read {s}: {s}, the {d} days from {s}. Nothing was changed: paymcp only read what was spent ({d} request{s}{s}).\n", .{ try model.day(a, now), try list(a, r.read), cfg.bills.days, try model.day(a, r.first), r.requests, if (r.requests == 1) "" else "s", to_aws });
     try o.appendSlice(a, "Today is not counted: a day's figures come in late.\n");
     const o_look = try bills.outlook(a, r.costs, cfg.bills, r.first, now);
     for (try bills.pairs(a, r.costs)) |p| {

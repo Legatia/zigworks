@@ -490,8 +490,10 @@ AWS: 1062.10 USD in those days, 771.60 USD of it in 2026-11.
 - **What is read:** Anthropic's cost report by model, OpenAI's costs by
   line of the bill, and AWS's Cost Explorer by service, for whole days
   before today, `days` (35) back. Anthropic and OpenAI get GETs; AWS gets
-  one signed POST, which is how its reads are sent, and **charges USD
-  0.01 for each**: a few times a day is enough.
+  a signed POST for each page of its report (35 days by service is
+  usually one or two), which is how its reads are sent, and **charges
+  USD 0.01 for each**: a few times a day is enough. The answer says how
+  many requests went to AWS.
 - **So the tool keeps AWS's reading for 6 hours.** `bills_watch` keeps
   AWS's lines of a reading in a file beside paymcp's record
   (`pay.record.jsonl.aws-day.json`), with when it was read and a hash of
@@ -500,7 +502,7 @@ AWS: 1062.10 USD in those days, 771.60 USD of it in 2026-11.
   key and address, take them from there and say so. After 6 hours AWS is
   asked again, since it goes on filling in the last day for some hours;
   another key or address is asked at once. `fresh` true asks AWS again,
-  for another USD 0.01. With `record = none` there is nowhere to keep it,
+  for another USD 0.01 a page. With `record = none` there is nowhere to keep it,
   and every call asks AWS. `paymcp bills` on the command line asks every
   provider each time you run it.
 - **The keys,** from the environment, each optional: a provider with no
@@ -640,7 +642,7 @@ says so"):
 | Finding | What is done |
 |---|---|
 | A discount with no end; free through a discount | the discount is taken off the subscription |
-| More seats than paid for | the item's quantity is set to the seats in your file |
+| More seats than paid for | the item's quantity is set to the seats in your file; when the item at Stripe is no longer on the price the amount was worked out on, nothing is changed |
 | A higher plan than paid for; a price no longer sold | the item is moved to the other price, its quantity kept; when the quantity at Stripe is no longer the one the amount was worked out for, nothing is changed |
 | Collection paused | collection is resumed |
 | An invoice never sent | the draft is finalised: sent to the customer to pay, or charged by Stripe to the payment method on file |
@@ -656,7 +658,10 @@ says so"):
   amount; for one paid by hand, Stripe sends it to the customer to pay.
   The finding says which and for how much before you say yes, and that
   amount is the one the call names and `max_amount` is held against.
-  This is the one change through which money is taken.
+  A customer's credit makes Stripe collect less than the invoice's
+  total, and the finding says how much; a balance the customer owes
+  would make it collect more, and then nothing is changed. This is the
+  one change through which money is taken.
 - **What you were shown is what is done, for every change.** The call
   names the finding's amount again, and a different amount stops it.
   `max_amount` is the most one change may be worth. A finding whose

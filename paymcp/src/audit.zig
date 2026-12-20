@@ -176,7 +176,9 @@ pub const Letter = struct {
 /// nothing here charges for the past.
 pub const Change = union(enum) {
     end_discount: struct { subscription: []const u8, discount: []const u8 },
-    set_quantity: struct { item: []const u8, to: i64, was: i64 },
+    /// `price`: the item's price the amount was worked out on; another at
+    /// the provider stops the change.
+    set_quantity: struct { item: []const u8, to: i64, was: i64, price: []const u8 },
     /// `qty`: the item's quantity the amount was worked out for (null for
     /// a metered price); a different one at the provider stops the change.
     set_price: struct { item: []const u8, to: []const u8, was: []const u8, qty: ?i64 },
@@ -251,6 +253,13 @@ const Ctx = struct {
 
     fn money(c: *Ctx, amount: i64, currency: []const u8) ![]const u8 {
         return model.money(c.a, amount, currency);
+    }
+
+    /// ", of which the customer's credit pays X: Y is collected" when a
+    /// credit makes an invoice's amount due less than its total; else "".
+    fn credited(c: *Ctx, inv: model.Invoice) ![]const u8 {
+        if (inv.amount_due < 0 or inv.amount_due >= inv.total) return "";
+        return c.p(" (the customer's credit pays {s} of it: {s} is collected)", .{ try c.money(inv.total - inv.amount_due, inv.currency), try c.money(inv.amount_due, inv.currency) });
     }
 
     fn date(c: *Ctx, t_s: i64) ![]const u8 {
@@ -516,13 +525,15 @@ fn invoices(c: *Ctx) !void {
                 }),
                 .proposal = "Look at it, then send it or delete it. A draft that should not go out is better deleted than left.",
                 // (the provider collects amount_due, which a customer's
-                // balance moves away from the total: then the amount shown
-                // and held against max_amount would not be what is charged)
-                .change = if (inv.amount_due == inv.total) .{ .finalize = .{ .invoice = inv.id, .by_hand = !inv.collects_itself } } else null,
+                // balance moves away from the total. A credit makes it
+                // less, which the amount shown and held against
+                // max_amount covers; a balance owed makes it more, which
+                // they don't: then a person looks)
+                .change = if (inv.amount_due >= 0 and inv.amount_due <= inv.total) .{ .finalize = .{ .invoice = inv.id, .by_hand = !inv.collects_itself } } else null,
                 .does = if (inv.collects_itself)
-                    try c.p("Finalise the draft invoice {s} for {s}: the provider then charges the payment method {s} has on file, by itself (with none on file it stays open).", .{ inv.id, try c.money(inv.total, inv.currency), c.nameOf(inv.customer) })
+                    try c.p("Finalise the draft invoice {s} for {s}{s}: the provider then charges the payment method {s} has on file, by itself (with none on file it stays open).", .{ inv.id, try c.money(inv.total, inv.currency), try c.credited(inv), c.nameOf(inv.customer) })
                 else
-                    try c.p("Finalise the draft invoice {s} for {s} and have the provider send it to {s} to pay.", .{ inv.id, try c.money(inv.total, inv.currency), c.nameOf(inv.customer) }),
+                    try c.p("Finalise the draft invoice {s} for {s}{s} and have the provider send it to {s} to pay.", .{ inv.id, try c.money(inv.total, inv.currency), try c.credited(inv), c.nameOf(inv.customer) }),
             });
         } else if (inv.status == .open and inv.collects_itself and !inv.attempted and @divFloor(c.now - (inv.finalized_at orelse inv.created), day_s) >= c.r.unsent_days) {
             try c.add(.{
@@ -998,7 +1009,7 @@ fn seatsAndPlan(c: *Ctx, row: who.Row, cu: model.Customer, sub: model.Subscripti
             .{ .source = try c.p("subscription item {s}", .{it.id}), .value = try c.p("price {s}, quantity {d}, {s} a unit a month", .{ it.price.id, qty, if (unit) |u| try c.money(u, sub.currency) else "not one amount" }) },
         }),
         .proposal = "Set the quantity to the seats in use from the next period, and tell the customer first.",
-        .change = if (unit != null) .{ .set_quantity = .{ .item = it.id, .to = seats, .was = qty } } else null,
+        .change = if (unit != null) .{ .set_quantity = .{ .item = it.id, .to = seats, .was = qty, .price = it.price.id } } else null,
         .does = try c.p("Set the quantity of subscription item {s} from {d} to {d}: the next invoice is for {d}. Nothing is charged for the time already invoiced.", .{ it.id, qty, seats, seats }),
         .letter = try c.letter(cu.id, "The seats on your subscription", "Your account has {d} seats in use, and your subscription covers {d}. From your next billing period we would like to set it to {d} seats{s}.\n\nIf some of those seats should not be there, tell us before then and we will take them off.", .{ seats, qty, seats, if (unit) |u| try c.p(" ({s} a seat a month)", .{try c.money(u, sub.currency)}) else "" }),
     });

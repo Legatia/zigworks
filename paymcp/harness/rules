@@ -15,6 +15,10 @@ allow mcp billing/billing_finding *
 allow mcp billing/billing_record *
 allow mcp billing/billing_draft *
 allow mcp billing/billing_decide *
+# payrun_check reads the batch you pick on the page. With whitelist = yes
+# in the pay file it also sends each supplier's tax number and bank
+# account to Poland's list of VAT payers, without asking: take this line
+# out to be asked each time.
 allow mcp billing/payrun_check *
 allow mcp billing/payrun_lookback *
 allow mcp billing/payrun_books *
