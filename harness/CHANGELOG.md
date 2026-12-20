@@ -6,6 +6,20 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+### The desk
+
+- Stop beside Send while anything runs (what `/stop` does).
+- Switching the theme or the avatar's size no longer makes harness say
+  "The settings files changed … send /reload"; a hand edit made before
+  still does.
+- A screen reader hears each new reply once, whole.
+- An item's message on the desk leaves out "(Reply with text …)", meant
+  for chats; the desk's item has its own field.
+- "Telegram is off. The desk is the only way in." is said the first time,
+  not at every start.
+- Larger text in the chat (16 px) and the side panel; "Nothing needs
+  you" for an empty Needs you; the message field says whom you write to.
+
 ### Clouds
 
 - Connectors for every service of AWS, Azure and Google Cloud, on the

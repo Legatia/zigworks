@@ -10,6 +10,7 @@ const util = @import("util.zig");
 const markdown = @import("markdown.zig");
 const config = @import("config.zig");
 const aloud = @import("aloud.zig");
+const inbox = @import("inbox.zig");
 const Io = std.Io;
 
 // ---- entry: the one-time code ----
@@ -403,7 +404,9 @@ pub const History = struct {
 
 /// A message as the page reads it; harness's carry `say`, what would be
 /// spoken of them.
-pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, m: Msg) !void {
+pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, msg: Msg) !void {
+    var m = msg;
+    if (m.item != 0) m.text = try withoutHint(a, m.text);
     try out.print(a, "{{\"id\":{d},\"from\":\"{s}\",\"text\":", .{ m.id, @tagName(m.from) });
     try util.jsonString(out, a, m.text);
     try out.print(a, ",\"at\":{d}", .{m.at});
@@ -426,6 +429,25 @@ pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, m: Msg) !void {
         try util.jsonString(out, a, try spoken(a, m.text));
     }
     try out.append(a, '}');
+}
+
+/// An item's message without the chat's "(Reply with text …)" line: on the
+/// desk the item has its own field, and once it is answered the line asks
+/// for nothing.
+fn withoutHint(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    for (inbox.reply_hints) |h| {
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, text, from, h)) |at| : (from = at + 1) {
+            const line_start = at == 0 or text[at - 1] == '\n';
+            const end = at + h.len;
+            if (!line_start or (end < text.len and text[end] != '\n')) continue;
+            // the line and the break before it (or after it, at the start)
+            const cut_from = if (at > 0) at - 1 else at;
+            const cut_to = if (at == 0 and end < text.len) end + 1 else end;
+            return std.mem.concat(a, u8, &.{ text[0..cut_from], text[cut_to..] });
+        }
+    }
+    return text;
 }
 
 // ---- what is spoken ----
@@ -745,6 +767,24 @@ test "history_keeps_the_last_50_per_conversation" {
     for (0..History.max_convs) |i| _ = try h.add(try std.fmt.allocPrint(a, "t{d}", .{i}), .{ .from = .harness, .text = "x", .at = 1 });
     try t.expectEqual(0, (try h.list(a, "main")).len);
     try t.expectEqual(1, (try h.list(a, "t63")).len);
+}
+
+test "an_items_message_shows_no_reply_hint_on_the_desk" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try msgJson(&out, a, .{ .id = 3, .from = .harness, .text = "Allow this? [1]\nshell: ls\n(Reply with text to deny it and say why.)\nAllowed once, 18:51", .at = 1, .item = 1 });
+    try t.expectEqualStrings("{\"id\":3,\"from\":\"harness\",\"text\":\"Allow this? [1]\\nshell: ls\\nAllowed once, 18:51\",\"at\":1,\"item\":1,\"say\":\"Allow this? [1]\\nshell: ls\\nAllowed once, 18:51\"}", out.items);
+    // the last line, or the only one
+    try t.expectEqualStrings("Question [2]\nWhich?", try withoutHint(a, "Question [2]\nWhich?\n(Reply with text to answer.)"));
+    try t.expectEqualStrings("", try withoutHint(a, "(Reply with text to answer.)"));
+    try t.expectEqualStrings("Done", try withoutHint(a, "(Reply with text to use your own version instead.)\nDone"));
+    // inside a line it is the item's own text, and a message with no item keeps it
+    try t.expectEqualStrings("say (Reply with text to answer.) twice", try withoutHint(a, "say (Reply with text to answer.) twice"));
+    out.clearRetainingCapacity();
+    try msgJson(&out, a, .{ .id = 4, .from = .you, .text = "(Reply with text to answer.)", .at = 1 });
+    try t.expectEqualStrings("{\"id\":4,\"from\":\"you\",\"text\":\"(Reply with text to answer.)\",\"at\":1}", out.items);
 }
 
 test "long_replies_speak_two_sentences" {

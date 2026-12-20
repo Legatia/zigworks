@@ -172,7 +172,7 @@ function renderCard() {
   } else if (st === "quiet") {
     one = quietEnd() ? "Quiet until " + quietEnd() : "Quiet hours";
   } else {
-    one = "No open items";
+    one = "Nothing needs you";
     two = S.data && S.data.next ? "Next: " + S.data.next : "";
   }
   $("line1").textContent = one;
@@ -181,6 +181,7 @@ function renderCard() {
   // the graphics may stop or come back while the desk is open
   avatarNote();
   $("replayBtn").hidden = !(S.lastSpoken && S.settings.speak !== "off");
+  $("stopBtn").hidden = S.runs.length === 0;
   const work = S.convs.find((c) => c.subject === "work");
   $("workBtn").hidden = !(st === "working" && work);
   const ro = $("readouts");
@@ -237,6 +238,7 @@ function renderHeader() {
   $("muteBtn").setAttribute("aria-label", S.muted ? "Unmute" : "Mute");
   $("muteBtn").title = S.muted ? "Unmute" : "Mute";
   $("micBtn").hidden = !S.settings.voice;
+  $("msg").placeholder = S.who.name ? "Message " + S.who.name : "Message";
   // where a recording goes, in sight while the microphone is offered
   const vp = S.settings.voice_provider || "";
   const vh = S.settings.voice_host || "";
@@ -333,7 +335,7 @@ function renderTopics() {
     dot.setAttribute("aria-hidden", "true");
     const names = el("span", "names");
     names.append(el("span", "name", c.title));
-    const line = c.name === S.conv ? "Open here" : c.news ? "New since you looked" + (c.line ? ": " + c.line : "") : c.line;
+    const line = c.name === S.conv ? "Open now" : c.news ? "New since you looked" + (c.line ? ": " + c.line : "") : c.line;
     if (line) names.append(el("span", "line", line));
     b.append(dot, names);
     b.addEventListener("click", () => openConv(c.name));
@@ -441,7 +443,7 @@ function renderChat() {
   const log = $("log");
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   log.textContent = "";
-  if (S.msgs.length === 0) log.append(el("li", "empty", "No messages yet."));
+  if (S.msgs.length === 0) log.append(el("li", "empty", "No messages yet. Write one below."));
   for (const m of S.msgs) log.append(msgEl(m));
   drawnAt = Date.now();
   if (atEnd || S.msgs.length < 4) log.scrollTop = log.scrollHeight;
@@ -497,6 +499,30 @@ $("compose").addEventListener("submit", async (e) => {
 // off in the page as served: before this script ran, the form would have
 // gone to the server and the text been lost
 $("sendBtn").disabled = false;
+
+// Stop: what /stop does, from the button beside Send while anything runs
+$("stopBtn").addEventListener("click", async () => {
+  const b = $("stopBtn");
+  b.disabled = true;
+  note("composeNote", "");
+  try {
+    await post("send", { conv: S.conv, text: "/stop" });
+  } catch (err) {
+    if (!(err instanceof SignedOut)) note("composeNote", err.message, true);
+  }
+  b.disabled = false;
+});
+
+// A screen reader hears a new reply once, whole, when it arrives; the log
+// itself is drawn anew at each message and says nothing.
+let saidTimer = 0;
+function announce(m) {
+  const p = $("said");
+  const text = m.text.length > 600 ? m.text.slice(0, 600) + "…" : m.text;
+  clearTimeout(saidTimer);
+  p.textContent = "";
+  saidTimer = setTimeout(() => { p.textContent = (S.who.name || "Harness") + " said: " + text; }, 60);
+}
 
 // ---- the voice: speaking replies, and the microphone ----
 
@@ -826,6 +852,7 @@ function onEvent(ev) {
         S.msgs.push(m);
         if (S.msgs.length > 50) S.msgs.shift();
         renderChat();
+        if (m.from === "harness") announce(m);
         if (!document.hidden) markSeen();
       } else {
         const c = S.convs.find((x) => x.name === ev.conv);

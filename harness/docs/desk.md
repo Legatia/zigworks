@@ -85,8 +85,8 @@ long reply shows its first 12 lines with "Show all". Open items never fold.
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how
-long; how many items are open ("2 open items", "1 urgent item"); the next
-thing coming. When the chosen avatar can't be loaded or drawn, the stage
+long; how many items are open ("2 open items", "1 urgent item"), or
+"Nothing needs you"; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
 says why.
 
 **The chat** is main or a topic, the same conversations as Telegram.
@@ -101,6 +101,12 @@ after a restart its history starts empty and the desk says so. The
 microphone ("Record a message") shows when `[voice]` is set: what you say
 is transcribed, shown in quotes, and taken as typed. Under it the desk
 names where recordings go: the `[voice]` provider and its host.
+While anything runs, **Stop** beside Send does what `/stop` does: it stops
+every run, background ones too, and a live session. A new reply is read
+once, whole, to a screen reader (a polite live region); an item's message
+there leaves out the chat's "(Reply with text …)" line, since the item has
+its own field. With Telegram off, harness says so in main the first time it
+starts that way, not at every start (`state/said-at-start`).
 
 **Needs you** lists every open item, urgent ones first; **Topics** has a
 dot for news since you last opened a topic on the desk
