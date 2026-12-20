@@ -3346,14 +3346,25 @@ pub const CheckoutDesk = struct {
     desktop: *const fn (ctx: *anyopaque, server: []const u8) bool,
     /// A spend_checkout call the gate let through starts (`true`) or has
     /// returned (`false`): what was told of the window before it no longer
-    /// holds, so the next desktop call asks again.
-    checkout_call: *const fn (ctx: *anyopaque, starting: bool) void,
-    /// That call answered `opened`: spendmcp says so as soon as it has
-    /// started keygate, which takes its window's lock a moment later, so
-    /// a "none" told just after may be that moment.
+    /// holds, so the next desktop call asks again. A start waits a while
+    /// for desktop calls under way to end; false: they didn't, and the
+    /// checkout is not made (a click could land on the window it opens).
+    checkout_call: *const fn (ctx: *anyopaque, starting: bool) bool,
+    /// That call may have opened a window: it answered `opened` (spendmcp
+    /// says so as soon as it has started keygate, which takes its window's
+    /// lock a moment later), or it got no answer (failed, timed out,
+    /// stopped), so a "none" told just after may be that moment.
     checkout_opened: *const fn (ctx: *anyopaque) void = noCheckoutOpened,
+    /// A desktop call the gate let through starts (`true`) or has returned
+    /// (`false`). A start is refused, with why, while a spend_checkout call
+    /// is under way or a window it opened doesn't show yet; then nothing
+    /// is counted.
+    desktop_call: *const fn (ctx: *anyopaque, starting: bool) ?[]const u8 = noDesktopCall,
 
     fn noCheckoutOpened(_: *anyopaque) void {}
+    fn noDesktopCall(_: *anyopaque, _: bool) ?[]const u8 {
+        return null;
+    }
 };
 
 /// Whether spend_checkout's answer says a checkout window was opened
@@ -3362,6 +3373,15 @@ fn answeredOpened(a: std.mem.Allocator, out: tools.Output) bool {
     if (out.is_error) return false;
     const status = jv.str(jv.get(jv.parse(a, out.text), "status")) orelse return false;
     return std.mem.eql(u8, status, "opened");
+}
+
+/// Whether a spend_checkout call may have opened a window: it answered
+/// `opened`, or spendmcp gave no answer (the call failed, timed out or
+/// was stopped after it was sent), so keygate may have started. An
+/// answer of spendmcp's that isn't `opened` (it refused, or no window
+/// could be opened) is none.
+fn mayHaveOpened(a: std.mem.Allocator, out: tools.Output) bool {
+    return out.unanswered or answeredOpened(a, out);
 }
 
 /// Away mode and keygate's checkout window as they decide one call,
@@ -4940,10 +4960,28 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
     // a checkout window is about to open: what core.zig was told of the
-    // window before no longer holds, now or once the call has returned
+    // window before no longer holds, now or once the call has returned;
+    // a desktop call under way ends first (it could click on the window)
     const checkout_call = r.checkout != null and if (mt) |m| std.mem.eql(u8, m.tool, "spend_checkout") else false;
-    if (checkout_call) r.checkout.?.checkout_call(r.checkout.?.ctx, true);
-    defer if (checkout_call) r.checkout.?.checkout_call(r.checkout.?.ctx, false);
+    if (checkout_call and !r.checkout.?.checkout_call(r.checkout.?.ctx, true)) {
+        const why = "a desktop tool's call is still running; the checkout waits for it to end (try again in a moment)";
+        try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
+        return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    }
+    defer if (checkout_call) {
+        _ = r.checkout.?.checkout_call(r.checkout.?.ctx, false);
+    };
+    // a desktop's call: counted while it runs (a spend_checkout waits for
+    // it), and refused if a checkout started since the gate looked
+    const desktop_call = r.checkout != null and (tool == .mcp or tool == .money) and gate.checkoutMatters(tool, arg, live_ok, r.checkout.?.desktop(r.checkout.?.ctx, gate.mcpServerOf(arg)));
+    if (desktop_call) if (r.checkout.?.desktop_call(r.checkout.?.ctx, true)) |w| {
+        const why = gate.checkoutRefusal(a, w);
+        try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
+        return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+    };
+    defer if (desktop_call) {
+        _ = r.checkout.?.desktop_call(r.checkout.?.ctx, false);
+    };
     // a live session's action: when it was handed on, for its times
     const called_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // speech's line on the speakers: one a minute a room
@@ -5137,9 +5175,10 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         else => try tools.run(env, a, tool, input_json),
     };
     const returned_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
-    // a checkout window was opened: core.zig holds desktop control until
-    // keygate shows it (before the deferred `checkout_call` says returned)
-    if (checkout_call and answeredOpened(a, out)) r.checkout.?.checkout_opened(r.checkout.?.ctx);
+    // a checkout window was opened, or may have been: core.zig holds
+    // desktop control until keygate shows it (before the deferred
+    // `checkout_call` says returned)
+    if (checkout_call and mayHaveOpened(a, out)) r.checkout.?.checkout_opened(r.checkout.?.ctx);
     // a command on this machine: what it changed is its own, not what a
     // sandbox command left running wrote (Written.lookAgain)
     if (tool == .shell and where.env == null) if (r.written) |w| w.refreshLook(a, env.workspace);
@@ -6960,6 +6999,15 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         }
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clearWhich(wr.upto, null, which);
+        // a desktop's call: a checkout window may have opened while the
+        // owner was asked; told again now, as the gate would have
+        if (action == .allow and r.checkout != null and gate.checkoutMatters(tool, arg, extra.live, desktop)) {
+            const again = purchaseFor(r, a, tool, arg, extra.live);
+            if (again.checkout_open) {
+                action = .deny;
+                why = gate.checkoutRefusal(a, again.checkout_unsure);
+            }
+        }
     }
     if (extra.by_standing) |p| p.* = d.standing and action == .allow and item_seen == 0;
     try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
@@ -7675,7 +7723,7 @@ fn callMcp(r: *Run, a: std.mem.Allocator, m: *const McpTool, arg: []const u8, in
     // the whole answer: it is masked before it is cut, so a key across the
     // cut is not half shown
     const res = m.server.call(a, m.tool, input_json, r.env.stop, timeout_ms, std.math.maxInt(usize)) catch |e|
-        return .{ .text = try std.fmt.allocPrint(a, "failed: {s}", .{@errorName(e)}), .is_error = true };
+        return .{ .text = try std.fmt.allocPrint(a, "failed: {s}", .{@errorName(e)}), .is_error = true, .unanswered = true };
     const max = r.env.tool_output_bytes;
     const upto = @min(res.text.len, @as(usize, max) * 2 + 4096);
     const whole = upto == res.text.len;
@@ -9910,19 +9958,38 @@ const CheckoutStub = struct {
     /// spend_checkout calls started and returned.
     calls_started: usize = 0,
     calls_ended: usize = 0,
-    /// Of them, the ones that answered `opened`.
+    /// Of them, the ones that may have opened a window.
     calls_opened: usize = 0,
+    /// A start refused (desktop calls still running).
+    checkout_refused: bool = false,
+    /// From the how-many-th question on, the window is open (0: as
+    /// `open_now` says).
+    open_from: usize = 0,
+    /// Desktop calls started and returned; a start refused with this why.
+    desktop_started: usize = 0,
+    desktop_ended: usize = 0,
+    desktop_refuse: ?[]const u8 = null,
 
     fn desk(s: *CheckoutStub) CheckoutDesk {
-        return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop, .checkout_call = checkoutCall, .checkout_opened = checkoutOpened };
+        return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop, .checkout_call = checkoutCall, .checkout_opened = checkoutOpened, .desktop_call = desktopCall };
     }
     fn checkoutOpened(ctx: *anyopaque) void {
         const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
         s.calls_opened += 1;
     }
-    fn checkoutCall(ctx: *anyopaque, starting: bool) void {
+    fn checkoutCall(ctx: *anyopaque, starting: bool) bool {
         const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
+        if (starting and s.checkout_refused) return false;
         if (starting) s.calls_started += 1 else s.calls_ended += 1;
+        return true;
+    }
+    fn desktopCall(ctx: *anyopaque, starting: bool) ?[]const u8 {
+        const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
+        if (starting) {
+            if (s.desktop_refuse) |w| return w;
+            s.desktop_started += 1;
+        } else s.desktop_ended += 1;
+        return null;
     }
     fn desktop(_: *anyopaque, server: []const u8) bool {
         return std.mem.eql(u8, server, "screen");
@@ -9934,6 +10001,7 @@ const CheckoutStub = struct {
         const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
         s.asked += 1;
         if (s.unsure_now) return .{ .window = .unsure, .why = "spendmcp checkout-status ended with 3" };
+        if (s.open_from != 0 and s.asked >= s.open_from) return .{ .window = .open };
         return .{ .window = if (s.open_now) .open else .none };
     }
     fn place(ctx: *anyopaque, _: std.mem.Allocator) ?spend_mod.Place {
@@ -10047,6 +10115,102 @@ test "while_a_checkout_window_is_open_a_desktop_servers_acting_tool_is_refused" 
     const r3 = try f.say("echo");
     freeResult(&f.run, r3);
     try t.expectEqual(0, stub.asked);
+}
+
+test "a_desktop_call_asked_while_a_checkout_window_opened_is_refused_after_the_answer" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const s = try startFake(&f, "kvmmcp");
+    defer s.deinit();
+    _ = try fakeTools(&f, s, "");
+    // no window when the gate looked; one open by the time the owner
+    // answered (2026-12-20 audit)
+    var stub: CheckoutStub = .{ .open_from = 2 };
+    f.run.checkout = stub.desk();
+    f.answer = .once;
+    try f.e.script(1, model.toolReply("tu_1", "kvmmcp__echo", "{\"text\":\"press-pay\"}"));
+    try f.e.script(2, model.textReply("Refused."));
+    const r = try f.say("click it");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, f.asked);
+    try t.expectEqual(2, stub.asked);
+    const req2 = try f.e.request(2);
+    try t.expect(std.mem.indexOf(u8, req2, "refused by the gate: a checkout window is open; desktop control waits until it closes") != null);
+    // nor was it counted as a desktop call under way
+    try t.expectEqual(0, stub.desktop_started);
+}
+
+test "a_desktop_call_is_counted_while_it_runs_and_refused_once_a_checkout_has_started" {
+    var f: Fix = undefined;
+    try f.init("allow mcp kvmmcp/echo *\n");
+    defer f.deinit();
+    const s = try startFake(&f, "kvmmcp");
+    defer s.deinit();
+    _ = try fakeTools(&f, s, "");
+    var stub: CheckoutStub = .{};
+    f.run.checkout = stub.desk();
+    try f.e.script(1, model.toolReply("tu_1", "kvmmcp__echo", "{\"text\":\"press-ok\"}"));
+    try f.e.script(2, model.textReply("Done."));
+    const r = try f.say("click it");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, stub.desktop_started);
+    try t.expectEqual(1, stub.desktop_ended);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "press-ok") != null);
+    // a spend_checkout started between the gate's look and the call
+    stub.desktop_refuse = "a spend_checkout call is under way and may be opening a checkout window";
+    try f.e.script(3, model.toolReply("tu_2", "kvmmcp__echo", "{\"text\":\"press-pay\"}"));
+    try f.e.script(4, model.textReply("Refused."));
+    const r2 = try f.say("again");
+    freeResult(&f.run, r2);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "refused by the gate: whether a checkout window is open can't be told (a spend_checkout call is under way") != null);
+    try t.expectEqual(1, stub.desktop_started);
+    try t.expectEqual(1, stub.desktop_ended);
+}
+
+test "a_spend_checkout_that_got_no_answer_holds_desktop_control_as_one_that_opened" {
+    var f: Fix = undefined;
+    try f.init("allow mcp spendmcp/*\n");
+    defer f.deinit();
+    const s = try startFake(&f, "spendmcp");
+    defer s.deinit();
+    const offer = try fakeTools(&f, s, "");
+    // the server's echo stands in for spendmcp's spend_checkout, here one
+    // that doesn't answer in time (2026-12-20 audit)
+    for (offer.tools) |*m| {
+        if (std.mem.eql(u8, m.tool, "echo")) m.tool = "spend_checkout";
+    }
+    var stub: CheckoutStub = .{};
+    f.run.checkout = stub.desk();
+    f.run.limits.turn_seconds = 1;
+    try f.e.script(1, model.toolReply("tu_1", "spendmcp__echo", "{\"id\":\"r0000abcd\",\"url\":\"https://shop.example/c\",\"ms\":5000}"));
+    try f.e.script(2, model.textReply("No answer."));
+    const r = try f.say("check out");
+    freeResult(&f.run, r);
+    try t.expectEqual(1, stub.calls_started);
+    try t.expectEqual(1, stub.calls_ended);
+    try t.expectEqual(1, stub.calls_opened);
+    // desktop calls still running: the checkout is not made
+    stub.checkout_refused = true;
+    f.run.limits.turn_seconds = 60;
+    try f.e.script(3, model.toolReply("tu_2", "spendmcp__echo", "{\"id\":\"r0000abcd\",\"url\":\"https://shop.example/c\"}"));
+    try f.e.script(4, model.textReply("Refused."));
+    const r2 = try f.say("again");
+    freeResult(&f.run, r2);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "refused by the gate: a desktop tool's call is still running") != null);
+    try t.expectEqual(1, stub.calls_started);
+    try t.expectEqual(1, stub.calls_ended);
+}
+
+test "only_an_opened_answer_or_none_at_all_counts_as_a_window_that_may_be_open" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try t.expect(mayHaveOpened(a, .{ .text = "{\"id\":\"r0a1b2c3d\",\"status\":\"opened\"}" }));
+    try t.expect(mayHaveOpened(a, .{ .text = "failed: Timeout", .is_error = true, .unanswered = true }));
+    try t.expect(!mayHaveOpened(a, .{ .text = "not opened: no card set", .is_error = true }));
+    try t.expect(!mayHaveOpened(a, .{ .text = "not called: its run stopped", .is_error = true }));
+    try t.expect(!mayHaveOpened(a, .{ .text = "dry run: would call spendmcp/spend_checkout" }));
 }
 
 test "past_mcp_tools_inline_the_model_finds_tools_and_the_ones_found_stay" {

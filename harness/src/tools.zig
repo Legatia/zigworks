@@ -121,6 +121,10 @@ pub const Output = struct {
     /// A sandbox command: what it started could not all be confirmed
     /// ended (`Ender`), so something of it may still write.
     left_running: bool = false,
+    /// An MCP call harness sent, or may have, with no answer from its
+    /// server (it failed, timed out or was stopped): what it does may
+    /// have been done.
+    unanswered: bool = false,
 };
 
 /// What reads a command on this machine, said to the model: it can't tell
