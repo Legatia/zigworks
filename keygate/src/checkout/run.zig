@@ -490,6 +490,7 @@ fn forgetProfile(io: Io, a: Allocator, log_path: []const u8) void {
 /// to `drop_wait_ms`; a browser still running holds its files longer, and
 /// its profile stays noted.
 fn dropProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) void {
+    dropSingleton(io, a, profile);
     var waited: u32 = 0;
     while (true) {
         Io.Dir.cwd().deleteTree(io, profile) catch |e| switch (e) {
@@ -506,6 +507,33 @@ fn dropProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) 
 }
 
 const drop_wait_ms = 5000;
+
+/// POSIX: the folder Chrome makes beside the profile, in the temporary
+/// folder (com.google.Chrome.XXXXXX: its SingletonSocket, and a
+/// SingletonCookie link), and links from the profile's SingletonSocket.
+/// Chrome removes it when it ends by itself; a Chrome that was killed
+/// (keygate told to end, or a Chrome that didn't close when asked) leaves
+/// it. Removed only when the link leads to a folder right beside the
+/// profile, and only those two entries in it, then the folder if it is
+/// empty: nothing else is followed or removed.
+fn dropSingleton(io: Io, a: Allocator, profile: []const u8) void {
+    if (is_windows) return;
+    const link = std.fs.path.join(a, &.{ profile, "SingletonSocket" }) catch return;
+    var b: [4096]u8 = undefined;
+    const n = Io.Dir.cwd().readLink(io, link, &b) catch return;
+    const target = b[0..n];
+    if (!std.mem.eql(u8, std.fs.path.basename(target), "SingletonSocket")) return;
+    const folder = std.fs.path.dirname(target) orelse return;
+    const name = std.fs.path.basename(folder);
+    if (name.len == 0 or eq(name, ".") or eq(name, "..") or eq(name, std.fs.path.basename(profile))) return;
+    const beside = std.fs.path.dirname(profile) orelse return;
+    if (!eq(std.fs.path.dirname(folder) orelse return, beside)) return;
+    var d = Io.Dir.cwd().openDir(io, folder, .{ .follow_symlinks = false }) catch return;
+    defer d.close(io);
+    for ([_][]const u8{ "SingletonSocket", "SingletonCookie" }) |entry| d.deleteFile(io, entry) catch {};
+    // only when empty
+    Io.Dir.cwd().deleteDir(io, folder) catch {};
+}
 
 /// Whether `name` is one `newProfile` gives: keygate-checkout- and 16
 /// lowercase hex digits.
@@ -530,8 +558,11 @@ fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) ?[]const u8 {
         error.FileNotFound => return null,
         else => return std.fmt.allocPrint(a, "{s}, which names the profile folder a checkout window left, can't be read ({s}): remove that folder and this note, then try again", .{ path, @errorName(e) }) catch "keygate ran out of memory",
     };
-    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch |e|
-        return std.fmt.allocPrint(a, "the profile folder an earlier checkout window left, {s}, could not be removed ({s}); it may hold a shop's cookies: remove it (close any Chrome still using it), then try again", .{ left, @errorName(e) }) catch "keygate ran out of memory";
+    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) {
+        dropSingleton(io, a, left);
+        Io.Dir.cwd().deleteTree(io, left) catch |e|
+            return std.fmt.allocPrint(a, "the profile folder an earlier checkout window left, {s}, could not be removed ({s}); it may hold a shop's cookies: remove it (close any Chrome still using it), then try again", .{ left, @errorName(e) }) catch "keygate ran out of memory";
+    }
     Io.Dir.cwd().deleteFile(io, path) catch {};
     return null;
 }
@@ -2534,6 +2565,56 @@ test "a window: SIGTERM to keygate ends the browser's group and closes the windo
     var act: std.posix.Sigaction = undefined;
     std.posix.sigaction(.TERM, null, &act);
     try tt.expect(act.handler.handler == std.posix.SIG.DFL);
+}
+
+test "a killed Chrome's singleton folder beside the profile is removed with the profile; nothing else is" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    const base = try fx.dir.dir.realPathFileAlloc(tt.io, ".", a);
+    const Mk = struct {
+        /// A profile whose SingletonSocket links to `to`, and a Chrome
+        /// folder `folder` (beside it or not) with its two entries.
+        fn make(d: Io.Dir, b: []const u8, al: Allocator, profile: []const u8, folder: []const u8, extra: bool) ![]const u8 {
+            try d.createDirPath(tt.io, profile);
+            try d.createDirPath(tt.io, folder);
+            try d.writeFile(tt.io, .{ .sub_path = try std.fs.path.join(al, &.{ folder, "SingletonSocket" }), .data = "" });
+            try d.symLink(tt.io, "1234", try std.fs.path.join(al, &.{ folder, "SingletonCookie" }), .{});
+            if (extra) try d.writeFile(tt.io, .{ .sub_path = try std.fs.path.join(al, &.{ folder, "other" }), .data = "x" });
+            try d.symLink(tt.io, try std.fs.path.join(al, &.{ b, folder, "SingletonSocket" }), try std.fs.path.join(al, &.{ profile, "SingletonSocket" }), .{});
+            return std.fs.path.join(al, &.{ b, profile });
+        }
+    };
+    const log_path = try std.fs.path.join(a, &.{ base, "state", "log.jsonl" });
+    try fx.dir.dir.createDirPath(tt.io, "state");
+
+    // beside the profile: removed, with the profile
+    const p1 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000001", "t/com.google.Chrome.AbCdEf", false);
+    dropProfile(tt.io, a, log_path, p1);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000001"));
+    try tt.expect(!fx.has("t/com.google.Chrome.AbCdEf"));
+
+    // with something else in it: its two entries go, the folder and the rest stay
+    const p2 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000002", "t/com.google.Chrome.GhIjKl", true);
+    dropProfile(tt.io, a, log_path, p2);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000002"));
+    try tt.expect(fx.has("t/com.google.Chrome.GhIjKl/other"));
+    try tt.expect(!fx.has("t/com.google.Chrome.GhIjKl/SingletonSocket"));
+
+    // somewhere else (not beside the profile): left alone
+    const p3 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000003", "elsewhere/com.google.Chrome.MnOpQr", false);
+    dropProfile(tt.io, a, log_path, p3);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000003"));
+    try tt.expect(fx.has("elsewhere/com.google.Chrome.MnOpQr/SingletonSocket"));
+
+    // a killed keygate's profile, removed by the next checkout: its folder too
+    const p4 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000004", "t/com.google.Chrome.StUvWx", false);
+    noteProfile(tt.io, a, log_path, p4);
+    try tt.expect(removeLeftProfile(tt.io, a, log_path) == null);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000004"));
+    try tt.expect(!fx.has("t/com.google.Chrome.StUvWx"));
 }
 
 test "a profile file held for a moment after the window (Windows) is waited for: the folder and its note are removed" {

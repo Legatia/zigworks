@@ -434,6 +434,9 @@ What it does:
    keygate's doesn't reach): the profile is deleted and the outcome
    logged as `unknown`, saying keygate was told to end (the owner may
    have pressed Pay); then keygate ends by that signal, with no answer.
+   Chrome, ended at once, may leave a temporary file of its own beside
+   the profile (a download of its own under way); the profile, and the
+   folder Chrome keeps for its single instance, are removed.
    SIGTERM and SIGINT are caught even when whoever started keygate
    ignored them; SIGHUP ignored (nohup) stays ignored. It sets the
    shop's cookies in the window's context.

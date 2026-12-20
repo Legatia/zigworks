@@ -421,6 +421,7 @@ else
           # the profile is removed (Chrome, ended at once, may leave a
           # temporary file of its own beside it)
           [ -z "$(ls -A "$CO/tmp" | grep '^keygate-checkout-')" ] && ok "checkout told to end: its profile removed" || bad "checkout told to end: its profile removed: $(ls -A "$CO/tmp")"
+          [ -z "$(find "$CO/tmp" -name 'Singleton*' 2>/dev/null)" ] && ok "checkout told to end: Chrome's singleton folder removed" || bad "checkout told to end: Chrome's singleton folder removed: $(ls -A "$CO/tmp")"
         fi
         ;;
     esac
