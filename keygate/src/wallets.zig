@@ -95,11 +95,14 @@ fn logLine(ctx: Ctx, name: []const u8, l: Line) !void {
 /// line longer than the reader's buffer (no writer of keygate's makes one;
 /// a damaged or hand-edited log can), with whether `marker` is in it. The
 /// long line is read to its end and skipped, so the lines after it are
-/// still read. Null at the log's end.
+/// still read. Null at the log's end. A marker that is empty or longer
+/// than `max_log_marker` is an error (MarkerLength), not a wrong count.
 pub const LogLine = union(enum) { line: []const u8, long: bool };
 
+pub const max_log_marker = 256;
+
 pub fn nextLogLine(r: *Io.Reader, marker: []const u8) !?LogLine {
-    std.debug.assert(marker.len > 0 and marker.len <= 256);
+    if (marker.len == 0 or marker.len > max_log_marker) return error.MarkerLength;
     if (r.takeDelimiter('\n')) |got| {
         return if (got) |l| .{ .line = l } else null;
     } else |e| switch (e) {
@@ -110,7 +113,7 @@ pub fn nextLogLine(r: *Io.Reader, marker: []const u8) !?LogLine {
     // at a time to its end, looking for the marker (also where two reads
     // meet: the last marker.len - 1 bytes are kept)
     var found = false;
-    var tail: [256]u8 = undefined;
+    var tail: [max_log_marker]u8 = undefined;
     var tail_len: usize = 0;
     const keep = marker.len - 1;
     while (true) {
@@ -128,7 +131,7 @@ pub fn nextLogLine(r: *Io.Reader, marker: []const u8) !?LogLine {
             if (std.mem.indexOf(u8, part, marker) != null) {
                 found = true;
             } else if (tail_len > 0) {
-                var joined: [512]u8 = undefined;
+                var joined: [2 * max_log_marker]u8 = undefined;
                 const head_n = @min(part.len, keep);
                 @memcpy(joined[0..tail_len], tail[0..tail_len]);
                 @memcpy(joined[tail_len..][0..head_n], part[0..head_n]);
@@ -805,6 +808,48 @@ test "remove_needs_the_address_typed_and_the_owner" {
     var yes: FakePresence = .{ .answer = true };
     _ = (try removeAsked(fx.ctx, a, "yield", addr, yes.presence())).done;
     try tt.expect((try address(fx.ctx, "yield")) == null);
+}
+
+test "a_marker_split_across_two_reads_of_a_long_line_is_found_wherever_it_is_split" {
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    const marker = "\"result\":\"opened\"";
+    const buf_len = 64;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(tt.allocator);
+    // for each place the reader's buffer can end inside the marker: a long
+    // line with the marker split there, then a short line
+    var split: usize = 1;
+    while (split < marker.len) : (split += 1) {
+        text.clearRetainingCapacity();
+        try text.appendNTimes(tt.allocator, 'x', buf_len - split);
+        try text.appendSlice(tt.allocator, marker);
+        try text.appendNTimes(tt.allocator, 'y', 3 * buf_len);
+        try text.appendSlice(tt.allocator, "\nshort\n");
+        try tmp.dir.writeFile(tt.io, .{ .sub_path = "log", .data = text.items });
+        var f = try tmp.dir.openFile(tt.io, "log", .{});
+        defer f.close(tt.io);
+        var b: [buf_len]u8 = undefined;
+        var r = f.reader(tt.io, &b);
+        try tt.expectEqual(LogLine{ .long = true }, (try nextLogLine(&r.interface, marker)).?);
+        try tt.expectEqualStrings("short", (try nextLogLine(&r.interface, marker)).?.line);
+        try tt.expect((try nextLogLine(&r.interface, marker)) == null);
+    }
+    // a long line with only part of the marker at a read's end: not found
+    text.clearRetainingCapacity();
+    try text.appendNTimes(tt.allocator, 'x', buf_len - 5);
+    try text.appendSlice(tt.allocator, marker[0 .. marker.len - 1]);
+    try text.appendNTimes(tt.allocator, 'y', 3 * buf_len);
+    try text.append(tt.allocator, '\n');
+    try tmp.dir.writeFile(tt.io, .{ .sub_path = "log", .data = text.items });
+    var f = try tmp.dir.openFile(tt.io, "log", .{});
+    defer f.close(tt.io);
+    var b: [buf_len]u8 = undefined;
+    var r = f.reader(tt.io, &b);
+    try tt.expectEqual(LogLine{ .long = false }, (try nextLogLine(&r.interface, marker)).?);
+    // a marker the reader can't look for: an error, not a count
+    try tt.expectError(error.MarkerLength, nextLogLine(&r.interface, ""));
+    try tt.expectError(error.MarkerLength, nextLogLine(&r.interface, &(@as([max_log_marker + 1]u8, @splat('m')))));
 }
 
 test "a_log_line_longer_than_the_readers_buffer_doesnt_stop_counting_and_a_long_signed_one_counts" {
