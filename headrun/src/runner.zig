@@ -191,6 +191,8 @@ fn accept(env: *Env, arena: Allocator, t: *store.Task, p: plan_mod.Plan) !void {
         }
     }
     t.steps = steps;
+    // the steps that could have a waiting call are replaced
+    env.store.dropPending(t.id);
     t.plan_json = try plan_mod.toJson(arena, p);
     t.requirements_json = try plan_mod.requirementsJson(arena, p.requirements);
     t.plan_version += 1;
@@ -280,17 +282,11 @@ fn readArgs(arena: Allocator, input_json: []const u8) !?Args {
 
 // ---- the transcript: the executor's messages, kept with the step ----
 // Pictures are kept as their artifact hashes and read back from the store.
-// A call that has its result is kept with its arguments redacted; only a
-// call still waiting (for an approval) keeps its real arguments, to be run.
-
-fn answeredIds(arena: Allocator, msgs: []const model.Message) ![]const []const u8 {
-    var ids: std.ArrayList([]const u8) = .empty;
-    for (msgs) |m| for (m.content) |b| if (b == .tool_result) try ids.append(arena, b.tool_result.id);
-    return ids.items;
-}
+// Every call's arguments are kept redacted (typed text as its length). The
+// real arguments of the last turn's calls still waiting to run are kept
+// aside in pending.json (`Cx.writePending`) until they run or the task ends.
 
 fn transcriptJson(arena: Allocator, msgs: []const model.Message) ![]const u8 {
-    const answered = try answeredIds(arena, msgs);
     var out: std.ArrayList(u8) = .empty;
     try out.append(arena, '[');
     for (msgs, 0..) |m, i| {
@@ -306,11 +302,7 @@ fn transcriptJson(arena: Allocator, msgs: []const model.Message) ![]const u8 {
                 },
                 .image_png => |png| try out.print(arena, "{{\"type\":\"image\",\"sha256\":\"{s}\"}}", .{&sha256Hex(png)}),
                 .tool_use => |u| {
-                    var input = u.input_json;
-                    for (answered) |id| if (eql(id, u.id)) {
-                        input = store.redactArgs(arena, if (std.mem.trim(u8, input, " \t\r\n").len == 0) "{}" else input) catch "{}";
-                        break;
-                    };
+                    const input = store.redactArgs(arena, if (std.mem.trim(u8, u.input_json, " \t\r\n").len == 0) "{}" else u.input_json) catch "{}";
                     try out.appendSlice(arena, "{\"type\":\"tool_use\",\"id\":");
                     try jv.writeString(&out, arena, u.id);
                     try out.appendSlice(arena, ",\"name\":");
@@ -456,15 +448,90 @@ const Cx = struct {
     msgs: std.ArrayList(model.Message) = .empty,
     turn: usize = 0,
     results: std.ArrayList(model.Block) = .empty,
+    /// Waiting calls whose real arguments were not found in pending.json.
+    lost: std.ArrayList([]const u8) = .empty,
 
     fn step(cx: *Cx) *store.StepRec {
         return &cx.t.steps[cx.idx];
     }
 
-    /// Writes the transcript into the step and saves the task.
+    /// Writes pending.json, then the transcript into the step, and saves the task.
     fn save(cx: *Cx) !void {
+        try cx.writePending();
         cx.step().transcript_json = try transcriptJson(cx.arena, cx.msgs.items);
         try cx.env.store.save(cx.arena, cx.t);
+    }
+
+    fn lastTurn(cx: *Cx) ?usize {
+        var ai: ?usize = null;
+        for (cx.msgs.items, 0..) |m, i| {
+            if (m.role == .assistant) ai = i;
+        }
+        return ai;
+    }
+
+    fn hasResult(cx: *Cx, a: usize, id: []const u8) bool {
+        if (a + 1 >= cx.msgs.items.len) return false;
+        for (cx.msgs.items[a + 1].content) |r| {
+            if (r == .tool_result and eql(r.tool_result.id, id)) return true;
+        }
+        return false;
+    }
+
+    fn recorded(cx: *Cx, call_id: []const u8) ?usize {
+        for (cx.t.observations, 0..) |o, i| {
+            if (o.plan_version == cx.t.plan_version and eql(o.step_id, cx.step().id) and eql(o.call_id, call_id)) return i;
+        }
+        return null;
+    }
+
+    fn isLost(cx: *Cx, id: []const u8) bool {
+        for (cx.lost.items) |x| if (eql(x, id)) return true;
+        return false;
+    }
+
+    /// pending.json: the real arguments of the last turn's calls that have
+    /// no result and were not sent yet (an act's entry goes with its
+    /// in_flight record). Removed when there are none.
+    fn writePending(cx: *Cx) !void {
+        const a = cx.arena;
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "{\"step_id\":");
+        try jv.writeString(&out, a, cx.step().id);
+        try out.print(a, ",\"plan_version\":{d},\"calls\":{{", .{cx.t.plan_version});
+        var n: usize = 0;
+        if (cx.lastTurn()) |ai| for (cx.msgs.items[ai].content) |b| {
+            if (b != .tool_use) continue;
+            const u = b.tool_use;
+            if (cx.hasResult(ai, u.id) or cx.recorded(u.id) != null or cx.isLost(u.id)) continue;
+            if (n != 0) try out.append(a, ',');
+            n += 1;
+            try jv.writeString(&out, a, u.id);
+            try out.append(a, ':');
+            try jv.writeString(&out, a, u.input_json);
+        };
+        try out.appendSlice(a, "}}");
+        if (n == 0) cx.env.store.dropPending(cx.t.id) else try cx.env.store.putPending(a, cx.t.id, out.items);
+    }
+
+    /// After a load: the waiting calls of the last turn get their real
+    /// arguments back from pending.json (same step and plan version); a
+    /// call with none is marked lost.
+    fn restorePending(cx: *Cx) !void {
+        const ai = cx.lastTurn() orelse return;
+        const a = cx.arena;
+        const v: ?jv.Value = if (cx.env.store.getPending(a, cx.t.id)) |b| jv.parse(a, b) else null;
+        const same = eql(jv.str(jv.get(v, "step_id")) orelse "", cx.step().id) and
+            (jv.int(jv.get(v, "plan_version")) orelse -1) == cx.t.plan_version;
+        const calls = if (same) jv.get(v, "calls") else null;
+        const content = try a.dupe(model.Block, cx.msgs.items[ai].content);
+        for (content) |*b| {
+            if (b.* != .tool_use or cx.hasResult(ai, b.tool_use.id)) continue;
+            if (jv.str(jv.get(calls, b.tool_use.id))) |input| {
+                b.tool_use.input_json = input;
+            } else try cx.lost.append(a, b.tool_use.id);
+        }
+        cx.msgs.items[ai].content = content;
     }
 
     fn event(cx: *Cx, kind: []const u8, data: []const u8) !void {
@@ -571,7 +638,28 @@ const Cx = struct {
         return .next;
     }
 
+    /// Answers every call of the turn still without a result as not run
+    /// (the step has ended), without saving.
+    fn closeTurn(cx: *Cx) !void {
+        for (cx.msgs.items[cx.turn].content) |b| {
+            if (b != .tool_use) continue;
+            var done = false;
+            for (cx.results.items) |r| {
+                if (eql(r.tool_result.id, b.tool_use.id)) done = true;
+            }
+            if (!done) try cx.results.append(cx.arena, .{ .tool_result = .{ .id = b.tool_use.id, .text = "not run: the step has ended", .images = &.{}, .is_error = true } });
+        }
+        const content = try cx.arena.dupe(model.Block, cx.results.items);
+        const at = cx.turn + 1;
+        if (at == cx.msgs.items.len) {
+            try cx.msgs.append(cx.arena, .{ .role = .user, .content = content });
+        } else cx.msgs.items[at].content = content;
+    }
+
     fn handleCall(cx: *Cx, u: model.ToolUse) !Flow {
+        // a call already recorded is never sent again
+        if (cx.recorded(u.id)) |i| return cx.fromRecord(u, i);
+        if (cx.isLost(u.id)) return cx.refuse(u.id, "its arguments were not kept; call again");
         if (eql(u.name, "finish_step")) return cx.finishStep(u);
         if (eql(u.name, "ask_person")) return cx.askPerson(u);
         if (eql(u.name, "step_details")) return cx.stepDetails(u);
@@ -581,10 +669,6 @@ const Cx = struct {
         }
         const tl = tool orelse return cx.refuse(u.id, try std.fmt.allocPrint(cx.arena, "no such tool: {s}", .{u.name}));
         const args = (try readArgs(cx.arena, u.input_json)) orelse return cx.refuse(u.id, "the arguments must be one JSON object, each key once");
-        // a call already recorded is never sent again
-        for (cx.t.observations, 0..) |o, i| {
-            if (o.plan_version == cx.t.plan_version and eql(o.step_id, cx.step().id) and eql(o.call_id, u.id)) return cx.fromRecord(u, i);
-        }
         if ((!tl.read and !cx.t.approve_tools) or args.irreversible) switch (try cx.approval(u, args)) {
             .go => {},
             .deny => return cx.denied(u, args),
@@ -595,9 +679,9 @@ const Cx = struct {
 
     fn fromRecord(cx: *Cx, u: model.ToolUse, oi: usize) !Flow {
         const o = &cx.t.observations[oi];
-        if (o.status == .in_flight) o.status = .uncertain;
+        if (o.status == .in_flight or o.status == .uncertain)
+            return cx.uncertain(u, oi, "sent; no answer was recorded before the runner stopped");
         const text = switch (o.status) {
-            .uncertain => try std.fmt.allocPrint(cx.arena, "[{s}] This call was sent before and its outcome is unknown. It is not sent again.", .{o.id}),
             .denied => try std.fmt.allocPrint(cx.arena, "[{s}] {s}", .{ o.id, prompts.not_allowed }),
             else => try cx.tagged(oi),
         };
@@ -697,7 +781,7 @@ const Cx = struct {
                 try cx.obsEvent("act_failed", oi);
                 return .next;
             },
-            error.Transport, error.Timeout => return cx.uncertain(u, args, oi, e),
+            error.Transport, error.Timeout => return cx.uncertain(u, oi, try std.fmt.allocPrint(cx.arena, "sent; no answer came ({s})", .{@errorName(e)})),
         };
         const pngs = try cx.record(oi, r);
         cx.t.observations[oi].status = if (r.is_error) .failed else .done;
@@ -708,29 +792,34 @@ const Cx = struct {
 
     /// The act may or may not have taken effect: the step stops, and the
     /// person is asked what happened. The call is never sent again.
-    fn uncertain(cx: *Cx, u: model.ToolUse, args: Args, oi: usize, e: anyerror) !Flow {
+    fn uncertain(cx: *Cx, u: model.ToolUse, oi: usize, why: []const u8) !Flow {
         const t = cx.t;
         const o = &t.observations[oi];
         o.status = .uncertain;
-        o.text = try std.fmt.allocPrint(cx.arena, "sent; no answer came ({s})", .{@errorName(e)});
+        if (o.text.len == 0) o.text = why;
         const obs_id = o.id;
+        const redacted = o.args_redacted_json;
         cx.step().status = .interrupted;
-        const req = try cx.addRequest(.{
+        var req: ?[]const u8 = null;
+        for (t.human) |r| {
+            if (r.kind == .recovery and r.open and eql(r.step_id, cx.step().id) and eql(r.call_id, u.id)) req = r.id;
+        }
+        if (req == null) req = try cx.addRequest(.{
             .id = "",
             .kind = .recovery,
             .step_id = cx.step().id,
             .call_id = u.id,
             .tool = u.name,
-            .args_redacted_json = args.redacted,
-            .args_sha256 = args.sha,
-            .frame = args.frame,
+            .args_redacted_json = redacted,
+            .args_sha256 = o.args_sha256,
+            .frame = o.frame_before orelse "",
             .plan_version = t.plan_version,
             .text = try std.fmt.allocPrint(cx.arena, "{s} ({s}) was sent and no answer came: it may or may not have taken effect. Say what happened on the target.", .{ obs_id, u.name }),
         });
         t.state = .awaiting_input;
         try cx.addResult(u.id, try std.fmt.allocPrint(cx.arena, "[{s}] This call was sent and no answer came: it may or may not have taken effect. It is not sent again.", .{obs_id}), &.{}, true);
         try cx.event("act_uncertain", try std.fmt.allocPrint(cx.arena, "{{\"obs\":{s},\"step_id\":{s},\"call_id\":{s},\"tool\":{s},\"args\":{s},\"request\":{s}}}", .{
-            try cx.js(obs_id), try cx.js(cx.step().id), try cx.js(u.id), try cx.js(u.name), args.redacted, try cx.js(req),
+            try cx.js(obs_id), try cx.js(cx.step().id), try cx.js(u.id), try cx.js(u.name), redacted, try cx.js(req.?),
         }));
         return .halt;
     }
@@ -778,12 +867,13 @@ const Cx = struct {
         const s = cx.step();
         s.state_left = state.?;
         s.facts_json = facts_json;
+        if (done) s.status = .done;
+        try cx.results.append(a, .{ .tool_result = .{ .id = u.id, .text = "step finished", .images = &.{}, .is_error = false } });
+        try cx.closeTurn();
+        try cx.save();
         if (done) {
-            s.status = .done;
-            try cx.addResult(u.id, "step finished", &.{}, false);
             try cx.event("step_done", try std.fmt.allocPrint(a, "{{\"step_id\":{s}}}", .{try cx.js(s.id)}));
         } else {
-            try cx.addResult(u.id, "step finished", &.{}, false);
             try stepFailed(cx.env, a, cx.t, cx.idx, null);
         }
         return .finished;
@@ -942,6 +1032,7 @@ fn runStep(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
         try cx.event("step_started", try std.fmt.allocPrint(arena, "{{\"step_id\":{s},\"started\":{d}}}", .{ try cx.js(step.id), t.steps_started }));
     } else {
         cx.msgs = try loadTranscript(env, arena, t, step.transcript_json);
+        try cx.restorePending();
         if (try cx.settleTurn() != .next) return;
     }
     while (true) {
@@ -987,8 +1078,13 @@ fn runStep(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
 /// canonical arguments and the same plan version (else a new request
 /// opens); a deny answers "the person did not allow this". The rest of that
 /// turn's calls are then answered in order. NotAnswered: no approval request
-/// has an answer; NotPending: its call is not waiting in a running step.
+/// has an answer; NotPending: the task is not awaiting, paused or running,
+/// or the call is not waiting in a running step.
 pub fn applyApproval(env: *Env, arena: Allocator, t: *store.Task) !void {
+    switch (t.state) {
+        .awaiting_input, .paused, .running => {},
+        else => return error.NotPending,
+    }
     const prev = env.counting;
     env.counting = .{ .t = t, .arena = arena };
     defer env.counting = prev;
@@ -1007,7 +1103,8 @@ pub fn applyApproval(env: *Env, arena: Allocator, t: *store.Task) !void {
     if (!eql(pending.id, r.call_id)) return error.NotPending;
     var cx = (try openCx(env, arena, t, i)) orelse return;
     cx.msgs = msgs;
-    if (t.state == .awaiting_input) t.state = .running;
+    try cx.restorePending();
+    if (t.state != .running) t.state = .running;
     _ = try cx.settleTurn();
 }
 
@@ -1182,6 +1279,7 @@ const act_tools = [_]tools.Tool{
     .{ .name = "desk_look", .description = "Takes a picture", .schema_json = "{\"type\":\"object\"}", .read = true },
     .{ .name = "desk_click", .description = "Clicks", .schema_json = "{\"type\":\"object\"}", .read = false },
     .{ .name = "desk_type", .description = "Types", .schema_json = "{\"type\":\"object\"}", .read = false },
+    .{ .name = "desk_key", .description = "Presses keys", .schema_json = "{\"type\":\"object\"}", .read = false },
 };
 
 const one_step = [_]store.StepRec{.{ .id = "s1", .description = "type the name", .profile = "desktop" }};
@@ -1251,8 +1349,10 @@ test "a_step_reads_then_acts_with_approval_then_finishes" {
     var d: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(jv.canonical(a, "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"name\",\"text\":\"hunter22\"}").?, &d, .{});
     try testing.expectEqualStrings(&std.fmt.bytesToHex(d, .lower), &r.args_sha256);
-    // only the waiting call itself keeps its typed text (it must run as asked)
+    // the waiting call's real arguments are kept aside, not in task.json
+    try testing.expect(!try fileHas(&fx, "t1", "task.json", "hunter22"));
     try testing.expect(!try fileHas(&fx, "t1", "events.jsonl", "hunter22"));
+    try testing.expect(try fileHas(&fx, "t1", "pending.json", "hunter22"));
     try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"approval_asked\""));
     // the executor has the server's tools and its own
     const names = model_s.requests.items[0].tools;
@@ -1295,6 +1395,7 @@ test "a_step_reads_then_acts_with_approval_then_finishes" {
     try testing.expect(!try fileHas(&fx, "t1", "events.jsonl", "hunter22"));
     try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"act_done\""));
     try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"step_done\""));
+    try testing.expect(fx.s.getPending(a, "t1") == null);
 }
 
 test "approve_tools_runs_acts_but_irreversible_is_still_asked" {
@@ -1337,11 +1438,12 @@ test "an_approval_does_not_cover_other_arguments" {
     try testing.expectEqual(store.State.awaiting_input, t.state);
     const sha_a = t.human[0].args_sha256;
     t.human[0].answer = .approve;
-    // the pending call now says B
-    const before = t.steps[0].transcript_json;
-    t.steps[0].transcript_json = try std.mem.replaceOwned(u8, a, before, "\\\"intent\\\":\\\"A\\\"", "\\\"intent\\\":\\\"B\\\"");
-    try testing.expect(!std.mem.eql(u8, before, t.steps[0].transcript_json));
     try fx.s.save(a, &t);
+    // the pending call now says B
+    const before = fx.s.getPending(a, "t1").?;
+    const after = try std.mem.replaceOwned(u8, a, before, "\\\"intent\\\":\\\"A\\\"", "\\\"intent\\\":\\\"B\\\"");
+    try testing.expect(!std.mem.eql(u8, before, after));
+    try fx.s.putPending(a, "t1", after);
     try applyApproval(&env, a, &t);
     try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
     try testing.expectEqual(@as(usize, 0), t.observations.len);
@@ -1356,6 +1458,8 @@ test "an_approval_does_not_cover_other_arguments" {
     t.human[1].answer = .approve;
     t.plan_version = 2;
     try fx.s.save(a, &t);
+    // (pending.json follows, so the call itself is still found)
+    try fx.s.putPending(a, "t1", try std.mem.replaceOwned(u8, a, fx.s.getPending(a, "t1").?, "\"plan_version\":1", "\"plan_version\":2"));
     try applyApproval(&env, a, &t);
     try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
     try testing.expectEqual(@as(usize, 3), t.human.len);
@@ -1728,10 +1832,17 @@ test "a_call_found_in_flight_is_not_sent_again" {
     t.observations = try a.dupe(store.Obs, &obs);
     try fx.s.save(a, &t);
     try runSteps(&env, a, &t);
+    // not sent, and the step does not go on: the person is asked what happened
     try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 0), model_s.requests.items.len);
     try testing.expectEqual(store.ObsStatus.uncertain, t.observations[0].status);
-    try testing.expect(std.mem.indexOf(u8, lastResult(model_s.requests.items[0]).text, "not sent again") != null);
-    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+    try testing.expectEqual(store.StepStatus.interrupted, t.steps[0].status);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(@as(usize, 1), t.human.len);
+    try testing.expectEqual(store.RequestKind.recovery, t.human[0].kind);
+    try testing.expect(t.human[0].open);
+    try testing.expectEqualStrings("c1", t.human[0].call_id);
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"act_uncertain\""));
 }
 
 test "capped_text_does_not_split_a_character_and_frames_are_read" {
@@ -1750,4 +1861,106 @@ test "capped_text_does_not_split_a_character_and_frames_are_read" {
     const g = parseFrames("frames: before abc (png sha256 x) after none (desk gone)");
     try testing.expect(g.after == null);
     try testing.expect(parseFrames("clicked").before == null);
+}
+
+/// Whether any file in the task's folder (and its subfolders) holds `needle`.
+fn folderHas(fx: *Fx, id: []const u8, needle: []const u8) !bool {
+    return dirHas(fx, try std.fs.path.join(fx.a(), &.{ fx.s.home, "tasks", id }), needle);
+}
+
+fn dirHas(fx: *Fx, path: []const u8, needle: []const u8) !bool {
+    var d = try Io.Dir.cwd().openDir(testing.io, path, .{ .iterate = true });
+    defer d.close(testing.io);
+    var it = d.iterate();
+    while (try it.next(testing.io)) |en| {
+        const sub = try std.fs.path.join(fx.a(), &.{ path, en.name });
+        switch (en.kind) {
+            .directory => if (try dirHas(fx, sub, needle)) return true,
+            .file => {
+                const text = try Io.Dir.cwd().readFileAlloc(testing.io, sub, fx.a(), .limited(64 << 20));
+                if (std.mem.indexOf(u8, text, needle) != null) return true;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+test "a_stop_during_an_approval_wait_leaves_no_typed_text_anywhere" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        replyOf(a, &.{
+            .{ .tool_use = .{ .id = "c1", .name = "desk_type", .input_json = "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"pw\",\"text\":\"secret-typed-text\"}" } },
+            .{ .tool_use = .{ .id = "c2", .name = "desk_key", .input_json = "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"go\",\"keys\":\"secret-typed-keys\"}" } },
+        }),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expect(!try fileHas(&fx, "t1", "task.json", "secret-typed"));
+    try testing.expect(try fileHas(&fx, "t1", "pending.json", "secret-typed-text"));
+    try testing.expect(try fileHas(&fx, "t1", "pending.json", "secret-typed-keys"));
+    // stopped with no runner: the state moves directly
+    t.state = .stopped;
+    try fx.s.save(a, &t);
+    try testing.expect(!try folderHas(&fx, "t1", "secret-typed"));
+    // and an approval answered after the stop sends nothing
+    t.human[0].answer = .approve;
+    try testing.expectError(error.NotPending, applyApproval(&env, a, &t));
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+}
+
+test "calls_after_finish_step_are_answered_and_redacted" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        replyOf(a, &.{
+            .{ .tool_use = .{ .id = "c1", .name = "finish_step", .input_json = "{\"outcome\":\"done\",\"state\":\"ok\",\"facts\":[]}" } },
+            .{ .tool_use = .{ .id = "c2", .name = "desk_type", .input_json = "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"x\",\"text\":\"after-finish-text\"}" } },
+        }),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, true);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expect(std.mem.indexOf(u8, t.steps[0].transcript_json, "not run: the step has ended") != null);
+    try testing.expect(!try folderHas(&fx, "t1", "after-finish-text"));
+    try testing.expect(pendingCall((try loadTranscript(&env, a, &t, t.steps[0].transcript_json)).items) == null);
+}
+
+test "a_call_whose_arguments_were_not_kept_is_refused_and_not_sent" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"A\"}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("clicked")});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    try runSteps(&env, a, &t);
+    t.human[0].answer = .approve;
+    try fx.s.save(a, &t);
+    fx.s.dropPending("t1");
+    try applyApproval(&env, a, &t);
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 0), t.observations.len);
+    try testing.expectEqual(store.State.running, t.state);
+    try testing.expect(std.mem.indexOf(u8, t.steps[0].transcript_json, "its arguments were not kept; call again") != null);
 }

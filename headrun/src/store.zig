@@ -382,6 +382,27 @@ pub const Store = struct {
         w.updated = try s.timeString(arena);
         try s.writeAtomic(arena, try s.filePath(arena, t.id, "task.json"), try render(arena, w));
         t.* = w;
+        // a final task keeps no call's real arguments
+        if (final(w.state)) s.dropPending(t.id);
+    }
+
+    /// Writes `pending.json`: the real arguments of calls still waiting to
+    /// run (task.json keeps only their redacted form).
+    pub fn putPending(s: Store, arena: std.mem.Allocator, id: []const u8, bytes: []const u8) !void {
+        try s.writeAtomic(arena, try s.filePath(arena, id, "pending.json"), bytes);
+    }
+
+    /// `pending.json`, or null when there is none.
+    pub fn getPending(s: Store, arena: std.mem.Allocator, id: []const u8) ?[]u8 {
+        const path = s.filePath(arena, id, "pending.json") catch return null;
+        return Io.Dir.cwd().readFileAlloc(s.io, path, arena, .limited(64 << 20)) catch null;
+    }
+
+    pub fn dropPending(s: Store, id: []const u8) void {
+        var ar: std.heap.ArenaAllocator = .init(s.gpa);
+        defer ar.deinit();
+        const path = s.filePath(ar.allocator(), id, "pending.json") catch return;
+        Io.Dir.cwd().deleteFile(s.io, path) catch {};
     }
 
     /// Appends one event line; returns its seq.
@@ -606,7 +627,8 @@ pub const Store = struct {
 };
 
 /// `args_json` with the string values of `text`, `value` and `keys` (at any
-/// depth) replaced by `{"length":N}`, N in bytes.
+/// depth) replaced by `{"length":N}`, N in bytes; any other value under
+/// those names by `{"redacted":true}`.
 pub fn redactArgs(arena: std.mem.Allocator, args_json: []const u8) ![]const u8 {
     const v = jv.parse(arena, args_json) orelse return error.BadJson;
     var aw: Io.Writer.Allocating = .init(arena);
@@ -617,11 +639,17 @@ pub fn redactArgs(arena: std.mem.Allocator, args_json: []const u8) ![]const u8 {
 fn redactValue(w: *Io.Writer, v: jv.Value, hide: bool) Io.Writer.Error!void {
     switch (v) {
         .string => |str| if (hide) try w.print("{{\"length\":{d}}}", .{str.len}) else try std.json.Stringify.value(v, .{}, w),
+        else => if (hide) try w.writeAll("{\"redacted\":true}") else try redactPlain(w, v),
+    }
+}
+
+fn redactPlain(w: *Io.Writer, v: jv.Value) Io.Writer.Error!void {
+    switch (v) {
         .array => |items| {
             try w.writeByte('[');
             for (items.items, 0..) |x, i| {
                 if (i != 0) try w.writeByte(',');
-                try redactValue(w, x, hide);
+                try redactValue(w, x, false);
             }
             try w.writeByte(']');
         },
@@ -634,7 +662,7 @@ fn redactValue(w: *Io.Writer, v: jv.Value, hide: bool) Io.Writer.Error!void {
                 try std.json.Stringify.value(e.key_ptr.*, .{}, w);
                 try w.writeByte(':');
                 const k = e.key_ptr.*;
-                const secret = hide or std.mem.eql(u8, k, "text") or std.mem.eql(u8, k, "value") or std.mem.eql(u8, k, "keys");
+                const secret = std.mem.eql(u8, k, "text") or std.mem.eql(u8, k, "value") or std.mem.eql(u8, k, "keys");
                 try redactValue(w, e.value_ptr.*, secret);
             }
             try w.writeByte('}');
@@ -914,6 +942,33 @@ test "redaction_keeps_only_lengths" {
         try redactArgs(a, "{\"a\":[{\"value\":\"x\"},\"keep\"]}"),
     );
     try testing.expectError(error.BadJson, redactArgs(a, "nope"));
+    // a secret that is not a string is hidden too
+    try testing.expectEqualStrings(
+        "{\"value\":{\"redacted\":true},\"keys\":{\"redacted\":true},\"text\":{\"redacted\":true},\"n\":2}",
+        try redactArgs(a, "{\"value\":1234,\"keys\":[\"ctrl\",\"a\"],\"text\":{\"x\":\"y\"},\"n\":2}"),
+    );
+}
+
+test "pending_calls_are_kept_aside_and_gone_once_the_task_is_final" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var t = fullTask("p1");
+    t.observations = &.{};
+    try fx.s.create(a, &t);
+    try testing.expect(fx.s.getPending(a, "p1") == null);
+    try fx.s.putPending(a, "p1", "{\"calls\":{}}");
+    try testing.expectEqualStrings("{\"calls\":{}}", fx.s.getPending(a, "p1").?);
+    t.state = .running;
+    try fx.s.save(a, &t);
+    try testing.expect(fx.s.getPending(a, "p1") != null);
+    t.state = .stopped;
+    try fx.s.save(a, &t);
+    try testing.expect(fx.s.getPending(a, "p1") == null);
+    try fx.s.putPending(a, "p1", "{}");
+    fx.s.dropPending("p1");
+    try testing.expect(fx.s.getPending(a, "p1") == null);
 }
 
 test "list_gives_ids_states_and_times_and_limits_take_the_stricter" {
