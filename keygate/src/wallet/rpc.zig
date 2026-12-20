@@ -112,6 +112,17 @@ pub fn errorMessage(arena: Allocator, body: []const u8) ?[]const u8 {
     return jv.str(jv.get(e, "message")) orelse "error without a message";
 }
 
+/// The JSON-RPC error code of an answer that is an error, when it has one.
+pub fn errorCode(arena: Allocator, body: []const u8) ?i64 {
+    const v = jv.parse(arena, body) orelse return null;
+    const e = jv.get(v, "error") orelse return null;
+    const c = jv.get(e, "code") orelse return null;
+    return switch (c) {
+        .integer => |n| n,
+        else => null,
+    };
+}
+
 fn result(arena: Allocator, body: []const u8) ParseError!jv.Value {
     const v = jv.parse(arena, body) orelse return error.BadAnswer;
     if (jv.get(v, "error") != null) return error.Rpc;
@@ -351,6 +362,9 @@ pub const Client = struct {
     /// Why the last call failed, in a sentence.
     why_buf: [200]u8 = undefined,
     why_len: usize = 0,
+    /// The JSON-RPC error code of the last call the node refused (null for
+    /// any other failure, and after a call that went through).
+    rpc_code: ?i64 = null,
 
     /// `url` is http(s)://host[:port][/path][?query]; it must outlive the client.
     pub fn init(gpa: Allocator, io: std.Io, url: []const u8) error{BadUrl}!Client {
@@ -383,6 +397,7 @@ pub const Client = struct {
     /// Sends a request body and returns the answer's body.
     fn call(c: *Client, arena: Allocator, body: []const u8) Error![]const u8 {
         c.why_len = 0;
+        c.rpc_code = null;
         const ans = http.fetch(&c.hc, arena, .{
             .method = .POST,
             .path = c.path,
@@ -404,7 +419,10 @@ pub const Client = struct {
     fn parse(c: *Client, arena: Allocator, body: []const u8, comptime f: anytype) Error!@typeInfo(@typeInfo(@TypeOf(f)).@"fn".return_type.?).error_union.payload {
         return f(arena, body) catch |e| {
             switch (e) {
-                error.Rpc => c.setWhy("the RPC node refused: {s}", .{errorMessage(arena, body) orelse "?"}),
+                error.Rpc => {
+                    c.setWhy("the RPC node refused: {s}", .{errorMessage(arena, body) orelse "?"});
+                    c.rpc_code = errorCode(arena, body);
+                },
                 error.BadAnswer => c.setWhy("the RPC node's answer was not understood", .{}),
                 error.OutOfMemory => {},
             }
@@ -717,6 +735,9 @@ test "error_answers_and_answers_of_another_shape_are_refused" {
     try testing.expectError(error.Rpc, parseBalance(a, rpc_err));
     try testing.expectEqualStrings("Invalid params", errorMessage(a, rpc_err).?);
     try testing.expect(errorMessage(a, "{\"result\":1}") == null);
+    try testing.expectEqual(@as(?i64, -32602), errorCode(a, rpc_err));
+    try testing.expect(errorCode(a, "{\"result\":1}") == null);
+    try testing.expect(errorCode(a, "{\"error\":{\"code\":\"x\",\"message\":\"m\"}}") == null);
     try testing.expectError(error.BadAnswer, parseBalance(a, "not json"));
     try testing.expectError(error.BadAnswer, parseBalance(a, "{\"result\":{\"value\":-1}}"));
     try testing.expectError(error.BadAnswer, parseBalance(a, "{\"result\":{\"value\":\"7\"}}"));

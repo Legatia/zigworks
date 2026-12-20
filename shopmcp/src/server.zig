@@ -6,6 +6,7 @@ const Io = std.Io;
 const build_options = @import("build_options");
 const tools = @import("tools.zig");
 const jv = @import("jv.zig");
+const stdio = @import("stdio.zig");
 
 const versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
 
@@ -71,7 +72,7 @@ pub const Server = struct {
             try c.append(s.gpa, '\n');
             return;
         }
-        const stdout = Io.File.stdout();
+        const stdout = stdio.stdout();
         try stdout.writeStreamingAll(s.env.io, line);
         try stdout.writeStreamingAll(s.env.io, "\n");
     }
@@ -86,7 +87,7 @@ pub fn run(gpa: Allocator, env: tools.Env) !void {
     var s: Server = .{ .gpa = gpa, .env = env };
     const buf = try gpa.alloc(u8, max_line);
     defer gpa.free(buf);
-    var r = Io.File.stdin().reader(env.io, buf);
+    var r = stdio.stdin().reader(env.io, buf);
     try s.serve(&r.interface);
 }
 

@@ -452,14 +452,16 @@ fn luhn(digits: []const u8) bool {
 }
 
 /// The digit a reading may put a letter in place of, as `fold` takes
-/// them: O and o for 0, l, I and | for 1, Z for 2, S for 5, B for 8.
+/// them: O and o for 0, l, I, i and | for 1, Z and z for 2, S and s for
+/// 5, G and b for 6, B for 8.
 fn folded(c: u8) ?u8 {
     return switch (c) {
         '0'...'9' => c,
         'O', 'o' => '0',
-        'l', 'I', '|' => '1',
-        'Z' => '2',
-        'S' => '5',
+        'l', 'I', 'i', '|' => '1',
+        'Z', 'z' => '2',
+        'S', 's' => '5',
+        'G', 'b' => '6',
         'B' => '8',
         else => null,
     };
@@ -481,12 +483,15 @@ fn digitAt(text: []const u8, i: usize) bool {
 }
 
 /// Where the first card number in `text` stands: groups of digits with
-/// one kind of separator between them (a dash, or one or two spaces),
+/// one kind of separator between them (a dash, a dot, or one to three
+/// spaces or line ends: a number broken over lines),
 /// 13 to 19 digits in all, every group but the last of 4 digits or more
 /// (a card's own groups are 4, 5 or 6, and a reading may drop a space:
 /// 4242 4242 42424242), the last of any length (4-4-4-3, 4-4-4-1), one
 /// run of them alone too; that starts with 2 to 6 (the card networks'
-/// first digits) and passes the Luhn check. Letters a reading puts for
+/// first digits; one that starts with 2 with 2200 to 2720, Mir's and
+/// Mastercard's: no year 2000 to 2099 starts one) and passes the Luhn
+/// check. Letters a reading puts for
 /// digits count as them (`folded`), and a run's first or last such letters
 /// may be a border instead (`I4242 …`, `… 4242l`). A calendar's or a
 /// table's numbers, in groups of 1 to 3, never fit, nor a year before
@@ -529,7 +534,7 @@ fn cardAt(text: []const u8, start: usize) ?usize {
             if (n < card_min or n > card_max) continue;
             var all = digits;
             for (text[p..end], count..) |c, k| all[k] = folded(c).?;
-            if (luhn(all[0..n])) found = end;
+            if (luhn(all[0..n]) and network(all[0..n])) found = end;
         }
         if (q - p < 4 or count + (q - p) >= card_max) break;
         for (text[p..q]) |c| {
@@ -538,27 +543,168 @@ fn cardAt(text: []const u8, start: usize) ?usize {
         }
         // the next group, after the separator the first one set
         if (q >= text.len) break;
-        const c = text[q];
-        if (c != ' ' and c != '-') break;
-        if (sep == 0) sep = c else if (sep != c) break;
+        const kind = separator(text[q]) orelse break;
+        if (sep == 0) sep = kind else if (sep != kind) break;
         p = q + 1;
-        if (c == ' ' and p < text.len and text[p] == ' ') p += 1;
+        // spaces and line ends: up to three in all
+        if (kind == ' ') {
+            var more: usize = 0;
+            while (more < 2 and p < text.len and separator(text[p]) == ' ') : (more += 1) p += 1;
+        }
         if (p >= text.len or !digitAt(text, p)) break;
     }
     return found;
 }
 
-/// Whether `text` holds a card number (see `findCard`).
-pub fn hasCard(text: []const u8) bool {
-    return findCard(text) != null;
+/// The kind of separator `c` is between a card number's groups: a space
+/// (spaces, tabs and line ends alike; `cardText` writes other spaces as
+/// spaces), a dash or a dot; null: none.
+fn separator(c: u8) ?u8 {
+    return switch (c) {
+        ' ', '\t', '\r', '\n' => ' ',
+        '-' => '-',
+        '.' => '.',
+        else => null,
+    };
 }
 
-/// `text` (read from a picture) searched for the stored secrets: as
-/// written (scrub.zig's forms), then folded; and for a card number, which
-/// leaves none of the text (`card_said`).
+/// Whether `digits` (13 to 19) start as a card network's: one that starts
+/// with 2 with 2200 to 2720 (Mir, Mastercard's 2-series).
+fn network(digits: []const u8) bool {
+    if (digits[0] != '2') return true;
+    const four = std.fmt.parseInt(u16, digits[0..4], 10) catch return false;
+    return four >= 2200 and four <= 2720;
+}
+
+/// Whether `text` holds a card number (see `findCard`), as `cardText`
+/// writes it.
+pub fn hasCard(a: Allocator, text: []const u8) error{OutOfMemory}!bool {
+    const plain = try cardText(a, text);
+    defer {
+        // it may hold a card's digits
+        std.crypto.secureZero(u8, plain);
+        a.free(plain);
+    }
+    return findCard(plain) != null;
+}
+
+/// `text` as `findCard` reads it, into `a` (as long as `text`): what a
+/// picture's reading may write for digits and separators written as
+/// ASCII (full-width digits, no-break, narrow, thin and full-width
+/// spaces, dashes and minus signs),
+/// and every IBAN (`DE89 3704 0044 0532 0130 00`: two letters, two
+/// digits, then 11 to 30 letters and digits, in fours or not) made x's:
+/// its digits in fours look like a card's.
+fn cardText(a: Allocator, text: []const u8) error{OutOfMemory}![]u8 {
+    const out = try a.alloc(u8, text.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c >= 0x80) {
+            const len = std.unicode.utf8ByteSequenceLength(c) catch 1;
+            if (i + len <= text.len and len > 1) {
+                if (std.unicode.utf8Decode(text[i .. i + len])) |cp| {
+                    const ascii: ?u8 = switch (cp) {
+                        0xFF10...0xFF19 => @intCast('0' + (cp - 0xFF10)),
+                        0x00A0, 0x2007, 0x2009, 0x200A, 0x202F, 0x3000 => ' ',
+                        0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2212, 0xFF0D => '-',
+                        else => null,
+                    };
+                    if (ascii) |x| {
+                        out[n] = x;
+                        n += 1;
+                        i += len;
+                        continue;
+                    }
+                } else |_| {}
+            }
+        }
+        out[n] = c;
+        n += 1;
+        i += 1;
+    }
+    // what was shortened: spaces at the end (the whole is freed as made)
+    @memset(out[n..], ' ');
+    maskIbans(out);
+    return out;
+}
+
+/// Every IBAN in `text` made x's (`cardText`): two capital letters that
+/// name a country of the IBAN registry and two digits at a word's start,
+/// then capitals and digits, in groups of four or not, exactly as many as
+/// that country's IBANs have (ISO 13616: `DE` 22, `BE` 16, `PL` 28), when
+/// they pass the IBAN's own check (mod 97). Exactly so long: a card
+/// number written right after an IBAN (`BE68 5390 0754 7034 4242 4242
+/// …`) stays a card's. A card number a reading starts with two letters
+/// (`SS55 5555 …`) is no IBAN but one time in a hundred.
+fn maskIbans(text: []u8) void {
+    var i: usize = 0;
+    while (i + 4 <= text.len) : (i += 1) {
+        if (i > 0 and std.ascii.isAlphanumeric(text[i - 1])) continue;
+        if (!(std.ascii.isUpper(text[i]) and std.ascii.isUpper(text[i + 1]) and std.ascii.isDigit(text[i + 2]) and std.ascii.isDigit(text[i + 3]))) continue;
+        const want = ibanLength(text[i .. i + 2]) orelse continue;
+        var chars: [34]u8 = undefined;
+        @memcpy(chars[0..4], text[i .. i + 4]);
+        var n: usize = 4;
+        var j = i + 4;
+        var group: usize = 4;
+        while (j < text.len and n < want) {
+            const c = text[j];
+            if (std.ascii.isDigit(c) or std.ascii.isUpper(c)) {
+                chars[n] = c;
+                n += 1;
+                group += 1;
+                j += 1;
+            } else if (c == ' ' and group == 4 and j + 1 < text.len and (std.ascii.isDigit(text[j + 1]) or std.ascii.isUpper(text[j + 1]))) {
+                group = 0;
+                j += 1;
+            } else break;
+        }
+        if (n != want or !ibanValid(chars[0..n])) continue;
+        @memset(text[i..j], 'x');
+        i = j;
+    }
+}
+
+/// The length of a country's IBANs (the IBAN registry, ISO 13616), or
+/// null for a pair of letters that names none.
+fn ibanLength(country: []const u8) ?usize {
+    const Entry = struct { []const u8, u8 };
+    const table = [_]Entry{
+        .{ "AD", 24 }, .{ "AE", 23 }, .{ "AL", 28 }, .{ "AT", 20 }, .{ "AZ", 28 }, .{ "BA", 20 }, .{ "BE", 16 }, .{ "BG", 22 },
+        .{ "BH", 22 }, .{ "BI", 27 }, .{ "BR", 29 }, .{ "BY", 28 }, .{ "CH", 21 }, .{ "CR", 22 }, .{ "CY", 28 }, .{ "CZ", 24 },
+        .{ "DE", 22 }, .{ "DJ", 27 }, .{ "DK", 18 }, .{ "DO", 28 }, .{ "EE", 20 }, .{ "EG", 29 }, .{ "ES", 24 }, .{ "FI", 18 },
+        .{ "FK", 18 }, .{ "FO", 18 }, .{ "FR", 27 }, .{ "GB", 22 }, .{ "GE", 22 }, .{ "GI", 23 }, .{ "GL", 18 }, .{ "GR", 27 },
+        .{ "GT", 28 }, .{ "HN", 28 }, .{ "HR", 21 }, .{ "HU", 28 }, .{ "IE", 22 }, .{ "IL", 23 }, .{ "IQ", 23 }, .{ "IS", 26 },
+        .{ "IT", 27 }, .{ "JO", 30 }, .{ "KW", 30 }, .{ "KZ", 20 }, .{ "LB", 28 }, .{ "LC", 32 }, .{ "LI", 21 }, .{ "LT", 20 },
+        .{ "LU", 20 }, .{ "LV", 21 }, .{ "LY", 25 }, .{ "MC", 27 }, .{ "MD", 24 }, .{ "ME", 22 }, .{ "MK", 19 }, .{ "MN", 20 },
+        .{ "MR", 27 }, .{ "MT", 31 }, .{ "MU", 30 }, .{ "NI", 28 }, .{ "NL", 18 }, .{ "NO", 15 }, .{ "OM", 23 }, .{ "PK", 24 },
+        .{ "PL", 28 }, .{ "PS", 29 }, .{ "PT", 25 }, .{ "QA", 29 }, .{ "RO", 24 }, .{ "RS", 22 }, .{ "RU", 33 }, .{ "SA", 24 },
+        .{ "SC", 31 }, .{ "SD", 18 }, .{ "SE", 24 }, .{ "SI", 19 }, .{ "SK", 24 }, .{ "SM", 27 }, .{ "SO", 23 }, .{ "ST", 25 },
+        .{ "SV", 28 }, .{ "TL", 23 }, .{ "TN", 24 }, .{ "TR", 26 }, .{ "UA", 29 }, .{ "VA", 22 }, .{ "VG", 24 }, .{ "XK", 20 },
+        .{ "YE", 30 },
+    };
+    for (table) |e| if (std.mem.eql(u8, e[0], country)) return e[1];
+    return null;
+}
+
+/// Whether `iban` (no spaces) passes its check: its first four moved to
+/// the end, letters as 10 to 35, the number mod 97 is 1.
+fn ibanValid(iban: []const u8) bool {
+    var r: u32 = 0;
+    for (0..iban.len) |k| {
+        const c = iban[(k + 4) % iban.len];
+        if (std.ascii.isDigit(c)) {
+            r = (r * 10 + (c - '0')) % 97;
+        } else r = (r * 100 + (c - 'A' + 10)) % 97;
+    }
+    return r == 1;
+}
+
 pub fn check(a: Allocator, secrets: []const scrub.Secret, text: []const u8) !Checked {
     const c = try checkSecrets(a, secrets, text);
-    if (!hasCard(text)) return c;
+    if (!try hasCard(a, text)) return c;
     return .{ .text = card_said, .found = c.found, .card = true };
 }
 
@@ -798,7 +944,7 @@ test "a_card_number_in_read_text_is_found_by_its_check_digit" {
     // Stripe's test number, as a form shows it, with spaces, dashes, none,
     // and the expiry after it
     for ([_][]const u8{ "4242 4242 4242 4242", "4242-4242-4242-4242", "4242424242424242", "Card 4242 4242 4242 4242 12/34", "4242  4242 4242 4242 12 34", "no. 4242 4242 4242 4242 34" }) |line| {
-        try t.expect(hasCard(line));
+        try t.expect(try hasCard(t.allocator, line));
         const got = try check(a, &.{}, try std.fmt.allocPrint(a, "Pay\n{s}\nTotal 42.00", .{line}));
         try t.expect(got.card);
         try t.expect(!got.found);
@@ -806,7 +952,7 @@ test "a_card_number_in_read_text_is_found_by_its_check_digit" {
     }
     // check digit wrong, too short, too long, or cut by a letter: passes
     for ([_][]const u8{ "1234 5678 9012 3456", "4242 4242 4242 4241", "4242 4242 424", "42424242424242424242", "4242 4242 x 4242 4242", "Order 2026-12-18 14:03", "+48 600 123 456", "4242 4242-4242 4242", "4242 4242 4242 42424" }) |line| {
-        try t.expect(!hasCard(line));
+        try t.expect(!try hasCard(t.allocator, line));
         const got = try check(a, &.{}, line);
         try t.expect(!got.card);
         try t.expectEqualStrings(line, got.text);
@@ -835,7 +981,7 @@ test "card_numbers_are_found_in_every_shape_a_card_or_a_form_writes_them" {
         "I4242 4242 4242 4242",  "4242 4242 4242 4242l", "|4242 4242 4242 4242|",
         "l3782 8224 6310 005I",
     }) |line| {
-        if (!hasCard(line)) {
+        if (!try hasCard(t.allocator, line)) {
             std.debug.print("not found: {s}\n", .{line});
             return error.TestUnexpectedResult;
         }
@@ -843,7 +989,7 @@ test "card_numbers_are_found_in_every_shape_a_card_or_a_form_writes_them" {
     // a first digit no network uses, separators mixed, a letter that
     // stands alone
     for ([_][]const u8{ "7992 7398 7130", "0000 0000 0000 0000", "8000 0000 0000 0002", "5555 5555-5555 4444", "SSSS SSSS SSSS 4444" }) |line| {
-        if (hasCard(line)) {
+        if (try hasCard(t.allocator, line)) {
             std.debug.print("found: {s}\n", .{line});
             return error.TestUnexpectedResult;
         }
@@ -851,11 +997,98 @@ test "card_numbers_are_found_in_every_shape_a_card_or_a_form_writes_them" {
     // groups shorter than four before the last one: a year and a table's
     // numbers, whatever their check digit says
     for ([_][]const u8{ "2026 15 300 42 7 99 1", "4242 42 4242 4242 42", "3782 1 8224 6310 005" }) |line| {
-        if (hasCard(line)) {
+        if (try hasCard(t.allocator, line)) {
             std.debug.print("found: {s}\n", .{line});
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "a_card_number_broken_over_lines_or_written_in_other_spaces_dashes_digits_or_letters_is_found" {
+    // 2026-12-20 audit: each of these was missed
+    for ([_][]const u8{
+        "4242 4242\n4242 4242",
+        "4242\n4242\n4242\n4242",
+        "4242 4242\r\n4242 4242",
+        "G011 1111 1111 1117",
+        "s555 5555 5555 4444",
+        "SS55 5555 5555 4444",
+        "4242 4242 4242 4z4z",
+        "4242\u{00A0}4242\u{00A0}4242\u{00A0}4242",
+        "4242\u{202F}4242\u{202F}4242\u{202F}4242",
+        "4242\u{2013}4242\u{2013}4242\u{2013}4242",
+        "\u{FF14}\u{FF12}\u{FF14}\u{FF12} \u{FF14}\u{FF12}\u{FF14}\u{FF12} \u{FF14}\u{FF12}\u{FF14}\u{FF12} \u{FF14}\u{FF12}\u{FF14}\u{FF12}",
+        "4242.4242.4242.4242",
+        "4242   4242   4242   4242",
+        "Card number\n5555 5555\n5555 4444\nExpires 12/34",
+    }) |line| {
+        if (!try hasCard(t.allocator, line)) {
+            std.debug.print("not found: {s}\n", .{line});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "an_iban_or_a_list_of_years_is_no_card_number" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{
+        "IBAN DE89 3704 0044 0532 0130 00",
+        "DE89370400440532013000",
+        "GB29 NWBK 6016 1331 9268 19",
+        "PL61 1090 1014 0000 0712 1981 2874",
+        "2021\n2022\n2023\n2024",
+        "2024 2025 2026 2027",
+        "Years: 2001 2002 2003 2004 2005",
+    }) |line| {
+        if (try hasCard(a, line)) {
+            std.debug.print("found: {s}\n", .{line});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // German IBANs at random, with their right check digits: none (the
+    // audit found 14 in 100 read as a card)
+    var prng: std.Random.DefaultPrng = .init(1220);
+    const rnd = prng.random();
+    var found: usize = 0;
+    for (0..20_000) |_| {
+        var bban: [18]u8 = undefined;
+        for (&bban) |*d| d.* = '0' + rnd.intRangeAtMost(u8, 0, 9);
+        var r: u32 = 0;
+        for (bban) |d| r = (r * 10 + (d - '0')) % 97;
+        for ("131400") |d| r = (r * 10 + (d - '0')) % 97;
+        const line = try std.fmt.allocPrint(a, "IBAN: DE{d:0>2} {s} {s} {s} {s} {s}", .{ 98 - r, bban[0..4], bban[4..8], bban[8..12], bban[12..16], bban[16..18] });
+        if (try hasCard(a, line)) found += 1;
+    }
+    try t.expectEqual(0, found);
+}
+
+test "a_card_number_written_right_after_an_iban_is_found" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // a Belgian IBAN (16 long) and then a card's number: the IBAN's mask
+    // stops at 16, so the card stays (the review found 9 in 100 hidden
+    // when the mask ran on to the longest that passed mod 97)
+    var prng: std.Random.DefaultPrng = .init(1221);
+    const rnd = prng.random();
+    var missed: usize = 0;
+    for (0..2_000) |_| {
+        var bban: [12]u8 = undefined;
+        for (&bban) |*d| d.* = '0' + rnd.intRangeAtMost(u8, 0, 9);
+        var r: u32 = 0;
+        for (bban) |d| r = (r * 10 + (d - '0')) % 97;
+        for ("111400") |d| r = (r * 10 + (d - '0')) % 97;
+        const line = try std.fmt.allocPrint(a, "BE{d:0>2} {s} {s} {s} 4242 4242 4242 4242", .{ 98 - r, bban[0..4], bban[4..8], bban[8..12] });
+        if (!try hasCard(a, line)) missed += 1;
+    }
+    try t.expectEqual(0, missed);
+    // the IBAN alone is still no card
+    try t.expect(!try hasCard(a, "BE68 5390 0754 7034"));
+    // a pair of letters no country's IBANs have is never masked
+    try t.expect(ibanLength("ZZ") == null);
+    try t.expectEqual(28, ibanLength("PL").?);
 }
 
 test "a_calendars_or_a_tables_numbers_are_no_card_number" {
@@ -882,7 +1115,7 @@ test "a_calendars_or_a_tables_numbers_are_no_card_number" {
                 try text.print(a, "{d:>2} ", .{d});
                 if ((lead + d) % 7 == 0) try text.append(a, '\n');
             }
-            if (hasCard(text.items)) {
+            if (try hasCard(t.allocator, text.items)) {
                 std.debug.print("a calendar read as a card:\n{s}\n", .{text.items});
                 return error.TestUnexpectedResult;
             }
@@ -901,7 +1134,7 @@ test "a_calendars_or_a_tables_numbers_are_no_card_number" {
             if (k > 0) try text.appendSlice(a, if (row % 3 == 0) "-" else if (row % 3 == 1) " " else "  ");
             try text.print(a, "{d}", .{rnd.intRangeAtMost(u32, 1, 999)});
         }
-        if (hasCard(text.items)) {
+        if (try hasCard(t.allocator, text.items)) {
             std.debug.print("a table row read as a card: {s}\n", .{text.items});
             return error.TestUnexpectedResult;
         }

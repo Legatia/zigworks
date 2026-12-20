@@ -119,6 +119,9 @@ pub fn apply(a: Allocator, c: *stripe.Client, f: audit.Finding, now: i64) !Outco
             const before = c.get(a, path) catch |e| return if (e == error.OutOfMemory) e else failed(a, c);
             const has = jv.int(jv.get(before, "quantity")) orelse 1;
             if (has != x.was) return stopped(a, "subscription item {s} now has the quantity {d}, not {d} as when it was found. Read the account again.", .{ x.item, has, x.was });
+            // the amount shown was worked out on this price, and no other
+            const on = jv.str(jv.at(before, &.{ "price", "id" })) orelse "";
+            if (!std.mem.eql(u8, on, x.price)) return stopped(a, "subscription item {s} is now on the price {s}, not {s} as when it was found, and the amount shown was worked out on that one. Read the account again.", .{ x.item, on, x.price });
             _ = c.post(a, path, &.{ .{ "quantity", try std.fmt.allocPrint(a, "{d}", .{x.to}) }, .{ "proration_behavior", "none" } }, try idem(a, f.key, now, 0)) catch |e| return if (e == error.OutOfMemory) e else failed(a, c);
             const what = try std.fmt.allocPrint(a, "set the quantity of {s} from {d} to {d}", .{ x.item, x.was, x.to });
             const after = c.get(a, path) catch |e| return if (e == error.OutOfMemory) e else unseen(a, c, what);
@@ -166,7 +169,10 @@ pub fn apply(a: Allocator, c: *stripe.Client, f: audit.Finding, now: i64) !Outco
             if (inv.status != .draft) return stopped(a, "invoice {s} is no longer a draft (it is {s}). Read the account again.", .{ x.invoice, @tagName(inv.status) });
             if (inv.total != f.amount) return stopped(a, "invoice {s} is now for {s}, not {s} as when it was found. Read the account again.", .{ x.invoice, try model.money(a, inv.total, inv.currency), try model.money(a, f.amount, f.currency) });
             if (inv.collects_itself == x.by_hand) return stopped(a, "how invoice {s} is collected has changed since it was found. Read the account again.", .{x.invoice});
-            if (inv.amount_due != inv.total) return stopped(a, "invoice {s} would collect {s} (its amount due, with the customer's balance), not its total {s}. That is for a person to look at at the provider.", .{ x.invoice, try model.money(a, inv.amount_due, inv.currency), try model.money(a, inv.total, inv.currency) });
+            // (a customer's credit makes the amount due less than the
+            // total, which the amount shown covers; a balance owed makes it
+            // more, which it doesn't)
+            if (inv.amount_due < 0 or inv.amount_due > inv.total) return stopped(a, "invoice {s} would collect {s} (its amount due, with the customer's balance), more than its total {s}. That is for a person to look at at the provider.", .{ x.invoice, try model.money(a, inv.amount_due, inv.currency), try model.money(a, inv.total, inv.currency) });
             _ = c.post(a, try std.fmt.allocPrint(a, "{s}/finalize", .{path}), &.{.{ "auto_advance", "true" }}, try idem(a, f.key, now, 0)) catch |e| return if (e == error.OutOfMemory) e else failed(a, c);
             var what = try std.fmt.allocPrint(a, "finalised invoice {s}", .{x.invoice});
             var sent_note: []const u8 = "The provider now charges the payment method on file by itself. If the customer has none, or it is refused, the invoice stays open and a later reading says so.";
@@ -181,7 +187,8 @@ pub fn apply(a: Allocator, c: *stripe.Client, f: audit.Finding, now: i64) !Outco
             const after = c.get(a, path) catch |e| return if (e == error.OutOfMemory) e else unseen(a, c, what);
             const now_inv = model.invoice(after);
             if (now_inv.status == .draft) return .{ .done = false, .text = try std.fmt.allocPrint(a, "The provider answered without an error, and invoice {s} is still a draft. Look at it at the provider.", .{x.invoice}) };
-            return .{ .done = true, .note = what, .text = try std.fmt.allocPrint(a, "Done: invoice {s} for {s} is finalised, as {s} ({s}). {s}", .{ x.invoice, try model.money(a, now_inv.total, now_inv.currency), now_inv.label(), @tagName(now_inv.status), sent_note }) };
+            const credit: []const u8 = if (now_inv.amount_due >= 0 and now_inv.amount_due < now_inv.total) try std.fmt.allocPrint(a, " The customer's credit pays {s} of it: {s} is collected.", .{ try model.money(a, now_inv.total - now_inv.amount_due, now_inv.currency), try model.money(a, now_inv.amount_due, now_inv.currency) }) else "";
+            return .{ .done = true, .note = what, .text = try std.fmt.allocPrint(a, "Done: invoice {s} for {s} is finalised, as {s} ({s}).{s} {s}", .{ x.invoice, try model.money(a, now_inv.total, now_inv.currency), now_inv.label(), @tagName(now_inv.status), credit, sent_note }) };
         },
         .remind => |x| {
             // each still open and still owing, or nothing is sent at all
@@ -344,7 +351,7 @@ test "a_new_price_moves_only_the_quantity_it_was_priced_for" {
     // someone adds seats at the provider after the reading: the change
     // priced for 4 must not move 7 to the higher price
     var more = f;
-    more.change = .{ .set_quantity = .{ .item = "si_birch_1", .to = 7, .was = 4 } };
+    more.change = .{ .set_quantity = .{ .item = "si_birch_1", .to = 7, .was = 4, .price = "price_team" } };
     try t.expect((try apply(a, &fx.c, more, day0)).done);
     const posts = fx.c.posts;
     const got = try apply(a, &fx.c, f, day0);
@@ -448,4 +455,56 @@ test "without_the_second_key_nothing_is_sent" {
     try expectIn(refused.text, "Nothing was changed: the second key may not change this (403)");
     try t.expectEqual(@as(u32, 1), fx.s.refused);
     try t.expectEqual(@as(u32, 0), fx.s.changes);
+}
+
+test "a_quantity_change_is_made_only_on_the_price_it_was_worked_out_on" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const f = fx.finding("more_seats:sub_alder:si_alder_1").?;
+    for (fx.d.subscriptions) |sub| if (std.mem.eql(u8, sub.id, "sub_alder")) {
+        try t.expectEqualStrings(sub.items[0].price.id, f.change.?.set_quantity.price);
+    };
+    // the item was moved to another price after the reading: the amount
+    // shown (seats times the old price) is not what the change would bill
+    var moved = f;
+    moved.change.?.set_quantity.price = "price_pro";
+    const posts = fx.c.posts;
+    const got = try apply(a, &fx.c, moved, day0);
+    try t.expect(!got.done);
+    try expectIn(got.text, "Nothing was changed: subscription item si_alder_1 is now on the price ");
+    try expectIn(got.text, ", not price_pro as when it was found, and the amount shown was worked out on that one.");
+    try t.expectEqual(posts, fx.c.posts);
+    try t.expect((try apply(a, &fx.c, f, day0)).done);
+}
+
+test "a_draft_a_customer_credit_lowers_is_finalised_and_one_a_balance_owed_raises_is_not" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // a balance owed: the provider would collect more than the total shown
+    try sim.setBalance(fx.s, "in_gorse_draft", -1000);
+    try fx.read();
+    try t.expect(fx.finding("draft_invoice:in_gorse_draft").?.change == null);
+    // a credit: it collects less, which the amount shown covers
+    try sim.setBalance(fx.s, "in_gorse_draft", 8000);
+    try fx.read();
+    const f = fx.finding("draft_invoice:in_gorse_draft").?;
+    try t.expect(f.change != null);
+    try t.expectEqual(@as(i64, 48000), f.amount);
+    try expectIn(f.does, "for 480.00 EUR (the customer's credit pays 80.00 EUR of it: 400.00 EUR is collected)");
+    // the balance turned owed after the reading: stopped at the provider's answer
+    try sim.setBalance(fx.s, "in_gorse_draft", -1000);
+    const posts = fx.c.posts;
+    const no = try apply(a, &fx.c, f, day0);
+    try t.expect(!no.done);
+    try expectIn(no.text, "Nothing was changed: invoice in_gorse_draft would collect 490.00 EUR (its amount due, with the customer's balance), more than its total 480.00 EUR.");
+    try t.expectEqual(posts, fx.c.posts);
+    try sim.setBalance(fx.s, "in_gorse_draft", 8000);
+    const got = try apply(a, &fx.c, f, day0);
+    try t.expect(got.done);
+    try expectIn(got.text, "Done: invoice in_gorse_draft for 480.00 EUR is finalised, as FH-");
+    try expectIn(got.text, "The customer's credit pays 80.00 EUR of it: 400.00 EUR is collected.");
 }
