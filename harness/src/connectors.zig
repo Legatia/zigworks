@@ -38,6 +38,12 @@ pub const Entry = struct {
     /// mcp.ini's `money =`: its tools that move money, asked every time
     /// ("": none written).
     money: []const u8 = "",
+    /// mcp.ini's `always_ask =`: tools asked every time that move no
+    /// money (a cloud's deletes) ("": none written).
+    always_ask: []const u8 = "",
+    /// mcp.ini's `commands =`: tools that run a command line, asked every
+    /// time unless the command only reads ("": none written).
+    commands: []const u8 = "",
     /// A service that takes no registration: where the owner's own client
     /// is made (`client_help =`), and the stored secret holding its secret
     /// (`client_secret =`; "": a client with no secret, PKCE only). Both
@@ -65,7 +71,7 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
             try out.append(arena, .{ .name = l.section });
         }
         const e = &out.items[out.items.len - 1];
-        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "money", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
+        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "money", "always_ask", "commands", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
         if (std.mem.eql(u8, l.key, "sign_in")) {
             e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig;
             continue;
@@ -159,6 +165,8 @@ pub fn section(a: std.mem.Allocator, e: Entry, client_id: []const u8, from: []co
     if (e.redirect_port.len > 0) try out.print(a, "redirect_port = {s}\n", .{e.redirect_port});
     if (e.reads.len > 0) try out.print(a, "reads = {s}\n", .{e.reads});
     if (e.money.len > 0) try out.print(a, "money = {s}\n", .{e.money});
+    if (e.always_ask.len > 0) try out.print(a, "always_ask = {s}\n", .{e.always_ask});
+    if (e.commands.len > 0) try out.print(a, "commands = {s}\n", .{e.commands});
     return out.items;
 }
 
@@ -287,6 +295,39 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     try t.expectEqualStrings("deskmcp", desk.command);
     try t.expectEqual(SignIn.none, desk.sign_in);
     try t.expectEqualStrings("hints", desk.reads);
+    // the clouds: reads unasked where the server says so; what may destroy
+    // or cost asked every time; a command line asked every time unless it
+    // only reads; the read-only entries can't change anything at all
+    {
+        const read_only = .{ "aws", "azure", "gcp-compute" };
+        inline for (read_only) |n| {
+            const e = find(entries, n).?;
+            try t.expectEqualStrings("hints", e.reads);
+            try t.expect(std.mem.indexOf(u8, e.always_ask, "destructive") != null);
+        }
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.command, "--read-only") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.command, "--profile harness-read") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "azure").?.command, "--read-only") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "azure").?.command, "@latest") == null);
+        try t.expectEqualStrings("https://www.googleapis.com/auth/compute.read-only", find(entries, "gcp-compute").?.scope);
+        inline for (.{ "aws-change", "azure-change", "gcp-compute-change" }) |n| {
+            const e = find(entries, n).?;
+            try t.expect(std.mem.indexOf(u8, e.always_ask, "destructive") != null);
+            try t.expect(std.mem.indexOf(u8, e.command, "--read-only") == null);
+        }
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.command, "--profile harness-change") != null);
+        // AWS's script tool does anything its credential may: asked every time
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.always_ask, "run_script") != null);
+        const cli = find(entries, "gcp-cli").?;
+        try t.expectEqualStrings("run_gcloud_command:command, run_bq_command:command", cli.commands);
+        // Google takes no registration: the owner's client, as Gmail's
+        inline for (.{ "gcp-compute", "gcp-compute-change", "gcp-cli" }) |n| {
+            try t.expectEqualStrings("google-client", find(entries, n).?.client_secret);
+            try t.expect(find(entries, n).?.client_help.len > 0);
+        }
+        const cc = (try mcp.parseConfig(a, try section(a, cli, "test-client.example", "from harness's directory")))[0];
+        try t.expectEqualStrings("command", mcp.commandField(cc, "run_gcloud_command").?);
+    }
     // no service that moves money: harness's money work waits
     for ([_][]const u8{ "stripe", "paypal", "square" }) |n| try t.expect(find(entries, n) == null);
     // spendmcp: a program here; its checkout is a money tool, the rest reads

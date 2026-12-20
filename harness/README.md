@@ -114,6 +114,13 @@ Harness acts for you, so what matters is what stops it.
   actions, and every call to kvmmcp, deskmcp and headsight). A picture
   that shows a card number is not sent to the model, nor any of its
   text ([Purchases](docs/mcp-and-connectors.md#purchases-spendmcp)).
+- **Clouds.** AWS, Azure and Google Cloud through their own MCP
+  servers, each as a read-only connector and a separate one for changes.
+  Calls that may destroy or cost something are asked every time and
+  refused where nobody watches; a `gcloud` command is asked every time
+  unless it only reads. The `cloud-ops` skill finds idle and forgotten
+  resources and proposes changes one at a time
+  ([Clouds](docs/mcp-and-connectors.md#clouds-aws-azure-and-google-cloud)).
 - **Text it did not get from you is not obeyed.** After the agent has
   read a page, a file or a mail, calls that could carry your data out or
   change your setup are asked or refused, whatever the text said
@@ -139,7 +146,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | The gate, the log, the sandbox, memory, schedules, workflows | Unit tests and an end-to-end script on macOS, Linux and Windows, in CI on every change |
 | The desk and `harness chat` with a real model | One day's use on Windows 11 with Anthropic's models, in November 2026, before the gate and memory were reworked. Not yet on macOS or Linux |
 | The released packages | The Windows and Linux desk packages of 0.4.1 were each started once, up to the key field. No first conversation has been had on a released package yet |
-| Connectors (67 services) | More than ten were signed in to for real and listed their tools (Notion, Cloudflare, Miro, Box, HubSpot, Asana, PagerDuty and Zoom among them). No tool of a connector has been called on a real account. Experimental |
+| Connectors (73 services) | More than ten were signed in to for real and listed their tools (Notion, Cloudflare, Miro, Box, HubSpot, Asana, PagerDuty and Zoom among them). No tool of a connector has been called on a real account. Experimental |
 | The proxy for other agents | Claude Code and Hermes connected and listed tools. No tool call. Experimental |
 | Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
 | One conversation for every subject (matters) | Stand-in model only: no real model has filed a turn yet. Experimental |

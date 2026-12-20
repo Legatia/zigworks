@@ -478,6 +478,64 @@ Settings of before are read past and said at start: config.ini's whole
 `budget_per_month` in mcp.ini. `state/money` and `state/money-paused` are
 no longer read and can be deleted.
 
+## Clouds: AWS, Azure and Google Cloud
+
+Six entries in the directory reach the providers' own MCP servers
+(checked 2026-12-20). Each cloud comes as a read-only entry and a
+`-change` entry, so the credential that can change things is used only
+where you ask for changes:
+
+| Entry | Server | Signs in with | Reads | Asked every time |
+|---|---|---|---|---|
+| `aws` | AWS MCP Server (eu-central-1) through AWS's proxy, `--read-only` | the AWS profile `harness-read` | what the server marks read-only | anything else it lists |
+| `aws-change` | the same, without `--read-only` | the AWS profile `harness-change` | what the server marks read-only | its script tool, and every tool it doesn't mark read-only or harmless |
+| `azure` | Azure MCP Server 3.0.3, `--read-only`, eight services | your Azure CLI login | what the server marks read-only | anything else |
+| `azure-change` | the same, allowed to write | your Azure CLI login | what the server marks read-only | what it marks destructive, and every tool that creates, deploys or scales |
+| `gcp-compute` | Google's Compute Engine server, read-only scope | your OAuth client | what Google marks read-only | anything else |
+| `gcp-compute-change` | the same, read-write scope | your OAuth client | what Google marks read-only | what Google marks destructive (delete, stop, resize), and creating |
+| `gcp-cli` | Google's Cloud CLI server (`gcloud`, `bq`), `cloud-platform` scope | your OAuth client | none | every command that does more than read |
+
+The AWS entries need uv (`uvx`), the Azure ones Node.js (`npx`) and the
+Azure CLI; the Google ones a Desktop OAuth client of yours, stored as
+`google-client` (the one Gmail uses; Google's MCP servers take no
+registration), the API of each server on in your project, and the role
+MCP Tool User (`roles/mcp.toolUser`). Google's servers are in Preview.
+
+Two mcp.ini keys do the sorting, and any server can use them:
+
+- `always_ask = destructive, delete_*`: these tools are asked every
+  time, as money tools are: no "Allow 24 h", no "Always", no `allow`
+  rule lifts it, and a run nobody watches refuses them (the gate's
+  answer says so as for money). `destructive` names every tool the
+  server doesn't mark read-only and doesn't mark `destructiveHint:
+  false`, which is MCP's default for a tool that writes; `*` alone
+  names every tool.
+- `commands = TOOL:FIELD`: the tool runs a command line given in its
+  input's FIELD (Google's `run_gcloud_command:command`). A call whose
+  command only reads is asked as any call, so it may be allowed for 24 h
+  or by a rule: its words before the first option include list,
+  describe, get, show or ls (or a word starting list-, describe-, get-,
+  show-), and none that changes anything (create, delete, stop, start,
+  set, update, run, deploy, scale and the like) or reads a secret, a key
+  or a password, and it has no shell characters (`;`, `|`, `&`, `$`, backticks, `<`, `>`, brackets, backslashes, quotes, `*`, `?`, `!`, `#`, `~`). Every other command is asked every time.
+
+What keeps your clouds safe is the credential first: give the read-only
+entries a credential that can only read (AWS ViewOnlyAccess or
+ReadOnlyAccess, Azure Reader, Google roles/viewer), and the `-change`
+entries one with only the actions you want made. The gate's questions
+come on top of that.
+
+The skill `cloud-ops` (`harness skill add PATH/harness/examples/cloud/skills`)
+makes an inventory across the three, finds what is likely waste (stopped
+or idle machines, disks attached to nothing, old snapshots, unused
+addresses), proposes changes one at a time with the expected saving, a
+snapshot before a delete and how to undo, and changes nothing without
+your yes. With paymcp's `bills_watch` connected it says yesterday's
+spend beside the inventory.
+
+None of this has met a real account yet: the servers' tools, their
+marks and the sign-ins are as the providers' documents describe them.
+
 ## Purchases: spendmcp
 
 spendmcp keeps the agent's purchase requests and opens keygate's checkout

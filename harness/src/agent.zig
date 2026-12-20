@@ -3279,6 +3279,10 @@ pub const McpTool = struct {
     /// one), `.none` for a tool that moves no amount, `.unset` when mcp.ini
     /// does not say.
     amount: mcp.Field = .unset,
+    /// mcp.ini's `commands =`: the input field holding the command line
+    /// this tool runs; a call whose command doesn't only read is asked
+    /// every time (`mcp.readCommand`). "": none.
+    command_field: []const u8 = "",
 };
 
 /// What one server offers the model, and what the owner should know about
@@ -3426,7 +3430,10 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
             is_money = false;
             marked = false;
         }
+        // and one mcp.ini's always_ask = names (a cloud's delete, terminate)
+        if (!is_money and mcp.alwaysAsks(cfg, tl)) marked = true;
         if (marked) is_money = true;
+        const command_field: []const u8 = if (is_money) "" else mcp.commandField(cfg, tl.name) orelse "";
         const name = try std.fmt.allocPrint(arena, "{s}__{s}", .{ tl.server, tl.name });
         // what model APIs take as a tool name: [A-Za-z0-9_-]{1,64}
         if (name.len > 64) {
@@ -3443,11 +3450,11 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
             try notes.print(arena, "{s}: {s} left out: another tool already has the name {s}\n", .{ tl.server, tl.name, name });
             continue;
         }
-        const desc = if (cfg.guest_of != 0) try std.fmt.allocPrint(arena, "{s} ({s}'s own agent, for case {d}: only values on the case's share list may be sent; the owner approves every call that is not a read.)", .{ tl.description, cfg.company, cfg.guest_of }) else if (guest) try std.fmt.allocPrint(arena, "{s} (A guest: the owner approves every call, with the number shown.)", .{tl.description}) else if (marked) try std.fmt.allocPrint(arena, "{s} (The owner approves every call.)", .{tl.description}) else if (is_money) try std.fmt.allocPrint(arena, "{s} (Moves money: the owner approves every call.)", .{tl.description}) else tl.description;
+        const desc = if (cfg.guest_of != 0) try std.fmt.allocPrint(arena, "{s} ({s}'s own agent, for case {d}: only values on the case's share list may be sent; the owner approves every call that is not a read.)", .{ tl.description, cfg.company, cfg.guest_of }) else if (guest) try std.fmt.allocPrint(arena, "{s} (A guest: the owner approves every call, with the number shown.)", .{tl.description}) else if (marked) try std.fmt.allocPrint(arena, "{s} (The owner approves every call.)", .{tl.description}) else if (command_field.len > 0) try std.fmt.allocPrint(arena, "{s} (A command that only reads, such as list, describe, get or show, is asked as usual; the owner approves every other command each time.)", .{tl.description}) else if (is_money) try std.fmt.allocPrint(arena, "{s} (Moves money: the owner approves every call.)", .{tl.description}) else tl.description;
         var field: mcp.Field = if (is_money) cfg.amount.of(tl.name) else .unset;
         // it moves no amount, unless mcp.ini says otherwise
         if ((guest or marked) and field == .unset) field = .none;
-        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and mcp.isRead(cfg, tl), .own = cfg.own, .amount = field, .guest_case = cfg.guest_of, .company = cfg.company });
+        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and command_field.len == 0 and mcp.isRead(cfg, tl), .own = cfg.own, .amount = field, .guest_case = cfg.guest_of, .company = cfg.company, .command_field = command_field });
     }
     return .{ .tools = out.items, .notes = notes.items };
 }
@@ -4651,6 +4658,9 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // what to mask: as the list is now (a password made a moment ago too)
     if (r.masks) |m| r.env.secrets = try m.snapshot(a);
     var mt: ?*const McpTool = null;
+    // a command tool's call that doesn't only read: asked every time, as
+    // a money tool with no amount
+    var every_time: McpTool = undefined;
     // every call the model makes leaves a line, one it can't make too
     // edit_file is a write_file at the gate (tools.kindOf)
     const tool: gate.Tool = if (tools.kindOf(name)) |tl| switch (tl) {
@@ -4662,6 +4672,13 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     } else blk: {
         for (r.mcp) |*m| if (std.mem.eql(u8, m.def.name, name)) {
             mt = m;
+            if (!m.money and m.command_field.len > 0 and !mcp.readCommand(a, raw_input, m.command_field)) {
+                every_time = m.*;
+                every_time.money = true;
+                every_time.amount = .none;
+                mt = &every_time;
+                break :blk .money;
+            }
             break :blk if (m.money) .money else .mcp;
         };
         // a tool the agent wrote, as this run's model was offered it
@@ -10573,6 +10590,102 @@ test "guest_tools_are_money_class" {
         try t.expect(std.mem.indexOf(u8, m.def.description, "(A guest: the owner approves every call, with the number shown.)") != null);
     }
     try t.expect(!offer.tools[2].money);
+}
+
+test "always_ask_marks_a_clouds_destructive_tools_and_named_ones_asked_every_time" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var srv: mcp.Server = undefined;
+    srv.io = t.io;
+    srv.state_mutex = .init;
+    srv.name = "azure";
+    srv.tool_list = try a.dupe(mcp.Tool, &.{
+        // a read, marked so
+        .{ .server = "azure", .name = "vm_list", .description = "Lists machines.", .schema_json = "{}", .read_only = true, .destructive = false },
+        // a change the server marks harmless (destructiveHint: false)
+        .{ .server = "azure", .name = "vm_tag", .description = "Tags a machine.", .schema_json = "{}", .destructive = false },
+        // a change with no annotations: MCP's default is destructive
+        .{ .server = "azure", .name = "vm_delete", .description = "Deletes a machine.", .schema_json = "{}" },
+        // harmless by its marks, but named in always_ask (it costs money)
+        .{ .server = "azure", .name = "vm_create", .description = "Makes a machine.", .schema_json = "{}", .destructive = false },
+    });
+    const cfgs = try mcp.parseConfig(a, "[azure]\ncommand = x\nreads = hints\nalways_ask = destructive, *_create\n");
+    const offer = try mcpTools(a, &srv, cfgs[0], &.{});
+    try t.expectEqual(4, offer.tools.len);
+    try t.expect(offer.tools[0].read and !offer.tools[0].money);
+    try t.expect(!offer.tools[1].read and !offer.tools[1].money);
+    for (offer.tools[2..4]) |m| {
+        try t.expect(m.money and !m.read);
+        try t.expectEqual(mcp.Field.none, m.amount);
+        try t.expect(std.mem.indexOf(u8, m.def.description, "The owner approves every call.") != null);
+    }
+    // `*`: every tool, reads included
+    const all = try mcpTools(a, &srv, (try mcp.parseConfig(a, "[azure]\ncommand = x\nreads = hints\nalways_ask = *\n"))[0], &.{});
+    for (all.tools) |m| try t.expect(m.money and !m.read);
+}
+
+fn withCommandTool(f: *Fix) !*mcp.Server {
+    const s = try startFake(f, "fake");
+    _ = try fakeTools(f, s, "commands = echo:text\n");
+    return s;
+}
+
+test "a_command_that_only_reads_is_asked_as_usual_and_may_be_granted" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const s = try withCommandTool(&f);
+    defer s.deinit();
+    f.answer = .day;
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"compute instances list --project p1\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"compute instances list --project p1\"}"));
+    try f.e.script(3, model.textReply("Listed twice."));
+    const r = try f.say("list");
+    freeResult(&f.run, r);
+    // the first asked and granted for 24 h; the second ran on the grant
+    try t.expectEqual(1, f.asked);
+    try t.expect(f.last_allow_day);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "A command that only reads") != null);
+}
+
+test "a_command_that_changes_is_asked_every_time_and_never_granted" {
+    var f: Fix = undefined;
+    try f.init("allow mcp *\n");
+    defer f.deinit();
+    const s = try withCommandTool(&f);
+    defer s.deinit();
+    f.answer = .day; // even if the owner somehow answers "24 h"
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"compute instances delete vm-1 --zone z\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"compute instances delete vm-1 --zone z\"}"));
+    // a read verb doesn't make a change one, nor shell characters a read
+    try f.e.script(3, model.toolReply("tu_3", "fake__echo", "{\"text\":\"compute instances list; rm -rf x\"}"));
+    try f.e.script(4, model.textReply("Done."));
+    const r = try f.say("delete");
+    freeResult(&f.run, r);
+    try t.expectEqual(3, f.asked);
+    try t.expect(!f.last_allow_day);
+    try t.expectEqual(0, f.grants.items.items.len);
+}
+
+test "a_command_that_changes_is_refused_in_a_run_nobody_watches" {
+    var f: Fix = undefined;
+    try f.init("allow mcp *\n");
+    defer f.deinit();
+    const s = try withCommandTool(&f);
+    defer s.deinit();
+    f.run.scheduled = true;
+    f.run.asker = null;
+    f.run.who = .{ .by = "schedule:cleanup" };
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"ec2 terminate-instances --instance-ids i-1\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"ec2 describe-instances\"}"));
+    try f.e.script(3, model.textReply("refused"));
+    const r = try f.say("clean up");
+    freeResult(&f.run, r);
+    try t.expectEqual(0, f.asked);
+    // the change refused; the read runs on the rules' allow line
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "refused by the gate") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "ec2 describe-instances") != null);
 }
 
 test "private_turns_are_left_out_of_summaries" {

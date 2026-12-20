@@ -98,6 +98,17 @@ pub const ServerConfig = struct {
     /// `environment =`: a program starts inside that sandbox of
     /// environments.ini (`StartOptions.box`); "": as harness runs.
     environment: []const u8 = "",
+    /// `always_ask = destructive, delete_*`: tools asked every time, as
+    /// money tools are (no grant, no allow rule, refused where nobody
+    /// watches). `destructive`: every tool the server doesn't mark
+    /// read-only and doesn't mark `destructiveHint: false` (MCP's default
+    /// for a tool that writes); `*` alone: every tool; otherwise names with `*`.
+    always_ask: []const []const u8 = &.{},
+    /// `commands = TOOL:FIELD`: a tool that runs a command line given in
+    /// its input's FIELD (a cloud's CLI). A call whose command only reads
+    /// (`readCommand`) is asked as any call; any other is asked every
+    /// time.
+    commands: []const CommandField = &.{},
 };
 
 pub const default_start_seconds = 60;
@@ -199,11 +210,150 @@ test "the_reads_a_server_was_seen_with_are_kept_a_line_each" {
     try t.expectEqualStrings("deepwiki\t\n", seen.text);
 }
 
+test "always_ask_and_commands_read_and_refuse_what_they_should" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = (try parseConfig(a, "[gcp]\nurl = https://cloudcli.googleapis.com/mcp\nlogin = oauth\nalways_ask = destructive, delete_*\ncommands = run_gcloud_command:command, run_bq_command:command\n"))[0];
+    try t.expectEqual(2, c.always_ask.len);
+    try t.expectEqualStrings("run_gcloud_command", c.commands[0].tool);
+    try t.expectEqualStrings("command", commandField(c, "run_bq_command").?);
+    try t.expect(commandField(c, "other") == null);
+    const tool: Tool = .{ .server = "gcp", .name = "delete_instance", .description = "", .schema_json = "{}", .destructive = false };
+    try t.expect(alwaysAsks(c, tool));
+    try t.expect(alwaysAsks(c, .{ .server = "gcp", .name = "x", .description = "", .schema_json = "{}" }));
+    try t.expect(!alwaysAsks(c, .{ .server = "gcp", .name = "list_instances", .description = "", .schema_json = "{}", .read_only = true, .destructive = false }));
+    for ([_][]const u8{
+        "[a]\ncommand = x\nalways_ask = delete instance\n",
+        "[a]\ncommand = x\nalways_ask = ,\n",
+        "[a]\ncommand = x\ncommands = run\n",
+        "[a]\ncommand = x\ncommands = run:\n",
+        "[a]\ncommand = x\ncommands = run:cmd, run:other\n",
+        "[a]\ncommand = x\ncommands = run:a.b\n",
+    }) |bad| try t.expect(std.meta.isError(parseConfig(a, bad)));
+}
+
+test "a_cloud_command_reads_only_with_a_read_verb_and_nothing_that_changes" {
+    for ([_][]const u8{
+        "compute instances list",
+        "compute instances list --project p1 --format=json",
+        "ec2 describe-instances --region eu-central-1",
+        "s3api list-buckets",
+        "vm show --name vm1 -g rg1",
+        "gcloud compute disks list",
+        "aws ec2 describe-volumes --filters Name=status,Values=available",
+        "projects get-iam-policy p1",
+    }) |cmd| try t.expect(readCommandLine(cmd));
+    for ([_][]const u8{
+        "",
+        "compute instances delete vm-1",
+        "ec2 terminate-instances --instance-ids i-1",
+        "compute instances stop vm-1",
+        "vm start --name vm1",
+        "compute instances create vm-2",
+        "container clusters resize c1 --num-nodes 9",
+        "secretsmanager get-secret-value --secret-id x",
+        "kms decrypt --ciphertext-blob x",
+        "compute ssh vm-1",
+        "query --use_legacy_sql=false 'DELETE FROM t'",
+        "compute instances list; rm -rf /",
+        "compute instances list | sh",
+        "compute instances list && compute instances delete x",
+        "compute instances list $(whoami)",
+        "compute instances list\ncompute instances delete x",
+        "projects list `id`",
+        "storage ls gs://*",
+        "config set project p1",
+        "iam service-accounts keys list --iam-account x",
+        "logging read 'severity>=ERROR'",
+    }) |cmd| try t.expect(!readCommandLine(cmd));
+}
+
 fn rules_glob(pattern: []const u8, s: []const u8) bool {
     return @import("rules.zig").glob(pattern, s);
 }
 
 pub const EnvSecret = struct { env: []const u8, secret: []const u8 };
+
+/// One `commands =` item: the tool and the input field with its command.
+pub const CommandField = struct { tool: []const u8, field: []const u8 };
+
+/// Whether `tool` of a server with `cfg` is asked every time by its
+/// `always_ask =`.
+pub fn alwaysAsks(cfg: ServerConfig, tool: Tool) bool {
+    for (cfg.always_ask) |g| {
+        if (std.mem.eql(u8, g, "destructive")) {
+            if (tool.destructive) return true;
+        } else if (std.mem.eql(u8, g, "*") or rules_glob(g, tool.name)) return true;
+    }
+    return false;
+}
+
+/// The input field holding `tool`'s command line (`commands =`), or null.
+pub fn commandField(cfg: ServerConfig, tool: []const u8) ?[]const u8 {
+    for (cfg.commands) |c| if (std.mem.eql(u8, c.tool, tool)) return c.field;
+    return null;
+}
+
+/// Whether the call's input (`input_json`) holds, in `field`, a command
+/// that only reads: a cloud CLI line (`compute instances list`,
+/// `ec2 describe-instances`, `vm show`) whose words before the first
+/// option include a read verb (list, describe, get, show, ls, and words
+/// starting list-, describe-, get-, show-) and none that changes, starts,
+/// stops, runs, moves or reads a secret. Anything else, a missing field,
+/// a second line or shell characters included, is no read.
+pub fn readCommand(a: std.mem.Allocator, input_json: []const u8, field: []const u8) bool {
+    const v = @import("jv.zig").parse(a, input_json) orelse return false;
+    const cmd = @import("jv.zig").str(@import("jv.zig").get(v, field)) orelse return false;
+    return readCommandLine(cmd);
+}
+
+pub fn readCommandLine(cmd: []const u8) bool {
+    if (cmd.len == 0 or cmd.len > 2048) return false;
+    for (cmd) |c| {
+        if (c < 0x20 or c == 0x7f) return false;
+        if (std.mem.indexOfScalar(u8, ";|&$`<>(){}\\\"'*?!#~", c) != null) return false;
+    }
+    var it = std.mem.tokenizeScalar(u8, cmd, ' ');
+    var reads = false;
+    var words: usize = 0;
+    while (it.next()) |w| {
+        if (w[0] == '-') break; // options from here on
+        words += 1;
+        if (words > 8) return false;
+        var lower: [64]u8 = undefined;
+        if (w.len > lower.len) return false;
+        const l = std.ascii.lowerString(&lower, w);
+        if (changesWord(l)) return false;
+        if (readWord(l)) reads = true;
+    }
+    return reads;
+}
+
+fn readWord(w: []const u8) bool {
+    for ([_][]const u8{ "list", "describe", "get", "show", "ls" }) |r| if (std.mem.eql(u8, w, r)) return true;
+    for ([_][]const u8{ "list-", "describe-", "get-", "show-" }) |p| if (std.mem.startsWith(u8, w, p)) return true;
+    return false;
+}
+
+/// A word, or a part of one between dashes, that changes something, or
+/// reads what an owner keeps apart (a secret, a key, a password).
+fn changesWord(w: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, w, '-');
+    while (parts.next()) |p| {
+        for ([_][]const u8{
+            "delete",  "remove",    "rm",       "terminate", "destroy",  "purge",   "stop",    "start",    "reboot",
+            "reset",   "restart",   "create",   "update",    "set",      "put",     "add",     "attach",   "detach",
+            "modify",  "scale",     "resize",   "deploy",    "run",      "invoke",  "enable",  "disable",  "restore",
+            "import",  "export",    "copy",     "cp",        "mv",       "move",    "apply",   "patch",    "replace",
+            "cancel",  "insert",    "upload",   "grant",     "revoke",   "rotate",  "tag",     "untag",    "assign",
+            "unassign", "register", "deregister", "allocate", "release", "associate", "disassociate", "authorize", "send",
+            "publish", "execute",   "exec",     "ssh",       "connect",  "login",   "secret",  "secrets",  "password",
+            "key",     "keys",      "credential", "credentials", "token", "decrypt", "encrypt", "sign",    "query",
+        }) |c| if (std.mem.eql(u8, p, c)) return true;
+    }
+    return false;
+}
 
 /// One `sign_in_params =` pair.
 pub const SignInParam = struct { name: []const u8, value: []const u8 };
@@ -299,6 +449,8 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadStartSeconds => "start_seconds = how long it has to start, 1 to 600 (default 60)",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
         error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
+        error.BadAlwaysAsk => "always_ask = destructive (the tools the server doesn't mark read-only or harmless), * (every tool), or tool names with * (delete_*, *_terminate)",
+        error.BadCommands => "commands = TOOL:FIELD, the tool and the input field holding its command line (run_gcloud_command:command)",
         error.BadGuest => "guest_of = a case's number (/cases) and company = the company's name go together, on a server at a url: a company's agent is no program on this machine",
         error.EnvironmentWithUrl => "environment = puts a program in a sandbox; a server at a url runs nothing on this machine (harness calls it)",
         error.BadEnvironmentName => "environment = a sandbox's name in environments.ini: a-z, 0-9, - and _, up to 32",
@@ -326,6 +478,8 @@ pub const ConfigError = error{
     BadStartSeconds,
     EnvWithUrl,
     BadReads,
+    BadAlwaysAsk,
+    BadCommands,
     BadGuest,
     EnvironmentWithUrl,
     BadEnvironmentName,
@@ -434,7 +588,7 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
         var headers: std.ArrayList(std.http.Header) = .empty;
         var env_vars: std.ArrayList(EnvVar) = .empty;
         var retired: std.ArrayList([]const u8) = .empty;
-        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own", "start_seconds", "guest_of", "company", "environment" };
+        const keys = [_][]const u8{ "command", "secret", "money", "amount", "max_per_call", "max_per_day", "url", "token", "header", "login", "client_id", "scope", "env", "budget_per_day", "budget_per_month", "reads", "client_secret", "sign_in_params", "redirect_port", "own", "start_seconds", "guest_of", "company", "environment", "always_ask", "commands" };
         var seen: [keys.len]bool = @splat(false);
         while (i < ls.len and std.mem.eql(u8, ls[i].section, name)) : (i += 1) {
             const l = ls[i];
@@ -552,6 +706,8 @@ pub fn parseConfig(arena: std.mem.Allocator, text: []const u8) ConfigError![]Ser
                     if (!@import("rules.zig").envName(l.value) or std.mem.eql(u8, l.value, "host")) return error.BadEnvironmentName;
                     cfg.environment = l.value;
                 },
+                24 => cfg.always_ask = try parseAlwaysAsk(arena, l.value),
+                25 => cfg.commands = try parseCommands(arena, l.value),
                 else => unreachable,
             }
         }
@@ -599,6 +755,32 @@ fn parseSignInParams(arena: std.mem.Allocator, value: []const u8) ConfigError![]
         for (out.items) |o| if (std.mem.eql(u8, o.name, name)) return error.BadSignInParams;
         if (out.items.len >= max_sign_in_params) return error.BadSignInParams;
         try out.append(arena, .{ .name = name, .value = v });
+    }
+    return out.items;
+}
+
+/// `always_ask =`: `destructive`, `*`, or tool names with `*`.
+fn parseAlwaysAsk(arena: std.mem.Allocator, value: []const u8) ConfigError![]const []const u8 {
+    const names = items(arena, value) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadAlwaysAsk;
+    for (names) |n| {
+        if (n.len == 0 or n.len > 128) return error.BadAlwaysAsk;
+        for (n) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or c == '*')) return error.BadAlwaysAsk;
+    }
+    return names;
+}
+
+/// `commands =`: `TOOL:FIELD` items.
+fn parseCommands(arena: std.mem.Allocator, value: []const u8) ConfigError![]const CommandField {
+    const list = items(arena, value) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadCommands;
+    var out: std.ArrayList(CommandField) = .empty;
+    for (list) |item| {
+        const colon = std.mem.indexOfScalar(u8, item, ':') orelse return error.BadCommands;
+        const tool = item[0..colon];
+        const field = item[colon + 1 ..];
+        if (!validToolName(tool) or field.len == 0 or field.len > 64) return error.BadCommands;
+        for (field) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return error.BadCommands;
+        for (out.items) |o| if (std.mem.eql(u8, o.tool, tool)) return error.BadCommands;
+        try out.append(arena, .{ .tool = tool, .field = field });
     }
     return out.items;
 }
@@ -730,6 +912,11 @@ pub const Tool = struct {
     /// (`_meta["anthropic/requiresUserInteraction"]`): then no grant and
     /// no allow rule lifts the question, whatever mcp.ini lists.
     asks: bool = false,
+    /// It may destroy something, by MCP's annotations: not marked
+    /// read-only and not marked `destructiveHint: false` (MCP's default
+    /// for a tool that writes is destructive). Used by `always_ask =
+    /// destructive`.
+    destructive: bool = true,
 };
 pub const Result = struct {
     text: []const u8,
@@ -1221,6 +1408,7 @@ pub const Server = struct {
                     .schema_json = schema,
                     .read_only = (jv.boolean(jv.at(tv, &.{ "annotations", "readOnlyHint" })) orelse false) and !(jv.boolean(jv.at(tv, &.{ "annotations", "destructiveHint" })) orelse false),
                     .asks = jv.boolean(jv.at(tv, &.{ "_meta", "anthropic/requiresUserInteraction" })) orelse false,
+                    .destructive = !(jv.boolean(jv.at(tv, &.{ "annotations", "readOnlyHint" })) orelse false) and (jv.boolean(jv.at(tv, &.{ "annotations", "destructiveHint" })) orelse true),
                 });
             }
             const next = jv.str(jv.get(result, "nextCursor")) orelse break;

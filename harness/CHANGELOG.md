@@ -6,6 +6,19 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+### Clouds
+
+- Six connectors for AWS, Azure and Google Cloud, on the providers' own
+  MCP servers: a read-only entry and a `-change` entry for each cloud
+  (docs/mcp-and-connectors.md, Clouds).
+- mcp.ini's `always_ask =`: tools asked every time, as money tools are;
+  `destructive` names every tool its server doesn't mark read-only or
+  harmless.
+- mcp.ini's `commands = TOOL:FIELD`: a tool that runs a command line is
+  asked every time unless the command only reads.
+- The `cloud-ops` skill in `examples/cloud/skills`: inventory, waste,
+  one change at a time with a way back.
+
 ### Memory
 
 - Every memory item says where it came from, written by harness when it
