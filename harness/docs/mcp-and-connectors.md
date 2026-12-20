@@ -562,8 +562,18 @@ Any server can use them:
   products whose server is regional only (Security Operations, Managed
   Airflow, Secure Source Manager, the Agent Platform's servers) are
   reached through `gcloud`.
+- The shell: harness sees `aws`, `az`, `gcloud`, `bq` and `gsutil` only
+  when the command names them. A script or program that calls them
+  itself (`./cleanup.sh`, a name in a variable, `python -c` that builds
+  the command) is asked as an ordinary shell command, so a 24-hour grant
+  or a rule for it lets such a change through unasked. The credential is
+  the real limit: give the shell a read-only profile, and keep the
+  credential that can change things for the change entries.
 
 ### Safety comes from the credential first
+
+AWS Labs' server sends usage data to AWS unless `AWS_API_MCP_TELEMETRY=false`;
+both `aws` entries set it.
 
 Give the read-only entries a credential that can only read (AWS
 ViewOnlyAccess or ReadOnlyAccess, Azure Reader, Google roles/viewer),
