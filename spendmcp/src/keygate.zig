@@ -26,8 +26,15 @@ pub const Outcome = union(enum) {
 /// checkout's outcome is unknown.
 pub const answer_limit_ms: u64 = 2 * 60 * 60 * 1000;
 
+/// POSIX: how long keygate has, once told to end (SIGTERM), to close its
+/// window (ending its browser, which runs in a process group of its own),
+/// remove the window's profile and log the outcome; then it is killed.
+pub const end_grace_ms: u64 = 10_000;
+
 /// Tests only: the watch thread can't be started.
 var test_no_watch_thread = false;
+/// Tests only: end_grace_ms, shorter.
+var test_grace_ms: ?u64 = null;
 
 /// keygate's answer (its standard output) read; `code` is its exit code
 /// (null: it didn't exit by itself). Its reason goes through `clean`.
@@ -264,9 +271,12 @@ const Watch = struct {
     io: Io,
     id: std.process.Child.Id,
     limit_ms: u64,
+    grace_ms: u64 = end_grace_ms,
     lock: Io.Mutex = .init,
     done: bool = false,
     ended: bool = false,
+    /// Killed: it didn't end in grace_ms of being told to.
+    killed: bool = false,
 
     fn run(w: *Watch) void {
         var waited: u64 = 0;
@@ -279,11 +289,36 @@ const Watch = struct {
             w.io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch {};
             waited += step;
         }
+        {
+            w.lock.lockUncancelable(w.io);
+            defer w.lock.unlock(w.io);
+            if (w.done) return;
+            w.ended = true;
+            if (is_windows) {
+                // its browser is in a job that ends with it
+                endProcess(w.id, .kill);
+                w.killed = true;
+                return;
+            }
+            endProcess(w.id, .ask);
+        }
+        // its window closed, its profile removed, its outcome logged: then
+        // it exits, and its answer's pipe ends (done)
+        var graced: u64 = 0;
+        while (graced < w.grace_ms) {
+            w.lock.lockUncancelable(w.io);
+            const done = w.done;
+            w.lock.unlock(w.io);
+            if (done) return;
+            const step = @min(100, w.grace_ms - graced);
+            w.io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch {};
+            graced += step;
+        }
         w.lock.lockUncancelable(w.io);
         defer w.lock.unlock(w.io);
         if (w.done) return;
-        w.ended = true;
-        endProcess(w.id);
+        w.killed = true;
+        endProcess(w.id, .kill);
     }
 
     /// The answer is in (or the pipe ended): no ending after this.
@@ -295,12 +330,17 @@ const Watch = struct {
     }
 };
 
-fn endProcess(id: std.process.Child.Id) void {
+/// `ask`: SIGTERM to keygate's group (keygate leads one of its own); a
+/// keygate with a window open then ends the browser's group (a group of
+/// its own, which no signal to keygate's reaches) and closes the window.
+/// `kill`: SIGKILL to keygate's group, which ends keygate only; Windows:
+/// keygate ended, and with it the job its browser runs in.
+fn endProcess(id: std.process.Child.Id, how: enum { ask, kill }) void {
     if (is_windows) {
         _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(@as(u32, 1)));
     } else {
-        // its group (keygate leads one of its own): the browser it started too
-        std.posix.kill(-id, .KILL) catch std.posix.kill(id, .KILL) catch {};
+        const sig: std.posix.SIG = if (how == .ask) .TERM else .KILL;
+        std.posix.kill(-id, sig) catch std.posix.kill(id, sig) catch {};
     }
 }
 
@@ -309,7 +349,7 @@ fn endProcess(id: std.process.Child.Id) void {
 /// `limit_ms` without an answer keygate is ended and the outcome is
 /// unknown.
 pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const u8, secrets: []const []const u8, limit_ms: u64) !Outcome {
-    var watch: Watch = .{ .io = io, .id = child.id.?, .limit_ms = limit_ms };
+    var watch: Watch = .{ .io = io, .id = child.id.?, .limit_ms = limit_ms, .grace_ms = if (builtin.is_test) test_grace_ms orelse end_grace_ms else end_grace_ms };
     const spawned: std.Thread.SpawnError!std.Thread = if (builtin.is_test and test_no_watch_thread)
         error.SystemResources
     else
@@ -321,7 +361,7 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
             in.close(io);
             child.stdin = null;
         }
-        endProcess(child.id.?);
+        endProcess(child.id.?, .kill);
         _ = child.wait(io) catch {};
         return .{ .refused = try std.fmt.allocPrint(a, "spendmcp couldn't start the watch that ends keygate after {d} minutes ({s}); no window was opened", .{ limit_ms / 60_000, @errorName(e) }) };
     };
@@ -352,8 +392,11 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
     }
     ended = true;
     if (watch.finished()) {
-        _ = child.wait(io) catch {};
-        return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it", .{limit_ms / 60_000}) };
+        const term = child.wait(io) catch null;
+        // the window it closed when told to end is still the window's
+        // outcome unknown: it may have been paid in
+        const closed_first = !watch.killed and term != null and term.? == .exited;
+        return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it{s}", .{ limit_ms / 60_000, if (closed_first) ", and it closed its window first" else "" }) };
     }
     const term = child.wait(io) catch |e| return .{ .unknown = try std.fmt.allocPrint(a, "keygate's end couldn't be read ({s})", .{@errorName(e)}) };
     const code: ?u8 = switch (term) {
@@ -599,4 +642,41 @@ test "audit_keygate_that_doesnt_answer_in_time_is_ended_and_the_outcome_is_unkno
     const took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
     try t.expect(std.mem.indexOf(u8, r.unknown, "spendmcp ended it") != null);
     try t.expect(took_ms < 20_000);
+}
+
+test "audit_keygate_past_the_time_limit_is_told_to_end_first_and_killed_only_when_it_doesnt" {
+    // Windows: keygate is ended at once (its browser's job ends with it)
+    if (is_windows) return error.SkipZigTest;
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const mark = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "termed" });
+    test_grace_ms = 3000;
+    defer test_grace_ms = null;
+
+    // one that closes its window when told to: it gets the time to
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("STANDIN_KEYGATE_MS", "60000");
+    try env.put("STANDIN_KEYGATE_ON_TERM", "close");
+    try env.put("STANDIN_KEYGATE_TERM_FILE", mark);
+    var child = try start(t.io, standin, &env);
+    var t0 = Io.Clock.awake.now(t.io);
+    var r = try finish(t.io, a, &child, "{}", &.{}, 300);
+    var took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    // its "closed" doesn't make the outcome known: it may have been paid in
+    try t.expectEqualStrings("keygate gave no answer in 0 minutes; spendmcp ended it, and it closed its window first", r.unknown);
+    try t.expectEqualStrings("closed", try tmp.dir.readFileAlloc(t.io, "termed", a, .limited(16)));
+    try t.expect(took_ms < 3000);
+
+    // one that doesn't end when told to: killed after the grace
+    env.put("STANDIN_KEYGATE_ON_TERM", "ignore") catch unreachable;
+    child = try start(t.io, standin, &env);
+    t0 = Io.Clock.awake.now(t.io);
+    r = try finish(t.io, a, &child, "{}", &.{}, 300);
+    took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    try t.expectEqualStrings("keygate gave no answer in 0 minutes; spendmcp ended it", r.unknown);
+    try t.expect(took_ms >= 3300 and took_ms < 20_000);
 }

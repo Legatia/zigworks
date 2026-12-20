@@ -708,6 +708,11 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         .cookies = cookies,
     };
 
+    // from here to the outcome's line, a signal ends the window, not keygate
+    // (`end`, deferred first, runs last: after the profile is dropped and
+    // the outcome logged)
+    cdp.ending.begin();
+    defer cdp.ending.end();
     // Chrome, with a profile of its own: a Chrome that doesn't start is a
     // refusal (no window, nothing toward per_month)
     const profile = newProfile(a, ctx.io, &cfg) catch |e|
@@ -716,7 +721,10 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     if (!cfg.keep_profile) noteProfile(ctx.io, a, ctx.log_path, profile);
     defer if (profile_left and !cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     const s = cdp.Session.open(ctx.gpa, ctx.io, chrome, profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
-        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
+        return refuse(a, ctx, k, if (cdp.ending.wasAsked())
+            "keygate was told to end (a signal) while the checkout window was being opened; no window was opened"
+        else
+            try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
     var session_open = true;
     defer if (session_open) s.close();
     // it started: from here the window counts, whatever its outcome
@@ -871,7 +879,9 @@ const Window = struct {
 
     fn outcome(w: *const Window, a: Allocator) Outcome {
         if (w.paid) return .{ .paid = true };
-        const end: []const u8 = if (w.broken) |b|
+        const end: []const u8 = if (cdp.ending.wasAsked())
+            "keygate was told to end (a signal) and closed the window; "
+        else if (w.broken) |b|
             std.fmt.allocPrint(a, "keygate could not drive the window ({s}); ", .{b}) catch ""
         else if (w.timed_out) "the window's time ran out; " else "";
         if (w.filled) return .{ .reason = std.fmt.allocPrint(a, "{s}the card was filled; the page did not leave the checkout", .{end}) catch "the card was filled" };
@@ -2087,6 +2097,10 @@ const Owner = struct {
     /// counted from the paid stage instead of tracking
     after_paid: bool = false,
     kill: bool = false,
+    /// POSIX: at close_after, SIGTERM to this process (keygate) instead,
+    /// with the browser's pid kept in `browser`
+    term_self: bool = false,
+    browser: i32 = 0,
     /// click the shop's #go link at this tick (once the page is up); 0: never
     click_link_at: u32 = 0,
     ticks: u32 = 0,
@@ -2144,6 +2158,13 @@ const Owner = struct {
     }
 
     fn end(o: *Owner, s: *cdp.Session, a: Allocator, target: []const u8) void {
+        if (o.term_self) {
+            if (!is_windows) {
+                o.browser = s.pid;
+                std.posix.kill(@intCast(ownPid()), .TERM) catch {};
+            }
+            return;
+        }
         if (o.kill) {
             if (!is_windows) std.posix.kill(-s.pid, .KILL) catch {};
             return;
@@ -2436,4 +2457,33 @@ test "per_month: a log line longer than the reader's buffer is skipped, or refus
     var bad: usize = 0;
     try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
     try tt.expectEqual(2, bad);
+}
+
+test "a window: SIGTERM to keygate ends the browser's group and closes the window: profile removed, closed logged with the reason" {
+    // Windows: the browser is in a job that ends with keygate
+    if (is_windows) return error.SkipZigTest;
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    // a page whose card field won't keep the focus: nothing is paid on it
+    var owner: Owner = .{ .close_after = 10, .term_self = true };
+    const ans = try l.run(&owner, "/checkout-refuse", "[]");
+    // the window is over: closed, its profile gone (Live.run checks), the
+    // browser and its helpers ended
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", ans.json);
+    try tt.expect(owner.browser > 0);
+    // (its helpers, orphaned, are reaped by init: a moment)
+    var waited: u32 = 0;
+    while (waited < 5000) : (waited += 20) {
+        std.posix.kill(-owner.browser, @enumFromInt(0)) catch |e| {
+            try tt.expectEqual(error.ProcessNotFound, e);
+            break;
+        };
+        tt.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    } else return error.TestBrowserGroupLeft;
+    try expectIn(try l.fx.log(), "\"result\":\"closed\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"keygate was told to end (a signal) and closed the window; ");
+    // after the window a signal ends keygate as usual again: the handler is gone
+    var act: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.TERM, null, &act);
+    try tt.expect(act.handler.handler == std.posix.SIG.DFL);
 }

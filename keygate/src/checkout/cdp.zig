@@ -24,6 +24,65 @@ const Allocator = std.mem.Allocator;
 
 const is_windows = builtin.os.tag == .windows;
 
+/// POSIX: SIGTERM, SIGINT or SIGHUP while a checkout window is open. The
+/// browser runs in a process group of its own (so that its helpers end
+/// with it), which a signal to keygate's own group doesn't reach: spendmcp
+/// ending a keygate that gave no answer, or Ctrl-C in a terminal, would
+/// leave the window open with the shop's page and its profile on disk.
+/// While a window is open the signal ends the browser's group at once
+/// (all a handler may do), and the window then closes as when the owner
+/// closes it: its profile removed and its outcome logged, with the reason.
+/// (Windows: the browser is in a job that ends with keygate.)
+pub const ending = struct {
+    /// 0: no window (the handler isn't installed); -1: a window being
+    /// opened or closed; above 0: the open window's browser's group.
+    var group: std.atomic.Value(i32) = .init(0);
+    var asked: std.atomic.Value(bool) = .init(false);
+    const signals = [_]std.posix.SIG{ .TERM, .INT, .HUP };
+
+    fn on(_: std.posix.SIG) callconv(.c) void {
+        asked.store(true, .release);
+        const g = group.load(.acquire);
+        if (g > 0) std.posix.kill(-g, .KILL) catch {};
+    }
+
+    /// Before the window is opened: the signals are caught until `end`.
+    pub fn begin() void {
+        if (is_windows) return;
+        asked.store(false, .release);
+        group.store(-1, .release);
+        const act: std.posix.Sigaction = .{ .handler = .{ .handler = on }, .mask = std.posix.sigemptyset(), .flags = std.posix.SA.RESTART };
+        for (signals) |sig| std.posix.sigaction(sig, &act, null);
+    }
+
+    /// After the window has closed and its outcome is logged: a signal
+    /// ends keygate the usual way again (one caught before is in `asked`).
+    pub fn end() void {
+        if (is_windows) return;
+        const dfl: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+        for (signals) |sig| std.posix.sigaction(sig, &dfl, null);
+        group.store(0, .release);
+    }
+
+    /// Whether a signal came since `begin`.
+    pub fn wasAsked() bool {
+        return asked.load(.acquire);
+    }
+
+    /// The browser just started, in group `pid`; a signal that came while
+    /// it was starting ends it now.
+    fn started(pid: std.posix.pid_t) void {
+        if (group.cmpxchgStrong(-1, pid, .acq_rel, .acquire) != null) return;
+        if (asked.load(.acquire)) std.posix.kill(-pid, .KILL) catch {};
+    }
+
+    /// The browser is about to be reaped: its group id may be given to
+    /// another process after that.
+    fn stopped(pid: std.posix.pid_t) void {
+        _ = group.cmpxchgStrong(pid, -1, .acq_rel, .acquire);
+    }
+};
+
 /// Something Chrome sent that is not a reply. `params` is an empty object
 /// when it had none; `session_id` names the session it came from (null:
 /// the browser's own).
@@ -264,6 +323,7 @@ pub const Session = struct {
         });
         s.spawned = true;
         s.pid = s.child.id.?;
+        ending.started(s.pid);
         // the pipes are ours: `wait` must not close them under the reader
         s.to_chrome = s.child.stdin;
         s.from_chrome = s.child.stdout;
@@ -452,6 +512,7 @@ pub const Session = struct {
                     // so its helpers can be ended too
                     waitExited(s.pid);
                     std.posix.kill(-s.pid, .KILL) catch {};
+                    ending.stopped(s.pid);
                 }
                 _ = s.child.wait(s.io) catch {};
                 // gone, not only told to go: one still ending keeps the
@@ -982,4 +1043,100 @@ test "a provider frame on another origin is its own target and takes typed text"
     // the top page can't reach into the provider's frame
     const top = try evalIn(s, a, page, "document.getElementById('pay').contentDocument");
     try t.expectEqualStrings("null", str(field(top, "subtype")) orelse "");
+}
+
+test "a signal while a window is open ends the browser's group and keygate goes on; while it starts, the browser is ended once it has started" {
+    // Linux: whether a process has ended is read in /proc
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const self = std.os.linux.getpid();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const H = struct {
+        /// A stand-in browser leading a group of its own, with a helper
+        /// in it; the helper's pid.
+        fn spawn(d: []const u8, name: []const u8, helper: *std.posix.pid_t) !std.process.Child {
+            var pb: [512]u8 = undefined;
+            const file = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name });
+            var c = try std.process.spawn(t.io, .{ .argv = &.{ "/bin/sh", "-c", "sleep 600 & echo $! > \"$0.tmp\"; mv \"$0.tmp\" \"$0\"; exec sleep 600", file }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
+            errdefer {
+                std.posix.kill(-c.id.?, .KILL) catch {};
+                _ = c.wait(t.io) catch {};
+            }
+            var waited: u32 = 0;
+            while (waited < 5000) : (waited += 10) {
+                var b: [32]u8 = undefined;
+                const got = Io.Dir.cwd().readFile(t.io, file, &b) catch {
+                    t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+                    continue;
+                };
+                helper.* = try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, got, " \n"), 10);
+                return c;
+            }
+            return error.NoHelper;
+        }
+        /// Ended (gone, or a zombie) within `ms`.
+        fn ended(pid: std.posix.pid_t, ms: u32) bool {
+            var waited: u32 = 0;
+            while (true) : (waited += 10) {
+                var pb: [64]u8 = undefined;
+                const path = std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch return false;
+                var b: [512]u8 = undefined;
+                const st = Io.Dir.cwd().readFile(t.io, path, &b) catch return true;
+                const close = std.mem.lastIndexOfScalar(u8, st, ')') orelse return false;
+                if (close + 2 < st.len and st[close + 2] == 'Z') return true;
+                if (waited >= ms) return false;
+                t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+            }
+        }
+        fn asked() bool {
+            var waited: u32 = 0;
+            while (!ending.wasAsked() and waited < 2000) : (waited += 10) t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+            return ending.wasAsked();
+        }
+        fn reap(c: *std.process.Child) void {
+            std.posix.kill(-c.id.?, .KILL) catch {};
+            _ = c.wait(t.io) catch {};
+        }
+    };
+    var helper: std.posix.pid_t = 0;
+
+    // open: the signal ends the browser and its helper; keygate lives on
+    ending.begin();
+    var c1 = try H.spawn(dir, "c1", &helper);
+    defer H.reap(&c1);
+    ending.started(c1.id.?);
+    try std.posix.kill(self, .TERM);
+    try t.expect(H.asked());
+    try t.expect(H.ended(c1.id.?, 5000));
+    try t.expect(H.ended(helper, 5000));
+    ending.stopped(c1.id.?);
+    ending.end();
+
+    // a signal while the browser starts: noted, and the browser is ended
+    // as soon as it has started
+    ending.begin();
+    try t.expect(!ending.wasAsked());
+    try std.posix.kill(self, .INT);
+    try t.expect(H.asked());
+    var c2 = try H.spawn(dir, "c2", &helper);
+    defer H.reap(&c2);
+    ending.started(c2.id.?);
+    try t.expect(H.ended(c2.id.?, 5000));
+    try t.expect(H.ended(helper, 5000));
+    ending.stopped(c2.id.?);
+    ending.end();
+
+    // being closed (about to be reaped): its group is not signalled
+    ending.begin();
+    var c3 = try H.spawn(dir, "c3", &helper);
+    defer H.reap(&c3);
+    ending.started(c3.id.?);
+    ending.stopped(c3.id.?);
+    try std.posix.kill(self, .HUP);
+    try t.expect(H.asked());
+    try t.expect(!H.ended(c3.id.?, 300));
+    try t.expect(!H.ended(helper, 0));
+    ending.end();
 }
