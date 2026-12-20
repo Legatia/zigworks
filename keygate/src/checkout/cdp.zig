@@ -39,6 +39,10 @@ pub const ending = struct {
     var group: std.atomic.Value(i32) = .init(0);
     var asked: std.atomic.Value(bool) = .init(false);
     const signals = [_]std.posix.SIG{ .TERM, .INT, .HUP };
+    /// What each signal did before `begin`, put back by `end`; one that
+    /// was ignored (nohup, a background job of a script) stays ignored.
+    var before: [signals.len]std.posix.Sigaction = undefined;
+    var caught: [signals.len]bool = @splat(false);
 
     fn on(_: std.posix.SIG) callconv(.c) void {
         asked.store(true, .release);
@@ -46,21 +50,28 @@ pub const ending = struct {
         if (g > 0) std.posix.kill(-g, .KILL) catch {};
     }
 
-    /// Before the window is opened: the signals are caught until `end`.
+    /// Before the window is opened: the signals are caught until `end`
+    /// (but those that were ignored).
     pub fn begin() void {
         if (is_windows) return;
         asked.store(false, .release);
         group.store(-1, .release);
         const act: std.posix.Sigaction = .{ .handler = .{ .handler = on }, .mask = std.posix.sigemptyset(), .flags = std.posix.SA.RESTART };
-        for (signals) |sig| std.posix.sigaction(sig, &act, null);
+        for (signals, 0..) |sig, i| {
+            std.posix.sigaction(sig, null, &before[i]);
+            caught[i] = before[i].handler.handler != std.posix.SIG.IGN;
+            if (caught[i]) std.posix.sigaction(sig, &act, null);
+        }
     }
 
-    /// After the window has closed and its outcome is logged: a signal
-    /// ends keygate the usual way again (one caught before is in `asked`).
+    /// After the window has closed and its outcome is logged: each signal
+    /// does what it did before `begin` (one caught since is in `asked`).
     pub fn end() void {
         if (is_windows) return;
-        const dfl: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
-        for (signals) |sig| std.posix.sigaction(sig, &dfl, null);
+        for (signals, 0..) |sig, i| if (caught[i]) {
+            std.posix.sigaction(sig, &before[i], null);
+            caught[i] = false;
+        };
         group.store(0, .release);
     }
 
@@ -1139,4 +1150,21 @@ test "a signal while a window is open ends the browser's group and keygate goes 
     try t.expect(!H.ended(c3.id.?, 300));
     try t.expect(!H.ended(helper, 0));
     ending.end();
+
+    // a signal ignored before (nohup) stays ignored, during and after
+    const ign: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    const dfl: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    std.posix.sigaction(.HUP, &ign, null);
+    defer std.posix.sigaction(.HUP, &dfl, null);
+    var now: std.posix.Sigaction = undefined;
+    ending.begin();
+    std.posix.sigaction(.HUP, null, &now);
+    try t.expect(now.handler.handler == std.posix.SIG.IGN);
+    std.posix.sigaction(.TERM, null, &now);
+    try t.expect(now.handler.handler != std.posix.SIG.DFL and now.handler.handler != std.posix.SIG.IGN);
+    ending.end();
+    std.posix.sigaction(.HUP, null, &now);
+    try t.expect(now.handler.handler == std.posix.SIG.IGN);
+    std.posix.sigaction(.TERM, null, &now);
+    try t.expect(now.handler.handler == std.posix.SIG.DFL);
 }
