@@ -30,7 +30,7 @@ Then write the needs. For each part:
   the keys the datasheets and shop pages use, so offers can be checked:
   `band`, `interface`, `connector`, `voltage`, `output_a`, `power_w`.
   A list means one of these; `"<=5"` or `">=3"` means a number on that
-  side;
+  side (a plain number after the sign: `"<=5W"` is refused);
 - `links`: two parts that must share a fact, such as a radio and its
   antenna: `{"to": "lte_antenna", "via": "connector"}`.
 

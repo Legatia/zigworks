@@ -9,6 +9,7 @@ const server = @import("server.zig");
 const tools = @import("tools.zig");
 const project = @import("project.zig");
 const jv = @import("jv.zig");
+const stdio = @import("stdio.zig");
 
 const usage =
     \\usage: shopmcp [--state DIR] [serve]          MCP on stdio (the default)
@@ -81,7 +82,7 @@ fn eql(x: []const u8, y: []const u8) bool {
 }
 
 fn out(io: Io, s: []const u8) !void {
-    try Io.File.stdout().writeStreamingAll(io, s);
+    try stdio.stdout().writeStreamingAll(io, s);
 }
 
 fn fail(io: Io, msg: []const u8, code: u8) u8 {
@@ -98,4 +99,5 @@ test {
     _ = @import("guide.zig");
     _ = @import("tools.zig");
     _ = @import("server.zig");
+    _ = @import("stdio.zig");
 }

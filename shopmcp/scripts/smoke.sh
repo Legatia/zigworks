@@ -37,7 +37,9 @@ export SHOPMCP_TODAY=2026-12-19
 check "version" '[ "$("$B" version)" = "shopmcp 0.1.0" ]'
 check "usage: exit 2" '"$B" frobnicate >/dev/null 2>&1; [ $? = 2 ]'
 check "tools prints 13 tools on one line, 7 marked read-only" '"$B" tools >"$T/t" && [ "$(wc -l <"$T/t" | tr -d " ")" = 1 ] && [ "$(grep -o "\"readOnlyHint\":true" "$T/t" | wc -l | tr -d " ")" = 7 ]'
-check "no tool buys, pays or checks out" '! grep -q -i -e "checkout\"" -e "\"shop_buy" -e "\"shop_pay" "$T/t"'
+# grep's exit 1 is "not found"; anything else (Git Bash's grep aborts on
+# -i with several patterns) is no answer, so -i is done by tr
+check "no tool buys, pays or checks out" 'tr "A-Z" "a-z" <"$T/t" >"$T/tl"; grep -q -e "checkout\"" -e "\"shop_buy" -e "\"shop_pay" "$T/tl"; [ $? -eq 1 ]'
 check "a bad SHOPMCP_TODAY is refused" '! SHOPMCP_TODAY=tomorrow "$B" call shop_project_list "{}" >/dev/null 2>"$T/err" && grep -q SHOPMCP_TODAY "$T/err"'
 check "the lantern example saves" '"$B" call shop_project_save "$(cat examples/lantern.json)" >"$T/out" && grep -q "^Saved lantern-proto: 7 needs (1 covered by what you have)" "$T/out"'
 check "the project file is in the state folder" '[ -f "$T/state/projects/lantern-proto.json" ]'
@@ -199,6 +201,74 @@ python3 "$T/mcp.py" "$B" || fail=1
 # the files hold the offers as data, under the state folder only
 check "the state folder holds the projects, the guides and the writers' lock" '[ "$(ls "$T/state" | tr "\n" " ")" = "guides projects shop.lock " ]'
 check "the file of kit lists 4 offers" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1], encoding=\"utf-8\")); sys.exit(0 if len(d[\"offers\"]) == 4 else 1)" "$T/state/projects/kit.json"'
+
+# a big answer into a shell pipe that reads slowly (Git Bash's pipes are
+# asynchronous handles: a write that has to wait must not crash)
+python3 - "$T/big.jsonl" <<'PY'
+import json, sys
+steps = [{"id": "s%d" % i, "title": "step %d" % i, "do": "d" * 2000, "why": "w" * 1000, "source": "own suggestion", "check": {"kind": "command", "command": "ls", "expect": "ok"}} for i in range(60)]
+save = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "guide_save", "arguments": {"name": "big", "title": "big", "steps": steps}}}
+show = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "guide_show", "arguments": {"name": "big"}}}
+open(sys.argv[1], "w").write(json.dumps(save) + "\n" + json.dumps(show) + "\n")
+PY
+check "serve: a 180 KB answer into a slow pipe arrives whole" '{ "$B" serve <"$T/big.jsonl" 2>"$T/err"; echo $? >"$T/rc"; } | { sleep 1; cat >"$T/big.out"; } && [ "$(cat "$T/rc")" = 0 ] && [ "$(wc -c <"$T/big.out" | tr -d " ")" -gt 180000 ]'
+check "call: a 180 KB answer into a slow pipe arrives whole" '{ "$B" call guide_show "{\"name\":\"big\"}" 2>"$T/err"; echo $? >"$T/rc"; } | { sleep 1; cat >"$T/big.out"; } && [ "$(cat "$T/rc")" = 0 ] && [ "$(wc -c <"$T/big.out" | tr -d " ")" -gt 180000 ]'
+
+# requests through an asynchronous standard input (an overlapped pipe on
+# Windows, as some shells and hosts give), written slowly: a read that has
+# to wait must not crash either. Elsewhere a plain pipe.
+cat >"$T/async_stdin.py" <<'PY'
+import os, subprocess, sys, threading, time
+src, slow, prog = sys.argv[1], sys.argv[2] == "slow", sys.argv[3:]
+data = open(src, "rb").read()
+def chunks():
+    for i in range(0, len(data), 4096):
+        yield data[i:i + 4096]
+        time.sleep(0.005)
+if os.name != "nt":
+    p = subprocess.Popen(prog, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def feed():
+        for c in chunks():
+            p.stdin.write(c); p.stdin.flush()
+        p.stdin.close()
+else:
+    import _winapi, msvcrt
+    name = r"\\.\pipe\shopmcp-smoke-%d" % os.getpid()
+    # PIPE_ACCESS_OUTBOUND, overlapped; the child's end overlapped too
+    server = _winapi.CreateNamedPipe(name, 0x2 | _winapi.FILE_FLAG_OVERLAPPED, 0, 1, 65536, 65536, 0, _winapi.NULL)
+    client = _winapi.CreateFile(name, _winapi.GENERIC_READ, 0, _winapi.NULL, _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, _winapi.NULL)
+    try:
+        _winapi.ConnectNamedPipe(server, overlapped=True).GetOverlappedResult(True)
+    except OSError:
+        pass
+    fd = msvcrt.open_osfhandle(client, os.O_RDONLY)
+    p = subprocess.Popen(prog, stdin=fd, stdout=subprocess.PIPE)
+    os.close(fd)
+    def feed():
+        try:
+            for c in chunks():
+                o, _ = _winapi.WriteFile(server, c, overlapped=True)
+                o.GetOverlappedResult(True)
+        except OSError:
+            pass
+        finally:
+            _winapi.CloseHandle(server)
+threading.Thread(target=feed, daemon=True).start()
+if slow:
+    time.sleep(1)
+out = p.stdout.read()
+p.wait()
+print(p.returncode, len(out), out.count(b"\n"))
+PY
+python3 - "$T/big2.jsonl" <<'PY'
+import json, sys
+steps = [{"id": "s%d" % i, "title": "step %d" % i, "do": "d" * 2000, "why": "w" * 1000, "source": "own suggestion", "check": {"kind": "command", "command": "ls", "expect": "ok"}} for i in range(60)]
+save = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "guide_save", "arguments": {"name": "big2", "title": "big", "steps": steps}}}
+show = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "guide_show", "arguments": {"name": "big2"}}}
+open(sys.argv[1], "w").write(json.dumps(save) + "\n" + json.dumps(show) + "\n")
+PY
+check "serve: 190 KB of requests through an asynchronous stdin, written slowly, are both answered" 'python3 "$T/async_stdin.py" "$T/big2.jsonl" fast "$B" serve >"$T/as.out" 2>"$T/as.err" && tr -d "\r" <"$T/as.out" >"$T/as.txt" && read rc bytes lines <"$T/as.txt" && [ "$rc" = 0 ] && [ "$lines" = 2 ] && [ "$bytes" -gt 180000 ]'
+check "serve: the same with a reader that starts late" 'python3 "$T/async_stdin.py" "$T/big2.jsonl" slow "$B" serve >"$T/as.out" 2>"$T/as.err" && tr -d "\r" <"$T/as.out" >"$T/as.txt" && read rc bytes lines <"$T/as.txt" && [ "$rc" = 0 ] && [ "$lines" = 2 ] && [ "$bytes" -gt 180000 ]'
 
 if [ $fail = 0 ]; then echo "smoke: all ok ($n checks and the mcp ones)"; else
 	echo "smoke: FAILED"
