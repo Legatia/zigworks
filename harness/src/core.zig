@@ -2719,6 +2719,16 @@ pub const Core = struct {
         c.sayIn("main", text);
     }
 
+    /// Says a start's line in main the first time, and again only when it
+    /// says something else: a desk-only install hears "Telegram is off"
+    /// once, not at every start (state/said-at-start keeps the last one).
+    pub fn sayOnceAtStart(c: *Core, a: std.mem.Allocator, text: []const u8) void {
+        const path = std.fs.path.join(a, &.{ c.paths.state, "said-at-start" }) catch return c.say(text);
+        if (std.mem.eql(u8, c.readOr(a, path), text)) return;
+        c.say(text);
+        util.writeReplace(c.io, path, text) catch {};
+    }
+
     /// Says harness's own line (a command's reply, Queued, an error) in
     /// conversation `conv`.
     pub fn sayIn(c: *Core, conv: []const u8, text: []const u8) void {
@@ -22177,11 +22187,17 @@ pub const Core = struct {
             const want = std.meta.stringToEnum(@TypeOf(@field(c.cfg.desk, key)), jv.str(x) orelse "") orelse return deskErr(a, .bad_request, "{\"theme\": \"system\", \"bright\" or \"dark\"} or {\"avatar_size\": \"large\" or \"small\"}");
             c.setup_mutex.lockUncancelable(c.io);
             defer c.setup_mutex.unlock(c.io);
-            const text = try mail_mod.setKey(a, c.readOr(a, c.paths.config), "desk", key, @tagName(want));
+            const old = c.readOr(a, c.paths.config);
+            const text = try mail_mod.setKey(a, old, "desk", key, @tagName(want));
             c.writeSetting(c.paths.config, text) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
             @field(c.cfg.desk, key) = want;
+            // config.ini as harness wrote it is no change to /reload for;
+            // a hand edit made before it still is
+            var was: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(old, &was, .{});
+            if (std.mem.eql(u8, &was, &c.settings_hashes[0])) std.crypto.hash.sha2.Sha256.hash(text, &c.settings_hashes[0], .{});
             return .{ .body = "{\"ok\":true}" };
         };
         if (try c.deskSettingWrite(a, body)) |refused| return refused;
@@ -51823,6 +51839,15 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"small\"");
     try t.expectEqual(appserver.Look{ .theme = .bright, .avatar_size = .small }, Core.deskLook(f.core));
     try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"huge\"}").status);
+    // the desk's own writes are no "settings files changed, send /reload"
+    f.core.checkSettingsChanged();
+    try t.expect(!f.core.told_settings_changed);
+    try t.expectEqual(0, f.rec.count("The settings files changed."));
+    // a hand edit before the desk's write is still told
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}\n; by hand\n", .{f.core.readOr(a, f.core.paths.config)}) });
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"theme\":\"dark\"}").body);
+    f.core.checkSettingsChanged();
+    try f.rec.waitFor("The settings files changed.");
 }
 
 test "the_desk_shows_the_personalities_and_writes_the_owners_choice" {
@@ -52093,6 +52118,20 @@ test "desk_speech_uses_each_kinds_defaults_and_the_desks_choice" {
     const r2 = try f.e.tmp.dir.readFileAlloc(t.io, "speech-requests/002.json", a, .unlimited);
     try expectHas(r2, "\\\"voice\\\":\\\"onyx\\\"");
     try expectHas(r2, "\\\"model\\\":\\\"tts-1\\\"");
+}
+
+test "a_starts_line_is_said_once_and_again_when_it_changes" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.sayOnceAtStart(a, "Telegram is off. The desk is the only way in.");
+    f.core.sayOnceAtStart(a, "Telegram is off. The desk is the only way in.");
+    try f.rec.waitFor("Telegram is off.");
+    try t.expectEqual(1, f.rec.count("Telegram is off."));
+    f.core.sayOnceAtStart(a, "No bot token is stored under \"bot\", so Telegram is off. The desk is the only way in.");
+    try f.rec.waitFor("No bot token is stored");
+    try t.expectEqual(2, f.rec.count("Telegram is off."));
 }
 
 test "a_taken_port_moves_to_the_next_and_is_written" {

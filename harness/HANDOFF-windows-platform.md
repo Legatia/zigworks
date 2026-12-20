@@ -5,6 +5,21 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: the desk made easier to use (2026-12-20)
+
+The owner asked to make the app's UI as human-friendly as best practice says (Microsoft's HAX guidelines, Apple's HIG on generative AI, NN/g, WCAG 2.2). The desk already met most of it (44 px targets, visible focus, reduced motion, contrast); this branch, `platform/desk-ux`, fixes what fell short:
+
+- **Stop** beside Send while anything runs; it sends `/stop` (everything, background runs and a live session too). Tried with a 90 s command: stopped in about a second, the process gone.
+- The theme button and the avatar-size button wrote config.ini and harness then said "The settings files changed … send /reload" within 30 s. `deskSettings` now takes the new file's hash when the file was as harness last read it; a hand edit made before still gets the line.
+- A new reply in the open conversation is put once, whole, in a polite live region (`#said`), "NAME said: …" (600 characters at most). The log itself is redrawn at each message and isn't a live region.
+- `deskwin.msgJson` drops the chat's "(Reply with text …)" line from an item's message (`inbox.reply_hints`); after an answer the desk showed it under "Denied, 19:00".
+- "Telegram is off. The desk is the only way in." is said the first time harness starts that way, and again only when the line changes (`state/said-at-start`), not at every start.
+- Chat text 16 px (was 14), item, topic and Lately text a size up; "Nothing needs you" for an empty Needs you and resting card, "Open now" on the open topic, the field says "Message Alfie". The chat's 26vh stays (your test pins it).
+
+For you on the Mac: the page is the same in WKWebView, but VoiceOver reading `#said` once per reply and the Stop button's place beside Send in the app's window are untried there.
+
+Not done, a task of its own if the owner wants it: approval questions in plain words for household members ("fetch: URL / Method: GET, no body." reads as code). It changes the gate's text on every channel and many tests.
+
 ## From the Windows session: your review of PRs 55-58, every item done (2026-12-20)
 
 Every must-fix, should-fix and minor, each with a test that fails without the fix, pushed to the same branches.

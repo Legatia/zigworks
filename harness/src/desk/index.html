@@ -82,8 +82,10 @@
           <button type="button" id="micBtn" class="icon cut-s" aria-pressed="false" aria-label="Record a message" title="Record a message" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><rect x="9" y="3" width="6" height="12"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
           </button>
+          <button type="button" id="stopBtn" class="btn cut-s stop" aria-label="Stop everything running" title="Stop everything running" hidden>Stop</button>
           <button type="submit" id="sendBtn" class="send cut-s" disabled>Send</button>
         </form>
+        <p class="sr" id="said" aria-live="polite"></p>
         <p class="compose-note" id="composeNote" role="status" hidden></p>
         <p class="compose-note where" id="micWhere" hidden></p>
       </section>
@@ -93,7 +95,7 @@
       <section aria-labelledby="needsH">
         <h2 id="needsH">Needs you <span class="count" id="needsCount"></span></h2>
         <div id="needs"></div>
-        <p class="empty" id="needsEmpty">No open items</p>
+        <p class="empty" id="needsEmpty">Nothing needs you</p>
       </section>
       <details class="fold" id="foldTopics" open>
         <summary><h2 id="topicsH">Topics</h2><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>

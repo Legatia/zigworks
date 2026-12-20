@@ -1776,9 +1776,10 @@ fn runAlone(app: *App, c: *Core, wa: ?*whatsapp.Bridge, im: IMessageSide) !Exit 
     c.attachAlone();
     whatsappListen(c, wa);
     imessageListen(c, im);
-    // once on the desk too, with what start found (said on stderr, which
-    // nobody reads when the desk app or a login started harness)
-    c.say(said.start);
+    // on the desk too, with what start found (said on stderr, which nobody
+    // reads when the desk app or a login started harness); once, not at
+    // every start
+    c.sayOnceAtStart(app.arena, said.start);
     if (app.notes.items.len > 0) c.say(try std.mem.join(app.arena, "\n", app.notes.items));
     try c.startWorker();
     c.poller_on = true;
