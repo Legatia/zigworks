@@ -481,6 +481,57 @@ fn amountText(a: Allocator, v: ?jv.Value) ?[]const u8 {
     };
 }
 
+/// A project's plan from its file and how many offers it has, without
+/// reading the offers (for the list of projects): they are skipped as
+/// JSON, not built or checked.
+pub fn headerFromFile(d: *Diag, a: Allocator, bytes: []const u8) !struct { plan: Project, offers: usize } {
+    var sc = std.json.Scanner.initCompleteInput(a, bytes);
+    var top: std.json.ObjectMap = .empty;
+    var offers: usize = 0;
+    scan: {
+        const begin = sc.next() catch break :scan;
+        if (begin != .object_begin) break :scan;
+        while (true) {
+            const key = switch (sc.nextAlloc(a, .alloc_always) catch break :scan) {
+                .object_end => {
+                    const end = sc.next() catch break :scan;
+                    if (end != .end_of_document) break :scan;
+                    const p = try planFromJson(d, a, .{ .object = top });
+                    return .{ .plan = p, .offers = offers };
+                },
+                .allocated_string => |k| k,
+                else => break :scan,
+            };
+            if (std.mem.eql(u8, key, "offers")) {
+                switch (sc.peekNextTokenType() catch break :scan) {
+                    .array_begin => {
+                        _ = sc.next() catch break :scan;
+                        offers = 0;
+                        while ((sc.peekNextTokenType() catch break :scan) != .array_end) {
+                            sc.skipValue() catch break :scan;
+                            offers += 1;
+                        }
+                        _ = sc.next() catch break :scan;
+                        if (offers > max_offers) return bad(d, a, "the file has more than {d} offers", .{max_offers});
+                    },
+                    .null => _ = sc.next() catch break :scan,
+                    else => {
+                        sc.skipValue() catch break :scan;
+                        return bad(d, a, "offers is a list", .{});
+                    },
+                }
+                continue;
+            }
+            const val = std.json.Value.jsonParse(a, &sc, .{ .allocate = .alloc_always, .max_value_len = bytes.len }) catch |x| switch (x) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => break :scan,
+            };
+            try top.put(a, key, val);
+        }
+    }
+    return bad(d, a, "the project's file isn't JSON", .{});
+}
+
 /// A whole project from its file (written by `write`).
 pub fn fromFile(d: *Diag, a: Allocator, bytes: []const u8) !Project {
     const v = jv.parse(a, bytes) orelse return bad(d, a, "the project's file isn't JSON", .{});
@@ -821,4 +872,27 @@ test "audit_one_line_fields_refuse_unicode_line_breaks_c1_controls_and_direction
     }
     var d: Diag = .{};
     try std.testing.expectEqualStrings("Zażółć gęślą", try text(&d, a, .{ .string = "Zażółć gęślą" }, "title", 200, true));
+}
+
+test "audit_the_list_reads_a_plan_and_counts_offers_without_building_them" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    var p = try parsePlan(a, "{\"name\":\"p\",\"purpose\":\"a box\",\"needs\":[{\"id\":\"hat\",\"what\":\"a HAT\"}]}", &d);
+    var offers: std.ArrayList(Offer) = .empty;
+    for (0..3) |i| try offers.append(a, try offerFromJson(&d, a, &p, jv.parse(a, "{\"need\":\"hat\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"T\",\"url\":\"https://s.example/t\",\"price\":\"10\",\"currency\":\"EUR\",\"ships_from\":\"DE\"}").?, try std.fmt.allocPrint(a, "o{d}", .{i + 1})));
+    p.offers = offers.items;
+    const file = try toJson(a, &p, true);
+    const h = try headerFromFile(&d, a, file);
+    try t.expectEqualStrings("a box", h.plan.purpose);
+    try t.expectEqual(@as(usize, 1), h.plan.needs.len);
+    try t.expectEqual(@as(usize, 3), h.offers);
+    // an offer the list can't read is skipped as JSON: show and compare check offers
+    const odd = try std.mem.replaceOwned(u8, a, file, "\"o2\"", "17");
+    try t.expectEqual(@as(usize, 3), (try headerFromFile(&d, a, odd)).offers);
+    // not JSON, offers not a list, a broken plan: unreadable
+    for ([_][]const u8{ "{", "[]", "{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"b\"}],\"offers\":{}}", "{\"name\":\"p\"}", "{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"b\"}]} x" }) |bytes| {
+        try t.expectError(error.Bad, headerFromFile(&d, a, bytes));
+    }
 }

@@ -230,19 +230,29 @@ fn list(e: *const Env, a: Allocator) !Result {
         try s.beginObject();
         try s.objectField("name");
         try s.write(n);
-        switch (try load(e, a, n)) {
-            .ok => |p| {
+        // the plan and a count of the offers: the offers themselves are
+        // read (and checked) by show, fit and compare
+        var d: project.Diag = .{};
+        if (Io.Dir.cwd().readFileAlloc(e.io, try path(e, a, n), a, .limited(8 << 20))) |bytes| {
+            if (project.headerFromFile(&d, a, bytes)) |h| {
                 try s.objectField("purpose");
-                try s.write(p.purpose);
+                try s.write(h.plan.purpose);
                 try s.objectField("needs");
-                try s.write(p.needs.len);
+                try s.write(h.plan.needs.len);
                 try s.objectField("offers");
-                try s.write(p.offers.len);
-            },
-            .missing => {},
-            .broken => |why| {
+                try s.write(h.offers);
+            } else |x| switch (x) {
+                error.Bad => {
+                    try s.objectField("unreadable");
+                    try s.write(d.what);
+                },
+                else => |o| return o,
+            }
+        } else |x| switch (x) {
+            error.FileNotFound => {},
+            else => {
                 try s.objectField("unreadable");
-                try s.write(why);
+                try s.write(@errorName(x));
             },
         }
         try s.endObject();
