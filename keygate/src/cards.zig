@@ -221,7 +221,12 @@ pub fn list(ctx: wallets.Ctx, a: Allocator) ![]Listed {
     const mid = "\",\"card\":\"";
     const tail = "\",\"action\":\"add\"}";
     const at = head.len + 20;
-    while (try r.interface.takeDelimiter('\n')) |line| {
+    while (try wallets.nextLogLine(&r.interface, tail)) |got| {
+        // a line longer than the buffer is no card's add line
+        const line = switch (got) {
+            .line => |l| l,
+            .long => continue,
+        };
         if (!std.mem.startsWith(u8, line, head) or line.len < at + mid.len + tail.len) continue;
         if (!std.mem.eql(u8, line[at..][0..mid.len], mid) or !std.mem.endsWith(u8, line, tail)) continue;
         const name = line[at + mid.len .. line.len - tail.len];
@@ -447,4 +452,22 @@ fn expectIn(text: []const u8, want: []const u8) !void {
         std.debug.print("\n--- wanted ---\n{s}\n--- in ---\n{s}\n", .{ want, text });
         return error.TestExpectedIn;
     }
+}
+
+test "the list goes on past a log line longer than the reader's buffer" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    _ = try add(fx.ctx, "shop", fx.card());
+    const pad = try a.alloc(u8, 70 * 1024);
+    @memset(pad, 'x');
+    const old = try Io.Dir.cwd().readFileAlloc(tt.io, fx.ctx.log_path, a, .limited(1 << 20));
+    const long = try std.fmt.allocPrint(a, "{{\"time\":\"2026-12-01T00:00:00Z\",\"key\":\"svc\",\"reason\":\"{s}\"}}\n", .{pad});
+    try Io.Dir.cwd().writeFile(tt.io, .{ .sub_path = fx.ctx.log_path, .data = try std.mem.concat(a, u8, &.{ long, old }) });
+    _ = try add(fx.ctx, "spare", fx.card());
+    const cards = try list(fx.ctx, a);
+    try tt.expectEqual(2, cards.len);
+    try tt.expectEqualStrings("shop", cards[0].name);
+    try tt.expectEqualStrings("spare", cards[1].name);
 }
