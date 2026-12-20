@@ -932,10 +932,21 @@ pub fn stripHtml(arena: std.mem.Allocator, html: []const u8) ![]u8 {
     return out.items;
 }
 
-fn search(env: Env, arena: std.mem.Allocator, query: []const u8) !Output {
-    const key = env.search_key orelse return .{ .text = "web search is not set up: no search API key stored", .is_error = true };
+/// One web search hit; `rank` is 1-based across pages.
+pub const SearchResult = struct { title: []const u8, url: []const u8, description: []const u8, rank: u32 };
+
+/// Why a search gave no results: `text` is what the `search` tool says.
+const SearchFail = struct { text: []const u8 };
+
+const SearchOutcome = union(enum) { ok: []SearchResult, fail: SearchFail };
+
+fn searchRaw(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, offset: u32) !SearchOutcome {
+    const key = env.search_key orelse return .{ .fail = .{ .text = "web search is not set up: no search API key stored" } };
     var url: std.ArrayList(u8) = .empty;
-    try url.print(arena, "{s}/res/v1/web/search?count=8&q=", .{std.mem.trimEnd(u8, env.search_url, "/")});
+    try url.print(arena, "{s}/res/v1/web/search?count={d}", .{ std.mem.trimEnd(u8, env.search_url, "/"), count });
+    // Brave's `offset` is a page index (0-based), not a result index
+    if (offset > 0) try url.print(arena, "&offset={d}", .{offset});
+    try url.appendSlice(arena, "&q=");
     for (query) |c| {
         if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~') try url.append(arena, c) else try url.print(arena, "%{X:0>2}", .{c});
     }
@@ -943,13 +954,44 @@ fn search(env: Env, arena: std.mem.Allocator, query: []const u8) !Output {
         .{ .name = "X-Subscription-Token", .value = key },
         .{ .name = "Accept", .value = "application/json" },
     }, fetch_max, env.redirect, limitsOf(env));
-    if (g.stopped) |st| return .{ .text = try std.fmt.allocPrint(arena, "search failed: the redirect to {s} was not followed: {s}", .{ st.to, st.why }), .is_error = true };
-    if (g.status != 200) return .{ .text = try std.fmt.allocPrint(arena, "search failed with status {d}", .{g.status}), .is_error = true };
-    const v = jv.parse(arena, g.body) orelse return .{ .text = "search answered something that is not JSON", .is_error = true };
-    var out: std.ArrayList(u8) = .empty;
-    for (jv.arr(jv.at(v, &.{ "web", "results" })) orelse &.{}) |r| {
-        try out.print(arena, "{s}\n{s}\n{s}\n\n", .{ jv.str(jv.get(r, "title")) orelse "", jv.str(jv.get(r, "url")) orelse "", jv.str(jv.get(r, "description")) orelse "" });
+    if (g.stopped) |st| return .{ .fail = .{ .text = try std.fmt.allocPrint(arena, "search failed: the redirect to {s} was not followed: {s}", .{ st.to, st.why }) } };
+    if (g.status != 200) return .{ .fail = .{ .text = try std.fmt.allocPrint(arena, "search failed with status {d}", .{g.status}) } };
+    const v = jv.parse(arena, g.body) orelse return .{ .fail = .{ .text = "search answered something that is not JSON" } };
+    var list: std.ArrayList(SearchResult) = .empty;
+    const base = offset * count;
+    for (jv.arr(jv.at(v, &.{ "web", "results" })) orelse &.{}, 0..) |r, i| {
+        try list.append(arena, .{
+            .title = jv.str(jv.get(r, "title")) orelse "",
+            .url = jv.str(jv.get(r, "url")) orelse "",
+            .description = jv.str(jv.get(r, "description")) orelse "",
+            .rank = base + @as(u32, @intCast(i)) + 1,
+        });
     }
+    return .{ .ok = list.items };
+}
+
+/// A page of web results with their ranks (`count` a page, `offset` the
+/// page index from 0; ranks run on across pages). The error names what
+/// `search` would say, as its text.
+pub fn searchResults(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, offset: u32) ![]SearchResult {
+    switch (try searchRaw(env, arena, query, count, offset)) {
+        .ok => |r| return r,
+        .fail => |f| {
+            if (std.mem.startsWith(u8, f.text, "web search is not set up")) return error.SearchNotSetUp;
+            if (std.mem.indexOf(u8, f.text, "redirect") != null) return error.SearchRedirectStopped;
+            if (std.mem.indexOf(u8, f.text, "not JSON") != null) return error.SearchNotJson;
+            return error.SearchFailed;
+        },
+    }
+}
+
+fn search(env: Env, arena: std.mem.Allocator, query: []const u8) !Output {
+    const results = switch (try searchRaw(env, arena, query, 8, 0)) {
+        .ok => |r| r,
+        .fail => |f| return .{ .text = f.text, .is_error = true },
+    };
+    var out: std.ArrayList(u8) = .empty;
+    for (results) |r| try out.print(arena, "{s}\n{s}\n{s}\n\n", .{ r.title, r.url, r.description });
     if (out.items.len == 0) return .{ .text = "no results" };
     return .{ .text = capText(arena, try mask(arena, env.secrets, out.items, true), env.tool_output_bytes) };
 }
@@ -2380,6 +2422,41 @@ test "a_redirect_from_https_to_http_or_off_the_web_is_refused" {
     try t.expect(hopRefusal(a, "https://a.example/x", "https://a.example@b.example/y") != null);
     try t.expect(hopRefusal(a, "http://a.example/x", "https://b.example/y") == null);
     try t.expect(hopRefusal(a, "https://a.example/x", "https://b.example/y") == null);
+}
+
+test "search_results_carry_rank_and_pages" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "search-2.json", .data = "{\"web\":{\"results\":[{\"title\":\"A\",\"url\":\"https://a.example/\",\"description\":\"da\"},{\"title\":\"B\",\"url\":\"https://b.example/\",\"description\":\"db\"}]}}" });
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const r = try searchResults(f.env, arena.allocator(), "zig & more", 10, 2);
+    try t.expectEqual(@as(usize, 2), r.len);
+    try t.expectEqual(@as(u32, 21), r[0].rank);
+    try t.expectEqual(@as(u32, 22), r[1].rank);
+    try t.expectEqualStrings("https://b.example/", r[1].url);
+    const log = try f.e.tmp.dir.readFileAlloc(t.io, "search-requests.jsonl", arena.allocator(), .limited(1 << 16));
+    try t.expect(std.mem.indexOf(u8, log, "{\"q\":\"zig & more\",\"count\":10,\"offset\":2}") != null);
+    // a page with no file of its own answers search.json
+    const first = try searchResults(f.env, arena.allocator(), "x", 8, 0);
+    try t.expectEqual(@as(usize, 0), first.len);
+    f.env.search_key = null;
+    try t.expectError(error.SearchNotSetUp, searchResults(f.env, arena.allocator(), "x", 8, 0));
+}
+
+test "the_search_tool_still_answers_as_before" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "search.json", .data = "{\"web\":{\"results\":[{\"title\":\"T1\",\"url\":\"https://one.example/\",\"description\":\"D1\"},{\"title\":\"T2\",\"url\":\"https://two.example/\",\"description\":\"D2\"}]}}" });
+    const o = try f.call(.search, "{\"query\":\"zig\"}");
+    try t.expect(!o.is_error);
+    try t.expectEqualStrings("T1\nhttps://one.example/\nD1\n\nT2\nhttps://two.example/\nD2\n\n", o.text);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const log = try f.e.tmp.dir.readFileAlloc(t.io, "search-requests.jsonl", arena.allocator(), .limited(1 << 16));
+    try t.expect(std.mem.indexOf(u8, log, "\"count\":8,\"offset\":0") != null);
 }
 
 test "search_returns_titles_and_links" {

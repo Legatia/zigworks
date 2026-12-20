@@ -34,7 +34,9 @@
 //!   WAV file, `{"answer":{…}}` that answer as it is. Each request is
 //!   saved as `gemini-requests/001.json`, … with its target, headers and
 //!   body (a string).
-//! - search: `GET /res/v1/web/search?q=…` answers `search.json`.
+//! - search: `GET /res/v1/web/search?q=…` answers `search-OFFSET.json` when
+//!   present, else `search.json`; each request's q, count and offset is
+//!   appended to `search-requests.jsonl`.
 //! - pages and feeds: `GET /page/NAME` answers the file `pages/NAME`
 //!   (POST too; `?delay_ms=N` answers after N ms), or, when there is a
 //!   file `pages/NAME.redirect` holding "STATUS LOCATION", that redirect;
@@ -229,6 +231,30 @@ pub const Server = struct {
         try s.writeRecord(a, p, try std.mem.concat(a, u8, &.{ old, line }));
     }
 
+    /// The percent-decoded value of query parameter `name` in `target`.
+    fn queryValue(a: std.mem.Allocator, target: []const u8, name: []const u8) ?[]const u8 {
+        const qs = target[(std.mem.indexOfScalar(u8, target, '?') orelse return null) + 1 ..];
+        var it = std.mem.splitScalar(u8, qs, '&');
+        while (it.next()) |kv| {
+            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+            if (!std.mem.eql(u8, kv[0..eq], name)) continue;
+            var out: std.ArrayList(u8) = .empty;
+            var i = eq + 1;
+            while (i < kv.len) : (i += 1) {
+                if (kv[i] == '%' and i + 2 < kv.len) {
+                    if (std.fmt.parseInt(u8, kv[i + 1 .. i + 3], 16)) |b| {
+                        out.append(a, b) catch return null;
+                        i += 2;
+                        continue;
+                    } else |_| {}
+                }
+                out.append(a, if (kv[i] == '+') ' ' else kv[i]) catch return null;
+            }
+            return out.items;
+        }
+        return null;
+    }
+
     fn handle(s: *Server, a: std.mem.Allocator, req: *std.http.Server.Request) !void {
         const target = try a.dupe(u8, req.head.target);
         const method = req.head.method;
@@ -275,7 +301,23 @@ pub const Server = struct {
             if (std.mem.endsWith(u8, route, ":generateContent")) return s.gemini(a, req, target, body, headers.items, key);
         }
         if (method == .GET and std.mem.eql(u8, route, "/res/v1/web/search")) {
-            const text = s.readScript(a, &.{"search.json"}) orelse "{\"web\":{\"results\":[]}}";
+            const q = queryValue(a, target, "q") orelse "";
+            const count = queryValue(a, target, "count") orelse "";
+            const offset = queryValue(a, target, "offset") orelse "";
+            {
+                s.mutex.lockUncancelable(s.io);
+                defer s.mutex.unlock(s.io);
+                const lp = try s.path(a, &.{"search-requests.jsonl"});
+                const line = try std.fmt.allocPrint(a, "{{\"q\":{f},\"count\":{d},\"offset\":{d}}}\n", .{
+                    std.json.fmt(q, .{}),
+                    std.fmt.parseInt(u32, count, 10) catch 0,
+                    std.fmt.parseInt(u32, offset, 10) catch 0,
+                });
+                try s.appendRecord(a, lp, line);
+            }
+            // `search-OFFSET.json` answers that page when present
+            const paged = if (offset.len > 0) s.readScript(a, &.{try std.fmt.allocPrint(a, "search-{s}.json", .{offset})}) else null;
+            const text = paged orelse s.readScript(a, &.{"search.json"}) orelse "{\"web\":{\"results\":[]}}";
             return json(req, .ok, text);
         }
         if ((method == .GET or method == .POST) and std.mem.startsWith(u8, route, "/page/")) {
