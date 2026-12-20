@@ -667,8 +667,10 @@ fn compareTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
         try s.objectField("capped");
         if (r.overflow)
             try s.write(try std.fmt.allocPrint(a, "too many combinations to count, over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{compare.default_cap}))
+        else if (r.combinations > compare.default_cap)
+            try s.write(try std.fmt.allocPrint(a, "{d} combinations is over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, compare.default_cap }))
         else
-            try s.write(try std.fmt.allocPrint(a, "{d} combinations is over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, compare.default_cap }));
+            try s.write(try std.fmt.allocPrint(a, "{d} combinations of {d} needs, with {d} pairs of needs whose parts can clash, is more checking than shopmcp does set by set: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, p.needs.len - r.covered.len, r.pairs }));
     }
     if (r.unfit > 0) {
         try s.objectField("sets_left_out_unfit");

@@ -211,9 +211,8 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
         };
         listed += 1;
         for (parts[i + 1 ..]) |y| {
-            const other_v = project.specGet(y.spec, "pins") orelse continue;
-            const other = pinList(a, other_v) catch continue;
-            for (pins) |pin| for (other) |o| if (std.ascii.eqlIgnoreCase(pin, o)) {
+            const other = pinsOf(y.spec) orelse continue;
+            for (pins) |pin| for (0..other.len()) |k| if (std.ascii.eqlIgnoreCase(pin, other.at(k))) {
                 clash = true;
                 try out.append(a, .{
                     .kind = "pins",
@@ -234,12 +233,9 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
         var sum: f64 = 0;
         var unknown: std.ArrayList([]const u8) = .empty;
         for (parts) |x| {
-            if (project.specGet(x.spec, "power_w")) |w| {
-                // a negative draw states nothing
-                if (asNumber(w)) |n| if (n >= 0) {
-                    sum += n * @as(f64, @floatFromInt(x.qty));
-                    continue;
-                };
+            if (powerTerm(x)) |term| {
+                sum += term;
+                continue;
             }
             try unknown.append(a, x.label);
         }
@@ -262,16 +258,70 @@ pub fn set(a: Allocator, p: *const project.Project, parts: []const Part) ![]Chec
             continue;
         }
         const xs = try showVal(a, xv.?);
-        // either side may list what it comes with ("SMA" and ["SMA","RP-SMA"])
-        const ok = meets(xv.?, yv.?) or meets(yv.?, xv.?);
+        const st = linkStatus(xv.?, yv.?);
         try out.append(a, .{
             .kind = "link",
             .need = n.id,
-            .status = if (ok) .pass else .fail,
+            .status = st,
             .detail = try std.fmt.allocPrint(a, "{s}: {s} has {s}, {s} has {s}", .{ l.via, x.label, xs, y.label, try showVal(a, yv.?) }),
         });
     };
     return out.items;
+}
+
+/// A part's stated pins, without allocating: a list of names, or one name
+/// given as text. Null when none are stated or they aren't names.
+pub const Pins = union(enum) {
+    list: []const []const u8,
+    one: []const u8,
+
+    pub fn len(p: Pins) usize {
+        return switch (p) {
+            .list => |l| l.len,
+            .one => 1,
+        };
+    }
+
+    pub fn at(p: Pins, i: usize) []const u8 {
+        return switch (p) {
+            .list => |l| l[i],
+            .one => |s| s,
+        };
+    }
+};
+
+pub fn pinsOf(spec: Spec) ?Pins {
+    const v = project.specGet(spec, "pins") orelse return null;
+    return switch (v) {
+        .list => |l| .{ .list = l },
+        .text => |s| .{ .one = s },
+        else => null,
+    };
+}
+
+/// Whether two parts' stated pins share a name (letter case aside): the
+/// pins check's fail, for one pair.
+pub fn pinsClash(x: Spec, y: Spec) bool {
+    const px = pinsOf(x) orelse return false;
+    const py = pinsOf(y) orelse return false;
+    for (0..px.len()) |i| for (0..py.len()) |k| if (std.ascii.eqlIgnoreCase(px.at(i), py.at(k))) return true;
+    return false;
+}
+
+/// A part's draw for the power budget: its stated watts times how many
+/// pieces the need takes. Null when the watts aren't stated as a finite
+/// number of 0 or more (a negative, "nan" or "-inf" draw states nothing).
+pub fn powerTerm(x: Part) ?f64 {
+    const w = project.specGet(x.spec, "power_w") orelse return null;
+    const n = asNumber(w) orelse return null;
+    if (n < 0) return null;
+    return n * @as(f64, @floatFromInt(x.qty));
+}
+
+/// Two linked parts' values for the fact they must share: either side may
+/// list what it comes with ("SMA" and ["SMA","RP-SMA"]).
+pub fn linkStatus(xv: SpecVal, yv: SpecVal) Status {
+    return if (meets(xv, yv) or meets(yv, xv)) .pass else .fail;
 }
 
 /// A part's pins as names: a list, or one name given as text.
