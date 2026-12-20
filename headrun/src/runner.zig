@@ -1,4 +1,6 @@
-//! The runner: planning here; the step loop joins it in later tasks.
+//! The runner: planning, and the steps: the executor's turns, its reads and
+//! acts as observations, approvals bound to the exact call, uncertain acts
+//! never sent again, and the budgets.
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -17,7 +19,53 @@ pub const Env = struct {
     executor: model.Client,
     servers: struct { desktop: ?tools.Server = null, terminal: ?tools.Server = null },
     desk: ?[]const u8 = null,
+    /// The task model requests count against; `plan`, `runSteps` and
+    /// `applyApproval` set it for their run.
+    counting: ?Counting = null,
 };
+
+pub const Counting = struct { t: *store.Task, arena: Allocator };
+
+/// Counts one model request (one try) against the task's `max_requests`,
+/// and saves the count. The `on_request` hook of `model.Http` (ctx: the
+/// `*Env`); `Counted` calls it for clients without such a hook.
+pub fn onRequest(ctx: *anyopaque) error{BudgetSpent}!void {
+    const env: *Env = @ptrCast(@alignCast(ctx));
+    const c = env.counting orelse return;
+    if (c.t.limits.max_requests) |m| if (c.t.requests_used >= m) return error.BudgetSpent;
+    c.t.requests_used += 1;
+    // a failed save keeps the count in memory; the next save writes it
+    env.store.save(c.arena, c.t) catch {};
+}
+
+/// A client whose every send is counted by `onRequest` first (for clients
+/// that have no `on_request` hook, such as `model.Scripted`).
+pub const Counted = struct {
+    env: *Env,
+    inner: model.Client,
+
+    pub fn client(c: *Counted) model.Client {
+        return .{ .ctx = c, .vt = &vtable };
+    }
+    const vtable: model.Client.VTable = .{ .send = send };
+    fn send(ctx: *anyopaque, arena: Allocator, req: model.Request) model.Error!model.Reply {
+        const c: *Counted = @ptrCast(@alignCast(ctx));
+        try onRequest(c.env);
+        return c.inner.send(arena, req);
+    }
+};
+
+/// Acts on a pause or stop written for the task; true when the caller must return.
+fn controlled(env: *Env, arena: Allocator, t: *store.Task) !bool {
+    const c = env.store.takeControl(t.id) orelse return false;
+    t.state = switch (c) {
+        .pause => .paused,
+        .stop => .stopped,
+    };
+    try env.store.save(arena, t);
+    _ = try env.store.event(arena, t.id, @tagName(t.state), "{}");
+    return true;
+}
 
 const list_timeout_ms = 20_000;
 const planner_max_tokens = 8192;
@@ -59,6 +107,9 @@ pub fn plan(env: *Env, arena: Allocator, t: *store.Task, extra: ?[]const u8) !vo
         try env.store.save(arena, t);
     }
     t.plan_corrections = 0;
+    const prev = env.counting;
+    env.counting = .{ .t = t, .arena = arena };
+    defer env.counting = prev;
 
     var profiles: std.ArrayList([]const u8) = .empty;
     var tools_out: std.ArrayList(u8) = .empty;
@@ -84,6 +135,7 @@ pub fn plan(env: *Env, arena: Allocator, t: *store.Task, extra: ?[]const u8) !vo
     try msgs.append(arena, .{ .role = .user, .content = first });
 
     while (true) {
+        if (try controlled(env, arena, t)) return;
         const reply = env.planner.send(arena, .{
             .system = system,
             .messages = msgs.items,
@@ -152,6 +204,811 @@ fn accept(env: *Env, arena: Allocator, t: *store.Task, p: plan_mod.Plan) !void {
         t.plan_version, p.requirements.len, p.steps.len, kept, t.plan_corrections, t.plan_json.?,
     });
     _ = try env.store.event(arena, t.id, "plan", data);
+}
+
+// ---- steps ----
+
+const executor_max_tokens = 8192;
+const call_timeout_ms = 180_000;
+/// Tool text longer than this is cut (stored and sent) with `[cut: N bytes]`.
+pub const max_tool_text = 65536;
+/// `step_details` pages, in bytes.
+const details_page = 6000;
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+fn sha256Hex(bytes: []const u8) [64]u8 {
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &d, .{});
+    return std.fmt.bytesToHex(d, .lower);
+}
+
+/// `text`, or its first `max_tool_text` bytes (not splitting a UTF-8
+/// character) and `\n[cut: N bytes]`, N the bytes left out.
+pub fn capText(arena: Allocator, text: []const u8) ![]const u8 {
+    if (text.len <= max_tool_text) return text;
+    var n: usize = max_tool_text;
+    while (n > 0 and (text[n] & 0xC0) == 0x80) n -= 1;
+    return std.fmt.allocPrint(arena, "{s}\n[cut: {d} bytes]", .{ text[0..n], text.len - n });
+}
+
+const Frames = struct { before: ?[]const u8 = null, after: ?[]const u8 = null };
+
+fn frameToken(s: []const u8) ?[]const u8 {
+    var end: usize = 0;
+    while (end < s.len and std.mem.indexOfScalar(u8, " ;()\r\n", s[end]) == null) end += 1;
+    if (end == 0 or eql(s[0..end], "none")) return null;
+    return s[0..end];
+}
+
+/// deskmcp's first line of an act's answer: `frames: before A ... after B`.
+fn parseFrames(text: []const u8) Frames {
+    const line = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+    const head = "frames: before ";
+    if (!std.mem.startsWith(u8, line, head)) return .{};
+    var f: Frames = .{ .before = frameToken(line[head.len..]) };
+    if (std.mem.indexOf(u8, line, " after ")) |i| f.after = frameToken(line[i + " after ".len ..]);
+    return f;
+}
+
+/// A call's arguments: the SHA-256 of their canonical form, the stored form
+/// (typed text as its length), and the fields headrun looks at.
+const Args = struct {
+    v: jv.Value,
+    sha: [64]u8,
+    redacted: []const u8,
+    frame: []const u8,
+    irreversible: bool,
+};
+
+/// Null when the arguments are not one JSON object with each key once.
+fn readArgs(arena: Allocator, input_json: []const u8) !?Args {
+    const raw = if (std.mem.trim(u8, input_json, " \t\r\n").len == 0) "{}" else input_json;
+    const canon = jv.canonical(arena, raw) orelse return null;
+    const v = jv.parse(arena, raw) orelse return null;
+    if (v != .object) return null;
+    return .{
+        .v = v,
+        .sha = sha256Hex(canon),
+        .redacted = try store.redactArgs(arena, raw),
+        .frame = jv.str(jv.get(v, "frame")) orelse "",
+        .irreversible = jv.boolean(jv.get(v, "irreversible")) == true,
+    };
+}
+
+// ---- the transcript: the executor's messages, kept with the step ----
+// Pictures are kept as their artifact hashes and read back from the store.
+// A call that has its result is kept with its arguments redacted; only a
+// call still waiting (for an approval) keeps its real arguments, to be run.
+
+fn answeredIds(arena: Allocator, msgs: []const model.Message) ![]const []const u8 {
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (msgs) |m| for (m.content) |b| if (b == .tool_result) try ids.append(arena, b.tool_result.id);
+    return ids.items;
+}
+
+fn transcriptJson(arena: Allocator, msgs: []const model.Message) ![]const u8 {
+    const answered = try answeredIds(arena, msgs);
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(arena, '[');
+    for (msgs, 0..) |m, i| {
+        if (i != 0) try out.append(arena, ',');
+        try out.appendSlice(arena, if (m.role == .user) "{\"role\":\"user\",\"content\":[" else "{\"role\":\"assistant\",\"content\":[");
+        for (m.content, 0..) |b, k| {
+            if (k != 0) try out.append(arena, ',');
+            switch (b) {
+                .text => |s| {
+                    try out.appendSlice(arena, "{\"type\":\"text\",\"text\":");
+                    try jv.writeString(&out, arena, s);
+                    try out.append(arena, '}');
+                },
+                .image_png => |png| try out.print(arena, "{{\"type\":\"image\",\"sha256\":\"{s}\"}}", .{&sha256Hex(png)}),
+                .tool_use => |u| {
+                    var input = u.input_json;
+                    for (answered) |id| if (eql(id, u.id)) {
+                        input = store.redactArgs(arena, if (std.mem.trim(u8, input, " \t\r\n").len == 0) "{}" else input) catch "{}";
+                        break;
+                    };
+                    try out.appendSlice(arena, "{\"type\":\"tool_use\",\"id\":");
+                    try jv.writeString(&out, arena, u.id);
+                    try out.appendSlice(arena, ",\"name\":");
+                    try jv.writeString(&out, arena, u.name);
+                    try out.appendSlice(arena, ",\"input_json\":");
+                    try jv.writeString(&out, arena, input);
+                    try out.append(arena, '}');
+                },
+                .tool_result => |r| {
+                    try out.appendSlice(arena, "{\"type\":\"tool_result\",\"id\":");
+                    try jv.writeString(&out, arena, r.id);
+                    try out.appendSlice(arena, ",\"text\":");
+                    try jv.writeString(&out, arena, r.text);
+                    try out.appendSlice(arena, ",\"images\":[");
+                    for (r.images, 0..) |png, j| {
+                        if (j != 0) try out.append(arena, ',');
+                        try out.print(arena, "\"{s}\"", .{&sha256Hex(png)});
+                    }
+                    try out.appendSlice(arena, if (r.is_error) "],\"is_error\":true}" else "],\"is_error\":false}");
+                },
+            }
+        }
+        try out.appendSlice(arena, "]}");
+    }
+    try out.append(arena, ']');
+    return out.items;
+}
+
+/// A stored picture by its hash; null when it is gone or changed.
+fn picture(env: *Env, arena: Allocator, t: *store.Task, h: ?[]const u8) !?[]const u8 {
+    const hs = h orelse return null;
+    if (hs.len != 64) return null;
+    return env.store.getArtifact(arena, t.id, hs[0..64].*) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+}
+
+fn loadTranscript(env: *Env, arena: Allocator, t: *store.Task, json: []const u8) !std.ArrayList(model.Message) {
+    var msgs: std.ArrayList(model.Message) = .empty;
+    const v = jv.parse(arena, json) orelse return error.BadTranscript;
+    for (jv.arr(v) orelse return error.BadTranscript) |mv| {
+        const role = jv.str(jv.get(mv, "role")) orelse return error.BadTranscript;
+        var blocks: std.ArrayList(model.Block) = .empty;
+        for (jv.arr(jv.get(mv, "content")) orelse &.{}) |bv| {
+            const kind = jv.str(jv.get(bv, "type")) orelse continue;
+            if (eql(kind, "text")) {
+                try blocks.append(arena, .{ .text = jv.str(jv.get(bv, "text")) orelse "" });
+            } else if (eql(kind, "image")) {
+                if (try picture(env, arena, t, jv.str(jv.get(bv, "sha256")))) |png| try blocks.append(arena, .{ .image_png = png });
+            } else if (eql(kind, "tool_use")) {
+                try blocks.append(arena, .{ .tool_use = .{
+                    .id = jv.str(jv.get(bv, "id")) orelse return error.BadTranscript,
+                    .name = jv.str(jv.get(bv, "name")) orelse return error.BadTranscript,
+                    .input_json = jv.str(jv.get(bv, "input_json")) orelse "{}",
+                } });
+            } else if (eql(kind, "tool_result")) {
+                var pics: std.ArrayList([]const u8) = .empty;
+                for (jv.arr(jv.get(bv, "images")) orelse &.{}) |hv| {
+                    if (try picture(env, arena, t, jv.str(hv))) |png| try pics.append(arena, png);
+                }
+                try blocks.append(arena, .{ .tool_result = .{
+                    .id = jv.str(jv.get(bv, "id")) orelse return error.BadTranscript,
+                    .text = jv.str(jv.get(bv, "text")) orelse "",
+                    .images = pics.items,
+                    .is_error = jv.boolean(jv.get(bv, "is_error")) orelse false,
+                } });
+            }
+        }
+        try msgs.append(arena, .{ .role = if (eql(role, "assistant")) .assistant else .user, .content = blocks.items });
+    }
+    return msgs;
+}
+
+/// The first call of the last assistant turn that has no result yet.
+fn pendingCall(msgs: []const model.Message) ?model.ToolUse {
+    var ai: ?usize = null;
+    for (msgs, 0..) |m, i| {
+        if (m.role == .assistant) ai = i;
+    }
+    const a = ai orelse return null;
+    for (msgs[a].content) |b| {
+        if (b != .tool_use) continue;
+        var done = false;
+        if (a + 1 < msgs.len) for (msgs[a + 1].content) |r| {
+            if (r == .tool_result and eql(r.tool_result.id, b.tool_use.id)) done = true;
+        };
+        if (!done) return b.tool_use;
+    }
+    return null;
+}
+
+// ---- running steps ----
+
+const builtin_defs = [_]model.ToolDef{
+    .{ .name = "finish_step", .description = prompts.finish_step_description, .schema_json = prompts.finish_step_schema },
+    .{ .name = "ask_person", .description = prompts.ask_person_description, .schema_json = prompts.ask_person_schema },
+    .{ .name = "step_details", .description = prompts.step_details_description, .schema_json = prompts.step_details_schema },
+};
+
+fn builtin(name: []const u8) bool {
+    for (builtin_defs) |d| if (eql(d.name, name)) return true;
+    return false;
+}
+
+const Flow = enum { next, halt, finished };
+const Decision = enum { go, deny, wait };
+
+/// Fails step `idx` (`reason`: why headrun ended it; null: the executor said
+/// it failed) and with it the task, as `step_failed:ID`.
+fn stepFailed(env: *Env, arena: Allocator, t: *store.Task, idx: usize, reason: ?[]const u8) !void {
+    const s = &t.steps[idx];
+    s.status = .failed;
+    s.failure = reason;
+    try env.store.save(arena, t);
+    const data = try std.fmt.allocPrint(arena, "{{\"step_id\":{s},\"reason\":{s}}}", .{
+        try jsonString(arena, s.id), if (reason) |r| try jsonString(arena, r) else "\"outcome_failed\"",
+    });
+    _ = try env.store.event(arena, t.id, "step_failed", data);
+    try fail(env, arena, t, try std.fmt.allocPrint(arena, "step_failed:{s}", .{s.id}), data);
+}
+
+/// The earlier steps the executor is told about: the done ones.
+fn ledger(arena: Allocator, t: *const store.Task, idx: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (t.steps, 0..) |s, i| {
+        if (i == idx or s.status != .done) continue;
+        try out.print(arena, "- {s}: {s}\n  state left: {s}\n  facts: {s}\n", .{ s.id, s.description, s.state_left, s.facts_json });
+    }
+    return if (out.items.len == 0) "(none)" else out.items;
+}
+
+/// A step being run: its server and tools, the executor's messages, and the
+/// assistant turn being answered with its results so far.
+const Cx = struct {
+    env: *Env,
+    arena: Allocator,
+    t: *store.Task,
+    idx: usize,
+    server: tools.Server,
+    tool_list: []const tools.Tool,
+    defs: []const model.ToolDef,
+    msgs: std.ArrayList(model.Message) = .empty,
+    turn: usize = 0,
+    results: std.ArrayList(model.Block) = .empty,
+
+    fn step(cx: *Cx) *store.StepRec {
+        return &cx.t.steps[cx.idx];
+    }
+
+    /// Writes the transcript into the step and saves the task.
+    fn save(cx: *Cx) !void {
+        cx.step().transcript_json = try transcriptJson(cx.arena, cx.msgs.items);
+        try cx.env.store.save(cx.arena, cx.t);
+    }
+
+    fn event(cx: *Cx, kind: []const u8, data: []const u8) !void {
+        _ = try cx.env.store.event(cx.arena, cx.t.id, kind, data);
+    }
+
+    fn js(cx: *Cx, s: []const u8) ![]const u8 {
+        return jsonString(cx.arena, s);
+    }
+
+    fn obsEvent(cx: *Cx, kind: []const u8, oi: usize) !void {
+        const o = cx.t.observations[oi];
+        try cx.event(kind, try std.fmt.allocPrint(cx.arena, "{{\"obs\":{s},\"step_id\":{s},\"call_id\":{s},\"tool\":{s},\"args\":{s},\"status\":\"{s}\"}}", .{
+            try cx.js(o.id), try cx.js(o.step_id), try cx.js(o.call_id), try cx.js(o.tool), o.args_redacted_json, @tagName(o.status),
+        }));
+    }
+
+    /// Adds a tool result to the turn's answer and saves.
+    fn addResult(cx: *Cx, id: []const u8, text: []const u8, images: []const []const u8, is_error: bool) !void {
+        try cx.results.append(cx.arena, .{ .tool_result = .{ .id = id, .text = text, .images = images, .is_error = is_error } });
+        const content = try cx.arena.dupe(model.Block, cx.results.items);
+        const at = cx.turn + 1;
+        if (at == cx.msgs.items.len) {
+            try cx.msgs.append(cx.arena, .{ .role = .user, .content = content });
+        } else cx.msgs.items[at].content = content;
+        try cx.save();
+    }
+
+    fn refuse(cx: *Cx, id: []const u8, text: []const u8) !Flow {
+        try cx.addResult(id, text, &.{}, true);
+        return .next;
+    }
+
+    fn tagged(cx: *Cx, oi: usize) ![]const u8 {
+        const o = cx.t.observations[oi];
+        return std.fmt.allocPrint(cx.arena, "[{s}]\n{s}", .{ o.id, o.text });
+    }
+
+    fn addObs(cx: *Cx, u: model.ToolUse, args: Args, status: store.ObsStatus) !usize {
+        const t = cx.t;
+        const o: store.Obs = .{
+            .id = try std.fmt.allocPrint(cx.arena, "obs-{d}", .{t.observations.len + 1}),
+            .step_id = cx.step().id,
+            .tool = u.name,
+            .args_redacted_json = args.redacted,
+            .args_sha256 = args.sha,
+            .text = "",
+            .status = status,
+            .call_id = u.id,
+            .plan_version = t.plan_version,
+        };
+        t.observations = try std.mem.concat(cx.arena, store.Obs, &.{ t.observations, &.{o} });
+        return t.observations.len - 1;
+    }
+
+    fn addRequest(cx: *Cx, r: store.Request) ![]const u8 {
+        var req = r;
+        req.id = try std.fmt.allocPrint(cx.arena, "req-{d}", .{cx.t.human.len + 1});
+        cx.t.human = try std.mem.concat(cx.arena, store.Request, &.{ cx.t.human, &.{req} });
+        return req.id;
+    }
+
+    /// The text, pictures (stored as artifacts) and frames of a call's answer.
+    fn record(cx: *Cx, oi: usize, r: tools.CallResult) ![]const []const u8 {
+        const o = &cx.t.observations[oi];
+        o.text = try capText(cx.arena, r.text);
+        var hashes: std.ArrayList([64]u8) = .empty;
+        var pngs: std.ArrayList([]const u8) = .empty;
+        for (r.images) |img| {
+            try hashes.append(cx.arena, try cx.env.store.putArtifact(cx.t.id, img.png));
+            try pngs.append(cx.arena, img.png);
+        }
+        o.artifacts = hashes.items;
+        const f = parseFrames(o.text);
+        if (f.before) |b| o.frame_before = b;
+        if (f.after) |x| o.frame_after = x;
+        return pngs.items;
+    }
+
+    /// Answers every call of the last assistant turn that has no result yet,
+    /// in order. `halt`: the task waits (or ended); `finished`: the step ended.
+    fn settleTurn(cx: *Cx) !Flow {
+        var ai: ?usize = null;
+        for (cx.msgs.items, 0..) |m, i| {
+            if (m.role == .assistant) ai = i;
+        }
+        const a = ai orelse return .next;
+        cx.turn = a;
+        cx.results = .empty;
+        if (a + 1 < cx.msgs.items.len) for (cx.msgs.items[a + 1].content) |b| {
+            if (b == .tool_result) try cx.results.append(cx.arena, b);
+        };
+        const calls = cx.msgs.items[a].content;
+        for (calls) |b| {
+            if (b != .tool_use) continue;
+            var done = false;
+            for (cx.results.items) |r| {
+                if (eql(r.tool_result.id, b.tool_use.id)) done = true;
+            }
+            if (done) continue;
+            const f = try cx.handleCall(b.tool_use);
+            if (f != .next) return f;
+        }
+        return .next;
+    }
+
+    fn handleCall(cx: *Cx, u: model.ToolUse) !Flow {
+        if (eql(u.name, "finish_step")) return cx.finishStep(u);
+        if (eql(u.name, "ask_person")) return cx.askPerson(u);
+        if (eql(u.name, "step_details")) return cx.stepDetails(u);
+        var tool: ?tools.Tool = null;
+        for (cx.tool_list) |tl| {
+            if (eql(tl.name, u.name)) tool = tl;
+        }
+        const tl = tool orelse return cx.refuse(u.id, try std.fmt.allocPrint(cx.arena, "no such tool: {s}", .{u.name}));
+        const args = (try readArgs(cx.arena, u.input_json)) orelse return cx.refuse(u.id, "the arguments must be one JSON object, each key once");
+        // a call already recorded is never sent again
+        for (cx.t.observations, 0..) |o, i| {
+            if (o.plan_version == cx.t.plan_version and eql(o.step_id, cx.step().id) and eql(o.call_id, u.id)) return cx.fromRecord(u, i);
+        }
+        if ((!tl.read and !cx.t.approve_tools) or args.irreversible) switch (try cx.approval(u, args)) {
+            .go => {},
+            .deny => return cx.denied(u, args),
+            .wait => return .halt,
+        };
+        return if (tl.read) cx.readCall(u, args) else cx.actCall(u, args);
+    }
+
+    fn fromRecord(cx: *Cx, u: model.ToolUse, oi: usize) !Flow {
+        const o = &cx.t.observations[oi];
+        if (o.status == .in_flight) o.status = .uncertain;
+        const text = switch (o.status) {
+            .uncertain => try std.fmt.allocPrint(cx.arena, "[{s}] This call was sent before and its outcome is unknown. It is not sent again.", .{o.id}),
+            .denied => try std.fmt.allocPrint(cx.arena, "[{s}] {s}", .{ o.id, prompts.not_allowed }),
+            else => try cx.tagged(oi),
+        };
+        try cx.addResult(u.id, text, &.{}, o.status != .read and o.status != .done);
+        return .next;
+    }
+
+    fn waitForPerson(cx: *Cx) !void {
+        if (cx.t.state != .awaiting_input) {
+            cx.t.state = .awaiting_input;
+            try cx.save();
+        }
+    }
+
+    /// Whether the call may run: the newest approval request for this call,
+    /// answered for the same tool, arguments and plan version. An answer
+    /// for anything else is closed and a new request opens.
+    fn approval(cx: *Cx, u: model.ToolUse, args: Args) !Decision {
+        const t = cx.t;
+        const sid = cx.step().id;
+        var found: ?usize = null;
+        for (t.human, 0..) |r, i| {
+            if (r.kind == .approval and eql(r.step_id, sid) and eql(r.call_id, u.id)) found = i;
+        }
+        var replaces: ?[]const u8 = null;
+        if (found) |i| {
+            const r = &t.human[i];
+            if (r.answer) |ans| {
+                r.open = false;
+                if (eql(r.tool, u.name) and std.mem.eql(u8, &r.args_sha256, &args.sha) and r.plan_version == t.plan_version)
+                    return if (ans == .approve) .go else .deny;
+                replaces = r.id;
+            } else if (r.open) {
+                try cx.waitForPerson();
+                return .wait;
+            }
+        }
+        const id = try cx.addRequest(.{
+            .id = "",
+            .kind = .approval,
+            .step_id = sid,
+            .call_id = u.id,
+            .tool = u.name,
+            .args_redacted_json = args.redacted,
+            .args_sha256 = args.sha,
+            .frame = args.frame,
+            .plan_version = t.plan_version,
+        });
+        t.state = .awaiting_input;
+        try cx.save();
+        try cx.event("approval_asked", try std.fmt.allocPrint(cx.arena, "{{\"request\":{s},\"step_id\":{s},\"call_id\":{s},\"tool\":{s},\"args\":{s},\"replaces\":{s}}}", .{
+            try cx.js(id), try cx.js(sid), try cx.js(u.id), try cx.js(u.name), args.redacted, if (replaces) |x| try cx.js(x) else "null",
+        }));
+        return .wait;
+    }
+
+    fn denied(cx: *Cx, u: model.ToolUse, args: Args) !Flow {
+        const oi = try cx.addObs(u, args, .denied);
+        cx.t.observations[oi].text = prompts.not_allowed;
+        try cx.addResult(u.id, try std.fmt.allocPrint(cx.arena, "[{s}] {s}", .{ cx.t.observations[oi].id, prompts.not_allowed }), &.{}, true);
+        try cx.obsEvent("act_denied", oi);
+        return .next;
+    }
+
+    fn readCall(cx: *Cx, u: model.ToolUse, args: Args) !Flow {
+        const oi = try cx.addObs(u, args, .read);
+        const r = cx.server.call(cx.arena, u.name, u.input_json, call_timeout_ms) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            const o = &cx.t.observations[oi];
+            o.status = .failed;
+            o.text = try std.fmt.allocPrint(cx.arena, "the tool server did not answer ({s})", .{@errorName(e)});
+            try cx.addResult(u.id, try cx.tagged(oi), &.{}, true);
+            try cx.obsEvent("read", oi);
+            return .next;
+        };
+        const pngs = try cx.record(oi, r);
+        if (r.is_error) cx.t.observations[oi].status = .failed;
+        try cx.addResult(u.id, try cx.tagged(oi), pngs, r.is_error);
+        try cx.obsEvent("read", oi);
+        return .next;
+    }
+
+    /// An act: recorded `in_flight` and saved before it is sent; then done or
+    /// failed, or uncertain when it was sent and no answer came.
+    fn actCall(cx: *Cx, u: model.ToolUse, args: Args) !Flow {
+        const oi = try cx.addObs(u, args, .in_flight);
+        if (args.frame.len > 0) cx.t.observations[oi].frame_before = args.frame;
+        try cx.save();
+        try cx.obsEvent("act_sent", oi);
+        const r = cx.server.call(cx.arena, u.name, u.input_json, call_timeout_ms) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotSent => {
+                const o = &cx.t.observations[oi];
+                o.status = .failed;
+                o.text = "not sent: the tool server cannot be reached";
+                try cx.addResult(u.id, try cx.tagged(oi), &.{}, true);
+                try cx.obsEvent("act_failed", oi);
+                return .next;
+            },
+            error.Transport, error.Timeout => return cx.uncertain(u, args, oi, e),
+        };
+        const pngs = try cx.record(oi, r);
+        cx.t.observations[oi].status = if (r.is_error) .failed else .done;
+        try cx.addResult(u.id, try cx.tagged(oi), pngs, r.is_error);
+        try cx.obsEvent(if (r.is_error) "act_failed" else "act_done", oi);
+        return .next;
+    }
+
+    /// The act may or may not have taken effect: the step stops, and the
+    /// person is asked what happened. The call is never sent again.
+    fn uncertain(cx: *Cx, u: model.ToolUse, args: Args, oi: usize, e: anyerror) !Flow {
+        const t = cx.t;
+        const o = &t.observations[oi];
+        o.status = .uncertain;
+        o.text = try std.fmt.allocPrint(cx.arena, "sent; no answer came ({s})", .{@errorName(e)});
+        const obs_id = o.id;
+        cx.step().status = .interrupted;
+        const req = try cx.addRequest(.{
+            .id = "",
+            .kind = .recovery,
+            .step_id = cx.step().id,
+            .call_id = u.id,
+            .tool = u.name,
+            .args_redacted_json = args.redacted,
+            .args_sha256 = args.sha,
+            .frame = args.frame,
+            .plan_version = t.plan_version,
+            .text = try std.fmt.allocPrint(cx.arena, "{s} ({s}) was sent and no answer came: it may or may not have taken effect. Say what happened on the target.", .{ obs_id, u.name }),
+        });
+        t.state = .awaiting_input;
+        try cx.addResult(u.id, try std.fmt.allocPrint(cx.arena, "[{s}] This call was sent and no answer came: it may or may not have taken effect. It is not sent again.", .{obs_id}), &.{}, true);
+        try cx.event("act_uncertain", try std.fmt.allocPrint(cx.arena, "{{\"obs\":{s},\"step_id\":{s},\"call_id\":{s},\"tool\":{s},\"args\":{s},\"request\":{s}}}", .{
+            try cx.js(obs_id), try cx.js(cx.step().id), try cx.js(u.id), try cx.js(u.name), args.redacted, try cx.js(req),
+        }));
+        return .halt;
+    }
+
+    fn citable(cx: *Cx, id: []const u8) bool {
+        for (cx.t.observations) |o| {
+            if (eql(o.id, id)) return !o.history;
+        }
+        return false;
+    }
+
+    fn finishStep(cx: *Cx, u: model.ToolUse) !Flow {
+        const a = cx.arena;
+        const v = jv.parse(a, if (std.mem.trim(u8, u.input_json, " \t\r\n").len == 0) "{}" else u.input_json) orelse
+            return cx.refuse(u.id, "finish_step takes one JSON object");
+        var problems: std.ArrayList(u8) = .empty;
+        const outcome = jv.str(jv.get(v, "outcome")) orelse "";
+        const done = eql(outcome, "done");
+        if (!done and !eql(outcome, "failed")) try problems.appendSlice(a, "outcome must be \"done\" or \"failed\".\n");
+        const state = jv.str(jv.get(v, "state"));
+        if (state == null) try problems.appendSlice(a, "state must be a string.\n");
+        var facts_json: []const u8 = "[]";
+        if (jv.get(v, "facts")) |fv| {
+            if (jv.arr(fv)) |items| {
+                for (items, 1..) |f, n| {
+                    if (jv.str(jv.get(f, "text")) == null) try problems.print(a, "fact {d}: text must be a string.\n", .{n});
+                    const ev = jv.arr(jv.get(f, "evidence")) orelse {
+                        try problems.print(a, "fact {d}: evidence must be an array of observation ids.\n", .{n});
+                        continue;
+                    };
+                    for (ev) |e| {
+                        const id = jv.str(e) orelse {
+                            try problems.print(a, "fact {d}: evidence must be an array of observation ids.\n", .{n});
+                            continue;
+                        };
+                        if (!cx.citable(id)) try problems.print(a, "fact {d}: {s} cannot be cited: there is no such observation, or it came from step_details.\n", .{ n, id });
+                    }
+                }
+                var out: std.ArrayList(u8) = .empty;
+                try jv.writeCanonical(&out, a, fv);
+                facts_json = out.items;
+            } else try problems.appendSlice(a, "facts must be an array.\n");
+        }
+        if (problems.items.len > 0) return cx.refuse(u.id, problems.items);
+        const s = cx.step();
+        s.state_left = state.?;
+        s.facts_json = facts_json;
+        if (done) {
+            s.status = .done;
+            try cx.addResult(u.id, "step finished", &.{}, false);
+            try cx.event("step_done", try std.fmt.allocPrint(a, "{{\"step_id\":{s}}}", .{try cx.js(s.id)}));
+        } else {
+            try cx.addResult(u.id, "step finished", &.{}, false);
+            try stepFailed(cx.env, a, cx.t, cx.idx, null);
+        }
+        return .finished;
+    }
+
+    fn askPerson(cx: *Cx, u: model.ToolUse) !Flow {
+        const a = cx.arena;
+        const v = jv.parse(a, if (std.mem.trim(u8, u.input_json, " \t\r\n").len == 0) "{}" else u.input_json);
+        const q = jv.str(jv.get(v, "question")) orelse "";
+        if (std.mem.trim(u8, q, " \t\r\n").len == 0) return cx.refuse(u.id, "question must be a non-empty string");
+        const t = cx.t;
+        const sid = cx.step().id;
+        var found: ?usize = null;
+        for (t.human, 0..) |r, i| {
+            if (r.kind == .question and eql(r.step_id, sid) and eql(r.call_id, u.id)) found = i;
+        }
+        if (found) |i| {
+            const r = &t.human[i];
+            if (r.answer) |ans| {
+                r.open = false;
+                const said = switch (ans) {
+                    .text => r.answer_text orelse "",
+                    .approve => "yes",
+                    .deny => "no",
+                };
+                try cx.addResult(u.id, try std.fmt.allocPrint(a, "The person answered: {s}", .{said}), &.{}, false);
+                return .next;
+            }
+            if (r.open) {
+                try cx.waitForPerson();
+                return .halt;
+            }
+        }
+        const id = try cx.addRequest(.{ .id = "", .kind = .question, .step_id = sid, .call_id = u.id, .text = q, .plan_version = t.plan_version });
+        t.state = .awaiting_input;
+        try cx.save();
+        try cx.event("question_asked", try std.fmt.allocPrint(a, "{{\"request\":{s},\"step_id\":{s}}}", .{ try cx.js(id), try cx.js(sid) }));
+        return .halt;
+    }
+
+    /// A page of an earlier step's observations; marked history, never citable.
+    fn stepDetails(cx: *Cx, u: model.ToolUse) !Flow {
+        const a = cx.arena;
+        const args = (try readArgs(a, u.input_json)) orelse return cx.refuse(u.id, "the arguments must be one JSON object, each key once");
+        const sid = jv.str(jv.get(args.v, "step_id")) orelse return cx.refuse(u.id, "step_id must be a string");
+        const page = jv.int(jv.get(args.v, "page")) orelse 1;
+        var all: std.ArrayList(u8) = .empty;
+        for (cx.t.observations) |o| {
+            if (!eql(o.step_id, sid) or o.history) continue;
+            try all.print(a, "{s} {s} {s} {s}\n{s}\n\n", .{ o.id, o.tool, @tagName(o.status), o.args_redacted_json, o.text });
+        }
+        if (all.items.len == 0) return cx.refuse(u.id, try std.fmt.allocPrint(a, "step {s} has no observations", .{sid}));
+        var starts: std.ArrayList(usize) = .empty;
+        var at: usize = 0;
+        while (at < all.items.len) {
+            try starts.append(a, at);
+            var end = @min(at + details_page, all.items.len);
+            while (end < all.items.len and end > at + 1 and (all.items[end] & 0xC0) == 0x80) end -= 1;
+            at = end;
+        }
+        const pages = starts.items.len;
+        if (page < 1 or page > pages) return cx.refuse(u.id, try std.fmt.allocPrint(a, "page must be 1 to {d}", .{pages}));
+        const p: usize = @intCast(page);
+        const chunk = all.items[starts.items[p - 1]..if (p < pages) starts.items[p] else all.items.len];
+        const oi = try cx.addObs(u, args, .read);
+        const o = &cx.t.observations[oi];
+        o.history = true;
+        o.text = try std.fmt.allocPrint(a, "step {s}, page {d} of {d}:\n{s}", .{ sid, p, pages, chunk });
+        try cx.addResult(u.id, try cx.tagged(oi), &.{}, false);
+        try cx.obsEvent("read", oi);
+        return .next;
+    }
+};
+
+/// The step's server and tools; null when it has none (the step and the
+/// task have failed then).
+fn openCx(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !?Cx {
+    const profile = t.steps[idx].profile;
+    const server: ?tools.Server = if (eql(profile, "desktop")) env.servers.desktop else if (eql(profile, "terminal")) env.servers.terminal else null;
+    const srv = server orelse {
+        try stepFailed(env, arena, t, idx, "no_tool_server");
+        return null;
+    };
+    const list = srv.list(arena, list_timeout_ms) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        try stepFailed(env, arena, t, idx, "tools_unavailable");
+        return null;
+    };
+    var defs: std.ArrayList(model.ToolDef) = .empty;
+    for (list) |tl| {
+        if (builtin(tl.name)) continue;
+        try defs.append(arena, .{ .name = tl.name, .description = tl.description, .schema_json = tl.schema_json });
+    }
+    try defs.appendSlice(arena, &builtin_defs);
+    return .{ .env = env, .arena = arena, .t = t, .idx = idx, .server = srv, .tool_list = list, .defs = defs.items };
+}
+
+fn depsDone(t: *const store.Task, s: store.StepRec) bool {
+    for (s.depends_on) |d| {
+        for (t.steps) |o| {
+            if (eql(o.id, d) and o.status != .done) return false;
+        }
+    }
+    return true;
+}
+
+/// The step to run: one already running, else the first pending one (in
+/// dependency order) whose dependencies are all done. Done steps are never
+/// run again and never block.
+fn nextStep(arena: Allocator, t: *const store.Task) !?usize {
+    const ps = try arena.alloc(plan_mod.Step, t.steps.len);
+    for (t.steps, ps) |s, *p| p.* = .{ .id = s.id, .description = s.description, .profile = s.profile, .depends_on = s.depends_on };
+    const ord = plan_mod.order(arena, .{ .requirements = &.{}, .steps = ps }) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Cycle => blk: {
+            const ids = try arena.alloc(usize, t.steps.len);
+            for (ids, 0..) |*x, i| x.* = i;
+            break :blk ids;
+        },
+    };
+    for (ord) |i| if (t.steps[i].status == .running) return i;
+    for (ord) |i| if (t.steps[i].status == .pending and depsDone(t, t.steps[i])) return i;
+    return null;
+}
+
+/// Runs the steps until all are done (the task stays `running`), one fails
+/// (`failed`, `step_failed:ID`), a person is needed (`awaiting_input`), a
+/// pause or stop is written (`paused`, `stopped`), or a budget runs out
+/// (`failed`: `step_budget_exhausted`, `request_budget_exhausted`).
+pub fn runSteps(env: *Env, arena: Allocator, t: *store.Task) !void {
+    const prev = env.counting;
+    env.counting = .{ .t = t, .arena = arena };
+    defer env.counting = prev;
+    while (t.state == .running) {
+        const idx = (try nextStep(arena, t)) orelse {
+            for (t.steps) |s| if (s.status != .done) return fail(env, arena, t, "no_runnable_step", "null");
+            return;
+        };
+        try runStep(env, arena, t, idx);
+    }
+}
+
+fn runStep(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
+    if (t.steps[idx].status == .pending and t.steps_started >= t.limits.max_steps)
+        return fail(env, arena, t, "step_budget_exhausted", "null");
+    var cx = (try openCx(env, arena, t, idx)) orelse return;
+    const step = cx.step();
+    if (step.status == .pending) {
+        t.steps_started += 1;
+        step.status = .running;
+        step.turns = 0;
+        step.failure = null;
+        const first = try prompts.executorUser(arena, t.request, t.requirements_json orelse "[]", try ledger(arena, t, idx), step.id, step.description);
+        try cx.msgs.append(arena, .{ .role = .user, .content = try arena.dupe(model.Block, &.{.{ .text = first }}) });
+        try cx.save();
+        try cx.event("step_started", try std.fmt.allocPrint(arena, "{{\"step_id\":{s},\"started\":{d}}}", .{ try cx.js(step.id), t.steps_started }));
+    } else {
+        cx.msgs = try loadTranscript(env, arena, t, step.transcript_json);
+        if (try cx.settleTurn() != .next) return;
+    }
+    while (true) {
+        if (try controlled(env, arena, t)) return;
+        if (step.turns >= t.limits.max_turns) return stepFailed(env, arena, t, idx, "turn_budget_exhausted");
+        const rep = env.executor.send(arena, .{
+            .system = prompts.executor_system,
+            .messages = try arena.dupe(model.Message, cx.msgs.items),
+            .tools = cx.defs,
+            .max_tokens = executor_max_tokens,
+        }) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            const why = if (e == error.BudgetSpent) "request_budget_exhausted" else try std.fmt.allocPrint(arena, "model_error: {s}", .{@errorName(e)});
+            step.status = .failed;
+            step.failure = why;
+            return fail(env, arena, t, why, "null");
+        };
+        step.turns += 1;
+        var content: std.ArrayList(model.Block) = .empty;
+        var calls = false;
+        for (rep.content) |b| switch (b) {
+            .text => |s| if (s.len > 0) try content.append(arena, b),
+            .tool_use => {
+                calls = true;
+                try content.append(arena, b);
+            },
+            else => {},
+        };
+        if (content.items.len == 0) try content.append(arena, .{ .text = "(no answer)" });
+        try cx.msgs.append(arena, .{ .role = .assistant, .content = content.items });
+        if (!calls) {
+            try cx.msgs.append(arena, .{ .role = .user, .content = try arena.dupe(model.Block, &.{.{ .text = prompts.finish_reminder }}) });
+            try cx.save();
+            continue;
+        }
+        try cx.save();
+        if (try cx.settleTurn() != .next) return;
+    }
+}
+
+/// Settles the call an answered approval request is for: it runs only when
+/// the transcript's pending call has the same tool, the same SHA-256 of its
+/// canonical arguments and the same plan version (else a new request
+/// opens); a deny answers "the person did not allow this". The rest of that
+/// turn's calls are then answered in order. NotAnswered: no approval request
+/// has an answer; NotPending: its call is not waiting in a running step.
+pub fn applyApproval(env: *Env, arena: Allocator, t: *store.Task) !void {
+    const prev = env.counting;
+    env.counting = .{ .t = t, .arena = arena };
+    defer env.counting = prev;
+    var ri: ?usize = null;
+    for (t.human, 0..) |r, i| {
+        if (r.kind == .approval and r.answer != null) ri = i;
+    }
+    const r = t.human[ri orelse return error.NotAnswered];
+    var idx: ?usize = null;
+    for (t.steps, 0..) |s, i| {
+        if (s.status == .running and eql(s.id, r.step_id)) idx = i;
+    }
+    const i = idx orelse return error.NotPending;
+    const msgs = try loadTranscript(env, arena, t, t.steps[i].transcript_json);
+    const pending = pendingCall(msgs.items) orelse return error.NotPending;
+    if (!eql(pending.id, r.call_id)) return error.NotPending;
+    var cx = (try openCx(env, arena, t, i)) orelse return;
+    cx.msgs = msgs;
+    if (t.state == .awaiting_input) t.state = .running;
+    _ = try cx.settleTurn();
 }
 
 // ---- tests ----
@@ -297,4 +1154,600 @@ test "a_replan_keeps_done_steps_that_did_not_change" {
     try testing.expectEqual(store.StepStatus.pending, t.steps[1].status);
     const req = model_s.requests.items[1];
     try testing.expect(std.mem.indexOf(u8, req.messages[0].content[0].text, "save as pdf instead") != null);
+}
+
+// ---- steps ----
+
+fn replyOf(a: Allocator, blocks: []const model.Block) model.Reply {
+    const b = a.dupe(model.Block, blocks) catch @panic("oom");
+    return .{ .content = b, .stop = .tool_use, .input_tokens = 1, .output_tokens = 1 };
+}
+
+fn use(a: Allocator, id: []const u8, name: []const u8, input: []const u8) model.Reply {
+    return replyOf(a, &.{.{ .tool_use = .{ .id = id, .name = name, .input_json = input } }});
+}
+
+fn okText(text: []const u8) tools.ScriptedReply {
+    return .{ .ok = .{ .text = text, .images = &.{}, .is_error = false } };
+}
+
+const pic_a: []const u8 = "\x89PNG picture A";
+const pic_list = [_]tools.Image{.{ .png = pic_a }};
+
+fn okPic(text: []const u8) tools.ScriptedReply {
+    return .{ .ok = .{ .text = text, .images = &pic_list, .is_error = false } };
+}
+
+const act_tools = [_]tools.Tool{
+    .{ .name = "desk_look", .description = "Takes a picture", .schema_json = "{\"type\":\"object\"}", .read = true },
+    .{ .name = "desk_click", .description = "Clicks", .schema_json = "{\"type\":\"object\"}", .read = false },
+    .{ .name = "desk_type", .description = "Types", .schema_json = "{\"type\":\"object\"}", .read = false },
+};
+
+const one_step = [_]store.StepRec{.{ .id = "s1", .description = "type the name", .profile = "desktop" }};
+
+/// A task `id` in `running` with `steps` as plan version 1.
+fn runningTask(fx: *Fx, id: []const u8, steps: []const store.StepRec, approve_tools: bool) !store.Task {
+    var t: store.Task = .{ .id = id, .request = "make it", .target = "lab", .state = .planning, .approve_tools = approve_tools };
+    try fx.s.create(fx.a(), &t);
+    t.steps = try fx.a().dupe(store.StepRec, steps);
+    t.plan_version = 1;
+    t.requirements_json = "[{\"id\":\"r1\",\"text\":\"the name is typed\"}]";
+    t.state = .running;
+    try fx.s.save(fx.a(), &t);
+    return t;
+}
+
+fn envFor(fx: *Fx, m: *model.Scripted, desk: *tools.Scripted) Env {
+    return .{ .io = testing.io, .gpa = testing.allocator, .store = &fx.s, .planner = m.client(), .executor = m.client(), .servers = .{ .desktop = desk.server() } };
+}
+
+fn fileHas(fx: *Fx, id: []const u8, name: []const u8, needle: []const u8) !bool {
+    const p = try std.fs.path.join(fx.a(), &.{ fx.s.home, "tasks", id, name });
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, p, fx.a(), .limited(64 << 20));
+    return std.mem.indexOf(u8, text, needle) != null;
+}
+
+fn lastResult(req: model.Request) model.ToolResult {
+    const m = req.messages[req.messages.len - 1];
+    return m.content[m.content.len - 1].tool_result;
+}
+
+test "a_step_reads_then_acts_with_approval_then_finishes" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_look", "{\"desk\":\"d\"}"),
+        use(a, "c2", "desk_type", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"name\",\"text\":\"hunter22\"}"),
+        use(a, "c3", "finish_step", "{\"outcome\":\"done\",\"state\":\"the name is typed\",\"facts\":[{\"text\":\"typed\",\"evidence\":[\"obs-2\"]}]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{
+        okPic("frame: F1"),
+        okText("frames: before F1 (png sha256 aa) after F2 (png sha256 bb)\ntyped 8 characters"),
+    });
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 1), t.observations.len);
+    try testing.expectEqual(store.ObsStatus.read, t.observations[0].status);
+    try testing.expectEqual(@as(usize, 1), t.observations[0].artifacts.len);
+    try testing.expectEqual(@as(usize, 1), t.human.len);
+    const r = t.human[0];
+    try testing.expectEqual(store.RequestKind.approval, r.kind);
+    try testing.expect(r.open and r.answer == null);
+    try testing.expectEqualStrings("c2", r.call_id);
+    try testing.expectEqualStrings("s1", r.step_id);
+    try testing.expectEqualStrings("desk_type", r.tool);
+    try testing.expectEqualStrings("F1", r.frame);
+    try testing.expectEqual(@as(u32, 1), r.plan_version);
+    try testing.expect(std.mem.indexOf(u8, r.args_redacted_json, "\"text\":{\"length\":8}") != null);
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(jv.canonical(a, "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"name\",\"text\":\"hunter22\"}").?, &d, .{});
+    try testing.expectEqualStrings(&std.fmt.bytesToHex(d, .lower), &r.args_sha256);
+    // only the waiting call itself keeps its typed text (it must run as asked)
+    try testing.expect(!try fileHas(&fx, "t1", "events.jsonl", "hunter22"));
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"approval_asked\""));
+    // the executor has the server's tools and its own
+    const names = model_s.requests.items[0].tools;
+    var seen: usize = 0;
+    for (names) |td| for ([_][]const u8{ "desk_look", "finish_step", "ask_person", "step_details" }) |n| {
+        if (std.mem.eql(u8, td.name, n)) seen += 1;
+    };
+    try testing.expectEqual(@as(usize, 4), seen);
+
+    // the person approves; resume applies it: the act runs once
+    t.human[0].answer = .approve;
+    try fx.s.save(a, &t);
+    var t2 = try fx.s.load(a, "t1");
+    try applyApproval(&env, a, &t2);
+    try testing.expectEqual(store.State.running, t2.state);
+    try testing.expectEqual(@as(usize, 2), desk.calls.items.len);
+    try testing.expectEqualStrings("desk_type", desk.calls.items[1].name);
+    try testing.expect(std.mem.indexOf(u8, desk.calls.items[1].args_json, "hunter22") != null);
+    const o2 = t2.observations[1];
+    try testing.expectEqual(store.ObsStatus.done, o2.status);
+    try testing.expectEqualStrings("c2", o2.call_id);
+    try testing.expectEqualStrings("F1", o2.frame_before.?);
+    try testing.expectEqualStrings("F2", o2.frame_after.?);
+    try testing.expect(!t2.human[0].open);
+
+    try runSteps(&env, a, &t2);
+    try testing.expectEqual(store.State.running, t2.state);
+    try testing.expectEqual(store.StepStatus.done, t2.steps[0].status);
+    try testing.expectEqualStrings("the name is typed", t2.steps[0].state_left);
+    try testing.expect(std.mem.indexOf(u8, t2.steps[0].facts_json, "obs-2") != null);
+    try testing.expectEqual(@as(usize, 2), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 3), model_s.requests.items.len);
+    // the picture of the look came back from the store, and the act's result is there
+    const last = model_s.requests.items[2];
+    try testing.expectEqual(@as(usize, 5), last.messages.len);
+    const look_res = last.messages[2].content[0].tool_result;
+    try testing.expectEqualStrings(pic_a, look_res.images[0]);
+    try testing.expect(std.mem.startsWith(u8, lastResult(last).text, "[obs-2]"));
+    try testing.expect(!try fileHas(&fx, "t1", "task.json", "hunter22"));
+    try testing.expect(!try fileHas(&fx, "t1", "events.jsonl", "hunter22"));
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"act_done\""));
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"step_done\""));
+}
+
+test "approve_tools_runs_acts_but_irreversible_is_still_asked" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"open\"}"),
+        use(a, "c2", "desk_click", "{\"desk\":\"d\",\"frame\":\"F2\",\"intent\":\"delete\",\"irreversible\":true}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("frames: before F1 (png sha256 aa) after F2 (png sha256 bb)")});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, true);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    try testing.expectEqual(store.ObsStatus.done, t.observations[0].status);
+    try testing.expectEqual(@as(usize, 1), t.human.len);
+    try testing.expectEqualStrings("c2", t.human[0].call_id);
+    try testing.expectEqualStrings("F2", t.human[0].frame);
+}
+
+test "an_approval_does_not_cover_other_arguments" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"A\"}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("clicked")});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    const sha_a = t.human[0].args_sha256;
+    t.human[0].answer = .approve;
+    // the pending call now says B
+    const before = t.steps[0].transcript_json;
+    t.steps[0].transcript_json = try std.mem.replaceOwned(u8, a, before, "\\\"intent\\\":\\\"A\\\"", "\\\"intent\\\":\\\"B\\\"");
+    try testing.expect(!std.mem.eql(u8, before, t.steps[0].transcript_json));
+    try fx.s.save(a, &t);
+    try applyApproval(&env, a, &t);
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 0), t.observations.len);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(@as(usize, 2), t.human.len);
+    try testing.expect(!t.human[0].open);
+    try testing.expect(t.human[1].open and t.human[1].answer == null);
+    try testing.expectEqualStrings("c1", t.human[1].call_id);
+    try testing.expect(!std.mem.eql(u8, &sha_a, &t.human[1].args_sha256));
+
+    // an approval given under another plan version covers nothing either
+    t.human[1].answer = .approve;
+    t.plan_version = 2;
+    try fx.s.save(a, &t);
+    try applyApproval(&env, a, &t);
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 3), t.human.len);
+    try testing.expectEqual(@as(u32, 2), t.human[2].plan_version);
+
+    // a deny tells the model and records the call as denied
+    t.human[2].answer = .deny;
+    try fx.s.save(a, &t);
+    try applyApproval(&env, a, &t);
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expectEqual(store.State.running, t.state);
+    try testing.expectEqual(store.ObsStatus.denied, t.observations[0].status);
+    try testing.expect(std.mem.indexOf(u8, t.steps[0].transcript_json, "the person did not allow this") != null);
+}
+
+test "a_transport_error_on_an_act_is_uncertain_and_never_resent" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"unknown\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{ .transport, okText("clicked") });
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, true);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    try testing.expectEqual(store.ObsStatus.uncertain, t.observations[0].status);
+    try testing.expectEqual(store.StepStatus.interrupted, t.steps[0].status);
+    try testing.expectEqual(@as(usize, 1), t.human.len);
+    try testing.expectEqual(store.RequestKind.recovery, t.human[0].kind);
+    try testing.expectEqualStrings("c1", t.human[0].call_id);
+    try testing.expectEqualStrings("F1", t.human[0].frame);
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"act_sent\""));
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"act_uncertain\""));
+    // the disk agrees
+    const disk = try fx.s.load(a, "t1");
+    try testing.expectEqual(store.ObsStatus.uncertain, disk.observations[0].status);
+    // nothing to apply
+    try testing.expectError(error.NotAnswered, applyApproval(&env, a, &t));
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    // even a step forced back to running does not send it again
+    t.state = .running;
+    t.steps[0].status = .running;
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    try testing.expect(std.mem.indexOf(u8, lastResult(model_s.requests.items[1]).text, "not sent again") != null);
+}
+
+test "a_huge_tool_result_is_cut" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    const big = try a.alloc(u8, 3 << 20);
+    @memset(big, 'x');
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_look", "{\"desk\":\"d\"}"),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"seen\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText(big)});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.running, t.state);
+    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+    const want_tail = try std.fmt.allocPrint(a, "\n[cut: {d} bytes]", .{(3 << 20) - 65536});
+    const text = t.observations[0].text;
+    try testing.expectEqual(@as(usize, 65536) + want_tail.len, text.len);
+    try testing.expect(std.mem.endsWith(u8, text, want_tail));
+    try testing.expect(std.mem.endsWith(u8, lastResult(model_s.requests.items[1]).text, want_tail));
+    const disk = try fx.s.load(a, "t1");
+    try testing.expectEqualStrings(text, disk.observations[0].text);
+}
+
+/// A tool server that writes a control file while it answers a call.
+const ControlDesk = struct {
+    inner: *tools.Scripted,
+    s: *store.Store,
+    id: []const u8,
+    what: store.Control,
+
+    fn server(c: *ControlDesk) tools.Server {
+        return .{ .ctx = c, .vt = &vt };
+    }
+    const vt: tools.Server.VTable = .{ .list = list, .call = call, .close = close };
+    fn list(ctx: *anyopaque, arena: Allocator, ms: u32) tools.CallError![]const tools.Tool {
+        const c: *ControlDesk = @ptrCast(@alignCast(ctx));
+        return c.inner.server().list(arena, ms);
+    }
+    fn call(ctx: *anyopaque, arena: Allocator, name: []const u8, args: []const u8, ms: u32) tools.CallError!tools.CallResult {
+        const c: *ControlDesk = @ptrCast(@alignCast(ctx));
+        c.s.writeControl(c.id, c.what) catch @panic("control");
+        return c.inner.server().call(arena, name, args, ms);
+    }
+    fn close(ctx: *anyopaque) void {
+        _ = ctx;
+    }
+};
+
+test "pause_and_stop_are_honoured_before_the_next_request" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_look", "{\"desk\":\"d\"}"),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"seen\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var inner = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("frame: F1")});
+    defer inner.deinit();
+    var cd: ControlDesk = .{ .inner = &inner, .s = &fx.s, .id = "t1", .what = .pause };
+    var env = envFor(&fx, &model_s, &inner);
+    env.servers.desktop = cd.server();
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.paused, t.state);
+    try testing.expectEqual(@as(usize, 1), model_s.requests.items.len);
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"paused\""));
+    // resumed: the step goes on from where it was
+    t.state = .running;
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+    try testing.expectEqual(@as(usize, 2), model_s.requests.items.len);
+    try testing.expect(std.mem.startsWith(u8, lastResult(model_s.requests.items[1]).text, "[obs-1]"));
+
+    // a stop before the first request: nothing is asked
+    var u = try runningTask(&fx, "t2", &one_step, false);
+    try fx.s.writeControl("t2", .stop);
+    try runSteps(&env, a, &u);
+    try testing.expectEqual(store.State.stopped, u.state);
+    try testing.expectEqual(@as(usize, 2), model_s.requests.items.len);
+    try testing.expect(try fileHas(&fx, "t2", "events.jsonl", "\"kind\":\"stopped\""));
+}
+
+test "the_turn_budget_fails_the_step" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{ say(a, "thinking"), say(a, "still thinking"), say(a, "more") });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    t.limits.max_turns = 2;
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.failed, t.state);
+    try testing.expectEqualStrings("step_failed:s1", t.failure.?);
+    try testing.expectEqual(store.StepStatus.failed, t.steps[0].status);
+    try testing.expectEqualStrings("turn_budget_exhausted", t.steps[0].failure.?);
+    try testing.expectEqual(@as(usize, 2), model_s.requests.items.len);
+    // a turn without finish_step is asked to finish
+    const second = model_s.requests.items[1];
+    const ask = second.messages[second.messages.len - 1].content[0].text;
+    try testing.expect(std.mem.indexOf(u8, ask, "finish_step") != null);
+}
+
+test "the_request_budget_fails_the_task" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_look", "{}"),
+        use(a, "c2", "desk_look", "{}"),
+        use(a, "c3", "desk_look", "{}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{ okText("F1"), okText("F1"), okText("F1") });
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var counted: Counted = .{ .env = &env, .inner = model_s.client() };
+    env.executor = counted.client();
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    t.limits.max_requests = 2;
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.failed, t.state);
+    try testing.expectEqualStrings("request_budget_exhausted", t.failure.?);
+    try testing.expectEqual(@as(u32, 2), t.requests_used);
+    try testing.expectEqual(@as(usize, 2), model_s.requests.items.len);
+    const disk = try fx.s.load(a, "t1");
+    try testing.expectEqual(@as(u32, 2), disk.requests_used);
+    try testing.expect(env.counting == null);
+}
+
+test "step_details_is_history_and_cannot_be_cited" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_look", "{\"desk\":\"d\"}"),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"app open\",\"facts\":[{\"text\":\"open\",\"evidence\":[\"obs-1\"]}]}"),
+        use(a, "c3", "step_details", "{\"step_id\":\"s1\",\"page\":1}"),
+        use(a, "c4", "finish_step", "{\"outcome\":\"done\",\"state\":\"saved\",\"facts\":[{\"text\":\"x\",\"evidence\":[\"obs-2\"]}]}"),
+        use(a, "c5", "finish_step", "{\"outcome\":\"done\",\"state\":\"saved\",\"facts\":[{\"text\":\"x\",\"evidence\":[\"obs-1\"]}]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("frame: F1 the app is open")});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    const steps = [_]store.StepRec{
+        .{ .id = "s1", .description = "open", .profile = "desktop" },
+        .{ .id = "s2", .description = "save", .profile = "desktop", .depends_on = &.{"s1"} },
+    };
+    var t = try runningTask(&fx, "t1", &steps, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.running, t.state);
+    try testing.expectEqual(store.StepStatus.done, t.steps[1].status);
+    try testing.expectEqual(@as(usize, 2), t.observations.len);
+    const h = t.observations[1];
+    try testing.expect(h.history);
+    try testing.expectEqualStrings("step_details", h.tool);
+    try testing.expectEqualStrings("s2", h.step_id);
+    try testing.expect(std.mem.indexOf(u8, h.text, "obs-1") != null);
+    try testing.expect(std.mem.indexOf(u8, h.text, "the app is open") != null);
+    // citing it was refused; citing the look was not
+    const refused = lastResult(model_s.requests.items[4]);
+    try testing.expect(refused.is_error);
+    try testing.expect(std.mem.indexOf(u8, refused.text, "obs-2") != null);
+    try testing.expect(std.mem.indexOf(u8, t.steps[1].facts_json, "obs-1") != null);
+    // the second step saw the first one's outcome
+    try testing.expect(std.mem.indexOf(u8, model_s.requests.items[2].messages[0].content[0].text, "app open") != null);
+    try testing.expectEqual(@as(u32, 2), t.steps_started);
+}
+
+test "a_done_step_is_not_run_again_and_does_not_block" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "finish_step", "{\"outcome\":\"done\",\"state\":\"a\",\"facts\":[]}"),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"c\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    // a replan kept s2 (done) whose dependency s1 is pending again
+    const steps = [_]store.StepRec{
+        .{ .id = "s3", .description = "third", .profile = "desktop", .depends_on = &.{"s2"} },
+        .{ .id = "s2", .description = "second", .profile = "desktop", .depends_on = &.{"s1"}, .status = .done, .state_left = "b" },
+        .{ .id = "s1", .description = "first", .profile = "desktop" },
+    };
+    var t = try runningTask(&fx, "t1", &steps, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.running, t.state);
+    for (t.steps) |s| try testing.expectEqual(store.StepStatus.done, s.status);
+    try testing.expectEqualStrings("b", t.steps[1].state_left);
+    try testing.expectEqual(@as(usize, 2), model_s.requests.items.len);
+    try testing.expect(std.mem.indexOf(u8, model_s.requests.items[0].messages[0].content[0].text, "s1: first") != null);
+    try testing.expect(std.mem.indexOf(u8, model_s.requests.items[1].messages[0].content[0].text, "s3: third") != null);
+}
+
+test "the_step_budget_counts_started_steps_across_replans" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{});
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    t.limits.max_steps = 3;
+    t.steps_started = 3; // started under earlier plans
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.failed, t.state);
+    try testing.expectEqualStrings("step_budget_exhausted", t.failure.?);
+    try testing.expectEqual(@as(usize, 0), model_s.requests.items.len);
+}
+
+test "an_unknown_tool_and_an_unsent_act_are_told_to_the_model" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        replyOf(a, &.{
+            .{ .tool_use = .{ .id = "c1", .name = "rm_everything", .input_json = "{}" } },
+            .{ .tool_use = .{ .id = "c2", .name = "desk_click", .input_json = "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"x\"}" } },
+        }),
+        use(a, "c3", "finish_step", "{\"outcome\":\"failed\",\"state\":\"the desktop is gone\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{.not_sent});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, true);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 1), t.observations.len);
+    try testing.expectEqual(store.ObsStatus.failed, t.observations[0].status);
+    const res = model_s.requests.items[1].messages[2].content;
+    try testing.expectEqual(@as(usize, 2), res.len);
+    try testing.expect(res[0].tool_result.is_error);
+    try testing.expect(std.mem.indexOf(u8, res[0].tool_result.text, "no such tool") != null);
+    try testing.expect(res[1].tool_result.is_error);
+    // a step the model says failed fails the task
+    try testing.expectEqual(store.State.failed, t.state);
+    try testing.expectEqualStrings("step_failed:s1", t.failure.?);
+    try testing.expectEqual(store.StepStatus.failed, t.steps[0].status);
+}
+
+test "ask_person_waits_for_the_answer" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "ask_person", "{\"question\":\"Which file?\"}"),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"a.txt chosen\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(store.RequestKind.question, t.human[0].kind);
+    try testing.expectEqualStrings("Which file?", t.human[0].text);
+    t.human[0].answer = .text;
+    t.human[0].answer_text = "a.txt";
+    t.human[0].open = false;
+    t.state = .running;
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+    try testing.expect(std.mem.indexOf(u8, lastResult(model_s.requests.items[1]).text, "a.txt") != null);
+}
+
+test "a_call_found_in_flight_is_not_sent_again" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"unknown\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("clicked")});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, true);
+    // as a crash leaves it: the act recorded in_flight, its call without a result
+    t.steps[0].status = .running;
+    t.steps[0].transcript_json =
+        \\[{"role":"user","content":[{"type":"text","text":"go"}]},
+        \\{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"desk_click","input_json":"{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"}]}]
+    ;
+    const obs = [_]store.Obs{.{ .id = "obs-1", .step_id = "s1", .tool = "desk_click", .args_redacted_json = "{}", .args_sha256 = @splat('0'), .text = "", .status = .in_flight, .call_id = "c1", .plan_version = 1 }};
+    t.observations = try a.dupe(store.Obs, &obs);
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(@as(usize, 0), desk.calls.items.len);
+    try testing.expectEqual(store.ObsStatus.uncertain, t.observations[0].status);
+    try testing.expect(std.mem.indexOf(u8, lastResult(model_s.requests.items[0]).text, "not sent again") != null);
+    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+}
+
+test "capped_text_does_not_split_a_character_and_frames_are_read" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try a.alloc(u8, max_tool_text + 10);
+    @memset(text, 'x');
+    @memcpy(text[max_tool_text - 1 .. max_tool_text + 1], "\xc3\xa9");
+    const cut = try capText(a, text);
+    try testing.expect(std.mem.startsWith(u8, cut[max_tool_text - 1 ..], "\n[cut: 11 bytes]"));
+    try testing.expect(std.unicode.utf8ValidateSlice(cut));
+    const f = parseFrames("frames: before abc (png sha256 x) after def (png sha256 y); pictures kept\nmore");
+    try testing.expectEqualStrings("abc", f.before.?);
+    try testing.expectEqualStrings("def", f.after.?);
+    const g = parseFrames("frames: before abc (png sha256 x) after none (desk gone)");
+    try testing.expect(g.after == null);
+    try testing.expect(parseFrames("clicked").before == null);
 }

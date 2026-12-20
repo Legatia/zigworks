@@ -41,6 +41,10 @@ pub const Obs = struct {
     frame_before: ?[]const u8 = null,
     frame_after: ?[]const u8 = null,
     history: bool = false,
+    /// The model's id for the call this observation records (empty: none).
+    call_id: []const u8 = "",
+    /// The plan version the call was made under.
+    plan_version: u32 = 0,
 };
 
 pub const StepStatus = enum { pending, running, done, failed, interrupted };
@@ -56,6 +60,8 @@ pub const StepRec = struct {
     turns: u32 = 0,
     /// The executor's message list so far, for resume.
     transcript_json: []const u8 = "[]",
+    /// Why the step failed when headrun ended it (e.g. turn_budget_exhausted).
+    failure: ?[]const u8 = null,
 };
 
 pub const RequestKind = enum { approval, question, recovery, assessment_invalid };
@@ -103,6 +109,8 @@ pub const Task = struct {
     config_sha: [64]u8 = @splat('0'),
     limits: Limits = .{},
     requests_used: u32 = 0,
+    /// Steps started, across replans (counted against `max_steps`).
+    steps_started: u32 = 0,
     plan_version: u32 = 0,
     plan_json: ?[]const u8 = null,
     requirements_json: ?[]const u8 = null,
@@ -456,6 +464,14 @@ pub const Store = struct {
         } else |_| {}
         try s.writeAtomic(a, path, bytes);
         return h;
+    }
+
+    /// The artifact's bytes; error.BadArtifact when they no longer hash to its name.
+    pub fn getArtifact(s: Store, arena: std.mem.Allocator, id: []const u8, h: [64]u8) ![]u8 {
+        const path = try std.fmt.allocPrint(arena, "{s}/artifacts/{s}.png", .{ try s.dirPath(arena, id), &h });
+        const bytes = try Io.Dir.cwd().readFileAlloc(s.io, path, arena, .limited(1 << 30));
+        if (!std.mem.eql(u8, &sha256(bytes), &h)) return error.BadArtifact;
+        return bytes;
     }
 
     /// Whether the artifact exists and still hashes to its name.

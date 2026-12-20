@@ -41,3 +41,66 @@ pub fn planCorrection(arena: Allocator, reasons: []const []const u8) ![]const u8
     try out.appendSlice(arena, "Answer again with the whole plan as one JSON object.");
     return out.items;
 }
+
+// ---- the executor ----
+
+/// The executor's system prompt.
+pub const executor_system =
+    \\You carry out one step of a computer-use task on a target computer, with tools. Work only on your step; later steps are done by others.
+    \\
+    \\Every tool result starts with its observation id, like [obs-7]. A fact you report must cite the observations that show it.
+    \\
+    \\Reads (looking, finding, waiting, reading the screen) change nothing. Every other call acts on the target; a person may have to allow it before it runs. A call that cannot be undone must say "irreversible": true.
+    \\
+    \\When the step is done, or cannot be done, call finish_step with:
+    \\- outcome: "done" or "failed"
+    \\- state: the state the step left the target in, in one or two sentences
+    \\- facts: what the observations show, each {"text": "...", "evidence": ["obs-7"]}
+    \\
+    \\Call ask_person only when you cannot go on without an answer from a person. step_details shows the observations of an earlier step, a page at a time; what it shows cannot be cited.
+;
+
+/// The executor's first message for a step.
+pub fn executorUser(arena: Allocator, request: []const u8, requirements_json: []const u8, ledger: []const u8, step_id: []const u8, description: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena,
+        \\Request:
+        \\{s}
+        \\
+        \\Requirements of the whole task:
+        \\{s}
+        \\
+        \\Earlier steps:
+        \\{s}
+        \\
+        \\Your step: {s}: {s}
+    , .{ request, requirements_json, ledger, step_id, description });
+}
+
+/// The message after a turn with no tool call.
+pub const finish_reminder = "No tool was called. Go on with the step, or end it with finish_step.";
+
+/// The tool result of an act the person denied.
+pub const not_allowed = "the person did not allow this";
+
+pub const finish_step_description = "End this step: whether it is done or failed, the state it left the target in, and the facts that show it, each citing observation ids.";
+pub const finish_step_schema =
+    \\{"type":"object","properties":{"outcome":{"type":"string","enum":["done","failed"]},"state":{"type":"string"},"facts":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}},"required":["text","evidence"]}}},"required":["outcome","state","facts"]}
+;
+
+pub const ask_person_description = "Ask the person running the task a question. The task waits for the answer.";
+pub const ask_person_schema =
+    \\{"type":"object","properties":{"question":{"type":"string"}},"required":["question"]}
+;
+
+pub const step_details_description = "The observations of an earlier step, 6000 characters a page (page 1 first). What it shows cannot be cited.";
+pub const step_details_schema =
+    \\{"type":"object","properties":{"step_id":{"type":"string"},"page":{"type":"integer","minimum":1}},"required":["step_id"]}
+;
+
+test "the_executor_tool_schemas_are_json" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ finish_step_schema, ask_person_schema, step_details_schema }) |s| {
+        _ = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), s, .{});
+    }
+}
