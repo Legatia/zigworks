@@ -61,6 +61,12 @@ pub const Fault = enum {
     send_fails,
     /// A sent transaction is never confirmed (nor applied).
     never_confirmed,
+    /// As never_confirmed, and getSignatureStatuses answers only after
+    /// 300 ms: a node that is slow to say anything.
+    slow_status,
+    /// sendTransaction answers that the node's preflight check refused it
+    /// (JSON-RPC -32002): it is never passed on.
+    preflight_fails,
 };
 
 pub const usdc_mint = Pubkey.comptimeParse("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
@@ -346,7 +352,12 @@ fn acceptLoop(s: *Sim) void {
 }
 
 const Req = struct { method: []const u8, path: []const u8, query: []const u8, body: []const u8 = "" };
-const Res = struct { status: u16, body: []const u8 = "" };
+const Res = struct {
+    status: u16,
+    body: []const u8 = "",
+    /// Waited out before answering, with the stand-in's lock given back.
+    delay_ms: u32 = 0,
+};
 
 fn serve(s: *Sim, conn: sock.Handle) void {
     defer sock.closeHandle(conn);
@@ -364,6 +375,7 @@ fn serve(s: *Sim, conn: sock.Handle) void {
             defer s.lock.unlock(s.io);
             break :blk handle(s, a, req) catch Res{ .status = 500, .body = "{\"error\":\"stand-in error\"}" };
         };
+        if (res.delay_ms > 0) s.io.sleep(.fromMilliseconds(res.delay_ms), .awake) catch {};
         writeResponse(&sk.writer, res) catch return;
         sk.writer.flush() catch return;
     }
@@ -829,7 +841,9 @@ fn rpcAnswer(s: *Sim, a: Allocator, body: []const u8) !Res {
                 try o.print(a, "{{\"slot\":{d},\"confirmations\":null,\"err\":null,\"status\":{{\"Ok\":null}},\"confirmationStatus\":\"finalized\"}}", .{st.?.slot});
             } else try o.appendSlice(a, "null");
         }
-        return rpcResult(a, id, try std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":[{s}]}}", .{ ctx, o.items }));
+        var res = try rpcResult(a, id, try std.fmt.allocPrint(a, "{{\"context\":{s},\"value\":[{s}]}}", .{ ctx, o.items }));
+        if (s.fault == .slow_status) res.delay_ms = 300;
+        return res;
     }
     return rpcError(a, id, -32601, "Method not found");
 }
@@ -1056,11 +1070,12 @@ fn send(s: *Sim, a: Allocator, id: []const u8, tx: sol.Transaction) !Res {
     if (tx.signatures.len == 0 or !sol.verifyTransaction(tx)) return rpcError(a, id, -32003, "Transaction signature verification failure");
     if (!std.mem.eql(u8, &tx.message.recent_blockhash, &s.blockhash())) return rpcError(a, id, -32002, "Transaction simulation failed: Blockhash not found");
     if (s.fault == .send_fails) return rpcError(a, id, -32005, "Node is behind by 42 slots");
+    if (s.fault == .preflight_fails) return rpcError(a, id, -32002, "Transaction simulation failed: Error processing Instruction 3: custom program error: 0x1771");
     const sig = tx.signatures[0];
     var sbuf: [90]u8 = undefined;
     const sig58 = try std.fmt.allocPrint(a, "\"{s}\"", .{sol.base58Encode(&sbuf, &sig) catch unreachable});
     for (s.sent.items) |x| if (std.mem.eql(u8, &x.sig, &sig)) return rpcResult(a, id, sig58);
-    if (s.fault == .never_confirmed) {
+    if (s.fault == .never_confirmed or s.fault == .slow_status) {
         try s.sent.append(s.gpa, .{ .sig = sig, .slot = s.slot, .confirmed = false });
         return rpcResult(a, id, sig58);
     }

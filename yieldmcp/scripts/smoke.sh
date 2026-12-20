@@ -213,6 +213,29 @@ sys.exit(1 if failed else 0)
 EOF
 python3 -I "$T/mcp.py" "$B" "$T/low.ini" "$T/mcp.err" "$T/mcp.out" || fail=1
 
+# a yield_stop sent right behind a yield_run, on the same stdin: the
+# server records the stop as it arrives, so the run makes no move
+sim P7
+ini stopnow "$P7" stopnow.jsonl 'goal = higher_yield\nautonomous = yes\nmax_share = 50%'
+ctl "$P7" '{"product":"usdc-prime","apy":0.06}'
+cat >"$T/stopnow.py" <<'EOF'
+import json, subprocess, sys
+
+binary, ini, err = sys.argv[1], sys.argv[2], sys.argv[3]
+p = subprocess.Popen([binary, ini], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(err, "w"))
+msg = lambda i, name: json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": {}}}) + "\n"
+p.stdin.write((msg(1, "yield_run") + msg(2, "yield_stop")).encode())
+p.stdin.flush()
+ran = json.loads(p.stdout.readline())["result"]["content"][0]["text"]
+stopped = json.loads(p.stdout.readline())["result"]["content"][0]["text"]
+p.stdin.close()
+p.wait(timeout=10)
+ok = ("yield_stop was called during the run" in ran or ran.startswith("Stopped")) and stopped.startswith("Stopped")
+print(("ok" if ok else "not ok") + " - mcp: a yield_stop right behind a yield_run ends it before a move" + ("" if ok else " (%r / %r)" % (ran[:300], stopped[:300])))
+sys.exit(0 if ok else 1)
+EOF
+check "a yield_stop right behind a yield_run: answered in turn, and the run made no move" 'python3 -I "$T/stopnow.py" "$B" "$T/stopnow.ini" "$T/stopnow.err" && [ "$(sent "$P7")" = 0 ] && [ "$(grep -c "\"event\":\"stop\"" "$T/stopnow.jsonl")" = 1 ]'
+
 cat >"$T/key.py" <<'EOF'
 import base64, os, sys
 
