@@ -3154,6 +3154,12 @@ phase 0: environments in the gate (`shell@ENV`, pins, `env_save`), apps'
 - Why: on 50e407b six macOS jobs were cancelled after 50 minutes without a runner, and three of them again on the re-run.
 - For you: a check named `test (macos-15, X)` no longer exists; a macOS failure of X shows as `test-macos` with "X (macOS): ..." lines. A project you add to the matrix runs on Linux only until its name is also in `test-macos`'s list (paymcp and the four others excluded before stay out). Merging `main` into a branch that changed the matrix will conflict there: keep `os: [ubuntu-latest]`.
 
+## For you: a research toggle in the desk app (2026-12-20)
+
+- Deep research (docs/research.md) has a per-conversation setting: `/deep on` offers the agent a `research` tool, `/deep off` takes it away, `/deep` alone says which. It is kept per conversation, like `/private`. The desk app can show it as a switch on the conversation; sending `/deep on` or `/deep off` into that conversation is all it needs, and `/deep` answers with the current state.
+- `/deep QUESTION` starts a run in the background (progress lines and then the report's path come into the conversation; `/stop` ends it and the report of what was kept is still written). The `research` tool is asked every time, and `allow research` does not lift that: the desk's ask for it should show the question and the limits, and offer no "Allow 24 h".
+- `harness research "QUESTION"` is the same run in a terminal. Nothing in the desk app is needed for it.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default

@@ -14,7 +14,10 @@ under `harness-vVERSION`.
   `fetch`, and a report in `documents/research/` that cites every finding
   and lists what was read and what was found but not read. `/deep on`
   offers the agent a `research` tool, asked every time and refused in
-  runs nobody watches. `[research]` holds the limits. Not yet run against
+  runs nobody watches; `allow research` does not lift the question.
+  `harness research` runs in the terminal with progress on stderr and
+  prints the report's path; Ctrl-C stops it and the report of what was
+  kept is written. `[research]` holds the limits. Not yet run against
   a real search engine or model (docs/research.md).
 
 ### Clouds

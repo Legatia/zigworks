@@ -82,6 +82,10 @@ const usage =
     \\  acp                        be an agent of your code editor (Agent Client
     \\                             Protocol on stdin and stdout; docs/acp.md)
     \\  brief [NAME]               collect and print a brief now
+    \\  research "QUESTION" [--minutes N] [--pages N]
+    \\                             deep research in this terminal: progress on stderr, the
+    \\                             report's path on stdout (docs/research.md); Ctrl-C stops
+    \\                             it and the report of what was kept is written
     \\  task run NAME              run a scheduled task now and print its answer
     \\  trigger list | test NAME | run NAME
     \\                             the triggers (triggers.ini); a poll
@@ -202,7 +206,9 @@ const usage =
     \\
 ;
 
-const Exit = enum(u8) { ok = 0, failed = 1, usage = 2 };
+/// `no_report` is `harness research`'s own: it found nothing to report
+/// (no search, or a model that never answered). Its usage exit is 1.
+const Exit = enum(u8) { ok = 0, failed = 1, usage = 2, no_report = 3 };
 
 const App = struct {
     gpa: std.mem.Allocator,
@@ -407,6 +413,7 @@ const App = struct {
         run,
         chat,
         brief,
+        research,
         task,
         memory,
         people,
@@ -425,7 +432,7 @@ const App = struct {
         /// up to 20 s and runs their code.
         fn usesTools(r: Role) bool {
             return switch (r) {
-                .run, .chat, .task, .trigger, .workflow, .acp => true,
+                .run, .chat, .task, .trigger, .workflow, .acp, .research => true,
                 .brief, .memory, .people, .snapshot, .undo, .env, .app, .agent => false,
             };
         }
@@ -554,7 +561,8 @@ pub fn main(init: std.process.Init) u8 {
 fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (badArgs(args)) |line| {
         complain("{s}", .{line});
-        return .usage;
+        // research's usage exit is 1 (its failure is 3)
+        return if (eql(args[0], "research")) .failed else .usage;
     }
     if (args.len == 0 or eql(args[0], "help") or eql(args[0], "--help") or eql(args[0], "-h")) {
         try outAll(app.io, usage);
@@ -562,7 +570,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     }
     const cmd = args[0];
     const rest = args[1..];
-    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "goal", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import", "setup" }) |c| if (eql(cmd, c)) {
+    inline for (.{ "secret", "login", "run", "chat", "acp", "brief", "research", "task", "memory", "people", "snapshot", "undo", "env", "worker", "app", "agent", "trigger", "goal", "workflow", "mcp", "connect", "disconnect", "doctor", "report", "import", "setup" }) |c| if (eql(cmd, c)) {
         app.prepareStore() catch |e| {
             complain("can't tell where the secrets of {s} are kept: {s} (state/store-id)", .{ app.home, @errorName(e) });
             return .failed;
@@ -581,6 +589,7 @@ fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "chat")) return chatCmd(app);
     if (eql(cmd, "acp")) return acpCmd(app);
     if (eql(cmd, "brief")) return briefCmd(app, rest);
+    if (eql(cmd, "research")) return researchCmd(app, rest);
     if (eql(cmd, "task")) return taskCmd(app, rest);
     if (eql(cmd, "memory")) return memoryCmd(app, rest);
     if (eql(cmd, "people")) return peopleCmd(app, rest);
@@ -1982,6 +1991,100 @@ fn briefCmd(app: *App, args: []const []const u8) !Exit {
     c.attach(tc.channel());
     _ = try c.runBrief(b);
     return .ok;
+}
+
+const research_usage = "usage: harness research \"QUESTION\" [--minutes 1-240] [--pages 1-1000]";
+
+const ResearchArgs = struct { question: []const u8, minutes: ?u32 = null, pages: ?u32 = null };
+
+/// The question (one argument, so quoted) and the two limits, each once; null: not that.
+fn researchArgs(args: []const []const u8) ?ResearchArgs {
+    var out: ResearchArgs = .{ .question = "" };
+    var have_q = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        const minutes = eql(a, "--minutes");
+        if (minutes or eql(a, "--pages")) {
+            if (i + 1 >= args.len) return null;
+            i += 1;
+            const n = std.fmt.parseInt(u32, args[i], 10) catch return null;
+            if (minutes) {
+                if (out.minutes != null or n < 1 or n > 240) return null;
+                out.minutes = n;
+            } else {
+                if (out.pages != null or n < 1 or n > 1000) return null;
+                out.pages = n;
+            }
+        } else if (std.mem.startsWith(u8, a, "--")) {
+            return null;
+        } else {
+            if (have_q) return null;
+            have_q = true;
+            out.question = std.mem.trim(u8, a, " \t\r\n");
+        }
+    }
+    return if (out.question.len > 0) out else null;
+}
+
+/// Set while `harness research` runs: a first SIGINT/SIGTERM sets it
+/// (watchSignals), a second ends harness as it does anywhere.
+var research_stop: ?*std.atomic.Value(bool) = null;
+
+/// A signal that stops a research run, once: it sets the run's stop and
+/// takes the signal back; true then. False: none, or the run is already
+/// stopping (the signal is left for the watcher to end harness).
+fn researchTakesSignal() bool {
+    const s = research_stop orelse return false;
+    if (got_signal.load(.acquire) == 0 or s.load(.acquire)) return false;
+    s.store(true, .release);
+    got_signal.store(0, .release);
+    return true;
+}
+
+const ResearchResult = struct { exit: Exit, path: []const u8 = "" };
+
+fn researchProgress(ctx: *anyopaque, line: []const u8) void {
+    _ = ctx;
+    complain("{s}", .{line});
+}
+
+/// One run: `args`' limits over [research], the report written, and why it
+/// ended said on stderr. Exit 0: a report was written (whatever ended the
+/// run); `no_report`: no search, a model that failed before a claim was
+/// kept, or no report written.
+fn researchOn(app: *App, c: *Core, args: ResearchArgs, stop: *std.atomic.Value(bool)) !ResearchResult {
+    if (args.minutes) |n| c.cfg.research.minutes = n;
+    if (args.pages) |n| c.cfg.research.pages = n;
+    const done = c.researchNow(app.arena, args.question, .{ .stop = stop, .progress = .{ .ctx = app, .say = researchProgress }, .by = "owner" }) catch |e| {
+        if (e == error.NoSearchEngine) {
+            complain("research needs a web search: no search API key is stored, and [research] engines names no MCP search tool (harness secret add search)", .{});
+        } else complain("research ended without a report: {s}", .{@errorName(e)});
+        return .{ .exit = .no_report };
+    };
+    complain("{s}", .{done.outcome.summary});
+    if (done.write_error) |e| {
+        complain("the report could not be written to {s}/research: {s}", .{ c.cfg.documents.dir, @errorName(e) });
+        return .{ .exit = .no_report };
+    }
+    if (done.outcome.stopped == .model_error and done.outcome.counts.claims == 0) return .{ .exit = .no_report, .path = done.rel };
+    return .{ .exit = .ok, .path = done.rel };
+}
+
+fn researchCmd(app: *App, args: []const []const u8) !Exit {
+    const ra = researchArgs(args).?;
+    const c = app.open(.research) catch |e| switch (e) {
+        error.Reported => return .no_report,
+        else => return e,
+    };
+    defer c.close();
+    var stop: std.atomic.Value(bool) = .init(false);
+    research_stop = &stop;
+    defer research_stop = null;
+    complain("Researching: {s} (Ctrl-C stops it; the report of what was kept is then written)", .{ra.question});
+    const res = try researchOn(app, c, ra, &stop);
+    if (res.path.len > 0) try outPrint(app.io, "{s}\n", .{res.path});
+    return res.exit;
 }
 
 fn taskCmd(app: *App, args: []const []const u8) !Exit {
@@ -3900,7 +4003,11 @@ fn signalName(n: u32) []const u8 {
 fn watchSignals(c: *Core) void {
     while (true) {
         const n = got_signal.load(.acquire);
-        if (n != 0) {
+        if (n != 0 and researchTakesSignal()) {
+            // the report of what was kept is written; once more ends harness
+            complain("stopping: the report of what was kept is being written (once more ends harness)", .{});
+            catchSignals();
+        } else if (n != 0) {
             c.endBySignal(signalName(n));
             std.process.exit(0);
         }
@@ -4110,6 +4217,7 @@ fn badArgs(args: []const []const u8) ?[]const u8 {
         if (eql(cmd, c)) return if (rest.len == 0) null else "usage: harness " ++ c ++ " (it takes no arguments)";
     }
     if (eql(cmd, "brief")) return if (rest.len <= 1) null else "usage: harness brief [NAME]";
+    if (eql(cmd, "research")) return if (researchArgs(rest) != null) null else research_usage;
     if (eql(cmd, "config")) return if (configArgs(rest) != null) null else config_usage;
     if (eql(cmd, "task")) return if (rest.len == 2 and eql(rest[0], "run")) null else "usage: harness task run NAME";
     if (eql(cmd, "memory")) {
@@ -5125,6 +5233,97 @@ test "harness_inbox_json_prints_v1_without_the_kept_fields" {
     try t.expect(badArgs(&.{ "case", "verify" }) != null);
     try t.expect(badArgs(&.{ "receipt", "verify" }) != null);
     try t.expect(badArgs(&.{ "receipt", "verify", "r.json", "--key", "abc" }) != null);
+}
+
+test "research_cli_args" {
+    const ok = [_][]const []const u8{
+        &.{ "research", "Why is the sky blue?" },
+        &.{ "research", "Why is the sky blue?", "--minutes", "5" },
+        &.{ "research", "--pages", "20", "q", "--minutes", "240" },
+    };
+    for (ok) |args| try t.expect(badArgs(args) == null);
+    const bad = [_][]const []const u8{
+        &.{"research"},
+        &.{ "research", "" },
+        &.{ "research", "  " },
+        &.{ "research", "two", "words" },
+        &.{ "research", "q", "--minutes" },
+        &.{ "research", "q", "--minutes", "0" },
+        &.{ "research", "q", "--minutes", "241" },
+        &.{ "research", "q", "--pages", "1001" },
+        &.{ "research", "q", "--pages", "x" },
+        &.{ "research", "q", "--minutes", "5", "--minutes", "6" },
+        &.{ "research", "q", "--engines", "x" },
+    };
+    for (bad) |args| try t.expectEqualStrings(research_usage, badArgs(args).?);
+    const r = researchArgs(&.{ "q", "--pages", "7" }).?;
+    try t.expectEqual(@as(?u32, 7), r.pages);
+    try t.expectEqual(@as(?u32, null), r.minutes);
+    try t.expectEqualStrings("q", r.question);
+}
+
+test "research_cli_runs_against_the_fake_server_and_writes_the_report" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const home = try testHome(&e);
+    const c = try Core.open(t.allocator, t.io, home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    defer c.close();
+    c.research_loopback = true;
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/sky.txt", .data = "Rayleigh scattering makes the daytime sky look blue to us. Sunsets look red because the light crosses much more air." });
+    const sky = try std.fmt.allocPrint(a, "{s}/page/sky.txt", .{try e.url()});
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "search.json", .data = try std.fmt.allocPrint(a, "{{\"web\":{{\"results\":[{{\"title\":\"Sky\",\"url\":\"{s}\",\"description\":\"\"}}]}}}}", .{sky}) });
+    const says = [_][]const u8{
+        "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}",
+        "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky blue.\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"}],\"follow\":[]}",
+        "{\"answer\":\"Scattering of sunlight makes the sky blue [1].\",\"findings\":[{\"sub\":1,\"text\":\"- Rayleigh scattering makes it blue [1].\"}],\"disagreements\":\"None found.\",\"gaps\":\"None.\"}",
+    };
+    for (says, 1..) |s, n| try e.script(@intCast(n), try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":3}}}}", .{std.json.fmt(s, .{})}));
+    var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
+    var stop: std.atomic.Value(bool) = .init(false);
+    const res = try researchOn(&app, c, researchArgs(&.{ "Why is the sky blue?", "--pages", "1", "--minutes", "3" }).?, &stop);
+    try t.expectEqual(Exit.ok, res.exit);
+    try t.expectEqualStrings("documents/research/", res.path[0.."documents/research/".len]);
+    try t.expectEqual(@as(u32, 1), c.cfg.research.pages);
+    try t.expectEqual(@as(u32, 3), c.cfg.research.minutes);
+    const report = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ c.workspace, res.path }), a, .limited(1 << 20));
+    try t.expect(std.mem.indexOf(u8, report, "# Research: Why is the sky blue?") != null);
+    try t.expect(std.mem.indexOf(u8, report, "Scattering of sunlight makes the sky blue [1].") != null);
+    try t.expect(std.mem.indexOf(u8, report, sky) != null);
+}
+
+test "research_cli_without_a_search_key_or_engine_fails_with_3" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const home = try testHome(&e);
+    const c = try Core.open(t.allocator, t.io, home, .{ .omnigate = "og-key-for-tests" });
+    defer c.close();
+    var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
+    var stop: std.atomic.Value(bool) = .init(false);
+    const res = try researchOn(&app, c, researchArgs(&.{"q"}).?, &stop);
+    try t.expectEqual(@as(u8, 3), @intFromEnum(res.exit));
+    try t.expectEqualStrings("", res.path);
+}
+
+test "research_first_signal_stops_the_run_and_a_second_is_left_to_end_it" {
+    var stop: std.atomic.Value(bool) = .init(false);
+    got_signal.store(0, .release);
+    research_stop = &stop;
+    defer {
+        research_stop = null;
+        got_signal.store(0, .release);
+    }
+    try t.expect(!researchTakesSignal());
+    got_signal.store(2, .release);
+    try t.expect(researchTakesSignal());
+    try t.expect(stop.load(.acquire));
+    try t.expectEqual(@as(u32, 0), got_signal.load(.acquire));
+    got_signal.store(2, .release);
+    try t.expect(!researchTakesSignal());
+    try t.expectEqual(@as(u32, 2), got_signal.load(.acquire));
 }
 
 test "start_notes_name_each_provider_in_use_without_its_key" {
