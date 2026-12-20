@@ -305,6 +305,23 @@ fn parseSpec(d: *Diag, a: Allocator, v: ?jv.Value, field: []const u8) !Spec {
     return out;
 }
 
+/// A requirement written as a comparison ("<=5", "> 2.5") takes a plain
+/// number after its sign; anything else would fail every offer. Checked
+/// when a plan is saved (a file saved before this check still loads).
+pub fn checkComparisons(d: *Diag, a: Allocator, p: *const Project) !void {
+    for (p.needs) |n| for (n.requires) |r| switch (r.val) {
+        .text => |w| if (w.len > 0 and (w[0] == '<' or w[0] == '>')) {
+            const op: []const u8 = if (w.len > 1 and w[1] == '=') w[0..2] else w[0..1];
+            const rest = std.mem.trim(u8, w[op.len..], " ");
+            const ok = if (std.fmt.parseFloat(f64, rest)) |x| std.math.isFinite(x) else |_| false;
+            if (!ok) return bad(d, a, "needs.{s}.requires.{s} is {s}: after {s} comes a plain number ({s}5)", .{ n.id, r.key, w, op, op });
+        },
+        .list => |l| for (l) |item| if (item.len > 0 and (item[0] == '<' or item[0] == '>'))
+            return bad(d, a, "needs.{s}.requires.{s} lists {s}: a comparison stands alone, not in a list", .{ n.id, r.key, item }),
+        else => {},
+    };
+}
+
 /// The plan's part of a project from `shop_project_save`'s arguments (or
 /// the file): needs, what the household has, the limits.
 pub fn planFromJson(d: *Diag, a: Allocator, v: ?jv.Value) !Project {

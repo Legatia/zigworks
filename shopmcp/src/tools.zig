@@ -166,6 +166,10 @@ fn save(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
         error.Bad => return err(a, "Nothing was saved: {s}.", .{d.what}),
         else => return x,
     };
+    project.checkComparisons(&d, a, &p) catch |x| switch (x) {
+        error.Bad => return err(a, "Nothing was saved: {s}.", .{d.what}),
+        else => return x,
+    };
     var kept: usize = 0;
     var dropped: usize = 0;
     switch (try load(e, a, p.name)) {
@@ -987,4 +991,27 @@ test "audit_compare_says_plainly_when_no_set_fits" {
     v = jv.parse(a, r.text).?;
     try t.expectEqual(@as(usize, 0), jv.arr(jv.get(v, "baskets")).?.len);
     try t.expectEqualStrings("No basket: none of the 1 sets has parts that fit together (pins used twice, the power budget, or linked facts that differ). shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", jv.str(jv.get(v, "note")).?);
+}
+
+test "audit_a_comparison_in_requires_takes_a_plain_number" {
+    var fx: Fx = .{ .tmp = undefined, .arena = undefined };
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const bad = [_]struct { val: []const u8, says: []const u8 }{
+        .{ .val = "\"<=5W\"", .says = "Nothing was saved: needs.hat.requires.power_w is <=5W: after <= comes a plain number (<=5)." },
+        .{ .val = "\">= 2 A\"", .says = "Nothing was saved: needs.hat.requires.power_w is >= 2 A: after >= comes a plain number (>=5)." },
+        .{ .val = "\"<\"", .says = "Nothing was saved: needs.hat.requires.power_w is <: after < comes a plain number (<5)." },
+        .{ .val = "\">nan\"", .says = "Nothing was saved: needs.hat.requires.power_w is >nan: after > comes a plain number (>5)." },
+        .{ .val = "[\"<=5\",\"7\"]", .says = "Nothing was saved: needs.hat.requires.power_w lists <=5: a comparison stands alone, not in a list." },
+    };
+    for (bad) |c| {
+        const r = try fx.run("shop_project_save", try std.fmt.allocPrint(a, "{{\"name\":\"kit\",\"purpose\":\"x\",\"needs\":[{{\"id\":\"hat\",\"what\":\"HAT\",\"requires\":{{\"power_w\":{s}}}}}]}}", .{c.val}));
+        try t.expect(r.is_error);
+        try t.expectEqualStrings(c.says, r.text);
+    }
+    for ([_][]const u8{ "\"<=5\"", "\"<= 5\"", "\">2.5\"", "\"SMA\"", "[\"868\",\"915\"]" }) |v| {
+        const r = try fx.run("shop_project_save", try std.fmt.allocPrint(a, "{{\"name\":\"kit\",\"purpose\":\"x\",\"needs\":[{{\"id\":\"hat\",\"what\":\"HAT\",\"requires\":{{\"power_w\":{s}}}}}]}}", .{v}));
+        try t.expect(!r.is_error);
+    }
 }
