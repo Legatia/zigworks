@@ -7,6 +7,10 @@ const config = @import("config.zig");
 const store = @import("store.zig");
 const jv = @import("jv.zig");
 
+test {
+    _ = @import("tools.zig");
+}
+
 pub const exit_ok: u8 = 0;
 pub const exit_usage: u8 = 1;
 pub const exit_refused: u8 = 2;
