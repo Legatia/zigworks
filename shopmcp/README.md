@@ -35,11 +35,11 @@ plan-a-build skill yet.**
 |---|---|---|
 | `shop_project_save` | Saves a project's plan: its purpose, the needs (with `requires`, `links` and `qty`), what the household has (`have`, which covers a need), `limits.power_budget_w`, the currency (PLN) and the country (PL). A plan saved again keeps the offers of the needs that stay. | no |
 | `shop_project_show` | A project's plan and its offers. | yes |
-| `shop_project_list` | The projects. | yes |
+| `shop_project_list` | The projects: name, purpose, how many needs and offers (it counts the offers without reading them). | yes |
 | `shop_offer_add` | One offer for a need, from a shop's page: seller, domain, title, page address, the price of one piece, currency, VAT included or not, shipping, the order value from which the seller ships free (`free_shipping_over`), the country it ships from, delivery days, returns, stock, and the part's facts (`spec`). An offer seen on a price comparison site keeps the selling shop as `seller` and `domain`, with the site in `listed_on` (`ceneo.pl`): its `url` may then be the site's page. | no |
 | `shop_offer_remove` | Removes an offer by its id (`o3`). | no |
 | `shop_fit` | Each offer against what its need requires; with `choose` (`{need: offer}`), a whole set: pins used twice, the power budget, and the facts linked parts must share. | yes |
-| `shop_compare` | The baskets: one offer a need, sets that don't fit left out, totals in the project's currency. Rates for other currencies come with the call (`rates`, `rates_source`). | yes |
+| `shop_compare` | The baskets: one offer a need, sets that don't fit left out, totals in the project's currency. Rates for other currencies come with the call (`rates`, `rates_source`), for the currencies of the offers it prices. | yes |
 
 ### Facts and checks
 
@@ -47,12 +47,14 @@ A part's facts are `{"key": value}`: text, a number, true or false, or a
 list (a board's pins). A need's `requires` uses the same keys:
 
 - a list means one of these: `"band": ["B3", "B20"]`;
-- `"<=5"`, `">=3"`, `"<5"`, `">3"` mean a number on that side;
+- `"<=5"`, `">=3"`, `"<5"`, `">3"` mean a number on that side (a plain
+  number after the sign: `"<=5W"` is refused when the plan is saved);
 - anything else means the same value (text without regard to case; a
   part whose fact is a list passes when the list holds it).
 
 Each check passes, fails, or is **unconfirmed** when the part's page
-doesn't state the fact. Unconfirmed is never a pass: the answers list
+doesn't state the fact, or a number is wanted and the page's text has
+none to read ("5V"). Unconfirmed is never a pass: the answers list
 those checks so the owner knows what to look up.
 
 `pins` lists the pins a part uses alone (a UART, a chip select, a reset
@@ -61,12 +63,15 @@ list the same pin fail the set. `power_w` adds up against
 `limits.power_budget_w`; a part with no `power_w` makes that check
 unconfirmed unless the stated ones already go over. A link
 `{"to": "lte_antenna", "via": "connector"}` passes when both parts state
-the same `connector`.
+the same `connector` (either may list what it comes with: `"SMA"` and
+`["SMA", "RP-SMA"]`); it is unconfirmed when one doesn't state it, or
+when one states a number and the other text no number reads from (5 and
+`"5V"`).
 
 ### Prices
 
 All money is whole minor units (grosze, cents), never a float. A price is
-one piece's, written as on the page with a dot (`129.99`). Currencies:
+one piece's, as text written as on the page with a dot (`"129.99"`). Currencies:
 EUR, USD, GBP, PLN, CHF, CZK, SEK, NOK, DKK, HUF, RON, BGN, JPY, CAD, AUD,
 CNY.
 
@@ -76,21 +81,31 @@ without VAT, on the goods and on the seller's shipping: import VAT for
 goods from outside the EU, Polish VAT for a net price from a shop in the
 EU (only for delivery to Poland; elsewhere the seller's `vat_note` says
 it isn't added), and shipping once:
-the highest a seller's lines quote, or nothing when the seller's goods
-in the basket (converted, before import VAT) reach the lowest
-`free_shipping_over` any of its offers states; the seller's line says
-which ("free above 500.00 PLN", or "...; this order is under it"). A
-threshold in another currency is converted at the same rate. Customs
-duty is only flagged, when a
-seller outside the EU sends more than EUR 150 of goods (or when no EUR
-rate was given to check). Delivery is the slowest part's; `need_by` (or
+the highest a seller's lines quote, or nothing when the seller's order
+in the basket (its goods converted, with the VAT a net-priced shop in
+the EU adds; import VAT is paid at the border) reaches
+the lowest `free_shipping_over` any of its offers states; the seller's
+line says which ("free above 500.00 PLN", or "...; this order is under
+it"). A threshold in another currency is converted at the same rate.
+Customs duty is only flagged, when a seller outside the EU sends goods
+worth more than EUR 150 without VAT (a price with VAT has Poland's 23%
+taken back out), or when no EUR rate was given to check. Delivery is the slowest part's; `need_by` (or
 the project's `deadline`) marks a basket that would arrive late, and the
 cheapest prefers one on time, then one whose timing isn't known
 (`on_time: unknown`), then a late one.
 
-Up to 50,000 combinations are tried one by one. Above that, each basket
-is picked need by need (by each offer's price × quantity, VAT and
-shipping) and the answer says so: a cheaper or faster set may exist.
+Up to 50,000 combinations are tried one by one, each scored without
+building it; only the three kept are built in full. The work counts too:
+combinations × (needs + pairs of needs whose offers can clash on pins or
+a linked fact), at most 5,000,000. Above either, each basket is picked
+need by need and the answer says so, as a cheaper or faster set may
+exist: for each need, in order, its best offer by the kind's measure
+(cost alone: price × quantity, VAT and shipping; delivery, then cost; a
+seller already in the set, then the seller that can supply most needs,
+then cost) that fits with the offers picked before it. When none fits,
+the next-best offers of the needs before it are tried, up to 100,000
+offers a kind. When no set fits, under the cap or above it, there is no
+basket and the note says so.
 
 ## Guides
 
@@ -107,7 +122,7 @@ address of the maker's document, or "own suggestion"), and a check:
 
 | Tool | What it does | Reads only |
 |---|---|---|
-| `guide_save` | Saves a guide (`name`, `project`, `title`, `level` short or explain, `steps`, at most 60). Saving again keeps the progress of steps whose id and `do` are unchanged, and starts the others again. A guide for a project with a power or lithium part and no safety step saves, with a note saying so. | no |
+| `guide_save` | Saves a guide (`name`, `project`, `title`, `level` short or explain, `steps`, at most 60). A step with a `safety` line must have an `owner` check. Saving again keeps the progress of steps whose id, `do`, `safety` and check are unchanged, and starts the others again. A guide for a project with a power or lithium part and no safety step saves, with a note saying so. | no |
 | `guide_show` | The guide with every step's progress. | yes |
 | `guide_list` | The guides, and how many steps of each are done. | yes |
 | `guide_next` | The first step not done, with its check, its failed attempts, and "n of m done"; when all are done, it says so. | yes |
