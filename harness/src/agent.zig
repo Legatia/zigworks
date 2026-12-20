@@ -1478,6 +1478,9 @@ pub const Run = struct {
     /// Where the `goal` tool reaches harness; null: no `goal` tool (turns
     /// in conversations only the owner reads and a goal's own runs get one).
     gdesk: ?GoalDesk = null,
+    /// Where the `research` tool reaches harness; null: no `research` tool
+    /// (turns in a conversation where deep research is on get one).
+    research: ?ResearchDesk = null,
     /// Whether a call that speaks aloud in the house may be made now (its
     /// delegated runs ask their starter's); null: always.
     hush: ?Hush = null,
@@ -1781,7 +1784,7 @@ pub const Run = struct {
         // post, ask, save or move money (helpers since 0.3, the rest since)
         if (r.helper) switch (tool) {
             .delegate, .job, .remember, .skill_save, .send, .ask_owner, .money, .web, .agent_save, .trigger, .workflow, .app_draft, .app_save, .env_save, .goal => return false,
-            .tool_save => return false,
+            .tool_save, .research => return false,
             else => {},
         };
         switch (tool) {
@@ -1824,6 +1827,9 @@ pub const Run = struct {
             // the goal tool: where core.zig gives its desk (the owner's own
             // conversations, a goal's own run; helpers never: above)
             .goal => if (r.gdesk == null or r.outbox == null) return false,
+            // where deep research is on (core.zig gives its desk), and only
+            // where the owner can be asked: never a run nobody watches
+            .research => if (r.research == null or r.scheduled or r.asker == null) return false,
             // the same for the workflow tool (its save is a setup call)
             .workflow => if (r.wdesk == null or r.outbox == null or !std.mem.eql(u8, r.who.by, "owner")) return false,
             // the platform's kinds the gate decides and no tool calls: mail
@@ -2724,6 +2730,63 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
     return out;
 }
 
+const research_def: model.ToolDef = .{
+    .name = "research",
+    .description = "Start a deep research run on a question: harness searches widely, reads the pages and writes a report that cites them. It runs in the background for up to the minutes the owner set; the report comes to this conversation. The question goes to search engines and the sites read, so it must stand alone and hold no private details. The owner is asked every time.",
+    .schema_json = "{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"description\":\"the whole question, self-contained, one line, at most 500 bytes\"}},\"required\":[\"question\"]}",
+};
+
+/// The run's instructions while the `research` tool is offered.
+pub const research_guide = "\nDeep research is on here: for a question that needs outside information, call research with a self-contained question that holds no private details; the report comes to this conversation.\n";
+
+/// How the `research` tool reaches harness (core.zig's side).
+pub const ResearchDesk = struct {
+    ctx: *anyopaque,
+    /// Starts a research run on `question` whose report comes to this
+    /// run's conversation; what the model is told (started, or why not).
+    start: *const fn (ctx: *anyopaque, a: std.mem.Allocator, question: []const u8) tools.Output,
+    /// The budget the owner's question names ([research]).
+    minutes: u32,
+    pages: u32,
+    requests: u32,
+};
+
+/// The most of a research question shown, and sent.
+const research_question_max = 500;
+
+/// A research question as it is shown to the owner and sent: one line
+/// (line breaks and tabs as spaces), cut at 500 bytes with "…".
+fn researchQuestion(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    const line = try a.dupe(u8, std.mem.trim(u8, raw, " \t\r\n"));
+    for (line) |*ch| if (ch.* == '\n' or ch.* == '\r' or ch.* == '\t') {
+        ch.* = ' ';
+    };
+    if (line.len <= research_question_max) return line;
+    return std.fmt.allocPrint(a, "{s}…", .{util.cut(line, research_question_max)});
+}
+
+/// `research`: asked every time, the question shown as it will be sent
+/// with the budget; once allowed, the run starts in the background.
+fn researchTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output {
+    const desk = r.research orelse return .{ .text = "this tool is not available here", .is_error = true };
+    const raw = jv.str(jv.get(jv.parse(a, input_json), "question")) orelse "";
+    const question = try researchQuestion(a, raw);
+    const out: tools.Output = out: {
+        if (question.len == 0) break :out .{ .text = "research needs a question", .is_error = true };
+        const lines = try std.fmt.allocPrint(a, "\nUp to {d} minute{s}, {d} page{s}, {d} model request{s}; the question goes to the search engines and the sites read.", .{
+            desk.minutes,  if (desk.minutes == 1) "" else "s",
+            desk.pages,    if (desk.pages == 1) "" else "s",
+            desk.requests, if (desk.requests == 1) "" else "s",
+        });
+        const every = try std.fmt.allocPrint(a, "deep research sends this question out and runs for up to {d} minute{s}", .{ desk.minutes, if (desk.minutes == 1) "" else "s" });
+        if (try decideAndAskWith(r, a, .research, "research", question, "", r.now(), .{ .every_time = every, .lines = lines })) |why|
+            break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        break :out desk.start(desk.ctx, a, question);
+    };
+    try r.logRun(.tool, r.isPrivate(), .{ .tool = "research", .arg = question, .is_error = out.is_error, .output = out.text, .bytes = out.text.len });
+    return out;
+}
+
 const workflow_def: model.ToolDef = .{
     .name = "workflow",
     .description = "Workflows are step files harness runs with their state on disk: tool calls with fixed input, agent runs, waits for a time or an event, the owner's approval, branches, retries, messages. check reads a file and returns harness's reading or the line that is wrong. save proposes a new workflow or a change: the owner sees the whole file and harness's reading and approves it every time; it applies at once, and instances already going keep their file. start starts an instance (asked) of a workflow whose start line names agent; one that names only owner the owner starts, with /workflow start NAME: say so instead. stop stops one (asked), list and show see them. For something at a time of day or every so often, a schedule of the trigger tool is simpler than a workflow that waits in a loop. A file: workflow NAME, about, start (owner, agent, trigger:NAME, schedule:NAME), limits steps N, days N, at-once N, to, agent; then step NAME blocks, each with one action: tool TOOL {json} (a built-in tool or SERVER/TOOL), do TEXT (answer json, agent, tools), wait 2h, wait until 09:00, wait event TRIGGER (match FIELD OP VALUE), approve TEXT, review TEXT, say TEXT; and if FIELD OP VALUE goto STEP, retry N wait D, on fail|deny|timeout goto STEP, timeout D, goto STEP, end. A line ending in : takes the lines indented below it. Values: {STEP}, {STEP.field}, {STEP.ok}, {STEP.error}, {input}, {event.FIELD}, {instance}, {now}.",
@@ -2791,6 +2854,7 @@ pub fn toolDefs(r: *const Run, arena: std.mem.Allocator) ![]const model.ToolDef 
     if (r.allows(.app_draft)) try out.append(arena, app_draft_def);
     if (r.allows(.app_save)) try out.append(arena, app_save_def);
     if (r.allows(.goal)) try out.append(arena, goal_def);
+    if (r.allows(.research)) try out.append(arena, research_def);
     if (r.allows(.tool_save)) try out.append(arena, tool_save_def);
     if (offersMatters(r)) try out.append(arena, matter_def);
     if (offersObjections(r)) try out.append(arena, objection_def);
@@ -3890,6 +3954,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
         try out.appendSlice(arena, goals_guide);
         try out.appendSlice(arena, goals.goals);
     }
+    if (r.allows(.research)) try out.appendSlice(arena, research_guide);
     // where the owner talks with it themselves: when it may act unasked,
     // how to object (where they asked for that), their principles, and
     // how its objections went
@@ -4715,6 +4780,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     if (tool == .agent_save) return agentSave(r, a, input_json);
     if (tool == .trigger) return triggerTool(r, a, input_json);
     if (tool == .goal) return goalTool(r, a, input_json);
+    if (tool == .research) return researchTool(r, a, input_json);
     if (tool == .workflow) return workflowTool(r, a, input_json);
     if (tool == .env_save) return envSave(r, a, input_json);
     if (tool == .tool_save) return toolSave(r, a, input_json);
@@ -6677,6 +6743,9 @@ const AskExtra = struct {
     /// "Always" lifts it; a deny stands): a company agent's call that is
     /// not a read.
     every_time: ?[]const u8 = null,
+    /// Lines the question shows after the call (each after "\n"): a
+    /// research run's budget.
+    lines: []const u8 = "",
     /// gate.Ctx's `no_money`.
     no_money: bool = false,
     /// The MCP tool is marked read-only by its server.
@@ -6870,7 +6939,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // what is sent or run, whole: where a command runs, an MCP tool's
         // arguments one to a line (askshow.zig)
         const shown = try askshow.show(a, .{ .tool = tool, .subject = d.subject, .env = extra.env, .env_note = extra.env_note, .dir = d.dir, .start = extra.start });
-        const what = try askshow.visible(a, try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, shown.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, shown.lines, dry, files, day_note, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line }));
+        const what = try askshow.visible(a, try std.fmt.allocPrint(a, "{s}{s}{s}: {s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{ who, name, in_env, shown.subject, in_dir, given, if (detail.len > 0) ", " else "", detail, shown.lines, extra.lines, dry, files, day_note, always_note, forced_line, if (outside_line.len > 0) "\n" else "", outside_line }));
         if (what.len > max_question) {
             why = try std.fmt.allocPrint(a, "too long to ask the owner ({d} bytes; a question is at most {d}): make the call smaller", .{ what.len, max_question });
             break :ask;

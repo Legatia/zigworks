@@ -25,6 +25,8 @@ pub const cloud_every_time_why = "a cloud command that may change or cost someth
 /// nobody watches.
 pub const every_time_scheduled_why = "asked every time; not made in a run nobody watches";
 pub const cloud_scheduled_why = "a cloud command that may change or cost something is not run in scheduled runs";
+/// Why a research run the agent starts is asked.
+pub const research_why = "deep research sends the question out: asked every time";
 const Io = std.Io;
 
 pub const Tool = enum {
@@ -114,6 +116,10 @@ pub const Tool = enum {
     /// The goal tool (goals.zig): `add NAME` (a setup call), `rm NAME`,
     /// `pause NAME`, `note NAME`, `done NAME`, `show NAME`, `list`.
     goal,
+    /// A deep research run started by the agent (`/deep on`); the argument
+    /// is the question, which goes to search engines and the sites read.
+    /// Asked every time, as money is; refused where nobody watches.
+    research,
 
     /// The kind's default, as the rules file's comment names it: a send
     /// asks where others read it, trigger and workflow for some actions
@@ -122,7 +128,7 @@ pub const Tool = enum {
         return switch (tool) {
             .shell, .download, .skill_save, .mcp, .money, .web, .login => .ask,
             .send, .mail, .trigger, .workflow, .agent_save, .app_save, .env_save, .goal => .ask,
-            .tool_save, .own => .ask,
+            .tool_save, .own, .research => .ask,
             else => .allow,
         };
     }
@@ -861,7 +867,7 @@ pub const Gate = struct {
         // did not type): the argument never repeats; a workflow started
         // from a run that read such text: its input varies with what was read
         const varies = (ctx.outside or ctx.unmarked) and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
-        d.allow_day = !(tool == .money or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
+        d.allow_day = !(tool == .money or tool == .research or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
         // a cloud command that changes something: asked every time
         if (tool == .shell and mcp_mod.runsCloudCli(arg) and !mcp_mod.cloudCliReads(arg)) d.allow_day = false;
         // a tool the agent wrote, where no sandbox can run: its input
@@ -984,6 +990,13 @@ pub const Gate = struct {
         if (tool == .shell and mcp_mod.runsCloudCli(subject) and !mcp_mod.cloudCliReads(subject)) {
             if (ctx.scheduled) return .{ .action = .deny, .why = cloud_scheduled_why, .subject = subject };
             return .{ .action = .ask, .why = cloud_every_time_why, .subject = subject };
+        }
+        // a research run sends its question out: asked every time, as money
+        // is; no grant or allow rule lifts it, and a run nobody watches
+        // doesn't start one
+        if (tool == .research) {
+            if (ctx.scheduled) return .{ .action = .deny, .why = every_time_scheduled_why, .subject = subject };
+            return .{ .action = .ask, .why = research_why, .subject = subject };
         }
         // listing a source in briefs.ini or triggers.ini allows it, as an
         // allow rule would
@@ -2334,6 +2347,31 @@ test "a_goal_added_is_a_setup_call_its_notes_are_not_and_rules_name_its_runs" {
     defer g.deinit();
     try t.expectEqual(.allow, g.act(.fetch, "https://ziglang.org/news/", run));
     try t.expectEqual(.deny, g.act(.fetch, "https://ziglang.org/news/", .{ .scheduled = true, .who = .{ .by = "goal:other" }, .unmarked = true }));
+}
+
+test "rules_accept_research" {
+    var f: Fixture = undefined;
+    try f.init("deny research *password*\nallow research *\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try t.expectEqual(.ask, Tool.research.default());
+    // an allow line (and a grant) doesn't lift the question: asked every time, no day, no Always
+    try f.grants.addFor(.research, "", "Why is the sky blue?", "agent:main", 5000);
+    const d = f.gate.decide(a, .research, "Why is the sky blue?", 1000, .{});
+    try t.expectEqual(.ask, d.action);
+    try t.expect(!d.allow_day);
+    try t.expect(d.always == null);
+    try t.expectEqualStrings(research_why, d.why);
+    // a deny line refuses
+    const no = f.gate.decide(a, .research, "my password is x", 1000, .{});
+    try t.expectEqual(.deny, no.action);
+    try t.expectEqualStrings("rule on line 1", no.why);
+    // nobody watching: refused, whatever the lines say
+    try t.expectEqualStrings(every_time_scheduled_why, f.gate.decide(a, .research, "Why is the sky blue?", 1000, .{ .scheduled = true }).why);
+    try t.expectEqual(.deny, f.act(.research, "Why is the sky blue?", .{ .scheduled = true, .who = .{ .by = "trigger:news" } }));
+    // never a household member's, nor speech in a room
+    try t.expectEqual(.deny, f.act(.research, "Why is the sky blue?", .{ .who = .{ .by = "member:anna" } }));
+    try t.expect(!memberTool(.research));
 }
 
 test "a_skill_save_under_a_standing_permission_is_allowed_where_only_the_default_asks" {

@@ -6931,6 +6931,58 @@ pub const Core = struct {
         return "Stopped research; the report of what was kept will come here.";
     }
 
+    /// Whether deep research is on in conversation `conv` (/deep on).
+    fn convDeep(c: *Core, conv: []const u8) bool {
+        c.convs.mutex.lockUncancelable(c.io);
+        defer c.convs.mutex.unlock(c.io);
+        const e = c.convs.find(conv) orelse return false;
+        return e.deep;
+    }
+
+    /// `/deep`: whether it is on here; `/deep on|off` switches it for this
+    /// conversation (kept in state/conversations); `/deep QUESTION` starts
+    /// a run on the owner's own words, unasked.
+    fn deepCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+        const eql = std.mem.eql;
+        if (rest.len == 0) return if (c.convDeep(conv)) "Deep research is on here." else "Deep research is off here.";
+        if (!eql(u8, rest, "on") and !eql(u8, rest, "off")) return c.startResearch(a, conv, rest, .owner);
+        const v = eql(u8, rest, "on");
+        {
+            c.convs.mutex.lockUncancelable(c.io);
+            defer c.convs.mutex.unlock(c.io);
+            const e = c.convs.find(conv) orelse return "Not switched: harness keeps no settings for this conversation yet. /deep QUESTION starts a run here all the same.";
+            const before = e.deep;
+            e.deep = v;
+            c.convs.save() catch |err| {
+                e.deep = before;
+                return std.fmt.allocPrint(a, "Not switched: state/conversations could not be written ({s}).", .{@errorName(err)});
+            };
+        }
+        try c.log.write(.config, false, .{ .event = "deep", .name = conv, .on = v });
+        return if (v) "Deep research is on here. The agent asks you before each run; /deep QUESTION starts one now." else "Deep research is off here.";
+    }
+
+    /// The `research` tool of a turn in `conv` (agent.ResearchDesk): a run
+    /// the owner allowed, its report for `conv`.
+    const ResearchCall = struct {
+        core: *Core,
+        conv: []const u8,
+
+        fn desk(x: *ResearchCall) agent.ResearchDesk {
+            const r = x.core.cfg.research;
+            return .{ .ctx = x, .start = start, .minutes = r.minutes, .pages = r.pages, .requests = r.requests };
+        }
+
+        fn start(ctx: *anyopaque, a: std.mem.Allocator, question: []const u8) tools.Output {
+            const x: *ResearchCall = @ptrCast(@alignCast(ctx));
+            const said = x.core.startResearch(a, x.conv, question, .agent) catch |e| return .{ .text = std.fmt.allocPrint(a, "Not started: {s}.", .{@errorName(e)}) catch "Not started.", .is_error = true };
+            // startResearch's own line on a start; any other is why not
+            if (!std.mem.startsWith(u8, said, "Researching: ")) return .{ .text = said, .is_error = true };
+            const end = question[question.len - 1];
+            return .{ .text = std.fmt.allocPrint(a, "Research started: {s}{s} The report will come to this conversation.", .{ question, if (end == '.' or end == '?' or end == '!') "" else "." }) catch "Research started. The report will come to this conversation." };
+        }
+    };
+
     fn researchJob(c: *Core, box: *ResearchJob) void {
         defer {
             c.unregister(&box.flag);
@@ -9027,6 +9079,9 @@ pub const Core = struct {
         // the goal tool: where only the owner reads (a goal's notes are
         // theirs to see)
         if (c.ownConversation(conv)) run.gdesk = Goals.desk(c);
+        // the research tool: where deep research is on (/deep on)
+        var deep: ResearchCall = .{ .core = c, .conv = conv };
+        if (c.convDeep(conv)) run.research = deep.desk();
         // a case: only where only the owner reads, never in private; its
         // helpers get the desk with the run
         if (c.ownConversation(conv) and !run.private) run.cdesk = c.caseDesk();
@@ -18863,6 +18918,7 @@ pub const Core = struct {
         \\/correct ID TEXT: a memory says TEXT from now on (what it said is gone)
         \\/lesson TEXT: how you want the agent to work, in every later conversation
         \\/private on|off: in this conversation, no memories written while on
+        \\/deep on|off: in this conversation, the agent may start deep research (asked each time); /deep QUESTION: a research run now, its report here
         \\/skills: list saved skills, /skill rm NAME
         \\/owntools: the tools the agent wrote, /owntool NAME, /owntool rm NAME
         \\/logins: the agent's own logins
@@ -19109,6 +19165,7 @@ pub const Core = struct {
             try c.log.write(.config, false, .{ .event = "private", .name = conv, .on = v });
             return c.privateSays(a, conv, v);
         }
+        if (eql(u8, cmd, "/deep")) return c.deepCommand(a, conv, rest);
         if (eql(u8, cmd, "/remember")) {
             if (rest.len == 0) return "Use /remember TEXT.";
             if (c.convPrivate(conv)) return "Not saved: private is on, so nothing is written to memory. Send /private off first.";
@@ -55601,4 +55658,168 @@ test "an_mcp_search_tools_text_becomes_results" {
         try t.expectEqualStrings(w[1], r.url);
         try t.expectEqual(@as(u32, @intCast(n)), r.rank);
     }
+}
+
+// ---- /deep and the research tool
+
+/// What a turn's instructions say while deep research is on.
+const deep_line = "Deep research is on here: for a question that needs outside information, call research with a self-contained question that holds no private details; the report comes to this conversation.";
+
+test "deep_on_off_is_kept_per_conversation" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try addTopic(&f, "house-search", 5012);
+    try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep"));
+    try t.expectEqualStrings("Deep research is on here. The agent asks you before each run; /deep QUESTION starts one now.", try f.core.commandIn(a, "main", "/deep on"));
+    try t.expectEqualStrings("Deep research is on here.", try f.core.commandIn(a, "main", "/deep"));
+    // the topic's own
+    try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "house-search", "/deep"));
+    // kept in state/conversations, main's line alone, and read back so
+    const text = try conversationsText(&f);
+    try t.expectEqual(1, std.mem.count(u8, text, ",\"deep\":true"));
+    const main_at = std.mem.indexOf(u8, text, "{\"name\":\"main\"").?;
+    const main_line = text[main_at .. std.mem.indexOfScalarPos(u8, text, main_at, '\n') orelse text.len];
+    try expectHas(main_line, ",\"deep\":true");
+    var l = conversations.List.init(t.allocator, t.io, f.core.paths.conversations);
+    defer l.deinit();
+    try l.load();
+    try t.expect(l.find("main").?.deep);
+    try t.expect(!l.find("house-search").?.deep);
+    try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep off"));
+    try t.expect(std.mem.indexOf(u8, try conversationsText(&f), "\"deep\"") == null);
+    try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep"));
+    try expectHas(Core.help_text, "/deep on|off");
+    try expectHas(Core.help_text, "/deep QUESTION");
+}
+
+test "deep_question_starts_a_run_unasked" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 1\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try writePage(&f, "sky.txt", research_sky_text);
+    try researchResults(&f, &.{try researchPage(&f, "sky.txt")});
+    try researchSay(&f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    try researchSay(&f, 2, research_sky_claims);
+    try researchSay(&f, 3, research_sky_write);
+    // the owner's own words: deep need not be on, nothing is asked
+    try t.expectEqualStrings("Researching: Why is the sky blue? Up to 30 minutes, 1 page; the report will come here. /stop ends it.", try f.core.commandIn(a, "main", "/deep Why is the sky blue?"));
+    try f.rec.waitIn("main", "Report: documents/research/2026-12-20-why-is-the-sky-blue.md");
+    waitIdle(f.core);
+    try t.expectEqual(0, f.rec.count("BUTTONS"));
+    try expectHas(try logText(&f), "\"event\":\"research started\",\"conversation\":\"main\",\"by\":\"owner\"");
+    // a household member's /deep is the owner's: refused, nothing started
+    try joinMember(&f, "anna", 77);
+    try f.core.handleIncoming(fromAccount(77, "/deep What does my neighbour earn?"));
+    try f.rec.waitIn("anna", household.owner_only);
+    waitIdle(f.core);
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"research started\""));
+    try t.expectEqual(0, f.core.research_going.items.len);
+}
+
+test "the_research_tool_is_offered_only_while_deep_is_on" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try addTopic(&f, "house-search", 5012);
+    try f.e.script(1, model.textReply("off"));
+    f.core.chatTurn("hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "\"name\":\"research\"") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "Deep research is on") == null);
+    _ = try f.core.commandIn(a, "main", "/deep on");
+    try f.e.script(2, model.textReply("on"));
+    f.core.chatTurn("hello again");
+    const on = try f.e.request(2);
+    try expectHas(on, "\"name\":\"research\"");
+    try expectHas(on, deep_line);
+    // another conversation's turns: off there
+    try f.e.script(3, model.textReply("topic"));
+    f.core.chatTurnIn("house-search", "hello");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(3), "\"name\":\"research\"") == null);
+    // a helper of a turn where it is on: never
+    try f.e.script(4, model.toolReply("tu_1", "delegate", "{\"tasks\":[{\"task\":\"look it up\"}]}"));
+    try f.e.script(5, model.textReply("helper done"));
+    try f.e.script(6, model.textReply("delegated"));
+    f.core.chatTurn("ask a helper");
+    try expectHas(try f.e.request(4), "\"name\":\"research\"");
+    try expectHas(try f.e.request(5), "look it up");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "\"name\":\"research\"") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "Deep research is on") == null);
+    // off again: gone
+    _ = try f.core.commandIn(a, "main", "/deep off");
+    try f.e.script(7, model.textReply("off again"));
+    f.core.chatTurn("and now");
+    try t.expect(std.mem.indexOf(u8, try f.e.request(7), "\"name\":\"research\"") == null);
+}
+
+test "the_research_tool_is_asked_every_time_and_shows_the_question" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 1\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // no results: the run reads nothing
+    try researchResults(&f, &.{});
+    _ = try f.core.commandIn(a, "main", "/deep on");
+    const call = model.toolReply("r1", "research", "{\"question\":\"Why is the sky blue?\"}");
+    try f.e.script(1, call);
+    try f.e.script(2, call);
+    // the turn's last answer and the run's first request come in either
+    // order: both get this
+    try f.e.script(3, model.textReply("Started."));
+    try f.e.script(4, model.textReply("Started."));
+    try f.core.startWorker();
+    try f.core.handleText("why is the sky blue? look into it");
+    const asked = "BUTTONS Allow this? [1]\nresearch: Why is the sky blue?\nUp to 30 minutes, 1 page, 400 model requests; the question goes to the search engines and the sites read.\nAsked every time: deep research sends this question out and runs for up to 30 minutes.";
+    try f.rec.waitIn("main", asked);
+    try t.expect(f.lastButtons().get("day") == null);
+    try t.expect(f.lastButtons().get("always") == null);
+    try f.press("deny");
+    // asked again: no answer covers the next
+    try f.rec.waitIn("main", "BUTTONS Allow this? [2]\nresearch: Why is the sky blue?\nUp to 30 minutes");
+    try expectHas(try f.e.request(2), "denied by the owner");
+    try t.expectEqual(0, std.mem.count(u8, try logText(&f), "\"event\":\"research started\""));
+    try f.press("once");
+    try f.rec.waitIn("main", "Started.");
+    waitIdle(f.core);
+    // the turn was told it started; the run got the question as shown
+    const r3 = try f.e.request(3);
+    const r4 = try f.e.request(4);
+    const told = "Research started: Why is the sky blue? The report will come to this conversation.";
+    const turn = if (std.mem.indexOf(u8, r3, told) != null) r3 else r4;
+    const run = if (turn.ptr == r3.ptr) r4 else r3;
+    try expectHas(turn, told);
+    try expectHas(run, "Question: Why is the sky blue?");
+    try expectHas(try logText(&f), "\"event\":\"research started\",\"conversation\":\"main\",\"by\":\"agent\"");
+    try t.expectEqual(0, f.core.grants.items.items.len);
+}
+
+test "research_is_refused_in_a_run_nobody_watches" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try f.core.commandIn(a, "main", "/deep on");
+    // a trigger's run to main, given the tool as a turn there would be
+    var flag: std.atomic.Value(bool) = .init(false);
+    var run = f.core.runIn(&f.core.chat_client, "trigger news", .{ .by = "trigger:news" }, "main", &flag);
+    var rc: Core.ResearchCall = .{ .core = f.core, .conv = "main" };
+    run.research = rc.desk();
+    var conv: agent.Conversation = .init(t.allocator);
+    defer conv.deinit();
+    try f.e.script(1, model.toolReply("r1", "research", "{\"question\":\"Why is the sky blue?\"}"));
+    try f.e.script(2, model.textReply("NOTHING"));
+    const res = try agent.turn(&run, &conv, "News came in.");
+    defer agent.freeResult(&run, res);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "\"name\":\"research\"") == null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(1), "Deep research is on") == null);
+    try expectHas(try f.e.request(2), "this tool is not available here");
+    // never started
+    waitIdle(f.core);
+    try t.expectEqual(0, f.core.research_going.items.len);
+    try t.expectEqual(0, std.mem.count(u8, try logText(&f), "research started"));
+    try t.expectEqual(0, f.rec.count("Research"));
+    try t.expectEqual(0, f.rec.count("BUTTONS"));
 }

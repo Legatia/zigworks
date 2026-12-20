@@ -180,6 +180,8 @@ pub fn mainArg(arena: std.mem.Allocator, tool: gate.Tool, input_json: []const u8
         .delegate, .job, .case, .mcp, .money, .web, .login => return error.NotHere,
         // the platform's kinds: their tools are not here (yet)
         .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save, .goal => return error.NotHere,
+        // the question (agent.zig's researchTool)
+        .research => return error.NotHere,
         // the tools the agent wrote (owntools.zig): the agent's own, too
         .tool_save, .own => return error.NotHere,
     };
@@ -263,7 +265,7 @@ fn runRaw(env: Env, arena: std.mem.Allocator, tool: gate.Tool, input_json: []con
         // the agent reads the log itself
         .history => error.NotHere,
         .recall, .remember, .delegate, .job, .case, .skill, .skill_save, .mcp, .money, .web, .login => error.NotHere,
-        .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save, .snapshot, .people, .household, .reminder, .goal => error.NotHere,
+        .send, .ask_owner, .mail, .trigger, .workflow, .agent_save, .app_read, .app_draft, .app_save, .env_save, .snapshot, .people, .household, .reminder, .goal, .research => error.NotHere,
         .tool_save, .own => error.NotHere,
     };
 }

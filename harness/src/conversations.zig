@@ -101,6 +101,9 @@ pub const Entry = struct {
     subject: []u8 = &.{},
     /// Its pinned card's message; 0: none.
     card: i64 = 0,
+    /// /deep on: the agent is offered the research tool here; in the file
+    /// only while on. Read and changed under the list's mutex.
+    deep: bool = false,
 
     // in memory only
 
@@ -185,6 +188,7 @@ pub const New = struct {
     focus: []const u8 = "",
     subject: []const u8 = "",
     card: i64 = 0,
+    deep: bool = false,
 };
 
 pub const Error = error{
@@ -251,7 +255,7 @@ pub const List = struct {
         // a WhatsApp number's or an iMessage handle's chat (a member's, made
         // as Telegram's are) is WhatsApp's or iMessage's
         const channel: Kind = if (n.channel == .telegram and whatsappNumber(n.chat) != null) .whatsapp else if (n.channel == .telegram and isImessage(n.chat)) .imessage else n.channel;
-        e.* = .{ .name = name, .channel = channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card };
+        e.* = .{ .name = name, .channel = channel, .chat = n.chat, .thread = n.thread, .audience = n.audience, .private = .init(n.private), .created = n.created, .agent = agent, .title = title, .focus = focus, .subject = subject, .card = n.card, .deep = n.deep };
         try l.items.append(l.gpa, e);
         return e;
     }
@@ -291,6 +295,7 @@ pub const List = struct {
                 .focus = jv.str(jv.get(v, "focus")) orelse "",
                 .subject = jv.str(jv.get(v, "subject")) orelse "",
                 .card = jv.int(jv.get(v, "card")) orelse 0,
+                .deep = jv.boolean(jv.get(v, "deep")) orelse false,
             });
         }
     }
@@ -320,6 +325,7 @@ pub const List = struct {
                 try util.jsonString(&out, l.gpa, @field(e, field));
             };
             if (e.card != 0) try out.print(l.gpa, ",\"card\":{d}", .{e.card});
+            if (e.deep) try out.appendSlice(l.gpa, ",\"deep\":true");
             try out.appendSlice(l.gpa, "}\n");
         }
         try util.writeReplace(l.io, l.path, out.items);
