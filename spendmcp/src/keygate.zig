@@ -290,7 +290,7 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
         }
         endProcess(child.id.?);
         _ = child.wait(io) catch {};
-        return .{ .refused = try std.fmt.allocPrint(a, "spendmcp couldn't start the watch that ends keygate after {d} minutes ({s}); no window was opened", .{ answer_limit_ms / 60_000, @errorName(e) }) };
+        return .{ .refused = try std.fmt.allocPrint(a, "spendmcp couldn't start the watch that ends keygate after {d} minutes ({s}); no window was opened", .{ limit_ms / 60_000, @errorName(e) }) };
     };
     var ended = false;
     defer {
