@@ -27924,6 +27924,18 @@ fn waitIdle(c: *Core) void {
     while ((c.bg_active.load(.acquire) > 0 or c.away.job.load(.acquire) or c.trips.job.load(.acquire)) and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
 }
 
+/// /reload once nothing is running: the chat worker clears `busy` a moment
+/// after a run's last words, which waitIdle doesn't wait for. Busy for 8
+/// seconds is the answer.
+fn reloadWhenIdle(c: *Core) ![]const u8 {
+    var waited: u32 = 0;
+    while (true) : (waited += 20) {
+        const r = try c.reload();
+        if (waited >= 8000 or !std.mem.startsWith(u8, r, "Busy;")) return r;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+}
+
 fn logText(f: *Fix) ![]u8 {
     return Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.log, f.e.arena.allocator(), .unlimited);
 }
@@ -29097,7 +29109,7 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
     // ended behind harness's back (the server restarted, or the app quit): found when asked
     try expectHas(try f.core.liveCommand(a, "main", "mine Demo", .here), "Live on mine with Demo");
-    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqualStrings("Settings reloaded.", try reloadWhenIdle(f.core));
     try t.expect(!Core.liveCovers(f.core, a, "main", "desk", "desk_press", press));
     try expectHas(try f.core.commandIn(a, "main", "/live"), "No live session. The last one ended: it is over.");
     // and /live stop ends one from anywhere
