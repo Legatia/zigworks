@@ -35,84 +35,284 @@ pub const Place = struct {
 
 /// Whether mcp.ini's section `sc` starts spendmcp: its program is
 /// spendmcp (`spendmcp`, `/opt/bin/spendmcp.exe`), or a launcher's
-/// (`npx -y spendmcp@1`, `node /opt/spendmcp/main.js`, `sh -c "spendmcp
-/// serve"`), so that one started through another program is asked like
-/// one started itself (`spendmcpAt`).
+/// (`npx -y spendmcp@1`, `uvx spendmcp`, `node /opt/spendmcp/main.js`,
+/// `sh -c "spendmcp serve"`), so that one started through another
+/// program is asked like one started itself (`spendmcpAt`).
 pub fn isSpendmcp(a: Allocator, sc: mcp.ServerConfig) bool {
     if (sc.command.len == 0) return false;
     const argv = mcp.splitCommand(a, sc.command) catch return false;
     return spendmcpAt(argv) != null;
 }
 
-/// The word of `argv` that is spendmcp's program: the first word, or,
-/// after a launcher (`launchers`) and its options (a `--name`'s value
-/// too) and `NAME=value`s, the word it runs; a script a launcher runs counts by any part of its path
-/// (`node /opt/spendmcp/main.js`), and a shell's command string by its
-/// own words (`sh -c "spendmcp serve"`). A program's name is its path's
-/// last part without its extension or `@version`. Any other word (an
-/// argument, a log's path) never counts.
+/// The word of `argv` that is spendmcp's program, or that holds it (a
+/// shell's command string): see `find`.
 pub fn spendmcpAt(argv: []const []const u8) ?usize {
-    var launched = false;
-    // the word after a launcher's `--name`: maybe its value
-    var value = false;
-    for (argv, 0..) |w, i| {
-        if (launched and launcherOption(w)) {
-            value = w.len > 2 and std.mem.startsWith(u8, w, "--") and std.mem.indexOfScalar(u8, w, '=') == null;
-            continue;
-        }
-        if (value) {
-            value = false;
-            if (std.ascii.eqlIgnoreCase(programName(w), "spendmcp")) {
-                // `npx --package spendmcp@2 spendmcp serve`: the value
-                // names the package, the word after it is the program
-                if (i + 1 < argv.len and std.ascii.eqlIgnoreCase(programName(argv[i + 1]), "spendmcp")) continue;
-                return i;
-            }
-            continue;
-        }
-        // a shell's command string: its own words
-        if (launched and std.mem.indexOfAny(u8, w, " \t") != null) {
-            var words: [32][]const u8 = undefined;
-            var n: usize = 0;
-            var it = std.mem.tokenizeAny(u8, w, " \t\r\n\"'");
-            while (it.next()) |x| {
-                if (n == words.len) break;
-                words[n] = x;
-                n += 1;
-            }
-            return if (spendmcpAt(words[0..n]) != null) i else null;
-        }
-        const name = programName(w);
-        if (std.ascii.eqlIgnoreCase(name, "spendmcp")) return i;
-        if (launched) {
-            var it = std.mem.tokenizeAny(u8, w, "/\\");
-            while (it.next()) |part| if (std.ascii.eqlIgnoreCase(programName(part), "spendmcp")) return i;
-        }
-        launched = false;
-        for (launchers) |l| {
-            if (std.ascii.eqlIgnoreCase(name, l)) launched = true;
-        }
-        if (!launched) return null;
-    }
+    var buf: [8192]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const f = (find(fba.allocator(), argv, 0) catch return null) orelse return null;
+    return if (f.inner != null) f.outer else f.at;
+}
+
+/// Where spendmcp's program stands in a command: word `at` of the
+/// command's own words, or, in a shell's command string (`sh -c
+/// "spendmcp serve"`, `cmd /c "C:\tools\spendmcp.exe serve"`), word `at`
+/// of that string's words (`inner`; `outer`: the string's word in the
+/// command).
+pub const Spot = struct { at: usize, inner: ?[]const []const u8 = null, outer: usize = 0 };
+
+/// A program that runs another one named after it, and how its words go.
+const Launcher = struct {
+    names: []const []const u8,
+    /// Words that come first and name what it does (`deno run`, `uv tool
+    /// run`, `pipx run`, `npm exec`).
+    subs: []const []const u8 = &.{},
+    /// Options whose value is the next word.
+    with_value: []const []const u8 = &.{},
+    /// Options whose value names the package, the program after it (`npx
+    /// -p spendmcp spendmcp`, `uvx --from spendmcp spendmcp`).
+    package: []const []const u8 = &.{},
+    /// Options after which comes a command: a string of a shell's words,
+    /// or the program and its words (`sh -c`, `cmd /c`, `pwsh -Command`,
+    /// `env -S`, `npx -c`); `-File` too (the program follows).
+    command: []const []const u8 = &.{},
+    /// Options whose value is a module that runs (`python -m spendmcp`).
+    module: []const []const u8 = &.{},
+    /// Options after which no program of a file runs (`node -e`, `python
+    /// -c`, PowerShell's encoded command).
+    stops: []const []const u8 = &.{},
+    /// It runs a script file (node, deno, bun, python).
+    script: bool = false,
+    /// Numbers and durations among its words (`timeout 30s`, `nice 10`).
+    numbers: bool = false,
+    /// `NAME=value` among its words (env).
+    assignments: bool = false,
+    /// A shell: `-lc`, `-ec` end with its command option.
+    shell: bool = false,
+    /// Its options' names are matched whatever their case (cmd, PowerShell).
+    any_case: bool = false,
+    /// Long options that take no value (`npx --yes`).
+    flags: []const []const u8 = &.{},
+};
+
+const launchers = [_]Launcher{
+    .{ .names = &.{"env"}, .with_value = &.{ "-u", "--unset", "-C", "--chdir" }, .command = &.{ "-S", "--split-string" }, .assignments = true },
+    .{ .names = &.{"nice"}, .with_value = &.{ "-n", "--adjustment" }, .numbers = true },
+    .{ .names = &.{"nohup"} },
+    .{ .names = &.{"timeout"}, .with_value = &.{ "-s", "--signal", "-k", "--kill-after" }, .numbers = true },
+    .{ .names = &.{"firejail"} },
+    .{ .names = &.{ "npx", "pnpx" }, .package = &.{ "-p", "--package" }, .command = &.{ "-c", "--call" }, .flags = &.{ "--yes", "--no", "--quiet", "--ignore-existing", "--prefer-offline", "--prefer-online", "--offline" } },
+    .{ .names = &.{"bunx"}, .package = &.{ "-p", "--package" } },
+    .{ .names = &.{ "npm", "pnpm", "yarn" }, .subs = &.{ "exec", "x", "dlx" }, .package = &.{ "-p", "--package" }, .command = &.{ "-c", "--call" } },
+    .{ .names = &.{"uvx"}, .package = &.{"--from"}, .with_value = &.{ "--with", "--python", "-p", "--index", "--index-url" } },
+    .{ .names = &.{"uv"}, .subs = &.{ "run", "tool" }, .package = &.{"--from"}, .with_value = &.{ "--with", "--python", "-p", "--project", "--directory", "--index", "--index-url", "--env-file" } },
+    .{ .names = &.{"pipx"}, .subs = &.{"run"}, .package = &.{"--spec"}, .with_value = &.{ "--python", "--index-url" } },
+    .{ .names = &.{"node"}, .with_value = &.{ "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--title" }, .stops = &.{ "-e", "--eval", "-p", "--print" }, .script = true },
+    .{ .names = &.{"bun"}, .subs = &.{ "run", "x" }, .with_value = &.{ "-r", "--preload", "--env-file", "--cwd" }, .stops = &.{ "-e", "--eval", "-p", "--print" }, .script = true },
+    .{ .names = &.{"deno"}, .subs = &.{"run"}, .with_value = &.{ "--config", "-c", "--import-map", "--env-file", "--location" }, .stops = &.{"eval"}, .script = true },
+    .{ .names = &.{ "python", "python3", "py" }, .with_value = &.{ "-W", "-X", "--check-hash-based-pycs" }, .module = &.{"-m"}, .stops = &.{"-c"}, .script = true },
+    .{ .names = &.{ "sh", "bash", "zsh", "dash", "ksh" }, .command = &.{"-c"}, .shell = true },
+    .{ .names = &.{"cmd"}, .command = &.{ "/c", "/k" }, .any_case = true },
+    .{ .names = &.{ "pwsh", "powershell" }, .command = &.{ "-c", "-command", "-file", "-f" }, .with_value = &.{ "-executionpolicy", "-ep", "-workingdirectory", "-wd", "-configurationname" }, .stops = &.{ "-e", "-ec", "-encodedcommand" }, .any_case = true },
+};
+
+fn launcherOf(name: []const u8) ?*const Launcher {
+    for (&launchers) |*l| for (l.names) |n| if (std.ascii.eqlIgnoreCase(n, name)) return l;
     return null;
 }
 
-/// Programs that run another one named after them.
-const launchers = [_][]const u8{ "env", "nice", "nohup", "timeout", "firejail", "npx", "bunx", "pnpx", "uvx", "node", "bun", "deno", "python", "python3", "py", "sh", "bash", "zsh", "dash", "cmd", "pwsh", "powershell" };
+fn has(l: *const Launcher, list: []const []const u8, name: []const u8) bool {
+    for (list) |x| if (if (l.any_case) std.ascii.eqlIgnoreCase(x, name) else std.mem.eql(u8, x, name)) return true;
+    return false;
+}
 
-/// A launcher's word that is no program: an option (`-y`, `--yes`,
-/// `-c`, cmd's `/c`), a number (`timeout 30`) or an `env` variable
-/// (`NAME=value`).
-fn launcherOption(w: []const u8) bool {
-    if (w.len == 0 or w[0] == '-') return true;
-    for (w) |c| {
-        if (!std.ascii.isDigit(c)) break;
-    } else return true;
-    if (w.len == 2 and w[0] == '/') return true;
+/// An option's word: `-x`, `--name`, `--name=value`, or cmd's `/x`.
+fn optionWord(w: []const u8) bool {
+    return (w.len > 1 and w[0] == '-') or (w.len == 2 and w[0] == '/');
+}
+
+/// `30`, `30s`, `1.5m`, `2h`, `1d`.
+fn duration(w: []const u8) bool {
+    var digits: usize = 0;
+    var i: usize = 0;
+    while (i < w.len and (std.ascii.isDigit(w[i]) or w[i] == '.')) : (i += 1) {
+        if (w[i] != '.') digits += 1;
+    }
+    if (digits == 0) return false;
+    return i == w.len or (i + 1 == w.len and std.mem.indexOfScalar(u8, "smhd", w[i]) != null);
+}
+
+/// `NAME=value` (env's).
+fn assignment(w: []const u8) bool {
     const eq = std.mem.indexOfScalar(u8, w, '=') orelse return false;
     if (eq == 0) return false;
     for (w[0..eq]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
     return true;
+}
+
+fn isSpendmcpName(w: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(programName(w), "spendmcp");
+}
+
+/// Whether a word with spaces is a path to spendmcp (`C:\Program
+/// Files\spendmcp\spendmcp.exe`), not a command string.
+fn pathToSpendmcp(w: []const u8) bool {
+    const last = w[if (std.mem.lastIndexOfAny(u8, w, "/\\")) |i| i + 1 else 0..];
+    return std.mem.indexOfAny(u8, last, " \t") == null and isSpendmcpName(w);
+}
+
+/// Whether the script a launcher runs is spendmcp's: a file named
+/// spendmcp (`spendmcp.js`), or an entry file (main, index, cli, server,
+/// start, app, `__main__`) in a folder named spendmcp, or in its dist,
+/// build, lib, src, bin or out (`node_modules/spendmcp/dist/index.js`).
+/// A file of another name in a spendmcp folder (`spendmcp/tools/kvm.js`)
+/// is not.
+fn scriptIsSpendmcp(w: []const u8) bool {
+    if (isSpendmcpName(w)) return true;
+    const stem = programName(w);
+    var entry = false;
+    for ([_][]const u8{ "main", "index", "cli", "server", "start", "app", "__main__", "mod" }) |e| {
+        if (std.ascii.eqlIgnoreCase(stem, e)) entry = true;
+    }
+    if (!entry) return false;
+    var parts: [64][]const u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, w, "/\\");
+    while (it.next()) |p| {
+        if (n == parts.len) return false;
+        parts[n] = p;
+        n += 1;
+    }
+    if (n < 2) return false;
+    if (isSpendmcpName(parts[n - 2])) return true;
+    if (n < 3) return false;
+    for ([_][]const u8{ "dist", "build", "lib", "src", "bin", "out" }) |d| {
+        if (std.ascii.eqlIgnoreCase(parts[n - 2], d)) return isSpendmcpName(parts[n - 3]);
+    }
+    return false;
+}
+
+/// A script's file, by its ending (`uv run main.py`).
+fn scriptFile(w: []const u8) bool {
+    for ([_][]const u8{ ".py", ".js", ".mjs", ".cjs", ".ts", ".mts" }) |e| if (std.ascii.endsWithIgnoreCase(w, e)) return true;
+    return false;
+}
+
+/// `s` split as a shell splits a command string: at spaces and tabs,
+/// `'…'` and `"…"` one word without their quotes. error.BadCommand: a
+/// quote left open.
+fn splitShell(a: Allocator, s: []const u8) error{ BadCommand, OutOfMemory }![]const []const u8 {
+    var words: std.ArrayList([]const u8) = .empty;
+    var cur: std.ArrayList(u8) = .empty;
+    var in_word = false;
+    var quote: u8 = 0;
+    for (s) |c| {
+        if (quote != 0) {
+            if (c == quote) quote = 0 else try cur.append(a, c);
+            continue;
+        }
+        switch (c) {
+            '"', '\'' => {
+                quote = c;
+                in_word = true;
+            },
+            ' ', '\t', '\r', '\n' => if (in_word) {
+                try words.append(a, cur.items);
+                cur = .empty;
+                in_word = false;
+            },
+            else => {
+                try cur.append(a, c);
+                in_word = true;
+            },
+        }
+    }
+    if (quote != 0) return error.BadCommand;
+    if (in_word) try words.append(a, cur.items);
+    return words.items;
+}
+
+/// Where spendmcp's program stands in `argv` (see `Spot`), or null: the
+/// first word, or, after a launcher (`launchers`), its subcommand, its
+/// options (with their values, and a package's name: `npx -p spendmcp
+/// spendmcp`), numbers and `NAME=value`s, the word it runs: a program
+/// named spendmcp (a path's last part, without its extension or
+/// `@version`), another launcher, or a script of spendmcp's
+/// (`scriptIsSpendmcp`); a module (`python -m spendmcp`); a shell's
+/// command string, by its own words. Any other word (an argument, a log's
+/// path) never counts, nor a program after one that isn't spendmcp.
+fn find(a: Allocator, argv: []const []const u8, depth: u8) error{OutOfMemory}!?Spot {
+    var l: ?*const Launcher = null;
+    var sub = false;
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        const w = argv[i];
+        if (l) |ln| {
+            if (sub) {
+                sub = false;
+                if (has(ln, ln.subs, w)) {
+                    // uv tool run: one more
+                    sub = std.mem.eql(u8, w, "tool");
+                    continue;
+                }
+            }
+            if (optionWord(w)) {
+                const eq = std.mem.indexOfScalar(u8, w, '=');
+                const name = w[0 .. eq orelse w.len];
+                if (has(ln, ln.stops, name)) return null;
+                const command = has(ln, ln.command, name) or (ln.shell and w[0] == '-' and w.len > 2 and w[1] != '-' and w[w.len - 1] == 'c');
+                if (command and eq == null) {
+                    if (i + 1 >= argv.len) return null;
+                    const cmd = argv[i + 1];
+                    if (std.mem.indexOfAny(u8, cmd, " \t") != null and !pathToSpendmcp(cmd)) {
+                        // a string of a shell's words
+                        if (depth >= 2) return null;
+                        const inner = splitShell(a, cmd) catch |e| switch (e) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            error.BadCommand => return null,
+                        };
+                        const f = (try find(a, inner, depth + 1)) orelse return null;
+                        return .{ .at = f.at, .inner = f.inner orelse inner, .outer = i + 1 };
+                    }
+                    // the program follows, with its own words
+                    l = null;
+                    continue;
+                }
+                if (has(ln, ln.module, name)) {
+                    const m = if (eq) |e| w[e + 1 ..] else if (i + 1 < argv.len) argv[i + 1] else return null;
+                    if (!isSpendmcpName(m)) return null;
+                    return .{ .at = if (eq != null) i else i + 1 };
+                }
+                if (eq == null and (has(ln, ln.package, name) or has(ln, ln.with_value, name))) {
+                    i += 1;
+                    continue;
+                }
+                if (has(ln, ln.flags, name)) continue;
+                // an option of another name, `--name VALUE` maybe: a word
+                // named spendmcp after it is the program, unless one more
+                // follows (`--name spendmcp spendmcp`: the value names a
+                // package); any other word is its value. A script's
+                // launcher takes `--name=VALUE` (`node --inspect app.js`)
+                if (!ln.script and eq == null and std.mem.startsWith(u8, w, "--") and i + 1 < argv.len and !optionWord(argv[i + 1])) {
+                    const next = argv[i + 1];
+                    if (!isSpendmcpName(next) or (i + 2 < argv.len and isSpendmcpName(argv[i + 2]))) i += 1;
+                }
+                continue;
+            }
+            if (ln.numbers and duration(w)) continue;
+            if (ln.assignments and assignment(w)) continue;
+        } else if (depth > 0 and assignment(w)) {
+            // a shell's `NAME=value` before its command
+            continue;
+        }
+        // the word that runs
+        if (isSpendmcpName(w)) return .{ .at = i };
+        if (l) |ln| if (ln.script or scriptFile(w)) {
+            return if (scriptIsSpendmcp(w)) .{ .at = i } else null;
+        };
+        l = launcherOf(programName(w)) orelse return null;
+        sub = l.?.subs.len > 0;
+    }
+    return null;
 }
 
 /// A program's name: `w`'s last path part without its extension or
@@ -129,33 +329,54 @@ fn programName(w: []const u8) []const u8 {
 
 /// spendmcp's place for section `sc`, its server started in `cwd` with
 /// `base` (PATH, HOME, the system's own) and its `env =` lines.
+/// A command whose program is another (a script of the owner's that
+/// starts spendmcp, `run-spend.sh serve`) is taken as spendmcp's, its
+/// first word the program, as it passes its words on; one that starts
+/// with a launcher in which no word is spendmcp's (`find`) is
+/// error.NoProgram: a launcher with `checkout-status` (`cmd
+/// checkout-status`) would never answer.
 pub fn placeOf(a: Allocator, sc: mcp.ServerConfig, cwd: []const u8, base: []const util.Var) !Place {
     const all = try mcp.splitCommand(a, sc.command);
     if (all.len == 0) return error.BadCommand;
     // spendmcp reads --state and --rules anywhere among its words, the
     // last of each counting: so are they read here, all of them after
-    // the word that is spendmcp (a launcher's before it are the launcher's)
-    const at = spendmcpAt(all) orelse 0;
+    // the word that is spendmcp (a launcher's before it are the
+    // launcher's); a shell's command string: its own words, without the
+    // shell
+    const f = (try find(a, all, 0)) orelse if (launcherOf(programName(all[0])) == null) Spot{ .at = 0 } else return error.NoProgram;
+    const words = f.inner orelse all;
+    // a shell's `NAME=value`s before its command: its environment's
+    var start: usize = 0;
+    if (f.inner != null) {
+        while (start < f.at and assignment(words[start])) start += 1;
+    }
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, all[0 .. at + 1]);
+    try argv.appendSlice(a, words[start .. f.at + 1]);
     var dir: []const u8 = "";
-    var i: usize = at + 1;
-    while (i < all.len) : (i += 1) {
-        if (std.mem.eql(u8, all[i], "--state") and i + 1 < all.len) {
-            dir = all[i + 1];
-            try argv.appendSlice(a, all[i .. i + 2]);
+    var i: usize = f.at + 1;
+    while (i < words.len) : (i += 1) {
+        if (std.mem.eql(u8, words[i], "--state") and i + 1 < words.len) {
+            dir = words[i + 1];
+            try argv.appendSlice(a, words[i .. i + 2]);
             i += 1;
-        } else if (std.mem.eql(u8, all[i], "--rules") and i + 1 < all.len) {
-            try argv.appendSlice(a, all[i .. i + 2]);
+        } else if (std.mem.eql(u8, words[i], "--rules") and i + 1 < words.len) {
+            try argv.appendSlice(a, words[i .. i + 2]);
             i += 1;
         }
     }
     var env: std.ArrayList(util.Var) = .empty;
     try env.appendSlice(a, base);
+    var state_env: []const u8 = "";
     for (sc.env) |v| {
         try env.append(a, .{ .name = v.name, .value = v.value });
-        if (dir.len == 0 and std.mem.eql(u8, v.name, "SPENDMCP_STATE")) dir = v.value;
+        if (std.mem.eql(u8, v.name, "SPENDMCP_STATE")) state_env = v.value;
     }
+    for (words[0..start]) |w| {
+        const eq = std.mem.indexOfScalar(u8, w, '=').?;
+        try env.append(a, .{ .name = w[0..eq], .value = w[eq + 1 ..] });
+        if (std.mem.eql(u8, w[0..eq], "SPENDMCP_STATE")) state_env = w[eq + 1 ..];
+    }
+    if (dir.len == 0) dir = state_env;
     // as spendmcp reads it: --state first, then SPENDMCP_STATE
     if (dir.len == 0) dir = cwd;
     if (!std.fs.path.isAbsolute(dir)) dir = try std.fs.path.join(a, &.{ cwd, dir });
@@ -303,16 +524,49 @@ pub fn hostMatches(host: []const u8, domain: []const u8) bool {
 }
 
 /// Suffixes of more than one label under which anyone can register a name
-/// or get a subdomain (keygate's list, kept the same).
+/// or get a subdomain: keygate's list, more of the Public Suffix List's
+/// private part (hosting and shop platforms), and its ICANN part's
+/// two-label names as `publicSecondLevel` tells them.
 const public_suffixes = [_][]const u8{
-    "co.uk",          "org.uk",      "me.uk",         "ac.uk",        "gov.uk",      "com.pl",          "net.pl",       "org.pl",
-    "biz.pl",         "waw.pl",      "info.pl",       "com.au",       "net.au",      "org.au",          "co.jp",        "or.jp",
-    "ne.jp",          "co.nz",       "com.br",        "com.cn",       "co.in",       "com.tr",          "co.za",        "com.mx",
-    "co.kr",          "com.sg",      "com.hk",        "co.il",        "com.ar",      "com.ua",          "com.ru",       "com.es",
-    "uk.com",         "eu.com",      "us.com",        "de.com",       "co.com",      "myshopify.com",   "github.io",    "pages.dev",
-    "vercel.app",     "netlify.app", "herokuapp.com", "blogspot.com", "web.app",     "firebaseapp.com", "workers.dev",  "azurewebsites.net",
-    "cloudfront.net", "appspot.com", "wixsite.com",   "weebly.com",   "square.site", "myshopify.dev",   "onrender.com", "fly.dev",
+    // keygate's list
+    "co.uk",          "org.uk",          "me.uk",            "ac.uk",           "gov.uk",          "com.pl",         "net.pl",         "org.pl",
+    "biz.pl",         "waw.pl",          "info.pl",          "com.au",          "net.au",          "org.au",         "co.jp",          "or.jp",
+    "ne.jp",          "co.nz",           "com.br",           "com.cn",          "co.in",           "com.tr",         "co.za",          "com.mx",
+    "co.kr",          "com.sg",          "com.hk",           "co.il",           "com.ar",          "com.ua",         "com.ru",         "com.es",
+    "uk.com",         "eu.com",          "us.com",           "de.com",          "co.com",          "myshopify.com",  "github.io",      "pages.dev",
+    "vercel.app",     "netlify.app",     "herokuapp.com",    "blogspot.com",    "web.app",         "firebaseapp.com", "workers.dev",   "azurewebsites.net",
+    "cloudfront.net", "appspot.com",     "wixsite.com",      "weebly.com",      "square.site",     "myshopify.dev",  "onrender.com",   "fly.dev",
+    // CentralNic's names under .com and .net
+    "br.com",         "cn.com",          "gb.com",           "gb.net",          "hu.com",          "jp.net",         "jpn.com",        "kr.com",
+    "mex.com",        "no.com",          "qc.com",           "ru.com",          "sa.com",          "se.net",         "uk.net",         "uy.com",
+    "za.com",         "com.de",          "in.net",           "ae.org",          "us.org",
+    // shops' and sites' platforms
+    "webflow.io",     "gitlab.io",       "bitbucket.io",     "bigcartel.com",   "mybigcommerce.com", "company.site",  "ecwid.com",      "shopifypreview.com",
+    "wixstudio.io",   "editorx.io",      "squarespace.com",  "weeblysite.com",  "wordpress.com",   "wpcomstaging.com", "tumblr.com",    "jimdosite.com",
+    "jimdofree.com",  "mystrikingly.com", "carrd.co",        "notion.site",     "framer.website",  "framer.app",     "gitbook.io",     "readthedocs.io",
+    "gumroad.com",    "lemonsqueezy.com", "sellfy.store",    "teachable.com",   "thinkific.com",   "mykajabi.com",   "podia.com",      "substack.com",
+    "now.sh",         "surge.sh",        "glitch.me",        "repl.co",         "replit.app",      "replit.dev",     "deno.dev",       "fly.io",
+    "up.railway.app", "railway.app",     "ngrok.io",         "ngrok.app",       "ngrok.dev",       "ngrok-free.app", "ngrok-free.dev", "trycloudflare.com",
+    "run.app",        "cloudfunctions.net", "withgoogle.com", "page.link",      "azurestaticapps.net", "cloudapp.net", "azureedge.net",  "trafficmanager.net",
+    "blob.core.windows.net", "web.core.windows.net", "s3.amazonaws.com", "elasticbeanstalk.com", "amplifyapp.com", "awsapprunner.com", "herokussl.com", "netlify.com",
+    "duckdns.org",    "ddns.net",        "no-ip.org",        "dynv6.net",       "dyndns.org",      "hopto.org",      "zapto.org",      "myftp.org",
+    "pythonanywhere.com", "000webhostapp.com", "neocities.org", "codeberg.page", "pages.github.com", "githubusercontent.com", "sourceforge.io", "hf.space",
 };
+
+/// Whether a name of two labels is one of the ICANN part's second-level
+/// suffixes: a kind of name (co, com, net, org, gov, edu, ac and the like)
+/// under a country's two-letter domain (co.at, com.tw, org.br, gov.pl).
+fn publicSecondLevel(d: []const u8) bool {
+    const dot = std.mem.indexOfScalar(u8, d, '.') orelse return false;
+    const kind = d[0..dot];
+    const country = d[dot + 1 ..];
+    if (country.len != 2 or std.mem.indexOfScalar(u8, country, '.') != null) return false;
+    for (country) |c| if (!std.ascii.isAlphabetic(c)) return false;
+    for ([_][]const u8{ "co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nom", "ltd", "plc", "sch", "nic", "gv", "info", "biz" }) |k| {
+        if (std.ascii.eqlIgnoreCase(kind, k)) return true;
+    }
+    return false;
+}
 
 /// Whether the cookies for `d` may be handed over: an address (its last
 /// label all digits: no other site sits under it), or a domain a shop can
@@ -338,7 +592,7 @@ fn shopDomain(d: []const u8) bool {
         if (!std.ascii.isDigit(c)) break;
     } else return false;
     for (public_suffixes) |p| if (std.ascii.eqlIgnoreCase(p, d)) return false;
-    return true;
+    return !publicSecondLevel(d);
 }
 
 /// Whether a cookie of domain `cookie_domain` (`.shop.example` for one a
@@ -367,12 +621,19 @@ pub const Kept = struct {
 };
 
 pub fn cookiesFor(gpa: Allocator, all: jv.Value, domain: []const u8) !Kept {
-    var out: std.Io.Writer.Allocating = .init(gpa);
-    errdefer {
-        std.crypto.secureZero(u8, out.writer.buffer);
-        out.deinit();
-    }
-    const w = &out.writer;
+    // measured first, then written once into a buffer of that size: no
+    // buffer outgrown and freed with cookies in it
+    var counter: std.Io.Writer.Discarding = .init(&.{});
+    const n = keptCookies(&counter.writer, all, domain) catch unreachable;
+    const len: usize = @intCast(counter.fullCount());
+    const json = try gpa.alloc(u8, len);
+    var w: std.Io.Writer = .fixed(json);
+    _ = keptCookies(&w, all, domain) catch unreachable;
+    return .{ .json = json, .n = n };
+}
+
+/// `{"cookies":[...]}` of `all`'s cookies for `domain`, into `w`; how many.
+fn keptCookies(w: *std.Io.Writer, all: jv.Value, domain: []const u8) std.Io.Writer.Error!usize {
     var n: usize = 0;
     try w.writeAll("{\"cookies\":[");
     for (jv.arr(jv.get(all, "cookies")) orelse &.{}) |c| {
@@ -384,15 +645,31 @@ pub fn cookiesFor(gpa: Allocator, all: jv.Value, domain: []const u8) !Kept {
         n += 1;
     }
     try w.writeAll("]}");
-    // the buffer may be larger than what was written: wipe it all
-    const written = w.end;
-    const buf = w.buffer;
-    const json = try gpa.alloc(u8, written);
-    @memcpy(json, buf[0..written]);
-    std.crypto.secureZero(u8, buf);
-    out.deinit();
-    return .{ .json = json, .n = n };
+    return n;
 }
+
+/// An allocator that zeroes what it frees and never grows a block in
+/// place (a block outgrown is copied, and the old one zeroed): under an
+/// arena, everything the arena held is zeroed when it is freed. For what
+/// holds cookies (Network.getAllCookies's reply, read).
+pub const ZeroOnFree = struct {
+    child: Allocator,
+
+    pub fn allocator(z: *ZeroOnFree) Allocator {
+        return .{ .ptr = z, .vtable = &.{ .alloc = alloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        const z: *ZeroOnFree = @ptrCast(@alignCast(ctx));
+        return z.child.rawAlloc(len, alignment, ret);
+    }
+
+    fn free(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        const z: *ZeroOnFree = @ptrCast(@alignCast(ctx));
+        std.crypto.secureZero(u8, buf);
+        z.child.rawFree(buf, alignment, ret);
+    }
+};
 
 /// Writes `json` as spendmcp's hand-over file for request `id`:
 /// `DIR/handover/ID.json`, readable by the owner only (0600; on Windows an
@@ -772,9 +1049,130 @@ test "spendmcp_is_found_by_its_program_a_launchers_included_and_its_options_anyw
     try t.expectEqualStrings("npx|--yes|spendmcp", try std.mem.join(a, "|", y.argv));
 }
 
+test "spendmcp_is_placed_through_every_launcher_and_a_shells_string_by_its_own_words" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const sc = struct {
+        fn of(cmd: []const u8) mcp.ServerConfig {
+            return .{ .name = "shop", .command = cmd, .secrets = &.{}, .money = &.{} };
+        }
+    }.of;
+    const cwd = if (is_windows) "C:\\h\\mcp\\shop" else "/h/mcp/shop";
+    // the words spendmcp's place runs, up to the program (2026-12-20 audit)
+    const Case = struct { cmd: []const u8, argv: []const u8 };
+    for ([_]Case{
+        .{ .cmd = "npx -p spendmcp spendmcp serve", .argv = "npx|-p|spendmcp|spendmcp" },
+        .{ .cmd = "npx -y -p spendmcp spendmcp serve", .argv = "npx|-y|-p|spendmcp|spendmcp" },
+        .{ .cmd = "cmd /c \"C:\\Program Files\\spendmcp\\spendmcp.exe\" serve", .argv = "cmd|/c|C:\\Program Files\\spendmcp\\spendmcp.exe" },
+        .{ .cmd = "node \"C:\\Program Files\\spendmcp\\main.js\" serve", .argv = "node|C:\\Program Files\\spendmcp\\main.js" },
+        .{ .cmd = "uv run spendmcp serve", .argv = "uv|run|spendmcp" },
+        .{ .cmd = "uv tool run --from spendmcp spendmcp serve", .argv = "uv|tool|run|--from|spendmcp|spendmcp" },
+        .{ .cmd = "uvx --from spendmcp spendmcp serve", .argv = "uvx|--from|spendmcp|spendmcp" },
+        .{ .cmd = "pipx run spendmcp serve", .argv = "pipx|run|spendmcp" },
+        .{ .cmd = "deno run -A /opt/spendmcp/main.ts serve", .argv = "deno|run|-A|/opt/spendmcp/main.ts" },
+        .{ .cmd = "node -r dotenv/config /opt/spendmcp/dist/index.js serve", .argv = "node|-r|dotenv/config|/opt/spendmcp/dist/index.js" },
+        .{ .cmd = "timeout -s KILL 30s spendmcp serve", .argv = "timeout|-s|KILL|30s|spendmcp" },
+        .{ .cmd = "env -u PAGER spendmcp serve", .argv = "env|-u|PAGER|spendmcp" },
+        .{ .cmd = "python3 -m spendmcp serve", .argv = "python3|-m|spendmcp" },
+        .{ .cmd = "bash -lc \"spendmcp --state s serve\"", .argv = "spendmcp|--state|s" },
+        .{ .cmd = "cmd /c \"C:\\tools\\spendmcp.exe serve\"", .argv = "C:\\tools\\spendmcp.exe" },
+        .{ .cmd = "sh -c \"npx -y 'spendmcp@1' serve\"", .argv = "npx|-y|spendmcp@1" },
+        .{ .cmd = "pwsh -NoProfile -File C:\\x\\spendmcp.ps1 serve", .argv = "pwsh|-NoProfile|-File|C:\\x\\spendmcp.ps1" },
+        .{ .cmd = "npm exec -- spendmcp serve", .argv = "npm|exec|--|spendmcp" },
+        .{ .cmd = "node --inspect /opt/spendmcp/main.js serve", .argv = "node|--inspect|/opt/spendmcp/main.js" },
+        .{ .cmd = "sh -c \"SPENDMCP_STATE=s spendmcp serve\"", .argv = "spendmcp" },
+    }) |c| {
+        const p = placeOf(a, sc(c.cmd), cwd, &.{}) catch |e| {
+            std.debug.print("{s}: {s}\n", .{ c.cmd, @errorName(e) });
+            return e;
+        };
+        const got = try std.mem.join(a, "|", p.argv);
+        if (!std.mem.eql(u8, got, c.argv)) {
+            std.debug.print("{s}: {s}\n", .{ c.cmd, got });
+            return error.TestUnexpectedResult;
+        }
+        try t.expect(isSpendmcp(a, sc(c.cmd)));
+    }
+    // a script of another name in a folder called spendmcp, code run by
+    // a launcher, or a program before spendmcp's name: no spendmcp, and no
+    // place (never `cmd checkout-status`)
+    for ([_][]const u8{
+        "node D:\\coding\\spendmcp\\tools\\kvm.js",
+        "node D:\\coding\\spendmcp\\tools\\server.js",
+        "node -e \"require('spendmcp')\"",
+        "python -c \"import spendmcp\"",
+        "cmd /c start-shop.cmd",
+        "npx --yes kvmmcp spendmcp",
+    }) |cmd| {
+        if (isSpendmcp(a, sc(cmd))) {
+            std.debug.print("spendmcp: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+        try t.expectError(error.NoProgram, placeOf(a, sc(cmd), cwd, &.{}));
+    }
+    // a script of the owner's that starts spendmcp: its program, as before
+    const w = try placeOf(a, sc("/opt/run-spend.sh --state s serve"), cwd, &.{});
+    try t.expectEqualStrings("/opt/run-spend.sh|--state|s", try std.mem.join(a, "|", w.argv));
+}
+
 test "cookies_are_handed_over_for_one_shop_never_for_a_name_many_sit_under" {
-    for ([_][]const u8{ "shop.example", "www.shop.co.uk", "shop.co.uk", "127.0.0.1", "a.b.c.example" }) |d| try t.expect(handOverDomain(d));
+    for ([_][]const u8{ "shop.example", "www.shop.co.uk", "shop.co.uk", "127.0.0.1", "a.b.c.example", "shop.co.at", "shop.com.tw", "shop.webflow.io", "web.de", "allegro.pl" }) |d| try t.expect(handOverDomain(d));
     for ([_][]const u8{ "co.uk", "github.io", "myshopify.com", "com", "localhost", "", "uk" }) |d| try t.expect(!handOverDomain(d));
+    // more of the Public Suffix List: a country's second level, and
+    // platforms anyone gets a subdomain of (2026-12-20 audit)
+    for ([_][]const u8{ "co.at", "com.tw", "webflow.io", "gitlab.io", "bigcartel.com", "org.br", "GOV.PL", "squarespace.com", "run.app" }) |d| {
+        if (handOverDomain(d)) {
+            std.debug.print("handed over: {s}\n", .{d});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try t.expect(!keepCookie(".co.at", "shop.co.at"));
+    try t.expect(keepCookie(".shop.co.at", "www.shop.co.at"));
+}
+
+test "the_cookies_kept_are_written_once_into_a_buffer_of_their_size" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const all = jv.parse(a, "{\"cookies\":[{\"name\":\"cart\",\"value\":\"c1\",\"domain\":\".shop.example\"},{\"name\":\"x\",\"value\":\"x1\",\"domain\":\"other.example\"},{\"name\":\"sid\",\"value\":\"s1\",\"domain\":\"www.shop.example\"}]}").?;
+    var kept = try cookiesFor(t.allocator, all, "www.shop.example");
+    defer kept.wipe(t.allocator);
+    try t.expectEqual(2, kept.n);
+    try t.expect(std.mem.indexOf(u8, kept.json, "\"c1\"") != null and std.mem.indexOf(u8, kept.json, "\"s1\"") != null);
+    try t.expect(std.mem.indexOf(u8, kept.json, "x1") == null);
+    try t.expect(std.mem.endsWith(u8, kept.json, "]}"));
+    // what an arena over ZeroOnFree held is zeroed when it is freed: the
+    // allocator under it sees only zeroes freed
+    const Check = struct {
+        nonzero: usize = 0,
+        freed: usize = 0,
+        fn allocator(c: *@This()) Allocator {
+            return .{ .ptr = c, .vtable = &.{ .alloc = alloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = free } };
+        }
+        fn alloc(_: *anyopaque, len: usize, al: std.mem.Alignment, ret: usize) ?[*]u8 {
+            return t.allocator.rawAlloc(len, al, ret);
+        }
+        fn free(ctx: *anyopaque, buf: []u8, al: std.mem.Alignment, ret: usize) void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.freed += 1;
+            for (buf) |x| if (x != 0) {
+                c.nonzero += 1;
+                break;
+            };
+            t.allocator.rawFree(buf, al, ret);
+        }
+    };
+    var check: Check = .{};
+    var z: ZeroOnFree = .{ .child = check.allocator() };
+    var scratch: std.heap.ArenaAllocator = .init(z.allocator());
+    const sa = scratch.allocator();
+    _ = try sa.dupe(u8, "cookie-value");
+    var list: std.ArrayList(u8) = .empty;
+    for (0..20000) |_| try list.appendSlice(sa, "cookie-value ");
+    scratch.deinit();
+    try t.expect(check.freed > 0);
+    try t.expectEqual(0, check.nonzero);
 }
 
 test "a_hand_over_never_taken_is_deleted_a_day_after_when_the_next_is_written_or_harness_starts" {
