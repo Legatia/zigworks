@@ -36,7 +36,9 @@
 //!   body (a string).
 //! - search: `GET /res/v1/web/search?q=…` answers `search-OFFSET.json` when
 //!   present, else `search.json`; each request's q, count and offset is
-//!   appended to `search-requests.jsonl`.
+//!   appended to `search-requests.jsonl`. With `search-fail.json`
+//!   (`{"status":429,"retry_after":1,"count":N}`) the first N searches of
+//!   the server's life answer that error instead (recorded all the same).
 //! - pages and feeds: `GET /page/NAME` answers the file `pages/NAME`
 //!   (POST too; `?delay_ms=N` answers after N ms), or, when there is a
 //!   file `pages/NAME.redirect` holding "STATUS LOCATION", that redirect;
@@ -88,6 +90,8 @@ pub const Server = struct {
     tg_topics: std.atomic.Value(u8) = .init(0),
     /// Telegram calls answered with `telegram/fail.json`'s error so far.
     tg_failed: std.atomic.Value(i64) = .init(0),
+    /// Searches answered with `search-fail.json`'s error so far.
+    search_failed: std.atomic.Value(i64) = .init(0),
     /// WhatsApp messages sent, and calls answered with `whatsapp/fail.json`.
     wa_n: std.atomic.Value(u32) = .init(0),
     wa_failed: std.atomic.Value(i64) = .init(0),
@@ -314,6 +318,21 @@ pub const Server = struct {
                     std.fmt.parseInt(u32, offset, 10) catch 0,
                 });
                 try s.appendRecord(a, lp, line);
+            }
+            if (s.readScript(a, &.{"search-fail.json"})) |script| {
+                const v = jv.parse(a, script);
+                if (s.search_failed.fetchAdd(1, .acq_rel) < (jv.int(jv.get(v, "count")) orelse 1)) {
+                    const st = jv.int(jv.get(v, "status")) orelse 500;
+                    const status: std.http.Status = @fromBackingInt(@as(u10, @intCast(st)));
+                    if (jv.int(jv.get(v, "retry_after"))) |r| {
+                        var rb: [16]u8 = undefined;
+                        return req.respond("{\"error\":\"scripted\"}", .{ .status = status, .extra_headers = &.{
+                            .{ .name = "content-type", .value = "application/json" },
+                            .{ .name = "retry-after", .value = try std.fmt.bufPrint(&rb, "{d}", .{r}) },
+                        } });
+                    }
+                    return json(req, status, "{\"error\":\"scripted\"}");
+                }
             }
             // `search-OFFSET.json` answers that page when present
             const paged = if (offset.len > 0) s.readScript(a, &.{try std.fmt.allocPrint(a, "search-{s}.json", .{offset})}) else null;

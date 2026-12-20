@@ -56,6 +56,8 @@ pub const Budget = struct {
     page_bytes: u32 = 60000,
     dry: u32 = 2,
     progress_s: u32 = 120,
+    /// Search calls in all: a Brave result page or an MCP search call each.
+    searches: u32 = 300,
 
     pub fn of(r: config.Config.Research) Budget {
         return .{
@@ -69,19 +71,21 @@ pub const Budget = struct {
             .page_bytes = r.page_bytes,
             .dry = r.dry,
             .progress_s = r.progress_s,
+            .searches = r.searches,
         };
     }
 };
 
-pub const Stopped = enum { saturated, no_results, minutes, pages, requests, by_person, model_error };
+pub const Stopped = enum { saturated, no_results, nothing_left, minutes, pages, requests, searches, by_person, model_error };
 
 pub const Counts = struct { found: u32 = 0, read: u32 = 0, cited: u32 = 0, claims: u32 = 0, cut: u32 = 0, requests: u32 = 0 };
 
 pub const Outcome = struct { report_md: []const u8, stopped: Stopped, counts: Counts, summary: []const u8 };
 
 /// One research run on `question`, start to report. Everything it returns
-/// is in `arena`. It ends on saturation, a budget, the stop flag or a model
-/// error, and in each case writes the report from what was kept.
+/// is in `arena`. It ends on saturation, nothing left to read, a budget,
+/// the stop flag or a model error, and in each case writes the report from
+/// what was kept.
 pub fn run(arena: Allocator, question: []const u8, b: Budget, s: Seams) !Outcome {
     var r: Run = .{
         .a = arena,
@@ -109,13 +113,24 @@ pub fn run(arena: Allocator, question: []const u8, b: Budget, s: Seams) !Outcome
             stopped = .pages;
             break;
         }
-        try r.round();
+        const chosen = try r.round();
         r.progressMaybe();
         // a stop during the reads (a read it ended): the stop, not a limit
         if (r.s.stop.load(.acquire)) r.setHalt(.by_person);
         if (r.halted() != .none) break;
+        // pages were read but no claim could be asked for: the model, not
+        // the pages, ended it
+        if (r.extract_ok == 0 and r.extract_failed > 0) {
+            if (r.model_failure.len == 0) r.model_failure = r.last_extract_failure;
+            stopped = .model_error;
+            break;
+        }
+        r.recent_chosen[r.rounds % dry_rounds] = chosen;
         if (r.saturated()) {
-            stopped = if (r.sources.items.len == 0) .no_results else .saturated;
+            // dry because nothing was read in those rounds: not saturation
+            var read_dry: usize = 0;
+            for (r.recent_chosen) |n| read_dry += n;
+            stopped = if (r.sources.items.len == 0) .no_results else if (read_dry > 0) .saturated else if (r.search_limited) .searches else .nothing_left;
             break;
         }
         if (r.pages_read >= b.pages) {
@@ -125,6 +140,15 @@ pub fn run(arena: Allocator, question: []const u8, b: Budget, s: Seams) !Outcome
         if (r.requests.load(.monotonic) >= r.loopCap()) {
             stopped = .requests;
             break;
+        }
+        if (r.search_limited) {
+            // no search is left for a gap step's wordings: the rounds go on
+            // over what was found
+            if (chosen == 0) {
+                stopped = .searches;
+                break;
+            }
+            continue;
         }
         try r.gap();
     }
@@ -217,7 +241,7 @@ const Asked = union(enum) { text: []const u8, halted, failed: Failed };
 
 fn systemic(e: anyerror) bool {
     return switch (e) {
-        error.KeyRefused, error.BudgetSpent, error.NoKey, error.NoUrl, error.SpeechOnly, error.RateLimited, error.Upstream, error.ConnectFailed => true,
+        error.KeyRefused, error.BudgetSpent, error.NoKey, error.NoUrl, error.SpeechOnly, error.RateLimited, error.Upstream, error.ConnectFailed, error.TlsFailed, error.CertificateRejected, error.BadUrl => true,
         else => false,
     };
 }
@@ -276,6 +300,15 @@ const Run = struct {
     gaps: u32 = 0,
     searches: u32 = 0,
     search_failures: u32 = 0,
+    /// `searches` reached `Budget.searches`: no more are made.
+    search_limited: bool = false,
+    /// Pages chosen in the last `dry_rounds` rounds.
+    recent_chosen: [dry_rounds]usize = @splat(0),
+    /// Pages whose claims were asked for: answered, or failed (and why,
+    /// the last time).
+    extract_ok: u32 = 0,
+    extract_failed: u32 = 0,
+    last_extract_failure: []const u8 = "",
     bad_quotes: u32 = 0,
     bad_answers: u32 = 0,
     notes: std.ArrayList([]const u8) = .empty,
@@ -432,10 +465,15 @@ const Run = struct {
             var page: u32 = 0;
             while (page < pages) : (page += 1) {
                 if (r.checkHalt()) return;
+                if (r.searches >= r.b.searches) {
+                    if (!r.search_limited) try r.note("The search limit ({d}) was reached: no more searches were made.", .{r.b.searches});
+                    r.search_limited = true;
+                    return;
+                }
                 r.searches += 1;
                 const results = r.s.search(r.s.ctx, r.a, engine, w.text, page) catch |e| {
                     r.search_failures += 1;
-                    try r.note("A search on {s} failed for \"{s}\": {s}.", .{ engine, w.text, @errorName(e) });
+                    try r.note("A search on {s} failed for \"{s}\": {s}.", .{ engine, w.text, searchWhy(e) });
                     break;
                 };
                 for (results, 0..) |res, i| {
@@ -484,7 +522,8 @@ const Run = struct {
 
     // ---- choose, read, extract
 
-    fn round(r: *Run) !void {
+    /// One round: its pages chosen, read and extracted. How many were chosen.
+    fn round(r: *Run) !usize {
         r.rounds += 1;
         for (r.subs.items) |*sub| sub.new = 0;
         r.syncSeen();
@@ -512,6 +551,7 @@ const Run = struct {
             for (threads) |th| if (th) |x| x.join();
         }
         for (jobs) |*j| try r.takeJob(j);
+        return jobs.len;
     }
 
     /// One page: read it, then ask for its claims. On a worker's thread:
@@ -564,15 +604,15 @@ const Run = struct {
         }
         src.status = .read;
         src.text = try a.dupe(u8, j.text);
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(src.text, &digest, .{});
-        src.sha256 = std.fmt.bytesToHex(digest, .lower);
         if (src.title.len == 0) src.title = try oneLine(a, f.title);
         if (j.failed) |fl| {
+            r.extract_failed += 1;
+            r.last_extract_failure = try a.dupe(u8, fl.why);
             try r.note("Reading [{d}] failed at the model: {s}", .{ src.id, fl.why });
-            if (fl.systemic and r.model_failure.len == 0) r.model_failure = try a.dupe(u8, fl.why);
+            if (fl.systemic and r.model_failure.len == 0) r.model_failure = r.last_extract_failure;
         }
         const reply = j.reply orelse return;
+        r.extract_ok += 1;
         const v = parseObject(a, reply) orelse {
             r.bad_answers += 1;
             try r.note("The model's answer for [{d}] was not JSON; its claims were not taken.", .{src.id});
@@ -704,18 +744,33 @@ const Run = struct {
         const a = r.a;
         var stopped = stopped_in;
         r.syncSeen();
-        const budget_stop = stopped == .minutes or stopped == .pages or stopped == .requests;
+        // every source not read says why
+        const budget: ?[]const u8 = switch (stopped) {
+            .minutes => "the time limit",
+            .pages => "the page limit",
+            .requests => "the model request limit",
+            .searches => "the search limit",
+            else => null,
+        };
         for (r.sources.items) |*src| if (src.status == .found) {
             if (r.domains.left(src.domain) == 0) {
                 src.status = .skipped_domain;
                 src.why = try std.fmt.allocPrint(a, "domain limit ({d}) reached", .{r.b.per_domain});
-            } else if (budget_stop) src.status = .skipped_budget;
+            } else if (budget) |which| {
+                src.status = .skipped_budget;
+                src.why = which;
+            } else src.why = "the run ended";
         };
 
         // nothing kept: nothing to write from, and the model would answer
         // from memory
         var body: ?[]const u8 = null;
-        var answer: []const u8 = "No page read held a claim on this question.";
+        var answer: []const u8 = if (r.readCount() == 0)
+            "No page was read."
+        else if (r.extract_ok == 0 and r.extract_failed > 0)
+            "No claim was taken from the pages read: the model requests for them failed."
+        else
+            "No page read held a claim on this question.";
         if (r.kept.items.len > 0) {
             const unwritten = "No answer was written: {s}. The claims kept are below, by sub-question.";
             switch (r.ask(&r.client, a, "write", prompts.write, try r.writePrompt(), true)) {
@@ -885,6 +940,8 @@ const Run = struct {
         return switch (stopped) {
             .saturated => try std.fmt.allocPrint(r.a, "new pages stopped adding claims ({d} rounds in a row with fewer than {d} new claims for every sub-question)", .{ dry_rounds, r.b.dry }),
             .no_results => "no search returned results",
+            .nothing_left => "nothing was left to read",
+            .searches => try std.fmt.allocPrint(r.a, "the search limit ({d}) was reached", .{r.b.searches}),
             .minutes => try std.fmt.allocPrint(r.a, "the time limit ({d} min) was reached", .{r.b.minutes}),
             .pages => try std.fmt.allocPrint(r.a, "the page limit ({d}) was reached", .{r.b.pages}),
             .requests => try std.fmt.allocPrint(r.a, "the model request limit ({d}) was reached", .{r.b.requests}),
@@ -917,7 +974,7 @@ const Run = struct {
             else => {},
         };
         const elapsed_min = @divFloor(r.s.now_ms(r.s.ctx) - r.start_ms, 60_000);
-        try out.print(a, ".\n- Searches: {d} ({d} failed).\n- Rounds: {d}; gap steps: {d}.\n", .{ r.searches, r.search_failures, r.rounds, r.gaps });
+        try out.print(a, ".\n- Searches: {d} of {d} ({d} failed).\n- Rounds: {d}; gap steps: {d}.\n", .{ r.searches, r.b.searches, r.search_failures, r.rounds, r.gaps });
         try out.print(a, "- Found {d}, read {d} ({d} failed, {d} refused), cited {d}.\n", .{ r.sources.items.len, r.readCount(), failed, refused, cited });
         try out.print(a, "- Claims kept: {d}. Quotes not found on their page: {d}. Model answers that were not JSON: {d}. Sentences cut for citing nothing read: {d}.\n", .{ r.kept.items.len, r.bad_quotes, r.bad_answers, cut });
         if (r.leftOutTotal() > 0) try out.print(a, "- Claims left out of the write request (size limit): {d}.\n", .{r.leftOutTotal()});
@@ -934,6 +991,20 @@ fn oneLine(a: Allocator, s: []const u8) ![]const u8 {
         if (c.* == '\r' or c.* == '\n') c.* = ' ';
     }
     return buf;
+}
+
+/// Why a search failed, as the report says it.
+fn searchWhy(e: anyerror) []const u8 {
+    return switch (e) {
+        error.SearchRateLimited => "the engine said too many requests (429), after one wait",
+        error.SearchFailed => "the engine answered an error",
+        error.SearchNotJson => "the engine's answer was not JSON",
+        error.SearchRedirectStopped => "the engine redirected elsewhere",
+        error.RefusedByRule => "refused by a deny mcp rule",
+        error.NoSuchTool => "no such MCP tool is running",
+        error.MoneyTool => "it is a money tool, never used for search",
+        else => @errorName(e),
+    };
 }
 
 fn saysRefused(why: []const u8) bool {
@@ -1303,7 +1374,7 @@ test "each_budget_stops_the_run_and_says_why" {
     try t.expectEqual(Stopped.minutes, by_time.stopped);
     try t.expect(has(by_time.report_md, "the time limit (1 min) was reached"));
     // nothing was read, so nothing was asked to be written from memory
-    try t.expect(has(by_time.report_md, "No page read held a claim on this question."));
+    try t.expect(has(by_time.report_md, "## Answer\nNo page was read."));
     try t.expect(!has(by_time.report_md, "Scattering makes the sky blue [1]."));
     const by_pages = try budgetRun(a, .{ .parallel = 1, .pages = 2 }, 0, &n);
     try t.expectEqual(Stopped.pages, by_pages.stopped);
@@ -1637,6 +1708,106 @@ test "research_a_hard_stop_cuts_the_write_after_a_stop" {
     const out2 = try runWith(&e2, &f2, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
     try t.expectEqual(@as(u32, 2), e2.server.modelRequests());
     try t.expect(has(out2.report_md, "No answer was written: it was stopped."));
+}
+
+test "research_every_extraction_failing_ends_as_a_model_error_not_saturation" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    // each page's request refused (not a failure every request would meet)
+    for (2..6) |n| try e.script(@intCast(n), "{\"status\":400,\"message\":\"page too odd\"}");
+    try say(&e, 6, "{\"wordings\":[]}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(Stopped.model_error, out.stopped);
+    try t.expectEqual(@as(u32, 5), e.server.modelRequests());
+    try t.expect(has(out.report_md, "Stopped: a model request failed ("));
+    try t.expect(!has(out.report_md, "new pages stopped adding claims"));
+    // pages were read: the answer doesn't say none held a claim
+    try t.expect(has(out.report_md, "## Answer\nNo claim was taken from the pages read: the model requests for them failed."));
+    try t.expect(systemic(error.TlsFailed) and systemic(error.CertificateRejected) and systemic(error.BadUrl));
+}
+
+test "research_every_unread_source_says_why" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .stop_after = 2, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try say(&e, 3, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(Stopped.by_person, out.stopped);
+    try t.expect(has(out.report_md, "https://c.com/3 (brave, \"sky blue\", 3) — not read: the run ended"));
+    try t.expect(has(out.report_md, "https://d.com/4 (brave, \"sky blue\", 4) — not read: the run ended"));
+    // no line of the list ends with a bare label
+    var lines = std.mem.splitScalar(u8, out.report_md, '\n');
+    while (lines.next()) |l| try t.expect(!std.mem.endsWith(u8, l, "— not read"));
+}
+
+test "research_with_no_page_read_says_so" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator() };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, "{\"wordings\":[]}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expect(has(out.report_md, "## Answer\nNo page was read."));
+    try t.expect(!has(out.report_md, "No page read held a claim on this question."));
+}
+
+test "research_nothing_left_to_read_is_its_own_stop" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    // one result, and its page gives claims: then nothing is left to read
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four[0..1] }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    for (3..5) |n| try say(&e, @intCast(n), "{\"wordings\":[]}");
+    try say(&e, 5, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expect(has(out.report_md, "Stopped: nothing was left to read."));
+    try t.expect(!has(out.report_md, "new pages stopped adding claims"));
+    try t.expect(has(out.summary, "Stopped: nothing was left to read."));
+}
+
+test "research_the_search_limit_ends_gathering_with_its_own_stop" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"a\",\"b\",\"c\"]}]}");
+    for (2..6) |n| try say(&e, @intCast(n), sky_claims);
+    try say(&e, 6, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .searches = 2 }, brave_only);
+    try t.expectEqual(Stopped.searches, out.stopped);
+    // two searches, then none: what they found is read, and no gap step asks for more
+    try t.expectEqual(@as(usize, 2), f.searched.items.len);
+    try t.expect(!f.didSearch("brave|c|0"));
+    try t.expectEqual(@as(usize, 4), f.fetched.items.len);
+    try t.expectEqual(@as(u32, 6), e.server.modelRequests());
+    try t.expect(has(out.report_md, "- Stopped: the search limit (2) was reached."));
+    try t.expect(has(out.report_md, "- Searches: 2 of 2 (0 failed)."));
+    try t.expect(has(out.report_md, "The search limit (2) was reached: no more searches were made."));
+    try t.expect(has(out.summary, "Stopped: the search limit (2) was reached."));
+}
+
+test "research_budget_has_the_search_limit" {
+    try t.expectEqual(@as(u32, 300), (Budget{}).searches);
+    try t.expectEqual(@as(u32, 40), Budget.of(.{ .searches = 40 }).searches);
 }
 
 test "research_the_reports_date_is_the_owners_day" {

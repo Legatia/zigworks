@@ -961,8 +961,9 @@ pub fn stripHtml(arena: std.mem.Allocator, html: []const u8) ![]u8 {
 /// One web search hit; `rank` is 1-based across pages.
 pub const SearchResult = struct { title: []const u8, url: []const u8, description: []const u8, rank: u32 };
 
-/// Why a search gave no results: `text` is what the `search` tool says.
-const SearchFail = struct { text: []const u8 };
+/// Why a search gave no results: `text` is what the `search` tool says;
+/// the engine's status (0: none came) and how long it asked to wait.
+const SearchFail = struct { text: []const u8, status: u16 = 0, retry_after_s: ?u32 = null };
 
 const SearchOutcome = union(enum) { ok: []SearchResult, fail: SearchFail };
 
@@ -981,7 +982,7 @@ fn searchRaw(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, 
         .{ .name = "Accept", .value = "application/json" },
     }, fetch_max, env.redirect, limitsOf(env));
     if (g.stopped) |st| return .{ .fail = .{ .text = try std.fmt.allocPrint(arena, "search failed: the redirect to {s} was not followed: {s}", .{ st.to, st.why }) } };
-    if (g.status != 200) return .{ .fail = .{ .text = try std.fmt.allocPrint(arena, "search failed with status {d}", .{g.status}) } };
+    if (g.status != 200) return .{ .fail = .{ .text = try std.fmt.allocPrint(arena, "search failed with status {d}", .{g.status}), .status = g.status, .retry_after_s = g.retry_after_s } };
     const v = jv.parse(arena, g.body) orelse return .{ .fail = .{ .text = "search answered something that is not JSON" } };
     var list: std.ArrayList(SearchResult) = .empty;
     const base = offset * count;
@@ -1000,9 +1001,20 @@ fn searchRaw(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, 
 /// page index from 0; ranks run on across pages). The error names what
 /// `search` would say, as its text.
 pub fn searchResults(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, offset: u32) ![]SearchResult {
+    var retry_after_s: ?u32 = null;
+    return searchResultsOr(env, arena, query, count, offset, &retry_after_s);
+}
+
+/// `searchResults`, and on error.SearchRateLimited (status 429) the
+/// seconds the engine asked to wait in `retry_after_s`, when it said.
+pub fn searchResultsOr(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, offset: u32, retry_after_s: *?u32) ![]SearchResult {
     switch (try searchRaw(env, arena, query, count, offset)) {
         .ok => |r| return r,
         .fail => |f| {
+            if (f.status == 429) {
+                retry_after_s.* = f.retry_after_s;
+                return error.SearchRateLimited;
+            }
             if (std.mem.startsWith(u8, f.text, "web search is not set up")) return error.SearchNotSetUp;
             if (std.mem.indexOf(u8, f.text, "redirect") != null) return error.SearchRedirectStopped;
             if (std.mem.indexOf(u8, f.text, "not JSON") != null) return error.SearchNotJson;

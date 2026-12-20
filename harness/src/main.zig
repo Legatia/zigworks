@@ -2024,22 +2024,38 @@ fn researchArgs(args: []const []const u8) ?ResearchArgs {
     return if (out.question.len > 0) out else null;
 }
 
-/// Set while `harness research` runs: a first SIGINT/SIGTERM sets it
-/// (watchSignals), a second ends harness as it does anywhere.
+/// Set while `harness research` runs: a first SIGINT/SIGTERM sets the
+/// stop, a second the hard stop (watchSignals); a third ends harness as it
+/// does anywhere.
 var research_stop: ?*std.atomic.Value(bool) = null;
+var research_hard: ?*std.atomic.Value(bool) = null;
 
-/// A signal that stops a research run, once: it sets the run's stop and
-/// takes the signal back; true then. False: none, or the run is already
-/// stopping (the signal is left for the watcher to end harness).
-fn researchTakesSignal() bool {
-    const s = research_stop orelse return false;
-    if (got_signal.load(.acquire) == 0 or s.load(.acquire)) return false;
-    s.store(true, .release);
+/// What a signal does to a research run: `.stop` ends its gathering (the
+/// report of what was kept is written), `.hard` cuts that report's write
+/// (harness writes its own from the claims kept); either takes the signal
+/// back. Null: no signal, no run, or both are set already (the signal is
+/// left for the watcher to end harness).
+fn researchTakesSignal() ?ResearchSignal {
+    const s = research_stop orelse return null;
+    if (got_signal.load(.acquire) == 0) return null;
+    var taken: ResearchSignal = .stop;
+    if (!s.load(.acquire)) {
+        s.store(true, .release);
+    } else {
+        const h = research_hard orelse return null;
+        if (h.load(.acquire)) return null;
+        h.store(true, .release);
+        taken = .hard;
+    }
     got_signal.store(0, .release);
-    return true;
+    return taken;
 }
 
-const ResearchResult = struct { exit: Exit, path: []const u8 = "" };
+const ResearchSignal = enum { stop, hard };
+
+/// `path`: the report's whole path; `report`: the report itself when it
+/// could not be written (it goes to stdout instead).
+const ResearchResult = struct { exit: Exit, path: []const u8 = "", report: []const u8 = "" };
 
 fn researchProgress(ctx: *anyopaque, line: []const u8) void {
     _ = ctx;
@@ -2048,12 +2064,13 @@ fn researchProgress(ctx: *anyopaque, line: []const u8) void {
 
 /// One run: `args`' limits over [research], the report written, and why it
 /// ended said on stderr. Exit 0: a report was written (whatever ended the
-/// run); `failed`: no search, a model that failed before a claim was
-/// kept, or no report written.
-fn researchOn(app: *App, c: *Core, args: ResearchArgs, stop: *std.atomic.Value(bool)) !ResearchResult {
+/// run, a model error included); `failed`: no report file: no search, the
+/// run could not be made, or the file could not be written (the report
+/// is then in `report`, for stdout).
+fn researchOn(app: *App, c: *Core, args: ResearchArgs, stop: *std.atomic.Value(bool), hard: ?*std.atomic.Value(bool)) !ResearchResult {
     if (args.minutes) |n| c.cfg.research.minutes = n;
     if (args.pages) |n| c.cfg.research.pages = n;
-    const done = c.researchNow(app.arena, args.question, .{ .stop = stop, .progress = .{ .ctx = app, .say = researchProgress }, .by = "owner" }) catch |e| {
+    const done = c.researchNow(app.arena, args.question, .{ .stop = stop, .hard_stop = hard, .progress = .{ .ctx = app, .say = researchProgress }, .by = "owner" }) catch |e| {
         if (e == error.NoSearchEngine) {
             complain("research needs a web search: no search API key is stored, and [research] engines names no MCP search tool (harness secret add search)", .{});
         } else complain("research ended without a report: {s}", .{@errorName(e)});
@@ -2061,11 +2078,10 @@ fn researchOn(app: *App, c: *Core, args: ResearchArgs, stop: *std.atomic.Value(b
     };
     complain("{s}", .{done.outcome.summary});
     if (done.write_error) |e| {
-        complain("the report could not be written to {s}/research: {s}", .{ c.cfg.documents.dir, @errorName(e) });
-        return .{ .exit = .failed };
+        complain("the report could not be written to {s}/research: {s}; it follows on stdout", .{ c.cfg.documents.dir, @errorName(e) });
+        return .{ .exit = .failed, .report = done.outcome.report_md };
     }
-    if (done.outcome.stopped == .model_error and done.outcome.counts.claims == 0) return .{ .exit = .failed, .path = done.rel };
-    return .{ .exit = .ok, .path = done.rel };
+    return .{ .exit = .ok, .path = try std.fs.path.join(app.arena, &.{ c.workspace, done.rel }) };
 }
 
 fn researchCmd(app: *App, args: []const []const u8) !Exit {
@@ -2076,11 +2092,18 @@ fn researchCmd(app: *App, args: []const []const u8) !Exit {
     };
     defer c.close();
     var stop: std.atomic.Value(bool) = .init(false);
+    var hard: std.atomic.Value(bool) = .init(false);
+    research_hard = &hard;
     research_stop = &stop;
-    defer research_stop = null;
-    complain("Researching: {s} (Ctrl-C stops it; the report of what was kept is then written)", .{ra.question});
-    const res = try researchOn(app, c, ra, &stop);
+    defer {
+        research_stop = null;
+        research_hard = null;
+    }
+    const r = c.cfg.research;
+    complain("Researching: {s} (up to {d} min, {d} pages, {d} searches; Ctrl-C stops it and the report of what was kept is written)", .{ ra.question, ra.minutes orelse r.minutes, ra.pages orelse r.pages, r.searches });
+    const res = try researchOn(app, c, ra, &stop, &hard);
     if (res.path.len > 0) try outPrint(app.io, "{s}\n", .{res.path});
+    if (res.report.len > 0) try outPrint(app.io, "{s}", .{res.report});
     return res.exit;
 }
 
@@ -4000,11 +4023,17 @@ fn signalName(n: u32) []const u8 {
 fn watchSignals(c: *Core) void {
     while (true) {
         const n = got_signal.load(.acquire);
-        if (n != 0 and researchTakesSignal()) {
-            // the report of what was kept is written; once more ends harness
-            complain("stopping: the report of what was kept is being written (once more ends harness)", .{});
+        if (n != 0) if (researchTakesSignal()) |what| {
+            switch (what) {
+                // the report of what was kept is written
+                .stop => complain("stopping: the report of what was kept is being written (once more: harness writes it itself, at once)", .{}),
+                // the write is cut: harness's own report, then the path
+                .hard => complain("stopping the write: harness writes the report from the claims kept (once more ends harness)", .{}),
+            }
             catchSignals();
-        } else if (n != 0) {
+            continue;
+        };
+        if (n != 0) {
             c.endBySignal(signalName(n));
             std.process.exit(0);
         }
@@ -4634,7 +4663,14 @@ fn errPrint(io: Io, comptime fmt: []const u8, args: anytype) !void {
     try errAll(io, std.fmt.bufPrint(&buf, fmt, args) catch return);
 }
 
+/// Tests: what `complain` would print, kept here instead.
+var complain_to: ?*std.ArrayList(u8) = null;
+
 fn complain(comptime fmt: []const u8, args: anytype) void {
+    if (builtin.is_test) if (complain_to) |out| {
+        out.print(std.heap.page_allocator, "harness: " ++ fmt ++ "\n", args) catch {};
+        return;
+    };
     std.debug.print("harness: " ++ fmt ++ "\n", args);
 }
 
@@ -5279,12 +5315,19 @@ test "research_cli_runs_against_the_fake_server_and_writes_the_report" {
     for (says, 1..) |s, n| try e.script(@intCast(n), try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":3}}}}", .{std.json.fmt(s, .{})}));
     var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
     var stop: std.atomic.Value(bool) = .init(false);
-    const res = try researchOn(&app, c, researchArgs(&.{ "Why is the sky blue?", "--pages", "1", "--minutes", "3" }).?, &stop);
+    // what it says on stderr, kept instead
+    var said: std.ArrayList(u8) = .empty;
+    complain_to = &said;
+    defer complain_to = null;
+    const res = try researchOn(&app, c, researchArgs(&.{ "Why is the sky blue?", "--pages", "1", "--minutes", "3" }).?, &stop, null);
     try t.expectEqual(Exit.ok, res.exit);
-    try t.expectEqualStrings("documents/research/", res.path[0.."documents/research/".len]);
+    // the whole path, as stdout gives it
+    try t.expect(std.fs.path.isAbsolute(res.path));
+    try t.expect(std.mem.indexOf(u8, res.path, "documents/research/") != null and std.mem.endsWith(u8, res.path, ".md"));
+    try t.expect(std.mem.indexOf(u8, said.items, "1 found, 1 read, 1 cited, 1 claims kept.") != null);
     try t.expectEqual(@as(u32, 1), c.cfg.research.pages);
     try t.expectEqual(@as(u32, 3), c.cfg.research.minutes);
-    const report = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ c.workspace, res.path }), a, .limited(1 << 20));
+    const report = try Io.Dir.cwd().readFileAlloc(t.io, res.path, a, .limited(1 << 20));
     try t.expect(std.mem.indexOf(u8, report, "# Research: Why is the sky blue?") != null);
     try t.expect(std.mem.indexOf(u8, report, "Scattering of sunlight makes the sky blue [1].") != null);
     try t.expect(std.mem.indexOf(u8, report, sky) != null);
@@ -5300,27 +5343,121 @@ test "research_cli_without_a_search_key_or_engine_fails" {
     defer c.close();
     var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
     var stop: std.atomic.Value(bool) = .init(false);
-    const res = try researchOn(&app, c, researchArgs(&.{"q"}).?, &stop);
+    var said: std.ArrayList(u8) = .empty;
+    complain_to = &said;
+    defer complain_to = null;
+    const res = try researchOn(&app, c, researchArgs(&.{"q"}).?, &stop, null);
     try t.expectEqual(Exit.failed, res.exit);
     try t.expectEqualStrings("", res.path);
+    try t.expect(std.mem.indexOf(u8, said.items, "research needs a web search") != null);
 }
 
-test "research_first_signal_stops_the_run_and_a_second_is_left_to_end_it" {
+test "research_cli_a_model_error_with_a_report_written_exits_0" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const home = try testHome(&e);
+    const c = try Core.open(t.allocator, t.io, home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    defer c.close();
+    c.research_loopback = true;
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "search.json", .data = "{\"web\":{\"results\":[]}}" });
+    // no model answer is scripted: the stand-in answers 500, every time
+    var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
     var stop: std.atomic.Value(bool) = .init(false);
+    var said: std.ArrayList(u8) = .empty;
+    complain_to = &said;
+    defer complain_to = null;
+    const res = try researchOn(&app, c, researchArgs(&.{ "Why is the sky blue?", "--minutes", "1" }).?, &stop, null);
+    try t.expectEqual(Exit.ok, res.exit);
+    try t.expect(std.fs.path.isAbsolute(res.path));
+    const report = try Io.Dir.cwd().readFileAlloc(t.io, res.path, a, .limited(1 << 20));
+    try t.expect(std.mem.indexOf(u8, report, "Stopped: a model request failed") != null);
+    try t.expect(std.mem.indexOf(u8, said.items, "Stopped: a model request failed") != null);
+}
+
+test "research_first_signal_stops_the_run_a_second_cuts_the_write_and_a_third_is_left_to_end_it" {
+    var stop: std.atomic.Value(bool) = .init(false);
+    var hard: std.atomic.Value(bool) = .init(false);
     got_signal.store(0, .release);
     research_stop = &stop;
+    research_hard = &hard;
     defer {
         research_stop = null;
+        research_hard = null;
         got_signal.store(0, .release);
     }
-    try t.expect(!researchTakesSignal());
+    try t.expectEqual(@as(?ResearchSignal, null), researchTakesSignal());
     got_signal.store(2, .release);
-    try t.expect(researchTakesSignal());
-    try t.expect(stop.load(.acquire));
+    try t.expectEqual(@as(?ResearchSignal, .stop), researchTakesSignal());
+    try t.expect(stop.load(.acquire) and !hard.load(.acquire));
+    try t.expectEqual(@as(u32, 0), got_signal.load(.acquire));
+    // the second: the write is cut, the plain report still written
+    got_signal.store(2, .release);
+    try t.expectEqual(@as(?ResearchSignal, .hard), researchTakesSignal());
+    try t.expect(hard.load(.acquire));
     try t.expectEqual(@as(u32, 0), got_signal.load(.acquire));
     got_signal.store(2, .release);
-    try t.expect(!researchTakesSignal());
+    try t.expectEqual(@as(?ResearchSignal, null), researchTakesSignal());
     try t.expectEqual(@as(u32, 2), got_signal.load(.acquire));
+}
+
+test "research_cli_a_report_that_cannot_be_written_is_given_for_stdout" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const home = try testHome(&e);
+    const c = try Core.open(t.allocator, t.io, home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    defer c.close();
+    c.research_loopback = true;
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "search.json", .data = "{\"web\":{\"results\":[]}}" });
+    // documents/research is a file: nothing can be written under it
+    try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ c.workspace, "documents" }));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ c.workspace, "documents", "research" }), .data = "in the way" });
+    var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
+    var stop: std.atomic.Value(bool) = .init(false);
+    var said: std.ArrayList(u8) = .empty;
+    complain_to = &said;
+    defer complain_to = null;
+    const res = try researchOn(&app, c, researchArgs(&.{ "Why is the sky blue?", "--minutes", "1" }).?, &stop, null);
+    try t.expectEqual(Exit.failed, res.exit);
+    try t.expectEqualStrings("", res.path);
+    try t.expect(std.mem.startsWith(u8, res.report, "# Research: Why is the sky blue?"));
+    try t.expect(std.mem.indexOf(u8, said.items, "the report could not be written to documents/research: ") != null);
+    try t.expect(std.mem.indexOf(u8, said.items, "it follows on stdout") != null);
+}
+
+test "research_cli_a_hard_stop_still_writes_harnesss_own_report" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    const a = e.arena.allocator();
+    const home = try testHome(&e);
+    const c = try Core.open(t.allocator, t.io, home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    defer c.close();
+    c.research_loopback = true;
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/sky.txt", .data = "Rayleigh scattering makes the daytime sky look blue to us. Sunsets look red because the light crosses much more air." });
+    const sky = try std.fmt.allocPrint(a, "{s}/page/sky.txt", .{try e.url()});
+    try e.tmp.dir.writeFile(t.io, .{ .sub_path = "search.json", .data = try std.fmt.allocPrint(a, "{{\"web\":{{\"results\":[{{\"title\":\"Sky\",\"url\":\"{s}\",\"description\":\"\"}}]}}}}", .{sky}) });
+    const says = [_][]const u8{
+        "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}",
+        "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky blue.\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"}],\"follow\":[]}",
+    };
+    for (says, 1..) |s, n| try e.script(@intCast(n), try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":3}}}}", .{std.json.fmt(s, .{})}));
+    var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
+    // both signals came: the write isn't sent, harness writes the claims kept
+    var stop: std.atomic.Value(bool) = .init(false);
+    var hard: std.atomic.Value(bool) = .init(true);
+    var said: std.ArrayList(u8) = .empty;
+    complain_to = &said;
+    defer complain_to = null;
+    const res = try researchOn(&app, c, researchArgs(&.{ "Why is the sky blue?", "--pages", "1" }).?, &stop, &hard);
+    try t.expectEqual(Exit.ok, res.exit);
+    try t.expectEqual(@as(u32, 2), e.server.modelRequests());
+    const report = try Io.Dir.cwd().readFileAlloc(t.io, res.path, a, .limited(1 << 20));
+    try t.expect(std.mem.indexOf(u8, report, "No answer was written: it was stopped.") != null);
+    try t.expect(std.mem.indexOf(u8, report, "- Scattering makes the sky blue. [1]") != null);
 }
 
 test "start_notes_name_each_provider_in_use_without_its_key" {

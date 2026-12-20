@@ -308,6 +308,9 @@ pub const Config = struct {
         dry: u32 = 2,
         /// Seconds between the progress notes of a run.
         progress_s: u32 = 120,
+        /// Most search calls a run makes, in all: a Brave result page or
+        /// an MCP search call each.
+        searches: u32 = 300,
     };
     /// The app server (gap 8): apps shown in your browser.
     pub const Apps = struct {
@@ -1404,6 +1407,7 @@ fn validResearch(r: Config.Research) bool {
         .{ .v = r.page_bytes, .lo = 2000, .hi = 1000000 },
         .{ .v = r.dry, .lo = 1, .hi = 20 },
         .{ .v = r.progress_s, .lo = 10, .hi = 3600 },
+        .{ .v = r.searches, .lo = 10, .hi = 2000 },
     };
     for (ranges) |x| if (x.v < x.lo or x.v > x.hi) return false;
     if (r.model.len > 0 and (r.model[0] == '-' or std.mem.indexOfAny(u8, r.model, " \t") != null)) return false;
@@ -1775,7 +1779,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext, pdftoppm and ocr are paths (not starting with -; ocr may be off); ocr_lang = tesseract's language names with + between them (eng, pol+eng), or for Windows's own recognition a language tag (pl, en-US)",
-        error.BadResearch => "[research] model = PROVIDER:MODEL (empty: the conversation's model); minutes = 1 to 240; pages = 1 to 1000; requests = 10 to 5000; per_round = 1 to 100; per_domain = 1 to 50; parallel = 1 to 16; engine_pages = 1 to 10; engines = SERVER/TOOL, SERVER/TOOL (MCP servers' search tools; empty: none); page_bytes = 2000 to 1000000; dry = 1 to 20; progress_s = 10 to 3600",
+        error.BadResearch => "[research] model = PROVIDER:MODEL (empty: the conversation's model); minutes = 1 to 240; pages = 1 to 1000; requests = 10 to 5000; per_round = 1 to 100; per_domain = 1 to 50; parallel = 1 to 16; engine_pages = 1 to 10; engines = SERVER/TOOL, SERVER/TOOL (MCP servers' search tools; empty: none); page_bytes = 2000 to 1000000; dry = 1 to 20; progress_s = 10 to 3600; searches = 10 to 2000",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
@@ -2361,6 +2365,7 @@ pub const defaults_ini =
     \\page_bytes = 60000                 ; text kept of one page, 2000 to 1000000
     \\dry = 2                            ; fewer new claims than this in a round is a dry round; two in a row for every sub-question end it, 1 to 20
     \\progress_s = 120                   ; seconds between progress notes, 10 to 3600
+    \\searches = 300                     ; search calls in a run (a Brave result page or an MCP search each), 10 to 2000
     \\
     \\[apps]                              ; apps in your browser, on this machine only
     \\on = on
@@ -3059,6 +3064,7 @@ test "research_settings_parse_with_defaults_and_ranges" {
     try t.expectEqualDeep(Config.Research{}, d.research);
     try t.expectEqual(30, d.research.minutes);
     try t.expectEqual(60000, d.research.page_bytes);
+    try t.expectEqual(300, d.research.searches);
     try t.expectEqualDeep(d.research, (try parse(a, defaults_ini)).research);
     const c = try parse(a, "[research]\nmodel = openrouter:x/y\nminutes = 240\nengines = exa/web_search_exa, brave/x\nprogress_s = 10\ndry = 1\n");
     try t.expectEqualStrings("openrouter:x/y", c.research.model);
@@ -3076,6 +3082,7 @@ test "research_settings_parse_with_defaults_and_ranges" {
         .{ .key = "page_bytes", .lo = 2000, .hi = 1000000 },
         .{ .key = "dry", .lo = 1, .hi = 20 },
         .{ .key = "progress_s", .lo = 10, .hi = 3600 },
+        .{ .key = "searches", .lo = 10, .hi = 2000 },
     };
     for (edges) |e| {
         _ = try parse(a, try std.fmt.allocPrint(a, "[research]\n{s} = {d}\n", .{ e.key, e.lo }));

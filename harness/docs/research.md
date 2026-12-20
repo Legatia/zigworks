@@ -30,7 +30,7 @@ question. A run goes past that:
    third of a round's reads from results ranked past 10; results seen by
    several engines or wordings first. A page is never read twice.
 4. **Read.** Pages are read with `fetch`, up to `parallel` at once, and
-   kept up to `page_bytes` of text, with their SHA-256.
+   kept up to `page_bytes` of text.
 5. **Extract.** One model request per page returns the claims that bear
    on a sub-question, each with a quote. Harness keeps a claim only if
    its quote is in the page's text. The model also names links worth
@@ -45,18 +45,41 @@ question. A run goes past that:
    disagreement found, and the loop goes round again.
 7. **Write.** See [The report](#the-report).
 
-A run also ends when `minutes`, `pages` or `requests` is used up, when
-no search returned a result, when a model request fails in a way that
-would fail the rest, or on `/stop`. The report says which, under "How
-this was searched":
+A run also ends when `minutes`, `pages`, `requests` or `searches` is
+used up, when no search returned a result, when nothing found is left to
+read, when a model request fails in a way that would fail the rest, when
+every page's model request failed, or on `/stop`. The report says which,
+under "How this was searched":
 
 - `Stopped by you.`
 - `Stopped: new pages stopped adding claims (2 rounds in a row with fewer than N new claims for every sub-question).`
 - `Stopped: no search returned results.`
+- `Stopped: nothing was left to read.`
 - `Stopped: the time limit (N min) was reached.`
 - `Stopped: the page limit (N) was reached.`
 - `Stopped: the model request limit (N) was reached.`
+- `Stopped: the search limit (N) was reached.`
 - `Stopped: a model request failed (REASON).`
+
+When the search limit is reached no more searches are made: the pages
+already found are still read, but no gap step asks for new wordings, and
+the run ends when nothing is left to read (or earlier, on saturation or
+another limit).
+
+### Searches
+
+Every Brave result page and every MCP search call counts as one search
+against `searches`. The first gather alone sends each wording to each
+engine: sub-questions × wordings × (`engine_pages` + one per MCP engine)
+searches, up to 8 × 8 × 3 = 192 with Brave alone at the defaults, and a
+gap step adds up to 3 wordings per sub-question, each searched the same
+way. A Brave page that comes back with fewer than 20 results ends that
+wording's pages early.
+
+When Brave answers 429 (too many requests) with a `Retry-After` of 10
+seconds or less that fits in the run's time, the run waits that long and
+asks once more. A second 429, or a longer or missing wait, is noted under
+"How this was searched" and that search gives no results.
 
 ## Starting one
 
@@ -69,25 +92,35 @@ this was searched":
   no private details. `/deep` alone says whether it is on. The setting is
   kept per conversation.
 - **The `research` tool** is asked every time. The question shows the
-  exact question that will leave the machine and the limits (minutes,
-  pages, requests). "Allow 24 h" is not offered, and an `allow research`
+  exact question that will leave the machine and the limits: "Up to M
+  minutes, P pages, S searches, R model requests". "Allow 24 h" is not offered, and an `allow research`
   rule does not lift the question: it is asked every time, whatever the
   rules say. In a run nobody
   watches (a trigger, a workflow, a goal's run) it is refused and never
   starts. Helpers and household members do not have it.
 - **`harness research "QUESTION" [--minutes N] [--pages N]`** runs one
   in the foreground, with progress lines on stderr, and prints the
-  report's path on stdout. It is your own start, so nothing is asked.
-  The question is one argument, so it is quoted. Exit codes: 0 done (a
-  report was written, whatever ended the run, including a stop), 2 usage,
-  1 failed (no search key and no `engines`, a model error before any
-  claim was kept, or no report written). `--minutes` (1 to 240) and
-  `--pages` (1 to 1000) replace `[research] minutes` and `pages` for that
-  run. The first Ctrl-C stops the run and the report of what was kept is
-  written; a second one ends harness.
+  report's whole path on stdout. It is your own start, so nothing is
+  asked. The question is one argument, so it is quoted. Exit codes: 0 a
+  report file was written, whatever ended the run (a stop or a model
+  error included); 2 usage; 1 no report file (no search key and no
+  `engines`, the run could not be made, or the file could not be written:
+  the report itself is then printed on stdout instead of its path, and
+  stderr says why). `--minutes` (1 to 240) and `--pages` (1 to 1000)
+  replace `[research] minutes` and `pages` for that run. The first Ctrl-C
+  stops the run and the report of what was kept is written; a second
+  cuts that report's write, so harness writes its own plain report from
+  the claims kept and prints its path; a third ends harness.
+
+`/deep QUESTION`'s answer names the limits: "Researching: QUESTION Up to
+M minutes, P pages, S searches; the report will come here." `/deep on`
+and `/deep off` take any case, and `yes`/`no`, `true`/`false`, `1`/`0`
+as `/private` does.
 
 One run at a time per conversation; a second `/deep QUESTION` says one
-is running.
+is running. A research run does not take one of the background places
+of `[limits] concurrent_runs`: briefs, tasks, schedules and apps' runs
+start beside it as they would without it.
 
 ## What leaves the machine
 
@@ -127,8 +160,11 @@ on the addresses the connection actually uses, and on every redirect,
 so a page cannot send a run to your router or a service on this
 machine, nor can a public name that resolves to one. The report lists
 such a result under "Found, not read", with the reason `refused: not a
-public address (10.0.0.1)` (the address it resolved to). A `deny fetch`
-rule gives `refused by a deny rule (...)`.
+public address (HOST)`, HOST being the name or address in the link (or
+in the redirect) that was refused, such as `refused: not a public
+address (10.0.0.1)` or `refused: not a public address (router.example)`
+for a public-looking name that resolves to a private address. A `deny
+fetch` rule gives `refused by a deny rule (...)`.
 
 ## Settings
 
@@ -146,6 +182,7 @@ engine_pages = 3     ; Brave result pages per wording (20 results a page), 1 to 
 page_bytes = 60000   ; text kept per page, 2000 to 1000000
 dry = 2              ; a round with fewer new claims than this for a sub-question is dry for it, 1 to 20
 progress_s = 120     ; seconds between progress lines, 10 to 3600
+searches = 300       ; search calls in all (a Brave result page or an MCP search each), 10 to 2000
 ```
 
 `model` and `engines` are left out of the file when unset. `engines`
@@ -185,8 +222,12 @@ Its sections:
   result was seen at (several, set off by `;`, when more than one search
   returned it). In "Found, not read" a line ends with the reason, such as
   `— skipped, domain limit: domain limit (4) reached`, `— skipped,
-  budget`, `— failed: status 404` or `— refused: not a public address
-  (10.0.0.1)`.
+  budget: the page limit` (or the time, model request or search limit),
+  `— not read: the run ended` (stopped, saturated or a model error first),
+  `— failed: status 404` or `— refused: not a public address
+  (10.0.0.1)`. A reason that says "refused" itself, such as a redirect
+  a deny rule stopped, stands alone: `— the redirect to … was not
+  followed: refused by a deny rule (…)`.
 
 Harness checks the citations. Every `[n]` must be a source that was
 read and has a kept claim, and every quote must be in that page's text,
@@ -201,8 +242,13 @@ If the write request fails, is stopped or returns something that is not
 JSON, harness writes the report itself: the Answer says no answer was
 written and why, Disagreements says "Not assessed.", and the kept claims
 are listed by sub-question with their citations. If no claim was kept
-there is no write request, and the Answer says no page read held a claim
-on the question.
+there is no write request, and the Answer says why: `No page was read.`,
+`No claim was taken from the pages read: the model requests for them
+failed.`, or `No page read held a claim on this question.`
+
+If the report file cannot be written, the report is not lost: in chat it
+follows the summary whole, after "The report could not be written to
+documents/research (REASON); here it is:"; the CLI prints it on stdout.
 
 Chat gets a short summary: the answer's first paragraph, the counts, why
 the run ended and the report's path.
@@ -218,14 +264,21 @@ written from what was kept; it says `Stopped by you`. The write request
 may take up to two minutes after a stop or the time limit. A second
 `/stop` while the report is being written, or harness quitting, cuts
 that write too, and harness writes its own plain report from the claims
-kept (see above). In the CLI the first Ctrl-C is the first stop and a
-second one ends harness. `/reload` waits for a run, as for other
-background work.
+kept (see above). In the CLI the first Ctrl-C is the first stop, the
+second cuts the write as a second `/stop` does, and a third ends
+harness. `/reload` is refused while a research run goes (the run reads
+the settings, keys, rules and MCP servers as they are); `/stop research`
+first.
 
 Each model request of a run (scope, extract, gap, write) is logged as
-its own line with the purpose `research`; so are each search and page
-read. The log holds the question, the addresses and the sizes, not the
-page text.
+its own line with the purpose `research`; so are each search (a Brave
+search with the wording and the result page, never the key; an MCP
+search with the wording) and page read. The log holds the question, the
+addresses and the sizes, not the page text.
+
+An MCP search engine's answer has your stored keys and secrets masked
+out before it is read for addresses, so none reaches a site or the
+model.
 
 ## Limits
 

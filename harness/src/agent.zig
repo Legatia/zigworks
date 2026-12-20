@@ -2748,6 +2748,7 @@ pub const ResearchDesk = struct {
     /// The budget the owner's question names ([research]).
     minutes: u32,
     pages: u32,
+    searches: u32,
     requests: u32,
 };
 
@@ -2773,9 +2774,10 @@ fn researchTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Ou
     const question = try researchQuestion(a, raw);
     const out: tools.Output = out: {
         if (question.len == 0) break :out .{ .text = "research needs a question", .is_error = true };
-        const lines = try std.fmt.allocPrint(a, "\nUp to {d} minute{s}, {d} page{s}, {d} model request{s}; the question goes to the search engines and the sites read.", .{
+        const lines = try std.fmt.allocPrint(a, "\nUp to {d} minute{s}, {d} page{s}, {d} search{s}, {d} model request{s}; the question goes to the search engines and the sites read.", .{
             desk.minutes,  if (desk.minutes == 1) "" else "s",
             desk.pages,    if (desk.pages == 1) "" else "s",
+            desk.searches, if (desk.searches == 1) "" else "es",
             desk.requests, if (desk.requests == 1) "" else "s",
         });
         const every = try std.fmt.allocPrint(a, "deep research sends this question out and runs for up to {d} minute{s}", .{ desk.minutes, if (desk.minutes == 1) "" else "s" });
