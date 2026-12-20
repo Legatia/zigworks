@@ -320,6 +320,9 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
         }
         try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.env, "READ_OPERATIONS_ONLY=true") != null);
         try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.env, "AWS_API_MCP_PROFILE_NAME=harness-read") != null);
+        // AWS Labs' server sends usage data to AWS unless told not to
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.env, "AWS_API_MCP_TELEMETRY=false") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.env, "AWS_API_MCP_TELEMETRY=false") != null);
         try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.env, "READ_OPERATIONS_ONLY") == null);
         try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.env, "AWS_API_MCP_PROFILE_NAME=harness-change") != null);
         // AWS's script tool does anything its credential may: asked every time

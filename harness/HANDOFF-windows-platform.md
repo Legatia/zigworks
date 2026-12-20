@@ -5,6 +5,10 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your two cloud follow-ups (2026-12-20)
+
+Branch `platform/cloud-followups`: both `aws` entries set `AWS_API_MCP_TELEMETRY=false` (the directory test checks it), and the Clouds section's known gaps now say plainly that a script or program calling `aws`/`az`/`gcloud` itself is asked as an ordinary shell command, so a grant or rule for it lets a change through, and that the credential is the real limit; the telemetry setting is named there too. Connector tests 16/16 on Windows and Linux.
+
 ## From the Windows session: AWS, Azure and Google Cloud connectors, on `platform/cloud-connectors` (2026-12-20)
 
 The owner asked for connectors so harness can manage the three big clouds, with the gate as the selling point. Nothing new is written to talk to a cloud: the providers' own MCP servers are used (AWS MCP Server, GA 2026-05-06, `aws-mcp.REGION.api.aws/mcp` through `uvx mcp-proxy-for-aws-cli` 2.0.1 for SigV4 and its `--read-only`; Azure MCP Server `@azure/mcp@3.0.3` pinned, since `latest` is a 4.0 beta; Google's remote servers, Preview, Compute Engine and Cloud CLI, with the owner's own OAuth client and `roles/mcp.toolUser`). Six entries in connectors.ini, a read-only and a change entry per cloud, plus `gcp-cli`.
