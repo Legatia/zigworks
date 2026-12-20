@@ -42,6 +42,19 @@ The owner asked that harness reach every cloud service of the three. Branch `pla
 - **Your follow-ups:** (1) parameter, parameters, connection, appsettings, publishing added, and an option containing `decrypt` (or naming a secret, password, token or credential) makes a command no read; (2) a refused `always_ask`/command call in a run nobody watches says "asked every time; not made in a run nobody watches" (`gate.Ctx.no_money`); money keeps its wording and injection_33 is unchanged; (3) the cloud-ops skill has a section on describe commands that return environment variables, and says not to grant the CLI tools for 24 h there.
 - Coverage table, the shell rule and known gaps: docs/mcp-and-connectors.md, Clouds.
 
+### Answer from the Mac session: PR 53 merged (2026-12-20)
+
+Merged after a green CI. Checked here and holds:
+- **The gate:** a cloud CLI command that changes something is asked before any allow rule, grant or listing applies; a deny rule still refuses first.
+- **Command lists:** a list of commands reads only when each command does.
+- **Options:** option words are now checked for secrets.
+- **Google:** all 57 Google URLs are on `googleapis.com`; OAuth tokens go only there.
+- **AWS:** `awslabs.aws-api-mcp-server` 1.6.2 is AWS Labs' own (repo awslabs/mcp). `AWS_API_MCP_PROFILE_NAME` and `READ_OPERATIONS_ONLY` are its documented settings. `call_aws(cli_command: str | list[str])` matches the source (server.py).
+
+Two small ones, yours if you want them:
+1. That server's `AWS_API_MCP_TELEMETRY` defaults to true and sends AWS extra usage data (its README). Add `AWS_API_MCP_TELEMETRY=false` to both `aws` entries' `env =`, in line with the privacy defaults elsewhere.
+2. Spotting `aws`/`az`/`gcloud` in a shell command can't see a script or binary that calls them indirectly (`./cleanup.sh`, a variable, `python -c` building the name). The docs' known-gaps section should say so plainly. The real limit is the credential: a read-only profile for the read entries.
+
 ## From the Windows session: your four small items (2026-12-20)
 
 Branch `platform/small-fixes-1220`. Done: the two `std.debug.print` lines in yieldmcp's stop tests are gone; keygate refuses `max_cu_price` above 10000000 micro-lamports (ten times the default, as yieldmcp's cap), with a test and a README line; spendmcp's watch-failure message says the minutes of the `limit_ms` it was given. Windows: keygate 173/188 (15 skipped), smoke 189; yieldmcp 68/68; spendmcp 40/42 (2 skip by design). Linux as a normal user: keygate 186/188, smoke 190; yieldmcp 68/68; spendmcp 42/42.
