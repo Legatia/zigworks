@@ -425,7 +425,11 @@ What it does:
    why. Core dumps are off while keygate holds the card. The profile is
    deleted when the window
    closes; if keygate is killed first, the next checkout deletes it (its
-   path is noted in `checkout-profile-path` beside the log). It sets the
+   path is noted in `checkout-profile-path` beside the log). On Linux and
+   macOS, SIGTERM, SIGINT or SIGHUP while the window is open closes it
+   (Chrome is in a process group of its own, which a signal to keygate's
+   doesn't reach): the profile is deleted and the outcome logged as
+   `closed`, saying keygate was told to end. It sets the
    shop's cookies in the window's context.
 3. Logs `opened` once Chrome has started. Every opened checkout counts
    toward `per_month`, whatever its outcome: you may press Pay and close
