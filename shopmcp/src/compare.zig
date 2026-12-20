@@ -103,6 +103,9 @@ pub const Result = struct {
     work: u64 = 0,
     /// Pairs of needs whose offers can clash (pins, linked facts).
     pairs: usize = 0,
+    /// No set was found whose parts fit together (every set tried, or,
+    /// above the cap, the next-best offers tried need by need).
+    none_fit: bool = false,
     /// Combinations left out because their parts don't fit together.
     unfit: u64,
     cheapest: ?Basket,
@@ -218,6 +221,8 @@ fn offerCost(p: *const project.Project, in: Input, o: *const project.Offer) u64 
 /// line's money in the project's currency, its seller (as a number), its
 /// delivery and its draw for the power budget.
 const Cand = struct {
+    /// The offer alone for its need, as delivered (`offerCost`).
+    cost: u64,
     goods: u64,
     vat: u64,
     ship: u64,
@@ -243,9 +248,19 @@ const Fits = struct {
     /// [need to buy][candidate]: fails with what the household has.
     single: []const []const bool,
     pairs: []const PairFail,
+    /// [j * n + i] for j < i: where needs j and i are in `pairs`.
+    pair_at: []const ?u32,
+    n: usize,
     budget: ?f64,
     /// The draw of what the household has, summed in the set's order.
     fixed_power: f64,
+
+    /// Whether offer kj of need j and offer ki of need i (j < i) clash.
+    fn pairFails(f: *const Fits, j: usize, kj: usize, i: usize, ki: usize) bool {
+        const at = f.pair_at[j * f.n + i] orelse return false;
+        const pf = f.pairs[at];
+        return pf.fails[kj * pf.cols + ki];
+    }
 
     /// Whether the set `idx` (a candidate a need to buy) fails: exactly
     /// when fit.set on it (with what the household has) has a failed check.
@@ -326,6 +341,8 @@ fn fitsOf(a: Allocator, p: *const project.Project, sp: Split) !Fits {
         }
     };
     var pairs: std.ArrayList(PairFail) = .empty;
+    const pair_at = try a.alloc(?u32, n * n);
+    @memset(pair_at, null);
     for (0..n) |i| for (i + 1..n) |j| {
         const ci = sp.cands[i];
         const cj = sp.cands[j];
@@ -345,9 +362,10 @@ fn fitsOf(a: Allocator, p: *const project.Project, sp: Split) !Fits {
             a.free(fails);
             continue;
         }
+        pair_at[i * n + j] = @intCast(pairs.items.len);
         try pairs.append(a, .{ .i = i, .j = j, .cols = cj.len, .fails = fails });
     };
-    return .{ .base_fail = base_fail, .single = single, .pairs = pairs.items, .budget = p.power_budget_w, .fixed_power = fixed_power };
+    return .{ .base_fail = base_fail, .single = single, .pairs = pairs.items, .pair_at = pair_at, .n = n, .budget = p.power_budget_w, .fixed_power = fixed_power };
 }
 
 fn candsOf(a: Allocator, p: *const project.Project, in: Input, sp: Split) !struct { cands: []const []const Cand, sellers: usize } {
@@ -364,6 +382,7 @@ fn candsOf(a: Allocator, p: *const project.Project, in: Input, sp: Split) !struc
                 break :blk @intCast(domains.items.len - 1);
             };
             out[i][k] = .{
+                .cost = offerCost(p, in, o),
                 .goods = goods,
                 .vat = if (addsVat(p, o)) money.percentOf(goods, import_vat_percent) else 0,
                 .ship = toProject(p, in.rates, o.shipping, o.currency),
@@ -474,6 +493,101 @@ const Scorer = struct {
     }
 };
 
+/// Above the cap, at most this many offers are tried for each kind of
+/// basket when picking need by need meets parts that don't fit together.
+pub const max_tries: usize = 100_000;
+
+/// Picks one kind of basket need by need, in the needs' order: for each
+/// need its best offer by the kind's measure that fits with the offers
+/// picked so far (pins, power, links); when none does, the next-best
+/// offers of the needs before it, up to `max_tries` offers in all.
+const Picker = struct {
+    fits: *const Fits,
+    cands: []const []const Cand,
+    /// [need]: candidate positions by cost; by delivery, then cost; and by
+    /// how many needs their seller can supply, then cost.
+    by_cost: []const []const usize,
+    by_days: []const []const usize,
+    by_reach: []const []const usize,
+    kind: usize,
+    idx: []usize,
+    /// [seller]: offers of the set so far from it.
+    used: []u32,
+    tries: usize = 0,
+
+    fn go(pk: *Picker, i: usize, power: f64) bool {
+        if (i == pk.cands.len) return true;
+        return switch (pk.kind) {
+            0 => pk.each(i, power, pk.by_cost[i], .all),
+            1 => pk.each(i, power, pk.by_days[i], .all),
+            // a seller already in the set adds none: those first, the
+            // cheapest first; then the seller that can supply most needs
+            else => pk.each(i, power, pk.by_cost[i], .used) or pk.each(i, power, pk.by_reach[i], .unused),
+        };
+    }
+
+    fn each(pk: *Picker, i: usize, power: f64, order: []const usize, which: enum { all, used, unused }) bool {
+        for (order) |k| {
+            const c = pk.cands[i][k];
+            switch (which) {
+                .all => {},
+                .used => if (pk.used[c.seller] == 0) continue,
+                .unused => if (pk.used[c.seller] > 0) continue,
+            }
+            if (pk.tries >= max_tries) return false;
+            pk.tries += 1;
+            if (pk.fits.single[i][k]) continue;
+            const clash = for (0..i) |j| {
+                if (pk.fits.pairFails(j, pk.idx[j], i, k)) break true;
+            } else false;
+            if (clash) continue;
+            var pw = power;
+            if (c.power) |w| pw += w;
+            if (pk.fits.budget) |b| if (pw > b) continue;
+            pk.idx[i] = k;
+            pk.used[c.seller] += 1;
+            if (pk.go(i + 1, pw)) return true;
+            pk.used[c.seller] -= 1;
+        }
+        return false;
+    }
+};
+
+/// Each need's candidate positions sorted by `lessThan` (stable: among
+/// equals, the order the offers were recorded in).
+fn ordered(a: Allocator, cands: []const []const Cand, ctx: anytype, comptime lessThan: fn (@TypeOf(ctx), Cand, Cand) bool) ![]const []const usize {
+    const out = try a.alloc([]usize, cands.len);
+    for (cands, 0..) |list, i| {
+        out[i] = try a.alloc(usize, list.len);
+        for (out[i], 0..) |*x, k| x.* = k;
+        const Ctx = struct {
+            list: []const Cand,
+            ctx: @TypeOf(ctx),
+            fn lt(c: @This(), x: usize, y: usize) bool {
+                return lessThan(c.ctx, c.list[x], c.list[y]);
+            }
+        };
+        std.sort.block(usize, out[i], Ctx{ .list = list, .ctx = ctx }, Ctx.lt);
+    }
+    return out;
+}
+
+fn cheaper(_: void, x: Cand, y: Cand) bool {
+    return x.cost < y.cost;
+}
+
+fn sooner(_: void, x: Cand, y: Cand) bool {
+    const xd = x.days_max orelse std.math.maxInt(u16);
+    const yd = y.days_max orelse std.math.maxInt(u16);
+    if (xd != yd) return xd < yd;
+    return x.cost < y.cost;
+}
+
+fn reaches(reach: []const u32, x: Cand, y: Cand) bool {
+    if (reach[x.seller] != reach[y.seller]) return reach[x.seller] > reach[y.seller];
+    return x.cost < y.cost;
+}
+
 /// The work of trying every set one by one: each set costs its needs
 /// (money, delivery, power) and the pairs of needs whose offers can clash.
 pub fn workOf(combinations: u64, needs: usize, pairs: usize) u64 {
@@ -508,14 +622,14 @@ pub fn run(a: Allocator, p: *const project.Project, in: Input) Error!Result {
     res.combinations = total;
 
     const pick = try a.alloc(*const project.Offer, sp.buy.len);
+    const fits = try fitsOf(a, p, sp);
+    const cs = try candsOf(a, p, in, sp);
+    const idx = try a.alloc(usize, sp.buy.len);
     if (!res.overflow and total <= in.cap) {
-        const fits = try fitsOf(a, p, sp);
         res.work = workOf(total, sp.buy.len, fits.pairs.len);
         res.pairs = fits.pairs.len;
         if (res.work <= in.work_cap) {
-            const cs = try candsOf(a, p, in, sp);
             var scorer = try Scorer.init(a, cs.sellers, sp.buy.len);
-            const idx = try a.alloc(usize, sp.buy.len);
             @memset(idx, 0);
             var best: [3]?Score = .{ null, null, null };
             var combo: u64 = 0;
@@ -557,50 +671,51 @@ pub fn run(a: Allocator, p: *const project.Project, in: Input) Error!Result {
             res.cheapest = built[0];
             res.fastest = built[1];
             res.fewest = built[2];
+            res.none_fit = res.cheapest == null;
             return res;
         }
     }
     res.capped = true;
-    // need by need: the cheapest offer, the fastest, and the seller with most needs
+    // need by need: the cheapest offer, the fastest, and the fewest sellers
+    // (how many needs a seller can supply: one set of sellers for all)
+    const reach = try a.alloc(u32, cs.sellers);
+    @memset(reach, 0);
+    const seen = try a.alloc(bool, cs.sellers);
+    for (cs.cands) |list| {
+        @memset(seen, false);
+        for (list) |c| if (!seen[c.seller]) {
+            seen[c.seller] = true;
+            reach[c.seller] += 1;
+        };
+    }
+    var pk: Picker = .{
+        .fits = &fits,
+        .cands = cs.cands,
+        .by_cost = try ordered(a, cs.cands, {}, cheaper),
+        .by_days = try ordered(a, cs.cands, {}, sooner),
+        .by_reach = try ordered(a, cs.cands, @as([]const u32, reach), reaches),
+        .kind = 0,
+        .idx = idx,
+        .used = try a.alloc(u32, cs.sellers),
+    };
     for (0..3) |kind| {
-        var sellers_used: std.ArrayList([]const u8) = .empty;
-        for (cands, 0..) |c, i| {
-            var best = c[0];
-            for (c[1..]) |o| {
-                if (better(kind, p, in, o, best, sellers_used.items)) best = o;
-            }
-            pick[i] = best;
-            try sellers_used.append(a, best.domain);
+        pk.kind = kind;
+        pk.tries = 0;
+        @memset(pk.used, 0);
+        if (fits.base_fail or !pk.go(0, fits.fixed_power)) continue;
+        // a set's number: its place among all sets, or the kind when there
+        // are too many to number (the same set from two kinds ties on all
+        // else, and the first kind's is kept for every kind)
+        var combo: u64 = 0;
+        for (idx, 0..) |k, i| {
+            pick[i] = cands[i][k];
+            if (!res.overflow) combo = combo * cands[i].len + k;
         }
-        if (try basket(a, p, in, pick, @as(u64, kind))) |bk| consider(&res, bk) else res.unfit += 1;
+        if (res.overflow) combo = kind;
+        if (try basket(a, p, in, pick, combo)) |bk| consider(&res, bk);
     }
+    res.none_fit = res.cheapest == null;
     return res;
-}
-
-/// For a capped search: whether `o` is a better pick than `cur` for kind 0
-/// (cheapest), 1 (fastest) or 2 (fewest sellers: one already used).
-fn better(kind: usize, p: *const project.Project, in: Input, o: *const project.Offer, cur: *const project.Offer, used: []const []const u8) bool {
-    const oc = offerCost(p, in, o);
-    const cc = offerCost(p, in, cur);
-    switch (kind) {
-        1 => {
-            const od = o.days_max orelse std.math.maxInt(u16);
-            const cd = cur.days_max orelse std.math.maxInt(u16);
-            if (od != cd) return od < cd;
-        },
-        2 => {
-            const ou = inList(used, o.domain);
-            const cu = inList(used, cur.domain);
-            if (ou != cu) return ou;
-        },
-        else => {},
-    }
-    return oc < cc;
-}
-
-fn inList(list: []const []const u8, s: []const u8) bool {
-    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
-    return false;
 }
 
 /// The basket of `pick` (one offer a need, in the order of the needs), or
@@ -1208,4 +1323,55 @@ test "audit_the_cap_counts_the_work_of_each_set_its_needs_and_the_pairs_that_can
     const capped = try run(fx.a(), &fx.p, .{ .work_cap = 26 });
     try t.expect(capped.capped and !capped.overflow);
     try t.expectEqual(@as(u64, 9), capped.combinations);
+}
+
+test "audit_above_the_cap_a_picked_set_that_does_not_fit_tries_the_next_best_offers" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan("{\"name\":\"p\",\"purpose\":\"x\",\"limits\":{\"power_budget_w\":5},\"needs\":[{\"id\":\"a\",\"what\":\"A\"},{\"id\":\"b\",\"what\":\"B\"},{\"id\":\"c\",\"what\":\"C\"}]}");
+    // the cheapest of a and of b both use GPIO4; the cheapest c draws more than the budget leaves
+    try fx.offer("{\"need\":\"a\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"a0\",\"url\":\"https://s.example/a0\",\"price\":\"10\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"pins\":[\"GPIO4\"],\"power_w\":2}}");
+    try fx.offer("{\"need\":\"a\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"a1\",\"url\":\"https://s.example/a1\",\"price\":\"30\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"pins\":[\"GPIO5\"],\"power_w\":2}}");
+    try fx.offer("{\"need\":\"b\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"b0\",\"url\":\"https://s.example/b0\",\"price\":\"10\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"pins\":[\"GPIO4\"],\"power_w\":1}}");
+    try fx.offer("{\"need\":\"b\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"b1\",\"url\":\"https://s.example/b1\",\"price\":\"12\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"pins\":[\"GPIO6\"],\"power_w\":1}}");
+    try fx.offer("{\"need\":\"c\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"c0\",\"url\":\"https://s.example/c0\",\"price\":\"5\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"power_w\":3}}");
+    try fx.offer("{\"need\":\"c\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"c1\",\"url\":\"https://s.example/c1\",\"price\":\"6\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"power_w\":1}}");
+    const full = try run(fx.a(), &fx.p, .{});
+    const capped = try run(fx.a(), &fx.p, .{ .cap = 0 });
+    try t.expect(capped.capped);
+    // a0, then b1 (b0 shares GPIO4), then c1 (c0 would draw 6 W of 5): the full search's cheapest too
+    const b = capped.cheapest orelse return error.TestExpectedBasket;
+    try t.expectEqualStrings("o1,o4,o6", try ids(fx.a(), b));
+    try t.expectEqual(full.cheapest.?.total, b.total);
+    try t.expect(fit.worst(b.checks) != .fail);
+    try t.expectEqual(@as(u64, 0), capped.unfit);
+
+    // nothing fits at all: no basket, and the result says so
+    var fy: Fx = .{ .arena = .init(t.allocator) };
+    defer fy.arena.deinit();
+    try fy.plan("{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"A\"},{\"id\":\"b\",\"what\":\"B\"}]}");
+    for ([_][]const u8{ "a", "a", "b", "b" }) |n| try fy.offer(try std.fmt.allocPrint(fy.a(), "{{\"need\":\"{s}\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"x\",\"url\":\"https://s.example/x\",\"price\":\"10\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{{\"pins\":[\"GPIO4\"]}}}}", .{n}));
+    const none = try run(fy.a(), &fy.p, .{ .cap = 0 });
+    try t.expect(none.capped and none.cheapest == null and none.fastest == null and none.fewest == null);
+    try t.expect(none.none_fit);
+    const none_full = try run(fy.a(), &fy.p, .{});
+    try t.expect(!none_full.capped and none_full.cheapest == null and none_full.none_fit);
+    try t.expectEqual(@as(u64, 4), none_full.unfit);
+}
+
+test "audit_above_the_cap_fewest_sellers_prefers_the_shop_that_covers_most_needs" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan("{\"name\":\"p\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"A\"},{\"id\":\"b\",\"what\":\"B\"},{\"id\":\"c\",\"what\":\"C\"}]}");
+    // X sells only a, and is cheapest for it; Y sells all three
+    try fx.offer("{\"need\":\"a\",\"seller\":\"X\",\"domain\":\"x.example\",\"title\":\"a\",\"url\":\"https://x.example/a\",\"price\":\"5\",\"currency\":\"PLN\",\"ships_from\":\"PL\"}");
+    for ([_][]const u8{ "a", "b", "c" }) |n| try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"{s}\",\"seller\":\"Y\",\"domain\":\"y.example\",\"title\":\"{s}\",\"url\":\"https://y.example/{s}\",\"price\":\"9\",\"currency\":\"PLN\",\"ships_from\":\"PL\"}}", .{ n, n, n }));
+    // Z sells b and c, cheaper than Y
+    for ([_][]const u8{ "b", "c" }) |n| try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"{s}\",\"seller\":\"Z\",\"domain\":\"z.example\",\"title\":\"{s}\",\"url\":\"https://z.example/{s}\",\"price\":\"7\",\"currency\":\"PLN\",\"ships_from\":\"PL\"}}", .{ n, n, n }));
+    const full = try run(fx.a(), &fx.p, .{});
+    try t.expectEqual(@as(usize, 1), full.fewest.?.sellers.len);
+    const capped = try run(fx.a(), &fx.p, .{ .cap = 0 });
+    try t.expect(capped.capped);
+    try t.expectEqual(@as(usize, 1), capped.fewest.?.sellers.len);
+    try t.expectEqualStrings("y.example", capped.fewest.?.sellers[0].domain);
 }

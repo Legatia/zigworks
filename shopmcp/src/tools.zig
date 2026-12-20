@@ -700,6 +700,12 @@ fn compareTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
     if (r.missing.len > 0) {
         try s.objectField("note");
         try s.write("No basket: some needs have no offer that is in stock and fits. Find more offers, or change what those needs require.");
+    } else if (r.none_fit and r.capped) {
+        try s.objectField("note");
+        try s.write(try std.fmt.allocPrint(a, "No basket: picking need by need found no set whose parts fit together (pins used twice, the power budget, or linked facts that differ), after trying up to {d} offers for each kind of basket. shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", .{compare.max_tries}));
+    } else if (r.none_fit) {
+        try s.objectField("note");
+        try s.write(try std.fmt.allocPrint(a, "No basket: none of the {d} sets has parts that fit together (pins used twice, the power budget, or linked facts that differ). shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", .{r.combinations}));
     } else {
         try s.objectField("note");
         try s.write("Totals are as delivered: goods, import VAT where added, shipping once a seller. Customs duty is only flagged; the totals leave it out. Prices, stock and delivery are what the shops' pages said when they were recorded: check them again before buying. Nothing is bought here.");
@@ -951,4 +957,34 @@ test "audit_two_writers_at_once_both_land" {
         else => return error.TestUnexpectedResult,
     };
     try t.expectEqual(@as(usize, 30), p.offers.len);
+}
+
+test "audit_compare_says_plainly_when_no_set_fits" {
+    var fx: Fx = .{ .tmp = undefined, .arena = undefined };
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // six needs of seven offers: 117649 sets, over the cap; the first two needs' offers all use GPIO4
+    var plan: std.ArrayList(u8) = .empty;
+    try plan.appendSlice(a, "{\"name\":\"clash\",\"purpose\":\"x\",\"needs\":[");
+    for (0..6) |i| try plan.print(a, "{s}{{\"id\":\"n{d}\",\"what\":\"x\"}}", .{ if (i > 0) "," else "", i });
+    try plan.appendSlice(a, "]}");
+    try t.expect(!(try fx.run("shop_project_save", plan.items)).is_error);
+    for (0..6) |i| for (0..7) |k| {
+        const r = try fx.run("shop_offer_add", try std.fmt.allocPrint(a, "{{\"project\":\"clash\",\"need\":\"n{d}\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"x\",\"url\":\"https://s.example/{d}/{d}\",\"price\":\"{d}\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{{\"pins\":[\"{s}\"]}}}}", .{ i, i, k, 10 + k, if (i < 2) "GPIO4" else try std.fmt.allocPrint(a, "P{d}{d}", .{ i, k }) }));
+        try t.expect(!r.is_error);
+    };
+    var r = try fx.run("shop_compare", "{\"project\":\"clash\"}");
+    try t.expect(!r.is_error);
+    var v = jv.parse(a, r.text).?;
+    try t.expect(jv.get(v, "capped") != null);
+    try t.expectEqual(@as(usize, 0), jv.arr(jv.get(v, "baskets")).?.len);
+    try t.expect(std.mem.startsWith(u8, jv.str(jv.get(v, "note")).?, "No basket: picking need by need found no set whose parts fit together"));
+    // under the cap: every set tried, none fits
+    try t.expect(!(try fx.run("shop_project_save", "{\"name\":\"small\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"x\"},{\"id\":\"b\",\"what\":\"x\"}]}")).is_error);
+    for ([_][]const u8{ "a", "b" }) |n| _ = try fx.run("shop_offer_add", try std.fmt.allocPrint(a, "{{\"project\":\"small\",\"need\":\"{s}\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"x\",\"url\":\"https://s.example/{s}\",\"price\":\"10\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{{\"pins\":[\"GPIO4\"]}}}}", .{ n, n }));
+    r = try fx.run("shop_compare", "{\"project\":\"small\"}");
+    v = jv.parse(a, r.text).?;
+    try t.expectEqual(@as(usize, 0), jv.arr(jv.get(v, "baskets")).?.len);
+    try t.expectEqualStrings("No basket: none of the 1 sets has parts that fit together (pins used twice, the power budget, or linked facts that differ). shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", jv.str(jv.get(v, "note")).?);
 }
