@@ -1375,3 +1375,23 @@ test "audit_above_the_cap_fewest_sellers_prefers_the_shop_that_covers_most_needs
     try t.expectEqual(@as(usize, 1), capped.fewest.?.sellers.len);
     try t.expectEqualStrings("y.example", capped.fewest.?.sellers[0].domain);
 }
+
+test "audit_rates_are_asked_only_for_offers_that_are_priced" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan(
+        \\{"name":"p","purpose":"x","needs":[{"id":"hat","what":"HAT","requires":{"band":"868"}},{"id":"pi","what":"Pi"}],"have":[{"what":"Pi 4","need":"pi"}]}
+    );
+    try fx.offer("{\"need\":\"hat\",\"seller\":\"A\",\"domain\":\"a.example\",\"title\":\"HAT\",\"url\":\"https://a.example/h\",\"price\":\"100\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{\"band\":\"868\"}}");
+    // out of stock, failing what the need requires, and for a need the household covers: never priced
+    try fx.offer("{\"need\":\"hat\",\"seller\":\"B\",\"domain\":\"b.example\",\"title\":\"HAT\",\"url\":\"https://b.example/h\",\"price\":\"20\",\"currency\":\"USD\",\"ships_from\":\"US\",\"in_stock\":false,\"spec\":{\"band\":\"868\"}}");
+    try fx.offer("{\"need\":\"hat\",\"seller\":\"C\",\"domain\":\"c.example\",\"title\":\"HAT\",\"url\":\"https://c.example/h\",\"price\":\"20\",\"currency\":\"GBP\",\"ships_from\":\"GB\",\"spec\":{\"band\":\"915\"}}");
+    try fx.offer("{\"need\":\"pi\",\"seller\":\"D\",\"domain\":\"d.example\",\"title\":\"Pi\",\"url\":\"https://d.example/p\",\"price\":\"50\",\"currency\":\"EUR\",\"ships_from\":\"DE\"}");
+    try t.expectEqual(@as(usize, 0), (try missingRates(fx.a(), &fx.p, &.{})).len);
+    const r = try run(fx.a(), &fx.p, .{});
+    try t.expectEqual(@as(u64, 10000), r.cheapest.?.total);
+    // a candidate in another currency still needs its rate
+    try fx.offer("{\"need\":\"hat\",\"seller\":\"E\",\"domain\":\"e.example\",\"title\":\"HAT\",\"url\":\"https://e.example/h\",\"price\":\"20\",\"currency\":\"CHF\",\"ships_from\":\"CH\",\"spec\":{\"band\":\"868\"}}");
+    try t.expectEqualStrings("CHF", &(try missingRates(fx.a(), &fx.p, &.{}))[0]);
+    try t.expectError(error.MissingRate, run(fx.a(), &fx.p, .{}));
+}
