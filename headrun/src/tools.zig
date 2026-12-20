@@ -3,7 +3,6 @@
 //! child process (JSON-RPC lines on its stdin and stdout), and `Scripted`
 //! answers from a list, for the tests of the code that uses a `Server`.
 const std = @import("std");
-const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const jv = @import("jv.zig");
@@ -69,8 +68,16 @@ pub const Mcp = struct {
     io: Io,
     gpa: Allocator,
     child: std.process.Child,
+    stdin: ?Io.File,
+    stdout: Io.File,
+    /// A thread reads the server's output into `buf`, so that waiting for a
+    /// reply can end at a deadline on every OS. `buf` is guarded by `mu`.
+    reader: ?std.Thread = null,
+    mu: Io.Mutex = .init,
     /// Bytes read from the server and not yet taken as lines.
     buf: std.ArrayList(u8) = .empty,
+    /// The output ended (or overflowed): no more bytes come.
+    eof: std.atomic.Value(bool) = .init(false),
     next_id: u64 = 1,
     /// A timeout or a broken pipe was seen: nothing more is sent.
     dead: bool = false,
@@ -90,7 +97,7 @@ pub const Mcp = struct {
     fn send(m: *Mcp, scratch: Allocator, line: []const u8) CallError!void {
         if (m.dead) return error.NotSent;
         const out = try std.mem.concat(scratch, u8, &.{ line, "\n" });
-        const f = m.child.stdin orelse {
+        const f = m.stdin orelse {
             m.dead = true;
             return error.NotSent;
         };
@@ -100,23 +107,36 @@ pub const Mcp = struct {
         };
     }
 
-    /// One line from the server (without its newline), in `scratch`.
-    fn readLine(m: *Mcp, scratch: Allocator, deadline: i128) CallError![]const u8 {
-        const f = m.child.stdout orelse return error.Transport;
+    fn readerMain(m: *Mcp) void {
+        defer m.eof.store(true, .release);
         var chunk: [65536]u8 = undefined;
         while (true) {
-            if (std.mem.indexOfScalar(u8, m.buf.items, '\n')) |nl| {
-                const line = try scratch.dupe(u8, m.buf.items[0..nl]);
-                m.buf.replaceRange(m.gpa, 0, nl + 1, &.{}) catch unreachable;
-                return line;
+            const got = m.stdout.readStreaming(m.io, &.{&chunk}) catch return;
+            if (got == 0) return;
+            m.mu.lockUncancelable(m.io);
+            defer m.mu.unlock(m.io);
+            if (m.buf.items.len + got > max_line) return;
+            m.buf.appendSlice(m.gpa, chunk[0..got]) catch return;
+        }
+    }
+
+    /// One line from the server (without its newline), in `scratch`.
+    fn readLine(m: *Mcp, scratch: Allocator, deadline: i128) CallError![]const u8 {
+        while (true) {
+            // read `eof` before the buffer: what came before it is then in the buffer
+            const ended = m.eof.load(.acquire);
+            {
+                m.mu.lockUncancelable(m.io);
+                defer m.mu.unlock(m.io);
+                if (std.mem.indexOfScalar(u8, m.buf.items, '\n')) |nl| {
+                    const line = try scratch.dupe(u8, m.buf.items[0..nl]);
+                    m.buf.replaceRange(m.gpa, 0, nl + 1, &.{}) catch unreachable;
+                    return line;
+                }
             }
-            if (m.buf.items.len > max_line) return error.Transport;
-            const left_ns = deadline - m.now();
-            if (left_ns <= 0) return error.Timeout;
-            if (!readableWithin(f, @intCast(@min(@divTrunc(left_ns, std.time.ns_per_ms) + 1, 1 << 30)))) continue;
-            const got = f.readStreaming(m.io, &.{&chunk}) catch return error.Transport;
-            if (got == 0) return error.Transport;
-            try m.buf.appendSlice(m.gpa, chunk[0..got]);
+            if (ended) return error.Transport;
+            if (m.now() >= deadline) return error.Timeout;
+            m.io.sleep(.fromMilliseconds(2), .awake) catch {};
         }
     }
 
@@ -181,7 +201,13 @@ pub const Mcp = struct {
         var scratch_state: std.heap.ArenaAllocator = .init(m.gpa);
         defer scratch_state.deinit();
         const scratch = scratch_state.allocator();
-        const args = if (std.mem.trim(u8, args_json, " \t\r\n").len == 0) "{}" else args_json;
+        // compact, on one line: the framing is the line
+        const args = blk: {
+            if (std.mem.trim(u8, args_json, " \t\r\n").len == 0) break :blk "{}";
+            const v = jv.parse(scratch, args_json) orelse return error.NotSent;
+            if (v != .object) return error.NotSent;
+            break :blk try std.json.Stringify.valueAlloc(scratch, v, .{});
+        };
         const params = try std.fmt.allocPrint(scratch, "{{\"name\":{f},\"arguments\":{s}}}", .{ std.json.fmt(name, .{}), args });
         const reply = try m.request(scratch, "tools/call", params, timeout_ms);
         const res = switch (reply) {
@@ -216,7 +242,14 @@ pub const Mcp = struct {
 
     fn closeImpl(ctx: *anyopaque) void {
         const m: *Mcp = @ptrCast(@alignCast(ctx));
+        // the files are ours: `kill` must not close them under the reader
+        m.child.stdin = null;
+        m.child.stdout = null;
         m.child.kill(m.io);
+        if (m.stdin) |f| f.close(m.io);
+        m.stdin = null;
+        if (m.reader) |th| th.join();
+        m.stdout.close(m.io);
         m.buf.deinit(m.gpa);
         m.gpa.destroy(m);
     }
@@ -228,8 +261,8 @@ pub const Mcp = struct {
 
 /// Starts the server `argv_line` names (split on spaces; `"` quotes a part
 /// that holds spaces) and does the MCP handshake. Error when it does not
-/// start or does not answer `initialize`.
-pub fn startMcp(io: Io, gpa: Allocator, argv_line: []const u8) !*Mcp {
+/// start or does not answer `initialize`. `env`: its environment (null: ours).
+pub fn startMcp(io: Io, gpa: Allocator, argv_line: []const u8, env: ?*const std.process.Environ.Map) !*Mcp {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const argv = try splitCommand(arena_state.allocator(), argv_line);
@@ -239,10 +272,12 @@ pub fn startMcp(io: Io, gpa: Allocator, argv_line: []const u8) !*Mcp {
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .ignore,
+        .environ_map = env,
     });
     const m = try gpa.create(Mcp);
-    m.* = .{ .io = io, .gpa = gpa, .child = child };
+    m.* = .{ .io = io, .gpa = gpa, .child = child, .stdin = child.stdin, .stdout = child.stdout.? };
     errdefer m.fail();
+    m.reader = try std.Thread.spawn(.{}, Mcp.readerMain, .{m});
     const init_params = "{\"protocolVersion\":\"" ++ protocol_version ++ "\",\"capabilities\":{},\"clientInfo\":{\"name\":\"headrun\",\"version\":\"0\"}}";
     switch (try m.request(arena_state.allocator(), "initialize", init_params, start_timeout_ms)) {
         .result => {},
@@ -273,15 +308,6 @@ pub fn splitCommand(a: Allocator, line: []const u8) ![]const []const u8 {
     }
     if (have) try parts.append(a, try cur.toOwnedSlice(a));
     return parts.toOwnedSlice(a);
-}
-
-/// Whether `f` has bytes to read, or its end closed, within `ms`. Windows: a
-/// read just blocks (no timeout there yet).
-fn readableWithin(f: Io.File, ms: u32) bool {
-    if (builtin.os.tag == .windows) return true;
-    var fds = [_]std.posix.pollfd{.{ .fd = f.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-    const n = std.posix.poll(&fds, @intCast(ms)) catch return true;
-    return n > 0;
 }
 
 // ---- a server that answers from a list ----
@@ -361,21 +387,33 @@ pub const Scripted = struct {
 
 const t = std.testing;
 
-fn pythonOnPath() !void {
-    var child = std.process.spawn(t.io, .{ .argv = &.{ "python3", "-I", "-c", "pass" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return error.SkipZigTest;
-    _ = child.wait(t.io) catch return error.SkipZigTest;
+/// The first of python3 and python that runs (Windows has the second).
+fn pythonName() ![]const u8 {
+    for ([_][]const u8{ "python3", "python" }) |name| {
+        var child = std.process.spawn(t.io, .{ .argv = &.{ name, "-I", "-c", "pass" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch continue;
+        _ = child.wait(t.io) catch continue;
+        return name;
+    }
+    return error.SkipZigTest;
 }
 
-fn standin(a: std.mem.Allocator, env: []const u8) ![]const u8 {
-    try pythonOnPath();
+fn standin(a: std.mem.Allocator, env: ?*const std.process.Environ.Map) !*Mcp {
     const path = @import("test_options").standin_desk;
-    return std.fmt.allocPrint(a, "env {s} python3 -I \"{s}\"", .{ env, path });
+    const line = try std.fmt.allocPrint(a, "{s} -I \"{s}\"", .{ try pythonName(), path });
+    return startMcp(t.io, t.allocator, line, env);
+}
+
+/// Our environment with `key` set.
+fn envWith(a: std.mem.Allocator, key: []const u8, value: []const u8) !std.process.Environ.Map {
+    var map = try std.testing.environ.createMap(a);
+    try map.put(key, value);
+    return map;
 }
 
 test "tools_are_listed_with_reads_marked" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const m = try startMcp(t.io, t.allocator, try standin(arena.allocator(), "X=1"));
+    const m = try standin(arena.allocator(), null);
     var s = m.server();
     defer s.close();
     const tools = try s.list(arena.allocator(), 5000);
@@ -394,7 +432,7 @@ test "tools_are_listed_with_reads_marked" {
 test "a_call_returns_text_and_a_picture" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const m = try startMcp(t.io, t.allocator, try standin(arena.allocator(), "X=1"));
+    const m = try standin(arena.allocator(), null);
     var s = m.server();
     defer s.close();
     const r = try s.call(arena.allocator(), "desk_look", "{\"desk\":\"d\"}", 5000);
@@ -407,7 +445,7 @@ test "a_call_returns_text_and_a_picture" {
 test "a_stale_frame_comes_back_as_an_error_not_a_crash" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const m = try startMcp(t.io, t.allocator, try standin(arena.allocator(), "X=1"));
+    const m = try standin(arena.allocator(), null);
     var s = m.server();
     defer s.close();
     const a = arena.allocator();
@@ -423,7 +461,8 @@ test "a_stale_frame_comes_back_as_an_error_not_a_crash" {
 test "a_server_that_dies_after_the_request_is_a_transport_error" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const m = try startMcp(t.io, t.allocator, try standin(arena.allocator(), "STANDIN_DESK_DIE_ON=desk_click"));
+    var env = try envWith(arena.allocator(), "STANDIN_DESK_DIE_ON", "desk_click");
+    const m = try standin(arena.allocator(), &env);
     var s = m.server();
     defer s.close();
     const a = arena.allocator();
@@ -435,17 +474,43 @@ test "a_server_that_dies_after_the_request_is_a_transport_error" {
 test "a_reply_that_does_not_come_is_a_timeout" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const m = try startMcp(t.io, t.allocator, try standin(arena.allocator(), "STANDIN_DESK_SLOW_WAIT_S=5"));
+    var env = try envWith(arena.allocator(), "STANDIN_DESK_SLOW_WAIT_S", "5");
+    const m = try standin(arena.allocator(), &env);
     var s = m.server();
     defer s.close();
     try t.expectError(error.Timeout, s.call(arena.allocator(), "desk_wait", "{\"desk\":\"d\",\"text\":\"x\"}", 300));
 }
 
+test "pretty_printed_arguments_still_go_out_on_one_line" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const m = try standin(arena.allocator(), null);
+    var s = m.server();
+    defer s.close();
+    const r = try s.call(arena.allocator(), "desk_find", "{\n  \"desk\": \"d\",\n  \"text\": \"a\\nb\"\n}", 5000);
+    try t.expect(!r.is_error);
+    try t.expect(std.mem.startsWith(u8, r.text, "1 match"));
+}
+
+test "arguments_that_are_not_an_object_are_not_sent" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const m = try standin(arena.allocator(), null);
+    var s = m.server();
+    defer s.close();
+    const a = arena.allocator();
+    try t.expectError(error.NotSent, s.call(a, "desk_look", "[1]", 5000));
+    try t.expectError(error.NotSent, s.call(a, "desk_look", "{\"a\":", 5000));
+    // the server was not touched: it still answers
+    try t.expectEqualStrings("frame: F1", (try s.call(a, "desk_look", "{}", 5000)).text);
+}
+
 test "a_command_line_that_does_not_start_is_refused" {
-    try t.expectError(error.FileNotFound, startMcp(t.io, t.allocator, "/nonexistent/headrun-no-such-server --x"));
-    try pythonOnPath();
+    try t.expectError(error.FileNotFound, startMcp(t.io, t.allocator, "/nonexistent/headrun-no-such-server --x", null));
     // starts, but is not an MCP server: it ends at once
-    try t.expect(if (startMcp(t.io, t.allocator, "python3 -I -c pass")) |_| false else |_| true);
+    const line = try std.fmt.allocPrint(t.allocator, "{s} -I -c pass", .{try pythonName()});
+    defer t.allocator.free(line);
+    try t.expect(if (startMcp(t.io, t.allocator, line, null)) |_| false else |_| true);
 }
 
 test "a_scripted_server_answers_in_order_and_records_calls" {
