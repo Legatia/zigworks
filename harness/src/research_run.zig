@@ -61,7 +61,7 @@ pub const Budget = struct {
     }
 };
 
-pub const Stopped = enum { saturated, minutes, pages, requests, by_person, model_error };
+pub const Stopped = enum { saturated, no_results, minutes, pages, requests, by_person, model_error };
 
 pub const Counts = struct { found: u32 = 0, read: u32 = 0, cited: u32 = 0, claims: u32 = 0, cut: u32 = 0, requests: u32 = 0 };
 
@@ -101,7 +101,7 @@ pub fn run(arena: Allocator, question: []const u8, b: Budget, s: Seams) !Outcome
         r.progressMaybe();
         if (r.halted() != .none) break;
         if (r.saturated()) {
-            stopped = .saturated;
+            stopped = if (r.sources.items.len == 0) .no_results else .saturated;
             break;
         }
         if (r.pages_read >= b.pages) {
@@ -179,11 +179,13 @@ const max_gap_wordings = 3;
 const max_notes = 12;
 /// Rounds in a row with fewer than `dry` new claims, for every sub-question.
 const dry_rounds = 2;
-/// The write request may run this long past the time limit: a run that
-/// ran out of time still gets its report.
-const write_grace_s = 180;
-/// The most of the kept claims put in one write request.
-const write_claims_bytes = 200_000;
+/// The write request's time after a stop or the time limit (from when it is
+/// sent), and its least time otherwise: a run that ran out of time still
+/// gets its report, and a stopped one gets it soon.
+const write_grace_s = 120;
+/// The most of the kept claims put in one write request, shared among the
+/// sub-questions (small in tests, to see the sharing).
+const write_claims_bytes: usize = if (@import("builtin").is_test) 1500 else 200_000;
 
 const Sub = struct { q: []const u8, wordings: std.ArrayList([]const u8) = .empty, new: u32 = 0, dry_streak: u32 = 0 };
 const Wording = struct { sub: u32, text: []const u8 };
@@ -191,7 +193,20 @@ const Wording = struct { sub: u32, text: []const u8 };
 const Kept = struct { claim: research.Claim, also: std.ArrayList(u32) = .empty };
 const Extra = struct { seen: std.ArrayList(research.Seen) = .empty, hop: u8 = 0 };
 const Halt = enum(u8) { none, minutes, requests, by_person, model_error };
-const Asked = union(enum) { text: []const u8, halted, failed: []const u8 };
+const Failed = struct {
+    why: []const u8,
+    /// A failure every request would meet (the key, the budget, the
+    /// provider down after the client's retries): the run ends on it.
+    systemic: bool,
+};
+const Asked = union(enum) { text: []const u8, halted, failed: Failed };
+
+fn systemic(e: anyerror) bool {
+    return switch (e) {
+        error.KeyRefused, error.BudgetSpent, error.NoKey, error.NoUrl, error.SpeechOnly, error.RateLimited, error.Upstream, error.ConnectFailed => true,
+        else => false,
+    };
+}
 
 const Job = struct {
     idx: u32,
@@ -201,7 +216,7 @@ const Job = struct {
     fetched: ?Fetched = null,
     text: []const u8 = "",
     reply: ?[]const u8 = null,
-    failed: ?[]const u8 = null,
+    failed: ?Failed = null,
 };
 
 const Worker = struct {
@@ -238,6 +253,10 @@ const Run = struct {
     requests: std.atomic.Value(u32) = .init(0),
     halt: std.atomic.Value(Halt) = .init(.none),
     model_failure: []const u8 = "",
+    /// The write request was cut off by the stop flag.
+    write_stopped: bool = false,
+    /// Claims of each sub-question left out of the write request.
+    left_out: []u32 = &.{},
     pages_read: u32 = 0,
     rounds: u32 = 0,
     gaps: u32 = 0,
@@ -285,12 +304,15 @@ const Run = struct {
     }
 
     /// One model request, counted and checked against the budget, the
-    /// clock and the stop flag first. The write is sent even after a stop
-    /// or the time limit, within `write_grace_s`.
+    /// clock and the stop flag first. A failure only systemic errors turn
+    /// into a halt; others cost the one request. The write is sent even
+    /// after a stop or the time limit, then with `write_grace_s` from now,
+    /// and a stop (a first one, or another) still cuts it off.
     fn ask(r: *Run, c: *model.Client, a: Allocator, system: []const u8, user: []const u8, write: bool) Asked {
         if (!write and r.checkHalt()) return .halted;
+        const h = r.halted();
         const left_s = @divFloor(r.deadline_ms - r.s.now_ms(r.s.ctx), 1000);
-        const allowed: i64 = if (write) @max(left_s, write_grace_s) else left_s;
+        const allowed: i64 = if (!write) left_s else if (h == .by_person or h == .minutes) write_grace_s else @max(left_s, write_grace_s);
         if (allowed < 1) {
             r.setHalt(.minutes);
             return .halted;
@@ -300,18 +322,23 @@ const Run = struct {
             return .halted;
         }
         const msgs = [_]model.Message{.{ .role = .user, .blocks = &.{.{ .text = user }} }};
+        // after a stop the flag is still set: the write would end at once
+        const stop: ?*std.atomic.Value(bool) = if (write and h == .by_person) null else r.s.stop;
         const reply = c.sendParts(a, system, "", &msgs, &.{}, .{
-            .stop = if (write) null else r.s.stop,
+            .stop = stop,
             .deadline_s = util.nowSeconds(c.io) + allowed,
         }) catch |e| {
-            if (!write) switch (e) {
+            const sys = systemic(e);
+            if (write) {
+                if (e == error.Stopped) r.write_stopped = true;
+            } else switch (e) {
                 error.Stopped => r.setHalt(.by_person),
                 error.TimeUp => r.setHalt(.minutes),
-                else => r.setHalt(.model_error),
-            };
-            return .{ .failed = c.failure(a, e) catch @errorName(e) };
+                else => if (sys) r.setHalt(.model_error),
+            }
+            return .{ .failed = .{ .why = c.failure(a, e) catch @errorName(e), .systemic = sys } };
         };
-        return .{ .text = reply.text(a) catch return .{ .failed = "out of memory" } };
+        return .{ .text = reply.text(a) catch return .{ .failed = .{ .why = "out of memory", .systemic = false } } };
     }
 
     fn progressMaybe(r: *Run) void {
@@ -353,7 +380,10 @@ const Run = struct {
                     try r.subs.append(a, sub);
                 }
             } else try r.note("The scope answer was not JSON; the question itself was searched.", .{}),
-            .failed => |why| r.model_failure = why,
+            .failed => |f| {
+                if (f.systemic) r.model_failure = f.why;
+                try r.note("The scope request failed: {s}", .{f.why});
+            },
             .halted => {},
         }
         if (r.subs.items.len == 0) {
@@ -474,12 +504,12 @@ const Run = struct {
         if (!f.ok) return;
         j.text = util.cut(f.text, r.b.page_bytes);
         const user = r.extractPrompt(a, j.url, f.title, j.text) catch {
-            j.failed = "out of memory";
+            j.failed = .{ .why = "out of memory", .systemic = false };
             return;
         };
         switch (r.ask(c, a, prompts.extract, user, false)) {
             .text => |txt| j.reply = txt,
-            .failed => |why| j.failed = why,
+            .failed => |fl| j.failed = fl,
             .halted => {},
         }
     }
@@ -515,9 +545,9 @@ const Run = struct {
         std.crypto.hash.sha2.Sha256.hash(src.text, &digest, .{});
         src.sha256 = std.fmt.bytesToHex(digest, .lower);
         if (src.title.len == 0) src.title = try oneLine(a, f.title);
-        if (j.failed) |why| {
-            try r.note("Reading [{d}] failed at the model: {s}", .{ src.id, why });
-            if (r.model_failure.len == 0) r.model_failure = try a.dupe(u8, why);
+        if (j.failed) |fl| {
+            try r.note("Reading [{d}] failed at the model: {s}", .{ src.id, fl.why });
+            if (fl.systemic and r.model_failure.len == 0) r.model_failure = try a.dupe(u8, fl.why);
         }
         const reply = j.reply orelse return;
         const v = parseObject(a, reply) orelse {
@@ -606,9 +636,9 @@ const Run = struct {
         r.gaps += 1;
         const txt = switch (r.ask(&r.client, a, prompts.gap, user.items, false)) {
             .text => |x| x,
-            .failed => |why| {
-                r.model_failure = why;
-                return;
+            .failed => |f| {
+                if (f.systemic) r.model_failure = f.why;
+                return r.note("A gap step failed: {s}", .{f.why});
             },
             .halted => return,
         };
@@ -647,34 +677,41 @@ const Run = struct {
         for (k.also.items) |id| try out.print(r.a, "[{d}]", .{id});
     }
 
-    fn finish(r: *Run, stopped: Stopped) !Outcome {
+    fn finish(r: *Run, stopped_in: Stopped) !Outcome {
         const a = r.a;
+        var stopped = stopped_in;
         r.syncSeen();
         const budget_stop = stopped == .minutes or stopped == .pages or stopped == .requests;
         for (r.sources.items) |*src| if (src.status == .found) {
             if (r.domains.left(src.domain) == 0) {
                 src.status = .skipped_domain;
-                src.why = try std.fmt.allocPrint(a, "{d} pages of {s} read", .{ r.b.per_domain, src.domain });
+                src.why = try std.fmt.allocPrint(a, "domain limit ({d}) reached", .{r.b.per_domain});
             } else if (budget_stop) src.status = .skipped_budget;
         };
 
+        // nothing kept: nothing to write from, and the model would answer
+        // from memory
         var body: ?[]const u8 = null;
-        var why_unwritten: []const u8 = "a model request failed";
-        if (stopped != .model_error) {
+        var answer: []const u8 = "No page read held a claim on this question.";
+        if (r.kept.items.len > 0) {
+            const unwritten = "No answer was written: {s}. The claims kept are below, by sub-question.";
             switch (r.ask(&r.client, a, prompts.write, try r.writePrompt(), true)) {
                 .text => |txt| if (parseObject(a, txt)) |v| {
                     body = try r.modelSections(v);
                 } else {
-                    why_unwritten = "the model's answer was not JSON";
+                    answer = try std.fmt.allocPrint(a, unwritten, .{"the model's answer was not JSON"});
                 },
-                .failed => |why| {
-                    why_unwritten = "the write request failed";
-                    try r.note("The write request failed: {s}", .{why});
+                .failed => |f| if (r.write_stopped) {
+                    stopped = .by_person;
+                    answer = try std.fmt.allocPrint(a, unwritten, .{"it was stopped"});
+                } else {
+                    answer = try std.fmt.allocPrint(a, unwritten, .{if (stopped == .model_error) "a model request failed" else "the write request failed"});
+                    try r.note("The write request failed: {s}", .{f.why});
                 },
-                .halted => why_unwritten = "no model request was left for it",
+                .halted => answer = try std.fmt.allocPrint(a, unwritten, .{"no model request was left for it"}),
             }
         }
-        const sections = body orelse try r.plainSections(why_unwritten);
+        const sections = body orelse try r.plainSections(answer);
         const checked = try research.checkCitations(a, sections, try r.readable());
 
         var cited: std.ArrayList(u32) = .empty;
@@ -701,19 +738,59 @@ const Run = struct {
         return .{ .report_md = out.items, .stopped = stopped, .counts = counts, .summary = summary };
     }
 
+    /// The write request: the kept claims by sub-question, taken in turn
+    /// from each sub-question while they fit in `write_claims_bytes`, so
+    /// no sub-question's claims crowd out another's. What didn't fit is
+    /// counted in `left_out`.
     fn writePrompt(r: *Run) ![]const u8 {
         const a = r.a;
+        const n_subs = r.subs.items.len;
+        const lines = try a.alloc([]const u8, r.kept.items.len);
+        const by_sub = try a.alloc(std.ArrayList(usize), n_subs);
+        for (by_sub) |*l| l.* = .empty;
+        for (r.kept.items, lines, 0..) |k, *line, i| {
+            var l: std.ArrayList(u8) = .empty;
+            try l.print(a, "- {s} (quote: \"{s}\") ", .{ util.cut(k.claim.text, 400), util.cut(k.claim.quote, 400) });
+            try r.citeList(&l, k);
+            try l.append(a, '\n');
+            line.* = l.items;
+            try by_sub[k.claim.sub].append(a, i);
+        }
+        const taken = try a.alloc(usize, n_subs);
+        @memset(taken, 0);
+        const full = try a.alloc(bool, n_subs);
+        @memset(full, false);
+        var used: usize = 0;
+        var more = true;
+        while (more) {
+            more = false;
+            for (by_sub, taken, full) |list, *n, *f| {
+                if (f.* or n.* >= list.items.len) continue;
+                const line = lines[list.items[n.*]];
+                if (used + line.len > write_claims_bytes) {
+                    f.* = true;
+                    continue;
+                }
+                used += line.len;
+                n.* += 1;
+                more = true;
+            }
+        }
+        r.left_out = try a.alloc(u32, n_subs);
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Question: {s}\n\nClaims by sub-question, each with its sources:\n", .{r.question});
-        for (r.subs.items, 0..) |sub, i| {
-            try out.print(a, "\nSub-question {d}: {s}\n", .{ i + 1, sub.q });
-            for (r.kept.items) |k| if (k.claim.sub == i and out.items.len < write_claims_bytes) {
-                try out.print(a, "- {s} (quote: \"{s}\") ", .{ util.cut(k.claim.text, 400), util.cut(k.claim.quote, 400) });
-                try r.citeList(&out, k);
-                try out.append(a, '\n');
-            };
+        for (r.subs.items, by_sub, taken, r.left_out, 1..) |sub, list, n, *left, num| {
+            try out.print(a, "\nSub-question {d}: {s}\n", .{ num, sub.q });
+            for (list.items[0..n]) |i| try out.appendSlice(a, lines[i]);
+            left.* = @intCast(list.items.len - n);
         }
         return out.items;
+    }
+
+    fn leftOutTotal(r: *const Run) u32 {
+        var n: u32 = 0;
+        for (r.left_out) |x| n += x;
+        return n;
     }
 
     fn modelSections(r: *Run, v: jv.Value) ![]const u8 {
@@ -734,18 +811,29 @@ const Run = struct {
         try out.appendSlice(a, "\n## Gaps\n");
         try appendBlock(&out, a, jv.str(jv.get(v, "gaps")) orelse "");
         try r.emptySubs(&out);
+        for (r.subs.items, r.left_out) |sub, n| if (n > 0) {
+            try out.print(a, "- {d} claims for {s} were left out of the write request (size limit).\n", .{ n, sub.q });
+        };
         return out.items;
     }
 
-    /// The report without a write request: the kept claims by sub-question.
-    fn plainSections(r: *Run, why: []const u8) ![]const u8 {
+    /// The report without a write request: `answer`, then the kept claims
+    /// by sub-question. A claim's own brackets become parentheses, so its
+    /// text can't cite a source; only harness's list after it does.
+    fn plainSections(r: *Run, answer: []const u8) ![]const u8 {
         const a = r.a;
         var out: std.ArrayList(u8) = .empty;
-        try out.print(a, "## Answer\nNo answer was written: {s}. The claims kept are below, by sub-question.\n\n## Findings\n", .{why});
+        try out.print(a, "## Answer\n{s}\n\n## Findings\n", .{answer});
         for (r.subs.items, 0..) |sub, i| {
             try out.print(a, "\n### {s}\n", .{sub.q});
             for (r.kept.items) |k| if (k.claim.sub == i) {
-                try out.print(a, "- {s} ", .{k.claim.text});
+                const text = try a.dupe(u8, k.claim.text);
+                for (text) |*c| switch (c.*) {
+                    '[' => c.* = '(',
+                    ']' => c.* = ')',
+                    else => {},
+                };
+                try out.print(a, "- {s} ", .{text});
                 try r.citeList(&out, k);
                 try out.append(a, '\n');
             };
@@ -767,6 +855,7 @@ const Run = struct {
     fn whyStopped(r: *Run, stopped: Stopped) ![]const u8 {
         return switch (stopped) {
             .saturated => try std.fmt.allocPrint(r.a, "new pages stopped adding claims ({d} rounds in a row with fewer than {d} new claims for every sub-question)", .{ dry_rounds, r.b.dry }),
+            .no_results => "no search returned results",
             .minutes => try std.fmt.allocPrint(r.a, "the time limit ({d} min) was reached", .{r.b.minutes}),
             .pages => try std.fmt.allocPrint(r.a, "the page limit ({d}) was reached", .{r.b.pages}),
             .requests => try std.fmt.allocPrint(r.a, "the model request limit ({d}) was reached", .{r.b.requests}),
@@ -802,6 +891,7 @@ const Run = struct {
         try out.print(a, ".\n- Searches: {d} ({d} failed).\n- Rounds: {d}; gap steps: {d}.\n", .{ r.searches, r.search_failures, r.rounds, r.gaps });
         try out.print(a, "- Found {d}, read {d} ({d} failed, {d} refused), cited {d}.\n", .{ r.sources.items.len, r.readCount(), failed, refused, cited });
         try out.print(a, "- Claims kept: {d}. Quotes not found on their page: {d}. Model answers that were not JSON: {d}. Sentences cut for citing nothing read: {d}.\n", .{ r.kept.items.len, r.bad_quotes, r.bad_answers, cut });
+        if (r.leftOutTotal() > 0) try out.print(a, "- Claims left out of the write request (size limit): {d}.\n", .{r.leftOutTotal()});
         try out.print(a, "- Model requests: {d} of {d}. Pages read: {d} of {d}. Time: {d} of {d} min.", .{ r.requests.load(.monotonic), r.b.requests, r.pages_read, r.b.pages, elapsed_min, r.b.minutes });
         for (r.notes.items) |n| try out.print(a, "\n- {s}", .{n});
         if (r.more_notes > 0) try out.print(a, "\n- And {d} more like these.", .{r.more_notes});
@@ -844,35 +934,48 @@ fn appendBlock(out: *std.ArrayList(u8), a: Allocator, text: []const u8) !void {
 }
 
 /// The numbers cited in `text`, a report that passed checkCitations: every
-/// bracket with a digit in it, not right before "(", is "n", "n, m" or a
-/// range "n-m" / "n–m".
+/// bracket with a digit in it, not right before "(" and not in a heading,
+/// is "n", "n, m" or a range "n-m" / "n–m".
 fn citedIn(a: Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
-    var i: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, text, i, '[')) |open| {
-        const close = std.mem.indexOfScalarPos(u8, text, open, ']') orelse return;
-        i = open + 1;
-        if (close + 1 < text.len and text[close + 1] == '(') continue; // a link
-        const inner = text[open + 1 .. close];
-        if (std.mem.indexOfAny(u8, inner, "0123456789") == null) continue;
-        var items = std.mem.splitScalar(u8, inner, ',');
-        while (items.next()) |item| {
-            var lo_s = item;
-            var hi_s = item;
-            if (std.mem.indexOfScalar(u8, item, '-')) |d| {
-                lo_s = item[0..d];
-                hi_s = item[d + 1 ..];
-            } else if (std.mem.indexOf(u8, item, "\u{2013}")) |d| {
-                lo_s = item[0..d];
-                hi_s = item[d + 3 ..];
-            }
-            const lo = std.fmt.parseInt(u32, std.mem.trim(u8, lo_s, " "), 10) catch continue;
-            const hi = std.fmt.parseInt(u32, std.mem.trim(u8, hi_s, " "), 10) catch continue;
-            var n = lo;
-            while (n <= hi and n - lo < 1000) : (n += 1) {
-                if (std.mem.indexOfScalar(u32, out.items, n) == null) try out.append(a, n);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (isHeading(line)) continue;
+        var i: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, line, i, '[')) |open| {
+            const close = std.mem.indexOfScalarPos(u8, line, open, ']') orelse break;
+            i = open + 1;
+            if (close + 1 < line.len and line[close + 1] == '(') continue; // a link
+            const inner = line[open + 1 .. close];
+            if (std.mem.indexOfAny(u8, inner, "0123456789") == null) continue;
+            var items = std.mem.splitScalar(u8, inner, ',');
+            while (items.next()) |item| {
+                var lo_s = item;
+                var hi_s = item;
+                if (std.mem.indexOfScalar(u8, item, '-')) |d| {
+                    lo_s = item[0..d];
+                    hi_s = item[d + 1 ..];
+                } else if (std.mem.indexOf(u8, item, "\u{2013}")) |d| {
+                    lo_s = item[0..d];
+                    hi_s = item[d + 3 ..];
+                }
+                const lo = std.fmt.parseInt(u32, std.mem.trim(u8, lo_s, " "), 10) catch continue;
+                const hi = std.fmt.parseInt(u32, std.mem.trim(u8, hi_s, " "), 10) catch continue;
+                if (hi < lo or hi - lo > 1000) continue;
+                var n = lo;
+                while (true) : (n += 1) {
+                    if (std.mem.indexOfScalar(u32, out.items, n) == null) try out.append(a, n);
+                    if (n == hi) break;
+                }
             }
         }
     }
+}
+
+/// A Markdown heading: one to six "#" and a space.
+fn isHeading(line: []const u8) bool {
+    var n: usize = 0;
+    while (n < line.len and line[n] == '#') n += 1;
+    return n > 0 and n <= 6 and n < line.len and line[n] == ' ';
 }
 
 /// The first paragraph under "## Answer".
@@ -1022,6 +1125,8 @@ const sky_claims = "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky 
 const write_sky = "{\"answer\":\"Scattering of sunlight makes the sky blue [1].\",\"findings\":[{\"sub\":1,\"text\":\"- Rayleigh scattering makes it blue [1].\"}],\"disagreements\":\"None found.\",\"gaps\":\"Nothing on other planets.\"}";
 /// Fits every kind of request after the scope: no claims, no wordings, a short report.
 const any_answer = "{\"claims\":[],\"follow\":[],\"wordings\":[],\"answer\":\"Nothing yet.\",\"findings\":[],\"disagreements\":\"None found.\",\"gaps\":\"All of it.\"}";
+/// The same, with a claim on sky_text.
+const any_with_claims = "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky blue.\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"}],\"follow\":[],\"wordings\":[],\"answer\":\"Scattering makes the sky blue [1].\",\"findings\":[{\"sub\":1,\"text\":\"- Rayleigh scattering makes it blue [1].\"}],\"disagreements\":\"None found.\",\"gaps\":\"None.\"}";
 const four: []const []const u8 = &.{ "https://a.com/1", "https://b.com/2", "https://c.com/3", "https://d.com/4" };
 
 test "research_jsonObject_finds_the_first_object_minding_strings" {
@@ -1052,7 +1157,6 @@ test "a_run_reads_past_the_top_ten_across_domains_and_engines" {
     } };
     try say(&e, 1, "{\"subs\":[{\"q\":\"What is w?\",\"wordings\":[\"w\"]}]}");
     for (2..11) |n| try say(&e, @intCast(n), no_claims);
-    try say(&e, 11, any_answer);
     const out = try runWith(&e, &f, "What is w?", .{ .parallel = 1, .pages = 9, .per_round = 9, .per_domain = 2, .engine_pages = 2 }, &.{ "brave", "exa" });
     try t.expectEqual(Stopped.pages, out.stopped);
     try t.expectEqual(@as(usize, 9), f.fetched.items.len);
@@ -1076,8 +1180,10 @@ test "a_run_reads_past_the_top_ten_across_domains_and_engines" {
     try t.expect(!f.didSearch("brave|w|2") and !f.didSearch("exa|w|1"));
     try t.expectEqual(@as(u32, 45), out.counts.found);
     try t.expectEqual(@as(u32, 9), out.counts.read);
-    try t.expectEqual(@as(u32, 11), out.counts.requests);
-    try t.expectEqual(@as(u32, 11), e.server.modelRequests());
+    // no claims kept: no write request
+    try t.expectEqual(@as(u32, 10), out.counts.requests);
+    try t.expectEqual(@as(u32, 10), e.server.modelRequests());
+    try t.expect(has(out.report_md, "skipped, domain limit: domain limit (2) reached"));
 }
 
 test "quotes_not_in_their_page_are_dropped" {
@@ -1133,7 +1239,7 @@ fn budgetRun(a: Allocator, b: Budget, step: i64, requests_seen: *u32) !Outcome {
     defer e.deinit();
     var f: Fake = .{ .a = a, .any_text = sky_text, .step = step, .lists = &.{.{ .engine = "brave", .urls = four }} };
     try say(&e, 1, scope_sky);
-    for (2..12) |n| try say(&e, @intCast(n), any_answer);
+    for (2..12) |n| try say(&e, @intCast(n), any_with_claims);
     const out = try runWith(&e, &f, "Why is the sky blue?", b, brave_only);
     requests_seen.* = e.server.modelRequests();
     return out;
@@ -1148,6 +1254,9 @@ test "each_budget_stops_the_run_and_says_why" {
     const by_time = try budgetRun(a, .{ .parallel = 1, .minutes = 1 }, 20_000, &n);
     try t.expectEqual(Stopped.minutes, by_time.stopped);
     try t.expect(has(by_time.report_md, "the time limit (1 min) was reached"));
+    // nothing was read, so nothing was asked to be written from memory
+    try t.expect(has(by_time.report_md, "No page read held a claim on this question."));
+    try t.expect(!has(by_time.report_md, "Scattering makes the sky blue [1]."));
     const by_pages = try budgetRun(a, .{ .parallel = 1, .pages = 2 }, 0, &n);
     try t.expectEqual(Stopped.pages, by_pages.stopped);
     try t.expectEqual(@as(u32, 2), by_pages.counts.read);
@@ -1191,7 +1300,6 @@ test "followed_citations_are_read_once" {
     try say(&e, 4, "{\"wordings\":[]}");
     // a link from a followed page is past the one hop
     try say(&e, 5, "{\"claims\":[],\"follow\":[\"https://deeper.org/x\"]}");
-    try say(&e, 6, any_answer);
     const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
     try t.expectEqual(@as(u32, 1), f.times("https://primary.org/study"));
     try t.expectEqual(@as(u32, 0), f.times("https://deeper.org/x"));
@@ -1199,7 +1307,7 @@ test "followed_citations_are_read_once" {
     try t.expectEqual(@as(u32, 3), out.counts.found);
     try t.expect(has(out.report_md, "followed from 1"));
     try t.expect(has(out.report_md, "followed from 2"));
-    try t.expectEqual(@as(u32, 6), e.server.modelRequests());
+    try t.expectEqual(@as(u32, 5), e.server.modelRequests());
 }
 
 test "the_report_has_its_sections_and_source_lists" {
@@ -1245,14 +1353,16 @@ test "a_model_error_ends_with_a_report_of_what_was_kept" {
     defer ar.deinit();
     var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
     try say(&e, 1, scope_sky);
-    try say(&e, 2, sky_claims);
-    // the third request has no script: the stand-in answers 500
+    // a claim's own text can't cite a source: its brackets go
+    try say(&e, 2, "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky blue [2].\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"},{\"sub\":1,\"text\":\"Sunsets are red.\",\"quote\":\"Sunsets look red because the light crosses much more air\"}],\"follow\":[]}");
+    // the third request and the write have no script: the stand-in answers 500
     const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
     try t.expectEqual(Stopped.model_error, out.stopped);
-    try t.expectEqual(@as(u32, 3), e.server.modelRequests());
+    try t.expectEqual(@as(u32, 4), e.server.modelRequests());
     const r = out.report_md;
     try t.expect(has(r, "\n## Findings\n"));
-    try t.expect(has(r, "Scattering makes the sky blue. [1]"));
+    try t.expect(has(r, "- Scattering makes the sky blue (2). [1]"));
+    try t.expect(!has(r, "blue [2]"));
     try t.expect(has(r, "No answer was written"));
     try t.expect(has(r, "a model request failed"));
     try t.expectEqual(@as(u32, 2), out.counts.claims);
@@ -1277,6 +1387,142 @@ test "research_pages_are_read_and_extracted_in_parallel" {
     try t.expectEqual(@as(u32, 2), out.counts.claims);
     try t.expectEqual(@as(u32, 6), e.server.modelRequests());
     try t.expect(has(out.report_md, "- Rayleigh scattering makes it blue [1]."));
+}
+
+test "research_with_no_claims_kept_nothing_is_written_from_memory" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, no_claims);
+    try say(&e, 3, no_claims);
+    try say(&e, 4, "{\"answer\":\"The sky is blue, as everyone knows.\",\"findings\":[],\"disagreements\":\"None.\",\"gaps\":\"None.\"}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .pages = 2 }, brave_only);
+    try t.expectEqual(@as(u32, 3), e.server.modelRequests());
+    try t.expect(has(out.report_md, "## Answer\nNo page read held a claim on this question."));
+    try t.expect(!has(out.report_md, "everyone knows"));
+    try t.expect(!has(out.summary, "everyone knows"));
+}
+
+fn stopWhenWriting(e: *model.TestEnv, flag: *std.atomic.Value(bool)) void {
+    while (e.server.modelRequests() < 3) t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    flag.store(true, .release);
+}
+
+test "research_a_stop_during_the_write_ends_it_with_the_claims_kept" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try e.script(3, "{\"delay_ms\":8000,\"content\":[{\"type\":\"text\",\"text\":\"too late\"}],\"stop_reason\":\"end_turn\"}");
+    const th = try std.Thread.spawn(.{}, stopWhenWriting, .{ &e, &f.stop });
+    defer th.join();
+    const start = std.Io.Clock.awake.now(t.io);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .pages = 1 }, brave_only);
+    try t.expect(start.durationTo(std.Io.Clock.awake.now(t.io)).toMilliseconds() < 4000);
+    try t.expectEqual(Stopped.by_person, out.stopped);
+    try t.expect(has(out.report_md, "- Scattering makes the sky blue. [1]"));
+    try t.expect(has(out.report_md, "it was stopped before it finished"));
+}
+
+test "research_a_failed_page_request_costs_only_that_page" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try e.script(2, "{\"status\":400}"); // refused: that page's request only
+    try say(&e, 3, sky_claims);
+    try say(&e, 4, no_claims);
+    try say(&e, 5, "{\"answer\":\"Scattering [2].\",\"findings\":[{\"sub\":1,\"text\":\"- Rayleigh scattering makes it blue [2].\"}],\"disagreements\":\"None found.\",\"gaps\":\"None.\"}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .pages = 3 }, brave_only);
+    try t.expectEqual(Stopped.pages, out.stopped);
+    try t.expectEqual(@as(u32, 5), e.server.modelRequests());
+    try t.expectEqual(@as(u32, 2), out.counts.claims);
+    try t.expect(has(out.report_md, "Reading [1] failed at the model"));
+    try t.expect(has(out.report_md, "- Rayleigh scattering makes it blue [2]."));
+}
+
+test "research_a_model_error_after_claims_were_kept_still_writes" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try e.script(3, "{\"status\":503}"); // the provider is down: every request would fail
+    try say(&e, 4, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(Stopped.model_error, out.stopped);
+    try t.expectEqual(@as(u32, 4), e.server.modelRequests());
+    try t.expect(has(out.report_md, "- Rayleigh scattering makes it blue [1]."));
+    try t.expect(has(out.report_md, "a model request failed"));
+}
+
+test "research_the_write_request_shares_its_size_among_sub_questions" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var page: std.ArrayList(u8) = .empty;
+    var reply: std.ArrayList(u8) = .empty;
+    try reply.appendSlice(a, "{\"claims\":[");
+    for (0..11) |i| {
+        const q = try std.fmt.allocPrint(a, "Item{d} reads lorem{d} ipsum{d} dolor{d} sitamet{d} consect{d} adipis{d} elitsed{d} doeius{d} tempor{d} incidid{d} utlabore{d}", .{ i, i, i, i, i, i, i, i, i, i, i, i });
+        try page.print(a, "{s}. ", .{q});
+        try reply.print(a, "{{\"sub\":1,\"text\":\"Claim {d}.\",\"quote\":\"{s}\"}},", .{ i, q });
+    }
+    try page.appendSlice(a, "The second matter is settled by the late survey of the northern fields.");
+    try reply.appendSlice(a, "{\"sub\":2,\"text\":\"The second is settled.\",\"quote\":\"The second matter is settled by the late survey\"}],\"follow\":[]}");
+    var f: Fake = .{ .a = a, .any_text = page.items, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, "{\"subs\":[{\"q\":\"First?\",\"wordings\":[\"first\"]},{\"q\":\"Second?\",\"wordings\":[\"second\"]}]}");
+    try say(&e, 2, reply.items);
+    try say(&e, 3, write_sky);
+    const out = try runWith(&e, &f, "Two things?", .{ .parallel = 1, .pages = 1 }, brave_only);
+    try t.expectEqual(@as(u32, 12), out.counts.claims);
+    const req = try e.request(3);
+    // the second sub-question's claim is in, though the first's fill the limit
+    try t.expect(has(req, "The second is settled."));
+    try t.expect(!has(req, "Claim 10."));
+    try t.expect(has(out.report_md, "Claims left out of the write request (size limit): "));
+    try t.expect(has(out.report_md, "claims for First? were left out of the write request (size limit)"));
+}
+
+test "research_no_search_results_say_so_as_the_stop" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator() };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, "{\"wordings\":[{\"sub\":1,\"wording\":\"blue sky\"}]}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(Stopped.no_results, out.stopped);
+    try t.expectEqual(@as(u32, 2), e.server.modelRequests());
+    try t.expect(has(out.report_md, "Stopped: no search returned results."));
+}
+
+test "research_citedIn_skips_headings_and_ends_ranges_at_their_end" {
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var got: std.ArrayList(u32) = .empty;
+    try citedIn(ar.allocator(), "### Topic [3]\nText [1-2]. More [5\u{2013}5] and [x](https://a.com/9).\nLast [4294967295-4294967295].", &got);
+    try t.expectEqualSlices(u32, &.{ 1, 2, 5, 4294967295 }, got.items);
 }
 
 test "research_budget_comes_from_the_research_settings" {
