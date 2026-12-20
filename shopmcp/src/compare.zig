@@ -68,6 +68,9 @@ pub const Seller = struct {
     shipping_note: []const u8 = "",
     /// A sentence when customs duty may apply; "" when not.
     customs: []const u8 = "",
+    /// Its goods' value without VAT (what customs duty is reckoned on;
+    /// VAT is taken out at Poland's rate only).
+    goods_net: u64 = 0,
 };
 
 pub const Basket = struct {
@@ -751,6 +754,7 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         };
         s.goods +|= goods;
         s.vat +|= vat;
+        s.goods_net +|= if (o.vat_included and std.mem.eql(u8, &p.country, "PL")) money.withoutPercent(goods, import_vat_percent) else goods;
         s.shipping = @max(s.shipping, ship);
         if (o.free_shipping_over) |f| {
             const conv = toProject(p, in.rates, f, o.currency);
@@ -792,13 +796,13 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         b.total +|= s.goods +| s.vat +| s.shipping;
         if (!s.outside_eu) continue;
         const eur_cents: ?u64 = if (std.mem.eql(u8, &p.currency, "EUR"))
-            s.goods
+            s.goods_net
         else if (rateOf(in.rates, "EUR".*)) |r|
-            money.convert(s.goods, money.decimals(p.currency).?, @divFloor(@as(u64, 1_000_000_000_000), r), 2)
+            money.convert(s.goods_net, money.decimals(p.currency).?, @divFloor(@as(u64, 1_000_000_000_000), r), 2)
         else
             null;
         if (eur_cents) |c| {
-            if (c > customs_threshold_eur_cents) s.customs = "customs duty may apply: goods from outside the EU over EUR 150";
+            if (c > customs_threshold_eur_cents) s.customs = "customs duty may apply: goods from outside the EU worth over EUR 150 without VAT";
         } else s.customs = "customs duty may apply above EUR 150 of goods from outside the EU; no EUR rate was given to check";
     }
     if (!std.mem.eql(u8, &p.country, "PL")) {
@@ -1394,4 +1398,26 @@ test "audit_rates_are_asked_only_for_offers_that_are_priced" {
     try fx.offer("{\"need\":\"hat\",\"seller\":\"E\",\"domain\":\"e.example\",\"title\":\"HAT\",\"url\":\"https://e.example/h\",\"price\":\"20\",\"currency\":\"CHF\",\"ships_from\":\"CH\",\"spec\":{\"band\":\"868\"}}");
     try t.expectEqualStrings("CHF", &(try missingRates(fx.a(), &fx.p, &.{}))[0]);
     try t.expectError(error.MissingRate, run(fx.a(), &fx.p, .{}));
+}
+
+test "audit_customs_is_flagged_on_the_value_without_vat" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    try fx.plan("{\"name\":\"p\",\"purpose\":\"x\",\"currency\":\"EUR\",\"needs\":[{\"id\":\"sdr\",\"what\":\"SDR\"}]}");
+    const cases = [_]struct { price: []const u8, vat_included: bool, flagged: bool }{
+        // 170.00 with Polish VAT is 138.21 without: under EUR 150
+        .{ .price = "170", .vat_included = true, .flagged = false },
+        // 190.00 with VAT is 154.47 without: over
+        .{ .price = "190", .vat_included = true, .flagged = true },
+        // a price without VAT is the value as it is
+        .{ .price = "149", .vat_included = false, .flagged = false },
+        .{ .price = "151", .vat_included = false, .flagged = true },
+    };
+    for (cases) |c| {
+        fx.p.offers = &.{};
+        fx.p.next_offer = 1;
+        try fx.offer(try std.fmt.allocPrint(fx.a(), "{{\"need\":\"sdr\",\"seller\":\"Far\",\"domain\":\"far.example\",\"title\":\"SDR\",\"url\":\"https://far.example/s\",\"price\":\"{s}\",\"currency\":\"EUR\",\"vat_included\":{},\"ships_from\":\"US\"}}", .{ c.price, c.vat_included }));
+        const r = try run(fx.a(), &fx.p, .{});
+        try t.expectEqual(c.flagged, r.cheapest.?.sellers[0].customs.len > 0);
+    }
 }

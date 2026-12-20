@@ -89,6 +89,13 @@ pub fn convert(minor: u64, from: u8, rate_micro: u64, to: u8) u64 {
 }
 
 /// `minor` × `percent` / 100, rounded half up.
+/// `minor` with `percent` taken back out (a price with 23% VAT, without
+/// it), rounded half up.
+pub fn withoutPercent(minor: u64, percent: u64) u64 {
+    const den: u128 = 100 + @as(u128, percent);
+    return @intCast((@as(u128, minor) * 200 + den) / (den * 2));
+}
+
 pub fn percentOf(minor: u64, percent: u64) u64 {
     const q = (@as(u128, minor) * percent * 2 + 100) / 200;
     return if (q > std.math.maxInt(u64)) std.math.maxInt(u64) else @intCast(q);
@@ -115,6 +122,14 @@ test "amounts_in_minor_units_and_only_plain_decimals" {
     try t.expectEqualStrings("129.99", fmtAmount(&buf, 12999, 2));
     try t.expectEqualStrings("0.05", fmtAmount(&buf, 5, 2));
     try t.expectEqualStrings("500", fmtAmount(&buf, 500, 0));
+}
+
+test "audit_a_percent_taken_back_out" {
+    try std.testing.expectEqual(@as(u64, 13821), withoutPercent(17000, 23));
+    try std.testing.expectEqual(@as(u64, 100), withoutPercent(123, 23));
+    try std.testing.expectEqual(@as(u64, 0), withoutPercent(0, 23));
+    // no overflow at the top
+    try std.testing.expect(withoutPercent(std.math.maxInt(u64), 23) < std.math.maxInt(u64));
 }
 
 test "rates_and_conversion_round_half_up" {
