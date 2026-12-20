@@ -609,6 +609,8 @@ fn sourceLine(out: *std.ArrayList(u8), arena: Allocator, s: Source, reason: bool
     }
     try out.append(arena, ')');
     if (reason) {
+        // a reason that says "refused" itself isn't labelled again
+        if (s.status == .refused and std.ascii.startsWithIgnoreCase(s.why, "refused")) return out.print(arena, " — {s}", .{s.why});
         try out.print(arena, " — {s}", .{statusLabel(s.status)});
         if (s.why.len > 0) try out.print(arena, ": {s}", .{s.why});
     }
@@ -861,6 +863,25 @@ test "sourceList_has_three_sections_with_engine_wording_and_rank" {
         \\### Found, not read
         \\[3] Gamma — https://c.com/3 (brave, "fed rates", 3) — skipped, domain limit: 4 pages read from c.com
         \\[4] Delta — https://d.com/4 (brave, "fed rates", 3) — failed: timed out
+    ;
+    try t.expectEqualStrings(want, out);
+}
+
+test "sourceList_says_refused_once" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const sa = [_]Seen{.{ .engine = "brave", .wording = "w", .sub = 0, .rank = 1 }};
+    var list = [_]Source{ src(1, "http://10.0.0.1/a", &sa), src(2, "https://x.com/b", &sa), src(3, "https://y.com/c", &sa) };
+    for (&list) |*s| s.status = .refused;
+    list[0].why = "refused: not a public address (10.0.0.1)";
+    list[1].why = "refused by a deny rule (deny fetch https://x.com/*)";
+    list[2].why = "the site's robots";
+    const out = try sourceList(ar.allocator(), &list, &.{});
+    const want =
+        \\### Found, not read
+        \\[1] T — http://10.0.0.1/a (brave, "w", 1) — refused: not a public address (10.0.0.1)
+        \\[2] T — https://x.com/b (brave, "w", 1) — refused by a deny rule (deny fetch https://x.com/*)
+        \\[3] T — https://y.com/c (brave, "w", 1) — refused: the site's robots
     ;
     try t.expectEqualStrings(want, out);
 }

@@ -1404,9 +1404,8 @@ pub const Core = struct {
 
     /// Tests set this to fix the clock.
     fixed_now: ?i64 = null,
-    /// The conversations with a research run going, one each (names
-    /// owned; under runs_mutex).
-    research_going: std.ArrayList([]u8) = .empty,
+    /// The research runs going, one a conversation (under runs_mutex).
+    research_going: std.ArrayList(*ResearchJob) = .empty,
     /// Tests: research runs may read the stand-in on 127.0.0.1 (honored
     /// only in a test build).
     research_loopback: bool = false,
@@ -2060,6 +2059,8 @@ pub const Core = struct {
         if (c.watcher) |w| w.join();
         c.watcher = null;
         c.stopRuns();
+        // a research report's write after a stop isn't waited out
+        c.researchStop(true);
         if (c.worker) |w| w.join();
         for (c.more_workers) |mw| if (mw) |w| w.join();
         c.more_workers = @splat(null);
@@ -2084,7 +2085,6 @@ pub const Core = struct {
         c.app_seen.deinit(c.gpa);
         for (c.app_runs.items) |r| c.gpa.free(r.name);
         c.app_runs.deinit(c.gpa);
-        for (c.research_going.items) |n| c.gpa.free(n);
         c.research_going.deinit(c.gpa);
         c.research_going = .empty;
         c.log.write(.config, false, .{ .event = "stop" }) catch {};
@@ -6510,6 +6510,8 @@ pub const Core = struct {
         progress: ?ResearchProgress = null,
         /// Who started it, for the log: owner or agent.
         by: []const u8 = "owner",
+        /// Cuts even the report's write after a stop (research_run.Seams).
+        hard_stop: ?*std.atomic.Value(bool) = null,
     };
 
     pub const ResearchDone = struct {
@@ -6552,8 +6554,10 @@ pub const Core = struct {
             .now_ms = ResearchCtx.nowMs,
             .stop = o.stop,
             .progress = ResearchCtx.post,
+            .hard_stop = o.hard_stop,
+            .on_model = ResearchCtx.onModel,
+            .utc_offset_min = @intCast(c.cfg.chat.utc_offset),
         });
-        c.log.write(.model, rc.private, .{ .result = "ok", .provider = client.provider, .model = value, .purpose = "research", .requests = out.counts.requests }) catch {};
         var done: ResearchDone = .{ .outcome = out };
         done.rel = c.writeResearch(arena, question, out.report_md) catch |e| blk: {
             done.write_error = e;
@@ -6631,6 +6635,12 @@ pub const Core = struct {
         fn post(ctx: *anyopaque, line: []const u8) void {
             const x = of(ctx);
             if (x.progress) |p| p.say(p.ctx, line);
+        }
+
+        /// Each model request on the log, as a summary's is.
+        fn onModel(ctx: *anyopaque, purpose: []const u8, provider: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void {
+            const x = of(ctx);
+            x.c.log.write(.model, x.private, .{ .result = result, .provider = provider, .purpose = "research", .step = purpose, .by = x.by, .input_tokens = input_tokens, .output_tokens = output_tokens }) catch {};
         }
 
         fn search(ctx: *anyopaque, arena: std.mem.Allocator, engine: []const u8, wording: []const u8, pg: u32) anyerror![]tools.SearchResult {
@@ -6719,6 +6729,11 @@ pub const Core = struct {
                 const end = std.mem.indexOfAnyPos(u8, line, at, " \t\"'<>)]}") orelse line.len;
                 const url = std.mem.trimEnd(u8, line[at..end], ".,;:!?");
                 var title = labelOff(line[from..at]);
+                // a Markdown link: its text
+                const before = std.mem.trimEnd(u8, line[from..at], " ");
+                if (std.mem.endsWith(u8, before, "](")) if (std.mem.lastIndexOfScalar(u8, before, '[')) |lb| {
+                    title = labelOff(before[lb + 1 .. before.len - 2]);
+                };
                 if (title.len == 0) title = prev;
                 if (title.len == 0) title = url;
                 const known = for (out.items) |r| {
@@ -6768,8 +6783,9 @@ pub const Core = struct {
         const dir_rel = try std.fmt.allocPrint(a, "{s}/research", .{c.docsSettings().dir});
         const dir = try gate.confined(a, c.io, c.workspace, dir_rel);
         try Io.Dir.cwd().createDirPath(c.io, dir.path);
-        var tbuf: [20]u8 = undefined;
-        const date = util.isoTime(&tbuf, c.now())[0..10];
+        // the owner's day, as the report's own date
+        const d = util.civil(c.localDay(c.now()));
+        const date = try std.fmt.allocPrint(a, "{d}-{d:0>2}-{d:0>2}", .{ d.y, d.m, d.d });
         const slug = try researchSlug(a, question);
         var n: u32 = 1;
         while (n < 1000) : (n += 1) {
@@ -6807,6 +6823,8 @@ pub const Core = struct {
         question: []const u8,
         by: ResearchBy,
         flag: std.atomic.Value(bool) = .init(false),
+        /// Cuts the report's write after a stop: a second stop, harness ending.
+        hard: std.atomic.Value(bool) = .init(false),
 
         fn progress(ctx: *anyopaque, line: []const u8) void {
             const j: *ResearchJob = @ptrCast(@alignCast(ctx));
@@ -6823,32 +6841,22 @@ pub const Core = struct {
         const question = std.mem.trim(u8, question_raw, " \t\r\n");
         if (question.len == 0) return "No question to research.";
         if ((try c.researchEngines(a)).len == 0) return "Not started: research needs a web search. No search API key is stored, and [research] engines names no MCP search tool.";
-        {
-            c.runs_mutex.lockUncancelable(c.io);
-            defer c.runs_mutex.unlock(c.io);
-            for (c.research_going.items) |n| if (std.mem.eql(u8, n, conv)) return "A research run is already going here; /stop research ends it.";
-            const name = try c.gpa.dupe(u8, conv);
-            c.research_going.append(c.gpa, name) catch |e| {
-                c.gpa.free(name);
-                return e;
-            };
-        }
-        const box = c.gpa.create(ResearchJob) catch |e| {
-            c.researchEnded(conv);
+        const box = try c.gpa.create(ResearchJob);
+        box.* = .{ .c = c, .arena = .init(c.gpa), .conv = "", .question = "", .by = by };
+        c.claimResearch(box, conv, question) catch |e| {
+            box.arena.deinit();
+            c.gpa.destroy(box);
+            if (e == error.ResearchGoing) return "A research run is already going here; /stop research ends it.";
             return e;
         };
-        box.* = .{ .c = c, .arena = .init(c.gpa), .conv = "", .question = "", .by = by };
-        const ba = box.arena.allocator();
-        box.conv = ba.dupe(u8, conv) catch "main";
-        box.question = ba.dupe(u8, question) catch "";
         c.register(&box.flag, "research");
         _ = c.bg_active.fetchAdd(1, .acq_rel);
         const th = std.Thread.spawn(.{}, researchJob, .{ c, box }) catch {
             c.unregister(&box.flag);
+            c.researchEnded(box);
             _ = c.bg_active.fetchSub(1, .acq_rel);
             box.arena.deinit();
             c.gpa.destroy(box);
-            c.researchEnded(conv);
             return "Not started: harness could not start the research run.";
         };
         th.detach();
@@ -6864,25 +6872,75 @@ pub const Core = struct {
         });
     }
 
-    fn researchEnded(c: *Core, conv: []const u8) void {
+    /// `box` takes its copies of `conv` and `question`, and is the run of
+    /// `conv`; error.ResearchGoing: `conv` has one already.
+    fn claimResearch(c: *Core, box: *ResearchJob, conv: []const u8, question: []const u8) !void {
+        const ba = box.arena.allocator();
+        box.conv = try ba.dupe(u8, conv);
+        box.question = try ba.dupe(u8, question);
         c.runs_mutex.lockUncancelable(c.io);
         defer c.runs_mutex.unlock(c.io);
-        for (c.research_going.items, 0..) |n, i| if (std.mem.eql(u8, n, conv)) {
-            c.gpa.free(c.research_going.swapRemove(i));
+        for (c.research_going.items) |j| if (std.mem.eql(u8, j.conv, conv)) return error.ResearchGoing;
+        try c.research_going.append(c.gpa, box);
+    }
+
+    fn researchEnded(c: *Core, box: *ResearchJob) void {
+        c.runs_mutex.lockUncancelable(c.io);
+        defer c.runs_mutex.unlock(c.io);
+        for (c.research_going.items, 0..) |j, i| if (j == box) {
+            _ = c.research_going.swapRemove(i);
             return;
         };
+    }
+
+    /// The research runs going.
+    fn researchCount(c: *Core) usize {
+        c.runs_mutex.lockUncancelable(c.io);
+        defer c.runs_mutex.unlock(c.io);
+        return c.research_going.items.len;
+    }
+
+    /// Research runs already stopped have their report's write cut too
+    /// (a second stop); with `all`, every run's (harness ending).
+    fn researchStop(c: *Core, all: bool) void {
+        c.runs_mutex.lockUncancelable(c.io);
+        defer c.runs_mutex.unlock(c.io);
+        for (c.research_going.items) |j| if (all or j.flag.load(.acquire)) j.hard.store(true, .release);
+    }
+
+    /// `/stop research`: a run's first stop ends its gathering, and the
+    /// report of what was kept follows (its thread isn't waited for); a
+    /// second cuts that report's write, and harness writes its own.
+    fn stopResearch(c: *Core) []const u8 {
+        var first: usize = 0;
+        var again: usize = 0;
+        {
+            c.runs_mutex.lockUncancelable(c.io);
+            defer c.runs_mutex.unlock(c.io);
+            for (c.research_going.items) |j| if (j.flag.load(.acquire)) {
+                j.hard.store(true, .release);
+                again += 1;
+            } else {
+                j.flag.store(true, .release);
+                first += 1;
+            };
+        }
+        c.log.write(.chat, false, .{ .event = "stop", .agent = "research", .runs = first, .writes_cut = again }) catch {};
+        if (first + again == 0) return "Nothing of research was running.";
+        if (first == 0) return "Stopped the research report's write: harness writes the report now from the claims kept.";
+        return "Stopped research; the report of what was kept will come here.";
     }
 
     fn researchJob(c: *Core, box: *ResearchJob) void {
         defer {
             c.unregister(&box.flag);
-            c.researchEnded(box.conv);
+            c.researchEnded(box);
             box.arena.deinit();
             c.gpa.destroy(box);
             _ = c.bg_active.fetchSub(1, .acq_rel);
         }
         const a = box.arena.allocator();
-        const done = c.researchNow(a, box.question, .{ .conv = box.conv, .stop = &box.flag, .progress = .{ .ctx = box, .say = ResearchJob.progress }, .by = @tagName(box.by) }) catch |e| {
+        const done = c.researchNow(a, box.question, .{ .conv = box.conv, .stop = &box.flag, .hard_stop = &box.hard, .progress = .{ .ctx = box, .say = ResearchJob.progress }, .by = @tagName(box.by) }) catch |e| {
             c.log.write(.chat, c.convPrivate(box.conv), .{ .event = "research failed", .conversation = box.conv, .err = @errorName(e) }) catch {};
             return c.sayIn(box.conv, std.fmt.allocPrint(a, "Research ended without a report: {s}.", .{@errorName(e)}) catch "Research ended without a report.");
         };
@@ -10171,26 +10229,35 @@ pub const Core = struct {
             dropped = c.queue.items.len;
             c.queue.clearRetainingCapacity();
         }
+        // research runs stopped before: their report's write is cut too
+        c.researchStop(false);
+        const research_n = c.researchCount();
         c.stopRuns();
         // by the clock: a 20 ms sleep lasts longer than that on Windows
         const until = Io.Clock.awake.now(c.io).nanoseconds + @as(i96, c.stop_wait_ms) * std.time.ns_per_ms;
-        while ((c.busy.load(.acquire) or c.bg_active.load(.acquire) > 0 or c.proxy_active.load(.acquire) > 0) and Io.Clock.awake.now(c.io).nanoseconds < until) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        // a research run is not waited for: its report of what was kept follows
+        while ((c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0 or c.proxy_active.load(.acquire) > 0) and Io.Clock.awake.now(c.io).nanoseconds < until) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
         // Commands and their processes end at once, and a model call under
         // way has its request closed (within about 0.1 s). Something that
         // still has not ended: the owner is not kept waiting for it, and is
         // told (the run's stop flag stays set, so nothing follows it).
-        const still = c.busy.load(.acquire) or c.bg_active.load(.acquire) > 0;
-        c.log.write(.chat, false, .{ .event = "stop", .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still }) catch {};
+        const still = c.busy.load(.acquire) or c.bg_active.load(.acquire) -| c.researchCount() > 0;
+        c.log.write(.chat, false, .{ .event = "stop", .chat_turn = chat_busy, .background_runs = bg, .client_requests = clients, .queued_dropped = dropped, .still_ending = still, .research = research_n }) catch {};
         if (!chat_busy and bg == 0 and clients == 0 and dropped == 0) return "Nothing was running.";
-        if (still) return "Stopped. Something already under way is still ending; what it gives back is dropped and nothing it asked for runs.";
-        return "Stopped everything that was running.";
+        const report = " The research report of what was kept will come here.";
+        if (still) {
+            const said = "Stopped. Something already under way is still ending; what it gives back is dropped and nothing it asked for runs.";
+            return if (research_n > 0) said ++ report else said;
+        }
+        return if (research_n > 0) "Stopped everything that was running." ++ report else "Stopped everything that was running.";
     }
 
     /// `/stop NAME`: NAME's runs stop, and the runs they delegated; its
     /// queued messages are dropped. Waits up to `stop_wait_ms` for them to end.
     fn stopAgent(c: *Core, a: std.mem.Allocator, name: []const u8) ![]const u8 {
         // research runs register as "research"
-        if (!c.defs.has(name) and !std.mem.eql(u8, name, "research")) return std.fmt.allocPrint(a, "No definition called {s}.", .{name});
+        if (std.mem.eql(u8, name, "research") and !c.defs.has(name)) return c.stopResearch();
+        if (!c.defs.has(name)) return std.fmt.allocPrint(a, "No definition called {s}.", .{name});
         var dropped: usize = 0;
         {
             c.queue_mutex.lockUncancelable(c.io);
@@ -55327,7 +55394,8 @@ test "a_research_run_posts_progress_and_a_report_with_its_path" {
     const scope_req = try f.e.request(1);
     try expectHas(scope_req, "Question: Why is the sky blue?");
     try t.expect(std.mem.indexOf(u8, scope_req, "\"tools\"") == null);
-    try expectHas(try logText(&f), "\"purpose\":\"research\"");
+    // each model request on the log: scope, extract, write
+    try t.expectEqual(3, std.mem.count(u8, try logText(&f), "\"purpose\":\"research\""));
     // one at a time in a conversation; the same question again gets a file of its own
     try f.e.script(4, "{\"delay_ms\":600,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"subs\\\":[{\\\"q\\\":\\\"Why is the sky blue?\\\",\\\"wordings\\\":[\\\"sky blue\\\"]}]}\"}],\"stop_reason\":\"end_turn\"}");
     try researchSay(&f, 5, research_sky_claims);
@@ -55339,29 +55407,94 @@ test "a_research_run_posts_progress_and_a_report_with_its_path" {
     try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue-2.md"), "# Research: Why is the sky blue?");
 }
 
-test "stop_during_research_writes_the_report_and_ends_the_thread" {
-    var f: Fix = undefined;
-    try researchInit(&f, "[research]\nparallel = 1\npages = 1\n");
-    defer f.deinit();
+/// A research run stopped while it reads its second page: the first one
+/// gave a claim, so the write follows the stop. `write_delay_ms`: how long
+/// the stand-in takes to answer the write.
+fn researchToStop(f: *Fix, write_delay_ms: u32) !void {
     const a = f.e.arena.allocator();
+    try writePage(f, "fast.txt", research_sky_text);
     // a page that takes far longer than the test
-    try writePage(&f, "slow.txt", research_sky_text);
-    try researchResults(&f, &.{try researchPage(&f, "slow.txt?delay_ms=20000")});
-    try researchSay(&f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    try writePage(f, "slow.txt", research_sky_text);
+    try researchResults(f, &.{ try researchPage(f, "fast.txt"), try researchPage(f, "slow.txt?delay_ms=20000") });
+    try researchSay(f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    try researchSay(f, 2, research_sky_claims);
+    try f.e.script(3, try std.fmt.allocPrint(a, "{{\"delay_ms\":{d},\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\"}}", .{ write_delay_ms, std.json.fmt(research_sky_write, .{}) }));
     _ = try f.core.startResearch(a, "main", "Why is the sky blue?", .owner);
     var waited: u32 = 0;
-    while (std.mem.indexOf(u8, pageAsks(&f), "slow.txt") == null and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
-    try expectHas(pageAsks(&f), "slow.txt");
+    while (std.mem.indexOf(u8, pageAsks(f), "slow.txt") == null and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try expectHas(pageAsks(f), "slow.txt");
+}
+
+/// Waits until the stand-in has model request `n`.
+fn waitRequest(f: *Fix, n: u32) !void {
+    var waited: u32 = 0;
+    while (waited < 8000) : (waited += 20) {
+        if (f.e.request(n)) |_| return else |_| {}
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    return error.TestTimedOut;
+}
+
+test "stop_during_research_writes_the_report_and_ends_the_thread" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 2\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // the write takes longer than /stop waits
+    f.core.stop_wait_ms = 300;
+    try researchToStop(&f, 1500);
     const before = util.nowMs(t.io);
-    try t.expectEqualStrings("Stopped research's runs (1).", try f.core.command(a, "/stop research"));
+    try t.expectEqualStrings("Stopped research; the report of what was kept will come here.", try f.core.command(a, "/stop research"));
+    try t.expect(util.nowMs(t.io) - before < 1000);
+    // the model's write still comes: a first stop doesn't cut it
     try f.rec.waitIn("main", "Report: documents/research/2026-12-20-why-is-the-sky-blue.md");
     waitIdle(f.core);
     try t.expectEqual(0, f.core.bg_active.load(.acquire));
     try t.expect(util.nowMs(t.io) - before < 5000);
-    try expectHas(f.rec.lastWith("Report: ").?, "Stopped: ");
-    try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md"), "## Sources");
+    const said = f.rec.lastWith("Report: ").?;
+    try expectHas(said, "Scattering of sunlight makes the sky blue [1].");
+    try expectHas(said, "Stopped by you.");
+    const report = workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md");
+    try expectHas(report, "- Stopped by you.");
+    try expectHas(report, "## Sources");
     // nothing of it is left to stop
     try t.expectEqualStrings("Nothing of research was running.", try f.core.command(a, "/stop research"));
+}
+
+test "a_second_stop_cuts_researchs_write_and_harness_writes_the_report" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 2\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.stop_wait_ms = 300;
+    try researchToStop(&f, 20_000);
+    // /stop says the report is coming, not that it is dropped
+    try t.expectEqualStrings("Stopped everything that was running. The research report of what was kept will come here.", try f.core.command(a, "/stop"));
+    try waitRequest(&f, 3);
+    const before = util.nowMs(t.io);
+    try t.expectEqualStrings("Stopped the research report's write: harness writes the report now from the claims kept.", try f.core.command(a, "/stop research"));
+    try f.rec.waitIn("main", "Report: documents/research/2026-12-20-why-is-the-sky-blue.md");
+    waitIdle(f.core);
+    try t.expect(util.nowMs(t.io) - before < 3000);
+    try t.expectEqual(0, f.core.bg_active.load(.acquire));
+    const said = f.rec.lastWith("Report: ").?;
+    try expectHas(said, "No answer was written: it was stopped.");
+    try expectHas(said, "Stopped by you.");
+    try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md"), "- Scattering makes the sky blue. [1]");
+}
+
+test "closing_harness_cuts_a_research_write" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 2\n");
+    const a = f.e.arena.allocator();
+    f.core.stop_wait_ms = 300;
+    // the write after a stop has its grace; harness ending doesn't wait it out
+    try researchToStop(&f, 20_000);
+    _ = try f.core.command(a, "/stop research");
+    try waitRequest(&f, 3);
+    const before = util.nowMs(t.io);
+    f.deinit();
+    try t.expect(util.nowMs(t.io) - before < 5000);
 }
 
 test "a_research_runs_page_reads_are_not_asked_after_outside_text" {
@@ -55395,7 +55528,8 @@ test "a_research_runs_page_reads_are_not_asked_after_outside_text" {
 
 test "research_reads_refuse_private_addresses" {
     var f: Fix = undefined;
-    try researchInit(&f, "[research]\nparallel = 1\npages = 3\n");
+    // 10:00 UTC on the 20th is the 19th at UTC-11: the report's day is the owner's
+    try researchInit(&f, "[chat]\nutc_offset = -11:00\n[research]\nparallel = 1\npages = 3\n");
     defer f.deinit();
     const a = f.e.arena.allocator();
     // without the tests' allowance: the stand-in on 127.0.0.1 is a local address
@@ -55410,13 +55544,11 @@ test "research_reads_refuse_private_addresses" {
     try f.rec.waitIn("main", "Report: ");
     waitIdle(f.core);
     try t.expect(std.mem.indexOf(u8, pageAsks(&f), "sky.txt") == null);
-    const report = workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md");
-    try expectHas(report, "/page/sky.txt (brave, \"sky blue\", 1) — refused: ");
-    try expectHas(report, "not a public address (127.0.0.1)");
-    try expectHas(report, "http://10.0.0.1/admin (brave, \"sky blue\", 2) — refused: ");
-    try expectHas(report, "not a public address (10.0.0.1)");
-    try expectHas(report, "https://blocked.example/a (brave, \"sky blue\", 3) — refused: ");
-    try expectHas(report, "a deny rule");
+    const report = workspaceText(&f, "documents/research/2026-12-19-why-is-the-sky-blue.md");
+    try expectHas(report, "# Research: Why is the sky blue?\n\n2026-12-19\n");
+    try expectHas(report, "/page/sky.txt (brave, \"sky blue\", 1) — refused: not a public address (127.0.0.1)");
+    try expectHas(report, "http://10.0.0.1/admin (brave, \"sky blue\", 2) — refused: not a public address (10.0.0.1)");
+    try expectHas(report, "https://blocked.example/a (brave, \"sky blue\", 3) — refused by a deny rule (");
     try expectHas(try logText(&f), "\"run\":\"research\",\"by\":\"owner\",\"tool\":\"fetch\",\"decision\":\"deny\"");
 }
 
@@ -55460,7 +55592,7 @@ test "an_mcp_search_tools_text_becomes_results" {
     const want = [_][2][]const u8{
         .{ "Why the sky is blue", "https://a.example/x" },
         .{ "Rayleigh scattering", "https://b.example/y" },
-        .{ "See [Open source optics", "https://c.example/z" },
+        .{ "Open source optics", "https://c.example/z" },
         .{ "and", "http://d.example/w" },
         .{ "Python 3 notes", "https://e.example/p" },
     };

@@ -23,7 +23,8 @@ pub const Seams = struct {
     /// One result page of `engine` for `wording`. For "brave", `page` is
     /// Brave's page index (20 results a page); other engines get page 0 only.
     search: *const fn (ctx: *anyopaque, arena: Allocator, engine: []const u8, wording: []const u8, page: u32) anyerror![]tools.SearchResult,
-    /// engines[0] is "brave".
+    /// The engines by name: "brave" (Brave's result pages), or an MCP
+    /// search tool's SERVER/TOOL (one list a wording).
     engines: []const []const u8,
     fetch: *const fn (ctx: *anyopaque, arena: Allocator, url: []const u8) anyerror!Fetched,
     /// Copied: the run opens its own connections and closes them.
@@ -31,6 +32,17 @@ pub const Seams = struct {
     now_ms: *const fn (ctx: *anyopaque) i64,
     stop: *std.atomic.Value(bool),
     progress: ?*const fn (ctx: *anyopaque, line: []const u8) void,
+    /// Ends even the write that follows a stop (harness ending, a second
+    /// stop): the report is then harness's own, from the claims kept.
+    /// Null: a stop during the write ends it, and the write after a stop
+    /// runs its grace out.
+    hard_stop: ?*std.atomic.Value(bool) = null,
+    /// Told of each model request as it ends: what it was for (scope,
+    /// extract, gap, write), and "ok" or the error's name. From the thread
+    /// that made it.
+    on_model: ?*const fn (ctx: *anyopaque, purpose: []const u8, provider: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void = null,
+    /// The owner's offset from UTC, in minutes: the report's day is theirs.
+    utc_offset_min: i32 = 0,
 };
 
 pub const Budget = struct {
@@ -99,6 +111,8 @@ pub fn run(arena: Allocator, question: []const u8, b: Budget, s: Seams) !Outcome
         }
         try r.round();
         r.progressMaybe();
+        // a stop during the reads (a read it ended): the stop, not a limit
+        if (r.s.stop.load(.acquire)) r.setHalt(.by_person);
         if (r.halted() != .none) break;
         if (r.saturated()) {
             stopped = if (r.sources.items.len == 0) .no_results else .saturated;
@@ -303,13 +317,18 @@ const Run = struct {
         return false;
     }
 
-    /// One model request, counted and checked against the budget, the
-    /// clock and the stop flag first. A failure only systemic errors turn
-    /// into a halt; others cost the one request. The write is sent even
-    /// after a stop or the time limit, then with `write_grace_s` from now,
-    /// and a stop (a first one, or another) still cuts it off.
-    fn ask(r: *Run, c: *model.Client, a: Allocator, system: []const u8, user: []const u8, write: bool) Asked {
+    /// One model request for `purpose`, counted and checked against the
+    /// budget, the clock and the stop flag first. A failure only systemic
+    /// errors turn into a halt; others cost the one request. The write is
+    /// sent even after a stop or the time limit, then with `write_grace_s`
+    /// from now; the hard stop cuts it off (without one, a stop during a
+    /// write that no stop came before).
+    fn ask(r: *Run, c: *model.Client, a: Allocator, purpose: []const u8, system: []const u8, user: []const u8, write: bool) Asked {
         if (!write and r.checkHalt()) return .halted;
+        if (write) if (r.s.hard_stop) |hs| if (hs.load(.acquire)) {
+            r.write_stopped = true;
+            return .{ .failed = .{ .why = "stopped", .systemic = false } };
+        };
         const h = r.halted();
         const left_s = @divFloor(r.deadline_ms - r.s.now_ms(r.s.ctx), 1000);
         const allowed: i64 = if (!write) left_s else if (h == .by_person or h == .minutes) write_grace_s else @max(left_s, write_grace_s);
@@ -322,12 +341,14 @@ const Run = struct {
             return .halted;
         }
         const msgs = [_]model.Message{.{ .role = .user, .blocks = &.{.{ .text = user }} }};
-        // after a stop the flag is still set: the write would end at once
-        const stop: ?*std.atomic.Value(bool) = if (write and h == .by_person) null else r.s.stop;
+        // the write: the hard stop where there is one; else after a stop
+        // none (the flag is still set: the write would end at once)
+        const stop: ?*std.atomic.Value(bool) = if (!write) r.s.stop else if (r.s.hard_stop) |hs| hs else if (h == .by_person) null else r.s.stop;
         const reply = c.sendParts(a, system, "", &msgs, &.{}, .{
             .stop = stop,
             .deadline_s = util.nowSeconds(c.io) + allowed,
         }) catch |e| {
+            if (r.s.on_model) |told| told(r.s.ctx, purpose, c.provider, 0, 0, @errorName(e));
             const sys = systemic(e);
             if (write) {
                 if (e == error.Stopped) r.write_stopped = true;
@@ -338,6 +359,7 @@ const Run = struct {
             }
             return .{ .failed = .{ .why = c.failure(a, e) catch @errorName(e), .systemic = sys } };
         };
+        if (r.s.on_model) |told| told(r.s.ctx, purpose, c.provider, reply.input_tokens, reply.output_tokens, "ok");
         return .{ .text = reply.text(a) catch return .{ .failed = .{ .why = "out of memory", .systemic = false } } };
     }
 
@@ -364,7 +386,7 @@ const Run = struct {
     fn scope(r: *Run) !void {
         const a = r.a;
         const user = try std.fmt.allocPrint(a, "Today is {s}.\n\nQuestion: {s}", .{ try r.date(), r.question });
-        switch (r.ask(&r.client, a, prompts.scope, user, false)) {
+        switch (r.ask(&r.client, a, "scope", prompts.scope, user, false)) {
             .text => |txt| if (parseObject(a, txt)) |v| {
                 for (jv.arr(jv.get(v, "subs")) orelse &.{}) |sv| {
                     if (r.subs.items.len >= max_subs) break;
@@ -393,8 +415,9 @@ const Run = struct {
         }
     }
 
+    /// Today in the owner's zone.
     fn date(r: *Run) ![]const u8 {
-        const d = util.civil(@divFloor(r.s.now_ms(r.s.ctx), std.time.ms_per_day));
+        const d = util.civil(@divFloor(r.s.now_ms(r.s.ctx) + @as(i64, r.s.utc_offset_min) * 60_000, std.time.ms_per_day));
         return std.fmt.allocPrint(r.a, "{d}-{d:0>2}-{d:0>2}", .{ d.y, d.m, d.d });
     }
 
@@ -507,7 +530,7 @@ const Run = struct {
             j.failed = .{ .why = "out of memory", .systemic = false };
             return;
         };
-        switch (r.ask(c, a, prompts.extract, user, false)) {
+        switch (r.ask(c, a, "extract", prompts.extract, user, false)) {
             .text => |txt| j.reply = txt,
             .failed => |fl| j.failed = fl,
             .halted => {},
@@ -634,7 +657,7 @@ const Run = struct {
             };
         }
         r.gaps += 1;
-        const txt = switch (r.ask(&r.client, a, prompts.gap, user.items, false)) {
+        const txt = switch (r.ask(&r.client, a, "gap", prompts.gap, user.items, false)) {
             .text => |x| x,
             .failed => |f| {
                 if (f.systemic) r.model_failure = f.why;
@@ -695,7 +718,7 @@ const Run = struct {
         var answer: []const u8 = "No page read held a claim on this question.";
         if (r.kept.items.len > 0) {
             const unwritten = "No answer was written: {s}. The claims kept are below, by sub-question.";
-            switch (r.ask(&r.client, a, prompts.write, try r.writePrompt(), true)) {
+            switch (r.ask(&r.client, a, "write", prompts.write, try r.writePrompt(), true)) {
                 .text => |txt| if (parseObject(a, txt)) |v| {
                     body = try r.modelSections(v);
                 } else {
@@ -732,8 +755,8 @@ const Run = struct {
             .cut = checked.cut,
             .requests = r.requests.load(.monotonic),
         };
-        const summary = try std.fmt.allocPrint(a, "{s}\n\n{d} found, {d} read, {d} cited, {d} claims kept. Stopped: {s}.", .{
-            firstParagraph(checked.text), counts.found, counts.read, counts.cited, counts.claims, try r.whyStopped(stopped),
+        const summary = try std.fmt.allocPrint(a, "{s}\n\n{d} found, {d} read, {d} cited, {d} claims kept. {s}.", .{
+            firstParagraph(checked.text), counts.found, counts.read, counts.cited, counts.claims, try r.stopLine(stopped),
         });
         return .{ .report_md = out.items, .stopped = stopped, .counts = counts, .summary = summary };
     }
@@ -852,6 +875,12 @@ const Run = struct {
         }
     }
 
+    /// "Stopped by you", or "Stopped: " and why.
+    fn stopLine(r: *Run, stopped: Stopped) ![]const u8 {
+        if (stopped == .by_person) return "Stopped by you";
+        return std.fmt.allocPrint(r.a, "Stopped: {s}", .{try r.whyStopped(stopped)});
+    }
+
     fn whyStopped(r: *Run, stopped: Stopped) ![]const u8 {
         return switch (stopped) {
             .saturated => try std.fmt.allocPrint(r.a, "new pages stopped adding claims ({d} rounds in a row with fewer than {d} new claims for every sub-question)", .{ dry_rounds, r.b.dry }),
@@ -859,7 +888,7 @@ const Run = struct {
             .minutes => try std.fmt.allocPrint(r.a, "the time limit ({d} min) was reached", .{r.b.minutes}),
             .pages => try std.fmt.allocPrint(r.a, "the page limit ({d}) was reached", .{r.b.pages}),
             .requests => try std.fmt.allocPrint(r.a, "the model request limit ({d}) was reached", .{r.b.requests}),
-            .by_person => "it was stopped before it finished",
+            .by_person => "by you",
             .model_error => try std.fmt.allocPrint(r.a, "a model request failed ({s})", .{if (r.model_failure.len > 0) r.model_failure else "no answer"}),
         };
     }
@@ -867,7 +896,7 @@ const Run = struct {
     /// The "How this was searched" section's body, written by harness.
     fn howSearched(r: *Run, out: *std.ArrayList(u8), stopped: Stopped, cut: u32, cited: u32) !void {
         const a = r.a;
-        try out.print(a, "- Stopped: {s}.\n- Sub-questions and wordings:\n", .{try r.whyStopped(stopped)});
+        try out.print(a, "- {s}.\n- Sub-questions and wordings:\n", .{try r.stopLine(stopped)});
         for (r.subs.items, 1..) |sub, n| {
             try out.print(a, "  {d}. {s}:", .{ n, sub.q });
             for (sub.wordings.items, 0..) |w, i| try out.print(a, "{s} \"{s}\"", .{ if (i > 0) ";" else "", w });
@@ -1029,6 +1058,12 @@ const Fake = struct {
     searched: std.ArrayList([]const u8) = .empty,
     lines: u32 = 0,
     mu: std.Io.Mutex = .init,
+    /// Passed as the run's hard stop when set.
+    with_hard: bool = false,
+    hard: std.atomic.Value(bool) = .init(false),
+    utc_offset_min: i32 = 0,
+    /// "purpose:result" of each model request, in the order they ended.
+    asked: std.ArrayList([]const u8) = .empty,
 
     fn of(ctx: *anyopaque) *Fake {
         return @ptrCast(@alignCast(ctx));
@@ -1078,6 +1113,16 @@ const Fake = struct {
         of(ctx).lines += 1;
     }
 
+    fn onModel(ctx: *anyopaque, purpose: []const u8, provider: []const u8, input_tokens: u64, output_tokens: u64, result: []const u8) void {
+        _ = provider;
+        _ = input_tokens;
+        _ = output_tokens;
+        const f = of(ctx);
+        f.mu.lockUncancelable(t.io);
+        defer f.mu.unlock(t.io);
+        f.asked.append(f.a, std.fmt.allocPrint(f.a, "{s}:{s}", .{ purpose, result }) catch return) catch {};
+    }
+
     fn times(f: *const Fake, url: []const u8) u32 {
         var n: u32 = 0;
         for (f.fetched.items) |u| {
@@ -1109,7 +1154,10 @@ fn runWith(e: *model.TestEnv, f: *Fake, question: []const u8, b: Budget, engines
         .model = c,
         .now_ms = Fake.now,
         .stop = &f.stop,
+        .hard_stop = if (f.with_hard) &f.hard else null,
         .progress = Fake.progress,
+        .on_model = Fake.onModel,
+        .utc_offset_min = f.utc_offset_min,
     });
 }
 
@@ -1283,7 +1331,8 @@ test "a_stop_writes_what_was_kept" {
     try t.expectEqual(@as(usize, 2), f.fetched.items.len);
     try t.expectEqual(@as(u32, 3), e.server.modelRequests());
     try t.expect(has(out.report_md, "- Rayleigh scattering makes it blue [1]."));
-    try t.expect(has(out.report_md, "it was stopped before it finished"));
+    try t.expect(has(out.report_md, "- Stopped by you."));
+    try t.expect(has(out.summary, "Stopped by you."));
     try t.expect(has(out.summary, "Scattering of sunlight makes the sky blue [1]."));
 }
 
@@ -1430,7 +1479,8 @@ test "research_a_stop_during_the_write_ends_it_with_the_claims_kept" {
     try t.expect(start.durationTo(std.Io.Clock.awake.now(t.io)).toMilliseconds() < 4000);
     try t.expectEqual(Stopped.by_person, out.stopped);
     try t.expect(has(out.report_md, "- Scattering makes the sky blue. [1]"));
-    try t.expect(has(out.report_md, "it was stopped before it finished"));
+    try t.expect(has(out.report_md, "- Stopped by you."));
+    try t.expect(has(out.summary, "Stopped by you."));
 }
 
 test "research_a_failed_page_request_costs_only_that_page" {
@@ -1531,4 +1581,75 @@ test "research_budget_comes_from_the_research_settings" {
     try t.expectEqual(@as(u32, 7), b.pages);
     try t.expectEqual(@as(u32, 2), b.parallel);
     try t.expectEqual(@as(u32, 400), b.requests);
+}
+
+test "research_every_model_request_is_told_with_its_purpose" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try say(&e, 3, "I can't read this page.");
+    try say(&e, 4, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .pages = 2 }, brave_only);
+    try t.expectEqual(@as(u32, 4), out.counts.requests);
+    try t.expectEqual(@as(usize, 4), f.asked.items.len);
+    for (f.asked.items, [_][]const u8{ "scope:ok", "extract:ok", "extract:ok", "write:ok" }) |got, want| try t.expectEqualStrings(want, got);
+}
+
+fn hardWhenWriting(e: *model.TestEnv, flag: *std.atomic.Value(bool)) void {
+    while (e.server.modelRequests() < 3) t.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    flag.store(true, .release);
+}
+
+test "research_a_hard_stop_cuts_the_write_after_a_stop" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    // stopped at the second page; the write after it waits for the hard stop
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .stop_after = 2, .with_hard = true, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try e.script(3, "{\"delay_ms\":8000,\"content\":[{\"type\":\"text\",\"text\":\"too late\"}],\"stop_reason\":\"end_turn\"}");
+    const th = try std.Thread.spawn(.{}, hardWhenWriting, .{ &e, &f.hard });
+    defer th.join();
+    const start = std.Io.Clock.awake.now(t.io);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expect(start.durationTo(std.Io.Clock.awake.now(t.io)).toMilliseconds() < 4000);
+    try t.expectEqual(Stopped.by_person, out.stopped);
+    try t.expect(has(out.report_md, "No answer was written: it was stopped."));
+    try t.expect(has(out.report_md, "- Scattering makes the sky blue. [1]"));
+    try t.expectEqualStrings("write:Stopped", f.asked.items[f.asked.items.len - 1]);
+    // set before the write: it isn't sent
+    var e2: model.TestEnv = undefined;
+    try e2.init();
+    defer e2.deinit();
+    var f2: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .stop_after = 2, .with_hard = true, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    f2.hard.store(true, .release);
+    try say(&e2, 1, scope_sky);
+    try say(&e2, 2, sky_claims);
+    const out2 = try runWith(&e2, &f2, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(@as(u32, 2), e2.server.modelRequests());
+    try t.expect(has(out2.report_md, "No answer was written: it was stopped."));
+}
+
+test "research_the_reports_date_is_the_owners_day" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    // 10:00 UTC on the 20th is 23:00 on the 19th at UTC-11
+    var f: Fake = .{ .a = ar.allocator(), .utc_offset_min = -660 };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, "{\"wordings\":[]}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expect(has(out.report_md, "# Research: Why is the sky blue?\n\n2026-12-19\n"));
+    try t.expect(has(try e.request(1), "Today is 2026-12-19."));
 }

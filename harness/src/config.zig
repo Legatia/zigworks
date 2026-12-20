@@ -295,7 +295,7 @@ pub const Config = struct {
         per_domain: u32 = 4,
         /// Pages read at the same time.
         parallel: u32 = 6,
-        /// Result pages (20 results each) read from each search engine.
+        /// Brave result pages per wording (20 results each).
         engine_pages: u32 = 3,
         /// SERVER/TOOL, SERVER/TOOL: search tools of MCP servers used besides
         /// the search of [search]; empty: none.
@@ -2356,7 +2356,7 @@ pub const defaults_ini =
     \\per_round = 24                     ; pages read in a round, 1 to 100
     \\per_domain = 4                     ; pages of one domain read in a run, 1 to 50
     \\parallel = 6                       ; pages read at the same time, 1 to 16
-    \\engine_pages = 3                   ; result pages a search engine is read for (20 results each), 1 to 10
+    \\engine_pages = 3                   ; Brave result pages per wording (20 results each), 1 to 10
     \\; engines = exa/web_search_exa, brave/brave_web_search ; MCP servers' search tools used besides [search], SERVER/TOOL
     \\page_bytes = 60000                 ; text kept of one page, 2000 to 1000000
     \\dry = 2                            ; fewer new claims than this in a round is a dry round; two in a row for every sub-question end it, 1 to 20
