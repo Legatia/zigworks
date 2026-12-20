@@ -679,12 +679,21 @@ fn headOf(a: std.mem.Allocator, it: *const Item) ![]const u8 {
     return std.fmt.allocPrint(a, "{s} [{d}]", .{ k, it.id });
 }
 
+/// The line under an item's message on a chat, saying a text reply answers
+/// it: reason, answer, draft. (The desk has a field of its own and shows
+/// none: deskwin.msgJson.)
+pub const reply_hints = [3][]const u8{
+    "(Reply with text to deny it and say why.)",
+    "(Reply with text to answer.)",
+    "(Reply with text to use your own version instead.)",
+};
+
 fn hintOf(it: *const Item) []const u8 {
     return switch (it.text) {
         .none => "",
-        .reason => "(Reply with text to deny it and say why.)",
-        .answer => "(Reply with text to answer.)",
-        .draft => "(Reply with text to use your own version instead.)",
+        .reason => reply_hints[0],
+        .answer => reply_hints[1],
+        .draft => reply_hints[2],
     };
 }
 
