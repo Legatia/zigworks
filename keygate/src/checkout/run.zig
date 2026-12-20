@@ -295,8 +295,18 @@ pub fn monthTotalAt(ctx: wallets.Ctx, card: []const u8, currency: [3]u8, bad_lin
     const opened = "\"action\":\"checkout\",\"result\":\"opened\"";
     var total: ?u64 = null;
     var n: usize = 0;
-    while (try r.interface.takeDelimiter('\n')) |line| {
+    while (try wallets.nextLogLine(&r.interface, opened)) |got| {
         n += 1;
+        const line = switch (got) {
+            .line => |l| l,
+            // too long to read whole: if it holds an opened checkout, the
+            // month's total isn't known
+            .long => |has| {
+                if (!has) continue;
+                bad_line.* = n;
+                return error.LogUnreadable;
+            },
+        };
         if (std.mem.indexOf(u8, line, opened) == null) continue;
         // a line holds one entry, or a killed writer's cut one glued to the
         // next: each starts at {"time": (in the lines' strings a quote is
@@ -2403,4 +2413,27 @@ test "a window the owner closes before any fill, or whose Chrome ends: closed, w
     var killer: Owner = .{ .close_after = 10, .kill = true };
     try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&killer, "/nofields", "[]")).json);
     try tt.expectEqual(2, std.mem.count(u8, try l.fx.log(), "\"result\":\"closed\""));
+}
+
+test "per_month: a log line longer than the reader's buffer is skipped, or refuses naming its line when it holds an opened checkout" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const pad = try fx.a().alloc(u8, 70 * 1024);
+    @memset(pad, 'x');
+    const good = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\"}}\n", .{now});
+    // a long line of something else: skipped, the lines around it count
+    const other = try std.fmt.allocPrint(fx.a(), "{s}{{\"time\":\"{s}\",\"key\":\"svc\",\"reason\":\"{s}\"}}\n{s}", .{ good, now, pad, good });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = other });
+    try tt.expectEqual(@as(?u64, 8400), try monthTotal(fx.ctx, "shop", eur));
+    // a long line holding an opened checkout (the marker past the buffer's
+    // first 64 KiB): the total isn't known; the refusal names line 2
+    const opened = try std.fmt.allocPrint(fx.a(), "{s}{{\"time\":\"{s}\",\"card\":\"shop\",\"reason\":\"{s}\",\"action\":\"checkout\",\"result\":\"opened\"}}\n{s}", .{ good, now, pad, good });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = opened });
+    var bad: usize = 0;
+    try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
+    try tt.expectEqual(2, bad);
 }

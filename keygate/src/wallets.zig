@@ -91,6 +91,68 @@ fn logLine(ctx: Ctx, name: []const u8, l: Line) !void {
     try lg.writeBytes(ctx.io, w.written());
 }
 
+/// One line of the log read through a reader: its text, or `long` for a
+/// line longer than the reader's buffer (no writer of keygate's makes one;
+/// a damaged or hand-edited log can), with whether `marker` is in it. The
+/// long line is read to its end and skipped, so the lines after it are
+/// still read. Null at the log's end.
+pub const LogLine = union(enum) { line: []const u8, long: bool };
+
+pub fn nextLogLine(r: *Io.Reader, marker: []const u8) !?LogLine {
+    std.debug.assert(marker.len > 0 and marker.len <= 256);
+    if (r.takeDelimiter('\n')) |got| {
+        return if (got) |l| .{ .line = l } else null;
+    } else |e| switch (e) {
+        error.StreamTooLong => {},
+        else => |x| return x,
+    }
+    // the reader's buffer is full of the line's start: read it a buffer
+    // at a time to its end, looking for the marker (also where two reads
+    // meet: the last marker.len - 1 bytes are kept)
+    var found = false;
+    var tail: [256]u8 = undefined;
+    var tail_len: usize = 0;
+    const keep = marker.len - 1;
+    while (true) {
+        const chunk = r.buffered();
+        if (chunk.len == 0) {
+            r.fillMore() catch |e| switch (e) {
+                error.EndOfStream => return .{ .long = found },
+                else => |x| return x,
+            };
+            continue;
+        }
+        const nl = std.mem.indexOfScalar(u8, chunk, '\n');
+        const part = chunk[0 .. nl orelse chunk.len];
+        if (!found) {
+            if (std.mem.indexOf(u8, part, marker) != null) {
+                found = true;
+            } else if (tail_len > 0) {
+                var joined: [512]u8 = undefined;
+                const head_n = @min(part.len, keep);
+                @memcpy(joined[0..tail_len], tail[0..tail_len]);
+                @memcpy(joined[tail_len..][0..head_n], part[0..head_n]);
+                if (std.mem.indexOf(u8, joined[0 .. tail_len + head_n], marker) != null) found = true;
+            }
+            // the last `keep` bytes of what was seen so far
+            if (part.len >= keep) {
+                @memcpy(tail[0..keep], part[part.len - keep ..]);
+                tail_len = keep;
+            } else {
+                const from_old = @min(tail_len, keep - part.len);
+                std.mem.copyForwards(u8, tail[0..from_old], tail[tail_len - from_old .. tail_len]);
+                @memcpy(tail[from_old..][0..part.len], part);
+                tail_len = from_old + part.len;
+            }
+        }
+        if (nl) |i| {
+            r.toss(i + 1);
+            return .{ .long = found };
+        }
+        r.toss(part.len);
+    }
+}
+
 /// The wallet's signatures today (UTC), from the log.
 pub fn countSigned(ctx: Ctx, a: Allocator, name: []const u8) !u32 {
     var tb: [20]u8 = undefined;
@@ -106,9 +168,16 @@ pub fn countSigned(ctx: Ctx, a: Allocator, name: []const u8) !u32 {
     var buf: [64 * 1024]u8 = undefined;
     var r = f.reader(ctx.io, &buf);
     var n: u32 = 0;
-    while (try r.interface.takeDelimiter('\n')) |line| {
-        if (std.mem.startsWith(u8, line, head) and std.mem.indexOf(u8, line, mark) != null) n += 1;
-    }
+    while (try nextLogLine(&r.interface, mark)) |got| switch (got) {
+        .line => |line| if (std.mem.startsWith(u8, line, head) and std.mem.indexOf(u8, line, mark) != null) {
+            n += 1;
+        },
+        // a long line with this wallet's signed mark counts: per_day errs
+        // toward fewer signatures, never more
+        .long => |has| if (has) {
+            n += 1;
+        },
+    };
     return n;
 }
 
@@ -736,4 +805,23 @@ test "remove_needs_the_address_typed_and_the_owner" {
     var yes: FakePresence = .{ .answer = true };
     _ = (try removeAsked(fx.ctx, a, "yield", addr, yes.presence())).done;
     try tt.expect((try address(fx.ctx, "yield")) == null);
+}
+
+test "a_log_line_longer_than_the_readers_buffer_doesnt_stop_counting_and_a_long_signed_one_counts" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    _ = try create(fx.ctx, a, "yield");
+    var tb: [20]u8 = undefined;
+    const now = gate.isoTime(&tb, fx.ctx.now);
+    const pad = try a.alloc(u8, 70 * 1024);
+    @memset(pad, 'x');
+    const signed = try std.fmt.allocPrint(a, "{{\"time\":\"{s}\",\"wallet\":\"yield\",\"action\":\"sign\",\"result\":\"signed\"}}\n", .{now});
+    const long_other = try std.fmt.allocPrint(a, "{{\"time\":\"{s}\",\"key\":\"svc\",\"reason\":\"{s}\"}}\n", .{ now, pad });
+    const long_signed = try std.fmt.allocPrint(a, "{{\"time\":\"{s}\",\"wallet\":\"yield\",\"action\":\"sign\",\"result\":\"signed\",\"reason\":\"{s}\"}}\n", .{ now, pad });
+    const text = try std.mem.concat(a, u8, &.{ signed, long_other, signed, long_signed });
+    try Io.Dir.cwd().writeFile(tt.io, .{ .sub_path = fx.ctx.log_path, .data = text });
+    // the long line of something else skipped, the long signed one counted
+    try tt.expectEqual(@as(u32, 3), try countSigned(fx.ctx, a, "yield"));
 }
