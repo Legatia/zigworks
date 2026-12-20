@@ -4749,6 +4749,7 @@ test {
     _ = @import("feeds.zig");
     _ = @import("brief.zig");
     _ = @import("research.zig");
+    _ = @import("research_run.zig");
     _ = @import("telegram.zig");
     _ = @import("whatsapp.zig");
     _ = @import("imessage.zig");

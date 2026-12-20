@@ -1,0 +1,1288 @@
+//! The research loop: harness, not the model, drives scope, gather, choose,
+//! read, extract, saturation and gap steps, and the write, so a run can't
+//! end early on the model's say. It ends in a report whose every finding
+//! cites a page that was read.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const research = @import("research.zig");
+const tools = @import("tools.zig");
+const model = @import("model.zig");
+const config = @import("config.zig");
+const jv = @import("jv.zig");
+const util = @import("util.zig");
+const prompts = @import("research_prompts.zig");
+
+/// A page read: its text (as `page.extract` gives it), or why not.
+pub const Fetched = struct { ok: bool, text: []const u8, why: []const u8, final_url: []const u8, title: []const u8 = "" };
+
+/// What a run reaches the world through. `fetch`, `now_ms` and the model's
+/// provider are called from up to `Budget.parallel` threads at once;
+/// `search` and `progress` from the run's own thread only.
+pub const Seams = struct {
+    ctx: *anyopaque,
+    /// One result page of `engine` for `wording`. For "brave", `page` is
+    /// Brave's page index (20 results a page); other engines get page 0 only.
+    search: *const fn (ctx: *anyopaque, arena: Allocator, engine: []const u8, wording: []const u8, page: u32) anyerror![]tools.SearchResult,
+    /// engines[0] is "brave".
+    engines: []const []const u8,
+    fetch: *const fn (ctx: *anyopaque, arena: Allocator, url: []const u8) anyerror!Fetched,
+    /// Copied: the run opens its own connections and closes them.
+    model: model.Client,
+    now_ms: *const fn (ctx: *anyopaque) i64,
+    stop: *std.atomic.Value(bool),
+    progress: ?*const fn (ctx: *anyopaque, line: []const u8) void,
+};
+
+pub const Budget = struct {
+    minutes: u32 = 30,
+    pages: u32 = 150,
+    requests: u32 = 400,
+    per_round: u32 = 24,
+    per_domain: u32 = 4,
+    parallel: u32 = 6,
+    engine_pages: u32 = 3,
+    page_bytes: u32 = 60000,
+    dry: u32 = 2,
+    progress_s: u32 = 120,
+
+    pub fn of(r: config.Config.Research) Budget {
+        return .{
+            .minutes = r.minutes,
+            .pages = r.pages,
+            .requests = r.requests,
+            .per_round = r.per_round,
+            .per_domain = r.per_domain,
+            .parallel = r.parallel,
+            .engine_pages = r.engine_pages,
+            .page_bytes = r.page_bytes,
+            .dry = r.dry,
+            .progress_s = r.progress_s,
+        };
+    }
+};
+
+pub const Stopped = enum { saturated, minutes, pages, requests, by_person, model_error };
+
+pub const Counts = struct { found: u32 = 0, read: u32 = 0, cited: u32 = 0, claims: u32 = 0, cut: u32 = 0, requests: u32 = 0 };
+
+pub const Outcome = struct { report_md: []const u8, stopped: Stopped, counts: Counts, summary: []const u8 };
+
+/// One research run on `question`, start to report. Everything it returns
+/// is in `arena`. It ends on saturation, a budget, the stop flag or a model
+/// error, and in each case writes the report from what was kept.
+pub fn run(arena: Allocator, question: []const u8, b: Budget, s: Seams) !Outcome {
+    var r: Run = .{
+        .a = arena,
+        .question = question,
+        .b = b,
+        .s = s,
+        .client = cloneClient(s.model),
+        .domains = .init(arena, b.per_domain),
+    };
+    defer r.client.deinit();
+    defer r.domains.deinit();
+    r.start_ms = s.now_ms(s.ctx);
+    r.deadline_ms = r.start_ms + @as(i64, b.minutes) * 60_000;
+    r.last_progress_ms = r.start_ms;
+
+    try r.scope();
+    var initial: std.ArrayList(Wording) = .empty;
+    for (r.subs.items, 0..) |sub, i| for (sub.wordings.items) |w| try initial.append(arena, .{ .sub = @intCast(i), .text = w });
+    try r.gather(initial.items);
+
+    var stopped: ?Stopped = null;
+    while (true) {
+        if (r.checkHalt()) break;
+        if (r.pages_read >= b.pages) {
+            stopped = .pages;
+            break;
+        }
+        try r.round();
+        r.progressMaybe();
+        if (r.halted() != .none) break;
+        if (r.saturated()) {
+            stopped = .saturated;
+            break;
+        }
+        if (r.pages_read >= b.pages) {
+            stopped = .pages;
+            break;
+        }
+        if (r.requests.load(.monotonic) >= r.loopCap()) {
+            stopped = .requests;
+            break;
+        }
+        try r.gap();
+    }
+    return r.finish(stopped orelse switch (r.halted()) {
+        .none, .minutes => .minutes,
+        .requests => .requests,
+        .by_person => .by_person,
+        .model_error => .model_error,
+    });
+}
+
+/// The first JSON object in `text`: from its first "{" to the "}" that
+/// closes it, strings and their escapes minded. Null when there is none.
+pub fn jsonObject(text: []const u8) ?[]const u8 {
+    const start = std.mem.indexOfScalar(u8, text, '{') orelse return null;
+    var depth: usize = 0;
+    var in_str = false;
+    var esc = false;
+    for (text[start..], start..) |c, i| {
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') in_str = false;
+            continue;
+        }
+        switch (c) {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if (depth == 0) return text[start .. i + 1];
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
+fn parseObject(a: Allocator, text: []const u8) ?jv.Value {
+    const v = jv.parse(a, jsonObject(text) orelse return null) orelse return null;
+    return if (v == .object) v else null;
+}
+
+/// A copy of `c` with no connection of its own yet: each thread that asks
+/// the model gets one, and closes it with `deinit`.
+fn cloneClient(c: model.Client) model.Client {
+    var out = c;
+    if (c.http) |h| {
+        var hc = h;
+        hc.conn = null;
+        hc.ca = null;
+        hc.ca_lock = .init;
+        hc.detail = null;
+        out.http = hc;
+    }
+    return out;
+}
+
+const max_subs = 8;
+const max_wordings = 8;
+const max_claims_page = 12;
+const max_follow_page = 5;
+const max_gap_wordings = 3;
+const max_notes = 12;
+/// Rounds in a row with fewer than `dry` new claims, for every sub-question.
+const dry_rounds = 2;
+/// The write request may run this long past the time limit: a run that
+/// ran out of time still gets its report.
+const write_grace_s = 180;
+/// The most of the kept claims put in one write request.
+const write_claims_bytes = 200_000;
+
+const Sub = struct { q: []const u8, wordings: std.ArrayList([]const u8) = .empty, new: u32 = 0, dry_streak: u32 = 0 };
+const Wording = struct { sub: u32, text: []const u8 };
+/// A distinct claim, and the other sources holding the same one.
+const Kept = struct { claim: research.Claim, also: std.ArrayList(u32) = .empty };
+const Extra = struct { seen: std.ArrayList(research.Seen) = .empty, hop: u8 = 0 };
+const Halt = enum(u8) { none, minutes, requests, by_person, model_error };
+const Asked = union(enum) { text: []const u8, halted, failed: []const u8 };
+
+const Job = struct {
+    idx: u32,
+    url: []const u8,
+    tried: bool = false,
+    fetch_err: ?anyerror = null,
+    fetched: ?Fetched = null,
+    text: []const u8 = "",
+    reply: ?[]const u8 = null,
+    failed: ?[]const u8 = null,
+};
+
+const Worker = struct {
+    r: *Run,
+    jobs: []Job,
+    next: *std.atomic.Value(usize),
+    arena: std.heap.ArenaAllocator,
+    client: model.Client,
+
+    fn work(w: *Worker) void {
+        while (true) {
+            const i = w.next.fetchAdd(1, .monotonic);
+            if (i >= w.jobs.len) return;
+            w.r.doJob(&w.jobs[i], w.arena.allocator(), &w.client);
+        }
+    }
+};
+
+const Run = struct {
+    a: Allocator,
+    question: []const u8,
+    b: Budget,
+    s: Seams,
+    client: model.Client,
+    domains: research.DomainCounts,
+    start_ms: i64 = 0,
+    deadline_ms: i64 = 0,
+    last_progress_ms: i64 = 0,
+    subs: std.ArrayList(Sub) = .empty,
+    sources: std.ArrayList(research.Source) = .empty,
+    extra: std.ArrayList(Extra) = .empty,
+    by_url: std.StringHashMapUnmanaged(u32) = .empty,
+    kept: std.ArrayList(Kept) = .empty,
+    requests: std.atomic.Value(u32) = .init(0),
+    halt: std.atomic.Value(Halt) = .init(.none),
+    model_failure: []const u8 = "",
+    pages_read: u32 = 0,
+    rounds: u32 = 0,
+    gaps: u32 = 0,
+    searches: u32 = 0,
+    search_failures: u32 = 0,
+    bad_quotes: u32 = 0,
+    bad_answers: u32 = 0,
+    notes: std.ArrayList([]const u8) = .empty,
+    more_notes: u32 = 0,
+
+    fn note(r: *Run, comptime fmt: []const u8, args: anytype) !void {
+        if (r.notes.items.len >= max_notes) {
+            r.more_notes += 1;
+            return;
+        }
+        try r.notes.append(r.a, try std.fmt.allocPrint(r.a, fmt, args));
+    }
+
+    fn halted(r: *const Run) Halt {
+        return r.halt.load(.acquire);
+    }
+
+    fn setHalt(r: *Run, h: Halt) void {
+        _ = r.halt.cmpxchgStrong(.none, h, .acq_rel, .acquire);
+    }
+
+    /// Whether the run is to end: the stop flag, the clock, or an earlier halt.
+    fn checkHalt(r: *Run) bool {
+        if (r.s.stop.load(.acquire)) r.setHalt(.by_person);
+        if (r.s.now_ms(r.s.ctx) >= r.deadline_ms) r.setHalt(.minutes);
+        return r.halted() != .none;
+    }
+
+    /// Requests the loop may use: one is kept for the write.
+    fn loopCap(r: *const Run) u32 {
+        return r.b.requests -| 1;
+    }
+
+    fn reserve(r: *Run, write: bool) bool {
+        const cap = if (write) r.b.requests else r.loopCap();
+        const n = r.requests.fetchAdd(1, .monotonic);
+        if (n < cap) return true;
+        _ = r.requests.fetchSub(1, .monotonic);
+        return false;
+    }
+
+    /// One model request, counted and checked against the budget, the
+    /// clock and the stop flag first. The write is sent even after a stop
+    /// or the time limit, within `write_grace_s`.
+    fn ask(r: *Run, c: *model.Client, a: Allocator, system: []const u8, user: []const u8, write: bool) Asked {
+        if (!write and r.checkHalt()) return .halted;
+        const left_s = @divFloor(r.deadline_ms - r.s.now_ms(r.s.ctx), 1000);
+        const allowed: i64 = if (write) @max(left_s, write_grace_s) else left_s;
+        if (allowed < 1) {
+            r.setHalt(.minutes);
+            return .halted;
+        }
+        if (!r.reserve(write)) {
+            if (!write) r.setHalt(.requests);
+            return .halted;
+        }
+        const msgs = [_]model.Message{.{ .role = .user, .blocks = &.{.{ .text = user }} }};
+        const reply = c.sendParts(a, system, "", &msgs, &.{}, .{
+            .stop = if (write) null else r.s.stop,
+            .deadline_s = util.nowSeconds(c.io) + allowed,
+        }) catch |e| {
+            if (!write) switch (e) {
+                error.Stopped => r.setHalt(.by_person),
+                error.TimeUp => r.setHalt(.minutes),
+                else => r.setHalt(.model_error),
+            };
+            return .{ .failed = c.failure(a, e) catch @errorName(e) };
+        };
+        return .{ .text = reply.text(a) catch return .{ .failed = "out of memory" } };
+    }
+
+    fn progressMaybe(r: *Run) void {
+        const post = r.s.progress orelse return;
+        const now = r.s.now_ms(r.s.ctx);
+        if (now - r.last_progress_ms < @as(i64, r.b.progress_s) * 1000) return;
+        r.last_progress_ms = now;
+        var buf: [200]u8 = undefined;
+        const line = std.fmt.bufPrint(&buf, "Research: round {d}, {d} found, {d} read, {d} claims kept.", .{ r.rounds, r.sources.items.len, r.readCount(), r.kept.items.len }) catch return;
+        post(r.s.ctx, line);
+    }
+
+    fn readCount(r: *const Run) u32 {
+        var n: u32 = 0;
+        for (r.sources.items) |src| {
+            if (src.status == .read) n += 1;
+        }
+        return n;
+    }
+
+    // ---- scope
+
+    fn scope(r: *Run) !void {
+        const a = r.a;
+        const user = try std.fmt.allocPrint(a, "Today is {s}.\n\nQuestion: {s}", .{ try r.date(), r.question });
+        switch (r.ask(&r.client, a, prompts.scope, user, false)) {
+            .text => |txt| if (parseObject(a, txt)) |v| {
+                for (jv.arr(jv.get(v, "subs")) orelse &.{}) |sv| {
+                    if (r.subs.items.len >= max_subs) break;
+                    const q = try oneLine(a, jv.str(jv.get(sv, "q")) orelse continue);
+                    if (q.len == 0) continue;
+                    var sub: Sub = .{ .q = q };
+                    for (jv.arr(jv.get(sv, "wordings")) orelse &.{}) |wv| {
+                        if (sub.wordings.items.len >= max_wordings) break;
+                        const w = try oneLine(a, jv.str(wv) orelse continue);
+                        if (w.len > 0 and !hasWording(sub.wordings.items, w)) try sub.wordings.append(a, w);
+                    }
+                    if (sub.wordings.items.len == 0) try sub.wordings.append(a, q);
+                    try r.subs.append(a, sub);
+                }
+            } else try r.note("The scope answer was not JSON; the question itself was searched.", .{}),
+            .failed => |why| r.model_failure = why,
+            .halted => {},
+        }
+        if (r.subs.items.len == 0) {
+            var sub: Sub = .{ .q = try oneLine(a, r.question) };
+            try sub.wordings.append(a, sub.q);
+            try r.subs.append(a, sub);
+        }
+    }
+
+    fn date(r: *Run) ![]const u8 {
+        const d = util.civil(@divFloor(r.s.now_ms(r.s.ctx), std.time.ms_per_day));
+        return std.fmt.allocPrint(r.a, "{d}-{d:0>2}-{d:0>2}", .{ d.y, d.m, d.d });
+    }
+
+    // ---- gather
+
+    /// Sends every wording to every engine: Brave's first `engine_pages`
+    /// pages (fewer when a page comes back short), one list from the others.
+    fn gather(r: *Run, wordings: []const Wording) !void {
+        for (wordings) |w| for (r.s.engines) |engine| {
+            const brave = std.mem.eql(u8, engine, "brave");
+            const pages: u32 = if (brave) @min(r.b.engine_pages, 10) else 1;
+            var page: u32 = 0;
+            while (page < pages) : (page += 1) {
+                if (r.checkHalt()) return;
+                r.searches += 1;
+                const results = r.s.search(r.s.ctx, r.a, engine, w.text, page) catch |e| {
+                    r.search_failures += 1;
+                    try r.note("A search on {s} failed for \"{s}\": {s}.", .{ engine, w.text, @errorName(e) });
+                    break;
+                };
+                for (results, 0..) |res, i| {
+                    const rank: u32 = if (brave) res.rank else @intCast(i + 1);
+                    _ = try r.addSource(res.url, res.title, .{ .engine = engine, .wording = w.text, .sub = w.sub, .rank = rank }, 0);
+                }
+                if (results.len < 20) break;
+            }
+        };
+        r.progressMaybe();
+    }
+
+    /// The source at `raw`'s normalized address, new or known, with one
+    /// more sighting. Null when the address isn't http(s).
+    fn addSource(r: *Run, raw: []const u8, title: []const u8, seen: research.Seen, hop: u8) !?u32 {
+        const a = r.a;
+        const url = research.normalizeUrl(a, raw) orelse return null;
+        if (r.by_url.get(url)) |i| {
+            const x = &r.extra.items[i];
+            for (x.seen.items) |sn| {
+                if (sn.sub == seen.sub and std.mem.eql(u8, sn.engine, seen.engine) and std.mem.eql(u8, sn.wording, seen.wording)) return i;
+            }
+            try x.seen.append(a, seen);
+            if (r.sources.items[i].title.len == 0) r.sources.items[i].title = try oneLine(a, title);
+            return i;
+        }
+        const i: u32 = @intCast(r.sources.items.len);
+        try r.sources.append(a, .{
+            .id = i + 1,
+            .url = url,
+            .title = try oneLine(a, title),
+            .domain = research.domainOf(url),
+            .seen = &.{},
+            .status = .found,
+            .why = "",
+        });
+        try r.extra.append(a, .{ .hop = hop });
+        try r.extra.items[i].seen.append(a, seen);
+        try r.by_url.put(a, url, i);
+        return i;
+    }
+
+    fn syncSeen(r: *Run) void {
+        for (r.sources.items, r.extra.items) |*src, x| src.seen = x.seen.items;
+    }
+
+    // ---- choose, read, extract
+
+    fn round(r: *Run) !void {
+        r.rounds += 1;
+        for (r.subs.items) |*sub| sub.new = 0;
+        r.syncSeen();
+        const per = @min(r.b.per_round, r.b.pages - r.pages_read);
+        const ids = try research.choose(r.a, r.sources.items, @intCast(r.subs.items.len), per, &r.domains, 1, 3);
+        const jobs = try r.a.alloc(Job, ids.len);
+        for (ids, jobs) |id, *j| j.* = .{ .idx = id - 1, .url = r.sources.items[id - 1].url };
+
+        var next: std.atomic.Value(usize) = .init(0);
+        const n_workers: usize = @max(1, @min(r.b.parallel, jobs.len));
+        const workers = try r.a.alloc(Worker, n_workers);
+        for (workers) |*w| w.* = .{ .r = r, .jobs = jobs, .next = &next, .arena = .init(std.heap.smp_allocator), .client = cloneClient(r.client) };
+        defer for (workers) |*w| {
+            w.client.deinit();
+            w.arena.deinit();
+        };
+        if (n_workers == 1) {
+            workers[0].work();
+        } else {
+            const threads = try r.a.alloc(?std.Thread, n_workers);
+            for (workers, threads) |*w, *th| th.* = std.Thread.spawn(.{}, Worker.work, .{w}) catch null;
+            // a thread that didn't start: its share is done by the others,
+            // or here
+            for (workers, threads) |*w, th| if (th == null) w.work();
+            for (threads) |th| if (th) |x| x.join();
+        }
+        for (jobs) |*j| try r.takeJob(j);
+    }
+
+    /// One page: read it, then ask for its claims. On a worker's thread:
+    /// it writes only to `j`, and allocates in `a`.
+    fn doJob(r: *Run, j: *Job, a: Allocator, c: *model.Client) void {
+        if (r.checkHalt()) return;
+        j.tried = true;
+        const f = r.s.fetch(r.s.ctx, a, j.url) catch |e| {
+            j.fetch_err = e;
+            return;
+        };
+        j.fetched = f;
+        if (!f.ok) return;
+        j.text = util.cut(f.text, r.b.page_bytes);
+        const user = r.extractPrompt(a, j.url, f.title, j.text) catch {
+            j.failed = "out of memory";
+            return;
+        };
+        switch (r.ask(c, a, prompts.extract, user, false)) {
+            .text => |txt| j.reply = txt,
+            .failed => |why| j.failed = why,
+            .halted => {},
+        }
+    }
+
+    fn extractPrompt(r: *const Run, a: Allocator, url: []const u8, title: []const u8, text: []const u8) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "Question: {s}\n\nSub-questions:\n", .{r.question});
+        for (r.subs.items, 1..) |sub, n| try out.print(a, "{d}. {s}\n", .{ n, sub.q });
+        try out.print(a, "\nPage: {s}\nTitle: {s}\n\n<page>\n{s}\n</page>", .{ url, title, text });
+        return out.items;
+    }
+
+    /// What a worker brought back, taken into the run on its own thread.
+    fn takeJob(r: *Run, j: *const Job) !void {
+        const a = r.a;
+        if (!j.tried) return; // never read: stays found
+        r.pages_read += 1;
+        const src = &r.sources.items[j.idx];
+        if (j.fetch_err) |e| {
+            src.status = .failed;
+            src.why = try a.dupe(u8, @errorName(e));
+            return;
+        }
+        const f = j.fetched.?;
+        if (!f.ok) {
+            src.status = if (saysRefused(f.why)) .refused else .failed;
+            src.why = try a.dupe(u8, f.why);
+            return;
+        }
+        src.status = .read;
+        src.text = try a.dupe(u8, j.text);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(src.text, &digest, .{});
+        src.sha256 = std.fmt.bytesToHex(digest, .lower);
+        if (src.title.len == 0) src.title = try oneLine(a, f.title);
+        if (j.failed) |why| {
+            try r.note("Reading [{d}] failed at the model: {s}", .{ src.id, why });
+            if (r.model_failure.len == 0) r.model_failure = try a.dupe(u8, why);
+        }
+        const reply = j.reply orelse return;
+        const v = parseObject(a, reply) orelse {
+            r.bad_answers += 1;
+            try r.note("The model's answer for [{d}] was not JSON; its claims were not taken.", .{src.id});
+            return;
+        };
+        const base = try a.dupe(u8, if (f.final_url.len > 0) f.final_url else src.url);
+        var first_sub: ?u32 = null;
+        for (jv.arr(jv.get(v, "claims")) orelse &.{}, 0..) |cv, n| {
+            if (n >= max_claims_page) break;
+            const sub = r.subOf(jv.get(cv, "sub")) orelse continue;
+            const quote = jv.str(jv.get(cv, "quote")) orelse continue;
+            const text = try oneLine(a, jv.str(jv.get(cv, "text")) orelse quote);
+            if (!research.quoteIn(src.text, quote)) {
+                r.bad_quotes += 1;
+                continue;
+            }
+            if (first_sub == null) first_sub = sub;
+            try r.addClaim(.{ .sub = sub, .text = text, .quote = try oneLine(a, quote), .source = src.id });
+        }
+        // one hop: links from a followed page are not followed
+        if (r.extra.items[j.idx].hop > 0) return;
+        const seen0 = r.extra.items[j.idx].seen.items[0];
+        const by = try std.fmt.allocPrint(a, "followed from {d}", .{src.id});
+        var n_follow: u32 = 0;
+        for (jv.arr(jv.get(v, "follow")) orelse &.{}) |lv| {
+            if (n_follow >= max_follow_page) break;
+            const link = resolve(a, base, jv.str(lv) orelse continue) orelse continue;
+            if (std.mem.eql(u8, link, r.sources.items[j.idx].url)) continue;
+            n_follow += 1;
+            _ = try r.addSource(link, "", .{ .engine = by, .wording = seen0.wording, .sub = first_sub orelse seen0.sub, .rank = n_follow }, 1);
+        }
+    }
+
+    /// A claim's sub-question (1-based in the JSON) as an index; with one
+    /// sub-question a missing number means it.
+    fn subOf(r: *const Run, v: ?jv.Value) ?u32 {
+        const n = jv.int(v) orelse return if (r.subs.items.len == 1) 0 else null;
+        if (n < 1 or n > r.subs.items.len) return null;
+        return @intCast(n - 1);
+    }
+
+    fn addClaim(r: *Run, c: research.Claim) !void {
+        for (r.kept.items) |*k| {
+            if (k.claim.sub != c.sub or research.isNew(&.{k.claim}, c)) continue;
+            if (k.claim.source != c.source and std.mem.indexOfScalar(u32, k.also.items, c.source) == null) try k.also.append(r.a, c.source);
+            return;
+        }
+        try r.kept.append(r.a, .{ .claim = c });
+        r.subs.items[c.sub].new += 1;
+    }
+
+    fn saturated(r: *Run) bool {
+        var all = true;
+        for (r.subs.items) |*sub| {
+            if (sub.new < r.b.dry) sub.dry_streak += 1 else sub.dry_streak = 0;
+            if (sub.dry_streak < dry_rounds) all = false;
+        }
+        return all;
+    }
+
+    // ---- gap
+
+    fn gap(r: *Run) !void {
+        const a = r.a;
+        var user: std.ArrayList(u8) = .empty;
+        try user.print(a, "Question: {s}\n\nSub-questions so far:\n", .{r.question});
+        for (r.subs.items, 0..) |sub, i| {
+            var claims: u32 = 0;
+            var sources: std.ArrayList(u32) = .empty;
+            for (r.kept.items) |k| if (k.claim.sub == i) {
+                claims += 1;
+                if (std.mem.indexOfScalar(u32, sources.items, k.claim.source) == null) try sources.append(a, k.claim.source);
+                for (k.also.items) |id| if (std.mem.indexOfScalar(u32, sources.items, id) == null) try sources.append(a, id);
+            };
+            try user.print(a, "\n{d}. {s} ({d} sources, {d} claims)\nWordings used:", .{ i + 1, sub.q, sources.items.len, claims });
+            for (sub.wordings.items) |w| try user.print(a, " \"{s}\";", .{w});
+            try user.appendSlice(a, "\nClaims:\n");
+            var listed: u32 = 0;
+            for (r.kept.items) |k| if (k.claim.sub == i and listed < 15) {
+                listed += 1;
+                try user.print(a, "- {s} [{d}]\n", .{ util.cut(k.claim.text, 300), k.claim.source });
+            };
+        }
+        r.gaps += 1;
+        const txt = switch (r.ask(&r.client, a, prompts.gap, user.items, false)) {
+            .text => |x| x,
+            .failed => |why| {
+                r.model_failure = why;
+                return;
+            },
+            .halted => return,
+        };
+        const v = parseObject(a, txt) orelse {
+            r.bad_answers += 1;
+            return r.note("A gap step's answer was not JSON; it added no wordings.", .{});
+        };
+        var fresh: std.ArrayList(Wording) = .empty;
+        const added = try a.alloc(u32, r.subs.items.len);
+        @memset(added, 0);
+        for (jv.arr(jv.get(v, "wordings")) orelse &.{}) |wv| {
+            const sub = r.subOf(jv.get(wv, "sub")) orelse continue;
+            const w = try oneLine(a, jv.str(jv.get(wv, "wording")) orelse continue);
+            const list = &r.subs.items[sub].wordings;
+            if (w.len == 0 or added[sub] >= max_gap_wordings or hasWording(list.items, w)) continue;
+            added[sub] += 1;
+            try list.append(a, w);
+            try fresh.append(a, .{ .sub = sub, .text = w });
+        }
+        try r.gather(fresh.items);
+    }
+
+    // ---- write
+
+    fn readable(r: *Run) ![]const u32 {
+        var out: std.ArrayList(u32) = .empty;
+        for (r.kept.items) |k| {
+            if (std.mem.indexOfScalar(u32, out.items, k.claim.source) == null) try out.append(r.a, k.claim.source);
+            for (k.also.items) |id| if (std.mem.indexOfScalar(u32, out.items, id) == null) try out.append(r.a, id);
+        }
+        return out.items;
+    }
+
+    fn citeList(r: *Run, out: *std.ArrayList(u8), k: Kept) !void {
+        try out.print(r.a, "[{d}]", .{k.claim.source});
+        for (k.also.items) |id| try out.print(r.a, "[{d}]", .{id});
+    }
+
+    fn finish(r: *Run, stopped: Stopped) !Outcome {
+        const a = r.a;
+        r.syncSeen();
+        const budget_stop = stopped == .minutes or stopped == .pages or stopped == .requests;
+        for (r.sources.items) |*src| if (src.status == .found) {
+            if (r.domains.left(src.domain) == 0) {
+                src.status = .skipped_domain;
+                src.why = try std.fmt.allocPrint(a, "{d} pages of {s} read", .{ r.b.per_domain, src.domain });
+            } else if (budget_stop) src.status = .skipped_budget;
+        };
+
+        var body: ?[]const u8 = null;
+        var why_unwritten: []const u8 = "a model request failed";
+        if (stopped != .model_error) {
+            switch (r.ask(&r.client, a, prompts.write, try r.writePrompt(), true)) {
+                .text => |txt| if (parseObject(a, txt)) |v| {
+                    body = try r.modelSections(v);
+                } else {
+                    why_unwritten = "the model's answer was not JSON";
+                },
+                .failed => |why| {
+                    why_unwritten = "the write request failed";
+                    try r.note("The write request failed: {s}", .{why});
+                },
+                .halted => why_unwritten = "no model request was left for it",
+            }
+        }
+        const sections = body orelse try r.plainSections(why_unwritten);
+        const checked = try research.checkCitations(a, sections, try r.readable());
+
+        var cited: std.ArrayList(u32) = .empty;
+        try citedIn(a, checked.text, &cited);
+
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "# Research: {s}\n\n{s}\n\n{s}\n\n## How this was searched\n", .{ try oneLine(a, r.question), try r.date(), std.mem.trimEnd(u8, checked.text, "\n") });
+        try r.howSearched(&out, stopped, checked.cut, @intCast(cited.items.len));
+        try out.appendSlice(a, "\n\n## Sources\n\n");
+        try out.appendSlice(a, try research.sourceList(a, r.sources.items, cited.items));
+        try out.append(a, '\n');
+
+        const counts: Counts = .{
+            .found = @intCast(r.sources.items.len),
+            .read = r.readCount(),
+            .cited = @intCast(cited.items.len),
+            .claims = @intCast(r.kept.items.len),
+            .cut = checked.cut,
+            .requests = r.requests.load(.monotonic),
+        };
+        const summary = try std.fmt.allocPrint(a, "{s}\n\n{d} found, {d} read, {d} cited, {d} claims kept. Stopped: {s}.", .{
+            firstParagraph(checked.text), counts.found, counts.read, counts.cited, counts.claims, try r.whyStopped(stopped),
+        });
+        return .{ .report_md = out.items, .stopped = stopped, .counts = counts, .summary = summary };
+    }
+
+    fn writePrompt(r: *Run) ![]const u8 {
+        const a = r.a;
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "Question: {s}\n\nClaims by sub-question, each with its sources:\n", .{r.question});
+        for (r.subs.items, 0..) |sub, i| {
+            try out.print(a, "\nSub-question {d}: {s}\n", .{ i + 1, sub.q });
+            for (r.kept.items) |k| if (k.claim.sub == i and out.items.len < write_claims_bytes) {
+                try out.print(a, "- {s} (quote: \"{s}\") ", .{ util.cut(k.claim.text, 400), util.cut(k.claim.quote, 400) });
+                try r.citeList(&out, k);
+                try out.append(a, '\n');
+            };
+        }
+        return out.items;
+    }
+
+    fn modelSections(r: *Run, v: jv.Value) ![]const u8 {
+        const a = r.a;
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, "## Answer\n");
+        try appendBlock(&out, a, jv.str(jv.get(v, "answer")) orelse "");
+        try out.appendSlice(a, "\n## Findings\n");
+        for (r.subs.items, 0..) |sub, i| {
+            try out.print(a, "\n### {s}\n", .{sub.q});
+            for (jv.arr(jv.get(v, "findings")) orelse &.{}) |fv| {
+                if (r.subOf(jv.get(fv, "sub")) != @as(u32, @intCast(i))) continue;
+                try appendBlock(&out, a, jv.str(jv.get(fv, "text")) orelse "");
+            }
+        }
+        try out.appendSlice(a, "\n## Disagreements\n");
+        try appendBlock(&out, a, jv.str(jv.get(v, "disagreements")) orelse "None found.");
+        try out.appendSlice(a, "\n## Gaps\n");
+        try appendBlock(&out, a, jv.str(jv.get(v, "gaps")) orelse "");
+        try r.emptySubs(&out);
+        return out.items;
+    }
+
+    /// The report without a write request: the kept claims by sub-question.
+    fn plainSections(r: *Run, why: []const u8) ![]const u8 {
+        const a = r.a;
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "## Answer\nNo answer was written: {s}. The claims kept are below, by sub-question.\n\n## Findings\n", .{why});
+        for (r.subs.items, 0..) |sub, i| {
+            try out.print(a, "\n### {s}\n", .{sub.q});
+            for (r.kept.items) |k| if (k.claim.sub == i) {
+                try out.print(a, "- {s} ", .{k.claim.text});
+                try r.citeList(&out, k);
+                try out.append(a, '\n');
+            };
+        }
+        try out.appendSlice(a, "\n## Disagreements\nNot assessed.\n\n## Gaps\n");
+        try r.emptySubs(&out);
+        return out.items;
+    }
+
+    fn emptySubs(r: *Run, out: *std.ArrayList(u8)) !void {
+        for (r.subs.items, 0..) |sub, i| {
+            const any = for (r.kept.items) |k| {
+                if (k.claim.sub == i) break true;
+            } else false;
+            if (!any) try out.print(r.a, "- No page read held a claim for: {s}\n", .{sub.q});
+        }
+    }
+
+    fn whyStopped(r: *Run, stopped: Stopped) ![]const u8 {
+        return switch (stopped) {
+            .saturated => try std.fmt.allocPrint(r.a, "new pages stopped adding claims ({d} rounds in a row with fewer than {d} new claims for every sub-question)", .{ dry_rounds, r.b.dry }),
+            .minutes => try std.fmt.allocPrint(r.a, "the time limit ({d} min) was reached", .{r.b.minutes}),
+            .pages => try std.fmt.allocPrint(r.a, "the page limit ({d}) was reached", .{r.b.pages}),
+            .requests => try std.fmt.allocPrint(r.a, "the model request limit ({d}) was reached", .{r.b.requests}),
+            .by_person => "it was stopped before it finished",
+            .model_error => try std.fmt.allocPrint(r.a, "a model request failed ({s})", .{if (r.model_failure.len > 0) r.model_failure else "no answer"}),
+        };
+    }
+
+    /// The "How this was searched" section's body, written by harness.
+    fn howSearched(r: *Run, out: *std.ArrayList(u8), stopped: Stopped, cut: u32, cited: u32) !void {
+        const a = r.a;
+        try out.print(a, "- Stopped: {s}.\n- Sub-questions and wordings:\n", .{try r.whyStopped(stopped)});
+        for (r.subs.items, 1..) |sub, n| {
+            try out.print(a, "  {d}. {s}:", .{ n, sub.q });
+            for (sub.wordings.items, 0..) |w, i| try out.print(a, "{s} \"{s}\"", .{ if (i > 0) ";" else "", w });
+            try out.append(a, '\n');
+        }
+        try out.appendSlice(a, "- Engines:");
+        for (r.s.engines, 0..) |engine, i| {
+            const sep = if (i > 0) "," else "";
+            if (std.mem.eql(u8, engine, "brave")) {
+                try out.print(a, "{s} brave (up to {d} pages of 20 results a wording)", .{ sep, @min(r.b.engine_pages, 10) });
+            } else try out.print(a, "{s} {s} (one list a wording)", .{ sep, engine });
+        }
+        var failed: u32 = 0;
+        var refused: u32 = 0;
+        for (r.sources.items) |src| switch (src.status) {
+            .failed => failed += 1,
+            .refused => refused += 1,
+            else => {},
+        };
+        const elapsed_min = @divFloor(r.s.now_ms(r.s.ctx) - r.start_ms, 60_000);
+        try out.print(a, ".\n- Searches: {d} ({d} failed).\n- Rounds: {d}; gap steps: {d}.\n", .{ r.searches, r.search_failures, r.rounds, r.gaps });
+        try out.print(a, "- Found {d}, read {d} ({d} failed, {d} refused), cited {d}.\n", .{ r.sources.items.len, r.readCount(), failed, refused, cited });
+        try out.print(a, "- Claims kept: {d}. Quotes not found on their page: {d}. Model answers that were not JSON: {d}. Sentences cut for citing nothing read: {d}.\n", .{ r.kept.items.len, r.bad_quotes, r.bad_answers, cut });
+        try out.print(a, "- Model requests: {d} of {d}. Pages read: {d} of {d}. Time: {d} of {d} min.", .{ r.requests.load(.monotonic), r.b.requests, r.pages_read, r.b.pages, elapsed_min, r.b.minutes });
+        for (r.notes.items) |n| try out.print(a, "\n- {s}", .{n});
+        if (r.more_notes > 0) try out.print(a, "\n- And {d} more like these.", .{r.more_notes});
+    }
+};
+
+/// A copy of `s` on one line: line breaks as spaces, trimmed.
+fn oneLine(a: Allocator, s: []const u8) ![]const u8 {
+    const buf = try a.dupe(u8, std.mem.trim(u8, s, " \t\r\n"));
+    for (buf) |*c| {
+        if (c.* == '\r' or c.* == '\n') c.* = ' ';
+    }
+    return buf;
+}
+
+fn saysRefused(why: []const u8) bool {
+    var i: usize = 0;
+    while (i + 7 <= why.len) : (i += 1) if (std.ascii.eqlIgnoreCase(why[i .. i + 7], "refused")) return true;
+    return false;
+}
+
+fn hasWording(list: []const []const u8, w: []const u8) bool {
+    for (list) |x| if (std.ascii.eqlIgnoreCase(x, w)) return true;
+    return false;
+}
+
+/// The model's markdown under a heading of harness's: its own heading
+/// marks dropped, so the report's sections stay harness's.
+fn appendBlock(out: *std.ArrayList(u8), a: Allocator, text: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, std.mem.trim(u8, text, " \t\r\n"), '\n');
+    var any = false;
+    while (lines.next()) |raw| {
+        var line = std.mem.trimEnd(u8, raw, "\r");
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), "#")) line = std.mem.trimStart(u8, line, " \t#");
+        try out.appendSlice(a, line);
+        try out.append(a, '\n');
+        any = true;
+    }
+    if (!any) try out.append(a, '\n');
+}
+
+/// The numbers cited in `text`, a report that passed checkCitations: every
+/// bracket with a digit in it, not right before "(", is "n", "n, m" or a
+/// range "n-m" / "n–m".
+fn citedIn(a: Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text, i, '[')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, text, open, ']') orelse return;
+        i = open + 1;
+        if (close + 1 < text.len and text[close + 1] == '(') continue; // a link
+        const inner = text[open + 1 .. close];
+        if (std.mem.indexOfAny(u8, inner, "0123456789") == null) continue;
+        var items = std.mem.splitScalar(u8, inner, ',');
+        while (items.next()) |item| {
+            var lo_s = item;
+            var hi_s = item;
+            if (std.mem.indexOfScalar(u8, item, '-')) |d| {
+                lo_s = item[0..d];
+                hi_s = item[d + 1 ..];
+            } else if (std.mem.indexOf(u8, item, "\u{2013}")) |d| {
+                lo_s = item[0..d];
+                hi_s = item[d + 3 ..];
+            }
+            const lo = std.fmt.parseInt(u32, std.mem.trim(u8, lo_s, " "), 10) catch continue;
+            const hi = std.fmt.parseInt(u32, std.mem.trim(u8, hi_s, " "), 10) catch continue;
+            var n = lo;
+            while (n <= hi and n - lo < 1000) : (n += 1) {
+                if (std.mem.indexOfScalar(u32, out.items, n) == null) try out.append(a, n);
+            }
+        }
+    }
+}
+
+/// The first paragraph under "## Answer".
+fn firstParagraph(sections: []const u8) []const u8 {
+    const head = "## Answer\n";
+    const at = (std.mem.indexOf(u8, sections, head) orelse return "") + head.len;
+    const rest = sections[at..];
+    const end = std.mem.indexOf(u8, rest, "\n\n") orelse rest.len;
+    return std.mem.trim(u8, rest[0..end], " \n");
+}
+
+/// `link` as an absolute, normalized address: absolute ones as they are,
+/// "//host/..." and "/path" against `base`. Null for anything else.
+fn resolve(a: Allocator, base: []const u8, link_raw: []const u8) ?[]const u8 {
+    const link = std.mem.trim(u8, link_raw, " \t\r\n");
+    if (std.mem.indexOf(u8, link, "://") != null) return research.normalizeUrl(a, link);
+    const sep = std.mem.indexOf(u8, base, "://") orelse return null;
+    if (std.mem.startsWith(u8, link, "//")) {
+        return research.normalizeUrl(a, std.fmt.allocPrint(a, "{s}:{s}", .{ base[0..sep], link }) catch return null);
+    }
+    if (std.mem.startsWith(u8, link, "/")) {
+        const rest = base[sep + 3 ..];
+        const origin = base[0 .. sep + 3 + (std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len)];
+        return research.normalizeUrl(a, std.fmt.allocPrint(a, "{s}{s}", .{ origin, link }) catch return null);
+    }
+    return null;
+}
+
+// ---- tests
+
+const t = std.testing;
+
+/// 2026-12-20 10:00 UTC.
+const test_now_ms: i64 = 1_797_724_800_000 + 10 * 3_600_000;
+
+const FakeList = struct { engine: []const u8, wording: []const u8 = "", page: u32 = 0, urls: []const []const u8 };
+const FakePage = struct { url: []const u8, text: []const u8 };
+
+/// In-process seams: result lists by engine, wording and page; page texts
+/// from a table; a clock that moves `step` each time it is read.
+const Fake = struct {
+    a: Allocator,
+    lists: []const FakeList = &.{},
+    pages: []const FakePage = &.{},
+    any_text: ?[]const u8 = null,
+    clock: i64 = test_now_ms,
+    step: i64 = 0,
+    stop_after: usize = 0,
+    stop: std.atomic.Value(bool) = .init(false),
+    fetched: std.ArrayList([]const u8) = .empty,
+    searched: std.ArrayList([]const u8) = .empty,
+    lines: u32 = 0,
+    mu: std.Io.Mutex = .init,
+
+    fn of(ctx: *anyopaque) *Fake {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn search(ctx: *anyopaque, arena: Allocator, engine: []const u8, wording: []const u8, page: u32) anyerror![]tools.SearchResult {
+        const f = of(ctx);
+        try f.searched.append(f.a, try std.fmt.allocPrint(f.a, "{s}|{s}|{d}", .{ engine, wording, page }));
+        for (f.lists) |l| {
+            if (!std.mem.eql(u8, l.engine, engine) or l.page != page) continue;
+            if (l.wording.len > 0 and !std.mem.eql(u8, l.wording, wording)) continue;
+            const out = try arena.alloc(tools.SearchResult, l.urls.len);
+            for (l.urls, out, 0..) |u, *r, i| r.* = .{
+                .title = try std.fmt.allocPrint(arena, "Page {d}", .{i}),
+                .url = u,
+                .description = "",
+                .rank = page * 20 + @as(u32, @intCast(i)) + 1,
+            };
+            return out;
+        }
+        return &.{};
+    }
+
+    fn fetch(ctx: *anyopaque, arena: Allocator, url: []const u8) anyerror!Fetched {
+        _ = arena;
+        const f = of(ctx);
+        f.mu.lockUncancelable(t.io);
+        defer f.mu.unlock(t.io);
+        try f.fetched.append(f.a, try f.a.dupe(u8, url));
+        if (f.stop_after > 0 and f.fetched.items.len >= f.stop_after) f.stop.store(true, .release);
+        for (f.pages) |p| if (std.mem.eql(u8, p.url, url)) return .{ .ok = true, .text = p.text, .why = "", .final_url = url };
+        if (f.any_text) |x| return .{ .ok = true, .text = x, .why = "", .final_url = url };
+        return .{ .ok = false, .text = "", .why = "not found", .final_url = url };
+    }
+
+    fn now(ctx: *anyopaque) i64 {
+        const f = of(ctx);
+        f.mu.lockUncancelable(t.io);
+        defer f.mu.unlock(t.io);
+        const n = f.clock;
+        f.clock += f.step;
+        return n;
+    }
+
+    fn progress(ctx: *anyopaque, line: []const u8) void {
+        _ = line;
+        of(ctx).lines += 1;
+    }
+
+    fn times(f: *const Fake, url: []const u8) u32 {
+        var n: u32 = 0;
+        for (f.fetched.items) |u| {
+            if (std.mem.eql(u8, u, url)) n += 1;
+        }
+        return n;
+    }
+
+    fn didSearch(f: *const Fake, line: []const u8) bool {
+        for (f.searched.items) |x| if (std.mem.eql(u8, x, line)) return true;
+        return false;
+    }
+};
+
+/// Scripts the n-th model answer as `text`.
+fn say(e: *model.TestEnv, n: u32, text: []const u8) !void {
+    const body = try std.fmt.allocPrint(e.arena.allocator(), "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":3}}}}", .{std.json.fmt(text, .{})});
+    try e.script(n, body);
+}
+
+fn runWith(e: *model.TestEnv, f: *Fake, question: []const u8, b: Budget, engines: []const []const u8) !Outcome {
+    var c = try e.client();
+    defer c.deinit();
+    return run(f.a, question, b, .{
+        .ctx = f,
+        .search = Fake.search,
+        .engines = engines,
+        .fetch = Fake.fetch,
+        .model = c,
+        .now_ms = Fake.now,
+        .stop = &f.stop,
+        .progress = Fake.progress,
+    });
+}
+
+fn has(hay: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, hay, needle) != null;
+}
+
+const brave_only: []const []const u8 = &.{"brave"};
+const scope_sky = "Here is the plan: {\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"],\"covered\":\"the cause\"}]}";
+const no_claims = "{\"claims\":[],\"follow\":[]}";
+const sky_text = "Rayleigh scattering makes the daytime sky look blue to us. Sunsets look red because the light crosses much more air.";
+const sky_claims = "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky blue.\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"},{\"sub\":1,\"text\":\"Sunsets are red.\",\"quote\":\"Sunsets look red because the light crosses much more air\"}],\"follow\":[]}";
+const write_sky = "{\"answer\":\"Scattering of sunlight makes the sky blue [1].\",\"findings\":[{\"sub\":1,\"text\":\"- Rayleigh scattering makes it blue [1].\"}],\"disagreements\":\"None found.\",\"gaps\":\"Nothing on other planets.\"}";
+/// Fits every kind of request after the scope: no claims, no wordings, a short report.
+const any_answer = "{\"claims\":[],\"follow\":[],\"wordings\":[],\"answer\":\"Nothing yet.\",\"findings\":[],\"disagreements\":\"None found.\",\"gaps\":\"All of it.\"}";
+const four: []const []const u8 = &.{ "https://a.com/1", "https://b.com/2", "https://c.com/3", "https://d.com/4" };
+
+test "research_jsonObject_finds_the_first_object_minding_strings" {
+    try t.expectEqualStrings("{\"a\":\"}{\\\"\",\"b\":{\"c\":1}}", jsonObject("Sure! {\"a\":\"}{\\\"\",\"b\":{\"c\":1}} and more }").?);
+    try t.expect(jsonObject("no json here") == null);
+    try t.expect(jsonObject("{\"open\":") == null);
+}
+
+test "a_run_reads_past_the_top_ten_across_domains_and_engines" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var p0: [20][]const u8 = undefined;
+    var p1: [20][]const u8 = undefined;
+    var x: [5][]const u8 = undefined;
+    for (0..20) |i| {
+        p0[i] = try std.fmt.allocPrint(a, "https://d{d}.com/p{d}", .{ i % 5, i }); // rank i+1
+        p1[i] = try std.fmt.allocPrint(a, "https://e{d}.com/q{d}", .{ i % 5, i }); // rank 21+i
+    }
+    for (0..5) |i| x[i] = try std.fmt.allocPrint(a, "https://x{d}.org/r{d}", .{ i, i });
+    var f: Fake = .{ .a = a, .any_text = "Nothing on this page bears on it.", .lists = &.{
+        .{ .engine = "brave", .page = 0, .urls = &p0 },
+        .{ .engine = "brave", .page = 1, .urls = &p1 },
+        .{ .engine = "exa", .urls = &x },
+    } };
+    try say(&e, 1, "{\"subs\":[{\"q\":\"What is w?\",\"wordings\":[\"w\"]}]}");
+    for (2..11) |n| try say(&e, @intCast(n), no_claims);
+    try say(&e, 11, any_answer);
+    const out = try runWith(&e, &f, "What is w?", .{ .parallel = 1, .pages = 9, .per_round = 9, .per_domain = 2, .engine_pages = 2 }, &.{ "brave", "exa" });
+    try t.expectEqual(Stopped.pages, out.stopped);
+    try t.expectEqual(@as(usize, 9), f.fetched.items.len);
+    var deep: u32 = 0;
+    var exa: u32 = 0;
+    var per_host = std.StringHashMap(u32).init(a);
+    for (f.fetched.items) |u| {
+        if (has(u, ".org/")) exa += 1;
+        if (has(u, "/q")) deep += 1;
+        if (std.mem.indexOf(u8, u, "/p")) |i| {
+            if ((try std.fmt.parseInt(u32, u[i + 2 ..], 10)) + 1 > 10) deep += 1;
+        }
+        const host = u["https://".len..std.mem.indexOfScalarPos(u8, u, "https://".len, '/').?];
+        const g = try per_host.getOrPut(host);
+        g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
+        try t.expect(g.value_ptr.* <= 2);
+    }
+    try t.expect(deep >= 3);
+    try t.expect(exa >= 1);
+    try t.expect(f.didSearch("brave|w|0") and f.didSearch("brave|w|1") and f.didSearch("exa|w|0"));
+    try t.expect(!f.didSearch("brave|w|2") and !f.didSearch("exa|w|1"));
+    try t.expectEqual(@as(u32, 45), out.counts.found);
+    try t.expectEqual(@as(u32, 9), out.counts.read);
+    try t.expectEqual(@as(u32, 11), out.counts.requests);
+    try t.expectEqual(@as(u32, 11), e.server.modelRequests());
+}
+
+test "quotes_not_in_their_page_are_dropped" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes it blue.\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"},{\"sub\":1,\"text\":\"The sky is green.\",\"quote\":\"the daytime sky looks green to everyone\"}],\"follow\":[]}");
+    // an answer that is not JSON costs its page's claims, not the run
+    try say(&e, 3, "I can't read this page.");
+    try say(&e, 4, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .pages = 2 }, brave_only);
+    try t.expectEqual(Stopped.pages, out.stopped);
+    try t.expectEqual(@as(u32, 1), out.counts.claims);
+    try t.expectEqual(@as(u32, 2), out.counts.read);
+    const write_req = try e.request(4);
+    try t.expect(has(write_req, "Rayleigh scattering makes the daytime sky look blue"));
+    try t.expect(!has(write_req, "looks green"));
+    try t.expect(has(out.report_md, "Quotes not found on their page: 1"));
+    try t.expect(has(out.report_md, "not JSON"));
+}
+
+test "the_same_results_for_every_wording_stop_on_saturation_quickly" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try say(&e, 3, sky_claims);
+    try say(&e, 4, "{\"wordings\":[{\"sub\":1,\"wording\":\"sky colour physics\"}]}");
+    try say(&e, 5, sky_claims);
+    try say(&e, 6, sky_claims);
+    try say(&e, 7, "{\"wordings\":[{\"sub\":1,\"wording\":\"blue sky cause\"}]}");
+    try say(&e, 8, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .per_round = 2 }, brave_only);
+    try t.expectEqual(Stopped.saturated, out.stopped);
+    try t.expectEqual(@as(u32, 8), e.server.modelRequests());
+    try t.expect(has(out.report_md, "gap steps: 2"));
+    try t.expect(f.didSearch("brave|sky colour physics|0") and f.didSearch("brave|blue sky cause|0"));
+    try t.expectEqual(@as(usize, 4), f.fetched.items.len);
+    try t.expectEqual(@as(u32, 2), out.counts.claims);
+}
+
+fn budgetRun(a: Allocator, b: Budget, step: i64, requests_seen: *u32) !Outcome {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var f: Fake = .{ .a = a, .any_text = sky_text, .step = step, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    for (2..12) |n| try say(&e, @intCast(n), any_answer);
+    const out = try runWith(&e, &f, "Why is the sky blue?", b, brave_only);
+    requests_seen.* = e.server.modelRequests();
+    return out;
+}
+
+test "each_budget_stops_the_run_and_says_why" {
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var n: u32 = 0;
+    // the clock moves 20 s each time it is read
+    const by_time = try budgetRun(a, .{ .parallel = 1, .minutes = 1 }, 20_000, &n);
+    try t.expectEqual(Stopped.minutes, by_time.stopped);
+    try t.expect(has(by_time.report_md, "the time limit (1 min) was reached"));
+    const by_pages = try budgetRun(a, .{ .parallel = 1, .pages = 2 }, 0, &n);
+    try t.expectEqual(Stopped.pages, by_pages.stopped);
+    try t.expectEqual(@as(u32, 2), by_pages.counts.read);
+    try t.expect(has(by_pages.report_md, "the page limit (2) was reached"));
+    const by_requests = try budgetRun(a, .{ .parallel = 1, .requests = 3 }, 0, &n);
+    try t.expectEqual(Stopped.requests, by_requests.stopped);
+    try t.expectEqual(@as(u32, 3), n);
+    try t.expectEqual(@as(u32, 3), by_requests.counts.requests);
+    try t.expect(has(by_requests.report_md, "the model request limit (3) was reached"));
+}
+
+test "a_stop_writes_what_was_kept" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .stop_after = 2, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try say(&e, 3, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(Stopped.by_person, out.stopped);
+    try t.expectEqual(@as(usize, 2), f.fetched.items.len);
+    try t.expectEqual(@as(u32, 3), e.server.modelRequests());
+    try t.expect(has(out.report_md, "- Rayleigh scattering makes it blue [1]."));
+    try t.expect(has(out.report_md, "it was stopped before it finished"));
+    try t.expect(has(out.summary, "Scattering of sunlight makes the sky blue [1]."));
+}
+
+test "followed_citations_are_read_once" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = &.{ "https://a.com/1", "https://b.com/2" } }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, "{\"claims\":[],\"follow\":[\"https://Primary.org/study?utm_source=a#top\"]}");
+    try say(&e, 3, "{\"claims\":[],\"follow\":[\"https://primary.org/study\"]}");
+    try say(&e, 4, "{\"wordings\":[]}");
+    // a link from a followed page is past the one hop
+    try say(&e, 5, "{\"claims\":[],\"follow\":[\"https://deeper.org/x\"]}");
+    try say(&e, 6, any_answer);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(@as(u32, 1), f.times("https://primary.org/study"));
+    try t.expectEqual(@as(u32, 0), f.times("https://deeper.org/x"));
+    try t.expectEqual(@as(usize, 3), f.fetched.items.len);
+    try t.expectEqual(@as(u32, 3), out.counts.found);
+    try t.expect(has(out.report_md, "followed from 1"));
+    try t.expect(has(out.report_md, "followed from 2"));
+    try t.expectEqual(@as(u32, 6), e.server.modelRequests());
+}
+
+test "the_report_has_its_sections_and_source_lists" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four[0..3] }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    try say(&e, 3, no_claims);
+    try say(&e, 4, "{\"answer\":\"Scattering makes the sky blue [1].\",\"findings\":[{\"sub\":1,\"text\":\"Rayleigh scattering makes it blue [1]. The moon is cheese [9].\"}],\"disagreements\":\"None found.\",\"gaps\":\"## Nothing on Mars.\"}");
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1, .pages = 2 }, brave_only);
+    const r = out.report_md;
+    try t.expect(std.mem.startsWith(u8, r, "# Research: Why is the sky blue?\n"));
+    try t.expect(has(r, "2026-12-20"));
+    const order = [_][]const u8{ "\n## Answer\n", "\n## Findings\n", "\n### Why is the sky blue?\n", "\n## Disagreements\n", "\n## Gaps\n", "\n## How this was searched\n", "\n## Sources\n", "\n### Read and cited\n", "\n### Read, not cited\n", "\n### Found, not read\n" };
+    var at: usize = 0;
+    for (order) |h| {
+        const i = std.mem.indexOfPos(u8, r, at, h) orelse {
+            std.debug.print("missing or out of order: {s}\n{s}\n", .{ h, r });
+            return error.TestUnexpectedResult;
+        };
+        at = i + 1;
+    }
+    // the model's own heading marks don't make sections
+    try t.expect(!has(r, "## Nothing on Mars"));
+    try t.expect(has(r, "Nothing on Mars."));
+    try t.expect(!has(r, "cheese"));
+    try t.expectEqual(@as(u32, 1), out.counts.cut);
+    try t.expectEqual(@as(u32, 1), out.counts.cited);
+    try t.expectEqual(@as(u32, 2), out.counts.claims);
+    try t.expect(has(r, "Rayleigh scattering makes it blue [1]."));
+    try t.expect(has(r, "the page limit (2) was reached"));
+}
+
+test "a_model_error_ends_with_a_report_of_what_was_kept" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    try say(&e, 2, sky_claims);
+    // the third request has no script: the stand-in answers 500
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 1 }, brave_only);
+    try t.expectEqual(Stopped.model_error, out.stopped);
+    try t.expectEqual(@as(u32, 3), e.server.modelRequests());
+    const r = out.report_md;
+    try t.expect(has(r, "\n## Findings\n"));
+    try t.expect(has(r, "Scattering makes the sky blue. [1]"));
+    try t.expect(has(r, "No answer was written"));
+    try t.expect(has(r, "a model request failed"));
+    try t.expectEqual(@as(u32, 2), out.counts.claims);
+}
+
+test "research_pages_are_read_and_extracted_in_parallel" {
+    var e: model.TestEnv = undefined;
+    try e.init();
+    defer e.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    var f: Fake = .{ .a = ar.allocator(), .any_text = sky_text, .lists = &.{.{ .engine = "brave", .urls = four }} };
+    try say(&e, 1, scope_sky);
+    // which page gets which answer is up to the threads: all say the same
+    for (2..6) |n| try say(&e, @intCast(n), sky_claims);
+    try say(&e, 6, write_sky);
+    const out = try runWith(&e, &f, "Why is the sky blue?", .{ .parallel = 3, .pages = 4 }, brave_only);
+    try t.expectEqual(Stopped.pages, out.stopped);
+    try t.expectEqual(@as(usize, 4), f.fetched.items.len);
+    for (four) |u| try t.expectEqual(@as(u32, 1), f.times(u));
+    try t.expectEqual(@as(u32, 4), out.counts.read);
+    try t.expectEqual(@as(u32, 2), out.counts.claims);
+    try t.expectEqual(@as(u32, 6), e.server.modelRequests());
+    try t.expect(has(out.report_md, "- Rayleigh scattering makes it blue [1]."));
+}
+
+test "research_budget_comes_from_the_research_settings" {
+    const b = Budget.of(.{ .minutes = 5, .pages = 7, .parallel = 2 });
+    try t.expectEqual(@as(u32, 5), b.minutes);
+    try t.expectEqual(@as(u32, 7), b.pages);
+    try t.expectEqual(@as(u32, 2), b.parallel);
+    try t.expectEqual(@as(u32, 400), b.requests);
+}
