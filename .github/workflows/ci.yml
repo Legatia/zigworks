@@ -30,7 +30,7 @@ jobs:
         # every job's checkout of the whole repository has. spendmcp does not:
         # it runs the keygate program, and its tests use a stand-in.
         os: [ubuntu-latest]
-        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp, deskmcp, yieldmcp, spendmcp, shopmcp]
+        project: [trigrep, headterm, headsight, headsound, llmcheck, keygate, harness, homemcp, carcloud, mailmcp, calmcp, paymcp, blemcp, smsmcp, xmcp, callmcp, kvmmcp, planmcp, deskmcp, yieldmcp, spendmcp, shopmcp, headrun]
         include:
           # Windows (headsound's file commands, for GoldWave users; headterm
           # on ConPTY; headsight's screen, windows and text, where most of
@@ -59,6 +59,7 @@ jobs:
           - { os: windows-latest, project: yieldmcp }
           - { os: windows-latest, project: spendmcp }
           - { os: windows-latest, project: shopmcp }
+          - { os: windows-latest, project: headrun }
           # Linux only: SocketCAN
           - { os: ubuntu-latest, project: canmcp }
           # Linux on arm64, for the tools whose releases carry an arm64
@@ -205,7 +206,7 @@ jobs:
       matrix:
         include:
           - { group: tools, projects: "trigrep headterm headsight headsound llmcheck keygate harness blemcp deskmcp" }
-          - { group: servers, projects: "homemcp carcloud mailmcp calmcp paymcp smsmcp xmcp callmcp kvmmcp planmcp yieldmcp spendmcp shopmcp" }
+          - { group: servers, projects: "homemcp carcloud mailmcp calmcp paymcp smsmcp xmcp callmcp kvmmcp planmcp yieldmcp spendmcp shopmcp headrun" }
     name: test-macos (${{ matrix.group }})
     runs-on: macos-15
     steps:
