@@ -1219,3 +1219,91 @@ test "a_paused_task_with_a_call_in_flight_is_recovered_on_resume" {
     try testing.expect(t.human[0].open);
     try testing.expectEqual(@as(usize, 0), planner.requests.items.len);
 }
+
+/// A server that is dead from the first call that got no answer on.
+const Dying = struct {
+    inner: *tools.Scripted,
+    dead: bool = false,
+
+    fn server(d: *Dying) tools.Server {
+        return .{ .ctx = d, .vt = &vt };
+    }
+    const vt: tools.Server.VTable = .{ .list = list, .call = call, .close = close };
+    fn list(ctx: *anyopaque, arena: Allocator, ms: u32) tools.CallError![]const tools.Tool {
+        const d: *Dying = @ptrCast(@alignCast(ctx));
+        if (d.dead) return error.NotSent;
+        return d.inner.server().list(arena, ms);
+    }
+    fn call(ctx: *anyopaque, arena: Allocator, name: []const u8, args: []const u8, ms: u32) tools.CallError!tools.CallResult {
+        const d: *Dying = @ptrCast(@alignCast(ctx));
+        if (d.dead) return error.NotSent;
+        return d.inner.server().call(arena, name, args, ms) catch |e| {
+            if (e == error.Transport or e == error.Timeout) d.dead = true;
+            return e;
+        };
+    }
+    fn close(ctx: *anyopaque) void {
+        _ = ctx;
+    }
+};
+
+/// Restarts the desktop as `next` when `first` has died.
+const Reviver = struct {
+    first: *Dying,
+    next: *tools.Scripted,
+    calls: usize = 0,
+
+    fn hook(r: *Reviver) runner.Revive {
+        return .{ .ctx = r, .func = func };
+    }
+    fn func(ctx: *anyopaque, env: *Env, profile: []const u8) runner.Revived {
+        const r: *Reviver = @ptrCast(@alignCast(ctx));
+        r.calls += 1;
+        if (!std.mem.eql(u8, profile, "desktop") or !r.first.dead) return .alive;
+        r.first.dead = false; // the new process
+        env.servers.desktop = r.next.server();
+        return .restarted;
+    }
+};
+
+test "a_dead_server_is_restarted_at_the_next_step_and_the_uncertain_act_is_not_resent" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var planner = model.Scripted.init(testing.allocator, &.{
+        say(a, click_plan),
+        say(a, "{\"requirements\":[{\"id\":\"r1\",\"text\":\"the file is saved\"}],\"steps\":[{\"id\":\"s1\",\"description\":\"look whether it is saved\",\"profile\":\"desktop\"}]}"),
+        say(a, "{\"conclusion\":\"saved\",\"requirements\":[{\"id\":\"r1\",\"status\":\"satisfied\",\"reason\":\"seen\",\"evidence\":[{\"step_id\":\"s1\",\"observation_id\":\"obs-2\"}]}]}"),
+    });
+    defer planner.deinit();
+    var executor = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "desk_click", "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"save\"}"),
+        use(a, "c2", "desk_look", "{\"desk\":\"d\"}"),
+        use(a, "c3", "finish_step", "{\"outcome\":\"done\",\"state\":\"saved\",\"facts\":[{\"text\":\"saved\",\"evidence\":[\"obs-2\"]}]}"),
+    });
+    defer executor.deinit();
+    // the first desk dies on the click; the restarted one answers the look
+    var desk1 = tools.Scripted.init(testing.allocator, &desk_tools, &.{.transport});
+    defer desk1.deinit();
+    var dying: Dying = .{ .inner = &desk1 };
+    var desk2 = tools.Scripted.init(testing.allocator, &desk_tools, &.{okPic("frame: F1 saved")});
+    defer desk2.deinit();
+    var rv: Reviver = .{ .first = &dying, .next = &desk2 };
+    var env = envOf(&fx, &planner, &executor, &desk1);
+    env.servers.desktop = dying.server();
+    env.revive = rv.hook();
+    var t = try plannedTask(&fx, "t1");
+    try drive(&env, a, &t);
+    try testing.expectEqual(store.State.succeeded, t.state);
+    try testing.expectEqual(@as(u32, 1), t.reconciles);
+    // the click went once in total; the verify step's look went to the new server
+    var clicks: usize = 0;
+    for (desk1.calls.items) |c| clicks += @intFromBool(std.mem.eql(u8, c.name, "desk_click"));
+    for (desk2.calls.items) |c| clicks += @intFromBool(std.mem.eql(u8, c.name, "desk_click"));
+    try testing.expectEqual(@as(usize, 1), clicks);
+    try testing.expectEqual(@as(usize, 1), desk2.calls.items.len);
+    try testing.expectEqualStrings("desk_look", desk2.calls.items[0].name);
+    try testing.expect(try fx.has("t1", "events.jsonl", "\"kind\":\"server_restarted\",\"data\":{\"profile\":\"desktop\"}"));
+    try testing.expectEqual(@as(usize, 2), rv.calls); // once at each step's start
+}

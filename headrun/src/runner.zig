@@ -22,7 +22,21 @@ pub const Env = struct {
     /// The task model requests count against; `plan`, `runSteps` and
     /// `applyApproval` set it for their run.
     counting: ?Counting = null,
+    /// Restarts a profile's server that has died, at a step's start (main
+    /// wires it to the target's command lines). Null: never restarted.
+    revive: ?Revive = null,
+    /// The step (id and plan version) whose server was restarted last: once per step.
+    revived: ?struct { step_id: []const u8, plan_version: u32 } = null,
 };
+
+/// `func` looks at `profile`'s server: `alive` (nothing done), `restarted`
+/// (it had died; `env.servers` now holds a new one), or `failed` (it had
+/// died and did not start again).
+pub const Revive = struct {
+    ctx: *anyopaque,
+    func: *const fn (ctx: *anyopaque, env: *Env, profile: []const u8) Revived,
+};
+pub const Revived = enum { alive, restarted, failed };
 
 pub const Counting = struct { t: *store.Task, arena: Allocator };
 
@@ -960,10 +974,35 @@ const Cx = struct {
     }
 };
 
+/// At a step's start: a profile server that has died is started again,
+/// once per step (a second death in the same step leaves it dead, and the
+/// tool list then fails the step with tools_unavailable). Nothing is sent
+/// again: the step begins as it would on a live server.
+fn revive(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
+    const rv = env.revive orelse return;
+    const s = t.steps[idx];
+    if (s.status != .pending) return; // never in the middle of a step
+    if (env.revived) |r| if (eql(r.step_id, s.id) and r.plan_version == t.plan_version) return;
+    switch (rv.func(rv.ctx, env, s.profile)) {
+        .alive => {},
+        .restarted => {
+            // s.id lives in the task's arena, as long as this run
+            env.revived = .{ .step_id = s.id, .plan_version = t.plan_version };
+            _ = try env.store.event(arena, t.id, "server_restarted", try std.fmt.allocPrint(arena, "{{\"profile\":{s}}}", .{try jsonString(arena, s.profile)}));
+        },
+        .failed => {
+            _ = try env.store.event(arena, t.id, "server_restart_failed", try std.fmt.allocPrint(arena, "{{\"profile\":{s}}}", .{try jsonString(arena, s.profile)}));
+            try stepFailed(env, arena, t, idx, "tools_unavailable");
+        },
+    }
+}
+
 /// The step's server and tools; null when it has none (the step and the
 /// task have failed then).
 fn openCx(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !?Cx {
     const profile = t.steps[idx].profile;
+    try revive(env, arena, t, idx);
+    if (t.state == .failed) return null;
     const server: ?tools.Server = if (eql(profile, "desktop")) env.servers.desktop else if (eql(profile, "terminal")) env.servers.terminal else null;
     const srv = server orelse {
         try stepFailed(env, arena, t, idx, "no_tool_server");

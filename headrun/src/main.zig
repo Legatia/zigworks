@@ -258,15 +258,50 @@ const Live = struct {
     executor: model.Http,
     desktop: ?*tools.Mcp = null,
     terminal: ?*tools.Mcp = null,
+    ctx: Ctx,
+    target: config.Target,
 
     fn init(l: *Live, ctx: Ctx, env_map: *const std.process.Environ.Map, db: *store.Store, setup: Setup) void {
         l.* = .{
-            .env = .{ .io = ctx.io, .gpa = ctx.gpa, .store = db, .planner = undefined, .executor = undefined, .servers = .{}, .desk = setup.target.desk },
+            .env = .{
+                .io = ctx.io,
+                .gpa = ctx.gpa,
+                .store = db,
+                .planner = undefined,
+                .executor = undefined,
+                .servers = .{},
+                .desk = setup.target.desk,
+                .revive = .{ .ctx = l, .func = reviveImpl },
+            },
             .planner = model.Http.init(ctx.io, ctx.gpa, setup.cfg.planner, env_map, runner.onRequest, &l.env),
             .executor = model.Http.init(ctx.io, ctx.gpa, setup.cfg.executor, env_map, runner.onRequest, &l.env),
+            .ctx = ctx,
+            .target = setup.target,
         };
         l.env.planner = l.planner.client();
         l.env.executor = l.executor.client();
+    }
+
+    /// A server that got no answer once (a broken pipe, a timeout) or whose
+    /// output ended is dead: it is closed and started again from the
+    /// target's command line (the runner calls this at a step's start only).
+    fn reviveImpl(ctx: *anyopaque, env: *runner.Env, profile: []const u8) runner.Revived {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        const desktop = std.mem.eql(u8, profile, "desktop");
+        if (!desktop and !std.mem.eql(u8, profile, "terminal")) return .alive;
+        const slot = if (desktop) &l.desktop else &l.terminal;
+        const m = slot.* orelse return .alive;
+        if (!m.dead and !m.eof.load(.acquire)) return .alive;
+        m.server().close();
+        slot.* = null;
+        const cmd = (if (desktop) l.target.desktop else l.target.terminal) orelse return .failed;
+        const fresh = tools.startMcp(l.ctx.io, l.ctx.gpa, cmd, l.ctx.env_map) catch {
+            if (desktop) env.servers.desktop = null else env.servers.terminal = null;
+            return .failed;
+        };
+        slot.* = fresh;
+        if (desktop) env.servers.desktop = fresh.server() else env.servers.terminal = fresh.server();
+        return .restarted;
     }
 
     /// Starts the target's servers; the name of one that did not start, or null.
