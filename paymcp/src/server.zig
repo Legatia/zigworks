@@ -1178,3 +1178,49 @@ test "the_books_read_for_the_payment_run_check" {
     try expectIn(third.text, "2 things to look at before paying.");
     try expectIn(third.text, "1 dismissed as intended is not listed.");
 }
+
+test "a_cost_report_longer_than_paymcp_reads_is_said_left_out_and_never_kept" {
+    var fx: Fx = .{ .arena = undefined };
+    try fx.init(false, .{ .key = "rk_test_sim", .now = day0, .cloud_key = "admin_sim" });
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{fx.sm.port});
+    fx.cfg.record_path = try std.fs.path.join(a, &.{ try fx.dir.dir.realPathFileAlloc(tt.io, ".", a), "pay.record.jsonl" });
+    fx.cfg.bills_on = true;
+    fx.cfg.bills.budget = 150_000;
+    fx.cfg.anthropic_url = url;
+    fx.cfg.openai_url = url;
+    fx.cfg.aws_url = url;
+    fx.s.cloud_wait_ms = 0;
+    fx.s.cloud_keys = .{ .anthropic = "admin_sim", .openai = "admin_sim", .aws_id = "AKIASIMSIMSIMSIMSIM0", .aws_secret = "admin_sim" };
+    _ = try fx.rpc("tools/list", "{}");
+    const kept_path = try bills_cmd.keptPath(a, &fx.cfg);
+
+    // AWS answers a day a page: 35 days are 35 pages, and paymcp asks for 20
+    fx.sm.cloud_day_pages = "aws";
+    const got = try fx.call("bills_watch", "{}");
+    try tt.expect(!got.err);
+    try expectIn(got.text, "AWS was read only in part: its report ran past 20 pages, the most paymcp asks for. What it gave is left out, since figures without the last days would mislead, and nothing is kept for the day, so each reading asks AWS again, at USD 0.01 a page; a shorter days in [bills] reads it whole.\n");
+    try expectIn(got.text, "(23 requests; 20 of them to AWS, at USD 0.01 each)");
+    try expectIn(got.text, "Bill watch, read 2026-11-23: Anthropic and OpenAI, the 35 days from 2026-10-19.");
+    try expectNotIn(got.text, "Amazon Elastic Compute Cloud");
+    try tt.expectError(error.FileNotFound, std.Io.Dir.cwd().access(tt.io, kept_path, .{}));
+    try expectNotIn((try fx.call("bills_watch", "{}")).text, "as read earlier today");
+
+    // a whole reading is kept; one in part asked for afresh leaves it as it was
+    fx.sm.cloud_day_pages = "";
+    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
+    const whole = try std.Io.Dir.cwd().readFileAlloc(tt.io, kept_path, a, .limited(1 << 20));
+    fx.sm.cloud_day_pages = "aws";
+    try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "AWS was read only in part");
+    try tt.expectEqualStrings(whole, try std.Io.Dir.cwd().readFileAlloc(tt.io, kept_path, a, .limited(1 << 20)));
+    try expectIn((try fx.call("bills_watch", "{}")).text, "as read earlier today");
+
+    // Anthropic and OpenAI the same way
+    fx.sm.cloud_day_pages = "anthropic";
+    const an = try fx.call("bills_watch", "{\"fresh\":true}");
+    try expectIn(an.text, "Anthropic was read only in part: its report ran past 20 pages, the most paymcp asks for. What it gave is left out, since figures without the last days would mislead; a shorter days in [bills] reads it whole.\n");
+    try expectNotIn(an.text, "Anthropic: ");
+    fx.sm.cloud_day_pages = "openai";
+    try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "OpenAI was read only in part");
+}

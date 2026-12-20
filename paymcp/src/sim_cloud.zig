@@ -26,14 +26,15 @@ fn res(a: Allocator, status: u16, comptime fmt: []const u8, args: anytype) !sim.
     return .{ .status = status, .body = try std.fmt.allocPrint(a, fmt, args) };
 }
 
-pub fn handle(a: Allocator, key: []const u8, now: i64, req: sim.Req) !sim.Res {
+/// `day_pages`: the provider whose answers carry one day a page.
+pub fn handle(a: Allocator, key: []const u8, now: i64, day_pages: []const u8, req: sim.Req) !sim.Res {
     const today = @divFloor(now, day_s) * day_s;
-    if (std.mem.eql(u8, req.path, "/v1/organizations/cost_report")) return anthropic(a, key, today, req);
-    if (std.mem.eql(u8, req.path, "/v1/organization/costs")) return openai(a, key, today, req);
-    return aws(a, key, today, req);
+    if (std.mem.eql(u8, req.path, "/v1/organizations/cost_report")) return anthropic(a, key, today, std.mem.eql(u8, day_pages, "anthropic"), req);
+    if (std.mem.eql(u8, req.path, "/v1/organization/costs")) return openai(a, key, today, std.mem.eql(u8, day_pages, "openai"), req);
+    return aws(a, key, today, std.mem.eql(u8, day_pages, "aws"), req);
 }
 
-fn anthropic(a: Allocator, key: []const u8, today: i64, req: sim.Req) !sim.Res {
+fn anthropic(a: Allocator, key: []const u8, today: i64, one_day: bool, req: sim.Req) !sim.Res {
     if (!std.mem.eql(u8, req.header("x-api-key"), key)) return res(a, 401, "{{\"type\":\"error\",\"error\":{{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}}}", .{});
     if (!std.mem.eql(u8, req.method, "GET")) return res(a, 405, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"Method Not Allowed\"}}}}", .{});
     if (req.header("anthropic-version").len == 0) return res(a, 400, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"anthropic-version: header is required\"}}}}", .{});
@@ -43,6 +44,7 @@ fn anthropic(a: Allocator, key: []const u8, today: i64, req: sim.Req) !sim.Res {
     const to = model.dayStart(to_text[0..@min(to_text.len, 10)]) orelse today + day_s;
     const limit = std.fmt.parseInt(i64, try sim.param(a, req.query, "limit"), 10) catch 7;
     if (limit < 1 or limit > 31) return res(a, 400, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"limit: 1 to 31\"}}}}", .{});
+    const per_page = if (one_day) 1 else limit;
     const page = try sim.param(a, req.query, "page");
     const skip: i64 = if (std.mem.startsWith(u8, page, "page_")) std.fmt.parseInt(i64, page[5..], 10) catch 0 else 0;
     const detailed = std.mem.eql(u8, try sim.param(a, req.query, "group_by[]"), "description");
@@ -50,7 +52,7 @@ fn anthropic(a: Allocator, key: []const u8, today: i64, req: sim.Req) !sim.Res {
     try o.appendSlice(a, "{\"data\":[");
     var n: i64 = 0;
     var day = from + skip * day_s;
-    while (day < to and n < limit) : (day += day_s) {
+    while (day < to and n < per_page) : (day += day_s) {
         if (n > 0) try o.append(a, ',');
         n += 1;
         try o.print(a, "{{\"starting_at\":\"{s}T00:00:00Z\",\"ending_at\":\"{s}T00:00:00Z\",\"results\":[", .{ try model.day(a, day), try model.day(a, day + day_s) });
@@ -73,13 +75,14 @@ fn anthropic(a: Allocator, key: []const u8, today: i64, req: sim.Req) !sim.Res {
     return .{ .status = 200, .body = o.items };
 }
 
-fn openai(a: Allocator, key: []const u8, today: i64, req: sim.Req) !sim.Res {
+fn openai(a: Allocator, key: []const u8, today: i64, one_day: bool, req: sim.Req) !sim.Res {
     if (!std.mem.startsWith(u8, req.auth, "Bearer ") or !std.mem.eql(u8, req.auth[7..], key)) return res(a, 401, "{{\"error\":{{\"message\":\"Incorrect API key provided.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_api_key\"}}}}", .{});
     if (!std.mem.eql(u8, req.method, "GET")) return res(a, 405, "{{\"error\":{{\"message\":\"Not allowed.\",\"type\":\"invalid_request_error\"}}}}", .{});
     const from = std.fmt.parseInt(i64, try sim.param(a, req.query, "start_time"), 10) catch return res(a, 400, "{{\"error\":{{\"message\":\"Missing required parameter: 'start_time'.\",\"type\":\"invalid_request_error\"}}}}", .{});
     const to = std.fmt.parseInt(i64, try sim.param(a, req.query, "end_time"), 10) catch today + day_s;
     const limit = std.fmt.parseInt(i64, try sim.param(a, req.query, "limit"), 10) catch 7;
     if (limit < 1 or limit > 180) return res(a, 400, "{{\"error\":{{\"message\":\"Invalid 'limit': 1 to 180.\",\"type\":\"invalid_request_error\"}}}}", .{});
+    const per_page = if (one_day) 1 else limit;
     const page = try sim.param(a, req.query, "page");
     const skip: i64 = if (std.mem.startsWith(u8, page, "page_")) std.fmt.parseInt(i64, page[5..], 10) catch 0 else 0;
     const by_line = std.mem.eql(u8, try sim.param(a, req.query, "group_by"), "line_item");
@@ -87,7 +90,7 @@ fn openai(a: Allocator, key: []const u8, today: i64, req: sim.Req) !sim.Res {
     try o.appendSlice(a, "{\"object\":\"page\",\"data\":[");
     var n: i64 = 0;
     var day = @divFloor(from, day_s) * day_s + skip * day_s;
-    while (day < to and n < limit) : (day += day_s) {
+    while (day < to and n < per_page) : (day += day_s) {
         if (n > 0) try o.append(a, ',');
         n += 1;
         const back = @divFloor(today - day, day_s);
@@ -112,7 +115,7 @@ fn field(text: []const u8, name: []const u8) []const u8 {
     return rest[0 .. std.mem.indexOfAny(u8, rest, ", ") orelse rest.len];
 }
 
-fn aws(a: Allocator, secret: []const u8, today: i64, req: sim.Req) !sim.Res {
+fn aws(a: Allocator, secret: []const u8, today: i64, one_day: bool, req: sim.Req) !sim.Res {
     if (!std.mem.eql(u8, req.method, "POST")) return res(a, 405, "{{\"__type\":\"MethodNotAllowed\",\"message\":\"POST only\"}}", .{});
     if (!std.mem.eql(u8, req.header("x-amz-target"), cloud.aws_target)) return res(a, 400, "{{\"__type\":\"UnknownOperationException\",\"message\":\"The stand-in answers GetCostAndUsage only.\"}}", .{});
     // the signature, worked out again from what arrived
@@ -135,13 +138,14 @@ fn aws(a: Allocator, secret: []const u8, today: i64, req: sim.Req) !sim.Res {
     const from = model.dayStart(jv.str(jv.at(v, &.{ "TimePeriod", "Start" })) orelse "") orelse return res(a, 400, "{{\"__type\":\"ValidationException\",\"message\":\"TimePeriod.Start is required\"}}", .{});
     const to = model.dayStart(jv.str(jv.at(v, &.{ "TimePeriod", "End" })) orelse "") orelse return res(a, 400, "{{\"__type\":\"ValidationException\",\"message\":\"TimePeriod.End is required\"}}", .{});
     if (!std.mem.eql(u8, jv.str(jv.get(v, "Granularity")) orelse "", "DAILY")) return res(a, 400, "{{\"__type\":\"ValidationException\",\"message\":\"The stand-in answers DAILY only.\"}}", .{});
-    // two pages when the range is long: the first twenty days, then the rest
-    const second = std.mem.eql(u8, jv.str(jv.get(v, "NextPageToken")) orelse "", "page2");
-    const cut = from + 20 * day_s;
+    // twenty days a page (one with one_day): two pages when the range is long
+    const token = jv.str(jv.get(v, "NextPageToken")) orelse "";
+    const skip: i64 = if (std.mem.startsWith(u8, token, "page_")) std.fmt.parseInt(i64, token[5..], 10) catch 0 else 0;
+    const per_page: i64 = if (one_day) 1 else 20;
     var o: std.ArrayList(u8) = .empty;
     try o.appendSlice(a, "{\"GroupDefinitions\":[{\"Key\":\"SERVICE\",\"Type\":\"DIMENSION\"}],\"ResultsByTime\":[");
-    var day = if (second) cut else from;
-    const end = if (!second and to > cut) cut else to;
+    var day = from + skip * day_s;
+    const end = @min(to, day + per_page * day_s);
     var n: usize = 0;
     while (day < end) : (day += day_s) {
         if (n > 0) try o.append(a, ',');
@@ -150,6 +154,6 @@ fn aws(a: Allocator, secret: []const u8, today: i64, req: sim.Req) !sim.Res {
         const ec2: []const u8 = if (back >= 1 and back <= 7) "60.0000000000" else "20.0000000000";
         try o.print(a, "{{\"Estimated\":{},\"Groups\":[{{\"Keys\":[\"Amazon Elastic Compute Cloud - Compute\"],\"Metrics\":{{\"UnblendedCost\":{{\"Amount\":\"{s}\",\"Unit\":\"USD\"}}}}}},{{\"Keys\":[\"Amazon Simple Storage Service\"],\"Metrics\":{{\"UnblendedCost\":{{\"Amount\":\"2.3456000000\",\"Unit\":\"USD\"}}}}}},{{\"Keys\":[\"Tax\"],\"Metrics\":{{\"UnblendedCost\":{{\"Amount\":\"0\",\"Unit\":\"USD\"}}}}}}],\"TimePeriod\":{{\"Start\":\"{s}\",\"End\":\"{s}\"}},\"Total\":{{}}}}", .{ back < 3, ec2, try model.day(a, day), try model.day(a, day + day_s) });
     }
-    try o.print(a, "]{s}}}", .{if (!second and to > cut) ",\"NextPageToken\":\"page2\"" else ""});
+    try o.print(a, "]{s}}}", .{if (end < to) try std.fmt.allocPrint(a, ",\"NextPageToken\":\"page_{d}\"", .{skip + per_page}) else ""});
     return .{ .status = 200, .body = o.items };
 }

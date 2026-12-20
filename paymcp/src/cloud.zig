@@ -141,12 +141,21 @@ fn client(c: *Ctx, url: []const u8) !http.Client {
 
 const limits: http.Limits = .{ .idle_ms = 20_000, .total_ms = 60_000 };
 
+/// The most pages of one provider's report a reading asks for.
+pub const max_pages = 20;
+
+/// A report that ran past max_pages: error.Partial, with `why` set.
+fn tooLong(c: *Ctx) !void {
+    c.why = try std.fmt.allocPrint(c.a, "its report ran past {d} pages, the most paymcp asks for", .{max_pages});
+    return error.Partial;
+}
+
 fn anthropic(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) !void {
     var hc = try client(c, url);
     defer hc.deinit();
     var page: []const u8 = "";
     var pages: u32 = 0;
-    while (pages < 20) : (pages += 1) {
+    while (pages < max_pages) : (pages += 1) {
         const path = try std.fmt.allocPrint(c.a, "/v1/organizations/cost_report?starting_at={s}T00:00:00Z&ending_at={s}T00:00:00Z&group_by%5B%5D=description&limit=31{s}{s}", .{ try model.day(c.a, first), try model.day(c.a, today), if (page.len > 0) "&page=" else "", page });
         const v = try c.ask(&hc, "Anthropic", .{ .method = .GET, .path = path, .headers = &.{ .{ .name = "x-api-key", .value = key }, .{ .name = "anthropic-version", .value = anthropic_version } }, .limits = limits });
         const data = jv.arr(jv.get(v, "data")) orelse {
@@ -166,6 +175,7 @@ fn anthropic(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) 
         if (!(jv.boolean(jv.get(v, "has_more")) orelse false)) return;
         page = jv.str(jv.get(v, "next_page")) orelse return;
     }
+    return tooLong(c);
 }
 
 fn openai(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) !void {
@@ -173,7 +183,7 @@ fn openai(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) !vo
     defer hc.deinit();
     var page: []const u8 = "";
     var pages: u32 = 0;
-    while (pages < 20) : (pages += 1) {
+    while (pages < max_pages) : (pages += 1) {
         const path = try std.fmt.allocPrint(c.a, "/v1/organization/costs?start_time={d}&end_time={d}&bucket_width=1d&group_by=line_item&limit=180{s}{s}", .{ first, today, if (page.len > 0) "&page=" else "", page });
         const v = try c.ask(&hc, "OpenAI", .{ .method = .GET, .path = path, .key = key, .limits = limits });
         const data = jv.arr(jv.get(v, "data")) orelse {
@@ -192,6 +202,7 @@ fn openai(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) !vo
         if (!(jv.boolean(jv.get(v, "has_more")) orelse false)) return;
         page = jv.str(jv.get(v, "next_page")) orelse return;
     }
+    return tooLong(c);
 }
 
 fn aws(c: *Ctx, url: []const u8, keys: Keys, first: i64, today: i64, now: i64) !void {
@@ -203,7 +214,7 @@ fn aws(c: *Ctx, url: []const u8, keys: Keys, first: i64, today: i64, now: i64) !
     const host = if (target.port != @as(u16, if (target.https) 443 else 80)) try std.fmt.allocPrint(c.a, "{s}:{d}", .{ target.host, target.port }) else target.host;
     var token: []const u8 = "";
     var pages: u32 = 0;
-    while (pages < 20) : (pages += 1) {
+    while (pages < max_pages) : (pages += 1) {
         const body = try std.fmt.allocPrint(c.a, "{{\"TimePeriod\":{{\"Start\":\"{s}\",\"End\":\"{s}\"}},\"Granularity\":\"DAILY\",\"Metrics\":[\"UnblendedCost\"],\"GroupBy\":[{{\"Type\":\"DIMENSION\",\"Key\":\"SERVICE\"}}]{s}}}", .{ try model.day(c.a, first), try model.day(c.a, today), if (token.len > 0) try std.fmt.allocPrint(c.a, ",\"NextPageToken\":{f}", .{std.json.fmt(token, .{})}) else "" });
         const stamp = try amzDate(c.a, now);
         var signed: std.ArrayList([2][]const u8) = .empty;
@@ -236,6 +247,7 @@ fn aws(c: *Ctx, url: []const u8, keys: Keys, first: i64, today: i64, now: i64) !
         token = jv.str(jv.get(v, "NextPageToken")) orelse return;
         if (token.len == 0) return;
     }
+    return tooLong(c);
 }
 
 /// What the providers named in the pay file cost on each whole day of the
@@ -271,12 +283,17 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
                 try from_kept.append(a, try std.fmt.allocPrint(a, "AWS's reading couldn't be kept for the day ({s}, {s}): the next reading today asks AWS again, at USD 0.01 a request ({d} this time)", .{ std.fs.path.basename(keep.path), @errorName(e), c.aws_requests }));
             };
         } else |e| {
-            if (e != error.Provider) return e;
+            if (e != error.Provider and e != error.Partial) return e;
             // (what a provider gave before it failed is not half a reading: it is left out)
             var kept: std.ArrayList(bills.Cost) = .empty;
             for (c.out.items) |x| if (!std.mem.eql(u8, x.provider, p)) try kept.append(a, x);
             c.out = kept;
-            try gaps.append(a, try std.fmt.allocPrint(a, "{s} wasn't read: {s}", .{ who, c.why }));
+            if (e == error.Partial) {
+                // (its first pages are its first days: the last days, the
+                // ones the findings weigh, are the ones missing; and AWS's
+                // reading is never kept for the day in part)
+                try gaps.append(a, try std.fmt.allocPrint(a, "{s} was read only in part: {s}. What it gave is left out, since figures without the last days would mislead{s}; a shorter days in [bills] reads it whole", .{ who, c.why, if (std.mem.eql(u8, p, "aws")) ", and nothing is kept for the day, so each reading asks AWS again, at USD 0.01 a page" else "" }));
+            } else try gaps.append(a, try std.fmt.allocPrint(a, "{s} wasn't read: {s}", .{ who, c.why }));
         }
     }
     if (done.items.len == 0) {

@@ -493,7 +493,11 @@ AWS: 1062.10 USD in those days, 771.60 USD of it in 2026-11.
   a signed POST for each page of its report (35 days by service is
   usually one or two), which is how its reads are sent, and **charges
   USD 0.01 for each**: a few times a day is enough. The answer says how
-  many requests went to AWS.
+  many requests went to AWS. A provider's report is read up to 20
+  pages; one that runs past them is said to be read only in part, and
+  what it gave is left out (its missing pages are the last days, the
+  ones the findings weigh). AWS's reading in part is never kept for the
+  day.
 - **So the tool keeps AWS's reading for 6 hours.** `bills_watch` keeps
   AWS's lines of a reading in a file beside paymcp's record
   (`pay.record.jsonl.aws-day.json`), with when it was read and a hash of

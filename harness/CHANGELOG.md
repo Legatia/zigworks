@@ -182,6 +182,23 @@ under `harness-vVERSION`.
   with attendees only when the call says `notify_attendees: true`,
   smsmcp needs `log =` in its file, and deskmcp needs headsight 0.3.0 or
   headdesk 0.2.0. Each tool's README says the rest.
+- yieldmcp (an audit of 2026-12-20): a `yield_stop` over MCP is recorded
+  as soon as it arrives, so a run being answered makes no further move;
+  confirmation waits 90 seconds by the clock, however slow the node; a
+  transaction the node's preflight check refused holds nothing and isn't
+  one of the day's moves; a signed line ahead of the clock says so. A
+  year's record reads in half the time and takes about its own size in
+  memory, not ten times it, and a run no longer reads the whole record
+  again before each move.
+- paymcp (the same audit): a quantity change stops when the item is on
+  another price than the amount was worked out on; a draft a customer's
+  credit lowers can be finalised, and says what is collected; the bill
+  watch says how many requests went to AWS at USD 0.01 each, and a
+  provider's report past 20 pages is said to be read only in part and
+  left out, never kept for the day; what a provider wrote leaves out
+  zero-width and tag characters. `harness/rules` says that with
+  `whitelist = yes` the Money page's `payrun_check` sends suppliers' tax
+  numbers and accounts to Poland's list of VAT payers unasked.
 
 ### Starting
 

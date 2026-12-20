@@ -92,6 +92,9 @@ pub const Sim = struct {
     refused: u32 = 0,
     /// Answer 429 to this many requests before answering again.
     busy: u32 = 0,
+    /// The bill watch's provider ("anthropic", "openai" or "aws") that
+    /// answers one day a page: a report longer than paymcp reads (tests).
+    cloud_day_pages: []const u8 = "",
     /// Tokens the stand-in for the books gave out.
     book_tokens: u32 = 0,
     listener: sock.Listener = undefined,
@@ -526,7 +529,7 @@ fn handle(s: *Sim, a: Allocator, req: Req) !Res {
     // the books: a token for the app's id and secret, then lists
     if (s.opts.books_secret.len > 0 and sim_books.handles(req)) return sim_books.handle(a, s.opts.books_secret, s.opts.now, &s.book_tokens, req);
     // the bill watch's providers, each with its own key and its own errors
-    if (s.opts.cloud_key.len > 0 and sim_cloud.handles(req)) return sim_cloud.handle(a, s.opts.cloud_key, s.opts.now, req);
+    if (s.opts.cloud_key.len > 0 and sim_cloud.handles(req)) return sim_cloud.handle(a, s.opts.cloud_key, s.opts.now, s.cloud_day_pages, req);
     if (!std.mem.startsWith(u8, req.auth, "Bearer ")) return err(a, 401, "invalid_request_error", "", "Invalid API Key provided.");
     const writes = s.opts.write_key.len > 0 and std.mem.eql(u8, req.auth[7..], s.opts.write_key);
     if (!writes and !std.mem.eql(u8, req.auth[7..], s.opts.key))
