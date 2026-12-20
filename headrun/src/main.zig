@@ -77,7 +77,9 @@ pub fn dispatch(ctx: Ctx, args: []const []const u8, w: *Io.Writer) !u8 {
         return taskCommand(ctx, c, id, rest, w) catch |e| switch (e) {
             error.NotFound => refused(w, "no such task"),
             error.BadTask => refused(w, "task.json is not readable"),
-            else => e,
+            error.Stale => refused(w, "the task changed meanwhile; try again"),
+            error.BadMove => refused(w, "that state change is not allowed"),
+            else => refused(w, try std.fmt.allocPrint(ctx.arena, "the task store failed: {s}", .{@errorName(e)})),
         };
     };
     for (commands) |c| if (std.mem.eql(u8, cmd, c)) {
@@ -150,6 +152,10 @@ fn taskCommand(ctx: Ctx, cmd: []const u8, id: []const u8, rest: []const []const 
     };
     defer lock.release();
     t = try s.load(a, id); // as it is now that nothing else runs
+    if (store.final(t.state)) {
+        try out(w, .{ .@"error" = "the task has ended", .state = @tagName(t.state) });
+        return exit_refused;
+    }
     const to: store.State = switch (want) {
         .stop => .stopped,
         .pause => if (t.state == .running or t.state == .planning) .paused else {
@@ -378,4 +384,26 @@ test "pause_with_a_runner_writes_the_control_file" {
     try expectJson("{\"id\":\"t1\",\"control\":\"pause\",\"state\":\"planning\"}", o);
     try std.testing.expectEqual(store.Control.pause, s.takeControl("t1").?);
     try std.testing.expectEqual(store.State.planning, (try s.load(a, "t1")).state);
+}
+
+test "a_store_error_in_pause_is_one_json_object_with_exit_2" {
+    var h: Home = undefined;
+    try h.init();
+    defer h.deinit();
+    const a = h.arena.allocator();
+    const s = h.db();
+    var t: store.Task = .{ .id = "t1", .request = "r", .target = "lab" };
+    try s.create(a, &t);
+    // events.jsonl becomes a folder: appending the `paused` event fails
+    const ev = try std.fs.path.join(a, &.{ h.path, "tasks", "t1", "events.jsonl" });
+    try Io.Dir.cwd().deleteFile(std.testing.io, ev);
+    try Io.Dir.cwd().createDir(std.testing.io, ev, .default_dir);
+    var code: u8 = 99;
+    const o = try runIn(h.path, &.{ "pause", "t1" }, &code);
+    defer std.testing.allocator.free(o);
+    try std.testing.expectEqual(exit_refused, code);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o, "\n"));
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, o, .{});
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.object.get("error") != null);
 }

@@ -400,7 +400,11 @@ pub const Store = struct {
             const nl = std.mem.lastIndexOfScalar(u8, text, '\n');
             const last = if (nl) |n| text[n + 1 ..] else text;
             prev = sha256(last);
-            seq = @as(u64, @intCast(@max(0, jv.int(jv.get(jv.parse(arena, last), "seq")) orelse 0))) + 1;
+            // the count, not the last line's own seq: a torn line has none
+            seq = 2; // lines = newlines + 1, and this is the next
+            for (text) |c| {
+                if (c == '\n') seq += 1;
+            }
         }
         var aw: Io.Writer.Allocating = .init(arena);
         const w = &aw.writer;
@@ -410,6 +414,10 @@ pub const Store = struct {
         try w.print(",\"data\":{s},\"prev\":\"{s}\"}}\n", .{ data_json, &prev });
         try f.writePositionalAll(s.io, aw.written(), at);
         try f.sync(s.io);
+        // events.head: where the log ends, so cutting or editing the last lines shows
+        const line = aw.written();
+        const head = try std.fmt.allocPrint(arena, "{{\"seq\":{d},\"sha256\":\"{s}\"}}\n", .{ seq, &sha256(line[0 .. line.len - 1]) });
+        try s.writeAtomic(arena, try s.filePath(arena, id, "events.head"), head);
         return seq;
     }
 
@@ -526,6 +534,21 @@ pub const Store = struct {
             if (!std.mem.eql(u8, p, &prev)) return .{ .ok = false, .bad_seq = if (n == 1) 1 else n - 1, .bad_artifact = null };
             prev = sha256(line);
         }
+        // the head must agree with the log (it may trail by one append a crash cut short)
+        const head_bytes: ?[]const u8 = Io.Dir.cwd().readFileAlloc(s.io, try s.filePath(arena, id, "events.head"), arena, .limited(4096)) catch null;
+        if (head_bytes) |hb| {
+            const hv = jv.parse(arena, hb);
+            const hseq: u64 = @intCast(@max(0, jv.int(jv.get(hv, "seq")) orelse 0));
+            const hsha = jv.str(jv.get(hv, "sha256")) orelse "";
+            const n = lines.len;
+            const ok = (n >= 1 and hseq == n and std.mem.eql(u8, hsha, &sha256(lines[n - 1]))) or
+                (n >= 2 and hseq + 1 == n and std.mem.eql(u8, hsha, &sha256(lines[n - 2])));
+            if (!ok) return .{ .ok = false, .bad_seq = hseq, .bad_artifact = null };
+        } else if (lines.len > 0) return .{ .ok = false, .bad_seq = lines.len, .bad_artifact = null };
+        const task = try s.load(arena, id);
+        for (task.observations) |o| for (o.artifacts) |h| {
+            if (!s.artifactOk(id, h)) return .{ .ok = false, .bad_seq = null, .bad_artifact = h };
+        };
         const dir = try s.filePath(arena, id, "artifacts");
         var d = Io.Dir.cwd().openDir(s.io, dir, .{ .iterate = true }) catch |e| switch (e) {
             error.FileNotFound => return .{ .ok = true, .bad_seq = null, .bad_artifact = null },
@@ -784,6 +807,7 @@ test "events_chain_and_verify_finds_an_edited_line" {
     defer fx.deinit();
     const a = fx.a();
     var t = fullTask("t3");
+    t.observations = &.{}; // the fixture's pictures are not stored
     try fx.s.create(a, &t);
     try testing.expectEqual(@as(u64, 2), try fx.s.event(a, "t3", "step", "{\"n\":1}"));
     try testing.expectEqual(@as(u64, 3), try fx.s.event(a, "t3", "step", "{\"n\":2}"));
@@ -816,6 +840,7 @@ test "verify_finds_a_changed_artifact" {
     defer fx.deinit();
     const a = fx.a();
     var t = fullTask("t4");
+    t.observations = &.{}; // the fixture's pictures are not stored
     try fx.s.create(a, &t);
     const h = try fx.s.putArtifact("t4", "picture bytes");
     try testing.expect(fx.s.artifactOk("t4", h));
@@ -894,4 +919,67 @@ test "list_gives_ids_states_and_times_and_limits_take_the_stricter" {
     try testing.expectEqual(@as(u32, 10), m.max_steps);
     try testing.expectEqual(@as(u32, 5), m.max_turns);
     try testing.expectEqual(@as(?u32, 3), m.max_requests);
+}
+
+test "a_torn_append_is_repaired_and_the_seq_stays_contiguous" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var t = fullTask("t7");
+    try fx.s.create(a, &t);
+    _ = try fx.s.event(a, "t7", "step", "{\"n\":1}");
+    const text = try fx.read("t7", "events.jsonl");
+    try fx.write("t7", "events.jsonl", try std.fmt.allocPrint(a, "{s}{{\"seq\":3,\"time\":\"2001", .{text}));
+    try testing.expectEqual(@as(u64, 4), try fx.s.event(a, "t7", "step", "{\"n\":2}"));
+    try testing.expectEqual(@as(u64, 5), try fx.s.event(a, "t7", "step", "{\"n\":3}"));
+    const lines = try fx.s.events(a, "t7", 2, 100);
+    try testing.expectEqual(@as(usize, 3), lines.len);
+    try testing.expect(std.mem.startsWith(u8, lines[1], "{\"seq\":4,"));
+    const v = try fx.s.verify(a, "t7");
+    try testing.expect(!v.ok);
+    try testing.expectEqual(@as(?u64, 3), v.bad_seq);
+}
+
+test "verify_finds_a_deleted_artifact_the_task_refers_to" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var t = fullTask("t8");
+    try fx.s.create(a, &t);
+    const pic = try fx.s.putArtifact("t8", "a picture");
+    var obs = [_]Obs{test_obs[0]};
+    const refs = [_][64]u8{pic};
+    obs[0].artifacts = &refs;
+    t.observations = &obs;
+    try fx.s.save(a, &t);
+    try testing.expect((try fx.s.verify(a, "t8")).ok);
+    const name = try std.fmt.allocPrint(a, "{s}/tasks/t8/artifacts/{s}.png", .{ fx.s.home, &pic });
+    try Io.Dir.cwd().deleteFile(testing.io, name);
+    const v = try fx.s.verify(a, "t8");
+    try testing.expect(!v.ok);
+    try testing.expectEqualSlices(u8, &pic, &v.bad_artifact.?);
+}
+
+test "verify_finds_an_edited_or_cut_off_last_line" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var t = fullTask("t9");
+    try fx.s.create(a, &t);
+    _ = try fx.s.event(a, "t9", "step", "{\"n\":1}");
+    _ = try fx.s.event(a, "t9", "step", "{\"n\":2}");
+    const text = try fx.read("t9", "events.jsonl");
+    try fx.write("t9", "events.jsonl", try std.mem.replaceOwned(u8, a, text, "{\"n\":2}", "{\"n\":7}"));
+    var v = try fx.s.verify(a, "t9");
+    try testing.expect(!v.ok);
+    try testing.expectEqual(@as(?u64, 3), v.bad_seq);
+    // cut the last line off
+    const cut = std.mem.lastIndexOf(u8, std.mem.trimEnd(u8, text, "\n"), "\n").?;
+    try fx.write("t9", "events.jsonl", text[0 .. cut + 1]);
+    v = try fx.s.verify(a, "t9");
+    try testing.expect(!v.ok);
+    try testing.expectEqual(@as(?u64, 3), v.bad_seq);
 }
