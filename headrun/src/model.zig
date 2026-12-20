@@ -58,8 +58,9 @@ pub const Reply = struct {
 /// Http: the provider answered with an error, or no try got through (the
 /// text is in `Http.message`). BadReply: an answer that is not a model
 /// answer. NoKey: the variable `key_env` names is not set or empty.
-/// BudgetSpent: `on_request` refused another try.
-pub const Error = error{ Http, BadReply, NoKey, OutOfMemory, BudgetSpent };
+/// BudgetSpent: `on_request` refused another try. BadRequest: a message
+/// with nothing in it to send (the providers refuse empty text); never sent.
+pub const Error = error{ Http, BadReply, NoKey, OutOfMemory, BudgetSpent, BadRequest };
 
 pub const Client = struct {
     ctx: *anyopaque,
@@ -115,8 +116,11 @@ pub fn anthropicBody(arena: Allocator, model: config.Model, req: Request) ![]con
     for (req.messages, 0..) |m, i| {
         if (i > 0) try out.append(arena, ',');
         try out.appendSlice(arena, if (m.role == .user) "{\"role\":\"user\",\"content\":[" else "{\"role\":\"assistant\",\"content\":[");
-        for (m.content, 0..) |b, j| {
-            if (j > 0) try out.append(arena, ',');
+        var written: usize = 0;
+        for (m.content) |b| {
+            if (b == .text and b.text.len == 0) continue;
+            if (written > 0) try out.append(arena, ',');
+            written += 1;
             switch (b) {
                 .text => |s| try anthropicText(&out, arena, s),
                 .image_png => |png| try anthropicImage(&out, arena, png),
@@ -132,18 +136,23 @@ pub fn anthropicBody(arena: Allocator, model: config.Model, req: Request) ![]con
                 .tool_result => |r| {
                     try out.appendSlice(arena, "{\"type\":\"tool_result\",\"tool_use_id\":");
                     try jv.writeString(&out, arena, r.id);
-                    try out.appendSlice(arena, ",\"content\":[");
-                    try anthropicText(&out, arena, r.text);
-                    for (r.images) |png| {
-                        try out.append(arena, ',');
-                        try anthropicImage(&out, arena, png);
+                    if (r.text.len == 0 and r.images.len == 0) {
+                        try out.appendSlice(arena, ",\"content\":\"(no output)\"");
+                    } else {
+                        try out.appendSlice(arena, ",\"content\":[");
+                        if (r.text.len > 0) try anthropicText(&out, arena, r.text);
+                        for (r.images, 0..) |png, k| {
+                            if (k > 0 or r.text.len > 0) try out.append(arena, ',');
+                            try anthropicImage(&out, arena, png);
+                        }
+                        try out.append(arena, ']');
                     }
-                    try out.append(arena, ']');
                     if (r.is_error) try out.appendSlice(arena, ",\"is_error\":true");
                     try out.append(arena, '}');
                 },
             }
         }
+        if (written == 0) return error.BadRequest;
         try out.appendSlice(arena, "]}");
     }
     try out.append(arena, ']');
@@ -219,6 +228,7 @@ pub fn openaiBody(arena: Allocator, model: config.Model, req: Request) ![]const 
                 try out.appendSlice(arena, "}}");
             };
             if (!first_call) try out.append(arena, ']');
+            if (text.items.len == 0 and first_call) return error.BadRequest;
             try out.append(arena, '}');
         },
         .user => {
@@ -229,25 +239,31 @@ pub fn openaiBody(arena: Allocator, model: config.Model, req: Request) ![]const 
                 try out.appendSlice(arena, "{\"role\":\"tool\",\"tool_call_id\":");
                 try jv.writeString(&out, arena, b.tool_result.id);
                 try out.appendSlice(arena, ",\"content\":");
-                try jv.writeString(&out, arena, b.tool_result.text);
+                try jv.writeString(&out, arena, if (b.tool_result.text.len == 0) "(no output)" else b.tool_result.text);
                 try out.append(arena, '}');
             };
             // then one user message with the text, pictures and result pictures
             var any = false;
+            var results = false;
             for (m.content) |b| switch (b) {
-                .text, .image_png => any = true,
-                .tool_result => |r| if (r.images.len > 0) {
+                .text => |s| if (s.len > 0) {
                     any = true;
+                },
+                .image_png => any = true,
+                .tool_result => |r| {
+                    results = true;
+                    if (r.images.len > 0) any = true;
                 },
                 .tool_use => {},
             };
+            if (!any and !results) return error.BadRequest;
             if (!any) continue;
             if (!first_msg) try out.append(arena, ',');
             first_msg = false;
             try out.appendSlice(arena, "{\"role\":\"user\",\"content\":[");
             var first = true;
             for (m.content) |b| switch (b) {
-                .text => try openaiPart(&out, arena, &first, b),
+                .text => |s| if (s.len > 0) try openaiPart(&out, arena, &first, b),
                 .image_png => |png| try openaiImagePart(&out, arena, &first, png),
                 .tool_result => |r| for (r.images) |png| try openaiImagePart(&out, arena, &first, png),
                 .tool_use => {},
@@ -390,6 +406,9 @@ pub const Http = struct {
     ctx: *anyopaque,
     /// The first wait before a retry; it doubles each time.
     backoff_ms: u32 = 1000,
+    /// The longest one try may take, the answer read to its end; a try
+    /// that takes longer is ended and counts as a connection error.
+    timeout_ms: u32 = 300_000,
     /// For the jitter; tests seed it.
     prng: std.Random.DefaultPrng,
     msg_buf: [400]u8 = undefined,
@@ -451,7 +470,7 @@ pub const Http = struct {
         while (true) {
             h.on_request(h.ctx) catch return error.BudgetSpent;
             var retry_after_ms: ?i64 = null;
-            switch (try h.attempt(arena, uri, key, body)) {
+            switch (try h.attemptTimed(arena, uri, key, body)) {
                 .answered => |r| {
                     if (r.status >= 200 and r.status < 300) {
                         return switch (h.model.api) {
@@ -488,6 +507,30 @@ pub const Http = struct {
         return switch (status) {
             429, 500, 502, 503, 504, 529 => true,
             else => false,
+        };
+    }
+
+    const Race = union(enum) { attempt: Error!Attempt, tick: void };
+
+    fn tick(io: Io, ms: u32) void {
+        io.sleep(.fromMilliseconds(ms), .awake) catch {};
+    }
+
+    /// `attempt`, ended (its connection closed) when it takes longer than
+    /// `timeout_ms`. Without concurrency in `io` there is no deadline.
+    fn attemptTimed(h: *Http, arena: Allocator, uri: std.Uri, key: []const u8, body: []const u8) Error!Attempt {
+        var buf: [2]Race = undefined;
+        var sel: Io.Select(Race) = .init(h.io, &buf);
+        sel.concurrent(.attempt, attempt, .{ h, arena, uri, key, body }) catch return h.attempt(arena, uri, key, body);
+        sel.concurrent(.tick, tick, .{ h.io, h.timeout_ms }) catch {};
+        const first = sel.await() catch {
+            sel.cancelDiscard();
+            return .{ .failed = "canceled" };
+        };
+        sel.cancelDiscard();
+        return switch (first) {
+            .attempt => |r| r,
+            .tick => .{ .failed = "timed out" },
         };
     }
 
@@ -866,4 +909,213 @@ test "a_scripted_client_answers_in_order_and_records_requests" {
     try t.expectEqualStrings("one", r.content[0].text);
     try t.expectError(error.BadReply, c.send(a, simpleRequest()));
     try t.expectEqual(@as(usize, 2), sc.requests.items.len);
+}
+
+// ---- empty text, retry and budget policy ----
+
+test "empty_text_blocks_are_left_out_and_a_silent_result_says_so" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pic = [_]Block{
+        .{ .text = "" },
+        .{ .text = "see" },
+        .{ .image_png = png_a },
+    };
+    const res = [_]Block{
+        .{ .tool_result = .{ .id = "t1", .text = "", .images = &.{png_b}, .is_error = false } },
+        .{ .tool_result = .{ .id = "t2", .text = "", .images = &.{}, .is_error = false } },
+    };
+    const msgs = [_]Message{
+        .{ .role = .user, .content = &pic },
+        .{ .role = .user, .content = &res },
+    };
+    const req: Request = .{ .system = "", .messages = &msgs, .tools = &.{}, .max_tokens = 5 };
+    try expectSameJson(a,
+        \\{"model":"m","max_tokens":5,"messages":[
+        \\{"role":"user","content":[{"type":"text","text":"see"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"UE5H"}}]},
+        \\{"role":"user","content":[
+        \\{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"SU1H"}}]},
+        \\{"type":"tool_result","tool_use_id":"t2","content":"(no output)"}]}]}
+    , try anthropicBody(a, test_model, req));
+    const o = try openaiBody(a, test_model, req);
+    try t.expect(std.mem.indexOf(u8, o, "\"text\":\"\"") == null);
+    try t.expect(std.mem.indexOf(u8, o, "\"content\":\"(no output)\"") != null);
+
+    // a message with nothing left is not sent
+    const empty = [_]Block{.{ .text = "" }};
+    const bad = [_]Message{.{ .role = .user, .content = &empty }};
+    const breq: Request = .{ .system = "", .messages = &bad, .tools = &.{}, .max_tokens = 5 };
+    try t.expectError(error.BadRequest, anthropicBody(a, test_model, breq));
+    try t.expectError(error.BadRequest, openaiBody(a, test_model, breq));
+}
+
+/// A client for the stand-in, with a quick backoff.
+fn quickHttp(url: []const u8, env: *const std.process.Environ.Map, counter: *Counter) Http {
+    var m = test_model;
+    m.url = url;
+    m.key_env = "HEADRUN_TEST_KEY";
+    var h = Http.init(t.io, t.allocator, m, env, Counter.on, counter);
+    h.backoff_ms = 1;
+    h.prng = .init(1);
+    return h;
+}
+
+fn repeat(comptime one: []const u8, comptime n: usize) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (0..n) |_| out = out ++ one;
+    return out;
+}
+
+fn line503(comptime n: usize) []const u8 {
+    return repeat("{\"api_reply\":{\"error\":\"busy\"},\"status\":503}\n", n);
+}
+
+test "a_provider_that_keeps_failing_gets_five_tries_then_Http" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, line503(6), "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectEqual(@as(usize, 5), counter.n);
+    try t.expectEqual(@as(?usize, 5), si.requests(a));
+    try t.expect(std.mem.indexOf(u8, h.message(), "503") != null);
+}
+
+fn refuse(ctx: *anyopaque) error{BudgetSpent}!void {
+    _ = ctx;
+    return error.BudgetSpent;
+}
+
+test "a_spent_budget_stops_at_once_with_no_request" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "", "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    h.on_request = refuse;
+    try t.expectError(error.BudgetSpent, h.client().send(a, simpleRequest()));
+    try t.expectEqual(@as(?usize, null), si.requests(a));
+}
+
+test "a_budget_spent_between_tries_stops_the_retrying" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, line503(3), "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    const Two = struct {
+        n: usize = 0,
+        fn on(ctx: *anyopaque) error{BudgetSpent}!void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            if (c.n >= 2) return error.BudgetSpent;
+            c.n += 1;
+        }
+    };
+    var two: Two = .{};
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    h.on_request = Two.on;
+    h.ctx = &two;
+    try t.expectError(error.BudgetSpent, h.client().send(a, simpleRequest()));
+    try t.expectEqual(@as(?usize, 2), si.requests(a));
+}
+
+fn nowMs() i64 {
+    return @intCast(@divTrunc(Io.Timestamp.now(t.io, .awake).nanoseconds, std.time.ns_per_ms));
+}
+
+test "a_numeric_retry_after_that_fits_is_honoured" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "{\"api_reply\":{\"error\":\"slow\"},\"status\":429,\"retry_after\":1}\n" ++
+        "{\"api_reply\":" ++ anthropic_ok ++ ",\"status\":200}\n", "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    const t0 = nowMs();
+    _ = try h.client().send(a, simpleRequest());
+    try t.expect(nowMs() - t0 >= 1000);
+    try t.expectEqual(@as(usize, 2), counter.n);
+}
+
+test "a_retry_after_beyond_the_window_fails_fast" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "{\"api_reply\":{\"error\":\"slow\"},\"status\":429,\"retry_after\":600}\n" ++
+        "{\"api_reply\":" ++ anthropic_ok ++ ",\"status\":200}\n", "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    const t0 = nowMs();
+    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expect(nowMs() - t0 < 5000);
+    try t.expectEqual(@as(usize, 1), counter.n);
+}
+
+test "a_connection_error_is_retried" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "", "k");
+    const url = si.url;
+    si.stop(); // the port is closed now
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(url, &env, &counter);
+    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectEqual(@as(usize, 5), counter.n);
+    try t.expect(std.mem.indexOf(u8, h.message(), "no answer") != null);
+}
+
+test "a_400_is_not_retried" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "{\"api_reply\":{\"error\":\"bad request\"},\"status\":400}\n" ++
+        "{\"api_reply\":" ++ anthropic_ok ++ ",\"status\":200}\n", "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectEqual(@as(usize, 1), counter.n);
+    try t.expectEqual(@as(?usize, 1), si.requests(a));
+}
+
+test "a_provider_that_never_answers_times_out_and_is_retried" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, repeat("{\"hang\":true}\n", 6), "k");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var h = quickHttp(si.url, &env, &counter);
+    h.timeout_ms = 300;
+    const t0 = nowMs();
+    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expect(nowMs() - t0 < 10_000);
+    try t.expectEqual(@as(usize, 5), counter.n);
+    try t.expect(std.mem.indexOf(u8, h.message(), "timed out") != null);
 }

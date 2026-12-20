@@ -9,8 +9,9 @@ Prints "PORT N" first. Each request gets the next line of the script file
   {"api_reply": <body>, "status": 200}
 
 `api_reply` is sent as JSON (a string is sent as it is). Optional
-"retry_after" is sent as a Retry-After header. When the script runs out the
-answer is 400. Every request body is appended to the log file, one line each.
+"retry_after" is sent as a Retry-After header. A line {"hang": true}
+accepts the request and never answers (until the client closes the
+connection). When the script runs out the answer is 400. Every request body is appended to the log file, one line each.
 A request whose key header (x-api-key, or Authorization: Bearer) is not
 `--key` is answered 401 without taking a script line.
 
@@ -73,6 +74,13 @@ class Model(BaseHTTPRequestHandler):
             return self.answer(400, {"error": "script ran out"})
         step = SCRIPT[NEXT[0]]
         NEXT[0] += 1
+        if step.get("hang"):
+            try:
+                while self.connection.recv(1):
+                    pass
+            except OSError:
+                pass
+            return
         self.answer(step.get("status", 200), step["api_reply"], step.get("retry_after"))
 
 
