@@ -206,9 +206,7 @@ const usage =
     \\
 ;
 
-/// `no_report` is `harness research`'s own: it found nothing to report
-/// (no search, or a model that never answered). Its usage exit is 1.
-const Exit = enum(u8) { ok = 0, failed = 1, usage = 2, no_report = 3 };
+const Exit = enum(u8) { ok = 0, failed = 1, usage = 2 };
 
 const App = struct {
     gpa: std.mem.Allocator,
@@ -561,8 +559,7 @@ pub fn main(init: std.process.Init) u8 {
 fn dispatch(app: *App, args: []const []const u8) !Exit {
     if (badArgs(args)) |line| {
         complain("{s}", .{line});
-        // research's usage exit is 1 (its failure is 3)
-        return if (eql(args[0], "research")) .failed else .usage;
+        return .usage;
     }
     if (args.len == 0 or eql(args[0], "help") or eql(args[0], "--help") or eql(args[0], "-h")) {
         try outAll(app.io, usage);
@@ -2051,7 +2048,7 @@ fn researchProgress(ctx: *anyopaque, line: []const u8) void {
 
 /// One run: `args`' limits over [research], the report written, and why it
 /// ended said on stderr. Exit 0: a report was written (whatever ended the
-/// run); `no_report`: no search, a model that failed before a claim was
+/// run); `failed`: no search, a model that failed before a claim was
 /// kept, or no report written.
 fn researchOn(app: *App, c: *Core, args: ResearchArgs, stop: *std.atomic.Value(bool)) !ResearchResult {
     if (args.minutes) |n| c.cfg.research.minutes = n;
@@ -2060,21 +2057,21 @@ fn researchOn(app: *App, c: *Core, args: ResearchArgs, stop: *std.atomic.Value(b
         if (e == error.NoSearchEngine) {
             complain("research needs a web search: no search API key is stored, and [research] engines names no MCP search tool (harness secret add search)", .{});
         } else complain("research ended without a report: {s}", .{@errorName(e)});
-        return .{ .exit = .no_report };
+        return .{ .exit = .failed };
     };
     complain("{s}", .{done.outcome.summary});
     if (done.write_error) |e| {
         complain("the report could not be written to {s}/research: {s}", .{ c.cfg.documents.dir, @errorName(e) });
-        return .{ .exit = .no_report };
+        return .{ .exit = .failed };
     }
-    if (done.outcome.stopped == .model_error and done.outcome.counts.claims == 0) return .{ .exit = .no_report, .path = done.rel };
+    if (done.outcome.stopped == .model_error and done.outcome.counts.claims == 0) return .{ .exit = .failed, .path = done.rel };
     return .{ .exit = .ok, .path = done.rel };
 }
 
 fn researchCmd(app: *App, args: []const []const u8) !Exit {
     const ra = researchArgs(args).?;
     const c = app.open(.research) catch |e| switch (e) {
-        error.Reported => return .no_report,
+        error.Reported => return .failed,
         else => return e,
     };
     defer c.close();
@@ -5293,7 +5290,7 @@ test "research_cli_runs_against_the_fake_server_and_writes_the_report" {
     try t.expect(std.mem.indexOf(u8, report, sky) != null);
 }
 
-test "research_cli_without_a_search_key_or_engine_fails_with_3" {
+test "research_cli_without_a_search_key_or_engine_fails" {
     var e: model.TestEnv = undefined;
     try e.init();
     defer e.deinit();
@@ -5304,7 +5301,7 @@ test "research_cli_without_a_search_key_or_engine_fails_with_3" {
     var app: App = .{ .gpa = t.allocator, .arena = a, .io = t.io, .env = undefined, .home = home };
     var stop: std.atomic.Value(bool) = .init(false);
     const res = try researchOn(&app, c, researchArgs(&.{"q"}).?, &stop);
-    try t.expectEqual(@as(u8, 3), @intFromEnum(res.exit));
+    try t.expectEqual(Exit.failed, res.exit);
     try t.expectEqualStrings("", res.path);
 }
 

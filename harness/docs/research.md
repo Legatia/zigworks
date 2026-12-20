@@ -79,8 +79,8 @@ this was searched":
   in the foreground, with progress lines on stderr, and prints the
   report's path on stdout. It is your own start, so nothing is asked.
   The question is one argument, so it is quoted. Exit codes: 0 done (a
-  report was written, whatever ended the run, including a stop), 1 usage,
-  3 failed (no search key and no `engines`, a model error before any
+  report was written, whatever ended the run, including a stop), 2 usage,
+  1 failed (no search key and no `engines`, a model error before any
   claim was kept, or no report written). `--minutes` (1 to 240) and
   `--pages` (1 to 1000) replace `[research] minutes` and `pages` for that
   run. The first Ctrl-C stops the run and the report of what was kept is
