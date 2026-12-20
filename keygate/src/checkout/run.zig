@@ -475,10 +475,28 @@ fn forgetProfile(io: Io, a: Allocator, log_path: []const u8) void {
 
 /// Removes the window's profile folder, then its note; a folder that
 /// could not be removed stays noted, for the next checkout to remove.
+/// Windows: a file in it can stay held for a moment after the browser's
+/// job is ended (a process of it still ending on a busy machine, or a
+/// virus scanner reading what it wrote), so a held file is waited for, up
+/// to `drop_wait_ms`; a browser still running holds its files longer, and
+/// its profile stays noted.
 fn dropProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) void {
-    Io.Dir.cwd().deleteTree(io, profile) catch return;
+    var waited: u32 = 0;
+    while (true) {
+        Io.Dir.cwd().deleteTree(io, profile) catch |e| switch (e) {
+            error.FileBusy, error.AccessDenied => if (is_windows and waited < drop_wait_ms) {
+                io.sleep(.fromMilliseconds(50), .awake) catch return;
+                waited += 50;
+                continue;
+            } else return,
+            else => return,
+        };
+        break;
+    }
     forgetProfile(io, a, log_path);
 }
+
+const drop_wait_ms = 5000;
 
 /// Whether `name` is one `newProfile` gives: keygate-checkout- and 16
 /// lowercase hex digits.
@@ -2486,4 +2504,35 @@ test "a window: SIGTERM to keygate ends the browser's group and closes the windo
     var act: std.posix.Sigaction = undefined;
     std.posix.sigaction(.TERM, null, &act);
     try tt.expect(act.handler.handler == std.posix.SIG.DFL);
+}
+
+test "a profile file held for a moment after the window (Windows) is waited for: the folder and its note are removed" {
+    if (!is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const name = "tmp/keygate-checkout-0123456789abcdef";
+    try fx.dir.dir.createDirPath(tt.io, name ++ "/Default");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = name ++ "/Default/Cookies", .data = "a shop's cookie" });
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const profile = try std.fs.path.join(fx.a(), &.{ fx.root, name });
+    noteProfile(tt.io, fx.a(), fx.ctx.log_path, profile);
+    try tt.expect(fx.has("state/" ++ profile_note));
+    // held with no sharing (as a scanner, or a browser process still
+    // ending, can), let go of 600 ms later
+    const W = struct {
+        extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?std.os.windows.HANDLE) callconv(.winapi) std.os.windows.HANDLE;
+        fn letGo(h: std.os.windows.HANDLE) void {
+            std.Io.sleep(tt.io, .fromMilliseconds(600), .awake) catch {};
+            std.os.windows.CloseHandle(h);
+        }
+    };
+    const path_w = try std.unicode.wtf8ToWtf16LeAllocZ(fx.a(), try std.fs.path.join(fx.a(), &.{ profile, "Default", "Cookies" }));
+    const h = W.CreateFileW(path_w, 0x80000000, 0, null, 3, 0, null);
+    try tt.expect(h != std.os.windows.INVALID_HANDLE_VALUE);
+    const th = try std.Thread.spawn(.{}, W.letGo, .{h});
+    defer th.join();
+    dropProfile(tt.io, fx.a(), fx.ctx.log_path, profile);
+    try tt.expect(try fx.tmpEmpty());
+    try tt.expect(!fx.has("state/" ++ profile_note));
 }
