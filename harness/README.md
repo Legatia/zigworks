@@ -146,7 +146,7 @@ service. "Experimental" means it has not: it may fail on first contact.
 | The gate, the log, the sandbox, memory, schedules, workflows | Unit tests and an end-to-end script on macOS, Linux and Windows, in CI on every change |
 | The desk and `harness chat` with a real model | One day's use on Windows 11 with Anthropic's models, in November 2026, before the gate and memory were reworked. Not yet on macOS or Linux |
 | The released packages | The Windows and Linux desk packages of 0.4.1 were each started once, up to the key field. No first conversation has been had on a released package yet |
-| Connectors (73 services) | More than ten were signed in to for real and listed their tools (Notion, Cloudflare, Miro, Box, HubSpot, Asana, PagerDuty and Zoom among them). No tool of a connector has been called on a real account. Experimental |
+| Connectors (131 services) | More than ten were signed in to for real and listed their tools (Notion, Cloudflare, Miro, Box, HubSpot, Asana, PagerDuty and Zoom among them). No tool of a connector has been called on a real account. Experimental |
 | The proxy for other agents | Claude Code and Hermes connected and listed tools. No tool call. Experimental |
 | Downloads (`download`) | Run with the real yt-dlp and gallery-dl |
 | One conversation for every subject (matters) | Stand-in model only: no real model has filed a turn yet. Experimental |

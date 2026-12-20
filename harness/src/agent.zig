@@ -3263,6 +3263,9 @@ pub const McpTool = struct {
     server: *mcp.Server,
     tool: []const u8,
     money: bool,
+    /// Asked every time as money is, though it moves none: mcp.ini's
+    /// `always_ask =`, or a command tool's changing command.
+    no_money: bool = false,
     /// A company's agent attached to this case (mcp.ini's `guest_of`); 0:
     /// none. Only that case's helper is offered it (`allowsMcp`).
     guest_case: u32 = 0,
@@ -3431,7 +3434,11 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
             marked = false;
         }
         // and one mcp.ini's always_ask = names (a cloud's delete, terminate)
-        if (!is_money and mcp.alwaysAsks(cfg, tl)) marked = true;
+        var always_marked = false;
+        if (!is_money and mcp.alwaysAsks(cfg, tl)) {
+            marked = true;
+            always_marked = true;
+        }
         if (marked) is_money = true;
         const command_field: []const u8 = if (is_money) "" else mcp.commandField(cfg, tl.name) orelse "";
         const name = try std.fmt.allocPrint(arena, "{s}__{s}", .{ tl.server, tl.name });
@@ -3454,7 +3461,7 @@ pub fn mcpTools(arena: std.mem.Allocator, s: *mcp.Server, cfg: mcp.ServerConfig,
         var field: mcp.Field = if (is_money) cfg.amount.of(tl.name) else .unset;
         // it moves no amount, unless mcp.ini says otherwise
         if ((guest or marked) and field == .unset) field = .none;
-        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .read = !is_money and command_field.len == 0 and mcp.isRead(cfg, tl), .own = cfg.own, .amount = field, .guest_case = cfg.guest_of, .company = cfg.company, .command_field = command_field });
+        try out.append(arena, .{ .def = .{ .name = name, .description = desc, .schema_json = tl.schema_json }, .server = s, .tool = tl.name, .money = is_money, .no_money = always_marked, .read = !is_money and command_field.len == 0 and mcp.isRead(cfg, tl), .own = cfg.own, .amount = field, .guest_case = cfg.guest_of, .company = cfg.company, .command_field = command_field });
     }
     return .{ .tools = out.items, .notes = notes.items };
 }
@@ -4676,6 +4683,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 every_time = m.*;
                 every_time.money = true;
                 every_time.amount = .none;
+                every_time.no_money = true;
                 mt = &every_time;
                 break :blk .money;
             }
@@ -4928,7 +4936,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // a live session the owner started on this desktop (/live): its acting
     // calls go without a question each, in the owner's own turn only
     const live_ok = tool == .money and !r.helper and !r.scheduled and r.starter == null and if (r.live_desk) |ld| ld.covers(ld.ctx, a, r.conversation, mt.?.server.name, mt.?.tool, input_json) else false;
-    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .live = live_ok, .asked = &was_asked, .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
+    if (try decideAndAskWith(r, a, tool, name, arg, detail, now_s, .{ .live = live_ok, .no_money = if (mt) |m| m.no_money else false, .asked = &was_asked, .standing = st_fits, .by_standing = &by_standing, .dir = dir, .env = where.name, .env_note = where.note, .start = if (tool == .shell) where.start(r.copy_run != null) else .workspace, .unseen = where.unseen(), .payable = tool == .money and mt.?.amount == .name and !mail_mod.isSendCall(arg) and !std.mem.startsWith(u8, r.who.by, "harness:"), .read = if (mt) |m| m.read else false, .read_server = if (mt) |m| m.server.name else "", .own_server = if (mt) |m| m.own else false, .sandboxed = where.sandboxed(), .item = &asked_item, .every_time = if (guest_every) "a company's agent's call that is not a read" else if (lesson_every) "a lesson is in every later conversation: each is asked" else if (replace_every) "changing what a memory item says after text the owner did not type" else null, .mcp_read_only = if (mt) |m| mcpReadOnly(m) else false, .copyable = where.writesWorkspace(), .keep = keep_changes, .in_copy = &in_copy })) |refused| {
         return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{refused}), .is_error = true };
     }
     // a checkout window is about to open: what core.zig was told of the
@@ -6669,6 +6677,8 @@ const AskExtra = struct {
     /// "Always" lifts it; a deny stands): a company agent's call that is
     /// not a read.
     every_time: ?[]const u8 = null,
+    /// gate.Ctx's `no_money`.
+    no_money: bool = false,
     /// The MCP tool is marked read-only by its server.
     mcp_read_only: bool = false,
     /// A shell command's environment is a sandbox that writes the workspace
@@ -6724,7 +6734,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
     const desktop = purchase.desktop;
     const checkout_open = purchase.checkout_open;
     const checkout_unsure = purchase.checkout_unsure;
-    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open, .checkout_unsure = checkout_unsure, .desktop = desktop };
+    const ctx: gate.Ctx = .{ .scheduled = r.scheduled, .who = r.who, .shared = extra.shared, .dir = dir, .env = extra.env, .here = tool == .send and std.mem.eql(u8, arg, r.conversation), .outside = marks.len > 0 or extra.hop, .own_helper = extra.own_helper, .mcp_read = extra.read, .outside_elsewhere = extra.read and outsideElsewhere(marks, extra.read_server), .mcp_own = extra.own_server, .sandboxed = extra.sandboxed, .unmarked = try r.unmarkedText(a), .mcp_read_only = extra.mcp_read_only, .standing = extra.standing and !extra.hop and try standingNow(r, a), .live = extra.live, .away = away, .checkout_open = checkout_open, .checkout_unsure = checkout_unsure, .desktop = desktop, .no_money = extra.no_money };
     const env_logged: []const u8 = if (extra.env_note.len > 0) extra.env else "";
     const d = blk: {
         r.lock.lockUncancelable(r.io);
@@ -10617,6 +10627,8 @@ test "always_ask_marks_a_clouds_destructive_tools_and_named_ones_asked_every_tim
     try t.expect(!offer.tools[1].read and !offer.tools[1].money);
     for (offer.tools[2..4]) |m| {
         try t.expect(m.money and !m.read);
+        // asked every time, but no money: its own reason when refused
+        try t.expect(m.no_money);
         try t.expectEqual(mcp.Field.none, m.amount);
         try t.expect(std.mem.indexOf(u8, m.def.description, "The owner approves every call.") != null);
     }
@@ -10683,8 +10695,10 @@ test "a_command_that_changes_is_refused_in_a_run_nobody_watches" {
     const r = try f.say("clean up");
     freeResult(&f.run, r);
     try t.expectEqual(0, f.asked);
-    // the change refused; the read runs on the rules' allow line
-    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "refused by the gate") != null);
+    // the change refused, with the reason for a call asked every time
+    // (no money's); the read runs on the rules' allow line
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "refused by the gate: " ++ gate.every_time_scheduled_why) != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(2), "money is not moved") == null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(3), "ec2 describe-instances") != null);
 }
 
