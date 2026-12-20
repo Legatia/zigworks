@@ -383,6 +383,47 @@ else
     [ "$(grep -c '"result":"paid"' "$CO/state/log.jsonl")" -eq 2 ] && ok "checkout logs the two paid" || bad "checkout logs the two paid: $(cat "$CO/state/log.jsonl")"
     cox status > /dev/null 2>&1; code "checkout status after the windows: none" $? 1
     tmp_empty && ok "checkout's profile removed after the windows" || bad "checkout's profile removed after the windows: $(ls -A "$CO/tmp")"
+    # told to end (SIGTERM, not from spendmcp) while the window is open: the
+    # window closes at once, its profile is removed, the outcome is logged
+    # unknown (Pay may have been pressed), and keygate ends by the signal
+    # with no answer, so its caller can't take it for a settled outcome
+    case "$(uname -s)" in
+      MINGW*|MSYS*|CYGWIN*) echo "# skipped checkout told to end: no signals on Windows" ;;
+      *)
+        opened0=$(grep -c '"result":"opened"' "$CO/state/log.jsonl")
+        coreq wide shop.test 42 EUR "http://shop.test:$SP/checkout-refuse" | LIMIT=30000 cox > "$CO/w5.out" 2> "$CO/w5.err" &
+        CO_PID=$!
+        KPID=
+        i=0
+        while [ $i -lt 150 ]; do
+          if [ "$(grep -c '"result":"opened"' "$CO/state/log.jsonl")" -gt "$opened0" ]; then
+            cox status > "$CO/status3.out" 2>&1
+            KPID=$(sed -n 's/^open \([0-9][0-9]*\)$/\1/p' "$CO/status3.out")
+            [ -n "$KPID" ] && break
+          fi
+          sleep 0.1; i=$((i + 1))
+        done
+        if [ -z "$KPID" ]; then
+          bad "checkout told to end: the window didn't open: $(cat "$CO/w5.out" "$CO/w5.err")"
+          wait "$CO_PID"; CO_PID=
+        else
+          sleep 1
+          t0=$(date +%s)
+          kill -TERM "$KPID"
+          wait "$CO_PID"; st=$?; CO_PID=
+          t1=$(date +%s)
+          [ "$st" -eq 143 ] && ok "checkout told to end: keygate ends by the signal (143)" || bad "checkout told to end: keygate ends by the signal: exit $st"
+          [ ! -s "$CO/w5.out" ] && ok "checkout told to end: no answer" || bad "checkout told to end: no answer: $(cat "$CO/w5.out")"
+          [ $((t1 - t0)) -le 5 ] && ok "checkout told to end: the window closed at once" || bad "checkout told to end: the window closed at once: $((t1 - t0)) s"
+          grep -q '"result":"unknown",.*"reason":"keygate was told to end (a signal) and closed the window; whether it was paid is not known; ' "$CO/state/log.jsonl" && ok "checkout told to end: logged unknown, saying why" || bad "checkout told to end: logged unknown: $(tail -2 "$CO/state/log.jsonl")"
+          [ "$(grep -c '"result":"opened"' "$CO/state/log.jsonl")" -eq $((opened0 + 1)) ] && ok "checkout told to end: the window was logged opened (it counts)" || bad "checkout told to end: logged opened: $(cat "$CO/state/log.jsonl")"
+          cox status > /dev/null 2>&1; code "checkout told to end: status after it: none" $? 1
+          # the profile is removed (Chrome, ended at once, may leave a
+          # temporary file of its own beside it)
+          [ -z "$(ls -A "$CO/tmp" | grep '^keygate-checkout-')" ] && ok "checkout told to end: its profile removed" || bad "checkout told to end: its profile removed: $(ls -A "$CO/tmp")"
+        fi
+        ;;
+    esac
   fi
 fi
 # no card digits in anything keygate wrote or answered

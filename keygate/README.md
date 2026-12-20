@@ -400,6 +400,9 @@ window has closed:
 {"ok":false,"why":"..."}         refused, no window (exit 1)
 ```
 
+Told to end (Linux and macOS: SIGTERM, SIGINT, SIGHUP), keygate gives no
+answer: it closes the window and ends by that signal (see step 2).
+
 What it does:
 
 1. Checks the card's section: `payees`, `expires`, the card stored and
@@ -427,9 +430,12 @@ What it does:
    closes; if keygate is killed first, the next checkout deletes it (its
    path is noted in `checkout-profile-path` beside the log). On Linux and
    macOS, SIGTERM, SIGINT or SIGHUP while the window is open closes it
-   (Chrome is in a process group of its own, which a signal to keygate's
-   doesn't reach): the profile is deleted and the outcome logged as
-   `closed`, saying keygate was told to end. It sets the
+   at once (Chrome is in a process group of its own, which a signal to
+   keygate's doesn't reach): the profile is deleted and the outcome
+   logged as `unknown`, saying keygate was told to end (the owner may
+   have pressed Pay); then keygate ends by that signal, with no answer.
+   SIGTERM and SIGINT are caught even when whoever started keygate
+   ignored them; SIGHUP ignored (nohup) stays ignored. It sets the
    shop's cookies in the window's context.
 3. Logs `opened` once Chrome has started. Every opened checkout counts
    toward `per_month`, whatever its outcome: you may press Pay and close
@@ -478,6 +484,9 @@ ends:
 {"time":"…","card":"shop","action":"checkout","result":"closed","payee":"shop.example","amount":"42.00","currency":"EUR","reason":"nothing was filled: …"}
 ```
 
+A window keygate was told to end (a signal) ends `unknown`: it closed
+before its page could show whether Pay was pressed.
+
 Any error inside keygate is answered the same way
 (`{"ok":false,"why":"keygate could not run the checkout (…)"}`).
 
@@ -492,7 +501,7 @@ chrome = /opt/google/chrome/chrome
 The path and its folders should not be writable by your user, since this
 program receives the card.
 
-`result` is `opened`, `refused`, `paid` or `closed`. The card's number,
+`result` is `opened`, `refused`, `paid`, `closed` or `unknown`. The card's number,
 expiry, security code and name, and the cookies' values, are never in a
 log line, an answer or an error. What Chrome sends keygate (a form the
 shop posts can hold the card) is kept in memory that is zeroed before it

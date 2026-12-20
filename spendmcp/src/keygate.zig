@@ -394,16 +394,44 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
     if (watch.finished()) {
         const term = child.wait(io) catch null;
         // the window it closed when told to end is still the window's
-        // outcome unknown: it may have been paid in
-        const closed_first = !watch.killed and term != null and term.? == .exited;
+        // outcome unknown: it may have been paid in. Told to end, keygate
+        // closes its window and then ends by the same SIGTERM; one killed
+        // after the grace may have left its window open
+        const closed_first = !watch.killed and term != null and endedBy(term.?, .TERM);
         return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it{s}", .{ limit_ms / 60_000, if (closed_first) ", and it closed its window first" else "" }) };
     }
     const term = child.wait(io) catch |e| return .{ .unknown = try std.fmt.allocPrint(a, "keygate's end couldn't be read ({s})", .{@errorName(e)}) };
-    const code: ?u8 = switch (term) {
-        .exited => |c| c,
-        else => null,
+    return switch (term) {
+        .exited => |c| parseAnswer(a, buf[0..n], c, secrets),
+        // ended by a signal not from spendmcp (kill, a logout): whatever
+        // it answered, a window it had open may have been paid in (keygate
+        // told to end closes its window, logs the outcome, then ends by the
+        // signal with no answer)
+        else => .{ .unknown = try std.fmt.allocPrint(a, "keygate was ended by {s}, not by spendmcp; a window it had open may have been paid in", .{endName(term)}) },
     };
-    return parseAnswer(a, buf[0..n], code, secrets);
+}
+
+fn endedBy(term: std.process.Child.Term, sig: std.posix.SIG) bool {
+    return switch (term) {
+        .signal => |s| s == sig,
+        else => false,
+    };
+}
+
+/// How keygate ended when it didn't exit by itself.
+fn endName(term: std.process.Child.Term) []const u8 {
+    if (is_windows) return "the system";
+    return switch (term) {
+        .signal => |s| switch (s) {
+            .TERM => "SIGTERM",
+            .INT => "SIGINT",
+            .HUP => "SIGHUP",
+            .KILL => "SIGKILL",
+            else => "a signal",
+        },
+        .stopped => "being stopped",
+        else => "the system",
+    };
 }
 
 // ---- processes ----
@@ -657,7 +685,8 @@ test "audit_keygate_past_the_time_limit_is_told_to_end_first_and_killed_only_whe
     test_grace_ms = 3000;
     defer test_grace_ms = null;
 
-    // one that closes its window when told to: it gets the time to
+    // one that closes its window when told to, then ends by the signal (as
+    // keygate does): it gets the time to, and it is seen to have closed it
     var env: std.process.Environ.Map = .init(a);
     try env.put("STANDIN_KEYGATE_MS", "60000");
     try env.put("STANDIN_KEYGATE_ON_TERM", "close");
@@ -666,7 +695,8 @@ test "audit_keygate_past_the_time_limit_is_told_to_end_first_and_killed_only_whe
     var t0 = Io.Clock.awake.now(t.io);
     var r = try finish(t.io, a, &child, "{}", &.{}, 300);
     var took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
-    // its "closed" doesn't make the outcome known: it may have been paid in
+    // its closing doesn't make the outcome known: it may have been paid in
+    try t.expect(r == .unknown);
     try t.expectEqualStrings("keygate gave no answer in 0 minutes; spendmcp ended it, and it closed its window first", r.unknown);
     try t.expectEqualStrings("closed", try tmp.dir.readFileAlloc(t.io, "termed", a, .limited(16)));
     try t.expect(took_ms < 3000);
@@ -679,4 +709,52 @@ test "audit_keygate_past_the_time_limit_is_told_to_end_first_and_killed_only_whe
     took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
     try t.expectEqualStrings("keygate gave no answer in 0 minutes; spendmcp ended it", r.unknown);
     try t.expect(took_ms >= 3300 and took_ms < 20_000);
+}
+
+test "audit_keygate_ended_by_a_signal_not_from_spendmcp_is_unknown_whatever_it_answered" {
+    // Windows: no signals; a keygate ended there exits 1 with no answer
+    if (is_windows) return error.SkipZigTest;
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const mark = try std.fs.path.join(a, &.{ base, "termed" });
+    const seen = try std.fs.path.join(a, &.{ base, "stdin.txt" });
+    const Other = struct {
+        /// Someone other than spendmcp (kill, a logout) ends keygate once
+        /// it has its request, well before spendmcp's limit.
+        fn end(io: Io, pid: std.posix.pid_t, ready: []const u8) void {
+            var waited: u32 = 0;
+            while (waited < 5000) : (waited += 10) {
+                if (Io.Dir.cwd().statFile(io, ready, .{})) |_| break else |_| {}
+                io.sleep(.fromMilliseconds(10), .awake) catch {};
+            }
+            std.posix.kill(pid, .TERM) catch {};
+        }
+    };
+    // it closes its window and ends by the signal; and one that answers
+    // closed first: the outcome is unknown either way (Pay may have been
+    // pressed in the window)
+    for ([_][]const u8{ "close", "answer" }) |mode| {
+        tmp.dir.deleteFile(t.io, "termed") catch {};
+        tmp.dir.deleteFile(t.io, "stdin.txt") catch {};
+        var env: std.process.Environ.Map = .init(a);
+        try env.put("STANDIN_KEYGATE_MS", "60000");
+        try env.put("STANDIN_KEYGATE_ON_TERM", mode);
+        try env.put("STANDIN_KEYGATE_TERM_FILE", mark);
+        try env.put("STANDIN_KEYGATE_STDIN", seen);
+        var child = try start(t.io, standin, &env);
+        const th = try std.Thread.spawn(.{}, Other.end, .{ t.io, child.id.?, seen });
+        const t0 = Io.Clock.awake.now(t.io);
+        const r = try finish(t.io, a, &child, "{}", &.{}, 60 * 60_000);
+        th.join();
+        const took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+        try t.expect(r == .unknown);
+        try t.expectEqualStrings("keygate was ended by SIGTERM, not by spendmcp; a window it had open may have been paid in", r.unknown);
+        try t.expectEqualStrings("closed", try tmp.dir.readFileAlloc(t.io, "termed", a, .limited(16)));
+        try t.expect(took_ms < 10_000);
+    }
 }

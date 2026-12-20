@@ -10,8 +10,10 @@
 //!
 //! POSIX, STANDIN_KEYGATE_ON_TERM: `close` catches SIGTERM as keygate does
 //! with a window open (it stops waiting, writes "closed" to the file
-//! STANDIN_KEYGATE_TERM_FILE names, answers closed and exits 0); `ignore`
-//! ignores it (a keygate that doesn't end when told to).
+//! STANDIN_KEYGATE_TERM_FILE names, then ends by the signal, with no
+//! answer); `answer` does the same but answers closed before it ends by
+//! the signal; `ignore` ignores it (a keygate that doesn't end when told
+//! to).
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -84,8 +86,13 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (termed.load(.acquire)) {
         if (env.get("STANDIN_KEYGATE_TERM_FILE")) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "closed" });
-        try out.writeStreamingAll(io, "{\"ok\":true,\"outcome\":\"closed\"}\n");
-        return 0;
+        if (eql(on_term, "answer")) try out.writeStreamingAll(io, "{\"ok\":true,\"outcome\":\"closed\"}\n");
+        if (builtin.os.tag != .windows) {
+            const dfl: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+            std.posix.sigaction(.TERM, &dfl, null);
+            std.posix.raise(.TERM) catch {};
+        }
+        return 1;
     }
     const answer = env.get("STANDIN_KEYGATE_ANSWER") orelse "{\"ok\":true,\"outcome\":\"paid\"}";
     try out.writeStreamingAll(io, answer);

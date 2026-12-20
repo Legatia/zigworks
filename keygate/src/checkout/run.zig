@@ -134,6 +134,15 @@ pub const Config = struct {
 /// The answer's JSON (one line, without its newline); `ok` false: exit 1.
 pub const Answer = struct { ok: bool, json: []const u8 };
 
+/// The signal keygate was told to end by while a checkout window was open
+/// or being opened (POSIX), if any: once `checkout` has returned (the
+/// window closed, its profile removed, its outcome logged) keygate ends by
+/// it with `endBySignal`, giving no answer.
+pub fn endedBySignal() ?std.posix.SIG {
+    return cdp.ending.signal();
+}
+pub const endBySignal = cdp.ending.endBySignal;
+
 // ---- addresses ----
 
 fn localName(host: []const u8) bool {
@@ -761,11 +770,19 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     profile_left = false;
     if (!cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     finish(ctx, k, open_path, &open_held, &out, t0);
-    return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
+    return .{ .ok = true, .json = if (out.paid)
+        "{\"ok\":true,\"outcome\":\"paid\"}"
+    else if (out.unknown)
+        "{\"ok\":true,\"outcome\":\"unknown\"}"
+    else
+        "{\"ok\":true,\"outcome\":\"closed\"}" };
 }
 
 const Outcome = struct {
     paid: bool = false,
+    /// Ended by a signal before the page showed it paid: whether the owner
+    /// pressed Pay isn't known (logged `unknown`, not `closed`).
+    unknown: bool = false,
     reason: ?[]const u8 = null,
 };
 
@@ -774,7 +791,7 @@ fn finish(ctx: wallets.Ctx, k: Known, open_path: []const u8, held_open: *?Io.Fil
     const now = ctx.now + @divFloor(nowMs(ctx.io) - t0, std.time.ms_per_s);
     const held: ?Io.File = wallets.lockWallets(ctx) catch null;
     defer if (held) |h| h.close(ctx.io);
-    logLine(ctx, now, k.card, k.line(if (out.paid) "paid" else "closed", out.reason)) catch {};
+    logLine(ctx, now, k.card, k.line(if (out.paid) "paid" else if (out.unknown) "unknown" else "closed", out.reason)) catch {};
     if (held_open.*) |*f| releaseOpen(ctx.io, f, open_path);
     held_open.* = null;
 }
@@ -897,13 +914,16 @@ const Window = struct {
 
     fn outcome(w: *const Window, a: Allocator) Outcome {
         if (w.paid) return .{ .paid = true };
-        const end: []const u8 = if (cdp.ending.wasAsked())
-            "keygate was told to end (a signal) and closed the window; "
+        // told to end: the window closed before the page could show
+        // whether Pay was pressed
+        const told = cdp.ending.wasAsked();
+        const end: []const u8 = if (told)
+            "keygate was told to end (a signal) and closed the window; whether it was paid is not known; "
         else if (w.broken) |b|
             std.fmt.allocPrint(a, "keygate could not drive the window ({s}); ", .{b}) catch ""
         else if (w.timed_out) "the window's time ran out; " else "";
-        if (w.filled) return .{ .reason = std.fmt.allocPrint(a, "{s}the card was filled; the page did not leave the checkout", .{end}) catch "the card was filled" };
-        return .{ .reason = std.fmt.allocPrint(a, "{s}nothing was filled: {s}", .{ end, w.why }) catch "nothing was filled" };
+        if (w.filled) return .{ .unknown = told, .reason = std.fmt.allocPrint(a, "{s}the card was filled; the page did not leave the checkout", .{end}) catch "the card was filled" };
+        return .{ .unknown = told, .reason = std.fmt.allocPrint(a, "{s}nothing was filled: {s}", .{ end, w.why }) catch "nothing was filled" };
     }
 
     fn callHook(w: *Window, stage: Stage) void {
@@ -2116,9 +2136,10 @@ const Owner = struct {
     after_paid: bool = false,
     kill: bool = false,
     /// POSIX: at close_after, SIGTERM to this process (keygate) instead,
-    /// with the browser's pid kept in `browser`
+    /// with the browser's pid kept in `browser` and the time in `termed_at`
     term_self: bool = false,
     browser: i32 = 0,
+    termed_at: i64 = 0,
     /// click the shop's #go link at this tick (once the page is up); 0: never
     click_link_at: u32 = 0,
     ticks: u32 = 0,
@@ -2179,6 +2200,7 @@ const Owner = struct {
         if (o.term_self) {
             if (!is_windows) {
                 o.browser = s.pid;
+                o.termed_at = nowMs(tt.io);
                 std.posix.kill(@intCast(ownPid()), .TERM) catch {};
             }
             return;
@@ -2477,7 +2499,7 @@ test "per_month: a log line longer than the reader's buffer is skipped, or refus
     try tt.expectEqual(2, bad);
 }
 
-test "a window: SIGTERM to keygate ends the browser's group and closes the window: profile removed, closed logged with the reason" {
+test "a window: SIGTERM to keygate ends the browser's group and closes the window at once: profile removed, unknown logged with the reason, still counted" {
     // Windows: the browser is in a job that ends with keygate
     if (is_windows) return error.SkipZigTest;
     var l: Live = undefined;
@@ -2486,9 +2508,15 @@ test "a window: SIGTERM to keygate ends the browser's group and closes the windo
     // a page whose card field won't keep the focus: nothing is paid on it
     var owner: Owner = .{ .close_after = 10, .term_self = true };
     const ans = try l.run(&owner, "/checkout-refuse", "[]");
-    // the window is over: closed, its profile gone (Live.run checks), the
-    // browser and its helpers ended
-    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", ans.json);
+    // ended soon after the signal, not at the window's time limit (30 s)
+    try tt.expect(owner.termed_at > 0);
+    try tt.expect(nowMs(tt.io) - owner.termed_at < 5000);
+    // the window is over: its profile gone (Live.run checks), the browser
+    // and its helpers ended; whether Pay was pressed isn't known: unknown,
+    // not a settled closed
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"unknown\"}", ans.json);
+    // keygate then ends by the signal (main), with no answer
+    try tt.expectEqual(std.posix.SIG.TERM, endedBySignal().?);
     try tt.expect(owner.browser > 0);
     // (its helpers, orphaned, are reaped by init: a moment)
     var waited: u32 = 0;
@@ -2499,7 +2527,9 @@ test "a window: SIGTERM to keygate ends the browser's group and closes the windo
         };
         tt.io.sleep(.fromMilliseconds(20), .awake) catch {};
     } else return error.TestBrowserGroupLeft;
-    try expectIn(try l.fx.log(), "\"result\":\"closed\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"keygate was told to end (a signal) and closed the window; ");
+    try expectIn(try l.fx.log(), "\"result\":\"unknown\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"keygate was told to end (a signal) and closed the window; whether it was paid is not known; nothing was filled: ");
+    // the window counts toward per_month: it was opened
+    try tt.expectEqual(@as(?u64, 4200), try monthTotal(l.fx.ctx, "shop", eur));
     // after the window a signal ends keygate as usual again: the handler is gone
     var act: std.posix.Sigaction = undefined;
     std.posix.sigaction(.TERM, null, &act);

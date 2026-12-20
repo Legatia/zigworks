@@ -49,13 +49,15 @@ Statuses: `waiting` (no checkout yet), `open` (its window is open),
 the owner pressed Pay; not a receipt), `closed` (the window closed
 otherwise), `refused` (keygate said no, or couldn't be run, with
 `why`), `unknown (see keygate's log)` (no clear answer: keygate's answer
-was missing or not its kind, it gave none in 2 hours and spendmcp ended
-it, or spendmcp stopped before it answered). An unknown checkout counts
-toward the monthly budget, and the request can't be checked out again.
-Ending keygate after 2 hours: on Linux and macOS it is told to end
-(SIGTERM) and closes its window, removing the window's profile; one that
-hasn't ended 10 seconds later is killed. On Windows it is ended at once,
-and its browser with it.
+was missing or not its kind, it was ended by a signal, it gave none in 2
+hours and spendmcp ended it, or spendmcp stopped before it answered). An
+unknown checkout counts toward the monthly budget, and the request can't
+be checked out again. Ending keygate after 2 hours: on Linux and macOS
+it is told to end (SIGTERM), closes its window, removing the window's
+profile, and ends by the signal; one that hasn't ended 10 seconds later
+is killed. On Windows it is ended at once, and its browser with it. A
+keygate ended by a signal from anything else (kill, a logout) is unknown
+too, whatever it answered.
 
 A request is refused when its amount is not a positive decimal with at
 most the currency's decimals (`0`, `-5`, `1e3`, `12.345` EUR, `5,00`, `
