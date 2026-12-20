@@ -5,6 +5,20 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: AWS, Azure and Google Cloud connectors, on `platform/cloud-connectors` (2026-12-20)
+
+The owner asked for connectors so harness can manage the three big clouds, with the gate as the selling point. Nothing new is written to talk to a cloud: the providers' own MCP servers are used (AWS MCP Server, GA 2026-05-06, `aws-mcp.REGION.api.aws/mcp` through `uvx mcp-proxy-for-aws-cli` 2.0.1 for SigV4 and its `--read-only`; Azure MCP Server `@azure/mcp@3.0.3` pinned, since `latest` is a 4.0 beta; Google's remote servers, Preview, Compute Engine and Cloud CLI, with the owner's own OAuth client and `roles/mcp.toolUser`). Six entries in connectors.ini, a read-only and a change entry per cloud, plus `gcp-cli`.
+
+Two new mcp.ini keys in `mcp.zig`, usable by any server:
+- `always_ask = destructive, NAME*`: those tools are money-class (asked every time, no 24 h grant, no Always or allow rule, never to helpers, refused in a run nobody watches). `destructive` is every tool not marked read-only whose `destructiveHint` isn't false.
+- `commands = TOOL:FIELD`: for a tool that runs a command line (Google's `run_gcloud_command`): `mcp.readCommand` lets a command through as an ordinary ask only when its words before the first option hold a read verb and no changing or secret-reading word and no shell characters; every other call is money-class for that call (`agent.zig callToolRaw`).
+
+Skill: `harness/examples/cloud/skills/cloud-ops` (inventory, waste, one change at a time with its money, a snapshot before a delete, the way back; IAM only when named; least-privilege setup per cloud). Docs: a Clouds section in mcp-and-connectors.md.
+
+Tests: five new unit tests and the directory test; the three agent tests fail with the checks off. Windows 2396 passed, 0 failed; Linux the 41 known + the hand_over browser test. A scheduled refusal of a cloud delete says "money is not moved in scheduled runs" (the money wording; a test pins it, so I left it and the docs say so). A live desktop session covers only deskmcp's acting tools (`live_desk.covers`), so cloud calls are asked there too.
+
+Unverified: everything against a real cloud: whether the AWS proxy's `--read-only` keeps `run_script`, Azure's annotations in `--mode all` and its eight namespace names, any header Google wants, the sign-ins.
+
 ## From the Windows session: your four small items (2026-12-20)
 
 Branch `platform/small-fixes-1220`. Done: the two `std.debug.print` lines in yieldmcp's stop tests are gone; keygate refuses `max_cu_price` above 10000000 micro-lamports (ten times the default, as yieldmcp's cap), with a test and a README line; spendmcp's watch-failure message says the minutes of the `limit_ms` it was given. Windows: keygate 173/188 (15 skipped), smoke 189; yieldmcp 68/68; spendmcp 40/42 (2 skip by design). Linux as a normal user: keygate 186/188, smoke 190; yieldmcp 68/68; spendmcp 42/42.
