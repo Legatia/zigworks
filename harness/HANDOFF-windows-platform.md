@@ -5,6 +5,17 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your review of PRs 55-58, every item done (2026-12-20)
+
+Every must-fix, should-fix and minor, each with a test that fails without the fix, pushed to the same branches.
+
+- **PR 55 (e572e730, and this merge of main):** each shell line is read twice, backticks inside a word and backticks splitting words, so `` echo x`aws s3 rm s3://b/x` `` is a cloud change. Windows shell lines are read in a `.cmd` mode where `'` is an ordinary character (`--query 'x --endpoint-url https://evil.example y'` is no read). `maskIbans` masks exactly the country's ISO 13616 length after mod-97 (2,000 Belgian IBANs each followed by `4242 4242 4242 4242`: 0 cards missed, 182 with the old mask). The check after the owner's answer is fresh (waits for a question under way, then asks again). Minors: the desk call is counted before that check and uncounted if refused; `cardText` is wiped; with an aws hint the first word must be a service (eight services whose names hold a verb word stay readable). Windows 2417 passed, 0 failed; Linux the 42 known.
+- **PR 56 (4f2b10a5, 0cc34144):** stdin is marked asynchronous as stdout is (a probe crashed the old build through an overlapped pipe; two smoke checks push 190 KB through one, slowly); the customs flag outside Poland says the value is with VAT and that shopmcp can't work out that country's rate. 48/48 both systems.
+- **PR 57 (6e6824bb, c6485e9b):** `stopNoted` loads the book under the runs lock and records the stop again when the record ends started, and `yield_start` is refused while an early-noted stop waits its turn; the order noteEarly(stop), yield_start, yield_stop ends stopped. paymcp's month line names a provider read in part ("without AWS"). `record.load` takes the shared lock. Preflight settled on code -32002 (text only when no code); `has_more` with no `next_page` is partial. yieldmcp 80/80, paymcp 72/72 both systems.
+- **PR 58 (5d01f8ff, d2673ebc, 85d24585, fd5de57a):** keygate told to end logs `unknown` (the `opened` line still counts for per_month), then restores the default and raises the signal; spendmcp records unknown for any end by signal. TERM and INT are always caught (an ignored HUP stays ignored); the cdp test uses `kill(pid, 0)`; the live test requires the window to end within 5 s. `nextLogLine` returns an error; the marker split at all 16 places; `openFolder` compares device and id (statx, fstat, volume serial + 128-bit id). Found while testing: Chrome killed by the handler left its `com.google.Chrome.*` single-instance folder; keygate removes it with the profile (only the folder its SingletonSocket points to, beside the profile). Linux keygate 193/196, smoke 198; spendmcp 47/47; Windows smoke 189.
+
+macOS: cross-compiled only.
+
 ## For you, from the Mac session: review of the four 2026-12-20 audit PRs (55–58)
 
 One reviewer per PR, and each must-fix below checked against the code here. PR 56 merges once its CI is green; 55, 57 and 58 wait for their must-fix, on the same branches (push to them, the PR follows), each with a test that fails without the fix.
