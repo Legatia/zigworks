@@ -237,8 +237,8 @@ pub fn choose(arena: Allocator, sources: []Source, subs: u32, per_round: u32, pe
 
     const quota: u32 = if (deep_share_den == 0) 0 else @min(per_round, (per_round * deep_share_num + deep_share_den - 1) / deep_share_den);
     const passes = [_]struct { deep: bool, stop_at: u32 }{ .{ .deep = true, .stop_at = quota }, .{ .deep = false, .stop_at = per_round } };
+    @memcpy(cursor, start); // once: the fill pass goes on where the deep pass stopped
     for (passes) |pass| {
-        @memcpy(cursor, start);
         var progress = true;
         while (progress and out.items.len < pass.stop_at) {
             progress = false;
@@ -460,8 +460,8 @@ fn itemReadable(item: []const u8, readable: []const u32) bool {
 /// Whether every citation in `s` is valid; `count` gets how many brackets
 /// with a digit in them there are. "[1]", "[1, 2]", "[1-3]" and "[1–3]" are
 /// citations of numbers in `readable`; any other bracket with a digit in it
-/// ("[source 9]") is an invalid citation. Brackets without a digit (a link's
-/// text, say) are not citations.
+/// ("[source 9]") is an invalid citation. Brackets without a digit, and any
+/// bracket right before "(" (a Markdown link), are not citations.
 fn citesOnly(s: []const u8, readable: []const u32, count: *u32) bool {
     var ok = true;
     var i: usize = 0;
@@ -469,6 +469,7 @@ fn citesOnly(s: []const u8, readable: []const u32, count: *u32) bool {
         const close = std.mem.indexOfScalarPos(u8, s, open, ']') orelse break;
         const inner = s[open + 1 .. close];
         i = close + 1;
+        if (i < s.len and s[i] == '(') continue; // a Markdown link
         if (std.mem.indexOfAny(u8, inner, "0123456789") == null) continue;
         count.* += 1;
         var it = std.mem.splitScalar(u8, inner, ',');
@@ -996,4 +997,67 @@ test "checkCitations_a_hash_without_a_space_is_text_and_wrapped_bullets_stay_who
     try t.expect(std.mem.indexOf(u8, got.text, "- A long bullet that wraps\n  onto a second line with the cite [1].") != null);
     try t.expect(std.mem.indexOf(u8, got.text, "[8]") == null);
     try t.expect(std.mem.indexOf(u8, got.text, "Third wraps with the cite only\n  on the second line [2]. And more") != null);
+}
+
+test "choose_with_a_deep_share_still_reads_every_wording_before_any_twice" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const words = [_][]const u8{ "w1", "w2", "w3", "w4" };
+    var list: [8]Source = undefined;
+    var seens: [8][1]Seen = undefined;
+    for (words, 0..) |w, i| for ([_]u32{ 1, 15 }, 0..) |rank, k| {
+        const n = i * 2 + k;
+        seens[n] = .{.{ .engine = "brave", .wording = w, .sub = 0, .rank = rank }};
+        list[n] = src(@intCast(n), try std.fmt.allocPrint(a, "https://h{d}.com/", .{n}), &seens[n]);
+    };
+    var dc = DomainCounts.init(t.allocator, 4);
+    defer dc.deinit();
+    const got = try choose(a, &list, 1, 4, &dc, 1, 3);
+    try t.expectEqual(@as(usize, 4), got.len);
+    var per: [4]u32 = @splat(0);
+    for (got) |id| per[id / 2] += 1;
+    for (per) |r| try t.expectEqual(@as(u32, 1), r);
+}
+
+test "choose_starts_a_later_round_at_the_wording_read_least" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const words = [_][]const u8{ "w1", "w2", "w3", "w4" };
+    var list: [12]Source = undefined;
+    var seens: [12][1]Seen = undefined;
+    for (words, 0..) |w, i| for (0..3) |k| {
+        const n = i * 3 + k;
+        seens[n] = .{.{ .engine = "brave", .wording = w, .sub = 0, .rank = @intCast(k + 1) }};
+        list[n] = src(@intCast(n), try std.fmt.allocPrint(a, "https://h{d}.com/", .{n}), &seens[n]);
+    };
+    var dc = DomainCounts.init(t.allocator, 4);
+    defer dc.deinit();
+    const r1 = try choose(a, &list, 1, 3, &dc, 0, 3);
+    try t.expectEqual(@as(usize, 3), r1.len);
+    for (r1) |id| list[id].status = .read;
+    const r2 = try choose(a, &list, 1, 3, &dc, 0, 3);
+    try t.expectEqual(@as(usize, 3), r2.len);
+    var in2: [4]u32 = @splat(0);
+    for (r2) |id| in2[id / 3] += 1;
+    try t.expectEqual(@as(u32, 1), in2[3]); // w4 had none, so it comes first
+    // after both rounds no wording is two ahead of another
+    var total: [4]u32 = @splat(0);
+    for (r1) |id| total[id / 3] += 1;
+    for (r2) |id| total[id / 3] += 1;
+    try t.expectEqualSlices(u32, &.{ 2, 2, 1, 1 }, &total);
+}
+
+test "checkCitations_a_bracket_before_a_parenthesis_is_a_link_not_a_citation" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const lenient = try checkCitations(a, "## Answer\nSee [the 2024 report](https://x.org) for more.\n", &.{1});
+    try t.expectEqual(@as(u32, 0), lenient.cut);
+    try t.expect(std.mem.indexOf(u8, lenient.text, "[the 2024 report](https://x.org)") != null);
+    const strict = try checkCitations(a, "## Findings\nSee [the 2024 report](https://x.org). Real claim [1].\n", &.{1});
+    try t.expectEqual(@as(u32, 1), strict.cut);
+    try t.expect(std.mem.indexOf(u8, strict.text, "2024") == null);
+    try t.expect(std.mem.indexOf(u8, strict.text, "Real claim [1].") != null);
 }
