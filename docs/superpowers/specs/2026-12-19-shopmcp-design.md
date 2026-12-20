@@ -65,28 +65,45 @@ checks with its own spec, and nothing is bought for that need.
 
 Candidates for a need: its offers that are in stock (or don't say) and
 whose `requires` doesn't fail. Every combination (one offer a need) is
-tried up to 50,000; sets that fail a set check are left out and counted.
-Above the cap, each kind of basket is picked need by need (cheapest
-alone; fastest; a seller already used), and the answer says so.
+tried up to 50,000, and up to 5,000,000 of work (combinations × the
+needs and the pairs of needs whose offers can clash); sets that fail a
+set check are left out and counted. Each set is scored without being
+built: each candidate's money, seller, delivery and draw are worked out
+once, the pins, power and link checks are lookups, and only the three
+kept are built in full (since 2026-12-20: building every set took
+2.5 GB for 40 needs). Above either cap each kind of basket is picked
+need by need, and the answer says so: for each need its best offer by
+the kind's measure (cost alone; delivery, then cost; a seller already in
+the set, then the seller that can supply most needs) that fits with the
+offers picked before it, backing up to the next-best offers when none
+does, up to 100,000 offers a kind. When no set fits there is no basket,
+and the note says so.
 
 A basket's total, per seller: goods converted at the call's rate (rounded
-half up, integers only), import VAT of 23% for goods from outside the EU
-priced without VAT (Poland only), and shipping once: the highest the
-seller's lines quote, or nothing when the seller's goods in the basket
-(converted, before import VAT) reach the lowest `free_shipping_over` any
-of its offers states (added after the first real run on the lantern
-project, 2026-12-19, where a basket charged 13.99 PLN of shipping on
-947.69 PLN of goods from a shop that ships free from 500 PLN). The
-seller's line says so. Customs duty is flagged (and left out of the total) when a seller
-outside the EU sends more than EUR 150 of goods, or when no EUR rate came
-to check. Delivery is the slowest line's; returns the shortest.
+half up, integers only); VAT of 23% for a price without VAT, delivered to
+Poland (import VAT for goods from outside the EU, Polish VAT for a net
+price from a shop in the EU), on the goods and on the seller's shipping;
+and shipping once: the highest the seller's lines quote, or nothing when
+the seller's order in the basket (its goods converted, with the VAT a
+net-priced shop in the EU adds; import VAT is paid at the border) reaches
+the lowest `free_shipping_over` any of its offers states (added after the
+first real run on the lantern project, 2026-12-19, where a basket charged
+13.99 PLN of shipping on 947.69 PLN of goods from a shop that ships free
+from 500 PLN). The seller's line says so. Customs duty is flagged (and
+left out of the total) when a seller outside the EU sends goods worth
+more than EUR 150 without VAT (a price with VAT has Poland's 23% taken
+back out; outside Poland the rate isn't known, and the flag says the
+value it used is with VAT), or when no EUR rate came to check. Delivery is the slowest
+line's; returns the shortest.
 
-Kept: the cheapest (a basket on time before a late one), the fastest
-(the slowest part's maximum, then price), and the fewest sellers (then
-as the cheapest). A basket equal to an earlier one says `same_as`.
+Kept: the cheapest (on time, then timing unknown, then late; then the
+total), the fastest (the slowest part's maximum, then price), and the
+fewest sellers (then as the cheapest). A basket equal to an earlier one
+says `same_as`.
 
 Rates come with the call (`rates`, units of the project's currency for
-one unit of another, at most 6 decimals) with `rates_source`. A
+one unit of another, at most 6 decimals) with `rates_source`, for the
+currencies of the candidates (none when a need has no candidate). A
 currency with no rate stops the comparison and names NBP's table A.
 
 ## Decisions against the brief

@@ -77,7 +77,7 @@ const nbp = "https://api.nbp.pl/api/exchangerates/tables/A?format=json";
 const evidence_schema = "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"command_output\",\"owner_said\",\"photo\"]},\"text\":{\"type\":\"string\",\"description\":\"the command's whole output, the person's words, or what the photo shows\"}},\"required\":[\"kind\",\"text\"]}";
 
 const guide_tools_json =
-    "{\"name\":\"guide_save\",\"description\":\"Save a guide for putting a set of parts together, step by step, optionally for a shop project. Each step says what to do, why, the hazard it guards against (safety), where it comes from (the https address of the maker's document, or own suggestion) and its check: a command (shown for you to run; its output must contain expect), a photo, or the person's word. A safety step's check is the person's word. Saving again keeps the progress of steps whose id and do are unchanged.\"," ++
+    "{\"name\":\"guide_save\",\"description\":\"Save a guide for putting a set of parts together, step by step, optionally for a shop project. Each step says what to do, why, the hazard it guards against (safety), where it comes from (the https address of the maker's document, or own suggestion) and its check: a command (shown for you to run; its output must contain expect, or anything when there is no expect), a photo, or the person's word (owner). A safety step's check must be owner. Saving again keeps the progress of steps whose id, do, safety and check are unchanged; the others start again.\"," ++
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"level\":{\"type\":\"string\",\"enum\":[\"short\",\"explain\"]}," ++
     "\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"do\":{\"type\":\"string\"},\"why\":{\"type\":\"string\"},\"safety\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}," ++
     "\"check\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"command\",\"photo\",\"owner\"]},\"command\":{\"type\":\"string\"},\"expect\":{\"type\":\"string\"},\"see\":{\"type\":\"string\"}},\"required\":[\"kind\"]}},\"required\":[\"id\",\"title\",\"do\",\"source\",\"check\"]}}},\"required\":[\"name\",\"title\",\"steps\"]}," ++ rw ++ "}," ++
@@ -166,6 +166,10 @@ fn save(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
         error.Bad => return err(a, "Nothing was saved: {s}.", .{d.what}),
         else => return x,
     };
+    project.checkComparisons(&d, a, &p) catch |x| switch (x) {
+        error.Bad => return err(a, "Nothing was saved: {s}.", .{d.what}),
+        else => return x,
+    };
     var kept: usize = 0;
     var dropped: usize = 0;
     switch (try load(e, a, p.name)) {
@@ -226,19 +230,29 @@ fn list(e: *const Env, a: Allocator) !Result {
         try s.beginObject();
         try s.objectField("name");
         try s.write(n);
-        switch (try load(e, a, n)) {
-            .ok => |p| {
+        // the plan and a count of the offers: the offers themselves are
+        // read (and checked) by show, fit and compare
+        var d: project.Diag = .{};
+        if (Io.Dir.cwd().readFileAlloc(e.io, try path(e, a, n), a, .limited(8 << 20))) |bytes| {
+            if (project.headerFromFile(&d, a, bytes)) |h| {
                 try s.objectField("purpose");
-                try s.write(p.purpose);
+                try s.write(h.plan.purpose);
                 try s.objectField("needs");
-                try s.write(p.needs.len);
+                try s.write(h.plan.needs.len);
                 try s.objectField("offers");
-                try s.write(p.offers.len);
-            },
-            .missing => {},
-            .broken => |why| {
+                try s.write(h.offers);
+            } else |x| switch (x) {
+                error.Bad => {
+                    try s.objectField("unreadable");
+                    try s.write(d.what);
+                },
+                else => |o| return o,
+            }
+        } else |x| switch (x) {
+            error.FileNotFound => {},
+            else => {
                 try s.objectField("unreadable");
-                try s.write(why);
+                try s.write(@errorName(x));
             },
         }
         try s.endObject();
@@ -667,8 +681,10 @@ fn compareTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
         try s.objectField("capped");
         if (r.overflow)
             try s.write(try std.fmt.allocPrint(a, "too many combinations to count, over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{compare.default_cap}))
+        else if (r.combinations > compare.default_cap)
+            try s.write(try std.fmt.allocPrint(a, "{d} combinations is over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, compare.default_cap }))
         else
-            try s.write(try std.fmt.allocPrint(a, "{d} combinations is over {d}: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, compare.default_cap }));
+            try s.write(try std.fmt.allocPrint(a, "{d} combinations of {d} needs, with {d} pairs of needs whose parts can clash, is more checking than shopmcp does set by set: each basket was picked need by need, so a cheaper or faster set may exist", .{ r.combinations, p.needs.len - r.covered.len, r.pairs }));
     }
     if (r.unfit > 0) {
         try s.objectField("sets_left_out_unfit");
@@ -698,6 +714,12 @@ fn compareTool(e: *const Env, a: Allocator, args: ?jv.Value) !Result {
     if (r.missing.len > 0) {
         try s.objectField("note");
         try s.write("No basket: some needs have no offer that is in stock and fits. Find more offers, or change what those needs require.");
+    } else if (r.none_fit and r.capped) {
+        try s.objectField("note");
+        try s.write(try std.fmt.allocPrint(a, "No basket: picking need by need found no set whose parts fit together (pins used twice, the power budget, or linked facts that differ), after trying up to {d} offers for each kind of basket. shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", .{compare.max_tries}));
+    } else if (r.none_fit) {
+        try s.objectField("note");
+        try s.write(try std.fmt.allocPrint(a, "No basket: none of the {d} sets has parts that fit together (pins used twice, the power budget, or linked facts that differ). shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", .{r.combinations}));
     } else {
         try s.objectField("note");
         try s.write("Totals are as delivered: goods, import VAT where added, shipping once a seller. Customs duty is only flagged; the totals leave it out. Prices, stock and delivery are what the shops' pages said when they were recorded: check them again before buying. Nothing is bought here.");
@@ -949,4 +971,57 @@ test "audit_two_writers_at_once_both_land" {
         else => return error.TestUnexpectedResult,
     };
     try t.expectEqual(@as(usize, 30), p.offers.len);
+}
+
+test "audit_compare_says_plainly_when_no_set_fits" {
+    var fx: Fx = .{ .tmp = undefined, .arena = undefined };
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // six needs of seven offers: 117649 sets, over the cap; the first two needs' offers all use GPIO4
+    var plan: std.ArrayList(u8) = .empty;
+    try plan.appendSlice(a, "{\"name\":\"clash\",\"purpose\":\"x\",\"needs\":[");
+    for (0..6) |i| try plan.print(a, "{s}{{\"id\":\"n{d}\",\"what\":\"x\"}}", .{ if (i > 0) "," else "", i });
+    try plan.appendSlice(a, "]}");
+    try t.expect(!(try fx.run("shop_project_save", plan.items)).is_error);
+    for (0..6) |i| for (0..7) |k| {
+        const r = try fx.run("shop_offer_add", try std.fmt.allocPrint(a, "{{\"project\":\"clash\",\"need\":\"n{d}\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"x\",\"url\":\"https://s.example/{d}/{d}\",\"price\":\"{d}\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{{\"pins\":[\"{s}\"]}}}}", .{ i, i, k, 10 + k, if (i < 2) "GPIO4" else try std.fmt.allocPrint(a, "P{d}{d}", .{ i, k }) }));
+        try t.expect(!r.is_error);
+    };
+    var r = try fx.run("shop_compare", "{\"project\":\"clash\"}");
+    try t.expect(!r.is_error);
+    var v = jv.parse(a, r.text).?;
+    try t.expect(jv.get(v, "capped") != null);
+    try t.expectEqual(@as(usize, 0), jv.arr(jv.get(v, "baskets")).?.len);
+    try t.expect(std.mem.startsWith(u8, jv.str(jv.get(v, "note")).?, "No basket: picking need by need found no set whose parts fit together"));
+    // under the cap: every set tried, none fits
+    try t.expect(!(try fx.run("shop_project_save", "{\"name\":\"small\",\"purpose\":\"x\",\"needs\":[{\"id\":\"a\",\"what\":\"x\"},{\"id\":\"b\",\"what\":\"x\"}]}")).is_error);
+    for ([_][]const u8{ "a", "b" }) |n| _ = try fx.run("shop_offer_add", try std.fmt.allocPrint(a, "{{\"project\":\"small\",\"need\":\"{s}\",\"seller\":\"S\",\"domain\":\"s.example\",\"title\":\"x\",\"url\":\"https://s.example/{s}\",\"price\":\"10\",\"currency\":\"PLN\",\"ships_from\":\"PL\",\"spec\":{{\"pins\":[\"GPIO4\"]}}}}", .{ n, n }));
+    r = try fx.run("shop_compare", "{\"project\":\"small\"}");
+    v = jv.parse(a, r.text).?;
+    try t.expectEqual(@as(usize, 0), jv.arr(jv.get(v, "baskets")).?.len);
+    try t.expectEqualStrings("No basket: none of the 1 sets has parts that fit together (pins used twice, the power budget, or linked facts that differ). shop_fit with choose shows why for a set; find other offers, or check the facts recorded.", jv.str(jv.get(v, "note")).?);
+}
+
+test "audit_a_comparison_in_requires_takes_a_plain_number" {
+    var fx: Fx = .{ .tmp = undefined, .arena = undefined };
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const bad = [_]struct { val: []const u8, says: []const u8 }{
+        .{ .val = "\"<=5W\"", .says = "Nothing was saved: needs.hat.requires.power_w is <=5W: after <= comes a plain number (<=5)." },
+        .{ .val = "\">= 2 A\"", .says = "Nothing was saved: needs.hat.requires.power_w is >= 2 A: after >= comes a plain number (>=5)." },
+        .{ .val = "\"<\"", .says = "Nothing was saved: needs.hat.requires.power_w is <: after < comes a plain number (<5)." },
+        .{ .val = "\">nan\"", .says = "Nothing was saved: needs.hat.requires.power_w is >nan: after > comes a plain number (>5)." },
+        .{ .val = "[\"<=5\",\"7\"]", .says = "Nothing was saved: needs.hat.requires.power_w lists <=5: a comparison stands alone, not in a list." },
+    };
+    for (bad) |c| {
+        const r = try fx.run("shop_project_save", try std.fmt.allocPrint(a, "{{\"name\":\"kit\",\"purpose\":\"x\",\"needs\":[{{\"id\":\"hat\",\"what\":\"HAT\",\"requires\":{{\"power_w\":{s}}}}}]}}", .{c.val}));
+        try t.expect(r.is_error);
+        try t.expectEqualStrings(c.says, r.text);
+    }
+    for ([_][]const u8{ "\"<=5\"", "\"<= 5\"", "\">2.5\"", "\"SMA\"", "[\"868\",\"915\"]" }) |v| {
+        const r = try fx.run("shop_project_save", try std.fmt.allocPrint(a, "{{\"name\":\"kit\",\"purpose\":\"x\",\"needs\":[{{\"id\":\"hat\",\"what\":\"HAT\",\"requires\":{{\"power_w\":{s}}}}}]}}", .{v}));
+        try t.expect(!r.is_error);
+    }
 }
