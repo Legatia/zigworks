@@ -8,6 +8,8 @@ const MenuItem = @import("controller.zig").MenuItem;
 pub const Command = union(enum) {
     /// Run this in the page's main frame.
     js: []const u8,
+    /// Run this in the floating window's page (Windows).
+    float_js: []const u8,
     menu: MenuItem,
     /// Set the window's frame: x, y (from the bottom left), width, height.
     frame: [4]f64,
@@ -40,6 +42,7 @@ pub fn parseCommand(raw: []const u8) ?Command {
     const word = line[0 .. sp orelse line.len];
     const rest = if (sp) |i| line[i + 1 ..] else "";
     if (std.mem.eql(u8, word, "js")) return if (rest.len > 0) .{ .js = rest } else null;
+    if (std.mem.eql(u8, word, "fjs")) return if (rest.len > 0) .{ .float_js = rest } else null;
     if (std.mem.eql(u8, word, "menu")) return .{ .menu = std.meta.stringToEnum(MenuItem, rest) orelse return null };
     if (std.mem.eql(u8, word, "frame")) {
         var f: [4]f64 = undefined;
@@ -119,6 +122,7 @@ test "nothreads_parses" {
 
 test "commands_parse" {
     try t.expectEqualStrings("document.getElementById('start').click()", parseCommand("js document.getElementById('start').click()").?.js);
+    try t.expectEqualStrings("document.getElementById('close').click()", parseCommand("fjs document.getElementById('close').click()").?.float_js);
     try t.expectEqual(MenuItem.autostart, parseCommand("menu autostart").?.menu);
     try t.expectEqual(MenuItem.stop, parseCommand("menu stop\r").?.menu);
     const f = parseCommand("frame 100 120.5 1100 750").?.frame;
@@ -126,7 +130,7 @@ test "commands_parse" {
     try t.expect(parseCommand("quit").? == .quit);
     try t.expect(parseCommand("close").? == .close);
     try t.expect(parseCommand("log-frame").? == .log_frame);
-    for ([_][]const u8{ "", "menu", "menu nope", "frame 1 2 3", "frame a b c d", "js", "dance" }) |line| {
+    for ([_][]const u8{ "", "menu", "menu nope", "frame 1 2 3", "frame a b c d", "js", "fjs", "dance" }) |line| {
         try t.expect(parseCommand(line) == null);
     }
 }

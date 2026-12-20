@@ -122,6 +122,9 @@ pub const desk_files = [_][2][]const u8{
     .{ "desk.js", @embedFile("desk/desk.js") },
     .{ "avatar.js", @embedFile("desk/avatar.js") },
     .{ "fit.js", @embedFile("desk/fit.js") },
+    .{ "float.html", @embedFile("desk/float.html") },
+    .{ "float.css", @embedFile("desk/float.css") },
+    .{ "float.js", @embedFile("desk/float.js") },
     .{ "vendor/three.module.min.js", @embedFile("desk/vendor/three.module.min.js") },
     .{ "fonts/chakra-petch-latin-400-normal.woff2", @embedFile("desk/fonts/chakra-petch-latin-400-normal.woff2") },
     .{ "fonts/chakra-petch-latin-500-normal.woff2", @embedFile("desk/fonts/chakra-petch-latin-500-normal.woff2") },
@@ -550,6 +553,14 @@ pub const Server = struct {
             const at = std.mem.indexOf(u8, page, mark) orelse return s.respond(req, .ok, page, "text/html; charset=utf-8", o, .desk, null);
             const lk = s.look();
             const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\" data-avatar=\"{s}\"{s}", .{ page[0..at], @tagName(lk.theme), @tagName(lk.avatar_size), page[at + mark.len ..] });
+            return s.respond(req, .ok, themed, "text/html; charset=utf-8", o, .desk, null);
+        }
+        // the floating window's page (the Windows desk app), in the theme too
+        if (std.mem.eql(u8, path, "/desk/float")) {
+            const page = deskFile("float.html").?;
+            const mark = "data-theme=\"system\"";
+            const at = std.mem.indexOf(u8, page, mark) orelse return s.respond(req, .ok, page, "text/html; charset=utf-8", o, .desk, null);
+            const themed = try std.fmt.allocPrint(a, "{s}data-theme=\"{s}\"{s}", .{ page[0..at], @tagName(s.look().theme), page[at + mark.len ..] });
             return s.respond(req, .ok, themed, "text/html; charset=utf-8", o, .desk, null);
         }
         if (std.mem.startsWith(u8, path, "/desk/static/")) {
@@ -2138,6 +2149,13 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try expectHas((try get(a, f.s.port, "/desk/apps/inbox", with)).body, "<html lang=\"en\" data-theme=\"bright\">");
     fh.look_now.theme = .dark;
     try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"large\">");
+    // the floating window's page the same way, and only signed in
+    const fl = try get(a, f.s.port, "/desk/float", with);
+    try t.expectEqual(200, fl.status);
+    try expectHas(fl.body, "<html lang=\"en\" data-theme=\"dark\">");
+    try expectHas(fl.body, "/desk/static/float.js");
+    try t.expectEqual(401, (try get(a, f.s.port, "/desk/float", f.host)).status);
+    try expectHas((try get(a, f.s.port, "/desk/static/float.js", with)).body, "bridge({ open: true })");
     // both themes' colours under one set of names; the bright ones twice,
     // the same: the owner's choice, and the system's when it is left to it
     const css = deskFile("desk.css").?;

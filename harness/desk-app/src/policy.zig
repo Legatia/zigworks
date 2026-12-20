@@ -30,6 +30,21 @@ pub fn decide(url: []const u8, port: ?u16, frame: Frame, by: By) Decision {
     return .cancel;
 }
 
+/// Whether the floating window's web view may load `url`: harness's own
+/// floating page, `http://127.0.0.1:PORT/desk/float`, and nothing else
+/// (no link, no other page of harness's, no frame).
+pub fn floatAllows(url: []const u8, port: ?u16) bool {
+    const p = port orelse return false;
+    const pre = "http://";
+    if (!std.mem.startsWith(u8, url, pre)) return false;
+    const rest = url[pre.len..];
+    const end = std.mem.indexOfScalar(u8, rest, '/') orelse return false;
+    if (!isAuthority(rest[0..end], p)) return false;
+    const path = rest[end..];
+    const stop = std.mem.indexOfAny(u8, path, "?#") orelse path.len;
+    return std.mem.eql(u8, path[0..stop], "/desk/float");
+}
+
 /// The main frame's document, as far as the app can know it: the built-in
 /// pages load as `about:blank`, which says nothing about whose page it is.
 pub const Doc = struct {
@@ -228,4 +243,20 @@ test "the_microphone_is_for_the_desk_page_only" {
     try t.expect(!media("", "", 0, P, true, .mic));
     // a security origin says 0 for the scheme's default port
     try t.expect(media("http", "127.0.0.1", 0, 80, true, .mic));
+}
+
+test "the_floating_window_loads_harnesss_floating_page_only" {
+    try std.testing.expect(floatAllows("http://127.0.0.1:47900/desk/float", 47900));
+    try std.testing.expect(floatAllows("http://127.0.0.1:47900/desk/float?x=1", 47900));
+    for ([_][]const u8{
+        "http://127.0.0.1:47901/desk/float",
+        "http://127.0.0.1:47900/desk",
+        "http://127.0.0.1:47900/desk/floating",
+        "http://127.0.0.1:47900/desk/float/../desk",
+        "https://127.0.0.1:47900/desk/float",
+        "http://localhost:47900/desk/float",
+        "http://127.0.0.1:47900@evil.example/desk/float",
+        "about:blank",
+    }) |u| try std.testing.expect(!floatAllows(u, 47900));
+    try std.testing.expect(!floatAllows("http://127.0.0.1:47900/desk/float", null));
 }

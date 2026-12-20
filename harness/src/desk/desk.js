@@ -11,6 +11,8 @@ import { createAvatar, createVoice } from "/desk/static/avatar.js";
 const $ = (id) => document.getElementById(id);
 const API = "/desk/api/";
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+// the Windows desk app (its web view is WebView2) has the floating window
+const canFloat = !!(window.chrome && window.chrome.webview);
 
 const S = {
   seq: 0,
@@ -238,6 +240,9 @@ function renderHeader() {
   $("muteBtn").setAttribute("aria-label", S.muted ? "Unmute" : "Mute");
   $("muteBtn").title = S.muted ? "Unmute" : "Mute";
   $("micBtn").hidden = !S.settings.voice;
+  // the floating window: the Windows desk app's (its web view is WebView2)
+  $("floatBtn").hidden = !canFloat;
+  $("floatBtn").setAttribute("aria-pressed", String(!!S.settings.float));
   $("msg").placeholder = S.who.name ? "Message " + S.who.name : "Message";
   // where a recording goes, in sight while the microphone is offered
   const vp = S.settings.voice_provider || "";
@@ -496,6 +501,34 @@ $("compose").addEventListener("submit", async (e) => {
     }
   }
 });
+// The floating window ([desk] float): opened by the app when the page
+// says so, at each load of the page and at each press; its own close button
+// and Alt+F4 tell this page (deskFloat) through the app.
+let floatSaid = null;
+function sayFloat() {
+  const on = !!S.settings.float;
+  if (!canFloat || floatSaid === on) return;
+  floatSaid = on;
+  bridge({ float: on });
+}
+$("floatBtn").addEventListener("click", async () => {
+  const on = !S.settings.float;
+  S.settings.float = on;
+  renderHeader();
+  sayFloat();
+  try {
+    await post("settings", { float: on });
+  } catch (err) {
+    if (!(err instanceof SignedOut)) note("composeNote", err.message, true);
+  }
+});
+window.deskFloat = (on, write) => {
+  S.settings.float = !!on;
+  floatSaid = !!on;
+  renderHeader();
+  if (write) post("settings", { float: !!on }).catch(() => {});
+};
+
 // off in the page as served: before this script ran, the form would have
 // gone to the server and the text been lost
 $("sendBtn").disabled = false;
@@ -832,6 +865,7 @@ async function loadState() {
     renderCard();
     renderSettings();
     ensureAvatar();
+    sayFloat();
     if (moved) loadHistory().then(markSeen);
   } catch (_) {}
 }

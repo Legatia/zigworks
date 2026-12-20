@@ -174,6 +174,20 @@ view runs InPrivate, so no cookie or storage outlives the app; its own
 working folder is `desk-webview` in the data folder, which also holds the
 window's place. An urgent item flashes the taskbar button.
 
+**The floating window.** The button beside the sound button in the desk's
+top bar opens a small window that stays on top of the others, out of the
+taskbar and Alt+Tab: the avatar's portrait, the state (resting, working,
+needs you, urgent) and its line, the first open item with its answers,
+and a new reply for 20 seconds. The portrait opens the desk; the item's
+other answers, written answers and the rest of the items are on the desk.
+Drag it by its top; it keeps its place (`desk-webview\float-frame`) and
+grows with what it shows, its lower edge staying put. Its × (or Alt+F4)
+closes it. The choice is `[desk] float` in config.ini, so it opens again
+at the next start. It is a web view of its own in the desk's InPrivate
+session, loads harness's `/desk/float` and nothing else, gets no
+microphone, and is let go when closed. It draws the photo, never the 3D
+head; with reduced motion it doesn't move at all. Windows only so far.
+
 **What a page may put on screen.** The desk page's `alert` and `confirm`
 come in a box of Windows' own, headed "Message from the page" or
 "Question from the page". An app shown inside the desk gets no box: its
