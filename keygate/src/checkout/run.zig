@@ -134,6 +134,15 @@ pub const Config = struct {
 /// The answer's JSON (one line, without its newline); `ok` false: exit 1.
 pub const Answer = struct { ok: bool, json: []const u8 };
 
+/// The signal keygate was told to end by while a checkout window was open
+/// or being opened (POSIX), if any: once `checkout` has returned (the
+/// window closed, its profile removed, its outcome logged) keygate ends by
+/// it with `endBySignal`, giving no answer.
+pub fn endedBySignal() ?std.posix.SIG {
+    return cdp.ending.signal();
+}
+pub const endBySignal = cdp.ending.endBySignal;
+
 // ---- addresses ----
 
 fn localName(host: []const u8) bool {
@@ -295,8 +304,18 @@ pub fn monthTotalAt(ctx: wallets.Ctx, card: []const u8, currency: [3]u8, bad_lin
     const opened = "\"action\":\"checkout\",\"result\":\"opened\"";
     var total: ?u64 = null;
     var n: usize = 0;
-    while (try r.interface.takeDelimiter('\n')) |line| {
+    while (try wallets.nextLogLine(&r.interface, opened)) |got| {
         n += 1;
+        const line = switch (got) {
+            .line => |l| l,
+            // too long to read whole: if it holds an opened checkout, the
+            // month's total isn't known
+            .long => |has| {
+                if (!has) continue;
+                bad_line.* = n;
+                return error.LogUnreadable;
+            },
+        };
         if (std.mem.indexOf(u8, line, opened) == null) continue;
         // a line holds one entry, or a killed writer's cut one glued to the
         // next: each starts at {"time": (in the lines' strings a quote is
@@ -465,9 +484,55 @@ fn forgetProfile(io: Io, a: Allocator, log_path: []const u8) void {
 
 /// Removes the window's profile folder, then its note; a folder that
 /// could not be removed stays noted, for the next checkout to remove.
+/// Windows: a file in it can stay held for a moment after the browser's
+/// job is ended (a process of it still ending on a busy machine, or a
+/// virus scanner reading what it wrote), so a held file is waited for, up
+/// to `drop_wait_ms`; a browser still running holds its files longer, and
+/// its profile stays noted.
 fn dropProfile(io: Io, a: Allocator, log_path: []const u8, profile: []const u8) void {
-    Io.Dir.cwd().deleteTree(io, profile) catch return;
+    dropSingleton(io, a, profile);
+    var waited: u32 = 0;
+    while (true) {
+        Io.Dir.cwd().deleteTree(io, profile) catch |e| switch (e) {
+            error.FileBusy, error.AccessDenied => if (is_windows and waited < drop_wait_ms) {
+                io.sleep(.fromMilliseconds(50), .awake) catch return;
+                waited += 50;
+                continue;
+            } else return,
+            else => return,
+        };
+        break;
+    }
     forgetProfile(io, a, log_path);
+}
+
+const drop_wait_ms = 5000;
+
+/// POSIX: the folder Chrome makes beside the profile, in the temporary
+/// folder (com.google.Chrome.XXXXXX: its SingletonSocket, and a
+/// SingletonCookie link), and links from the profile's SingletonSocket.
+/// Chrome removes it when it ends by itself; a Chrome that was killed
+/// (keygate told to end, or a Chrome that didn't close when asked) leaves
+/// it. Removed only when the link leads to a folder right beside the
+/// profile, and only those two entries in it, then the folder if it is
+/// empty: nothing else is followed or removed.
+fn dropSingleton(io: Io, a: Allocator, profile: []const u8) void {
+    if (is_windows) return;
+    const link = std.fs.path.join(a, &.{ profile, "SingletonSocket" }) catch return;
+    var b: [4096]u8 = undefined;
+    const n = Io.Dir.cwd().readLink(io, link, &b) catch return;
+    const target = b[0..n];
+    if (!std.mem.eql(u8, std.fs.path.basename(target), "SingletonSocket")) return;
+    const folder = std.fs.path.dirname(target) orelse return;
+    const name = std.fs.path.basename(folder);
+    if (name.len == 0 or eq(name, ".") or eq(name, "..") or eq(name, std.fs.path.basename(profile))) return;
+    const beside = std.fs.path.dirname(profile) orelse return;
+    if (!eq(std.fs.path.dirname(folder) orelse return, beside)) return;
+    var d = Io.Dir.cwd().openDir(io, folder, .{ .follow_symlinks = false }) catch return;
+    defer d.close(io);
+    for ([_][]const u8{ "SingletonSocket", "SingletonCookie" }) |entry| d.deleteFile(io, entry) catch {};
+    // only when empty
+    Io.Dir.cwd().deleteDir(io, folder) catch {};
 }
 
 /// Whether `name` is one `newProfile` gives: keygate-checkout- and 16
@@ -493,8 +558,11 @@ fn removeLeftProfile(io: Io, a: Allocator, log_path: []const u8) ?[]const u8 {
         error.FileNotFound => return null,
         else => return std.fmt.allocPrint(a, "{s}, which names the profile folder a checkout window left, can't be read ({s}): remove that folder and this note, then try again", .{ path, @errorName(e) }) catch "keygate ran out of memory",
     };
-    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) Io.Dir.cwd().deleteTree(io, left) catch |e|
-        return std.fmt.allocPrint(a, "the profile folder an earlier checkout window left, {s}, could not be removed ({s}); it may hold a shop's cookies: remove it (close any Chrome still using it), then try again", .{ left, @errorName(e) }) catch "keygate ran out of memory";
+    if (std.fs.path.isAbsolute(left) and profileName(std.fs.path.basename(left))) {
+        dropSingleton(io, a, left);
+        Io.Dir.cwd().deleteTree(io, left) catch |e|
+            return std.fmt.allocPrint(a, "the profile folder an earlier checkout window left, {s}, could not be removed ({s}); it may hold a shop's cookies: remove it (close any Chrome still using it), then try again", .{ left, @errorName(e) }) catch "keygate ran out of memory";
+    }
     Io.Dir.cwd().deleteFile(io, path) catch {};
     return null;
 }
@@ -698,6 +766,11 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
         .cookies = cookies,
     };
 
+    // from here to the outcome's line, a signal ends the window, not keygate
+    // (`end`, deferred first, runs last: after the profile is dropped and
+    // the outcome logged)
+    cdp.ending.begin();
+    defer cdp.ending.end();
     // Chrome, with a profile of its own: a Chrome that doesn't start is a
     // refusal (no window, nothing toward per_month)
     const profile = newProfile(a, ctx.io, &cfg) catch |e|
@@ -706,7 +779,10 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     if (!cfg.keep_profile) noteProfile(ctx.io, a, ctx.log_path, profile);
     defer if (profile_left and !cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     const s = cdp.Session.open(ctx.gpa, ctx.io, chrome, profile, .{ .headless = cfg.headless, .env = cfg.env, .extra_args = cfg.extra_args }) catch |e|
-        return refuse(a, ctx, k, try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
+        return refuse(a, ctx, k, if (cdp.ending.wasAsked())
+            "keygate was told to end (a signal) while the checkout window was being opened; no window was opened"
+        else
+            try std.fmt.allocPrint(a, "the checkout window could not be opened: Chrome did not start, or ended at once ({s})", .{@errorName(e)}));
     var session_open = true;
     defer if (session_open) s.close();
     // it started: from here the window counts, whatever its outcome
@@ -725,11 +801,19 @@ pub fn checkout(a: Allocator, cfg: Config, bytes: []const u8) !Answer {
     profile_left = false;
     if (!cfg.keep_profile) dropProfile(ctx.io, a, ctx.log_path, profile);
     finish(ctx, k, open_path, &open_held, &out, t0);
-    return .{ .ok = true, .json = if (out.paid) "{\"ok\":true,\"outcome\":\"paid\"}" else "{\"ok\":true,\"outcome\":\"closed\"}" };
+    return .{ .ok = true, .json = if (out.paid)
+        "{\"ok\":true,\"outcome\":\"paid\"}"
+    else if (out.unknown)
+        "{\"ok\":true,\"outcome\":\"unknown\"}"
+    else
+        "{\"ok\":true,\"outcome\":\"closed\"}" };
 }
 
 const Outcome = struct {
     paid: bool = false,
+    /// Ended by a signal before the page showed it paid: whether the owner
+    /// pressed Pay isn't known (logged `unknown`, not `closed`).
+    unknown: bool = false,
     reason: ?[]const u8 = null,
 };
 
@@ -738,7 +822,7 @@ fn finish(ctx: wallets.Ctx, k: Known, open_path: []const u8, held_open: *?Io.Fil
     const now = ctx.now + @divFloor(nowMs(ctx.io) - t0, std.time.ms_per_s);
     const held: ?Io.File = wallets.lockWallets(ctx) catch null;
     defer if (held) |h| h.close(ctx.io);
-    logLine(ctx, now, k.card, k.line(if (out.paid) "paid" else "closed", out.reason)) catch {};
+    logLine(ctx, now, k.card, k.line(if (out.paid) "paid" else if (out.unknown) "unknown" else "closed", out.reason)) catch {};
     if (held_open.*) |*f| releaseOpen(ctx.io, f, open_path);
     held_open.* = null;
 }
@@ -861,11 +945,16 @@ const Window = struct {
 
     fn outcome(w: *const Window, a: Allocator) Outcome {
         if (w.paid) return .{ .paid = true };
-        const end: []const u8 = if (w.broken) |b|
+        // told to end: the window closed before the page could show
+        // whether Pay was pressed
+        const told = cdp.ending.wasAsked();
+        const end: []const u8 = if (told)
+            "keygate was told to end (a signal) and closed the window; whether it was paid is not known; "
+        else if (w.broken) |b|
             std.fmt.allocPrint(a, "keygate could not drive the window ({s}); ", .{b}) catch ""
         else if (w.timed_out) "the window's time ran out; " else "";
-        if (w.filled) return .{ .reason = std.fmt.allocPrint(a, "{s}the card was filled; the page did not leave the checkout", .{end}) catch "the card was filled" };
-        return .{ .reason = std.fmt.allocPrint(a, "{s}nothing was filled: {s}", .{ end, w.why }) catch "nothing was filled" };
+        if (w.filled) return .{ .unknown = told, .reason = std.fmt.allocPrint(a, "{s}the card was filled; the page did not leave the checkout", .{end}) catch "the card was filled" };
+        return .{ .unknown = told, .reason = std.fmt.allocPrint(a, "{s}nothing was filled: {s}", .{ end, w.why }) catch "nothing was filled" };
     }
 
     fn callHook(w: *Window, stage: Stage) void {
@@ -2077,6 +2166,11 @@ const Owner = struct {
     /// counted from the paid stage instead of tracking
     after_paid: bool = false,
     kill: bool = false,
+    /// POSIX: at close_after, SIGTERM to this process (keygate) instead,
+    /// with the browser's pid kept in `browser` and the time in `termed_at`
+    term_self: bool = false,
+    browser: i32 = 0,
+    termed_at: i64 = 0,
     /// click the shop's #go link at this tick (once the page is up); 0: never
     click_link_at: u32 = 0,
     ticks: u32 = 0,
@@ -2134,6 +2228,14 @@ const Owner = struct {
     }
 
     fn end(o: *Owner, s: *cdp.Session, a: Allocator, target: []const u8) void {
+        if (o.term_self) {
+            if (!is_windows) {
+                o.browser = s.pid;
+                o.termed_at = nowMs(tt.io);
+                std.posix.kill(@intCast(ownPid()), .TERM) catch {};
+            }
+            return;
+        }
         if (o.kill) {
             if (!is_windows) std.posix.kill(-s.pid, .KILL) catch {};
             return;
@@ -2403,4 +2505,145 @@ test "a window the owner closes before any fill, or whose Chrome ends: closed, w
     var killer: Owner = .{ .close_after = 10, .kill = true };
     try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"closed\"}", (try l.run(&killer, "/nofields", "[]")).json);
     try tt.expectEqual(2, std.mem.count(u8, try l.fx.log(), "\"result\":\"closed\""));
+}
+
+test "per_month: a log line longer than the reader's buffer is skipped, or refuses naming its line when it holds an opened checkout" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var tb: [20]u8 = undefined;
+    const now = @import("../gate.zig").isoTime(&tb, fx.ctx.now);
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const pad = try fx.a().alloc(u8, 70 * 1024);
+    @memset(pad, 'x');
+    const good = try std.fmt.allocPrint(fx.a(), "{{\"time\":\"{s}\",\"card\":\"shop\",\"action\":\"checkout\",\"result\":\"opened\",\"payee\":\"shop.example\",\"amount\":\"42.00\",\"currency\":\"EUR\"}}\n", .{now});
+    // a long line of something else: skipped, the lines around it count
+    const other = try std.fmt.allocPrint(fx.a(), "{s}{{\"time\":\"{s}\",\"key\":\"svc\",\"reason\":\"{s}\"}}\n{s}", .{ good, now, pad, good });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = other });
+    try tt.expectEqual(@as(?u64, 8400), try monthTotal(fx.ctx, "shop", eur));
+    // a long line holding an opened checkout (the marker past the buffer's
+    // first 64 KiB): the total isn't known; the refusal names line 2
+    const opened = try std.fmt.allocPrint(fx.a(), "{s}{{\"time\":\"{s}\",\"card\":\"shop\",\"reason\":\"{s}\",\"action\":\"checkout\",\"result\":\"opened\"}}\n{s}", .{ good, now, pad, good });
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = "state/log.jsonl", .data = opened });
+    var bad: usize = 0;
+    try tt.expectError(error.LogUnreadable, monthTotalAt(fx.ctx, "shop", eur, &bad));
+    try tt.expectEqual(2, bad);
+}
+
+test "a window: SIGTERM to keygate ends the browser's group and closes the window at once: profile removed, unknown logged with the reason, still counted" {
+    // Windows: the browser is in a job that ends with keygate
+    if (is_windows) return error.SkipZigTest;
+    var l: Live = undefined;
+    try l.init();
+    defer l.deinit();
+    // a page whose card field won't keep the focus: nothing is paid on it
+    var owner: Owner = .{ .close_after = 10, .term_self = true };
+    const ans = try l.run(&owner, "/checkout-refuse", "[]");
+    // ended soon after the signal, not at the window's time limit (30 s)
+    try tt.expect(owner.termed_at > 0);
+    try tt.expect(nowMs(tt.io) - owner.termed_at < 5000);
+    // the window is over: its profile gone (Live.run checks), the browser
+    // and its helpers ended; whether Pay was pressed isn't known: unknown,
+    // not a settled closed
+    try tt.expectEqualStrings("{\"ok\":true,\"outcome\":\"unknown\"}", ans.json);
+    // keygate then ends by the signal (main), with no answer
+    try tt.expectEqual(std.posix.SIG.TERM, endedBySignal().?);
+    try tt.expect(owner.browser > 0);
+    // (its helpers, orphaned, are reaped by init: a moment)
+    var waited: u32 = 0;
+    while (waited < 5000) : (waited += 20) {
+        std.posix.kill(-owner.browser, @enumFromInt(0)) catch |e| {
+            try tt.expectEqual(error.ProcessNotFound, e);
+            break;
+        };
+        tt.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    } else return error.TestBrowserGroupLeft;
+    try expectIn(try l.fx.log(), "\"result\":\"unknown\",\"payee\":\"shop.test\",\"amount\":\"42.00\",\"currency\":\"EUR\",\"reason\":\"keygate was told to end (a signal) and closed the window; whether it was paid is not known; nothing was filled: ");
+    // the window counts toward per_month: it was opened
+    try tt.expectEqual(@as(?u64, 4200), try monthTotal(l.fx.ctx, "shop", eur));
+    // after the window a signal ends keygate as usual again: the handler is gone
+    var act: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.TERM, null, &act);
+    try tt.expect(act.handler.handler == std.posix.SIG.DFL);
+}
+
+test "a killed Chrome's singleton folder beside the profile is removed with the profile; nothing else is" {
+    if (is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    const base = try fx.dir.dir.realPathFileAlloc(tt.io, ".", a);
+    const Mk = struct {
+        /// A profile whose SingletonSocket links to `to`, and a Chrome
+        /// folder `folder` (beside it or not) with its two entries.
+        fn make(d: Io.Dir, b: []const u8, al: Allocator, profile: []const u8, folder: []const u8, extra: bool) ![]const u8 {
+            try d.createDirPath(tt.io, profile);
+            try d.createDirPath(tt.io, folder);
+            try d.writeFile(tt.io, .{ .sub_path = try std.fs.path.join(al, &.{ folder, "SingletonSocket" }), .data = "" });
+            try d.symLink(tt.io, "1234", try std.fs.path.join(al, &.{ folder, "SingletonCookie" }), .{});
+            if (extra) try d.writeFile(tt.io, .{ .sub_path = try std.fs.path.join(al, &.{ folder, "other" }), .data = "x" });
+            try d.symLink(tt.io, try std.fs.path.join(al, &.{ b, folder, "SingletonSocket" }), try std.fs.path.join(al, &.{ profile, "SingletonSocket" }), .{});
+            return std.fs.path.join(al, &.{ b, profile });
+        }
+    };
+    const log_path = try std.fs.path.join(a, &.{ base, "state", "log.jsonl" });
+    try fx.dir.dir.createDirPath(tt.io, "state");
+
+    // beside the profile: removed, with the profile
+    const p1 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000001", "t/com.google.Chrome.AbCdEf", false);
+    dropProfile(tt.io, a, log_path, p1);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000001"));
+    try tt.expect(!fx.has("t/com.google.Chrome.AbCdEf"));
+
+    // with something else in it: its two entries go, the folder and the rest stay
+    const p2 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000002", "t/com.google.Chrome.GhIjKl", true);
+    dropProfile(tt.io, a, log_path, p2);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000002"));
+    try tt.expect(fx.has("t/com.google.Chrome.GhIjKl/other"));
+    try tt.expect(!fx.has("t/com.google.Chrome.GhIjKl/SingletonSocket"));
+
+    // somewhere else (not beside the profile): left alone
+    const p3 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000003", "elsewhere/com.google.Chrome.MnOpQr", false);
+    dropProfile(tt.io, a, log_path, p3);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000003"));
+    try tt.expect(fx.has("elsewhere/com.google.Chrome.MnOpQr/SingletonSocket"));
+
+    // a killed keygate's profile, removed by the next checkout: its folder too
+    const p4 = try Mk.make(fx.dir.dir, base, a, "t/keygate-checkout-0000000000000004", "t/com.google.Chrome.StUvWx", false);
+    noteProfile(tt.io, a, log_path, p4);
+    try tt.expect(removeLeftProfile(tt.io, a, log_path) == null);
+    try tt.expect(!fx.has("t/keygate-checkout-0000000000000004"));
+    try tt.expect(!fx.has("t/com.google.Chrome.StUvWx"));
+}
+
+test "a profile file held for a moment after the window (Windows) is waited for: the folder and its note are removed" {
+    if (!is_windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const name = "tmp/keygate-checkout-0123456789abcdef";
+    try fx.dir.dir.createDirPath(tt.io, name ++ "/Default");
+    try fx.dir.dir.writeFile(tt.io, .{ .sub_path = name ++ "/Default/Cookies", .data = "a shop's cookie" });
+    try fx.dir.dir.createDirPath(tt.io, "state");
+    const profile = try std.fs.path.join(fx.a(), &.{ fx.root, name });
+    noteProfile(tt.io, fx.a(), fx.ctx.log_path, profile);
+    try tt.expect(fx.has("state/" ++ profile_note));
+    // held with no sharing (as a scanner, or a browser process still
+    // ending, can), let go of 600 ms later
+    const W = struct {
+        extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?std.os.windows.HANDLE) callconv(.winapi) std.os.windows.HANDLE;
+        fn letGo(h: std.os.windows.HANDLE) void {
+            std.Io.sleep(tt.io, .fromMilliseconds(600), .awake) catch {};
+            std.os.windows.CloseHandle(h);
+        }
+    };
+    const path_w = try std.unicode.wtf8ToWtf16LeAllocZ(fx.a(), try std.fs.path.join(fx.a(), &.{ profile, "Default", "Cookies" }));
+    const h = W.CreateFileW(path_w, 0x80000000, 0, null, 3, 0, null);
+    try tt.expect(h != std.os.windows.INVALID_HANDLE_VALUE);
+    const th = try std.Thread.spawn(.{}, W.letGo, .{h});
+    defer th.join();
+    dropProfile(tt.io, fx.a(), fx.ctx.log_path, profile);
+    try tt.expect(try fx.tmpEmpty());
+    try tt.expect(!fx.has("state/" ++ profile_note));
 }

@@ -850,6 +850,11 @@ fn checkoutCmd(app: *App, args: []const []const u8) !Exit {
     cards.noCoreDumps();
     // whatever goes wrong, the caller (spendmcp) gets its one JSON line
     const answer = checkoutAnswer(app) catch |e| checkout.Answer{ .ok = false, .json = checkout.errorAnswer(app.arena, e) };
+    // told to end (POSIX: SIGTERM, SIGINT, SIGHUP) while the window was
+    // open or being opened: it has closed, its profile is removed and its
+    // outcome logged; now keygate ends by that signal, with no answer, so
+    // the caller sees an end by a signal (spendmcp: outcome unknown)
+    if (checkout.endedBySignal()) |sig| checkout.endBySignal(sig);
     try outAll(app.io, answer.json);
     try outAll(app.io, "\n");
     return if (answer.ok) .ok else .failed;
