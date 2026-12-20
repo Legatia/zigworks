@@ -561,7 +561,9 @@ harness's shell:
 - A gcloud or az group harness doesn't know, before the verb, is no
   read; nor is any of the CLI's own options before the verb but those it
   lists (`aws --region R`, `gcloud --project P`, `--format`, `--output`,
-  `--query`).
+  `--query`). AWS's first word is its service, never a verb or a word
+  that changes something (`rm get-data` is no read); `deploy`,
+  `connect` and `transfer` are services all the same.
 - What may hold a secret's value is no read, in the verb or a group: a
   secret, a key, a password, a token, a credential, access, a connection
   (a connection string, a VPN connection's shared key), an SSM
@@ -591,7 +593,10 @@ harness's shell:
   In the shell, also no `%`, `^` or `!` (Windows' cmd reads them inside
   quotes), and brackets, stars, `?`, `#` and `~` only inside quotes; a
   command tool may have brackets, stars and parentheses unquoted too
-  (`--query Reservations[*].InstanceId`), braces never.
+  (`--query Reservations[*].InstanceId`), braces never. On Windows
+  harness's shell is cmd, where `'` is no quote: only `"…"` keeps
+  spaces in a word there, and the words inside `'…'` count one by one
+  (`--query 'x --endpoint-url …'` is no read).
 
 ### Known gaps
 
@@ -610,7 +615,8 @@ harness's shell:
   reached through `gcloud`.
 - The shell: harness sees `aws`, `az`, `gcloud`, `bq` and `gsutil` only
   when the command names them, quotes, backslashes, backticks and carets
-  taken out (`a''ws`, `a\ws` count). A script or program that calls them
+  taken out (`a''ws`, `a\ws` count), and a backtick also read as where
+  one word ends (`` echo x`aws s3 rm …` `` counts). A script or program that calls them
   itself (`./cleanup.sh`, a name in a variable, `python -c` that builds
   the command) is asked as an ordinary shell command, so a 24-hour grant
   or a rule for it lets such a change through unasked. The credential is
@@ -737,8 +743,9 @@ mcp.ini says which program is spendmcp.
   in a row (up to 30 seconds), so a spendmcp that hangs holds one call
   up, not each. One question is asked at a time: calls that come
   meanwhile take its answer. A desktop call the owner was asked about
-  is checked again once they answer, and refused if a window opened
-  meanwhile. A desktop call under way holds `spend_checkout` back up to
+  is checked again once they answer, asked afresh (no answer kept from
+  before) with the call already counted as under way, and refused if a
+  window opened meanwhile. A desktop call under way holds `spend_checkout` back up to
   10 seconds (then it is refused: "a desktop tool's call is still
   running"), and none starts while a `spend_checkout` runs. Without a
   spendmcp connector harness asks

@@ -7329,9 +7329,9 @@ pub const Core = struct {
         return c.awayOn();
     }
 
-    fn checkoutOpenFn(ctx: *anyopaque, a: std.mem.Allocator) spend.Seen {
+    fn checkoutOpenFn(ctx: *anyopaque, a: std.mem.Allocator, fresh: bool) spend.Seen {
         const c: *Core = @ptrCast(@alignCast(ctx));
-        return c.checkoutOpen(a);
+        return c.checkoutOpen(a, fresh);
     }
 
     /// Whether keygate's checkout window is open, as told at most
@@ -7350,9 +7350,15 @@ pub const Core = struct {
     /// beside it asks then). One question at a time is asked, outside the
     /// lock; a call that comes meanwhile takes its answer. An `unsure` is
     /// kept longer each time in a row (`checkout_unsure_streak`).
-    pub fn checkoutOpen(c: *Core, a: std.mem.Allocator) spend.Seen {
+    pub fn checkoutOpen(c: *Core, a: std.mem.Allocator, fresh: bool) spend.Seen {
         c.checkout_mutex.lockUncancelable(c.io);
         defer c.checkout_mutex.unlock(c.io);
+        if (fresh) {
+            // a question under way may have been asked before this
+            // moment: it ends first, then one is asked anew
+            while (c.checkout_asking) c.checkout_wake.waitUncancelable(c.io, &c.checkout_mutex);
+            c.checkout_at_ms = 0;
+        }
         if (c.checkout_asking) {
             const gen = c.checkout_gen;
             while (c.checkout_asking and c.checkout_gen == gen) c.checkout_wake.waitUncancelable(c.io, &c.checkout_mutex);
@@ -45960,36 +45966,43 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     try f.core.away.put(.{ .on = true, .since = util.nowSeconds(t.io), .why = .owner });
     try t.expect(desk.away(desk.ctx));
     // no keygate (the tests never look on PATH): no window
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     // keygate's stand-in: asked again only after checkout_ms
     const dir = try std.fs.path.join(a, &.{ f.e.dir, "kg" });
     try Io.Dir.cwd().createDirPath(t.io, dir);
     f.core.keygate = try spend.testProgram(a, t.io, dir, "keygate");
     f.core.system_vars = try spend.testVars(a);
     f.core.checkout_at_ms = 0;
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     // a spend_checkout call under way, and once it has returned: what was
     // told before it no longer holds; while it is under way a "none" is no
     // answer (a run beside it must not use the desktop while the window
     // may be opening)
     try t.expect(desk.checkout_call(desk.ctx, true));
-    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
-    const during = desk.open(desk.ctx, a);
+    const during = desk.open(desk.ctx, a, false);
     try t.expectEqual(spend.Window.unsure, during.window);
     try t.expect(std.mem.indexOf(u8, during.why, "spend_checkout") != null);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
     _ = desk.checkout_call(desk.ctx, false);
     try t.expectEqual(0, f.core.checkout_calls);
-    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
-    // the cache again: told once, kept for checkout_ms
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
+    // the cache again: told once, kept for checkout_ms; asked afresh, it
+    // is not used (2026-12-20 review of the audit)
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
-    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, true).window);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, true).window);
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
     f.core.checkout_ms = 0;
-    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
     // spend_checkout answered opened and keygate doesn't show its window
     // yet (it takes the lock a moment after spendmcp has answered): its
     // "none" is no answer then, and is asked anew each time, until keygate
@@ -45999,23 +46012,23 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     _ = desk.checkout_call(desk.ctx, true);
     desk.checkout_opened(desk.ctx);
     _ = desk.checkout_call(desk.ctx, false);
-    const early = desk.open(desk.ctx, a);
+    const early = desk.open(desk.ctx, a, false);
     try t.expectEqual(spend.Window.unsure, early.window);
     try t.expect(std.mem.indexOf(u8, early.why, "doesn't show it yet") != null);
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "checkout-open" }), .data = "4242" });
-    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
     // shown once: its closing is told as before
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ dir, "checkout-open" }));
     f.core.checkout_ms = 0;
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     try t.expectEqual(0, f.core.checkout_opened_ms);
     // a window that never shows holds desktop control no longer than
     // checkout_settle_ms
     desk.checkout_opened(desk.ctx);
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     f.core.checkout_settle_ms = 0;
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     f.core.checkout_settle_ms = 30_000;
     // spendmcp: none in mcp.ini, then a section whose program is spendmcp
     try t.expect(desk.place(desk.ctx, a) == null);
@@ -46036,16 +46049,16 @@ test "a_runs_purchases_desk_says_away_mode_keygates_window_and_where_spendmcp_is
     const sprog = try spend.testProgram(a, t.io, sdir, "spendmcp");
     f.core.mcp_cfgs = try mcp.parseConfig(a, try std.fmt.allocPrint(a, "[spendmcp]\ncommand = \"{s}\" --state \"{s}\" serve\n", .{ sprog, sdir }));
     f.core.checkout_ms = 0;
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ sdir, "checkout-status" }), .data = "open" });
-    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.open, desk.open(desk.ctx, a, false).window);
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ sdir, "checkout-status" }), .data = "keygate went wrong" });
-    const unsure = desk.open(desk.ctx, a);
+    const unsure = desk.open(desk.ctx, a, false);
     try t.expectEqual(spend.Window.unsure, unsure.window);
     try t.expect(std.mem.indexOf(u8, unsure.why, "ended with 3: keygate went wrong") != null);
     // a spendmcp that can't be run: unsure too, not no window
     f.core.mcp_cfgs = try mcp.parseConfig(a, try std.fmt.allocPrint(a, "[spendmcp]\ncommand = \"{s}\" serve\n", .{try std.fs.path.join(a, &.{ sdir, "no-such-spendmcp" })}));
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     f.core.mcp_cfgs = &.{};
 }
 
@@ -46091,27 +46104,27 @@ test "a_spendmcp_that_cant_answer_is_asked_less_often_and_one_that_cant_be_found
     // unsure: kept for checkout_ms, then twice that, then four times
     // (2026-12-20 audit: a spendmcp that hangs held every desktop call up)
     f.core.checkout_ms = 10_000;
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     try t.expectEqual(1, f.core.checkout_unsure_streak);
     const at = f.core.checkout_at_ms;
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     try t.expectEqual(at, f.core.checkout_at_ms);
     f.core.checkout_at_ms -= 10_000;
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     try t.expectEqual(2, f.core.checkout_unsure_streak);
     f.core.checkout_at_ms -= 10_000;
-    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.unsure, desk.open(desk.ctx, a, false).window);
     try t.expectEqual(2, f.core.checkout_unsure_streak);
     // an answer again: kept as usual
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ sdir, "checkout-status" }));
     f.core.checkout_at_ms -= 120_000;
-    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a).window);
+    try t.expectEqual(spend.Window.none, desk.open(desk.ctx, a, false).window);
     try t.expectEqual(0, f.core.checkout_unsure_streak);
     // a spendmcp section whose command doesn't show which word is
     // spendmcp: unsure, saying so, and nothing is run for it
     f.core.mcp_cfgs = try mcp.parseConfig(a, "[spendmcp]\ncommand = cmd /c start-shop.cmd\n");
     f.core.checkout_ms = 0;
-    const seen = desk.open(desk.ctx, a);
+    const seen = desk.open(desk.ctx, a, false);
     try t.expectEqual(spend.Window.unsure, seen.window);
     try expectHas(seen.why, "doesn't show which word is spendmcp");
     try t.expect(desk.place(desk.ctx, a) == null);

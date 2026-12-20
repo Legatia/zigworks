@@ -580,7 +580,11 @@ fn network(digits: []const u8) bool {
 /// writes it.
 pub fn hasCard(a: Allocator, text: []const u8) error{OutOfMemory}!bool {
     const plain = try cardText(a, text);
-    defer a.free(plain);
+    defer {
+        // it may hold a card's digits
+        std.crypto.secureZero(u8, plain);
+        a.free(plain);
+    }
     return findCard(plain) != null;
 }
 
@@ -626,39 +630,63 @@ fn cardText(a: Allocator, text: []const u8) error{OutOfMemory}![]u8 {
     return out;
 }
 
-/// Every IBAN in `text` made x's (`cardText`): two capital letters and
-/// two digits at a word's start, then 11 to 30 capitals and digits, in
-/// groups of four or not, as long as the longest that passes the IBAN's
-/// own check (ISO 13616, mod 97): a card number a reading starts with
-/// two letters (`SS55 5555 …`) is no IBAN but one time in a hundred.
+/// Every IBAN in `text` made x's (`cardText`): two capital letters that
+/// name a country of the IBAN registry and two digits at a word's start,
+/// then capitals and digits, in groups of four or not, exactly as many as
+/// that country's IBANs have (ISO 13616: `DE` 22, `BE` 16, `PL` 28), when
+/// they pass the IBAN's own check (mod 97). Exactly so long: a card
+/// number written right after an IBAN (`BE68 5390 0754 7034 4242 4242
+/// …`) stays a card's. A card number a reading starts with two letters
+/// (`SS55 5555 …`) is no IBAN but one time in a hundred.
 fn maskIbans(text: []u8) void {
     var i: usize = 0;
     while (i + 4 <= text.len) : (i += 1) {
         if (i > 0 and std.ascii.isAlphanumeric(text[i - 1])) continue;
         if (!(std.ascii.isUpper(text[i]) and std.ascii.isUpper(text[i + 1]) and std.ascii.isDigit(text[i + 2]) and std.ascii.isDigit(text[i + 3]))) continue;
+        const want = ibanLength(text[i .. i + 2]) orelse continue;
         var chars: [34]u8 = undefined;
         @memcpy(chars[0..4], text[i .. i + 4]);
         var n: usize = 4;
         var j = i + 4;
         var group: usize = 4;
-        var valid: ?usize = null;
-        while (j < text.len and n < chars.len) {
+        while (j < text.len and n < want) {
             const c = text[j];
             if (std.ascii.isDigit(c) or std.ascii.isUpper(c)) {
                 chars[n] = c;
                 n += 1;
                 group += 1;
                 j += 1;
-                if (n >= 15 and ibanValid(chars[0..n])) valid = j;
             } else if (c == ' ' and group == 4 and j + 1 < text.len and (std.ascii.isDigit(text[j + 1]) or std.ascii.isUpper(text[j + 1]))) {
                 group = 0;
                 j += 1;
             } else break;
         }
-        const end = valid orelse continue;
-        @memset(text[i..end], 'x');
-        i = end;
+        if (n != want or !ibanValid(chars[0..n])) continue;
+        @memset(text[i..j], 'x');
+        i = j;
     }
+}
+
+/// The length of a country's IBANs (the IBAN registry, ISO 13616), or
+/// null for a pair of letters that names none.
+fn ibanLength(country: []const u8) ?usize {
+    const Entry = struct { []const u8, u8 };
+    const table = [_]Entry{
+        .{ "AD", 24 }, .{ "AE", 23 }, .{ "AL", 28 }, .{ "AT", 20 }, .{ "AZ", 28 }, .{ "BA", 20 }, .{ "BE", 16 }, .{ "BG", 22 },
+        .{ "BH", 22 }, .{ "BI", 27 }, .{ "BR", 29 }, .{ "BY", 28 }, .{ "CH", 21 }, .{ "CR", 22 }, .{ "CY", 28 }, .{ "CZ", 24 },
+        .{ "DE", 22 }, .{ "DJ", 27 }, .{ "DK", 18 }, .{ "DO", 28 }, .{ "EE", 20 }, .{ "EG", 29 }, .{ "ES", 24 }, .{ "FI", 18 },
+        .{ "FK", 18 }, .{ "FO", 18 }, .{ "FR", 27 }, .{ "GB", 22 }, .{ "GE", 22 }, .{ "GI", 23 }, .{ "GL", 18 }, .{ "GR", 27 },
+        .{ "GT", 28 }, .{ "HN", 28 }, .{ "HR", 21 }, .{ "HU", 28 }, .{ "IE", 22 }, .{ "IL", 23 }, .{ "IQ", 23 }, .{ "IS", 26 },
+        .{ "IT", 27 }, .{ "JO", 30 }, .{ "KW", 30 }, .{ "KZ", 20 }, .{ "LB", 28 }, .{ "LC", 32 }, .{ "LI", 21 }, .{ "LT", 20 },
+        .{ "LU", 20 }, .{ "LV", 21 }, .{ "LY", 25 }, .{ "MC", 27 }, .{ "MD", 24 }, .{ "ME", 22 }, .{ "MK", 19 }, .{ "MN", 20 },
+        .{ "MR", 27 }, .{ "MT", 31 }, .{ "MU", 30 }, .{ "NI", 28 }, .{ "NL", 18 }, .{ "NO", 15 }, .{ "OM", 23 }, .{ "PK", 24 },
+        .{ "PL", 28 }, .{ "PS", 29 }, .{ "PT", 25 }, .{ "QA", 29 }, .{ "RO", 24 }, .{ "RS", 22 }, .{ "RU", 33 }, .{ "SA", 24 },
+        .{ "SC", 31 }, .{ "SD", 18 }, .{ "SE", 24 }, .{ "SI", 19 }, .{ "SK", 24 }, .{ "SM", 27 }, .{ "SO", 23 }, .{ "ST", 25 },
+        .{ "SV", 28 }, .{ "TL", 23 }, .{ "TN", 24 }, .{ "TR", 26 }, .{ "UA", 29 }, .{ "VA", 22 }, .{ "VG", 24 }, .{ "XK", 20 },
+        .{ "YE", 30 },
+    };
+    for (table) |e| if (std.mem.eql(u8, e[0], country)) return e[1];
+    return null;
 }
 
 /// Whether `iban` (no spaces) passes its check: its first four moved to
@@ -1034,6 +1062,33 @@ test "an_iban_or_a_list_of_years_is_no_card_number" {
         if (try hasCard(a, line)) found += 1;
     }
     try t.expectEqual(0, found);
+}
+
+test "a_card_number_written_right_after_an_iban_is_found" {
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // a Belgian IBAN (16 long) and then a card's number: the IBAN's mask
+    // stops at 16, so the card stays (the review found 9 in 100 hidden
+    // when the mask ran on to the longest that passed mod 97)
+    var prng: std.Random.DefaultPrng = .init(1221);
+    const rnd = prng.random();
+    var missed: usize = 0;
+    for (0..2_000) |_| {
+        var bban: [12]u8 = undefined;
+        for (&bban) |*d| d.* = '0' + rnd.intRangeAtMost(u8, 0, 9);
+        var r: u32 = 0;
+        for (bban) |d| r = (r * 10 + (d - '0')) % 97;
+        for ("111400") |d| r = (r * 10 + (d - '0')) % 97;
+        const line = try std.fmt.allocPrint(a, "BE{d:0>2} {s} {s} {s} 4242 4242 4242 4242", .{ 98 - r, bban[0..4], bban[4..8], bban[8..12] });
+        if (!try hasCard(a, line)) missed += 1;
+    }
+    try t.expectEqual(0, missed);
+    // the IBAN alone is still no card
+    try t.expect(!try hasCard(a, "BE68 5390 0754 7034"));
+    // a pair of letters no country's IBANs have is never masked
+    try t.expect(ibanLength("ZZ") == null);
+    try t.expectEqual(28, ibanLength("PL").?);
 }
 
 test "a_calendars_or_a_tables_numbers_are_no_card_number" {

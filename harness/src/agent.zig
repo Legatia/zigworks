@@ -3340,8 +3340,9 @@ pub const CheckoutDesk = struct {
     ctx: *anyopaque,
     away: *const fn (ctx: *anyopaque) bool,
     /// Whether a window is open; `unsure` (with why, in `a`) when it
-    /// couldn't be told, which counts as open.
-    open: *const fn (ctx: *anyopaque, a: std.mem.Allocator) spend_mod.Seen,
+    /// couldn't be told, which counts as open. `fresh`: asked now, not
+    /// taken from an answer kept a moment (after the owner's answer).
+    open: *const fn (ctx: *anyopaque, a: std.mem.Allocator, fresh: bool) spend_mod.Seen,
     place: *const fn (ctx: *anyopaque, a: std.mem.Allocator) ?spend_mod.Place,
     desktop: *const fn (ctx: *anyopaque, server: []const u8) bool,
     /// A spend_checkout call the gate let through starts (`true`) or has
@@ -3405,7 +3406,7 @@ pub fn purchaseFor(r: *Run, a: std.mem.Allocator, tool: gate.Tool, arg: []const 
     const c = r.checkout orelse return .{};
     const away = gate.awayMatters(tool, arg) and c.away(c.ctx);
     const desktop = (tool == .mcp or tool == .money) and c.desktop(c.ctx, gate.mcpServerOf(arg));
-    const seen: spend_mod.Seen = if (gate.checkoutMatters(tool, arg, live, desktop)) c.open(c.ctx, a) else .{ .window = .none };
+    const seen: spend_mod.Seen = if (gate.checkoutMatters(tool, arg, live, desktop)) c.open(c.ctx, a, false) else .{ .window = .none };
     return .{
         .away = away,
         .desktop = desktop,
@@ -4982,6 +4983,17 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     defer if (desktop_call) {
         _ = r.checkout.?.desktop_call(r.checkout.?.ctx, false);
     };
+    // the owner was asked: a checkout window may have opened while they
+    // were; told again now, asked afresh, with this call already counted
+    // (a spend_checkout starting from now waits for it)
+    if (desktop_call and was_asked) {
+        const again = r.checkout.?.open(r.checkout.?.ctx, a, true);
+        if (again.window != .none) {
+            const why = gate.checkoutRefusal(a, if (again.window == .unsure) (if (again.why.len > 0) again.why else "no reason given") else null);
+            try r.logRun(.gate, r.isPrivate(), .{ .tool = name, .decision = "deny", .why = why, .arg = arg });
+            return .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
+        }
+    }
     // a live session's action: when it was handed on, for its times
     const called_ms: i64 = if (live_ok) util.nowMs(r.io) else 0;
     // speech's line on the speakers: one a minute a room
@@ -6999,15 +7011,6 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         }
         // the owner saw those files and allowed a command all the same
         if (action == .allow) if (wrote) |wr| r.written.?.clearWhich(wr.upto, null, which);
-        // a desktop's call: a checkout window may have opened while the
-        // owner was asked; told again now, as the gate would have
-        if (action == .allow and r.checkout != null and gate.checkoutMatters(tool, arg, extra.live, desktop)) {
-            const again = purchaseFor(r, a, tool, arg, extra.live);
-            if (again.checkout_open) {
-                action = .deny;
-                why = gate.checkoutRefusal(a, again.checkout_unsure);
-            }
-        }
     }
     if (extra.by_standing) |p| p.* = d.standing and action == .allow and item_seen == 0;
     try gateLine(r, name, @tagName(logged orelse action), why, arg, dir, env_logged);
@@ -9969,6 +9972,10 @@ const CheckoutStub = struct {
     desktop_started: usize = 0,
     desktop_ended: usize = 0,
     desktop_refuse: ?[]const u8 = null,
+    /// Questions asked afresh, and whether a desktop call was counted
+    /// under way at the last.
+    fresh_asked: usize = 0,
+    counted_at_fresh: bool = false,
 
     fn desk(s: *CheckoutStub) CheckoutDesk {
         return .{ .ctx = s, .away = away, .open = open, .place = place, .desktop = desktop, .checkout_call = checkoutCall, .checkout_opened = checkoutOpened, .desktop_call = desktopCall };
@@ -9997,9 +10004,13 @@ const CheckoutStub = struct {
     fn away(_: *anyopaque) bool {
         return false;
     }
-    fn open(ctx: *anyopaque, _: std.mem.Allocator) spend_mod.Seen {
+    fn open(ctx: *anyopaque, _: std.mem.Allocator, fresh: bool) spend_mod.Seen {
         const s: *CheckoutStub = @ptrCast(@alignCast(ctx));
         s.asked += 1;
+        if (fresh) {
+            s.fresh_asked += 1;
+            s.counted_at_fresh = s.desktop_started > s.desktop_ended;
+        }
         if (s.unsure_now) return .{ .window = .unsure, .why = "spendmcp checkout-status ended with 3" };
         if (s.open_from != 0 and s.asked >= s.open_from) return .{ .window = .open };
         return .{ .window = if (s.open_now) .open else .none };
@@ -10137,8 +10148,12 @@ test "a_desktop_call_asked_while_a_checkout_window_opened_is_refused_after_the_a
     try t.expectEqual(2, stub.asked);
     const req2 = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req2, "refused by the gate: a checkout window is open; desktop control waits until it closes") != null);
-    // nor was it counted as a desktop call under way
-    try t.expectEqual(0, stub.desktop_started);
+    // asked afresh (no answer kept from before), with the call counted
+    // first, and uncounted once refused (2026-12-20 review of the audit)
+    try t.expectEqual(1, stub.fresh_asked);
+    try t.expect(stub.counted_at_fresh);
+    try t.expectEqual(1, stub.desktop_started);
+    try t.expectEqual(1, stub.desktop_ended);
 }
 
 test "a_desktop_call_is_counted_while_it_runs_and_refused_once_a_checkout_has_started" {

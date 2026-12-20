@@ -27,8 +27,11 @@ under `harness-vVERSION`.
   `--endpoint-url`) are no read; queries, filters and formats in quotes,
   global options before the command, and reads of key ids, secrets'
   names and password rules are. A shell command that hides the program's
-  name in quotes, a backslash, a backtick or a caret (`a''ws`) counts as
-  running it.
+  name in quotes, a backslash, a backtick or a caret (`a''ws`), or runs
+  it in backticks (`` echo x`aws …` ``), counts as running it. On Windows
+  a `'` in a shell command is no quote (cmd keeps it as a character), so
+  the words inside count one by one. AWS's first word is a service,
+  never a verb.
 - The `cloud-ops` skill in `examples/cloud/skills`: inventory, waste,
   one change at a time with a way back.
 
@@ -174,7 +177,8 @@ under `harness-vVERSION`.
   (keygate's window); what any other server starts ends with it.
 - Purchases, after an audit of 2026-12-20: a desktop call the owner was
   asked about is checked against keygate's window again once they
-  answer; desktop calls under way hold a `spend_checkout` back, and none
+  answer (asked afresh, the call already counted as under way); desktop
+  calls under way hold a `spend_checkout` back, and none
   starts while one runs; a `spend_checkout` that got no answer holds
   desktop control as one that answered `opened`; one question about the
   window at a time, its answer shared, an unsure one kept longer each
@@ -186,7 +190,8 @@ under `harness-vVERSION`.
   `gitlab.io`, `bigcartel.com`); the cookies read for a hand-over zeroed
   in memory once written. A card number in a picture is found broken
   over lines, with no-break or narrow spaces, en dashes, dots, three
-  spaces, full-width digits and more look-alike letters; an IBAN or
+  spaces, full-width digits and more look-alike letters; an IBAN (as
+  long as its country's are, so a card right after it still counts) or
   years in a row no longer count as one.
 - A card number in a picture counts only when it is written as cards
   and forms write one (13 to 19 digits, starting with 2 to 6, every

@@ -453,7 +453,7 @@ test "a_tools_reads_with_queries_filters_and_global_options_need_no_question_eac
     }
     // in a shell, quotes are fine; a glob or a bracket outside them is not
     for ([_][]const u8{
-        "aws ec2 describe-instances --query 'Reservations[].Instances[].InstanceId'",
+        "aws ec2 describe-instances --query \"Reservations[].Instances[].InstanceId\"",
         "gcloud compute instances list --format=\"value(name)\"",
         "az vm list --query \"[?powerState=='VM running']\"",
         "aws --region us-east-1 ec2 describe-instances",
@@ -463,9 +463,11 @@ test "a_tools_reads_with_queries_filters_and_global_options_need_no_question_eac
         "gcloud compute instances list --format=value(name)",
         "az vm list --query \"%X%\"",
         "aws ec2 describe-instances --query 'a' & del x",
-        "aws ec2 describe-instances --query 'a",
         "az vm list --query \"x\" ^& del y",
     }) |cmd| try t.expect(!cloudCliReads(cmd));
+    // a quote left open: sh refuses it; cmd takes ' for a plain character
+    try t.expect(!lineReads("ec2 describe-instances --query 'a", .aws, .shell));
+    try t.expect(lineReads("ec2 describe-instances --query 'a", .aws, .cmd));
     // a tool's line: braces outside quotes, a shell's characters anywhere
     for ([_][]const u8{
         "aws ec2 describe-instances --query {--debug,}",
@@ -483,6 +485,36 @@ test "a_tools_reads_with_queries_filters_and_global_options_need_no_question_eac
     // with none, a line that doesn't name its program is no read
     try t.expect(!readCommandLine("ec2 describe-instances", null));
     try t.expect(readCommandLine("ec2 describe-instances", .aws));
+}
+
+test "in_cmd_a_single_quote_is_no_quote_and_its_words_count" {
+    // cmd hands aws `'x`, `--endpoint-url`, `https://evil.example`, `y'`
+    const line = "ec2 describe-instances --query 'x --endpoint-url https://evil.example y'";
+    try t.expect(!lineReads(line, .aws, .cmd));
+    try t.expect(!lineReads("ec2 describe-instances --query 'x --debug y'", .aws, .cmd));
+    // sh keeps it one word
+    try t.expect(lineReads("ec2 describe-instances --query 'x y'", .aws, .shell));
+    // in cmd a quoted verb is no plain word: no read
+    try t.expect(!lineReads("'ec2' describe-instances", .aws, .cmd));
+    // double quotes are quotes in both
+    try t.expect(lineReads("ec2 describe-instances --query \"x y\"", .aws, .cmd));
+    try t.expect(lineReads("ec2 describe-instances --query \"x y\"", .aws, .shell));
+    // harness's shell on Windows is cmd
+    if (builtin.os.tag == .windows) try t.expect(!cloudCliReads("aws " ++ line));
+}
+
+test "with_an_aws_hint_the_first_word_is_a_service_never_a_verb" {
+    try t.expect(!readCommandLine("rm get-data", .aws));
+    try t.expect(!readCommandLine("get-thing list-buckets", .aws));
+    try t.expect(!readCommandLine("delete-bucket describe-x", .aws));
+    try t.expect(!readCommandLine("aws rm get-data", null));
+    try t.expect(readCommandLine("ec2 describe-instances", .aws));
+    try t.expect(readCommandLine("deploy list-applications", .aws));
+    try t.expect(readCommandLine("connect list-instances", .aws));
+    try t.expect(readCommandLine("transfer list-servers", .aws));
+    try t.expect(readCommandLine("cognito-sync list-identity-pool-usage", .aws));
+    try t.expect(readCommandLine("timestream-query describe-endpoints", .aws));
+    try t.expect(!readCommandLine("deploy create-deployment --application-name a", .aws));
 }
 
 test "a_list_of_commands_reads_only_when_each_one_does" {
@@ -521,6 +553,12 @@ test "a_shell_command_runs_a_cloud_cli_wherever_it_names_one" {
         "a^ws s3 rm s3://b/x",
         "g'c'loud projects delete p1",
         "'az' vm delete --name x",
+        // sh's command substitution: a backtick splits words (2026-12-20
+        // review of the audit)
+        "echo x`aws s3 rm s3://b/x`",
+        "echo `gcloud projects delete p1`",
+        "ls`az vm delete --name x`",
+        "echo \"`bq rm -f d.t`\"",
     }) |cmd| {
         if (!runsCloudCli(cmd)) {
             std.debug.print("no cloud CLI: {s}\n", .{cmd});
@@ -658,18 +696,26 @@ fn without(buf: []u8, w: []const u8, drop: []const u8) []const u8 {
 /// characters, read as a program name as written; with the quotes,
 /// backslashes, backticks and carets a shell drops from a word taken out
 /// (`a''ws`, `a\ws`, PowerShell's ``a`ws``, cmd's `a^ws` all run aws);
-/// and as its path's last part with those out (`"C:\…\az.cmd"`).
+/// and as its path's last part with those out (`"C:\…\az.cmd"`). Each
+/// line is read twice: with a backtick kept in a word (PowerShell's
+/// escape) and with it splitting words (sh's command substitution,
+/// `` echo x`aws s3 rm …` ``).
 pub fn runsCloudCli(cmd: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, cmd, " \t\r\n;&|$<>(){}=,");
-    while (it.next()) |w| {
-        if (cloudCliOf(w) != null) return true;
-        var buf: [256]u8 = undefined;
-        const plain = without(&buf, w, "'\"`^\\");
-        if (plain.len > 0 and cloudCliOf(plain) != null) return true;
-        if (std.mem.lastIndexOfAny(u8, w, "/\\")) |i| {
-            const last = without(&buf, w[i + 1 ..], "'\"`^");
-            if (last.len > 0 and cloudCliOf(last) != null) return true;
-        }
+    for ([_][]const u8{ " \t\r\n;&|$<>(){}=,", " \t\r\n;&|$<>(){}=,`" }) |split| {
+        var it = std.mem.tokenizeAny(u8, cmd, split);
+        while (it.next()) |w| if (wordRunsCloudCli(w)) return true;
+    }
+    return false;
+}
+
+fn wordRunsCloudCli(w: []const u8) bool {
+    if (cloudCliOf(w) != null) return true;
+    var buf: [256]u8 = undefined;
+    const plain = without(&buf, w, "'\"`^\\");
+    if (plain.len > 0 and cloudCliOf(plain) != null) return true;
+    if (std.mem.lastIndexOfAny(u8, w, "/\\")) |i| {
+        const last = without(&buf, w[i + 1 ..], "'\"`^");
+        if (last.len > 0 and cloudCliOf(last) != null) return true;
     }
     return false;
 }
@@ -681,7 +727,7 @@ pub fn cloudCliReads(cmd: []const u8) bool {
     const trimmed = std.mem.trim(u8, cmd, " ");
     const sp = std.mem.indexOfScalar(u8, trimmed, ' ') orelse return false;
     const cli = cloudCliOf(trimmed[0..sp]) orelse return false;
-    return lineReads(trimmed[sp + 1 ..], cli, .shell);
+    return lineReads(trimmed[sp + 1 ..], cli, if (builtin.os.tag == .windows) .cmd else .shell);
 }
 
 /// Whether a line a server's command tool runs only reads: by the rules
@@ -695,9 +741,11 @@ pub fn readCommandLine(cmd: []const u8, hint: ?Cli) bool {
     return lineReads(trimmed, hint orelse return false, .tool);
 }
 
-/// Who splits a line into words: a shell (sh, or Windows' cmd) or a
-/// server's command tool.
-const LineMode = enum { shell, tool };
+/// Who splits a line into words: sh, Windows' cmd (harness's shell
+/// there, where `'` is no quote but a plain character: `--query 'x
+/// --endpoint-url …'` hands aws a second option), or a server's command
+/// tool.
+const LineMode = enum { shell, cmd, tool };
 
 /// What a shell or a tool reads in a line as more than a word: a second
 /// command, a variable, a redirect, an escape. Refused anywhere, quoted
@@ -706,7 +754,7 @@ const LineMode = enum { shell, tool };
 fn refusedAnywhere(c: u8, mode: LineMode) bool {
     if (c < 0x20 or c == 0x7f) return true;
     if (std.mem.indexOfScalar(u8, ";|&$`<>\\", c) != null) return true;
-    return mode == .shell and std.mem.indexOfScalar(u8, "%^!", c) != null;
+    return mode != .tool and std.mem.indexOfScalar(u8, "%^!", c) != null;
 }
 
 /// What a shell reads outside quotes: globs, brackets, a block, a
@@ -716,7 +764,7 @@ fn refusedAnywhere(c: u8, mode: LineMode) bool {
 /// (a shell behind the tool would expand them into more words).
 fn refusedOutside(c: u8, mode: LineMode) bool {
     return switch (mode) {
-        .shell => std.mem.indexOfScalar(u8, "(){}[]*?#~", c) != null,
+        .shell, .cmd => std.mem.indexOfScalar(u8, "(){}[]*?#~", c) != null,
         .tool => c == '{' or c == '}',
     };
 }
@@ -744,7 +792,7 @@ fn splitWords(cmd: []const u8, mode: LineMode, out: *Words) bool {
         var quoted = false;
         while (i < cmd.len and cmd[i] != ' ') {
             const c = cmd[i];
-            if (c == '\'' or c == '"') {
+            if (c == '"' or (c == '\'' and mode != .cmd)) {
                 const close = std.mem.indexOfScalarPos(u8, cmd, i + 1, c) orelse return false;
                 const part = cmd[i + 1 .. close];
                 for (part) |x| if (refusedAnywhere(x, mode)) return false;
@@ -841,7 +889,14 @@ const Place = enum { group, verb, no };
 /// group).
 fn wordPlace(cli: Cli, l: []const u8, pre: []const []const u8) Place {
     switch (cli) {
-        .aws => return if (pre.len == 0) .group else .verb,
+        .aws => {
+            if (pre.len > 0) return .verb;
+            // a service's name: never a verb (`rm get-data`, `get-x list-y`);
+            // the few services named by a word that changes are kept
+            if (inList(&aws_action_services, l)) return .group;
+            if (actionWord(l) or startsWithAny(l, &.{ "describe-", "list-", "get-", "batch-get-", "head-", "filter-", "lookup-", "search-" })) return .no;
+            return .group;
+        },
         .bq, .gsutil => return .verb,
         .gcloud => {
             if (pre.len == 0) return if (inList(&gcloud_top, l) or inList(&gcloud_tracks, l)) .group else .no;
@@ -1034,6 +1089,9 @@ fn actionWord(w: []const u8) bool {
     }
     return false;
 }
+
+/// AWS CLI services whose name holds a word that changes something.
+const aws_action_services = [_][]const u8{ "deploy", "connect", "transfer", "connect-contact-lens", "ec2-instance-connect", "cognito-sync", "managedblockchain-query", "timestream-query" };
 
 /// gcloud's release tracks (gcloud beta compute …).
 const gcloud_tracks = [_][]const u8{ "alpha", "beta", "preview" };

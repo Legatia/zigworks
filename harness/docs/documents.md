@@ -122,7 +122,8 @@ With a program:
   calendar's or a table's numbers, in groups of 1 to 3 digits, never
   count, nor with a year before them, nor years in a row (2021 2022
   2023 2024), nor an IBAN (`DE89 3704 0044 0532 0130 00`, one that
-  passes its own check). Any 16 digits in fours that start with 3 to 6
+  passes its own check and is as long as its country's IBANs are, so a
+  card number written right after it still counts). Any 16 digits in fours that start with 3 to 6
   and pass the Luhn check do count, one in about twenty at random. headsight's second reading
   is searched too where it runs (while secrets are stored). Such a
   picture is not sent, and none of its text is either, since the expiry
