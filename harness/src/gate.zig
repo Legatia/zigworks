@@ -180,7 +180,13 @@ pub const Decision = struct {
 pub const checkout_unsure_why = "whether a checkout window is open can't be told ({s}); desktop control waits until spendmcp checkout-status answers";
 
 fn checkoutWhy(arena: std.mem.Allocator, ctx: Ctx) []const u8 {
-    const w = ctx.checkout_unsure orelse return checkout_open_why;
+    return checkoutRefusal(arena, ctx.checkout_unsure);
+}
+
+/// Why desktop control waits: a window open, or, with `unsure` (what went
+/// wrong), one that can't be told.
+pub fn checkoutRefusal(arena: std.mem.Allocator, unsure: ?[]const u8) []const u8 {
+    const w = unsure orelse return checkout_open_why;
     return std.fmt.allocPrint(arena, checkout_unsure_why, .{w}) catch "whether a checkout window is open can't be told; desktop control waits";
 }
 

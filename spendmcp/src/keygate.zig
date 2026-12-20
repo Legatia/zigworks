@@ -26,8 +26,15 @@ pub const Outcome = union(enum) {
 /// checkout's outcome is unknown.
 pub const answer_limit_ms: u64 = 2 * 60 * 60 * 1000;
 
+/// POSIX: how long keygate has, once told to end (SIGTERM), to close its
+/// window (ending its browser, which runs in a process group of its own),
+/// remove the window's profile and log the outcome; then it is killed.
+pub const end_grace_ms: u64 = 10_000;
+
 /// Tests only: the watch thread can't be started.
 var test_no_watch_thread = false;
+/// Tests only: end_grace_ms, shorter.
+var test_grace_ms: ?u64 = null;
 
 /// keygate's answer (its standard output) read; `code` is its exit code
 /// (null: it didn't exit by itself). Its reason goes through `clean`.
@@ -124,6 +131,81 @@ pub const Prepared = struct {
 
 pub const Prepare = union(enum) { ok: Prepared, bad: []const u8 };
 
+/// The hand-over folder, opened only when it is a plain folder: never what
+/// a link or a junction there leads to. `refused` says why (for an answer).
+pub const Folder = union(enum) { missing, open: Io.Dir, refused: []const u8 };
+
+/// Checks `path` without following a link, opens it without following
+/// one, and makes sure the folder opened is the one checked (not one put
+/// in its place since). Files in it are then read and deleted through the
+/// opened folder, by name, never by a joined path.
+pub fn openFolder(io: Io, path: []const u8) Folder {
+    const cwd = Io.Dir.cwd();
+    const named = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => return .missing,
+        else => return .{ .refused = "can't be checked" },
+    };
+    if (named.kind != .directory) return .{ .refused = "isn't a plain folder (a link, a junction or a file)" };
+    const named_id = pathId(io, path) orelse return .{ .refused = "can't be checked" };
+    var dir = cwd.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return .{ .refused = "can't be opened" };
+    const opened = dir.stat(io) catch {
+        dir.close(io);
+        return .{ .refused = "can't be checked" };
+    };
+    const opened_id = handleId(dir.handle) orelse {
+        dir.close(io);
+        return .{ .refused = "can't be checked" };
+    };
+    if (opened.kind != .directory or !std.meta.eql(opened_id, named_id)) {
+        dir.close(io);
+        return .{ .refused = "isn't a plain folder (it was replaced while it was opened)" };
+    }
+    return .{ .open = dir };
+}
+
+/// Which file it is: its file system's device (Windows: its volume's
+/// serial number) and its number there (Windows: its 128-bit file id).
+/// The number alone can be another file's on another file system.
+pub const FileId = struct { dev: u64, ino: u128 };
+
+/// `path` itself (a link at its end is not followed).
+pub fn pathId(io: Io, path: []const u8) ?FileId {
+    if (is_windows) {
+        // opened without following a link or junction: stat's own way
+        const f = Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false, .allow_directory = true }) catch return null;
+        defer f.close(io);
+        return handleId(f.handle);
+    }
+    const z = std.posix.toPosixPath(path) catch return null;
+    if (builtin.os.tag == .linux) return statxId(std.os.linux.AT.FDCWD, &z, std.os.linux.AT.SYMLINK_NOFOLLOW);
+    var st: std.c.Stat = undefined;
+    if (std.c.fstatat(std.c.AT.FDCWD, &z, &st, std.c.AT.SYMLINK_NOFOLLOW) != 0) return null;
+    return .{ .dev = @as(u64, @bitCast(@as(i64, st.dev))), .ino = st.ino };
+}
+
+/// What `h` has open.
+pub fn handleId(h: Io.File.Handle) ?FileId {
+    if (is_windows) {
+        const w = std.os.windows;
+        // FILE_ID_INFORMATION
+        var info: extern struct { volume: u64, id: [16]u8 } = undefined;
+        var iosb: w.IO_STATUS_BLOCK = undefined;
+        if (w.ntdll.NtQueryInformationFile(h, &iosb, &info, @sizeOf(@TypeOf(info)), .Id) != .SUCCESS) return null;
+        return .{ .dev = info.volume, .ino = std.mem.readInt(u128, &info.id, .little) };
+    }
+    if (builtin.os.tag == .linux) return statxId(h, "", std.os.linux.AT.EMPTY_PATH);
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(h, &st) != 0) return null;
+    return .{ .dev = @as(u64, @bitCast(@as(i64, st.dev))), .ino = st.ino };
+}
+
+fn statxId(dirfd: i32, path: [*:0]const u8, flags: u32) ?FileId {
+    const linux = std.os.linux;
+    var sx: linux.Statx = undefined;
+    if (linux.errno(linux.statx(dirfd, path, flags, .{ .INO = true }, &sx)) != .SUCCESS) return null;
+    return .{ .dev = (@as(u64, sx.dev_major) << 32) | sx.dev_minor, .ino = sx.ino };
+}
+
 /// The longest hand-over file: keygate's longest request.
 pub const max_handover = 1 << 20;
 
@@ -143,20 +225,26 @@ pub fn prepare(gpa: Allocator, a: Allocator, io: Io, handover_dir: []const u8, i
     const fa = fba.allocator();
 
     const name = try std.fmt.allocPrint(a, "{s}.json", .{id});
-    const path = try std.fs.path.join(a, &.{ handover_dir, name });
     var raw: ?[]u8 = null;
-    const cwd = Io.Dir.cwd();
+    // the folder: a plain one, opened; the file is read and deleted through it
+    var folder = switch (openFolder(io, handover_dir)) {
+        .missing => null,
+        .open => |d| d,
+        .refused => |why| return .{ .bad = try std.fmt.allocPrint(a, "the hand-over folder {s} {s}; nothing in it was read", .{ handover_dir, why }) },
+    };
+    defer if (folder) |*d| d.close(io);
     // the name itself, not what it may point to: a link or a pipe is refused
     // before it is opened (opening a pipe would wait for a writer)
-    const named: ?Io.File.Stat = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+    const named: ?Io.File.Stat = if (folder) |d| d.statFile(io, name, .{ .follow_symlinks = false }) catch |e| switch (e) {
         error.FileNotFound => null,
         else => return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be checked ({s})", .{ id, @errorName(e) }) },
-    };
+    } else null;
     if (named) |ls| {
-        defer cwd.deleteFile(io, path) catch {};
+        const d = folder.?;
+        defer d.deleteFile(io, name) catch {};
         if (ls.kind != .file) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} isn't a plain file (a link, a pipe or a folder); it was deleted", .{id}) };
         if (!is_windows and ls.permissions.toMode() & 0o077 != 0) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} could be read by other users (it must be mode 0600); it was deleted, hand the cookies over again", .{id}) };
-        const file = cwd.openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false }) catch |e|
+        const file = d.openFile(io, name, .{ .follow_symlinks = false, .allow_directory = false }) catch |e|
             return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be opened ({s}); it was deleted", .{ id, @errorName(e) }) };
         defer file.close(io);
         // the file opened is the one checked, not one put in its place since
@@ -231,9 +319,12 @@ const Watch = struct {
     io: Io,
     id: std.process.Child.Id,
     limit_ms: u64,
+    grace_ms: u64 = end_grace_ms,
     lock: Io.Mutex = .init,
     done: bool = false,
     ended: bool = false,
+    /// Killed: it didn't end in grace_ms of being told to.
+    killed: bool = false,
 
     fn run(w: *Watch) void {
         var waited: u64 = 0;
@@ -246,11 +337,36 @@ const Watch = struct {
             w.io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch {};
             waited += step;
         }
+        {
+            w.lock.lockUncancelable(w.io);
+            defer w.lock.unlock(w.io);
+            if (w.done) return;
+            w.ended = true;
+            if (is_windows) {
+                // its browser is in a job that ends with it
+                endProcess(w.id, .kill);
+                w.killed = true;
+                return;
+            }
+            endProcess(w.id, .ask);
+        }
+        // its window closed, its profile removed, its outcome logged: then
+        // it exits, and its answer's pipe ends (done)
+        var graced: u64 = 0;
+        while (graced < w.grace_ms) {
+            w.lock.lockUncancelable(w.io);
+            const done = w.done;
+            w.lock.unlock(w.io);
+            if (done) return;
+            const step = @min(100, w.grace_ms - graced);
+            w.io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch {};
+            graced += step;
+        }
         w.lock.lockUncancelable(w.io);
         defer w.lock.unlock(w.io);
         if (w.done) return;
-        w.ended = true;
-        endProcess(w.id);
+        w.killed = true;
+        endProcess(w.id, .kill);
     }
 
     /// The answer is in (or the pipe ended): no ending after this.
@@ -262,12 +378,17 @@ const Watch = struct {
     }
 };
 
-fn endProcess(id: std.process.Child.Id) void {
+/// `ask`: SIGTERM to keygate's group (keygate leads one of its own); a
+/// keygate with a window open then ends the browser's group (a group of
+/// its own, which no signal to keygate's reaches) and closes the window.
+/// `kill`: SIGKILL to keygate's group, which ends keygate only; Windows:
+/// keygate ended, and with it the job its browser runs in.
+fn endProcess(id: std.process.Child.Id, how: enum { ask, kill }) void {
     if (is_windows) {
         _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(@as(u32, 1)));
     } else {
-        // its group (keygate leads one of its own): the browser it started too
-        std.posix.kill(-id, .KILL) catch std.posix.kill(id, .KILL) catch {};
+        const sig: std.posix.SIG = if (how == .ask) .TERM else .KILL;
+        std.posix.kill(-id, sig) catch std.posix.kill(id, sig) catch {};
     }
 }
 
@@ -276,7 +397,7 @@ fn endProcess(id: std.process.Child.Id) void {
 /// `limit_ms` without an answer keygate is ended and the outcome is
 /// unknown.
 pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const u8, secrets: []const []const u8, limit_ms: u64) !Outcome {
-    var watch: Watch = .{ .io = io, .id = child.id.?, .limit_ms = limit_ms };
+    var watch: Watch = .{ .io = io, .id = child.id.?, .limit_ms = limit_ms, .grace_ms = if (builtin.is_test) test_grace_ms orelse end_grace_ms else end_grace_ms };
     const spawned: std.Thread.SpawnError!std.Thread = if (builtin.is_test and test_no_watch_thread)
         error.SystemResources
     else
@@ -288,7 +409,7 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
             in.close(io);
             child.stdin = null;
         }
-        endProcess(child.id.?);
+        endProcess(child.id.?, .kill);
         _ = child.wait(io) catch {};
         return .{ .refused = try std.fmt.allocPrint(a, "spendmcp couldn't start the watch that ends keygate after {d} minutes ({s}); no window was opened", .{ limit_ms / 60_000, @errorName(e) }) };
     };
@@ -319,15 +440,46 @@ pub fn finish(io: Io, a: Allocator, child: *std.process.Child, request: []const 
     }
     ended = true;
     if (watch.finished()) {
-        _ = child.wait(io) catch {};
-        return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it", .{limit_ms / 60_000}) };
+        const term = child.wait(io) catch null;
+        // the window it closed when told to end is still the window's
+        // outcome unknown: it may have been paid in. Told to end, keygate
+        // closes its window and then ends by the same SIGTERM; one killed
+        // after the grace may have left its window open
+        const closed_first = !watch.killed and term != null and endedBy(term.?, .TERM);
+        return .{ .unknown = try std.fmt.allocPrint(a, "keygate gave no answer in {d} minutes; spendmcp ended it{s}", .{ limit_ms / 60_000, if (closed_first) ", and it closed its window first" else "" }) };
     }
     const term = child.wait(io) catch |e| return .{ .unknown = try std.fmt.allocPrint(a, "keygate's end couldn't be read ({s})", .{@errorName(e)}) };
-    const code: ?u8 = switch (term) {
-        .exited => |c| c,
-        else => null,
+    return switch (term) {
+        .exited => |c| parseAnswer(a, buf[0..n], c, secrets),
+        // ended by a signal not from spendmcp (kill, a logout): whatever
+        // it answered, a window it had open may have been paid in (keygate
+        // told to end closes its window, logs the outcome, then ends by the
+        // signal with no answer)
+        else => .{ .unknown = try std.fmt.allocPrint(a, "keygate was ended by {s}, not by spendmcp; a window it had open may have been paid in", .{endName(term)}) },
     };
-    return parseAnswer(a, buf[0..n], code, secrets);
+}
+
+fn endedBy(term: std.process.Child.Term, sig: std.posix.SIG) bool {
+    return switch (term) {
+        .signal => |s| s == sig,
+        else => false,
+    };
+}
+
+/// How keygate ended when it didn't exit by itself.
+fn endName(term: std.process.Child.Term) []const u8 {
+    if (is_windows) return "the system";
+    return switch (term) {
+        .signal => |s| switch (s) {
+            .TERM => "SIGTERM",
+            .INT => "SIGINT",
+            .HUP => "SIGHUP",
+            .KILL => "SIGKILL",
+            else => "a signal",
+        },
+        .stopped => "being stopped",
+        else => "the system",
+    };
 }
 
 // ---- processes ----
@@ -553,6 +705,36 @@ test "audit_without_the_watch_keygate_gets_no_request_and_no_window_opens" {
     try t.expect(std.mem.indexOf(u8, seen, "card") == null);
 }
 
+test "audit_a_folder_is_known_by_its_device_and_its_number_by_name_and_once_opened" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "one");
+    try tmp.dir.createDirPath(t.io, "two");
+    const base = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const one = try std.fs.path.join(a, &.{ base, "one" });
+    const two = try std.fs.path.join(a, &.{ base, "two" });
+    const by_name = pathId(t.io, one).?;
+    var d = try Io.Dir.cwd().openDir(t.io, one, .{});
+    defer d.close(t.io);
+    try t.expect(std.meta.eql(by_name, handleId(d.handle).?));
+    // another folder on the same file system: the same device, another number
+    const other = pathId(t.io, two).?;
+    try t.expectEqual(by_name.dev, other.dev);
+    try t.expect(by_name.ino != other.ino);
+    // another file system: another device (Linux: /proc)
+    if (builtin.os.tag == .linux) try t.expect(pathId(t.io, "/proc").?.dev != by_name.dev);
+    // a link is itself, not what it points to
+    if (!is_windows) {
+        try tmp.dir.symLink(t.io, "one", "link", .{});
+        const link = try std.fs.path.join(a, &.{ base, "link" });
+        try t.expect(!std.meta.eql(pathId(t.io, link).?, by_name));
+    }
+    try t.expect(pathId(t.io, try std.fs.path.join(a, &.{ base, "none" })) == null);
+}
+
 test "audit_keygate_that_doesnt_answer_in_time_is_ended_and_the_outcome_is_unknown" {
     const standin = @import("test_options").standin;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -566,4 +748,91 @@ test "audit_keygate_that_doesnt_answer_in_time_is_ended_and_the_outcome_is_unkno
     const took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
     try t.expect(std.mem.indexOf(u8, r.unknown, "spendmcp ended it") != null);
     try t.expect(took_ms < 20_000);
+}
+
+test "audit_keygate_past_the_time_limit_is_told_to_end_first_and_killed_only_when_it_doesnt" {
+    // Windows: keygate is ended at once (its browser's job ends with it)
+    if (is_windows) return error.SkipZigTest;
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const mark = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "termed" });
+    test_grace_ms = 3000;
+    defer test_grace_ms = null;
+
+    // one that closes its window when told to, then ends by the signal (as
+    // keygate does): it gets the time to, and it is seen to have closed it
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("STANDIN_KEYGATE_MS", "60000");
+    try env.put("STANDIN_KEYGATE_ON_TERM", "close");
+    try env.put("STANDIN_KEYGATE_TERM_FILE", mark);
+    var child = try start(t.io, standin, &env);
+    var t0 = Io.Clock.awake.now(t.io);
+    var r = try finish(t.io, a, &child, "{}", &.{}, 300);
+    var took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    // its closing doesn't make the outcome known: it may have been paid in
+    try t.expect(r == .unknown);
+    try t.expectEqualStrings("keygate gave no answer in 0 minutes; spendmcp ended it, and it closed its window first", r.unknown);
+    try t.expectEqualStrings("closed", try tmp.dir.readFileAlloc(t.io, "termed", a, .limited(16)));
+    try t.expect(took_ms < 3000);
+
+    // one that doesn't end when told to: killed after the grace
+    env.put("STANDIN_KEYGATE_ON_TERM", "ignore") catch unreachable;
+    child = try start(t.io, standin, &env);
+    t0 = Io.Clock.awake.now(t.io);
+    r = try finish(t.io, a, &child, "{}", &.{}, 300);
+    took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+    try t.expectEqualStrings("keygate gave no answer in 0 minutes; spendmcp ended it", r.unknown);
+    try t.expect(took_ms >= 3300 and took_ms < 20_000);
+}
+
+test "audit_keygate_ended_by_a_signal_not_from_spendmcp_is_unknown_whatever_it_answered" {
+    // Windows: no signals; a keygate ended there exits 1 with no answer
+    if (is_windows) return error.SkipZigTest;
+    const standin = @import("test_options").standin;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const mark = try std.fs.path.join(a, &.{ base, "termed" });
+    const seen = try std.fs.path.join(a, &.{ base, "stdin.txt" });
+    const Other = struct {
+        /// Someone other than spendmcp (kill, a logout) ends keygate once
+        /// it has its request, well before spendmcp's limit.
+        fn end(io: Io, pid: std.posix.pid_t, ready: []const u8) void {
+            var waited: u32 = 0;
+            while (waited < 5000) : (waited += 10) {
+                if (Io.Dir.cwd().statFile(io, ready, .{})) |_| break else |_| {}
+                io.sleep(.fromMilliseconds(10), .awake) catch {};
+            }
+            std.posix.kill(pid, .TERM) catch {};
+        }
+    };
+    // it closes its window and ends by the signal; and one that answers
+    // closed first: the outcome is unknown either way (Pay may have been
+    // pressed in the window)
+    for ([_][]const u8{ "close", "answer" }) |mode| {
+        tmp.dir.deleteFile(t.io, "termed") catch {};
+        tmp.dir.deleteFile(t.io, "stdin.txt") catch {};
+        var env: std.process.Environ.Map = .init(a);
+        try env.put("STANDIN_KEYGATE_MS", "60000");
+        try env.put("STANDIN_KEYGATE_ON_TERM", mode);
+        try env.put("STANDIN_KEYGATE_TERM_FILE", mark);
+        try env.put("STANDIN_KEYGATE_STDIN", seen);
+        var child = try start(t.io, standin, &env);
+        const th = try std.Thread.spawn(.{}, Other.end, .{ t.io, child.id.?, seen });
+        const t0 = Io.Clock.awake.now(t.io);
+        const r = try finish(t.io, a, &child, "{}", &.{}, 60 * 60_000);
+        th.join();
+        const took_ms = @divFloor(t0.durationTo(Io.Clock.awake.now(t.io)).nanoseconds, std.time.ns_per_ms);
+        try t.expect(r == .unknown);
+        try t.expectEqualStrings("keygate was ended by SIGTERM, not by spendmcp; a window it had open may have been paid in", r.unknown);
+        try t.expectEqualStrings("closed", try tmp.dir.readFileAlloc(t.io, "termed", a, .limited(16)));
+        try t.expect(took_ms < 10_000);
+    }
 }

@@ -310,7 +310,11 @@ pub const Web = struct {
         // a public suffix's or a one-label name's cookies are every site's
         // under it
         if (!spend_mod.handOverDomain(domain)) return fail(a, "not handed over: {s} is a name many sites sit under (a public suffix, or one label), not one shop's", .{domain});
-        const all = try w.s.?.call(a, "Network.getAllCookies", "{}");
+        // every cookie of the session: read into memory zeroed once done
+        var zero: spend_mod.ZeroOnFree = .{ .child = w.gpa };
+        var scratch: std.heap.ArenaAllocator = .init(zero.allocator());
+        defer scratch.deinit();
+        const all = try w.s.?.callWiped(scratch.allocator(), "Network.getAllCookies", "{}");
         var kept = try spend_mod.cookiesFor(w.gpa, all, domain);
         defer kept.wipe(w.gpa);
         if (kept.n == 0) return .{ .text = try std.fmt.allocPrint(a, "no cookies for {s} in this session: nothing handed over", .{domain}) };

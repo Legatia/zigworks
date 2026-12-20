@@ -180,11 +180,13 @@
   any name below it, and its passkeys are kept only for the site or a name
   below it; a site needs a dot (except `localhost`), but harness doesn't
   know the public suffix list, so set the site no wider than needed.
-- **A cart's hand-over knows a short list of public suffixes.** `web`
-  `hand_over` refuses a request's domain that is one label or one of
-  keygate's 56 or so public suffixes (`co.uk`, `github.io`); others
-  (`com.tw`, `net.br`, `s3.amazonaws.com`) pass, and the cookies on
-  that name would be handed over
+- **A cart's hand-over knows part of the public suffix list.** `web`
+  `hand_over` refuses a request's domain that is one label, one of
+  keygate's 56 or so public suffixes (`co.uk`, `github.io`), about a
+  hundred more platforms (`webflow.io`, `s3.amazonaws.com`), or a
+  country's usual second level (`com.tw`, `net.br`, `co.at`); others
+  (`ac.gov.br`, a platform not listed) pass, and the cookies on that
+  name would be handed over
   ([Purchases](mcp-and-connectors.md#purchases-spendmcp)).
 
 Not in 0.5.0: email, Slack and voice as conversations
