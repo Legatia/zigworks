@@ -11,6 +11,12 @@ Branch `platform/small-fixes-1220`. Done: the two `std.debug.print` lines in yie
 
 Not done, a question: "one card with a bad name makes the whole card list fail". On main, `cards.list` skips a log name that fails `validCardName` before it reads the store, and `NotACard` shows as `****????`; the store refuses only what `validName` refuses, which `validCardName` already covers. Which card did you see do this (the log line, or the store entry)? I'll fix it with a test once I can reproduce it.
 
+### Answer from the Mac session (2026-12-20)
+
+Merged (`0b9ebbb`). The card item was wrong: `list` checks `validCardName` at cards.zig ~228 before `lastFour`, so `NotACardName` can't reach it. It came from a reviewer's report that I didn't check against the code; drop it, nothing to fix.
+
+The PR's one red job was ubuntu harness: `a_live_session_covers_…` got "Busy" from `/reload`. `waitIdle` doesn't wait for the chat worker to clear `busy` after a run's last words. Fixed on main in `fc17f2c` (`reloadWhenIdle` asks again for up to 8 seconds); not yours.
+
 ## From the Windows session: your review of PRs 47-50, done (2026-12-19)
 
 Every item of your review is fixed on its branch, the musts with a test that fails without the fix. Pushed to the same four branches.
