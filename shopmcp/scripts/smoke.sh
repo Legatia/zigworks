@@ -214,6 +214,62 @@ PY
 check "serve: a 180 KB answer into a slow pipe arrives whole" '{ "$B" serve <"$T/big.jsonl" 2>"$T/err"; echo $? >"$T/rc"; } | { sleep 1; cat >"$T/big.out"; } && [ "$(cat "$T/rc")" = 0 ] && [ "$(wc -c <"$T/big.out" | tr -d " ")" -gt 180000 ]'
 check "call: a 180 KB answer into a slow pipe arrives whole" '{ "$B" call guide_show "{\"name\":\"big\"}" 2>"$T/err"; echo $? >"$T/rc"; } | { sleep 1; cat >"$T/big.out"; } && [ "$(cat "$T/rc")" = 0 ] && [ "$(wc -c <"$T/big.out" | tr -d " ")" -gt 180000 ]'
 
+# requests through an asynchronous standard input (an overlapped pipe on
+# Windows, as some shells and hosts give), written slowly: a read that has
+# to wait must not crash either. Elsewhere a plain pipe.
+cat >"$T/async_stdin.py" <<'PY'
+import os, subprocess, sys, threading, time
+src, slow, prog = sys.argv[1], sys.argv[2] == "slow", sys.argv[3:]
+data = open(src, "rb").read()
+def chunks():
+    for i in range(0, len(data), 4096):
+        yield data[i:i + 4096]
+        time.sleep(0.005)
+if os.name != "nt":
+    p = subprocess.Popen(prog, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def feed():
+        for c in chunks():
+            p.stdin.write(c); p.stdin.flush()
+        p.stdin.close()
+else:
+    import _winapi, msvcrt
+    name = r"\\.\pipe\shopmcp-smoke-%d" % os.getpid()
+    # PIPE_ACCESS_OUTBOUND, overlapped; the child's end overlapped too
+    server = _winapi.CreateNamedPipe(name, 0x2 | _winapi.FILE_FLAG_OVERLAPPED, 0, 1, 65536, 65536, 0, _winapi.NULL)
+    client = _winapi.CreateFile(name, _winapi.GENERIC_READ, 0, _winapi.NULL, _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, _winapi.NULL)
+    try:
+        _winapi.ConnectNamedPipe(server, overlapped=True).GetOverlappedResult(True)
+    except OSError:
+        pass
+    fd = msvcrt.open_osfhandle(client, os.O_RDONLY)
+    p = subprocess.Popen(prog, stdin=fd, stdout=subprocess.PIPE)
+    os.close(fd)
+    def feed():
+        try:
+            for c in chunks():
+                o, _ = _winapi.WriteFile(server, c, overlapped=True)
+                o.GetOverlappedResult(True)
+        except OSError:
+            pass
+        finally:
+            _winapi.CloseHandle(server)
+threading.Thread(target=feed, daemon=True).start()
+if slow:
+    time.sleep(1)
+out = p.stdout.read()
+p.wait()
+print(p.returncode, len(out), out.count(b"\n"))
+PY
+python3 - "$T/big2.jsonl" <<'PY'
+import json, sys
+steps = [{"id": "s%d" % i, "title": "step %d" % i, "do": "d" * 2000, "why": "w" * 1000, "source": "own suggestion", "check": {"kind": "command", "command": "ls", "expect": "ok"}} for i in range(60)]
+save = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "guide_save", "arguments": {"name": "big2", "title": "big", "steps": steps}}}
+show = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "guide_show", "arguments": {"name": "big2"}}}
+open(sys.argv[1], "w").write(json.dumps(save) + "\n" + json.dumps(show) + "\n")
+PY
+check "serve: 190 KB of requests through an asynchronous stdin, written slowly, are both answered" 'python3 "$T/async_stdin.py" "$T/big2.jsonl" fast "$B" serve >"$T/as.out" 2>"$T/as.err" && tr -d "\r" <"$T/as.out" >"$T/as.txt" && read rc bytes lines <"$T/as.txt" && [ "$rc" = 0 ] && [ "$lines" = 2 ] && [ "$bytes" -gt 180000 ]'
+check "serve: the same with a reader that starts late" 'python3 "$T/async_stdin.py" "$T/big2.jsonl" slow "$B" serve >"$T/as.out" 2>"$T/as.err" && tr -d "\r" <"$T/as.out" >"$T/as.txt" && read rc bytes lines <"$T/as.txt" && [ "$rc" = 0 ] && [ "$lines" = 2 ] && [ "$bytes" -gt 180000 ]'
+
 if [ $fail = 0 ]; then echo "smoke: all ok ($n checks and the mcp ones)"; else
 	echo "smoke: FAILED"
 	exit 1

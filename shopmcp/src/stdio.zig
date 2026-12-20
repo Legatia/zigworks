@@ -13,6 +13,14 @@ pub fn stdout() Io.File {
     return f;
 }
 
+/// Standard input, the same way: a read from an asynchronous pipe that has
+/// to wait would otherwise panic just as a write does.
+pub fn stdin() Io.File {
+    var f = Io.File.stdin();
+    if (builtin.os.tag == .windows and isAsync(f.handle)) f.flags.nonblocking = true;
+    return f;
+}
+
 /// Whether a Windows handle is open for asynchronous I/O (neither of the
 /// synchronous modes). False when that can't be read.
 fn isAsync(h: std.os.windows.HANDLE) bool {
