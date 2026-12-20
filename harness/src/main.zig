@@ -4748,6 +4748,7 @@ test {
     _ = @import("agent.zig");
     _ = @import("feeds.zig");
     _ = @import("brief.zig");
+    _ = @import("research.zig");
     _ = @import("telegram.zig");
     _ = @import("whatsapp.zig");
     _ = @import("imessage.zig");
