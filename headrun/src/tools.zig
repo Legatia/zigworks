@@ -388,7 +388,7 @@ pub const Scripted = struct {
 const t = std.testing;
 
 /// The first of python3 and python that runs (Windows has the second).
-fn pythonName() ![]const u8 {
+pub fn pythonName() ![]const u8 {
     for ([_][]const u8{ "python3", "python" }) |name| {
         var child = std.process.spawn(t.io, .{ .argv = &.{ name, "-I", "-c", "pass" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch continue;
         _ = child.wait(t.io) catch continue;

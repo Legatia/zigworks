@@ -260,8 +260,10 @@ const Live = struct {
     terminal: ?*tools.Mcp = null,
     ctx: Ctx,
     target: config.Target,
+    /// The environment the target's servers start with (`serverEnv`).
+    server_env: *const std.process.Environ.Map,
 
-    fn init(l: *Live, ctx: Ctx, env_map: *const std.process.Environ.Map, db: *store.Store, setup: Setup) void {
+    fn init(l: *Live, ctx: Ctx, env_map: *const std.process.Environ.Map, server_env: *const std.process.Environ.Map, db: *store.Store, setup: Setup) void {
         l.* = .{
             .env = .{
                 .io = ctx.io,
@@ -272,14 +274,23 @@ const Live = struct {
                 .servers = .{},
                 .desk = setup.target.desk,
                 .revive = .{ .ctx = l, .func = reviveImpl },
+                .planner_max_tokens = setup.cfg.planner.max_tokens,
+                .executor_max_tokens = setup.cfg.executor.max_tokens,
+                .model_message = .{ .ctx = l, .func = modelMessageImpl },
             },
             .planner = model.Http.init(ctx.io, ctx.gpa, setup.cfg.planner, env_map, runner.onRequest, &l.env),
             .executor = model.Http.init(ctx.io, ctx.gpa, setup.cfg.executor, env_map, runner.onRequest, &l.env),
             .ctx = ctx,
             .target = setup.target,
+            .server_env = server_env,
         };
         l.env.planner = l.planner.client();
         l.env.executor = l.executor.client();
+    }
+
+    fn modelMessageImpl(ctx: *anyopaque) ?[]const u8 {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        return l.modelMessage();
     }
 
     /// A server that got no answer once (a broken pipe, a timeout) or whose
@@ -295,7 +306,7 @@ const Live = struct {
         m.server().close();
         slot.* = null;
         const cmd = (if (desktop) l.target.desktop else l.target.terminal) orelse return .failed;
-        const fresh = tools.startMcp(l.ctx.io, l.ctx.gpa, cmd, l.ctx.env_map) catch {
+        const fresh = tools.startMcp(l.ctx.io, l.ctx.gpa, cmd, l.server_env) catch {
             if (desktop) env.servers.desktop = null else env.servers.terminal = null;
             return .failed;
         };
@@ -307,11 +318,11 @@ const Live = struct {
     /// Starts the target's servers; the name of one that did not start, or null.
     fn startServers(l: *Live, ctx: Ctx, setup: Setup) ?[]const u8 {
         if (setup.target.desktop) |cmd| {
-            l.desktop = tools.startMcp(ctx.io, ctx.gpa, cmd, ctx.env_map) catch return "desktop";
+            l.desktop = tools.startMcp(ctx.io, ctx.gpa, cmd, l.server_env) catch return "desktop";
             l.env.servers.desktop = l.desktop.?.server();
         }
         if (setup.target.terminal) |cmd| {
-            l.terminal = tools.startMcp(ctx.io, ctx.gpa, cmd, ctx.env_map) catch return "terminal";
+            l.terminal = tools.startMcp(ctx.io, ctx.gpa, cmd, l.server_env) catch return "terminal";
             l.env.servers.terminal = l.terminal.?.server();
         }
         return null;
@@ -332,10 +343,28 @@ const Live = struct {
     }
 };
 
-/// Starts a runner's clients; on failure prints why and gives the exit code.
+/// Our environment without the variables that hold the model keys: what
+/// the target's servers get (headterm hands its environment on to the
+/// programs it runs, where a terminal step could read it).
+fn serverEnv(a: std.mem.Allocator, env_map: *const std.process.Environ.Map, cfg: config.Config) !std.process.Environ.Map {
+    var m = try env_map.clone(a);
+    _ = m.swapRemove(cfg.planner.key_env);
+    _ = m.swapRemove(cfg.executor.key_env);
+    return m;
+}
+
+/// Starts a runner's clients; on failure prints why and gives the exit
+/// code. A model key that is not set (or empty) is refused before anything
+/// starts or is written.
 fn startLive(ctx: Ctx, l: *Live, db: *store.Store, setup: Setup, w: *Io.Writer) !?u8 {
     const env_map = ctx.env_map orelse return try refused(w, "no environment to read model keys from");
-    l.init(ctx, env_map, db, setup);
+    for ([_][]const u8{ setup.cfg.planner.key_env, setup.cfg.executor.key_env }) |k| {
+        const v = env_map.get(k) orelse "";
+        if (v.len == 0) return try refused(w, try std.fmt.allocPrint(ctx.arena, "the model key variable {s} is not set or is empty", .{k}));
+    }
+    const server_env = try ctx.arena.create(std.process.Environ.Map);
+    server_env.* = try serverEnv(ctx.arena, env_map, setup.cfg);
+    l.init(ctx, env_map, server_env, db, setup);
     if (l.startServers(ctx, setup)) |which| {
         l.close();
         try out(w, .{ .@"error" = try std.fmt.allocPrint(ctx.arena, "the target's {s} server did not start", .{which}) });
@@ -371,11 +400,14 @@ fn openRequest(a: std.mem.Allocator, t: *const store.Task) ?OpenRequest {
     return null;
 }
 
-/// Where a runner left the task: exit 3 when it failed, else 0.
+/// Where a runner left the task: exit 3 when it failed, else 0. The
+/// provider's words come along when a model error failed it, or when the
+/// model did not answer and it paused.
 fn report(ctx: Ctx, w: *Io.Writer, t: *const store.Task, live: *const Live) !u8 {
     const result: ?jv.Value = if (t.result_json) |r| jv.parse(ctx.arena, r) else null;
     const failed = t.state == .failed;
-    const msg: ?[]const u8 = if (failed and t.failure != null and std.mem.startsWith(u8, t.failure.?, "model_error")) live.modelMessage() else null;
+    const model_failed = failed and t.failure != null and std.mem.startsWith(u8, t.failure.?, "model_error");
+    const msg: ?[]const u8 = if (model_failed or t.state == .paused) live.modelMessage() else null;
     try out(w, .{
         .id = t.id,
         .state = @tagName(t.state),
@@ -955,4 +987,136 @@ test "an_error_that_escapes_dispatch_is_one_json_object_with_exit_3" {
     const code = entry(ctx, &.{"list"}, &aw.writer);
     try std.testing.expectEqual(exit_failed, code);
     try expectJson("{\"error\":\"OutOfMemory\"}", aw.written());
+}
+
+fn runEnv(home: []const u8, env_map: *const std.process.Environ.Map, args: []const []const u8, code: *u8) ![]u8 {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    errdefer aw.deinit();
+    const ctx: Ctx = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = arena.allocator(), .home = home, .env_map = env_map };
+    code.* = try dispatch(ctx, args, &aw.writer);
+    return aw.toOwnedSlice();
+}
+
+test "the_servers_get_our_environment_without_the_model_keys" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/bin");
+    try env.put("PLANNER_KEY", "p-secret");
+    try env.put("EXECUTOR_KEY", "e-secret");
+    const cfg = config.parse(a,
+        \\[model planner]
+        \\api = anthropic
+        \\url = http://127.0.0.1:9
+        \\model = m
+        \\key_env = PLANNER_KEY
+        \\
+        \\[model executor]
+        \\api = openai
+        \\url = http://127.0.0.1:9
+        \\model = m
+        \\key_env = EXECUTOR_KEY
+        \\
+        \\[target lab]
+        \\desktop = x
+        \\desk = lab
+        \\
+    ).ok;
+    const child = try serverEnv(a, &env, cfg);
+    try std.testing.expect(child.get("PLANNER_KEY") == null);
+    try std.testing.expect(child.get("EXECUTOR_KEY") == null);
+    try std.testing.expectEqualStrings("/bin", child.get("PATH").?);
+    // ours is left as it was: the models read their keys from it
+    try std.testing.expectEqualStrings("p-secret", env.get("PLANNER_KEY").?);
+}
+
+test "a_started_or_restarted_desk_cannot_see_the_key_and_max_tokens_reach_the_clients" {
+    var h: Home = undefined;
+    try h.init();
+    defer h.deinit();
+    const a = h.arena.allocator();
+    const py = try tools.pythonName();
+    const ini = try std.fmt.allocPrint(a,
+        \\[model planner]
+        \\api = anthropic
+        \\url = http://127.0.0.1:9
+        \\model = m
+        \\key_env = HEADRUN_TEST_KEY
+        \\max_tokens = 777
+        \\
+        \\[model executor]
+        \\api = anthropic
+        \\url = http://127.0.0.1:9
+        \\model = m
+        \\key_env = HEADRUN_TEST_EXEC_KEY
+        \\max_tokens = 555
+        \\
+        \\[target lab]
+        \\desktop = {s} -I "{s}"
+        \\desk = lab
+        \\
+    , .{ py, @import("test_options").standin_desk });
+    try writeHome(&h, "headrun.ini", ini);
+    var env = try std.testing.environ.createMap(a);
+    try env.put("HEADRUN_TEST_KEY", "k-planner");
+    try env.put("HEADRUN_TEST_EXEC_KEY", "k-executor");
+    try env.put("STANDIN_DESK_REPORT_ENV", "HEADRUN_TEST_KEY");
+    const ctx: Ctx = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = a, .home = h.path, .env_map = &env };
+    const setup = (try loadSetup(ctx, "lab")).ok;
+    var db = ctx.db();
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var live: Live = undefined;
+    try std.testing.expect((try startLive(ctx, &live, &db, setup, &aw.writer)) == null);
+    defer live.close();
+    try std.testing.expectEqual(@as(u32, 777), live.env.planner_max_tokens);
+    try std.testing.expectEqual(@as(u32, 555), live.env.executor_max_tokens);
+    const first = try live.env.servers.desktop.?.call(a, "desk_look", "{}", 5000);
+    try std.testing.expect(std.mem.indexOf(u8, first.text, "env HEADRUN_TEST_KEY: absent") != null);
+    // the server died: it is started again, from the same environment
+    live.desktop.?.dead = true;
+    try std.testing.expectEqual(runner.Revived.restarted, Live.reviveImpl(&live, &live.env, "desktop"));
+    const again = try live.env.servers.desktop.?.call(a, "desk_look", "{}", 5000);
+    try std.testing.expect(std.mem.indexOf(u8, again.text, "env HEADRUN_TEST_KEY: absent") != null);
+}
+
+test "run_and_resume_refuse_with_exit_2_when_a_model_key_is_unset_or_empty" {
+    var h: Home = undefined;
+    try h.init();
+    defer h.deinit();
+    const a = h.arena.allocator();
+    const s = h.db();
+    try writeHome(&h, "headrun.ini", test_ini);
+    var unset: std.process.Environ.Map = .init(a);
+    try unset.put("PATH", "/bin");
+    var empty: std.process.Environ.Map = .init(a);
+    try empty.put("HEADRUN_TEST_KEY", "");
+    for ([_]*std.process.Environ.Map{ &unset, &empty }) |env| {
+        var code: u8 = 99;
+        const o = try runEnv(h.path, env, &.{ "run", "--target", "lab", "--id", "k1", "--", "do it" }, &code);
+        defer std.testing.allocator.free(o);
+        try std.testing.expectEqual(exit_refused, code);
+        try std.testing.expect(std.mem.indexOf(u8, o, "HEADRUN_TEST_KEY") != null);
+    }
+    try std.testing.expectEqual(@as(usize, 0), (try s.list(a)).len);
+    // a paused task made under this configuration: untouched
+    var t: store.Task = .{ .id = "t1", .request = "r", .target = "lab", .state = .planning };
+    const cfg = config.parse(a, test_ini).ok;
+    t.config_sha = try config.configSha(a, cfg, config.target(cfg, "lab").?);
+    try s.create(a, &t);
+    t.state = .paused;
+    try s.save(a, &t);
+    const rev = (try s.load(a, "t1")).revision;
+    for ([_]*std.process.Environ.Map{ &unset, &empty }) |env| {
+        var code: u8 = 99;
+        const o = try runEnv(h.path, env, &.{ "resume", "t1" }, &code);
+        defer std.testing.allocator.free(o);
+        try std.testing.expectEqual(exit_refused, code);
+    }
+    const after = try s.load(a, "t1");
+    try std.testing.expectEqual(store.State.paused, after.state);
+    try std.testing.expectEqual(rev, after.revision);
 }

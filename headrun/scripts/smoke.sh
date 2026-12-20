@@ -56,6 +56,8 @@ fi
 
 KEY=test-key-not-real
 export HR_TEST_KEY=$KEY
+# every desk_look says whether the desk's environment holds the key's variable
+export STANDIN_DESK_REPORT_ENV=HR_TEST_KEY
 ALL=$T/all-output.txt
 : >"$ALL"
 
@@ -84,6 +86,7 @@ jf() { printf '%s' "$1" | "$PY" -I "$T/jf.py" "$2" | tr -d '\r'; }
 #   call:NAME:JSON        a tool call (ids c1, c2, ... by position)
 #   finish:OBS            finish_step, citing OBS
 #   verdict:OBS           the assessor's verdict, citing OBS for r1
+#   busy                  a 503 with Retry-After: 0
 cat >"$T/gen.py" <<'EOF'
 import json, sys
 api, out, items = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -122,6 +125,9 @@ for i, it in enumerate(items, 1):
         r = text(json.dumps({"conclusion": "the file menu is open", "requirements": [
             {"id": "r1", "status": "satisfied", "reason": "seen",
              "evidence": [{"step_id": "s1", "observation_id": rest}]}]}))
+    elif kind == "busy":
+        lines.append({"api_reply": {"error": "busy"}, "status": 503, "retry_after": 0})
+        continue
     else:
         sys.exit("bad item " + it)
     lines.append({"api_reply": r})
@@ -176,6 +182,15 @@ calls() { # calls TOOL: how many times the desk was called with it
 	echo "${c:-0}"
 }
 state() { jf "$OUT" state; }
+# nowhere TEXT PATH...: every PATH exists and none holds TEXT (grep's exit 1;
+# a missing path or a grep error fails)
+nowhere() {
+	t=$1
+	shift
+	for p in "$@"; do [ -e "$p" ] || return 1; done
+	grep -rq -- "$t" "$@"
+	[ $? = 1 ]
+}
 REQ="Open the file menu"
 
 # --- the small commands ---
@@ -197,8 +212,11 @@ check "anthropic: succeeded, exit 0, the result cites obs-1" '[ $RC = 0 ] && [ "
 hr result ok-a
 check "result: the same verdict from the saved task" '[ $RC = 0 ] && [ "$(jf "$OUT" result.requirements.0.status)" = satisfied ]'
 scn ok-o openai plan call:desk_look:'{"desk":"lab"}' finish:obs-1 verdict:obs-1
+# max_tokens in the ini goes into every request (planner, executor, assessor)
+awk '{print} /^key_env/{print "max_tokens = 777"}' "$INI" >"$T/ini.new" && cp "$T/ini.new" "$INI"
 hr run --target lab --id ok-o -- "$REQ"
 check "openai: succeeded, exit 0, the result cites obs-1" '[ $RC = 0 ] && [ "$(state)" = succeeded ] && [ "$(jf "$OUT" result.requirements.0.evidence.0.observation_id)" = obs-1 ]'
+check "max_tokens = 777 in the ini: every request asks for 777" '[ "$(grep -c "\"max_tokens\":777" "$MLOG")" = 4 ] && ! grep -q "\"max_tokens\":8192" "$MLOG"'
 hr list
 check "list shows the task" '[ $RC = 0 ] && [ "$(jf "$OUT" tasks.0.id)" = ok-o ]'
 
@@ -263,6 +281,25 @@ else
 	check "resume: the interrupted task is recovered and succeeds" '[ $RC = 0 ] && [ "$(state)" = succeeded ]'
 	hr events kill --limit 100
 	check "events: interrupted is recorded" 'printf "%s" "$OUT" | grep -q interrupted'
+
+	# kill -9 of the runner while the click is in flight (the desk sleeps 5 s
+	# before it answers): resume asks what happened, and the click is not resent
+	scn killact anthropic plan call:desk_look:'{"desk":"lab"}' call:desk_click:'{"desk":"lab","frame":"F1","intent":"open the file menu"}' plan call:desk_look:'{"desk":"lab"}' finish:obs-3 verdict:obs-3
+	export STANDIN_DESK_SLOW_ON=desk_click STANDIN_DESK_SLOW_S=5
+	"$B" run --target lab --id killact --approve-tools -- "$REQ" >"$T/killact.out" 2>"$T/killact.err" &
+	RP=$!
+	echo $RP >>"$T/pids"
+	waitfor 20 '[ "$(calls desk_click)" = 1 ]'
+	kill -9 "$RP" 2>/dev/null
+	wait "$RP" 2>/dev/null
+	unset STANDIN_DESK_SLOW_ON STANDIN_DESK_SLOW_S
+	hr status killact
+	check "kill -9 during the click: the task is left running" '[ $RC = 0 ] && [ "$(state)" = running ]'
+	hr resume killact
+	check "resume: the click in flight is asked about (recovery)" '[ $RC = 0 ] && [ "$(state)" = awaiting_input ] && [ "$(jf "$OUT" open_request.kind)" = recovery ]'
+	hr respond killact --request "$(jf "$OUT" open_request.id)" --answer "the menu opened"
+	hr resume killact
+	check "answered: succeeded, and the desk got the click exactly once" '[ $RC = 0 ] && [ "$(state)" = succeeded ] && [ "$(calls desk_click)" = 1 ]'
 fi
 
 # --- 5. pause, resume, stop ---
@@ -287,7 +324,7 @@ scn typed anthropic plan call:desk_look:'{"desk":"lab"}' call:desk_type:'{"desk"
 TYPED=$HEADRUN_HOME
 hr run --target lab --id typed --approve-tools -- "$REQ"
 check "typing: succeeded, and the text reached the desk" '[ $RC = 0 ] && [ "$(state)" = succeeded ] && grep -q "$SECRET" "$DL"'
-check "the typed text is nowhere in the task folder" '! grep -rq "$SECRET" "$TYPED/tasks"'
+check "the typed text is nowhere in the task folder" 'nowhere "$SECRET" "$TYPED/tasks"'
 scn stop anthropic plan call:desk_look:'{"desk":"lab"}' call:desk_type:'{"desk":"lab","frame":"F1","intent":"type the name","text":"'$SECRET'"}'
 STOP=$HEADRUN_HOME
 hr run --target lab --id stop -- "$REQ"
@@ -296,7 +333,7 @@ hr stop stop
 check "stop: stopped" '[ $RC = 0 ] && [ "$(state)" = stopped ]'
 hr resume stop
 check "resume of a stopped task: exit 2" '[ $RC = 2 ]'
-check "stopped in the approval wait: the text is nowhere in the task folder" '! grep -rq "$SECRET" "$STOP/tasks" && ! grep -q "$SECRET" "$ALL"'
+check "stopped in the approval wait: the text is nowhere in the task folder" 'nowhere "$SECRET" "$STOP/tasks" "$ALL"'
 
 # --- 7. verify, and a changed event line ---
 HEADRUN_HOME=$OKA
@@ -307,9 +344,34 @@ sed '2s/"seq":2/"seq":2 /' "$EV" >"$T/ev.new" && cp "$T/ev.new" "$EV"
 hr verify ok-a
 check "verify after an edit of line 2: not ok, exit 3, names seq 2" '[ $RC = 3 ] && [ "$(jf "$OUT" ok)" = false ] && [ "$(jf "$OUT" bad_seq)" = 2 ]'
 
+# --- a model that is down for a while: the task pauses; no key: refused ---
+scn outage anthropic busy busy busy busy busy plan call:desk_look:'{"desk":"lab"}' finish:obs-1 verdict:obs-1
+hr run --target lab --id outage -- "$REQ"
+check "503 after every retry: the task is paused, not failed" '[ $RC = 0 ] && [ "$(state)" = paused ] && [ "$(jf "$OUT" failure)" = null ]'
+hr events outage --limit 100
+check "events: model_unavailable is recorded" 'printf "%s" "$OUT" | grep -q model_unavailable'
+hr status outage
+REV=$(jf "$OUT" revision)
+unset HR_TEST_KEY
+hr resume outage
+RESUME_RC=$RC
+hr status outage
+check "resume with the key's variable unset: exit 2, the task untouched" '[ $RESUME_RC = 2 ] && [ "$(state)" = paused ] && [ "$(jf "$OUT" revision)" = "$REV" ]'
+hr run --target lab --id nokey -- "$REQ"
+NOKEY_RC=$RC
+export HR_TEST_KEY=
+hr run --target lab --id nokey -- "$REQ"
+EMPTY_RC=$RC
+export HR_TEST_KEY=$KEY
+hr status nokey
+check "run with the key's variable unset or empty: exit 2, no task made" '[ $NOKEY_RC = 2 ] && [ $EMPTY_RC = 2 ] && [ $RC = 2 ] && [ "$(jf "$OUT" error)" = "no such task" ]'
+hr resume outage
+check "resume once the model answers: succeeded" '[ $RC = 0 ] && [ "$(state)" = succeeded ]'
+
 # --- 8. the key is nowhere ---
-check "the key is in no output" '! grep -q "$KEY" "$ALL"'
-check "the key is in no task folder or ini" '! grep -rq "$KEY" "$T"/home-*'
+check "the key is in no output" 'nowhere "$KEY" "$ALL"'
+check "the key is in no task folder or ini" 'nowhere "$KEY" "$T"/home-*'
+check "the target's servers do not get the key's variable (desk_look reports it)" 'grep -q "env HR_TEST_KEY: absent" "$T/model-unat.log" && nowhere "env HR_TEST_KEY: present" "$T"/model-*.log'
 
 if [ "$fail" = 0 ]; then
 	echo "smoke: all ok"

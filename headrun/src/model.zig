@@ -55,12 +55,14 @@ pub const Reply = struct {
     output_tokens: u64,
 };
 
-/// Http: the provider answered with an error, or no try got through (the
-/// text is in `Http.message`). BadReply: an answer that is not a model
+/// Http: the provider refused the request (an error status that is not
+/// retried, such as 400, 401 or 403) or the url is bad. Unavailable: no try
+/// got through, or every try was answered 429 or 5xx, until the retries or
+/// their time ran out. The text of both is in `Http.message`. BadReply: an answer that is not a model
 /// answer. NoKey: the variable `key_env` names is not set or empty.
 /// BudgetSpent: `on_request` refused another try. BadRequest: a message
 /// with nothing in it to send (the providers refuse empty text); never sent.
-pub const Error = error{ Http, BadReply, NoKey, OutOfMemory, BudgetSpent, BadRequest };
+pub const Error = error{ Http, Unavailable, BadReply, NoKey, OutOfMemory, BudgetSpent, BadRequest };
 
 pub const Client = struct {
     ctx: *anyopaque,
@@ -430,7 +432,8 @@ pub const Http = struct {
         return .{ .ctx = h, .vt = &vtable };
     }
 
-    /// Why the last send failed with `error.Http`, without the key.
+    /// Why the last send failed with `error.Http` or `error.Unavailable`,
+    /// without the key.
     pub fn message(h: *const Http) []const u8 {
         return h.msg_buf[0..h.msg_len];
     }
@@ -473,6 +476,7 @@ pub const Http = struct {
             switch (try h.attemptTimed(arena, uri, key, body)) {
                 .answered => |r| {
                     if (r.status >= 200 and r.status < 300) {
+                        h.msg_len = 0; // what a failed try before said no longer holds
                         return switch (h.model.api) {
                             .anthropic => parseAnthropic(arena, r.body),
                             .openai => parseOpenai(arena, r.body),
@@ -490,15 +494,15 @@ pub const Http = struct {
                     h.setMessage(arena, key, try std.fmt.allocPrint(arena, "no answer: {s}", .{why}));
                 },
             }
-            if (retries >= max_retries) return error.Http;
+            if (retries >= max_retries) return error.Unavailable;
             const waited: i64 = @intCast(@divTrunc(start.durationTo(Io.Timestamp.now(h.io, .awake)).nanoseconds, std.time.ns_per_ms));
             const wait: i64 = retry_after_ms orelse blk: {
                 const base_ms: f64 = @floatFromInt(@as(u64, h.backoff_ms) << @intCast(retries));
                 const jitter = 0.8 + 0.4 * h.prng.random().float(f64);
                 break :blk @intFromFloat(base_ms * jitter);
             };
-            if (waited + wait > window_ms) return error.Http;
-            h.io.sleep(.fromMilliseconds(wait), .awake) catch return error.Http;
+            if (waited + wait > window_ms) return error.Unavailable;
+            h.io.sleep(.fromMilliseconds(wait), .awake) catch return error.Unavailable;
             retries += 1;
         }
     }
@@ -588,13 +592,14 @@ pub const Http = struct {
 
 // ---- a client that answers from a list ----
 
-/// Answers `send`s from `replies`, in order (one more send than replies is
-/// `error.BadReply`), and records each request in `requests` (shallow
-/// copies: what they point at must outlive the checks).
+/// Answers `send`s from `replies`, in order (a send after the last reply
+/// gets `err`), and records each request in `requests` (shallow copies:
+/// what they point at must outlive the checks).
 pub const Scripted = struct {
     gpa: Allocator,
     replies: []const Reply,
     next: usize = 0,
+    err: Error = error.BadReply,
     requests: std.ArrayList(Request) = .empty,
 
     pub fn init(gpa: Allocator, replies: []const Reply) Scripted {
@@ -615,7 +620,7 @@ pub const Scripted = struct {
         _ = arena;
         const s: *Scripted = @ptrCast(@alignCast(ctx));
         try s.requests.append(s.gpa, req);
-        if (s.next >= s.replies.len) return error.BadReply;
+        if (s.next >= s.replies.len) return s.err;
         defer s.next += 1;
         return s.replies[s.next];
     }
@@ -971,7 +976,7 @@ fn line503(comptime n: usize) []const u8 {
     return repeat("{\"api_reply\":{\"error\":\"busy\"},\"status\":503}\n", n);
 }
 
-test "a_provider_that_keeps_failing_gets_five_tries_then_Http" {
+test "a_provider_that_keeps_failing_gets_five_tries_then_Unavailable" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -981,7 +986,7 @@ test "a_provider_that_keeps_failing_gets_five_tries_then_Http" {
     defer env.deinit();
     var counter: Counter = .{};
     var h = quickHttp(si.url, &env, &counter);
-    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectError(error.Unavailable, h.client().send(a, simpleRequest()));
     try t.expectEqual(@as(usize, 5), counter.n);
     try t.expectEqual(@as(?usize, 5), si.requests(a));
     try t.expect(std.mem.indexOf(u8, h.message(), "503") != null);
@@ -1065,7 +1070,7 @@ test "a_retry_after_beyond_the_window_fails_fast" {
     var counter: Counter = .{};
     var h = quickHttp(si.url, &env, &counter);
     const t0 = nowMs();
-    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectError(error.Unavailable, h.client().send(a, simpleRequest()));
     try t.expect(nowMs() - t0 < 5000);
     try t.expectEqual(@as(usize, 1), counter.n);
 }
@@ -1081,7 +1086,7 @@ test "a_connection_error_is_retried" {
     defer env.deinit();
     var counter: Counter = .{};
     var h = quickHttp(url, &env, &counter);
-    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectError(error.Unavailable, h.client().send(a, simpleRequest()));
     try t.expectEqual(@as(usize, 5), counter.n);
     try t.expect(std.mem.indexOf(u8, h.message(), "no answer") != null);
 }
@@ -1114,7 +1119,7 @@ test "a_provider_that_never_answers_times_out_and_is_retried" {
     var h = quickHttp(si.url, &env, &counter);
     h.timeout_ms = 300;
     const t0 = nowMs();
-    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    try t.expectError(error.Unavailable, h.client().send(a, simpleRequest()));
     try t.expect(nowMs() - t0 < 10_000);
     try t.expectEqual(@as(usize, 5), counter.n);
     try t.expect(std.mem.indexOf(u8, h.message(), "timed out") != null);

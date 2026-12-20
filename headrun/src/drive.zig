@@ -22,7 +22,6 @@ pub const max_assess_corrections = 2;
 pub const max_replans = 3;
 pub const max_reconciles = 3;
 pub const max_pictures = 8;
-const assessor_max_tokens = 8192;
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
@@ -151,10 +150,11 @@ fn assessWith(env: *Env, arena: Allocator, t: *store.Task, note: ?[]const u8) !v
             .system = prompts.assessor_system,
             .messages = try arena.dupe(model.Message, msgs.items),
             .tools = &.{},
-            .max_tokens = assessor_max_tokens,
+            .max_tokens = env.planner_max_tokens,
         }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BudgetSpent => return runner.fail(env, arena, t, "request_budget_exhausted", "null"),
+            error.Unavailable => return runner.unavailable(env, arena, t),
             error.Http, error.BadReply, error.NoKey, error.BadRequest => return runner.fail(env, arena, t, try std.fmt.allocPrint(arena, "model_error: {s}", .{@errorName(e)}), "null"),
         };
         var text: std.ArrayList(u8) = .empty;
@@ -1306,4 +1306,35 @@ test "a_dead_server_is_restarted_at_the_next_step_and_the_uncertain_act_is_not_r
     try testing.expectEqualStrings("desk_look", desk2.calls.items[0].name);
     try testing.expect(try fx.has("t1", "events.jsonl", "\"kind\":\"server_restarted\",\"data\":{\"profile\":\"desktop\"}"));
     try testing.expectEqual(@as(usize, 2), rv.calls); // once at each step's start
+}
+
+test "the_assessor_asks_for_the_planner_max_tokens_and_pauses_when_the_model_is_down" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var executor = model.Scripted.init(testing.allocator, &.{});
+    defer executor.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &desk_tools, &.{});
+    defer desk.deinit();
+
+    var planner = model.Scripted.init(testing.allocator, &.{say(a, good)});
+    defer planner.deinit();
+    var env = envOf(&fx, &planner, &executor, &desk);
+    env.planner_max_tokens = 777;
+    env.executor_max_tokens = 555;
+    var t = try doneTask(&fx, "t1", false);
+    try assess(&env, a, &t);
+    try testing.expectEqual(store.State.succeeded, t.state);
+    try testing.expectEqual(@as(u32, 777), planner.requests.items[0].max_tokens);
+
+    var down = model.Scripted.init(testing.allocator, &.{});
+    down.err = error.Unavailable;
+    defer down.deinit();
+    var env2 = envOf(&fx, &down, &executor, &desk);
+    var t2 = try doneTask(&fx, "t2", false);
+    try assess(&env2, a, &t2);
+    try testing.expectEqual(store.State.paused, t2.state);
+    try testing.expect(t2.failure == null);
+    try testing.expect(try fx.has("t2", "events.jsonl", "\"kind\":\"model_unavailable\""));
 }

@@ -633,9 +633,10 @@ pub const Store = struct {
     }
 };
 
-/// `args_json` with the string values of `text`, `value` and `keys` (at any
-/// depth) replaced by `{"length":N}`, N in bytes; any other value under
-/// those names by `{"redacted":true}`.
+/// `args_json` with the string values of `text`, `value`, `keys` and `send`
+/// (at any depth) replaced by `{"length":N}`, N in bytes; any other value
+/// under those names by `{"redacted":true}`. `send` is headterm_run's keys
+/// (`steps[].send`); headterm_send's are `keys`.
 pub fn redactArgs(arena: std.mem.Allocator, args_json: []const u8) ![]const u8 {
     const v = jv.parse(arena, args_json) orelse return error.BadJson;
     var aw: Io.Writer.Allocating = .init(arena);
@@ -669,7 +670,7 @@ fn redactPlain(w: *Io.Writer, v: jv.Value) Io.Writer.Error!void {
                 try std.json.Stringify.value(e.key_ptr.*, .{}, w);
                 try w.writeByte(':');
                 const k = e.key_ptr.*;
-                const secret = std.mem.eql(u8, k, "text") or std.mem.eql(u8, k, "value") or std.mem.eql(u8, k, "keys");
+                const secret = std.mem.eql(u8, k, "text") or std.mem.eql(u8, k, "value") or std.mem.eql(u8, k, "keys") or std.mem.eql(u8, k, "send");
                 try redactValue(w, e.value_ptr.*, secret);
             }
             try w.writeByte('}');
@@ -953,6 +954,22 @@ test "redaction_keeps_only_lengths" {
     try testing.expectEqualStrings(
         "{\"value\":{\"redacted\":true},\"keys\":{\"redacted\":true},\"text\":{\"redacted\":true},\"n\":2}",
         try redactArgs(a, "{\"value\":1234,\"keys\":[\"ctrl\",\"a\"],\"text\":{\"x\":\"y\"},\"n\":2}"),
+    );
+}
+
+test "headterm_run_keys_under_steps_send_are_redacted" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // headterm_run: steps[].send is a list of keys, or a string with "literal"
+    try testing.expectEqualStrings(
+        "{\"name\":\"s\",\"command\":[\"sudo\",\"-k\"],\"steps\":[{\"send\":{\"redacted\":true}},{\"send\":{\"length\":7},\"literal\":true},{\"wait\":{\"text\":{\"length\":2}}}]}",
+        try redactArgs(a, "{\"name\":\"s\",\"command\":[\"sudo\",\"-k\"],\"steps\":[{\"send\":[\"hunter2pass\",\"<Enter>\"]},{\"send\":\"pin1234\",\"literal\":true},{\"wait\":{\"text\":\"ok\"}}]}"),
+    );
+    // headterm_send: keys, a list
+    try testing.expectEqualStrings(
+        "{\"name\":\"s\",\"keys\":{\"redacted\":true}}",
+        try redactArgs(a, "{\"name\":\"s\",\"keys\":[\"hunter2pass\",\"<Enter>\"]}"),
     );
 }
 

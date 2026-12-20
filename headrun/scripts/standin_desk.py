@@ -11,6 +11,11 @@ Environment:
   STANDIN_DESK_LOG=FILE        append each tools/call's params as one JSON line
   STANDIN_DESK_DIE_ON=TOOL     exit(1) after reading a call of TOOL, before answering
   STANDIN_DESK_SLOW_WAIT_S=N   desk_wait sleeps N seconds before answering
+  STANDIN_DESK_SLOW_ON=TOOL    a call of TOOL sleeps STANDIN_DESK_SLOW_S seconds
+                               (default 5) before it is answered
+  STANDIN_DESK_REPORT_ENV=VAR  desk_look's text gets a line "env VAR: present"
+                               or "env VAR: absent" (is VAR in this server's
+                               environment)
 
 Run as: python3 -I standin_desk.py
 """
@@ -93,7 +98,11 @@ def text_result(text, image=False, is_error=False):
 def call(name, args):
     global frame
     if name == "desk_look":
-        return text_result("frame: F%d" % frame, image=True)
+        text = "frame: F%d" % frame
+        var = os.environ.get("STANDIN_DESK_REPORT_ENV")
+        if var:
+            text += "\nenv %s: %s" % (var, "present" if var in os.environ else "absent")
+        return text_result(text, image=True)
     if name == "desk_find":
         return text_result("1 match: button \"%s\" at 10,10" % args.get("text", ""))
     if name == "desk_wait":
@@ -114,6 +123,8 @@ def main():
     sys.stdout.reconfigure(newline="\n")  # "\n" only, also on Windows
     log = os.environ.get("STANDIN_DESK_LOG")
     die_on = os.environ.get("STANDIN_DESK_DIE_ON")
+    slow_on = os.environ.get("STANDIN_DESK_SLOW_ON")
+    slow_s = float(os.environ.get("STANDIN_DESK_SLOW_S", "5"))
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -145,6 +156,8 @@ def main():
                     f.write(json.dumps(params) + "\n")
             if die_on and params.get("name") == die_on:
                 sys.exit(1)
+            if slow_on and params.get("name") == slow_on:
+                time.sleep(slow_s)
             reply(msg_id, call(params.get("name"), params.get("arguments") or {}))
         elif msg_id is not None:
             reply(msg_id, error={"code": -32601, "message": "method not found"})

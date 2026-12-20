@@ -27,6 +27,18 @@ pub const Env = struct {
     revive: ?Revive = null,
     /// The step (id and plan version) whose server was restarted last: once per step.
     revived: ?struct { step_id: []const u8, plan_version: u32 } = null,
+    /// `max_tokens` of the planner's requests (plans and assessments) and
+    /// of the executor's (main sets them from headrun.ini).
+    planner_max_tokens: u32 = 8192,
+    executor_max_tokens: u32 = 8192,
+    /// The provider's words for the last failed model request, without the
+    /// key (main wires it to the HTTP clients). Null: none known.
+    model_message: ?ModelMessage = null,
+};
+
+pub const ModelMessage = struct {
+    ctx: *anyopaque,
+    func: *const fn (ctx: *anyopaque) ?[]const u8,
 };
 
 /// `func` looks at `profile`'s server: `alive` (nothing done), `restarted`
@@ -82,13 +94,22 @@ pub fn controlled(env: *Env, arena: Allocator, t: *store.Task) !bool {
 }
 
 const list_timeout_ms = 20_000;
-const planner_max_tokens = 8192;
 pub const max_plan_corrections = 2;
 
 pub fn jsonString(arena: Allocator, s: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try jv.writeString(&out, arena, s);
     return out.items;
+}
+
+/// The model did not answer after its retries (`error.Unavailable`): the
+/// task pauses, with a `model_unavailable` event; `resume` goes on from
+/// where it stopped.
+pub fn unavailable(env: *Env, arena: Allocator, t: *store.Task) !void {
+    t.state = .paused;
+    try env.store.save(arena, t);
+    const detail: []const u8 = if (env.model_message) |m| m.func(m.ctx) orelse "no answer after the retries" else "no answer after the retries";
+    _ = try env.store.event(arena, t.id, "model_unavailable", try std.fmt.allocPrint(arena, "{{\"detail\":{s}}}", .{try jsonString(arena, detail)}));
 }
 
 /// Ends the task as `failed` with `reason`; `detail_json` goes to the event.
@@ -155,10 +176,11 @@ pub fn plan(env: *Env, arena: Allocator, t: *store.Task, extra: ?[]const u8) !vo
             .system = system,
             .messages = msgs.items,
             .tools = &.{},
-            .max_tokens = planner_max_tokens,
+            .max_tokens = env.planner_max_tokens,
         }) catch |e| {
             if (e == error.OutOfMemory) return e;
             if (e == error.BudgetSpent) return fail(env, arena, t, "request_budget_exhausted", "null");
+            if (e == error.Unavailable) return unavailable(env, arena, t);
             const why = try std.fmt.allocPrint(arena, "model_error: {s}", .{@errorName(e)});
             return fail(env, arena, t, why, "null");
         };
@@ -225,7 +247,6 @@ fn accept(env: *Env, arena: Allocator, t: *store.Task, p: plan_mod.Plan) !void {
 
 // ---- steps ----
 
-const executor_max_tokens = 8192;
 const call_timeout_ms = 180_000;
 /// Tool text longer than this is cut (stored and sent) with `[cut: N bytes]`.
 pub const max_tool_text = 65536;
@@ -506,6 +527,44 @@ const Cx = struct {
             if (o.plan_version == cx.t.plan_version and eql(o.step_id, cx.step().id) and eql(o.call_id, call_id)) return i;
         }
         return null;
+    }
+
+    /// Whether a call id is taken: by a call earlier in `turn` or in the
+    /// step's transcript, or by an observation or a request of a step with
+    /// this step's id (in any plan).
+    fn idTaken(cx: *Cx, id: []const u8, turn: []const model.Block) bool {
+        for (turn) |b| {
+            if (b == .tool_use and eql(b.tool_use.id, id)) return true;
+        }
+        for (cx.msgs.items) |m| for (m.content) |b| {
+            if (b == .tool_use and eql(b.tool_use.id, id)) return true;
+        };
+        const sid = cx.step().id;
+        for (cx.t.observations) |o| {
+            if (eql(o.step_id, sid) and eql(o.call_id, id)) return true;
+        }
+        for (cx.t.human) |r| {
+            if (eql(r.step_id, sid) and eql(r.call_id, id)) return true;
+        }
+        return false;
+    }
+
+    /// A model's call ids are not trusted to be unique: an empty one, or one
+    /// taken already, is replaced (before anything is recorded under it), so
+    /// that no call is answered from another call's record.
+    fn uniqueIds(cx: *Cx, turn: []model.Block) !void {
+        for (turn, 0..) |*b, i| {
+            if (b.* != .tool_use) continue;
+            if (b.tool_use.id.len > 0 and !cx.idTaken(b.tool_use.id, turn[0..i])) continue;
+            var n: usize = i + 1;
+            while (true) : (n += 1) {
+                const fresh = try std.fmt.allocPrint(cx.arena, "hr_{d}_{d}", .{ cx.msgs.items.len, n });
+                if (!cx.idTaken(fresh, turn[0..i])) {
+                    b.tool_use.id = fresh;
+                    break;
+                }
+            }
+        }
     }
 
     fn isLost(cx: *Cx, id: []const u8) bool {
@@ -1097,9 +1156,11 @@ fn runStep(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
             .system = prompts.executor_system,
             .messages = try arena.dupe(model.Message, cx.msgs.items),
             .tools = cx.defs,
-            .max_tokens = executor_max_tokens,
+            .max_tokens = env.executor_max_tokens,
         }) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
+            // the step stays running: resume goes on from its transcript
+            if (e == error.Unavailable) return unavailable(env, arena, t);
             const why = if (e == error.BudgetSpent) "request_budget_exhausted" else try std.fmt.allocPrint(arena, "model_error: {s}", .{@errorName(e)});
             step.status = .failed;
             step.failure = why;
@@ -1117,6 +1178,7 @@ fn runStep(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
             else => {},
         };
         if (content.items.len == 0) try content.append(arena, .{ .text = "(no answer)" });
+        try cx.uniqueIds(content.items);
         try cx.msgs.append(arena, .{ .role = .assistant, .content = content.items });
         if (!calls) {
             try cx.msgs.append(arena, .{ .role = .user, .content = try arena.dupe(model.Block, &.{.{ .text = prompts.finish_reminder }}) });
@@ -2020,4 +2082,184 @@ test "a_call_whose_arguments_were_not_kept_is_refused_and_not_sent" {
     try testing.expect(std.mem.indexOf(u8, t.steps[0].transcript_json, "its arguments were not kept; call again") != null);
     // the answered approval is closed
     try testing.expect(!t.human[0].open);
+}
+
+const term_tools = [_]tools.Tool{
+    .{ .name = "headterm_run", .description = "Runs a program in a terminal", .schema_json = "{\"type\":\"object\"}", .read = false },
+};
+const term_step = [_]store.StepRec{.{ .id = "s1", .description = "unlock the key", .profile = "terminal" }};
+const term_args = "{\"name\":\"s\",\"command\":[\"ssh-add\"],\"steps\":[{\"send\":[\"hunter2pass\",\"<Enter>\"]},{\"send\":\"pin1234\",\"literal\":true},{\"wait\":{\"text\":\"added\"}}]}";
+
+test "headterm_run_keys_are_kept_nowhere_asked_or_sent" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    // asked: the approval request, its event and the transcript
+    var m1 = model.Scripted.init(testing.allocator, &.{use(a, "c1", "headterm_run", term_args)});
+    defer m1.deinit();
+    var term1 = tools.Scripted.init(testing.allocator, &term_tools, &.{});
+    defer term1.deinit();
+    var env1: Env = .{ .io = testing.io, .gpa = testing.allocator, .store = &fx.s, .planner = m1.client(), .executor = m1.client(), .servers = .{ .terminal = term1.server() } };
+    var t1 = try runningTask(&fx, "t1", &term_step, false);
+    try runSteps(&env1, a, &t1);
+    try testing.expectEqual(store.State.awaiting_input, t1.state);
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"approval_asked\""));
+    for ([_][]const u8{ "task.json", "events.jsonl" }) |f| {
+        try testing.expect(!try fileHas(&fx, "t1", f, "hunter2pass"));
+        try testing.expect(!try fileHas(&fx, "t1", f, "pin1234"));
+    }
+    // sent: the observation, act_sent and act_done, the transcript
+    var m2 = model.Scripted.init(testing.allocator, &.{
+        use(a, "c1", "headterm_run", term_args),
+        use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"added\",\"facts\":[]}"),
+    });
+    defer m2.deinit();
+    var term2 = tools.Scripted.init(testing.allocator, &term_tools, &.{okText("Identity added")});
+    defer term2.deinit();
+    var env2: Env = .{ .io = testing.io, .gpa = testing.allocator, .store = &fx.s, .planner = m2.client(), .executor = m2.client(), .servers = .{ .terminal = term2.server() } };
+    var t2 = try runningTask(&fx, "t2", &term_step, true);
+    try runSteps(&env2, a, &t2);
+    try testing.expectEqual(store.StepStatus.done, t2.steps[0].status);
+    try testing.expectEqual(@as(usize, 1), term2.calls.items.len);
+    try testing.expect(std.mem.indexOf(u8, term2.calls.items[0].args_json, "hunter2pass") != null);
+    try testing.expect(try fileHas(&fx, "t2", "events.jsonl", "\"kind\":\"act_sent\""));
+    try testing.expect(!try folderHas(&fx, "t2", "hunter2pass"));
+    try testing.expect(!try folderHas(&fx, "t2", "pin1234"));
+}
+
+const dup_click = "{\"desk\":\"d\",\"frame\":\"F1\",\"intent\":\"open\"}";
+
+test "a_reused_or_empty_call_id_gets_a_unique_one_and_every_call_runs" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        // the same id twice in one turn, again in the next turn, and none at all
+        replyOf(a, &.{
+            .{ .tool_use = .{ .id = "call_0", .name = "desk_click", .input_json = dup_click } },
+            .{ .tool_use = .{ .id = "call_0", .name = "desk_click", .input_json = dup_click } },
+        }),
+        use(a, "call_0", "desk_click", dup_click),
+        use(a, "", "desk_click", dup_click),
+        use(a, "call_0", "finish_step", "{\"outcome\":\"done\",\"state\":\"open\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{ okText("clicked 1"), okText("clicked 2"), okText("clicked 3"), okText("clicked 4") });
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, true);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.StepStatus.done, t.steps[0].status);
+    try testing.expectEqual(@as(usize, 4), desk.calls.items.len);
+    try testing.expectEqual(@as(usize, 4), t.observations.len);
+    for (t.observations, 0..) |o, i| {
+        try testing.expect(o.call_id.len > 0);
+        try testing.expectEqual(store.ObsStatus.done, o.status);
+        for (t.observations[0..i]) |p| try testing.expect(!std.mem.eql(u8, p.call_id, o.call_id));
+    }
+    // each result went back under its own call's id, none an error
+    const last = model_s.requests.items[3];
+    try testing.expectEqual(@as(usize, 7), last.messages.len);
+    for (last.messages) |m| for (m.content) |b| {
+        if (b == .tool_result) try testing.expect(!b.tool_result.is_error);
+    };
+}
+
+test "an_ask_person_id_used_by_an_earlier_plan_asks_again" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        use(a, "call_0", "ask_person", "{\"question\":\"which printer?\"}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    var t = try runningTask(&fx, "t1", &one_step, false);
+    // step s1 of an earlier plan asked with the same id, and was answered
+    t.human = try a.dupe(store.Request, &.{.{ .id = "req-1", .kind = .question, .step_id = "s1", .call_id = "call_0", .text = "old?", .answer = .text, .answer_text = "the old answer", .open = false, .plan_version = 0 }});
+    try fx.s.save(a, &t);
+    try runSteps(&env, a, &t);
+    try testing.expectEqual(store.State.awaiting_input, t.state);
+    try testing.expectEqual(@as(usize, 2), t.human.len);
+    try testing.expect(t.human[1].open);
+    try testing.expectEqualStrings("which printer?", t.human[1].text);
+}
+
+test "the_configured_max_tokens_reach_the_planner_and_executor_requests" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var model_s = model.Scripted.init(testing.allocator, &.{
+        say(a, plan_a),
+        use(a, "c1", "finish_step", "{\"outcome\":\"done\",\"state\":\"open\",\"facts\":[]}"),
+    });
+    defer model_s.deinit();
+    var desk = tools.Scripted.init(testing.allocator, &desk_tools, &.{});
+    defer desk.deinit();
+    var env = envFor(&fx, &model_s, &desk);
+    env.planner_max_tokens = 777;
+    env.executor_max_tokens = 555;
+    var t = try newTask(&fx, .planning);
+    try plan(&env, a, &t, null);
+    try runStep(&env, a, &t, 0);
+    try testing.expectEqual(@as(u32, 777), model_s.requests.items[0].max_tokens);
+    try testing.expectEqual(@as(u32, 555), model_s.requests.items[1].max_tokens);
+}
+
+test "a_model_that_stays_unavailable_pauses_the_task_and_a_refusal_fails_it" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = fx.a();
+    var desk = tools.Scripted.init(testing.allocator, &act_tools, &.{okText("frame: F1")});
+    defer desk.deinit();
+
+    // planning: paused, with a model_unavailable event
+    var down = model.Scripted.init(testing.allocator, &.{});
+    down.err = error.Unavailable;
+    defer down.deinit();
+    var env = envFor(&fx, &down, &desk);
+    var t = try newTask(&fx, .planning);
+    try plan(&env, a, &t, null);
+    try testing.expectEqual(store.State.paused, t.state);
+    try testing.expect(t.failure == null);
+    try testing.expect(try fileHas(&fx, "t1", "events.jsonl", "\"kind\":\"model_unavailable\""));
+
+    // in a step: paused, the step still running; once the model answers it goes on
+    var mid = model.Scripted.init(testing.allocator, &.{use(a, "c1", "desk_look", "{\"desk\":\"d\"}")});
+    mid.err = error.Unavailable;
+    defer mid.deinit();
+    var env2 = envFor(&fx, &mid, &desk);
+    var t2 = try runningTask(&fx, "t2", &one_step, false);
+    try runSteps(&env2, a, &t2);
+    try testing.expectEqual(store.State.paused, t2.state);
+    try testing.expectEqual(store.StepStatus.running, t2.steps[0].status);
+    try testing.expect(t2.failure == null);
+    try testing.expect(try fileHas(&fx, "t2", "events.jsonl", "\"kind\":\"model_unavailable\""));
+    var back = model.Scripted.init(testing.allocator, &.{use(a, "c2", "finish_step", "{\"outcome\":\"done\",\"state\":\"seen\",\"facts\":[{\"text\":\"seen\",\"evidence\":[\"obs-1\"]}]}")});
+    defer back.deinit();
+    var env3 = envFor(&fx, &back, &desk);
+    t2.state = .running;
+    try fx.s.save(a, &t2);
+    try runSteps(&env3, a, &t2);
+    try testing.expectEqual(store.StepStatus.done, t2.steps[0].status);
+    try testing.expectEqual(@as(usize, 1), desk.calls.items.len);
+    // the step went on from its transcript: the look and its result were sent
+    try testing.expectEqual(@as(usize, 3), back.requests.items[0].messages.len);
+
+    // a refused request (a 4xx) still fails the task
+    var refusing = model.Scripted.init(testing.allocator, &.{});
+    refusing.err = error.Http;
+    defer refusing.deinit();
+    var env4 = envFor(&fx, &refusing, &desk);
+    var t3 = try runningTask(&fx, "t3", &one_step, false);
+    try runSteps(&env4, a, &t3);
+    try testing.expectEqual(store.State.failed, t3.state);
+    try testing.expectEqualStrings("model_error: Http", t3.failure.?);
 }
