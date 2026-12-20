@@ -37,7 +37,9 @@ export SHOPMCP_TODAY=2026-12-19
 check "version" '[ "$("$B" version)" = "shopmcp 0.1.0" ]'
 check "usage: exit 2" '"$B" frobnicate >/dev/null 2>&1; [ $? = 2 ]'
 check "tools prints 13 tools on one line, 7 marked read-only" '"$B" tools >"$T/t" && [ "$(wc -l <"$T/t" | tr -d " ")" = 1 ] && [ "$(grep -o "\"readOnlyHint\":true" "$T/t" | wc -l | tr -d " ")" = 7 ]'
-check "no tool buys, pays or checks out" '! grep -q -i -e "checkout\"" -e "\"shop_buy" -e "\"shop_pay" "$T/t"'
+# grep's exit 1 is "not found"; anything else (Git Bash's grep aborts on
+# -i with several patterns) is no answer, so -i is done by tr
+check "no tool buys, pays or checks out" 'tr "A-Z" "a-z" <"$T/t" >"$T/tl"; grep -q -e "checkout\"" -e "\"shop_buy" -e "\"shop_pay" "$T/tl"; [ $? -eq 1 ]'
 check "a bad SHOPMCP_TODAY is refused" '! SHOPMCP_TODAY=tomorrow "$B" call shop_project_list "{}" >/dev/null 2>"$T/err" && grep -q SHOPMCP_TODAY "$T/err"'
 check "the lantern example saves" '"$B" call shop_project_save "$(cat examples/lantern.json)" >"$T/out" && grep -q "^Saved lantern-proto: 7 needs (1 covered by what you have)" "$T/out"'
 check "the project file is in the state folder" '[ -f "$T/state/projects/lantern-proto.json" ]'
