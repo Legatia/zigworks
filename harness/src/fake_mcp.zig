@@ -833,7 +833,8 @@ fn call(io: Io, a: std.mem.Allocator, v: std.json.Value, env: *const std.process
         return textResult(a, if (tv) |x| (if (x == .string) x.string else "") else "", false);
     }
     if (std.mem.eql(u8, name, "echo")) {
-        const tv = if (args) |m| m.get("text") else null;
+        // `query`: a search tool's input, said back (research's engines)
+        const tv = if (args) |m| (m.get("text") orelse m.get("query")) else null;
         const text = if (tv) |x| (if (x == .string) x.string else "") else "";
         if (std.mem.eql(u8, text, "env")) {
             const s = try std.fmt.allocPrint(a, "secret={s} home={s} user={s}", .{ env.get("FAKE_SECRET") orelse "", env.get("HOME") orelse "", env.get("USER") orelse "" });

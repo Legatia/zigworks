@@ -18,6 +18,7 @@ const skills = @import("skills.zig");
 const owntools = @import("owntools.zig");
 const mcp = @import("mcp.zig");
 const page = @import("page.zig");
+const research_run = @import("research_run.zig");
 const agent = @import("agent.zig");
 const brief = @import("brief.zig");
 const scrub = @import("scrub.zig");
@@ -1403,6 +1404,15 @@ pub const Core = struct {
 
     /// Tests set this to fix the clock.
     fixed_now: ?i64 = null,
+    /// The conversations with a research run going, one each (names
+    /// owned; under runs_mutex).
+    research_going: std.ArrayList([]u8) = .empty,
+    /// Tests: research runs may read the stand-in on 127.0.0.1 (honored
+    /// only in a test build).
+    research_loopback: bool = false,
+    /// Tests: a research run's clock moves this many ms each time it is
+    /// read (0: the real clock).
+    research_ms_step: i64 = 0,
     /// How long /stop waits for runs to end before answering.
     stop_wait_ms: u32 = 3_000,
     /// What the owner sees while a chat turn runs (progress.zig): off in
@@ -1865,6 +1875,9 @@ pub const Core = struct {
         c.paused = .empty;
         c.last_status_s = 0;
         c.fixed_now = null;
+        c.research_going = .empty;
+        c.research_loopback = false;
+        c.research_ms_step = 0;
         c.stop_wait_ms = 3_000;
         c.progress_on = !builtin.is_test;
         c.progress_timing = .{};
@@ -2071,6 +2084,9 @@ pub const Core = struct {
         c.app_seen.deinit(c.gpa);
         for (c.app_runs.items) |r| c.gpa.free(r.name);
         c.app_runs.deinit(c.gpa);
+        for (c.research_going.items) |n| c.gpa.free(n);
+        c.research_going.deinit(c.gpa);
+        c.research_going = .empty;
         c.log.write(.config, false, .{ .event = "stop" }) catch {};
         c.writeStatus() catch {};
         c.stopMcp();
@@ -6479,6 +6495,404 @@ pub const Core = struct {
         return .taken;
     }
 
+    // ---- deep research (research_run.zig) ----
+
+    pub const ResearchBy = enum { owner, agent };
+
+    /// Where a research run's progress lines go.
+    pub const ResearchProgress = struct { ctx: *anyopaque, say: *const fn (ctx: *anyopaque, line: []const u8) void };
+
+    pub const ResearchOpts = struct {
+        /// The conversation whose model the run uses when `[research]
+        /// model` is not set.
+        conv: []const u8 = "main",
+        stop: *std.atomic.Value(bool),
+        progress: ?ResearchProgress = null,
+        /// Who started it, for the log: owner or agent.
+        by: []const u8 = "owner",
+    };
+
+    pub const ResearchDone = struct {
+        outcome: research_run.Outcome,
+        /// The report's path in the workspace (documents/research/…md);
+        /// "" when it was not written, and `write_error` says why.
+        rel: []const u8 = "",
+        write_error: ?anyerror = null,
+    };
+
+    /// One research run on `question`, start to report, on this thread:
+    /// the run (research_run.zig) with harness's search, page reads and
+    /// model, then its report written to the workspace. Nothing from a
+    /// conversation goes in but the question (the clean room). Used by the
+    /// background run and by `harness research`. error.NoSearchEngine: no
+    /// search key and no `[research] engines`.
+    pub fn researchNow(c: *Core, arena: std.mem.Allocator, question: []const u8, o: ResearchOpts) !ResearchDone {
+        const engines = try c.researchEngines(arena);
+        if (engines.len == 0) return error.NoSearchEngine;
+        const value = try c.researchModel(arena, o.conv);
+        var client = try c.modelClient(value, @max(c.cfg.model.max_tokens, 8192));
+        defer client.deinit();
+        if (c.cfg.research.model.len > 0) client.named_by = "[research] model";
+        const r = c.cfg.research;
+        var rc: ResearchCtx = .{
+            .c = c,
+            .stop = o.stop,
+            .deadline_s = util.nowSeconds(c.io) + @as(i64, r.minutes) * 60,
+            .progress = o.progress,
+            .private = c.convPrivate(o.conv),
+            .by = o.by,
+        };
+        c.log.write(.chat, rc.private, .{ .event = "research started", .conversation = o.conv, .by = o.by, .question = question, .model = value }) catch {};
+        const out = try research_run.run(arena, question, research_run.Budget.of(r), .{
+            .ctx = &rc,
+            .search = ResearchCtx.search,
+            .engines = engines,
+            .fetch = ResearchCtx.fetch,
+            .model = client,
+            .now_ms = ResearchCtx.nowMs,
+            .stop = o.stop,
+            .progress = ResearchCtx.post,
+        });
+        c.log.write(.model, rc.private, .{ .result = "ok", .provider = client.provider, .model = value, .purpose = "research", .requests = out.counts.requests }) catch {};
+        var done: ResearchDone = .{ .outcome = out };
+        done.rel = c.writeResearch(arena, question, out.report_md) catch |e| blk: {
+            done.write_error = e;
+            break :blk "";
+        };
+        c.log.write(.chat, rc.private, .{ .event = "research done", .conversation = o.conv, .by = o.by, .stopped = @tagName(out.stopped), .found = out.counts.found, .read = out.counts.read, .cited = out.counts.cited, .requests = out.counts.requests, .report = done.rel, .write_error = if (done.write_error) |e| @errorName(e) else "" }) catch {};
+        return done;
+    }
+
+    /// The engines a research run searches: Brave where a search key is
+    /// stored, then `[research] engines`' SERVER/TOOL items.
+    fn researchEngines(c: *Core, a: std.mem.Allocator) ![]const []const u8 {
+        var list: std.ArrayList([]const u8) = .empty;
+        if (c.secrets.search != null) try list.append(a, "brave");
+        var parts = std.mem.splitScalar(u8, c.cfg.research.engines, ',');
+        while (parts.next()) |raw| {
+            const p = std.mem.trim(u8, raw, " \t");
+            if (p.len > 0) try list.append(a, p);
+        }
+        return list.items;
+    }
+
+    /// `[research] model`, else the conversation's: private_model in a
+    /// private one where set, else its definition's, else `[model] model`.
+    fn researchModel(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
+        if (c.cfg.research.model.len > 0) return c.cfg.research.model;
+        if (c.convPrivate(conv) and c.cfg.model.private_model.len > 0) return c.cfg.model.private_model;
+        var nb: [agents_name_max]u8 = undefined;
+        const def = c.defs.get(a, c.convAgent(&nb, conv)) catch null;
+        if (def) |d| if (d.model.len > 0) return d.model;
+        return c.cfg.model.model;
+    }
+
+    /// What a research run reaches the world through (research_run.Seams).
+    const ResearchCtx = struct {
+        c: *Core,
+        stop: *std.atomic.Value(bool),
+        /// Unix seconds (the real clock) by which searches and reads end.
+        deadline_s: i64,
+        progress: ?ResearchProgress,
+        private: bool,
+        by: []const u8,
+        /// Times the clock was read (tests' `research_ms_step`).
+        looks: std.atomic.Value(i64) = .init(0),
+
+        fn of(ctx: *anyopaque) *ResearchCtx {
+            return @ptrCast(@alignCast(ctx));
+        }
+
+        /// Searches and reads: no secrets, no masks (the run holds nothing
+        /// private), public addresses only.
+        fn env(x: *ResearchCtx) tools.Env {
+            const c = x.c;
+            return .{
+                .gpa = c.gpa,
+                .io = c.io,
+                .workspace = c.workspace,
+                .search_url = c.cfg.search.url,
+                .search_key = c.secrets.search,
+                .stop = x.stop,
+                .deadline_s = x.deadline_s,
+                .public_only = true,
+                .public_only_allow_loopback = builtin.is_test and c.research_loopback,
+            };
+        }
+
+        fn nowMs(ctx: *anyopaque) i64 {
+            const x = of(ctx);
+            const step = x.c.research_ms_step;
+            const extra = if (step != 0) x.looks.fetchAdd(1, .monotonic) * step else 0;
+            const base = if (x.c.fixed_now) |s| s * 1000 else util.nowMs(x.c.io);
+            return base + extra;
+        }
+
+        fn post(ctx: *anyopaque, line: []const u8) void {
+            const x = of(ctx);
+            if (x.progress) |p| p.say(p.ctx, line);
+        }
+
+        fn search(ctx: *anyopaque, arena: std.mem.Allocator, engine: []const u8, wording: []const u8, pg: u32) anyerror![]tools.SearchResult {
+            const x = of(ctx);
+            // Brave's offset is a page index, 9 at most
+            if (std.mem.eql(u8, engine, "brave")) return tools.searchResults(x.env(), arena, wording, 20, @min(pg, 9));
+            return x.mcpSearch(arena, engine, wording);
+        }
+
+        /// An MCP search tool ("SERVER/TOOL") called with {"query": wording}:
+        /// a `deny mcp` rule stops it; a money tool is never called.
+        fn mcpSearch(x: *ResearchCtx, arena: std.mem.Allocator, engine: []const u8, wording: []const u8) ![]tools.SearchResult {
+            const c = x.c;
+            const slash = std.mem.indexOfScalar(u8, engine, '/') orelse return error.NoSuchTool;
+            const server = engine[0..slash];
+            const tool = engine[slash + 1 ..];
+            const input = try std.fmt.allocPrint(arena, "{{\"query\":{f}}}", .{std.json.fmt(wording, .{})});
+            const arg = try std.fmt.allocPrint(arena, "{s} {s}", .{ engine, input });
+            const d = blk: {
+                c.lock.lockUncancelable(c.io);
+                defer c.lock.unlock(c.io);
+                break :blk c.gate.decide(arena, .mcp, arg, c.now(), .{ .who = .{ .by = "harness:research", .agent = "" } });
+            };
+            if (d.action == .deny) {
+                c.log.write(.gate, x.private, .{ .run = "research", .by = x.by, .tool = "mcp", .decision = "deny", .why = d.why, .arg = arg }) catch {};
+                return error.RefusedByRule;
+            }
+            const mt = for (c.mcp_tools) |*m| {
+                if (std.mem.eql(u8, m.server.name, server) and std.mem.eql(u8, m.tool, tool)) break m;
+            } else return error.NoSuchTool;
+            if (mt.money) return error.MoneyTool;
+            const left_ms = (x.deadline_s - util.nowSeconds(c.io)) * 1000;
+            if (left_ms <= 0) return error.TimeUp;
+            const res = try mt.server.call(arena, tool, input, x.stop, @intCast(@min(left_ms, poll_seconds * 1000)), 1 << 20);
+            c.log.write(.tool, x.private, .{ .run = "research", .by = x.by, .tool = engine, .arg = wording, .is_error = res.is_error, .bytes = res.text.len }) catch {};
+            if (res.is_error) return error.SearchFailed;
+            return mcpResults(arena, res.text);
+        }
+
+        /// A `deny fetch` rule's reason for `url`; null: it may be read
+        /// (a research run's reads are not asked: nothing private is held).
+        fn denied(x: *ResearchCtx, arena: std.mem.Allocator, url: []const u8) ?[]const u8 {
+            const c = x.c;
+            const d = blk: {
+                c.lock.lockUncancelable(c.io);
+                defer c.lock.unlock(c.io);
+                break :blk c.gate.decide(arena, .fetch, url, c.now(), .{ .who = .{ .by = "harness:research", .agent = "" } });
+            };
+            const deny = d.action == .deny;
+            c.log.write(.gate, x.private, .{ .run = "research", .by = x.by, .tool = "fetch", .decision = if (deny) "deny" else "allow", .why = if (deny) d.why else "a research run's page read", .arg = url }) catch {};
+            return if (deny) d.why else null;
+        }
+
+        fn fetch(ctx: *anyopaque, arena: std.mem.Allocator, url: []const u8) anyerror!research_run.Fetched {
+            const x = of(ctx);
+            if (x.denied(arena, url)) |why| return .{ .ok = false, .text = "", .why = try std.fmt.allocPrint(arena, "refused by a deny rule ({s})", .{why}), .final_url = url };
+            var e = x.env();
+            e.redirect = .{ .ctx = x, .allow = hop };
+            const p = try tools.readPage(e, arena, url);
+            x.c.log.write(.tool, x.private, .{ .run = "research", .by = x.by, .tool = "fetch", .arg = url, .is_error = !p.ok, .output = p.why, .bytes = p.text.len }) catch {};
+            return .{ .ok = p.ok, .text = p.text, .why = p.why, .final_url = p.url, .title = p.title };
+        }
+
+        /// Each redirect: a deny rule on where it leads stops it (public
+        /// addresses only is checked on every hop by the read itself).
+        fn hop(ctx: *anyopaque, arena: std.mem.Allocator, url: []const u8, known_host: bool) ?[]const u8 {
+            _ = known_host;
+            const x = of(ctx);
+            const why = x.denied(arena, url) orelse return null;
+            return std.fmt.allocPrint(arena, "refused by a deny rule ({s})", .{why}) catch "refused by a deny rule";
+        }
+    };
+
+    /// An MCP search tool's text as results: every http(s) address, in
+    /// order, titled by the words before it on its line (or the line
+    /// before, or the address itself).
+    fn mcpResults(a: std.mem.Allocator, text: []const u8) ![]tools.SearchResult {
+        var out: std.ArrayList(tools.SearchResult) = .empty;
+        var prev: []const u8 = "";
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            var from: usize = 0;
+            var any = false;
+            while (urlAt(line, from)) |at| {
+                const end = std.mem.indexOfAnyPos(u8, line, at, " \t\"'<>)]}") orelse line.len;
+                const url = std.mem.trimEnd(u8, line[at..end], ".,;:!?");
+                var title = labelOff(line[from..at]);
+                if (title.len == 0) title = prev;
+                if (title.len == 0) title = url;
+                const known = for (out.items) |r| {
+                    if (std.mem.eql(u8, r.url, url)) break true;
+                } else false;
+                if (!known and url.len > "https://".len) try out.append(a, .{ .title = title, .url = url, .description = "", .rank = @intCast(out.items.len + 1) });
+                any = true;
+                from = end;
+            }
+            if (!any and line.len > 0) prev = labelOff(line);
+        }
+        return out.items;
+    }
+
+    fn urlAt(line: []const u8, from: usize) ?usize {
+        const h = std.ascii.findIgnoreCasePos(line, from, "http") orelse return null;
+        const rest = line[h..];
+        if (std.ascii.startsWithIgnoreCase(rest, "https://") or std.ascii.startsWithIgnoreCase(rest, "http://")) return h;
+        return urlAt(line, h + 4);
+    }
+
+    /// `text` without list marks, quotes and brackets, and without a
+    /// label such as "Title:" before it or "URL:" after it.
+    fn labelOff(text: []const u8) []const u8 {
+        const junk = " \t-*•|()[]<>\"',{}#";
+        var s = std.mem.trim(u8, text, junk);
+        // a list's number ("1." "2)")
+        var i: usize = 0;
+        while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+        if (i > 0 and i < s.len and (s[i] == '.' or s[i] == ')')) s = std.mem.trim(u8, s[i + 1 ..], junk);
+        for ([_][]const u8{ "title:", "name:" }) |l| if (std.ascii.startsWithIgnoreCase(s, l)) {
+            s = std.mem.trim(u8, s[l.len..], junk);
+        };
+        for ([_][]const u8{ "url", "link", "source" }) |l| {
+            // only as a label: "URL:", "… Link:"
+            const bare = std.mem.trimEnd(u8, s, ": ");
+            if (std.ascii.eqlIgnoreCase(bare, l)) {
+                s = "";
+            } else if (s.len > bare.len and std.ascii.endsWithIgnoreCase(bare, l) and bare[bare.len - l.len - 1] == ' ') s = std.mem.trim(u8, bare[0 .. bare.len - l.len], junk);
+        }
+        return std.mem.trim(u8, s, junk ++ ":");
+    }
+
+    /// Writes a research report to `<documents>/research/YYYY-MM-DD-SLUG.md`
+    /// (-2, -3 … when taken): its path in the workspace.
+    fn writeResearch(c: *Core, a: std.mem.Allocator, question: []const u8, md: []const u8) ![]const u8 {
+        const dir_rel = try std.fmt.allocPrint(a, "{s}/research", .{c.docsSettings().dir});
+        const dir = try gate.confined(a, c.io, c.workspace, dir_rel);
+        try Io.Dir.cwd().createDirPath(c.io, dir.path);
+        var tbuf: [20]u8 = undefined;
+        const date = util.isoTime(&tbuf, c.now())[0..10];
+        const slug = try researchSlug(a, question);
+        var n: u32 = 1;
+        while (n < 1000) : (n += 1) {
+            const name = if (n == 1) try std.fmt.allocPrint(a, "{s}-{s}.md", .{ date, slug }) else try std.fmt.allocPrint(a, "{s}-{s}-{d}.md", .{ date, slug, n });
+            const rel = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir_rel, name });
+            const cf = try gate.confined(a, c.io, c.workspace, rel);
+            var f = Io.Dir.cwd().createFile(c.io, cf.path, .{ .exclusive = true }) catch |e| switch (e) {
+                error.PathAlreadyExists => continue,
+                else => return e,
+            };
+            defer f.close(c.io);
+            try f.writeStreamingAll(c.io, md);
+            return rel;
+        }
+        return error.PathAlreadyExists;
+    }
+
+    /// The question as a file name's part: a-z, 0-9 and -, at most 48.
+    fn researchSlug(a: std.mem.Allocator, question: []const u8) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (question) |ch| {
+            if (out.items.len >= 48) break;
+            if (std.ascii.isAlphanumeric(ch)) {
+                try out.append(a, std.ascii.toLower(ch));
+            } else if (out.items.len > 0 and out.items[out.items.len - 1] != '-') try out.append(a, '-');
+        }
+        const s = std.mem.trim(u8, out.items, "-");
+        return if (s.len == 0) "research" else s;
+    }
+
+    const ResearchJob = struct {
+        c: *Core,
+        arena: std.heap.ArenaAllocator,
+        conv: []const u8,
+        question: []const u8,
+        by: ResearchBy,
+        flag: std.atomic.Value(bool) = .init(false),
+
+        fn progress(ctx: *anyopaque, line: []const u8) void {
+            const j: *ResearchJob = @ptrCast(@alignCast(ctx));
+            j.c.sayIn(j.conv, line);
+        }
+    };
+
+    /// Starts a research run on `question` in the background: its
+    /// progress and its report's summary come to `conv`. The line to say
+    /// now (in `a`). One run at a time in a conversation; /stop (or /stop
+    /// research) ends it, and the report is then written from what was
+    /// kept.
+    pub fn startResearch(c: *Core, a: std.mem.Allocator, conv: []const u8, question_raw: []const u8, by: ResearchBy) ![]const u8 {
+        const question = std.mem.trim(u8, question_raw, " \t\r\n");
+        if (question.len == 0) return "No question to research.";
+        if ((try c.researchEngines(a)).len == 0) return "Not started: research needs a web search. No search API key is stored, and [research] engines names no MCP search tool.";
+        {
+            c.runs_mutex.lockUncancelable(c.io);
+            defer c.runs_mutex.unlock(c.io);
+            for (c.research_going.items) |n| if (std.mem.eql(u8, n, conv)) return "A research run is already going here; /stop research ends it.";
+            const name = try c.gpa.dupe(u8, conv);
+            c.research_going.append(c.gpa, name) catch |e| {
+                c.gpa.free(name);
+                return e;
+            };
+        }
+        const box = c.gpa.create(ResearchJob) catch |e| {
+            c.researchEnded(conv);
+            return e;
+        };
+        box.* = .{ .c = c, .arena = .init(c.gpa), .conv = "", .question = "", .by = by };
+        const ba = box.arena.allocator();
+        box.conv = ba.dupe(u8, conv) catch "main";
+        box.question = ba.dupe(u8, question) catch "";
+        c.register(&box.flag, "research");
+        _ = c.bg_active.fetchAdd(1, .acq_rel);
+        const th = std.Thread.spawn(.{}, researchJob, .{ c, box }) catch {
+            c.unregister(&box.flag);
+            _ = c.bg_active.fetchSub(1, .acq_rel);
+            box.arena.deinit();
+            c.gpa.destroy(box);
+            c.researchEnded(conv);
+            return "Not started: harness could not start the research run.";
+        };
+        th.detach();
+        const r = c.cfg.research;
+        const end = question[question.len - 1];
+        return std.fmt.allocPrint(a, "Researching: {s}{s} Up to {d} minute{s}, {d} page{s}; the report will come here. /stop ends it.", .{
+            question,
+            if (end == '.' or end == '?' or end == '!') "" else ".",
+            r.minutes,
+            if (r.minutes == 1) "" else "s",
+            r.pages,
+            if (r.pages == 1) "" else "s",
+        });
+    }
+
+    fn researchEnded(c: *Core, conv: []const u8) void {
+        c.runs_mutex.lockUncancelable(c.io);
+        defer c.runs_mutex.unlock(c.io);
+        for (c.research_going.items, 0..) |n, i| if (std.mem.eql(u8, n, conv)) {
+            c.gpa.free(c.research_going.swapRemove(i));
+            return;
+        };
+    }
+
+    fn researchJob(c: *Core, box: *ResearchJob) void {
+        defer {
+            c.unregister(&box.flag);
+            c.researchEnded(box.conv);
+            box.arena.deinit();
+            c.gpa.destroy(box);
+            _ = c.bg_active.fetchSub(1, .acq_rel);
+        }
+        const a = box.arena.allocator();
+        const done = c.researchNow(a, box.question, .{ .conv = box.conv, .stop = &box.flag, .progress = .{ .ctx = box, .say = ResearchJob.progress }, .by = @tagName(box.by) }) catch |e| {
+            c.log.write(.chat, c.convPrivate(box.conv), .{ .event = "research failed", .conversation = box.conv, .err = @errorName(e) }) catch {};
+            return c.sayIn(box.conv, std.fmt.allocPrint(a, "Research ended without a report: {s}.", .{@errorName(e)}) catch "Research ended without a report.");
+        };
+        const tail = if (done.write_error) |e|
+            std.fmt.allocPrint(a, "The report could not be written to {s}/research ({s}).", .{ c.docsSettings().dir, @errorName(e) }) catch "The report could not be written."
+        else
+            std.fmt.allocPrint(a, "Report: {s}", .{done.rel}) catch done.rel;
+        c.sayIn(box.conv, std.fmt.allocPrint(a, "{s}\n\n{s}", .{ done.outcome.summary, tail }) catch tail);
+    }
+
     const PayJob = struct { arena: std.heap.ArenaAllocator, call: []const u8, conv: []const u8, item: u64 };
 
     /// [Make this payment] was tapped on item `item`: `call` made on a
@@ -9775,7 +10189,8 @@ pub const Core = struct {
     /// `/stop NAME`: NAME's runs stop, and the runs they delegated; its
     /// queued messages are dropped. Waits up to `stop_wait_ms` for them to end.
     fn stopAgent(c: *Core, a: std.mem.Allocator, name: []const u8) ![]const u8 {
-        if (!c.defs.has(name)) return std.fmt.allocPrint(a, "No definition called {s}.", .{name});
+        // research runs register as "research"
+        if (!c.defs.has(name) and !std.mem.eql(u8, name, "research")) return std.fmt.allocPrint(a, "No definition called {s}.", .{name});
         var dropped: usize = 0;
         {
             c.queue_mutex.lockUncancelable(c.io);
@@ -54839,4 +55254,219 @@ test "a_review_of_the_memory_proposes_with_the_run_it_rests_on_and_writes_only_w
     try expectHas(try f.e.request(6), "This is the regular review the owner set, every 14 days; they did not just ask for it.");
     try expectHas(try logText(&f), "\"event\":\"review\",\"conversation\":\"main\",\"by\":\"harness\"");
     try t.expect(std.mem.indexOf(u8, Core.help_text, "/memory review") != null);
+}
+
+// ---- research runs (research_run.zig)
+
+/// 2026-12-20 10:00 UTC: research tests' reports are dated 2026-12-20.
+const research_test_now: i64 = 1_797_724_800 + 10 * 3600;
+const research_sky_text = "Rayleigh scattering makes the daytime sky look blue to us. Sunsets look red because the light crosses much more air.";
+const research_sky_claims = "{\"claims\":[{\"sub\":1,\"text\":\"Scattering makes the sky blue.\",\"quote\":\"Rayleigh scattering makes the daytime sky look blue\"}],\"follow\":[]}";
+const research_sky_write = "{\"answer\":\"Scattering of sunlight makes the sky blue [1].\",\"findings\":[{\"sub\":1,\"text\":\"- Rayleigh scattering makes it blue [1].\"}],\"disagreements\":\"None found.\",\"gaps\":\"Nothing on other planets.\"}";
+
+/// Scripts model answer `n` as `text`.
+fn researchSay(f: *Fix, n: u32, text: []const u8) !void {
+    try f.e.script(n, try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"content\":[{{\"type\":\"text\",\"text\":{f}}}],\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":3}}}}", .{std.json.fmt(text, .{})}));
+}
+
+/// The stand-in's address of page `name`.
+fn researchPage(f: *Fix, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(f.e.arena.allocator(), "{s}/page/{s}", .{ try f.e.url(), name });
+}
+
+/// Brave's answer: these addresses, ranked in order.
+fn researchResults(f: *Fix, urls: []const []const u8) !void {
+    const a = f.e.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "{\"web\":{\"results\":[");
+    for (urls, 0..) |u, i| try out.print(a, "{s}{{\"title\":\"Result {d}\",\"url\":{f},\"description\":\"\"}}", .{ if (i > 0) "," else "", i + 1, std.json.fmt(u, .{}) });
+    try out.appendSlice(a, "]}}");
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "search.json", .data = out.items });
+}
+
+/// A research test's core: the fake server reachable, a clock that moves
+/// 11 s at each look (a progress line every 10 s), the date fixed.
+fn researchInit(f: *Fix, extra: []const u8) !void {
+    try f.init(extra, "", "");
+    f.core.research_loopback = true;
+    f.core.research_ms_step = 11_000;
+    f.core.fixed_now = research_test_now;
+}
+
+/// The text of the workspace's file `rel`; "" when there is none.
+fn workspaceText(f: *Fix, rel: []const u8) []const u8 {
+    const a = f.e.arena.allocator();
+    const p = std.fs.path.join(a, &.{ f.core.workspace, rel }) catch return "";
+    return Io.Dir.cwd().readFileAlloc(t.io, p, a, .limited(1 << 20)) catch "";
+}
+
+test "a_research_run_posts_progress_and_a_report_with_its_path" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 1\nprogress_s = 10\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try writePage(&f, "sky.txt", research_sky_text);
+    const sky = try researchPage(&f, "sky.txt");
+    try researchResults(&f, &.{sky});
+    try researchSay(&f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    try researchSay(&f, 2, research_sky_claims);
+    try researchSay(&f, 3, research_sky_write);
+    try t.expectEqualStrings("Researching: Why is the sky blue? Up to 30 minutes, 1 page; the report will come here. /stop ends it.", try f.core.startResearch(a, "main", "Why is the sky blue?", .owner));
+    try f.rec.waitIn("main", "Research: round ");
+    try f.rec.waitIn("main", "Report: documents/research/2026-12-20-why-is-the-sky-blue.md");
+    waitIdle(f.core);
+    try t.expectEqual(0, f.core.bg_active.load(.acquire));
+    const said = f.rec.lastWith("Report: ").?;
+    try expectHas(said, "Scattering of sunlight makes the sky blue [1].");
+    try expectHas(said, "1 found, 1 read, 1 cited, 1 claims kept.");
+    const report = workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md");
+    try expectHas(report, "# Research: Why is the sky blue?");
+    try expectHas(report, "## Sources");
+    try expectHas(report, sky);
+    // the clean room: the question, nothing of the conversation or memory
+    const scope_req = try f.e.request(1);
+    try expectHas(scope_req, "Question: Why is the sky blue?");
+    try t.expect(std.mem.indexOf(u8, scope_req, "\"tools\"") == null);
+    try expectHas(try logText(&f), "\"purpose\":\"research\"");
+    // one at a time in a conversation; the same question again gets a file of its own
+    try f.e.script(4, "{\"delay_ms\":600,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"subs\\\":[{\\\"q\\\":\\\"Why is the sky blue?\\\",\\\"wordings\\\":[\\\"sky blue\\\"]}]}\"}],\"stop_reason\":\"end_turn\"}");
+    try researchSay(&f, 5, research_sky_claims);
+    try researchSay(&f, 6, research_sky_write);
+    _ = try f.core.startResearch(a, "main", "Why is the sky blue?", .owner);
+    try t.expectEqualStrings("A research run is already going here; /stop research ends it.", try f.core.startResearch(a, "main", "Something else?", .owner));
+    try f.rec.waitIn("main", "Report: documents/research/2026-12-20-why-is-the-sky-blue-2.md");
+    waitIdle(f.core);
+    try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue-2.md"), "# Research: Why is the sky blue?");
+}
+
+test "stop_during_research_writes_the_report_and_ends_the_thread" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 1\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // a page that takes far longer than the test
+    try writePage(&f, "slow.txt", research_sky_text);
+    try researchResults(&f, &.{try researchPage(&f, "slow.txt?delay_ms=20000")});
+    try researchSay(&f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    _ = try f.core.startResearch(a, "main", "Why is the sky blue?", .owner);
+    var waited: u32 = 0;
+    while (std.mem.indexOf(u8, pageAsks(&f), "slow.txt") == null and waited < 8000) : (waited += 20) t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try expectHas(pageAsks(&f), "slow.txt");
+    const before = util.nowMs(t.io);
+    try t.expectEqualStrings("Stopped research's runs (1).", try f.core.command(a, "/stop research"));
+    try f.rec.waitIn("main", "Report: documents/research/2026-12-20-why-is-the-sky-blue.md");
+    waitIdle(f.core);
+    try t.expectEqual(0, f.core.bg_active.load(.acquire));
+    try t.expect(util.nowMs(t.io) - before < 5000);
+    try expectHas(f.rec.lastWith("Report: ").?, "Stopped: ");
+    try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md"), "## Sources");
+    // nothing of it is left to stop
+    try t.expectEqualStrings("Nothing of research was running.", try f.core.command(a, "/stop research"));
+}
+
+test "a_research_runs_page_reads_are_not_asked_after_outside_text" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 1\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try writePage(&f, "sky.txt", research_sky_text);
+    const sky = try researchPage(&f, "sky.txt");
+    try researchResults(&f, &.{sky});
+    try researchSay(&f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    try researchSay(&f, 2, research_sky_claims);
+    try researchSay(&f, 3, research_sky_write);
+    _ = try f.core.startResearch(a, "main", "Why is the sky blue?", .owner);
+    try f.rec.waitIn("main", "Report: ");
+    waitIdle(f.core);
+    // read after a search's results, unasked
+    try expectHas(pageAsks(&f), "sky.txt");
+    try t.expectEqual(0, f.rec.count("BUTTONS"));
+    // the same read in a chat turn after a search: asked
+    try f.core.startWorker();
+    try f.e.script(4, model.toolReply("s1", "search", "{\"query\":\"sky blue\"}"));
+    try f.e.script(5, try std.fmt.allocPrint(a, "{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"f1\",\"name\":\"fetch\",\"input\":{{\"url\":{f}}}}}],\"stop_reason\":\"tool_use\"}}", .{std.json.fmt(sky, .{})}));
+    try f.e.script(6, model.textReply("Asked first."));
+    try f.core.handleText("why is the sky blue?");
+    try f.rec.waitFor("BUTTONS");
+    try f.press("deny");
+    try f.rec.waitFor("Asked first.");
+    try t.expectEqual(1, std.mem.count(u8, pageAsks(&f), "sky.txt"));
+}
+
+test "research_reads_refuse_private_addresses" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 3\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // without the tests' allowance: the stand-in on 127.0.0.1 is a local address
+    f.core.research_loopback = false;
+    try writeRules(&f, "deny fetch https://blocked.example/*\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try writePage(&f, "sky.txt", research_sky_text);
+    try researchResults(&f, &.{ try researchPage(&f, "sky.txt"), "http://10.0.0.1/admin", "https://blocked.example/a" });
+    try researchSay(&f, 1, "{\"subs\":[{\"q\":\"Why is the sky blue?\",\"wordings\":[\"sky blue\"]}]}");
+    try researchSay(&f, 2, research_sky_write);
+    _ = try f.core.startResearch(a, "main", "Why is the sky blue?", .owner);
+    try f.rec.waitIn("main", "Report: ");
+    waitIdle(f.core);
+    try t.expect(std.mem.indexOf(u8, pageAsks(&f), "sky.txt") == null);
+    const report = workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md");
+    try expectHas(report, "/page/sky.txt (brave, \"sky blue\", 1) — refused: ");
+    try expectHas(report, "not a public address (127.0.0.1)");
+    try expectHas(report, "http://10.0.0.1/admin (brave, \"sky blue\", 2) — refused: ");
+    try expectHas(report, "not a public address (10.0.0.1)");
+    try expectHas(report, "https://blocked.example/a (brave, \"sky blue\", 3) — refused: ");
+    try expectHas(report, "a deny rule");
+    try expectHas(try logText(&f), "\"run\":\"research\",\"by\":\"owner\",\"tool\":\"fetch\",\"decision\":\"deny\"");
+}
+
+test "an_mcp_search_engine_is_used_when_configured" {
+    var f: Fix = undefined;
+    try researchInit(&f, "[research]\nparallel = 1\npages = 1\nengines = fake/echo\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withFakeMcp(&f, "");
+    try writePage(&f, "sky.txt", research_sky_text);
+    const sky = try researchPage(&f, "sky.txt");
+    // Brave finds nothing; the server's tool says the wording back, an address in it
+    try researchResults(&f, &.{});
+    const wording = try std.fmt.allocPrint(a, "Sky colour {s}", .{sky});
+    try researchSay(&f, 1, try std.fmt.allocPrint(a, "{{\"subs\":[{{\"q\":\"Why is the sky blue?\",\"wordings\":[{f}]}}]}}", .{std.json.fmt(wording, .{})}));
+    try researchSay(&f, 2, research_sky_claims);
+    try researchSay(&f, 3, research_sky_write);
+    _ = try f.core.startResearch(a, "main", "Why is the sky blue?", .owner);
+    try f.rec.waitIn("main", "Report: ");
+    waitIdle(f.core);
+    try expectHas(pageAsks(&f), "sky.txt");
+    const report = workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md");
+    try expectHas(report, try std.fmt.allocPrint(a, "[1] Sky colour — {s} (fake/echo, \"{s}\", 1)", .{ sky, wording }));
+    try expectHas(report, "fake/echo (one list a wording)");
+}
+
+test "an_mcp_search_tools_text_becomes_results" {
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    const text =
+        \\Results for sky blue
+        \\1. Why the sky is blue - https://a.example/x.
+        \\Title: Rayleigh scattering
+        \\URL: https://b.example/y
+        \\See [Open source optics](https://c.example/z) and http://d.example/w
+        \\again https://a.example/x
+        \\Python 3 notes https://e.example/p
+    ;
+    const got = try Core.mcpResults(ar.allocator(), text);
+    try t.expectEqual(5, got.len);
+    const want = [_][2][]const u8{
+        .{ "Why the sky is blue", "https://a.example/x" },
+        .{ "Rayleigh scattering", "https://b.example/y" },
+        .{ "See [Open source optics", "https://c.example/z" },
+        .{ "and", "http://d.example/w" },
+        .{ "Python 3 notes", "https://e.example/p" },
+    };
+    for (got, want, 1..) |r, w, n| {
+        try t.expectEqualStrings(w[0], r.title);
+        try t.expectEqualStrings(w[1], r.url);
+        try t.expectEqual(@as(u32, @intCast(n)), r.rank);
+    }
 }

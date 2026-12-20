@@ -823,12 +823,36 @@ fn startOf(arena: std.mem.Allocator, input_json: []const u8) usize {
     return if (n > 0) @intCast(n) else 0;
 }
 
-fn fetch(env: Env, arena: std.mem.Allocator, url: []const u8, start: usize) !Output {
+/// fetch's limits: the turn's, and public addresses only where set.
+fn fetchUntil(env: Env) Until {
     var until = limitsOf(env);
     until.public_only = env.public_only;
     // a release build never honors the test allowance
     until.allow_loopback = builtin.is_test and env.public_only_allow_loopback;
-    const g = try getUntil(env.gpa, env.io, arena, url, &.{}, fetch_max, env.redirect, until);
+    return until;
+}
+
+/// A page as a research run reads it: its text (an HTML page's as
+/// `page.extract` gives it) and title, and where it came from; or why not.
+pub const PageRead = struct { ok: bool, text: []const u8 = "", title: []const u8 = "", why: []const u8 = "", url: []const u8 = "" };
+
+/// `fetch` whole, for harness's own use (research runs): the same limits,
+/// redirects and public-only refusals, the text not cut into parts.
+pub fn readPage(env: Env, arena: std.mem.Allocator, url: []const u8) !PageRead {
+    const g = try getUntil(env.gpa, env.io, arena, url, &.{}, fetch_max, env.redirect, fetchUntil(env));
+    if (g.refused.len > 0) return .{ .ok = false, .why = try std.fmt.allocPrint(arena, "refused: not a public address ({s})", .{g.refused}), .url = url };
+    if (g.stopped) |st| return .{ .ok = false, .why = try std.fmt.allocPrint(arena, "the redirect to {s} was not followed: {s}", .{ st.to, st.why }), .url = g.url };
+    if (g.status >= 400) return .{ .ok = false, .why = try std.fmt.allocPrint(arena, "status {d}", .{g.status}), .url = g.url };
+    if (!isText(g.content_type)) return .{ .ok = false, .why = try std.fmt.allocPrint(arena, "not text ({s})", .{g.content_type}), .url = g.url };
+    if (std.ascii.findIgnoreCase(g.content_type, "html") != null) {
+        const pg = try page.extract(arena, g.body, g.url);
+        return .{ .ok = true, .text = pg.text, .title = pg.title, .url = g.url };
+    }
+    return .{ .ok = true, .text = g.body, .url = g.url };
+}
+
+fn fetch(env: Env, arena: std.mem.Allocator, url: []const u8, start: usize) !Output {
+    const g = try getUntil(env.gpa, env.io, arena, url, &.{}, fetch_max, env.redirect, fetchUntil(env));
     if (g.refused.len > 0) return .{ .text = try std.fmt.allocPrint(arena, "refused: not a public address ({s})", .{g.refused}), .is_error = true };
     var head: std.ArrayList(u8) = .empty;
     // the status, and where it came from when that is not where it was asked
