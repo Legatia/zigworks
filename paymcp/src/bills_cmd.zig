@@ -64,11 +64,21 @@ pub fn run(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, keys
     }
     for (r.gaps) |g| try o.print(a, "{s}.\n", .{g});
     for (r.kept) |k| try o.print(a, "{s}.\n", .{k});
-    try o.print(a, "{s} so far: {s}.", .{ o_look.month, try bills.money(a, o_look.so_far, cfg.bills.currency) });
+    // a provider the pay file names and this reading lacks (not read, or
+    // read only in part) isn't in the month's figures: the line says so
+    var lacking: std.ArrayList([]const u8) = .empty;
+    for (cfg.bills_read) |p| {
+        for (r.read) |d| {
+            if (std.mem.eql(u8, d, p)) break;
+        } else try lacking.append(a, p);
+    }
+    const without: []const u8 = if (lacking.items.len > 0) try std.fmt.allocPrint(a, ", without {s}", .{try list(a, lacking.items)}) else "";
+    try o.print(a, "{s} so far{s}: {s}.", .{ o_look.month, without, try bills.money(a, o_look.so_far, cfg.bills.currency) });
     if (o_look.a_day) |per| try o.print(a, " The last 7 days cost {s} a day; at that rate the month ends at {s}", .{ try bills.money(a, per, cfg.bills.currency), try bills.money(a, o_look.ends_at.?, cfg.bills.currency) });
     if (cfg.bills.budget > 0) {
         try o.print(a, "{s}budget: {s}{s}", .{ if (o_look.a_day != null) " (" else " The ", try model.money(a, cfg.bills.budget, cfg.bills.currency), if (o_look.a_day != null) ")." else "." });
     } else if (o_look.a_day != null) try o.appendSlice(a, ". No budget is set ([bills] budget).");
+    if (lacking.items.len > 0) try o.print(a, " {s} {s} in these figures, so the month may cost more.", .{ try list(a, lacking.items), if (lacking.items.len == 1) "isn't" else "aren't" });
     try o.append(a, '\n');
 
     var hidden: usize = 0;

@@ -26,15 +26,18 @@ fn res(a: Allocator, status: u16, comptime fmt: []const u8, args: anytype) !sim.
     return .{ .status = status, .body = try std.fmt.allocPrint(a, fmt, args) };
 }
 
-/// `day_pages`: the provider whose answers carry one day a page.
+/// `day_pages`: the provider whose answers carry one day a page; with a
+/// "!" after its name, its pages say there is more and give no next page.
 pub fn handle(a: Allocator, key: []const u8, now: i64, day_pages: []const u8, req: sim.Req) !sim.Res {
     const today = @divFloor(now, day_s) * day_s;
-    if (std.mem.eql(u8, req.path, "/v1/organizations/cost_report")) return anthropic(a, key, today, std.mem.eql(u8, day_pages, "anthropic"), req);
-    if (std.mem.eql(u8, req.path, "/v1/organization/costs")) return openai(a, key, today, std.mem.eql(u8, day_pages, "openai"), req);
-    return aws(a, key, today, std.mem.eql(u8, day_pages, "aws"), req);
+    const name = std.mem.trimEnd(u8, day_pages, "!");
+    const lost = name.len < day_pages.len;
+    if (std.mem.eql(u8, req.path, "/v1/organizations/cost_report")) return anthropic(a, key, today, std.mem.eql(u8, name, "anthropic"), lost, req);
+    if (std.mem.eql(u8, req.path, "/v1/organization/costs")) return openai(a, key, today, std.mem.eql(u8, name, "openai"), lost, req);
+    return aws(a, key, today, std.mem.eql(u8, name, "aws"), req);
 }
 
-fn anthropic(a: Allocator, key: []const u8, today: i64, one_day: bool, req: sim.Req) !sim.Res {
+fn anthropic(a: Allocator, key: []const u8, today: i64, one_day: bool, lost: bool, req: sim.Req) !sim.Res {
     if (!std.mem.eql(u8, req.header("x-api-key"), key)) return res(a, 401, "{{\"type\":\"error\",\"error\":{{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}}}", .{});
     if (!std.mem.eql(u8, req.method, "GET")) return res(a, 405, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"Method Not Allowed\"}}}}", .{});
     if (req.header("anthropic-version").len == 0) return res(a, 400, "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"anthropic-version: header is required\"}}}}", .{});
@@ -71,11 +74,11 @@ fn anthropic(a: Allocator, key: []const u8, today: i64, one_day: bool, req: sim.
         try o.appendSlice(a, "]}");
     }
     const more = day < to;
-    try o.print(a, "],\"has_more\":{},\"next_page\":{s}}}", .{ more, if (more) try std.fmt.allocPrint(a, "\"page_{d}\"", .{skip + n}) else "null" });
+    try o.print(a, "],\"has_more\":{},\"next_page\":{s}}}", .{ more, if (more and !(one_day and lost)) try std.fmt.allocPrint(a, "\"page_{d}\"", .{skip + n}) else "null" });
     return .{ .status = 200, .body = o.items };
 }
 
-fn openai(a: Allocator, key: []const u8, today: i64, one_day: bool, req: sim.Req) !sim.Res {
+fn openai(a: Allocator, key: []const u8, today: i64, one_day: bool, lost: bool, req: sim.Req) !sim.Res {
     if (!std.mem.startsWith(u8, req.auth, "Bearer ") or !std.mem.eql(u8, req.auth[7..], key)) return res(a, 401, "{{\"error\":{{\"message\":\"Incorrect API key provided.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_api_key\"}}}}", .{});
     if (!std.mem.eql(u8, req.method, "GET")) return res(a, 405, "{{\"error\":{{\"message\":\"Not allowed.\",\"type\":\"invalid_request_error\"}}}}", .{});
     const from = std.fmt.parseInt(i64, try sim.param(a, req.query, "start_time"), 10) catch return res(a, 400, "{{\"error\":{{\"message\":\"Missing required parameter: 'start_time'.\",\"type\":\"invalid_request_error\"}}}}", .{});
@@ -105,7 +108,7 @@ fn openai(a: Allocator, key: []const u8, today: i64, one_day: bool, req: sim.Req
         try o.appendSlice(a, "]}");
     }
     const more = day < to;
-    try o.print(a, "],\"has_more\":{},\"next_page\":{s}}}", .{ more, if (more) try std.fmt.allocPrint(a, "\"page_{d}\"", .{skip + n}) else "null" });
+    try o.print(a, "],\"has_more\":{},\"next_page\":{s}}}", .{ more, if (more and !(one_day and lost)) try std.fmt.allocPrint(a, "\"page_{d}\"", .{skip + n}) else "null" });
     return .{ .status = 200, .body = o.items };
 }
 

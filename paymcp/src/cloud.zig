@@ -79,6 +79,8 @@ const Ctx = struct {
     /// Waits between tries, in ms (tests: none).
     wait_ms: u32 = 1000,
     why: []const u8 = "",
+    /// With error.Partial: what reads the report whole, after "; " (or "").
+    whole_by: []const u8 = "",
 
     /// One request; the parsed answer, or error.Provider with `why` set.
     fn ask(c: *Ctx, hc: *http.Client, who: []const u8, req: http.Request) !jv.Value {
@@ -147,6 +149,15 @@ pub const max_pages = 20;
 /// A report that ran past max_pages: error.Partial, with `why` set.
 fn tooLong(c: *Ctx) !void {
     c.why = try std.fmt.allocPrint(c.a, "its report ran past {d} pages, the most paymcp asks for", .{max_pages});
+    c.whole_by = "a shorter days in [bills] reads it whole";
+    return error.Partial;
+}
+
+/// A page that says there is more and gives no next page: error.Partial
+/// (its last days are the ones missing, as with tooLong).
+fn noNextPage(c: *Ctx) !void {
+    c.why = "its report said there was more and gave no next page";
+    c.whole_by = "";
     return error.Partial;
 }
 
@@ -173,7 +184,7 @@ fn anthropic(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) 
             }
         }
         if (!(jv.boolean(jv.get(v, "has_more")) orelse false)) return;
-        page = jv.str(jv.get(v, "next_page")) orelse return;
+        page = jv.str(jv.get(v, "next_page")) orelse return noNextPage(c);
     }
     return tooLong(c);
 }
@@ -200,7 +211,7 @@ fn openai(c: *Ctx, url: []const u8, key: []const u8, first: i64, today: i64) !vo
             }
         }
         if (!(jv.boolean(jv.get(v, "has_more")) orelse false)) return;
-        page = jv.str(jv.get(v, "next_page")) orelse return;
+        page = jv.str(jv.get(v, "next_page")) orelse return noNextPage(c);
     }
     return tooLong(c);
 }
@@ -292,7 +303,7 @@ pub fn read(gpa: Allocator, a: Allocator, io: Io, cfg: *const config.Config, key
                 // (its first pages are its first days: the last days, the
                 // ones the findings weigh, are the ones missing; and AWS's
                 // reading is never kept for the day in part)
-                try gaps.append(a, try std.fmt.allocPrint(a, "{s} was read only in part: {s}. What it gave is left out, since figures without the last days would mislead{s}; a shorter days in [bills] reads it whole", .{ who, c.why, if (std.mem.eql(u8, p, "aws")) ", and nothing is kept for the day, so each reading asks AWS again, at USD 0.01 a page" else "" }));
+                try gaps.append(a, try std.fmt.allocPrint(a, "{s} was read only in part: {s}. What it gave is left out, since figures without the last days would mislead{s}{s}{s}", .{ who, c.why, if (std.mem.eql(u8, p, "aws")) ", and nothing is kept for the day, so each reading asks AWS again, at USD 0.01 a page" else "", if (c.whole_by.len > 0) "; " else "", c.whole_by }));
             } else try gaps.append(a, try std.fmt.allocPrint(a, "{s} wasn't read: {s}", .{ who, c.why }));
         }
     }

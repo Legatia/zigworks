@@ -1204,12 +1204,17 @@ test "a_cost_report_longer_than_paymcp_reads_is_said_left_out_and_never_kept" {
     try expectIn(got.text, "(23 requests; 20 of them to AWS, at USD 0.01 each)");
     try expectIn(got.text, "Bill watch, read 2026-11-23: Anthropic and OpenAI, the 35 days from 2026-10-19.");
     try expectNotIn(got.text, "Amazon Elastic Compute Cloud");
+    // the month's line says what it is without
+    try expectIn(got.text, "2026-11 so far, without AWS: ");
+    try expectIn(got.text, " AWS isn't in these figures, so the month may cost more.\n");
     try tt.expectError(error.FileNotFound, std.Io.Dir.cwd().access(tt.io, kept_path, .{}));
     try expectNotIn((try fx.call("bills_watch", "{}")).text, "as read earlier today");
 
     // a whole reading is kept; one in part asked for afresh leaves it as it was
     fx.sm.cloud_day_pages = "";
-    try expectIn((try fx.call("bills_watch", "{}")).text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
+    const whole_text = (try fx.call("bills_watch", "{}")).text;
+    try expectIn(whole_text, "(5 requests; 2 of them to AWS, at USD 0.01 each)");
+    try expectNotIn(whole_text, "without");
     const whole = try std.Io.Dir.cwd().readFileAlloc(tt.io, kept_path, a, .limited(1 << 20));
     fx.sm.cloud_day_pages = "aws";
     try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "AWS was read only in part");
@@ -1220,7 +1225,17 @@ test "a_cost_report_longer_than_paymcp_reads_is_said_left_out_and_never_kept" {
     fx.sm.cloud_day_pages = "anthropic";
     const an = try fx.call("bills_watch", "{\"fresh\":true}");
     try expectIn(an.text, "Anthropic was read only in part: its report ran past 20 pages, the most paymcp asks for. What it gave is left out, since figures without the last days would mislead; a shorter days in [bills] reads it whole.\n");
-    try expectNotIn(an.text, "Anthropic: ");
+    // (no line of its figures; the month's line names it as left out)
+    try expectNotIn(an.text, "\nAnthropic: ");
+    try expectIn(an.text, "so far, without Anthropic: ");
     fx.sm.cloud_day_pages = "openai";
     try expectIn((try fx.call("bills_watch", "{\"fresh\":true}")).text, "OpenAI was read only in part");
+
+    // a page that says there is more and gives no next page: read in part too
+    for ([_][]const u8{ "anthropic!", "openai!" }, [_][]const u8{ "Anthropic", "OpenAI" }) |pages, who| {
+        fx.sm.cloud_day_pages = pages;
+        const nn = try fx.call("bills_watch", "{\"fresh\":true}");
+        try expectIn(nn.text, try std.fmt.allocPrint(a, "{s} was read only in part: its report said there was more and gave no next page. What it gave is left out, since figures without the last days would mislead.\n", .{who}));
+        try expectIn(nn.text, try std.fmt.allocPrint(a, "so far, without {s}: ", .{who}));
+    }
 }
