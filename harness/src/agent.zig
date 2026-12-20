@@ -4679,7 +4679,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     } else blk: {
         for (r.mcp) |*m| if (std.mem.eql(u8, m.def.name, name)) {
             mt = m;
-            if (!m.money and m.command_field.len > 0 and !mcp.readCommand(a, raw_input, m.command_field)) {
+            if (!m.money and m.command_field.len > 0 and !mcp.readCommand(a, raw_input, m.command_field, mcp.cliHint(&.{ m.tool, m.server.name }))) {
                 every_time = m.*;
                 every_time.money = true;
                 every_time.amount = .none;
@@ -10650,8 +10650,8 @@ test "a_command_that_only_reads_is_asked_as_usual_and_may_be_granted" {
     const s = try withCommandTool(&f);
     defer s.deinit();
     f.answer = .day;
-    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"compute instances list --project p1\"}"));
-    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"compute instances list --project p1\"}"));
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"gcloud compute instances list --project p1\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"gcloud compute instances list --project p1\"}"));
     try f.e.script(3, model.textReply("Listed twice."));
     const r = try f.say("list");
     freeResult(&f.run, r);
@@ -10661,6 +10661,28 @@ test "a_command_that_only_reads_is_asked_as_usual_and_may_be_granted" {
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "A command that only reads") != null);
 }
 
+test "a_command_tool_named_for_its_cli_reads_a_line_without_its_program" {
+    var f: Fix = undefined;
+    try f.init("allow mcp *\n");
+    defer f.deinit();
+    const s = try startFake(&f, "fake");
+    defer s.deinit();
+    const offer = try fakeTools(&f, s, "commands = echo:text\n");
+    // the line names no program: the tool's name says which CLI's rules
+    // read it (Google's run_gcloud_command)
+    for (offer.tools) |*m| if (std.mem.eql(u8, m.tool, "echo")) {
+        m.tool = "run_gcloud_command";
+    };
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"compute instances list --project p1\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"compute instances suspend list --zone z\"}"));
+    try f.e.script(3, model.textReply("Done."));
+    const r = try f.say("list, then suspend");
+    freeResult(&f.run, r);
+    // the read ran on the rules' allow line; the suspend was asked
+    try t.expectEqual(1, f.asked);
+    try expectIn(f.asked_texts.items, "suspend list");
+}
+
 test "a_command_that_changes_is_asked_every_time_and_never_granted" {
     var f: Fix = undefined;
     try f.init("allow mcp *\n");
@@ -10668,10 +10690,10 @@ test "a_command_that_changes_is_asked_every_time_and_never_granted" {
     const s = try withCommandTool(&f);
     defer s.deinit();
     f.answer = .day; // even if the owner somehow answers "24 h"
-    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"compute instances delete vm-1 --zone z\"}"));
-    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"compute instances delete vm-1 --zone z\"}"));
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"gcloud compute instances delete vm-1 --zone z\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"gcloud compute instances delete vm-1 --zone z\"}"));
     // a read verb doesn't make a change one, nor shell characters a read
-    try f.e.script(3, model.toolReply("tu_3", "fake__echo", "{\"text\":\"compute instances list; rm -rf x\"}"));
+    try f.e.script(3, model.toolReply("tu_3", "fake__echo", "{\"text\":\"gcloud compute instances list; rm -rf x\"}"));
     try f.e.script(4, model.textReply("Done."));
     const r = try f.say("delete");
     freeResult(&f.run, r);
@@ -10689,8 +10711,8 @@ test "a_command_that_changes_is_refused_in_a_run_nobody_watches" {
     f.run.scheduled = true;
     f.run.asker = null;
     f.run.who = .{ .by = "schedule:cleanup" };
-    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"ec2 terminate-instances --instance-ids i-1\"}"));
-    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"ec2 describe-instances\"}"));
+    try f.e.script(1, model.toolReply("tu_1", "fake__echo", "{\"text\":\"aws ec2 terminate-instances --instance-ids i-1\"}"));
+    try f.e.script(2, model.toolReply("tu_2", "fake__echo", "{\"text\":\"aws ec2 describe-instances\"}"));
     try f.e.script(3, model.textReply("refused"));
     const r = try f.say("clean up");
     freeResult(&f.run, r);

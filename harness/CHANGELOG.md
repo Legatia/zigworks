@@ -20,6 +20,15 @@ under `harness-vVERSION`.
   harmless, `writes` every tool it doesn't mark read-only.
 - mcp.ini's `commands = TOOL:FIELD`: a tool that runs a command line (or
   a list of them) is asked every time unless the command only reads.
+- Which cloud command only reads is told by its CLI's own rules (an
+  audit of 2026-12-20): the verb decides, never a resource's name after
+  it (`gcloud compute instances suspend list`); `aws configure get` and
+  options that print or send credentials (`--debug`, `--log-http`,
+  `--endpoint-url`) are no read; queries, filters and formats in quotes,
+  global options before the command, and reads of key ids, secrets'
+  names and password rules are. A shell command that hides the program's
+  name in quotes, a backslash, a backtick or a caret (`a''ws`) counts as
+  running it.
 - The `cloud-ops` skill in `examples/cloud/skills`: inventory, waste,
   one change at a time with a way back.
 

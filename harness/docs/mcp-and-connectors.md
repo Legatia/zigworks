@@ -506,9 +506,9 @@ A shell command that runs `az`, `aws`, `gcloud`, `bq` or `gsutil`
 anywhere in it is sorted by the gate itself, wherever it runs:
 
 - the program first and a command that only reads (`az vm list`, `aws
-  ec2 describe-instances`, `gcloud compute instances list`, `bq ls`):
-  decided as any command (asked on this machine, or allowed by a rule
-  or a grant);
+  ec2 describe-instances`, `gcloud compute instances list`, `bq ls`;
+  "Which commands only read" below): decided as any command (asked on
+  this machine, or allowed by a rule or a grant);
 - anything else (`az vm delete`, `aws s3 rm`, `gcloud projects delete`,
   `bq rm`, a cloud command after `;` or `|`, a secret's read): asked
   every time, no grant or `allow` rule lifts it, and a run nobody
@@ -534,18 +534,64 @@ Any server can use them:
   input's FIELD (Google's `run_gcloud_command:command`, AWS's
   `call_aws:cli_command`, which may also take a list of commands: each
   must only read). A call whose command only reads is asked as any call,
-  so it may be allowed for 24 h or by a rule: its words before the first
-  option include list, describe, get, show, ls, head, read or search (or
-  a word starting list-, describe-, get-, show-, search-, filter-,
-  lookup-, batch-get-), and none that changes anything (create, delete,
-  stop, start, set, update, run, deploy, scale and the like) or reads
-  what holds a secret (a secret, a key, a password, a token, an SSM
-  parameter, a connection string, a web app's settings, credentials);
-  an option naming a secret, a password, a token or a decryption
-  (`--with-decryption`) counts too; and it has no shell characters
-  (`;`, `|`, `&`, `$`, backticks, `<`, `>`, brackets, backslashes,
-  quotes, `*`, `?`, `!`, `#`, `~`). An unknown verb is no read. Every
-  other command is asked every time.
+  so it may be allowed for 24 h or by a rule; every other command is
+  asked every time. Which command only reads is told by the rules of its
+  CLI: the one the line names first (`aws ec2 describe-instances`), else
+  the one the tool's name or its server's says (`call_aws`,
+  `run_gcloud_command`, `run_bq_command`, a server named `gcp-…` or
+  `azure-…`); a line that names none, for a tool that says none, is no
+  read. See "Which commands only read" below.
+
+### Which commands only read
+
+The same rules sort a command tool's line and a cloud command in
+harness's shell:
+
+- The verb decides: AWS's operation (the word after the service: `ec2
+  describe-instances`, `s3 ls`), gcloud's and az's first word after
+  their groups (`compute instances list`, `storage account show`), bq's
+  and gsutil's first word. It reads when it is `list`, `describe`,
+  `get`, `show`, `ls`, `read`, `head` (bq), `du` and `stat` (gsutil),
+  `logs tail` (AWS), or starts with `list-`, `describe-`, `get-`,
+  `show-` (az), `search-`, `filter-`, `lookup-`, `batch-get-`, `head-`
+  (AWS). A word after the verb never makes a read: `gcloud compute
+  instances suspend list` suspends a machine named list. A verb that
+  changes anything (suspend, link, submit, call, scp, upgrade, failover,
+  sync, rsync, mb, load and the like) makes none.
+- A gcloud or az group harness doesn't know, before the verb, is no
+  read; nor is any of the CLI's own options before the verb but those it
+  lists (`aws --region R`, `gcloud --project P`, `--format`, `--output`,
+  `--query`).
+- What may hold a secret's value is no read, in the verb or a group: a
+  secret, a key, a password, a token, a credential, access, a connection
+  (a connection string, a VPN connection's shared key), an SSM
+  parameter, a web app's settings, a publishing profile, a CLI's own
+  settings (`aws configure`, `gcloud config`, `gcloud auth`), an IoT
+  hub's policies, App Configuration's values. Reads of names and
+  settings whose words only look like a secret's are reads: `kms
+  list-keys`, `kms describe-key`, `iam list-access-keys`, `ec2
+  describe-key-pairs`, `s3api get-public-access-block`,
+  `secretsmanager list-secrets`, `ssm describe-parameters`, gcloud's
+  `kms keys list` and `secrets list`, and a policy (`iam
+  get-account-password-policy`).
+- An argument or an option naming a secret, a password, a token, a
+  credential or a decryption (`--with-decryption`, `--secret-id`,
+  `aws_secret_access_key`) makes none; so does an option that has the
+  CLI print its credentials or send them elsewhere (`--debug`,
+  `--log-http`, `--apilog`, gsutil's `-D`, `--endpoint-url`, a
+  certificate check off), act as another account
+  (`--impersonate-service-account`) or read options or a token from a
+  file (`--flags-file`, `--access-token-file`). `aws s3api get-object`
+  and the other operations that write a body to a file here are no read.
+- Characters: no `;`, `|`, `&`, `$`, backticks, `<`, `>` or
+  backslashes anywhere, quoted or not. The words up to the first option
+  are plain (letters, digits, `-_.:/@,+=`). In an option's value quotes
+  may hold spaces, brackets and stars (`--query
+  'Reservations[].Instances[].InstanceId'`, `--format="value(name)"`).
+  In the shell, also no `%`, `^` or `!` (Windows' cmd reads them inside
+  quotes), and brackets, stars, `?`, `#` and `~` only inside quotes; a
+  command tool may have brackets, stars and parentheses unquoted too
+  (`--query Reservations[*].InstanceId`), braces never.
 
 ### Known gaps
 
@@ -563,7 +609,8 @@ Any server can use them:
   Airflow, Secure Source Manager, the Agent Platform's servers) are
   reached through `gcloud`.
 - The shell: harness sees `aws`, `az`, `gcloud`, `bq` and `gsutil` only
-  when the command names them. A script or program that calls them
+  when the command names them, quotes, backslashes, backticks and carets
+  taken out (`a''ws`, `a\ws` count). A script or program that calls them
   itself (`./cleanup.sh`, a name in a variable, `python -c` that builds
   the command) is asked as an ordinary shell command, so a 24-hour grant
   or a rule for it lets such a change through unasked. The credential is
