@@ -71,6 +71,9 @@ pub const Seller = struct {
     /// Its goods' value without VAT (what customs duty is reckoned on;
     /// VAT is taken out at Poland's rate only).
     goods_net: u64 = 0,
+    /// Some of goods_net is a price with VAT whose rate isn't known (a
+    /// project delivered outside Poland): the value without VAT is lower.
+    net_unknown: bool = false,
 };
 
 pub const Basket = struct {
@@ -755,6 +758,7 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         s.goods +|= goods;
         s.vat +|= vat;
         s.goods_net +|= if (o.vat_included and std.mem.eql(u8, &p.country, "PL")) money.withoutPercent(goods, import_vat_percent) else goods;
+        if (o.vat_included and !std.mem.eql(u8, &p.country, "PL")) s.net_unknown = true;
         s.shipping = @max(s.shipping, ship);
         if (o.free_shipping_over) |f| {
             const conv = toProject(p, in.rates, f, o.currency);
@@ -802,7 +806,10 @@ fn basket(a: Allocator, p: *const project.Project, in: Input, pick: []const *con
         else
             null;
         if (eur_cents) |c| {
-            if (c > customs_threshold_eur_cents) s.customs = "customs duty may apply: goods from outside the EU worth over EUR 150 without VAT";
+            if (c > customs_threshold_eur_cents) s.customs = if (s.net_unknown)
+                "customs duty may apply: goods from outside the EU worth over EUR 150 with VAT; customs counts the value without VAT, which shopmcp can't work out for this country"
+            else
+                "customs duty may apply: goods from outside the EU worth over EUR 150 without VAT";
         } else s.customs = "customs duty may apply above EUR 150 of goods from outside the EU; no EUR rate was given to check";
     }
     if (!std.mem.eql(u8, &p.country, "PL")) {
@@ -1420,4 +1427,23 @@ test "audit_customs_is_flagged_on_the_value_without_vat" {
         const r = try run(fx.a(), &fx.p, .{});
         try t.expectEqual(c.flagged, r.cheapest.?.sellers[0].customs.len > 0);
     }
+}
+
+test "customs_for_a_project_outside_poland_says_the_value_is_with_vat" {
+    var fx: Fx = .{ .arena = .init(t.allocator) };
+    defer fx.arena.deinit();
+    // delivered to Germany: shopmcp knows Poland's VAT rate only, so a price
+    // with VAT can't be brought to the value without VAT that customs counts
+    try fx.plan("{\"name\":\"p\",\"purpose\":\"x\",\"currency\":\"EUR\",\"country\":\"DE\",\"needs\":[{\"id\":\"sdr\",\"what\":\"SDR\"}]}");
+    try fx.offer("{\"need\":\"sdr\",\"seller\":\"Far\",\"domain\":\"far.example\",\"title\":\"SDR\",\"url\":\"https://far.example/s\",\"price\":\"160\",\"currency\":\"EUR\",\"vat_included\":true,\"ships_from\":\"US\"}");
+    const r = try run(fx.a(), &fx.p, .{});
+    const said = r.cheapest.?.sellers[0].customs;
+    try t.expect(std.mem.indexOf(u8, said, "over EUR 150 with VAT") != null);
+    try t.expect(std.mem.indexOf(u8, said, "without VAT, which shopmcp can't work out") != null);
+    // a price without VAT is the value as it is, wherever it goes
+    fx.p.offers = &.{};
+    fx.p.next_offer = 1;
+    try fx.offer("{\"need\":\"sdr\",\"seller\":\"Far\",\"domain\":\"far.example\",\"title\":\"SDR\",\"url\":\"https://far.example/s\",\"price\":\"160\",\"currency\":\"EUR\",\"vat_included\":false,\"ships_from\":\"US\"}");
+    const r2 = try run(fx.a(), &fx.p, .{});
+    try t.expectEqualStrings("customs duty may apply: goods from outside the EU worth over EUR 150 without VAT", r2.cheapest.?.sellers[0].customs);
 }

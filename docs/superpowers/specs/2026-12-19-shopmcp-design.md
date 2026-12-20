@@ -92,7 +92,8 @@ first real run on the lantern project, 2026-12-19, where a basket charged
 from 500 PLN). The seller's line says so. Customs duty is flagged (and
 left out of the total) when a seller outside the EU sends goods worth
 more than EUR 150 without VAT (a price with VAT has Poland's 23% taken
-back out), or when no EUR rate came to check. Delivery is the slowest
+back out; outside Poland the rate isn't known, and the flag says the
+value it used is with VAT), or when no EUR rate came to check. Delivery is the slowest
 line's; returns the shortest.
 
 Kept: the cheapest (on time, then timing unknown, then late; then the

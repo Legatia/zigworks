@@ -89,7 +89,9 @@ line says which ("free above 500.00 PLN", or "...; this order is under
 it"). A threshold in another currency is converted at the same rate.
 Customs duty is only flagged, when a seller outside the EU sends goods
 worth more than EUR 150 without VAT (a price with VAT has Poland's 23%
-taken back out), or when no EUR rate was given to check. Delivery is the slowest part's; `need_by` (or
+taken back out; for a project delivered elsewhere the flag says the
+value is with VAT, since the rate there isn't known), or when no EUR
+rate was given to check. Delivery is the slowest part's; `need_by` (or
 the project's `deadline`) marks a basket that would arrive late, and the
 cheapest prefers one on time, then one whose timing isn't known
 (`on_time: unknown`), then a late one.
