@@ -146,16 +146,64 @@ pub fn openFolder(io: Io, path: []const u8) Folder {
         else => return .{ .refused = "can't be checked" },
     };
     if (named.kind != .directory) return .{ .refused = "isn't a plain folder (a link, a junction or a file)" };
+    const named_id = pathId(io, path) orelse return .{ .refused = "can't be checked" };
     var dir = cwd.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return .{ .refused = "can't be opened" };
     const opened = dir.stat(io) catch {
         dir.close(io);
         return .{ .refused = "can't be checked" };
     };
-    if (opened.kind != .directory or opened.inode != named.inode) {
+    const opened_id = handleId(dir.handle) orelse {
+        dir.close(io);
+        return .{ .refused = "can't be checked" };
+    };
+    if (opened.kind != .directory or !std.meta.eql(opened_id, named_id)) {
         dir.close(io);
         return .{ .refused = "isn't a plain folder (it was replaced while it was opened)" };
     }
     return .{ .open = dir };
+}
+
+/// Which file it is: its file system's device (Windows: its volume's
+/// serial number) and its number there (Windows: its 128-bit file id).
+/// The number alone can be another file's on another file system.
+pub const FileId = struct { dev: u64, ino: u128 };
+
+/// `path` itself (a link at its end is not followed).
+pub fn pathId(io: Io, path: []const u8) ?FileId {
+    if (is_windows) {
+        // opened without following a link or junction: stat's own way
+        const f = Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false, .allow_directory = true }) catch return null;
+        defer f.close(io);
+        return handleId(f.handle);
+    }
+    const z = std.posix.toPosixPath(path) catch return null;
+    if (builtin.os.tag == .linux) return statxId(std.os.linux.AT.FDCWD, &z, std.os.linux.AT.SYMLINK_NOFOLLOW);
+    var st: std.c.Stat = undefined;
+    if (std.c.fstatat(std.c.AT.FDCWD, &z, &st, std.c.AT.SYMLINK_NOFOLLOW) != 0) return null;
+    return .{ .dev = @as(u64, @bitCast(@as(i64, st.dev))), .ino = st.ino };
+}
+
+/// What `h` has open.
+pub fn handleId(h: Io.File.Handle) ?FileId {
+    if (is_windows) {
+        const w = std.os.windows;
+        // FILE_ID_INFORMATION
+        var info: extern struct { volume: u64, id: [16]u8 } = undefined;
+        var iosb: w.IO_STATUS_BLOCK = undefined;
+        if (w.ntdll.NtQueryInformationFile(h, &iosb, &info, @sizeOf(@TypeOf(info)), .Id) != .SUCCESS) return null;
+        return .{ .dev = info.volume, .ino = std.mem.readInt(u128, &info.id, .little) };
+    }
+    if (builtin.os.tag == .linux) return statxId(h, "", std.os.linux.AT.EMPTY_PATH);
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(h, &st) != 0) return null;
+    return .{ .dev = @as(u64, @bitCast(@as(i64, st.dev))), .ino = st.ino };
+}
+
+fn statxId(dirfd: i32, path: [*:0]const u8, flags: u32) ?FileId {
+    const linux = std.os.linux;
+    var sx: linux.Statx = undefined;
+    if (linux.errno(linux.statx(dirfd, path, flags, .{ .INO = true }, &sx)) != .SUCCESS) return null;
+    return .{ .dev = (@as(u64, sx.dev_major) << 32) | sx.dev_minor, .ino = sx.ino };
 }
 
 /// The longest hand-over file: keygate's longest request.
@@ -655,6 +703,36 @@ test "audit_without_the_watch_keygate_gets_no_request_and_no_window_opens" {
     // the request never reached keygate
     const seen = tmp.dir.readFileAlloc(t.io, "stdin.txt", a, .limited(1 << 10)) catch "";
     try t.expect(std.mem.indexOf(u8, seen, "card") == null);
+}
+
+test "audit_a_folder_is_known_by_its_device_and_its_number_by_name_and_once_opened" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "one");
+    try tmp.dir.createDirPath(t.io, "two");
+    const base = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const one = try std.fs.path.join(a, &.{ base, "one" });
+    const two = try std.fs.path.join(a, &.{ base, "two" });
+    const by_name = pathId(t.io, one).?;
+    var d = try Io.Dir.cwd().openDir(t.io, one, .{});
+    defer d.close(t.io);
+    try t.expect(std.meta.eql(by_name, handleId(d.handle).?));
+    // another folder on the same file system: the same device, another number
+    const other = pathId(t.io, two).?;
+    try t.expectEqual(by_name.dev, other.dev);
+    try t.expect(by_name.ino != other.ino);
+    // another file system: another device (Linux: /proc)
+    if (builtin.os.tag == .linux) try t.expect(pathId(t.io, "/proc").?.dev != by_name.dev);
+    // a link is itself, not what it points to
+    if (!is_windows) {
+        try tmp.dir.symLink(t.io, "one", "link", .{});
+        const link = try std.fs.path.join(a, &.{ base, "link" });
+        try t.expect(!std.meta.eql(pathId(t.io, link).?, by_name));
+    }
+    try t.expect(pathId(t.io, try std.fs.path.join(a, &.{ base, "none" })) == null);
 }
 
 test "audit_keygate_that_doesnt_answer_in_time_is_ended_and_the_outcome_is_unknown" {
