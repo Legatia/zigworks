@@ -284,10 +284,17 @@ pub fn parse(a: Allocator, text: []const u8, now_s: i64, diag: *Diag) !Book {
 
 /// The record at `path`; an empty one when the file isn't there yet.
 pub fn load(a: Allocator, io: Io, path: []const u8, now_s: i64, diag: *Diag) !Book {
-    const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(256 << 20)) catch |e| switch (e) {
+    // under a shared lock, as `stopSince`: a line `append` is adding (the
+    // reading thread notes a stop at any time) is never read half written
+    const f = Io.Dir.cwd().openFile(io, path, .{ .lock = .shared }) catch |e| switch (e) {
         error.FileNotFound => return .{},
         else => return e,
     };
+    defer f.close(io);
+    const size = try f.length(io);
+    if (size > 256 << 20) return error.FileTooBig;
+    const text = try a.alloc(u8, @intCast(size));
+    if (try f.readPositionalAll(io, text, 0) != text.len) return error.BadRecord;
     return parse(a, text, now_s, diag);
 }
 
@@ -667,6 +674,47 @@ test "a_transaction_the_nodes_preflight_refused_is_settled_and_not_one_of_the_da
     try text.appendSlice(a, try line(a, .{ .at = day0 + 7, .event = .confirmed, .signature = "S1" }));
     b = try parse(a, text.items, day0 + 10, &d);
     try t.expectEqual(@as(u32, 2), b.moves_today);
+}
+
+test "a_reading_waits_for_a_line_being_added_and_never_sees_half_of_it" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const path = try std.fs.path.join(a, &.{ dir, "yield.jsonl" });
+    try append(t.io, path, try line(a, .{ .at = 1, .event = .start }));
+    // a writer holds the record (as `append` does) and has written half a stop
+    const stop_line = try line(a, .{ .at = 2, .event = .stop });
+    const f = try Io.Dir.cwd().createFile(t.io, path, .{ .truncate = false, .read = true, .lock = .exclusive });
+    const end = try f.length(t.io);
+    const half = stop_line.len / 2;
+    try f.writePositionalAll(t.io, stop_line[0..half], end);
+    const Reader = struct {
+        path: []const u8,
+        stopped: bool = false,
+        failed: ?anyerror = null,
+        fn go(r: *@This()) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            var d: Diag = .{};
+            const b = load(ar.allocator(), t.io, r.path, 2, &d) catch |e| {
+                r.failed = e;
+                return;
+            };
+            r.stopped = b.stopped;
+        }
+    };
+    var rd: Reader = .{ .path = path };
+    const th = try std.Thread.spawn(.{}, Reader.go, .{&rd});
+    t.io.sleep(.fromMilliseconds(300), .awake) catch {};
+    try f.writePositionalAll(t.io, stop_line[half..], end + half);
+    try f.sync(t.io);
+    f.close(t.io);
+    th.join();
+    try t.expectEqual(@as(?anyerror, null), rd.failed);
+    try t.expect(rd.stopped);
 }
 
 test "a_stop_added_after_a_reading_is_seen_without_reading_the_record_again" {

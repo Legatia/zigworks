@@ -123,6 +123,10 @@ pub const Server = struct {
             return stopText(a, r, try run.stopNoted(r, a, noted));
         }
         if (eql(name, "yield_start")) {
+            // a yield_stop sent after this call was recorded as it arrived:
+            // the owner's last word is the stop
+            if (s.stops_noted.load(.acquire) > 0)
+                return .{ .text = "Not started: a yield_stop sent after this yield_start is waiting its turn, and the stop stands. yield_start again once that stop is answered.", .is_error = true };
             const was = try run.start(r, a);
             return .{ .text = if (was) "Started: the next yield_run plans again." else "yieldmcp wasn't stopped; runs plan as before." };
         }
@@ -669,6 +673,24 @@ test "a_yield_stop_that_arrives_during_a_run_ends_it_before_its_next_move" {
     try tt.expectEqual(@as(u32, 0), t.s.stops_noted.load(.acquire));
     try tt.expectEqual(@as(u64, 0), t.fx.sm.holds(t.fx.wallet(), "usdc-main"));
     try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try t.fx.recordText(), "\"event\":\"stop\""));
+}
+
+test "a_yield_start_ahead_of_a_stop_noted_early_never_undoes_that_stop" {
+    var t: T = undefined;
+    try t.init("goal = higher_yield\nautonomous = yes\nmax_share = 50%");
+    defer t.deinit();
+    try tt.expect(t.fx.sm.change("usdc-prime", .{ .apy = 0.06 }));
+    // the owner sent yield_start and then yield_stop; the reading thread
+    // notes the stop as it arrives, before the start is answered
+    t.s.noteEarly("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"yield_stop\",\"arguments\":{}}}");
+    const st = try t.call("yield_start", "{}");
+    try tt.expect(st.err);
+    try expectIn(st.text, "Not started: a yield_stop sent after this yield_start is waiting its turn");
+    _ = try t.call("yield_stop", "{}");
+    // the stop is the last word: the next run plans nothing and moves nothing
+    try expectIn((try t.call("yield_run", "{}")).text, "Stopped: yield_stop is in force");
+    try tt.expectEqual(@as(u32, 0), t.fx.ts.asked);
+    try tt.expectEqual(@as(usize, 0), std.mem.count(u8, try t.fx.recordText(), "\"event\":\"start\""));
 }
 
 test "the_reading_thread_passes_every_line_on_in_order_and_notes_only_a_real_stop" {

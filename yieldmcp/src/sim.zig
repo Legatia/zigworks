@@ -67,6 +67,11 @@ pub const Fault = enum {
     /// sendTransaction answers that the node's preflight check refused it
     /// (JSON-RPC -32002): it is never passed on.
     preflight_fails,
+    /// As preflight_fails, in another node's words (the code is the same).
+    preflight_fails_worded,
+    /// Another error (-32603) whose message reads like a preflight's: no
+    /// proof the transaction wasn't passed on.
+    simulation_words_other_code,
 };
 
 pub const usdc_mint = Pubkey.comptimeParse("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
@@ -1071,6 +1076,8 @@ fn send(s: *Sim, a: Allocator, id: []const u8, tx: sol.Transaction) !Res {
     if (!std.mem.eql(u8, &tx.message.recent_blockhash, &s.blockhash())) return rpcError(a, id, -32002, "Transaction simulation failed: Blockhash not found");
     if (s.fault == .send_fails) return rpcError(a, id, -32005, "Node is behind by 42 slots");
     if (s.fault == .preflight_fails) return rpcError(a, id, -32002, "Transaction simulation failed: Error processing Instruction 3: custom program error: 0x1771");
+    if (s.fault == .preflight_fails_worded) return rpcError(a, id, -32002, "Preflight check failed: insufficient funds for rent");
+    if (s.fault == .simulation_words_other_code) return rpcError(a, id, -32603, "Transaction simulation failed: internal error while forwarding");
     const sig = tx.signatures[0];
     var sbuf: [90]u8 = undefined;
     const sig58 = try std.fmt.allocPrint(a, "\"{s}\"", .{sol.base58Encode(&sbuf, &sig) catch unreachable});

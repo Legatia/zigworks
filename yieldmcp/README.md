@@ -181,7 +181,9 @@ waits for it. A stop recorded while a run moves ends that run before
 its next move: before each, the run reads what was added to the record
 since it read it. Over MCP a yield_stop is recorded as soon as it
 arrives on stdin, even while a run is being answered; its withdrawals
-come when that run has ended.
+come when that run has ended. A yield_start sent before it and answered
+after it is refused (the stop came last), and the stop's own call
+records the stop again if anything undid it.
 
 ## The tools
 

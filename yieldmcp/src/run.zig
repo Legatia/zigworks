@@ -581,10 +581,16 @@ pub fn stopNoted(r: *Runner, a: Allocator, noted: bool) Error!Outcome {
     defer held.close(r.io);
     // a transaction that may still land would make the wallet read now
     // wrong: the withdrawals wait for it, as a run does
-    const book = r.loadBook(a) catch |e| {
+    var book = r.loadBook(a) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .stopped = true, .halted = r.why };
     };
+    // a stop noted as it arrived, and a start answered after it: the stop
+    // came last, so it is recorded again
+    if (!book.stopped) {
+        try r.rec(a, .{ .at = 0, .event = .stop, .text = stop_text });
+        book.stopped = true;
+    }
     r.settled(a, book) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .stopped = true, .halted = try std.fmt.allocPrint(a, "{s}. The stop is in force: nothing more is planned, and yield_stop again after then brings everything back to the wallet.", .{r.why}) };
@@ -823,6 +829,7 @@ fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, m: alloc.Move, amoun
     } else |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         const why = try a.dupe(u8, r.node.why());
+        const code = r.node.rpc_code;
         // the node may have taken it before the answer was lost
         const st = r.node.getSignatureStatuses(a, &.{sig}) catch null;
         if (st == null or st.?.len != 1 or st.?[0] == null) {
@@ -830,7 +837,9 @@ fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, m: alloc.Move, amoun
             // with skipPreflight false): the node never passed it on, so
             // it can't land and nothing waits for it. Any other refusal,
             // or no answer, is no proof of that.
-            if (std.mem.startsWith(u8, why, "the RPC node refused: Transaction simulation failed")) {
+            // (known by its code; by its words only when the node gave none)
+            const preflight = if (code) |n| n == -32002 else std.mem.startsWith(u8, why, "the RPC node refused: Transaction simulation failed");
+            if (preflight) {
                 try r.rec(a, .{ .at = 0, .event = .failed, .product = m.product, .signature = sig_text, .text = try std.fmt.allocPrint(a, "{s} ({s})", .{ record.preflight_refused, why }) });
                 return r.fail(a, "the transaction wasn't sent: {s}. The node's preflight check refused it, so it was never passed on: it isn't one of the day's moves, and the next run doesn't wait for it", .{why});
             }
@@ -1272,6 +1281,21 @@ test "stop_brings_everything_back_and_nothing_is_planned_until_start" {
     try tt.expect(!(try run(&fx.r, a)).stopped);
 }
 
+test "a_stop_noted_early_and_undone_by_a_start_is_recorded_again_by_its_call" {
+    var fx: Fx = undefined;
+    try fx.init("goal = higher_yield\nautonomous = yes\nmax_share = 50%");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // the stop noted as it arrived, then a start answered before its call
+    try noteStop(fx.r.io, fx.r.cfg.log_path, fx.r.now());
+    _ = try start(&fx.r, a);
+    const s = try stopNoted(&fx.r, a, true);
+    try tt.expect(s.stopped);
+    // the record ends on a stop: the next run plans nothing
+    try tt.expect((try run(&fx.r, a)).stopped);
+    try tt.expectEqual(@as(usize, 2), std.mem.count(u8, try fx.recordText(), "\"event\":\"stop\""));
+}
+
 test "the_key_appears_nowhere_after_a_whole_run" {
     var fx: Fx = undefined;
     try fx.init("goal = lower_risk\nautonomous = yes");
@@ -1445,6 +1469,29 @@ test "a_transaction_the_nodes_preflight_refused_holds_nothing" {
     const again = try run(&fx.r, a);
     try tt.expect(again.halted == null and again.steps.len == 1 and again.steps[0].ok);
     try tt.expectEqual(@as(u32, 1), (try fx.r.loadBook(a)).moves_today);
+}
+
+test "a_preflight_refusal_is_known_by_its_code_not_its_words" {
+    var fx: Fx = undefined;
+    try fx.init("goal = lower_risk\nautonomous = yes");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // -32002 in other words: settled, not one of the day's moves
+    fx.sm.setFault(.preflight_fails_worded);
+    const out = try run(&fx.r, a);
+    try expectIn(out.halted.?, "it isn't one of the day's moves, and the next run doesn't wait for it");
+    const b = try fx.r.loadBook(a);
+    try tt.expectEqual(@as(u32, 0), b.moves_today);
+    try tt.expect(b.unsettled_at == null);
+    // a preflight's words with another code: no proof, so it holds
+    var fx2: Fx = undefined;
+    try fx2.init("goal = lower_risk\nautonomous = yes");
+    defer fx2.deinit();
+    const a2 = fx2.arena.allocator();
+    fx2.sm.setFault(.simulation_words_other_code);
+    const out2 = try run(&fx2.r, a2);
+    try tt.expect(std.mem.indexOf(u8, out2.halted.?, "isn't one of the day's moves") == null);
+    try tt.expect((try fx2.r.loadBook(a2)).unsettled_at != null);
 }
 
 test "a_signed_line_ahead_of_the_clock_says_so" {
