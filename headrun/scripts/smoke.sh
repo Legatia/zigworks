@@ -62,6 +62,7 @@ ALL=$T/all-output.txt
 # jf JSON PATH: one field of a JSON text (a.b.0.c); null, true and false as words
 cat >"$T/jf.py" <<'EOF'
 import json, sys
+sys.stdout.reconfigure(newline="\n")
 v = json.loads(sys.stdin.read())
 for k in sys.argv[1].split("."):
     if v is None:
@@ -76,7 +77,7 @@ elif isinstance(v, (dict, list)):
 else:
     print(v)
 EOF
-jf() { printf '%s' "$1" | "$PY" -I "$T/jf.py" "$2"; }
+jf() { printf '%s' "$1" | "$PY" -I "$T/jf.py" "$2" | tr -d '\r'; }
 
 # gen API OUT ITEM...: a model script (JSON lines), one reply per item
 #   plan | planfence      a one-step plan, plain or in a ```json fence
@@ -157,7 +158,7 @@ scn() {
 		echo "not ok - the model stand-in did not start"
 		exit 1
 	}
-	PORT=$(awk '{print $2}' "$T/port-$NAME.txt")
+	PORT=$(awk '{print $2}' "$T/port-$NAME.txt" | tr -d '\r')
 	INI=$HEADRUN_HOME/headrun.ini
 	printf '[model planner]\napi = %s\nurl = http://127.0.0.1:%s\nmodel = standin\nkey_env = HR_TEST_KEY\n\n[target lab]\ndesktop = %s -I %s/standin_desk.py\ndesk = lab\n' \
 		"$API" "$PORT" "$PY" "$HERE" >"$INI"

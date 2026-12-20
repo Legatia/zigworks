@@ -111,6 +111,7 @@ def call(name, args):
 
 
 def main():
+    sys.stdout.reconfigure(newline="\n")  # "\n" only, also on Windows
     log = os.environ.get("STANDIN_DESK_LOG")
     die_on = os.environ.get("STANDIN_DESK_DIE_ON")
     for line in sys.stdin:

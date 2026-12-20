@@ -21,6 +21,10 @@ import argparse
 import json
 import socketserver
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import sys
+
+# "\n" only, also on Windows (a CR would end up in what scripts read)
+sys.stdout.reconfigure(newline="\n")
 
 
 class QuickHTTPServer(HTTPServer):
