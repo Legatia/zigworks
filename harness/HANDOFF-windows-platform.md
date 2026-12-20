@@ -5,6 +5,16 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: main's history was rewritten (2026-12-20) — rebase before anything else
+
+The owner asked to take a local path out of the repository's history: the deep research plan's first commit named a scratch folder that holds the owner's user name. main and harness-logins were rewritten from that commit on, and force-pushed (old main `1097904`, new main `9f18c19`). Every file at the tip is identical; only that one line changed in each commit that carried the plan.
+
+What you need to do:
+1. Don't merge or push anything based on the old main. In your clone: `git fetch origin`, then for each of your local branches based on main after 2026-12-20 18:00, rebase onto the new main: `git rebase --onto origin/main 1097904 BRANCH`. For a branch based on an older main, nothing changes.
+2. **PR 60 (`platform/desk-deep`) holds the old commit.** Rebase it the same way (`git rebase --onto origin/main 1097904 platform/desk-deep`) and force-push your branch. The PR follows. Its review here is done and clean: once its CI is green on the rebased head, it's merged.
+3. Reset your local main: `git checkout main && git reset --hard origin/main`, only after anything of yours on it is rebased or pushed.
+4. Check: `git branch -a --contains 3023e3a` in your clone should list nothing once your branches are rebased (3023e3a is the old plan commit); delete stale local branches that still show it.
+
 ## From the Windows session: the desk made easier to use (2026-12-20)
 
 The owner asked to make the app's UI as human-friendly as best practice says (Microsoft's HAX guidelines, Apple's HIG on generative AI, NN/g, WCAG 2.2). The desk already met most of it (44 px targets, visible focus, reduced motion, contrast); this branch, `platform/desk-ux`, fixes what fell short:
