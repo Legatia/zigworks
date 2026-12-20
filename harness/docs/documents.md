@@ -111,13 +111,20 @@ With a program:
   forms write one (13 to 19 digits in one run or in groups, every group
   but the last of 4 digits or more, so 4-4-4-4, 4-4-4-3, 4-6-5 and a
   reading that dropped a space, 4242 4242 42424242, all count; between
-  the groups one kind of separator: a dash, or one or two spaces),
-  starting with 2 to 6, whose last digit is right by the Luhn check
-  (every card number's is). The letters a reading puts for digits among
-  digits count as them (O, o, l, I, |, Z, S, B), and such a letter at
+  the groups one kind of separator: a dash, a dot, or one to three
+  spaces or line ends, so a number broken over lines counts; no-break
+  and narrow spaces, en dashes and full-width digits as the plain ones),
+  starting with 2 to 6 (with 2: 2200 to 2720, Mir's and Mastercard's),
+  whose last digit is right by the Luhn check (every card number's is).
+  The letters a reading puts for digits among digits count as them (O,
+  o, l, I, i, |, Z, z, S, s, G and b for 6, B), and such a letter at
   either end may be a border instead (`I4242 4242 4242 4242`). A
   calendar's or a table's numbers, in groups of 1 to 3 digits, never
-  count, nor with a year before them. headsight's second reading
+  count, nor with a year before them, nor years in a row (2021 2022
+  2023 2024), nor an IBAN (`DE89 3704 0044 0532 0130 00`, one that
+  passes its own check and is as long as its country's IBANs are, so a
+  card number written right after it still counts). Any 16 digits in fours that start with 3 to 6
+  and pass the Luhn check do count, one in about twenty at random. headsight's second reading
   is searched too where it runs (while secrets are stored). Such a
   picture is not sent, and none of its text is either, since the expiry
   and the security code stand near the number: the model is told only

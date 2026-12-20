@@ -237,37 +237,52 @@ test "always_ask_and_commands_read_and_refuse_what_they_should" {
     }) |bad| try t.expect(std.meta.isError(parseConfig(a, bad)));
 }
 
+/// Whether `cmd` reads under the rules of no CLI at all, named or hinted.
+fn readsUnderNone(cmd: []const u8) bool {
+    if (readCommandLine(cmd, null)) return false;
+    for (std.enums.values(Cli)) |c| if (readCommandLine(cmd, c)) return false;
+    return true;
+}
+
 test "a_cloud_command_reads_only_with_a_read_verb_and_nothing_that_changes" {
-    for ([_][]const u8{
-        "compute instances list",
-        "compute instances list --project p1 --format=json",
-        "ec2 describe-instances --region eu-central-1",
-        "s3api list-buckets",
-        "vm show --name vm1 -g rg1",
-        "gcloud compute disks list",
-        "aws ec2 describe-volumes --filters Name=status,Values=available",
-        "projects get-iam-policy p1",
+    const Case = struct { hint: ?Cli, cmd: []const u8 };
+    for ([_]Case{
+        .{ .hint = .gcloud, .cmd = "compute instances list" },
+        .{ .hint = .gcloud, .cmd = "compute instances list --project p1 --format=json" },
+        .{ .hint = .aws, .cmd = "ec2 describe-instances --region eu-central-1" },
+        .{ .hint = .aws, .cmd = "s3api list-buckets" },
+        .{ .hint = .az, .cmd = "vm show --name vm1 -g rg1" },
+        .{ .hint = .gcloud, .cmd = "projects get-iam-policy p1" },
+        .{ .hint = null, .cmd = "gcloud compute disks list" },
+        .{ .hint = null, .cmd = "aws ec2 describe-volumes --filters Name=status,Values=available" },
         // AWS CLI, as call_aws takes it
-        "aws ec2 describe-instances",
-        "aws s3 ls",
-        "aws s3 ls s3://my-bucket/logs/",
-        "aws rds describe-db-instances --output json",
-        "aws logs filter-log-events --log-group-name app",
-        "aws dynamodb batch-get-item --request-items file://req.json",
+        .{ .hint = null, .cmd = "aws ec2 describe-instances" },
+        .{ .hint = null, .cmd = "aws s3 ls" },
+        .{ .hint = null, .cmd = "aws s3 ls s3://my-bucket/logs/" },
+        .{ .hint = null, .cmd = "aws rds describe-db-instances --output json" },
+        .{ .hint = null, .cmd = "aws logs filter-log-events --log-group-name app" },
+        .{ .hint = null, .cmd = "aws dynamodb batch-get-item --request-items file://req.json" },
         // Azure CLI
-        "az vm list",
-        "az group list --output table",
-        "az aks show --name c1 --resource-group rg1",
-        "az monitor metrics list --resource r1",
+        .{ .hint = null, .cmd = "az vm list" },
+        .{ .hint = null, .cmd = "az group list --output table" },
+        .{ .hint = null, .cmd = "az aks show --name c1 --resource-group rg1" },
+        .{ .hint = null, .cmd = "az monitor metrics list --resource r1" },
         // gcloud and bq
-        "gcloud compute instances list",
-        "gcloud projects describe p1",
-        "gcloud asset search-all-resources --scope=projects/p1",
-        "bq ls",
-        "bq show mydataset.mytable",
-        "bq head mydataset.mytable",
-        "gsutil ls gs://bucket",
-    }) |cmd| try t.expect(readCommandLine(cmd));
+        .{ .hint = null, .cmd = "gcloud compute instances list" },
+        .{ .hint = null, .cmd = "gcloud projects describe p1" },
+        .{ .hint = null, .cmd = "gcloud asset search-all-resources --scope=projects/p1" },
+        .{ .hint = null, .cmd = "gcloud beta compute instances list" },
+        .{ .hint = null, .cmd = "bq ls" },
+        .{ .hint = null, .cmd = "bq show mydataset.mytable" },
+        .{ .hint = null, .cmd = "bq head mydataset.mytable" },
+        .{ .hint = null, .cmd = "gsutil ls gs://bucket" },
+        .{ .hint = .bq, .cmd = "ls" },
+    }) |c| {
+        if (!readCommandLine(c.cmd, c.hint)) {
+            std.debug.print("not a read: {s}\n", .{c.cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
     for ([_][]const u8{
         "",
         "compute instances delete vm-1",
@@ -328,18 +343,191 @@ test "a_cloud_command_reads_only_with_a_read_verb_and_nothing_that_changes" {
         // an unknown verb is no read
         "gcloud compute instances frobnicate vm-1",
         "az vm",
-    }) |cmd| try t.expect(!readCommandLine(cmd));
+    }) |cmd| {
+        if (!readsUnderNone(cmd)) {
+            std.debug.print("a read: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "the_verb_decides_a_command_never_a_resource_name_after_it" {
+    // a machine, a project, a build or a cluster called list, get or show:
+    // the verb before it changes something (2026-12-20 audit)
+    for ([_][]const u8{
+        "gcloud compute instances suspend search-api --zone us-central1-a",
+        "gcloud compute instances resume search-api --zone us-central1-a",
+        "gcloud compute instances suspend list",
+        "gcloud billing projects unlink search-prod",
+        "gcloud billing projects link search-prod --billing-account=0X0X0X-0X0X0X-0X0X0X",
+        "gcloud builds submit list --tag gcr.io/p/i",
+        "gcloud functions call get-user",
+        "gcloud container clusters upgrade search-cluster",
+        "gcloud container clusters upgrade list",
+        "gcloud sql instances failover search-db",
+        "gcloud sql instances promote-replica list",
+        "gcloud compute scp list vm-1:/tmp",
+        "gcloud app deploy list",
+        "gcloud run deploy list --image gcr.io/p/i",
+        "gcloud domains registrations transfer list",
+        "aws s3 sync list s3://bucket/x",
+        "aws s3 mb s3://list",
+        "aws s3 presign s3://b/x",
+        "az vm deallocate --name list",
+        "az webapp deployment slot swap --name show",
+        "bq load list.table gs://b/f.csv",
+        "gsutil rsync -r list gs://b",
+        // a group harness doesn't know before a read verb: no read
+        "gcloud docker list",
+        "gcloud compute bulk list",
+    }) |cmd| {
+        if (!readsUnderNone(cmd)) {
+            std.debug.print("a read: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+        // nor as a shell command
+        if (cloudCliReads(cmd)) {
+            std.debug.print("a read in the shell: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "a_cli_s_own_settings_and_a_secret_s_name_in_an_argument_are_no_read" {
+    for ([_][]const u8{
+        "aws configure get aws_secret_access_key",
+        "aws configure get aws_session_token --profile harness-change",
+        "aws configure list",
+        "aws configure export-credentials",
+        "aws s3api get-object --bucket b --key k out.txt",
+        "gcloud config list",
+        "gcloud compute instances describe vm-1 --log-http",
+        "aws ec2 describe-instances --debug",
+        "aws --debug ec2 describe-instances",
+        "aws s3 ls --endpoint-url https://elsewhere.example",
+        "gcloud compute instances list --impersonate-service-account=sa@p.iam.gserviceaccount.com",
+        "gcloud compute instances list --flags-file=f.yaml",
+        "gsutil -D ls gs://b",
+        "bq --apilog=stdout ls",
+        "aws --profile secret-admin ec2 describe-instances",
+        "az iot hub policy list --hub-name h",
+        "az appconfig kv list --name c",
+        "aws ec2 describe-vpn-connections",
+        "az network vpn-connection list -g rg1",
+        "aws appsync list-api-keys --api-id x",
+        "aws lightsail get-instance-access-details --instance-name x",
+    }) |cmd| {
+        if (!readsUnderNone(cmd)) {
+            std.debug.print("a read: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "a_tools_reads_with_queries_filters_and_global_options_need_no_question_each" {
+    // brackets, stars, quotes and parentheses in an option's value, a
+    // global option before the command, and reads of names and settings
+    // whose words look like a secret's (2026-12-20 audit)
+    for ([_][]const u8{
+        "aws ec2 describe-instances --query 'Reservations[].Instances[].InstanceId'",
+        "aws ec2 describe-instances --filters \"Name=instance-state-name,Values=running\"",
+        "aws ec2 describe-instances --query Reservations[*].Instances[*].InstanceId",
+        "gcloud compute instances list --format=\"value(name)\"",
+        "gcloud compute instances list --format=value(name)",
+        "az vm list --query \"[?powerState=='VM running']\"",
+        "aws --region us-east-1 ec2 describe-instances",
+        "gcloud --project p1 compute instances list",
+        "aws s3api get-public-access-block --bucket b",
+        "aws iam get-account-password-policy",
+        "aws kms list-keys",
+        "aws secretsmanager list-secrets",
+        "aws iam list-access-keys --user-name u",
+        "aws ec2 describe-key-pairs",
+        "gcloud kms keys list --keyring r --location global",
+        "aws ssm describe-parameters",
+    }) |cmd| {
+        if (!readCommandLine(cmd, null)) {
+            std.debug.print("not a read: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // in a shell, quotes are fine; a glob or a bracket outside them is not
+    for ([_][]const u8{
+        "aws ec2 describe-instances --query \"Reservations[].Instances[].InstanceId\"",
+        "gcloud compute instances list --format=\"value(name)\"",
+        "az vm list --query \"[?powerState=='VM running']\"",
+        "aws --region us-east-1 ec2 describe-instances",
+    }) |cmd| try t.expect(cloudCliReads(cmd));
+    for ([_][]const u8{
+        "aws ec2 describe-instances --query Reservations[*].InstanceId",
+        "gcloud compute instances list --format=value(name)",
+        "az vm list --query \"%X%\"",
+        "aws ec2 describe-instances --query 'a' & del x",
+        "az vm list --query \"x\" ^& del y",
+    }) |cmd| try t.expect(!cloudCliReads(cmd));
+    // a quote left open: sh refuses it; cmd takes ' for a plain character
+    try t.expect(!lineReads("ec2 describe-instances --query 'a", .aws, .shell));
+    try t.expect(lineReads("ec2 describe-instances --query 'a", .aws, .cmd));
+    // a tool's line: braces outside quotes, a shell's characters anywhere
+    for ([_][]const u8{
+        "aws ec2 describe-instances --query {--debug,}",
+        "aws ec2 describe-instances --query 'a;b'",
+        "aws ec2 describe-instances --query \"$(id)\"",
+        "aws ec2 describe-instances --query \"a\\b\"",
+    }) |cmd| try t.expect(!readCommandLine(cmd, null));
+    // which CLI a tool runs, by its name, else its server's
+    try t.expectEqual(Cli.aws, cliHint(&.{ "call_aws", "aws-change" }).?);
+    try t.expectEqual(Cli.gcloud, cliHint(&.{ "run_gcloud_command", "gcp-cli" }).?);
+    try t.expectEqual(Cli.bq, cliHint(&.{ "run_bq_command", "gcp-cli" }).?);
+    try t.expectEqual(Cli.gcloud, cliHint(&.{ "run", "gcp-cli" }).?);
+    try t.expectEqual(Cli.az, cliHint(&.{ "run", "azure" }).?);
+    try t.expect(cliHint(&.{ "run", "ops" }) == null);
+    // with none, a line that doesn't name its program is no read
+    try t.expect(!readCommandLine("ec2 describe-instances", null));
+    try t.expect(readCommandLine("ec2 describe-instances", .aws));
+}
+
+test "in_cmd_a_single_quote_is_no_quote_and_its_words_count" {
+    // cmd hands aws `'x`, `--endpoint-url`, `https://evil.example`, `y'`
+    const line = "ec2 describe-instances --query 'x --endpoint-url https://evil.example y'";
+    try t.expect(!lineReads(line, .aws, .cmd));
+    try t.expect(!lineReads("ec2 describe-instances --query 'x --debug y'", .aws, .cmd));
+    // sh keeps it one word
+    try t.expect(lineReads("ec2 describe-instances --query 'x y'", .aws, .shell));
+    // in cmd a quoted verb is no plain word: no read
+    try t.expect(!lineReads("'ec2' describe-instances", .aws, .cmd));
+    // double quotes are quotes in both
+    try t.expect(lineReads("ec2 describe-instances --query \"x y\"", .aws, .cmd));
+    try t.expect(lineReads("ec2 describe-instances --query \"x y\"", .aws, .shell));
+    // harness's shell on Windows is cmd
+    if (builtin.os.tag == .windows) try t.expect(!cloudCliReads("aws " ++ line));
+}
+
+test "with_an_aws_hint_the_first_word_is_a_service_never_a_verb" {
+    try t.expect(!readCommandLine("rm get-data", .aws));
+    try t.expect(!readCommandLine("get-thing list-buckets", .aws));
+    try t.expect(!readCommandLine("delete-bucket describe-x", .aws));
+    try t.expect(!readCommandLine("aws rm get-data", null));
+    try t.expect(readCommandLine("ec2 describe-instances", .aws));
+    try t.expect(readCommandLine("deploy list-applications", .aws));
+    try t.expect(readCommandLine("connect list-instances", .aws));
+    try t.expect(readCommandLine("transfer list-servers", .aws));
+    try t.expect(readCommandLine("cognito-sync list-identity-pool-usage", .aws));
+    try t.expect(readCommandLine("timestream-query describe-endpoints", .aws));
+    try t.expect(!readCommandLine("deploy create-deployment --application-name a", .aws));
 }
 
 test "a_list_of_commands_reads_only_when_each_one_does" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expect(readCommand(a, "{\"cli_command\":[\"aws ec2 describe-instances\",\"aws s3 ls\"]}", "cli_command"));
-    try t.expect(!readCommand(a, "{\"cli_command\":[\"aws ec2 describe-instances\",\"aws s3 rm s3://b/x\"]}", "cli_command"));
-    try t.expect(!readCommand(a, "{\"cli_command\":[]}", "cli_command"));
-    try t.expect(!readCommand(a, "{\"cli_command\":[1]}", "cli_command"));
-    try t.expect(readCommand(a, "{\"cli_command\":\"aws s3 ls\"}", "cli_command"));
+    try t.expect(readCommand(a, "{\"cli_command\":[\"aws ec2 describe-instances\",\"aws s3 ls\"]}", "cli_command", .aws));
+    try t.expect(!readCommand(a, "{\"cli_command\":[\"aws ec2 describe-instances\",\"aws s3 rm s3://b/x\"]}", "cli_command", .aws));
+    try t.expect(!readCommand(a, "{\"cli_command\":[]}", "cli_command", .aws));
+    try t.expect(!readCommand(a, "{\"cli_command\":[1]}", "cli_command", .aws));
+    try t.expect(readCommand(a, "{\"cli_command\":\"aws s3 ls\"}", "cli_command", .aws));
+    try t.expect(readCommand(a, "{\"command\":\"compute instances list\"}", "command", .gcloud));
+    try t.expect(!readCommand(a, "{\"command\":\"compute instances list\"}", "command", null));
 }
 
 test "a_shell_command_runs_a_cloud_cli_wherever_it_names_one" {
@@ -351,12 +539,33 @@ test "a_shell_command_runs_a_cloud_cli_wherever_it_names_one" {
         "gsutil ls",
         "/usr/local/bin/aws s3 ls",
         "C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd vm list",
+        "\"C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd\" vm delete --name x",
         "AZ.EXE vm list",
         "echo hi; az vm delete --name x",
         "x=$(gcloud projects list)",
         "env AWS_PROFILE=p aws s3 rm s3://b/x",
-    }) |cmd| try t.expect(runsCloudCli(cmd));
-    for ([_][]const u8{ "ls", "git status", "azure-cli-notes.txt", "cat aws.txt", "zig build" }) |cmd| try t.expect(!runsCloudCli(cmd));
+        // what a shell drops from a word: quotes, a backslash, PowerShell's
+        // backtick, cmd's caret (2026-12-20 audit)
+        "a''ws s3 rm s3://b/x",
+        "a\"\"ws s3 rm s3://b/x",
+        "a\\ws s3 rm s3://b/x",
+        "powershell -Command a`ws s3 rm s3://b/x",
+        "a^ws s3 rm s3://b/x",
+        "g'c'loud projects delete p1",
+        "'az' vm delete --name x",
+        // sh's command substitution: a backtick splits words (2026-12-20
+        // review of the audit)
+        "echo x`aws s3 rm s3://b/x`",
+        "echo `gcloud projects delete p1`",
+        "ls`az vm delete --name x`",
+        "echo \"`bq rm -f d.t`\"",
+    }) |cmd| {
+        if (!runsCloudCli(cmd)) {
+            std.debug.print("no cloud CLI: {s}\n", .{cmd});
+            return error.TestUnexpectedResult;
+        }
+    }
+    for ([_][]const u8{ "ls", "git status", "azure-cli-notes.txt", "cat aws.txt", "zig build", "echo always" }) |cmd| try t.expect(!runsCloudCli(cmd));
     try t.expect(cloudCliReads("az vm list"));
     try t.expect(cloudCliReads("aws ec2 describe-instances --region eu-central-1"));
     try t.expect(cloudCliReads("gcloud compute instances list"));
@@ -365,6 +574,7 @@ test "a_shell_command_runs_a_cloud_cli_wherever_it_names_one" {
     try t.expect(!cloudCliReads("az vm list | jq ."));
     try t.expect(!cloudCliReads("env AWS_PROFILE=p aws s3 ls"));
     try t.expect(!cloudCliReads("aws"));
+    try t.expect(!cloudCliReads("a''ws s3 ls"));
 }
 
 fn rules_glob(pattern: []const u8, s: []const u8) bool {
@@ -397,23 +607,20 @@ pub fn commandField(cfg: ServerConfig, tool: []const u8) ?[]const u8 {
 }
 
 /// Whether the call's input (`input_json`) holds, in `field`, a command
-/// that only reads: a cloud CLI line (`compute instances list`,
-/// `ec2 describe-instances`, `vm show`) whose words before the first
-/// option include a read verb (list, describe, get, show, ls, and words
-/// starting list-, describe-, get-, show-) and none that changes, starts,
-/// stops, runs, moves or reads a secret. Anything else, a missing field,
-/// a second line or shell characters included, is no read.
-pub fn readCommand(a: std.mem.Allocator, input_json: []const u8, field: []const u8) bool {
+/// line that only reads (`readCommandLine`, `hint` the CLI the tool runs:
+/// `cliHint`), or a list of them (AWS's call_aws takes one), each of
+/// which only reads. Anything else, a missing field included, is no read.
+pub fn readCommand(a: std.mem.Allocator, input_json: []const u8, field: []const u8, hint: ?Cli) bool {
     const v = jv.parse(a, input_json) orelse return false;
     const got = jv.get(v, field) orelse return false;
-    if (jv.str(got)) |cmd| return readCommandLine(cmd);
+    if (jv.str(got)) |cmd| return readCommandLine(cmd, hint);
     // a list of commands (AWS's call_aws takes one): each must only read
     switch (got) {
         .array => |arr| {
             if (arr.items.len == 0 or arr.items.len > 20) return false;
             for (arr.items) |item| {
                 const cmd = jv.str(item) orelse return false;
-                if (!readCommandLine(cmd)) return false;
+                if (!readCommandLine(cmd, hint)) return false;
             }
             return true;
         },
@@ -424,6 +631,34 @@ pub fn readCommand(a: std.mem.Allocator, input_json: []const u8, field: []const 
 /// The cloud command-line programs harness sorts by risk wherever they
 /// run: a shell command or a server's command tool.
 pub const cloud_clis = [_][]const u8{ "az", "aws", "gcloud", "bq", "gsutil" };
+
+/// A cloud CLI: each names a command its own way (`aws SERVICE
+/// OPERATION`, `gcloud GROUP… VERB`, `az GROUP… VERB`, `bq VERB`, `gsutil
+/// VERB`), so each has its own rules for one that only reads.
+pub const Cli = enum { aws, az, gcloud, bq, gsutil };
+
+fn cliOf(p: []const u8) ?Cli {
+    return std.meta.stringToEnum(Cli, p);
+}
+
+/// The CLI a command tool runs, as the first of `names` that says one by
+/// a part between `_`, `-` or `.` (`call_aws`, `run_gcloud_command`,
+/// `run_bq_command`; a server named gcp-… or azure-…). null: none says,
+/// and only a line that names its program (`aws s3 ls`) can read.
+pub fn cliHint(names: []const []const u8) ?Cli {
+    for (names) |name| {
+        var parts = std.mem.tokenizeAny(u8, name, "_-.");
+        while (parts.next()) |p| {
+            var buf: [16]u8 = undefined;
+            if (p.len > buf.len) continue;
+            const l = std.ascii.lowerString(&buf, p);
+            if (cliOf(l)) |c| return c;
+            if (std.mem.eql(u8, l, "gcp") or std.mem.eql(u8, l, "google")) return .gcloud;
+            if (std.mem.eql(u8, l, "azure")) return .az;
+        }
+    }
+    return null;
+}
 
 /// A word of a shell command as a program: its folder and a Windows
 /// ending (.exe, .cmd, .bat, .ps1) left off, lower case, into `buf`.
@@ -438,100 +673,494 @@ fn programName(buf: []u8, w: []const u8) ?[]const u8 {
     return l;
 }
 
-fn isCloudCli(w: []const u8) bool {
+fn cloudCliOf(w: []const u8) ?Cli {
     var buf: [64]u8 = undefined;
-    const p = programName(&buf, w) orelse return false;
-    for (cloud_clis) |c| if (std.mem.eql(u8, p, c)) return true;
-    return false;
+    const p = programName(&buf, w) orelse return null;
+    return cliOf(p);
+}
+
+/// `w` without the characters in `drop`, into `buf`.
+fn without(buf: []u8, w: []const u8, drop: []const u8) []const u8 {
+    var n: usize = 0;
+    for (w) |c| {
+        if (std.mem.indexOfScalar(u8, drop, c) != null) continue;
+        if (n == buf.len) break;
+        buf[n] = c;
+        n += 1;
+    }
+    return buf[0..n];
 }
 
 /// Whether a shell command runs a cloud CLI (az, aws, gcloud, bq,
-/// gsutil) anywhere in it: any word, split at spaces, shell characters,
-/// quotes and `=`, read as a program name.
+/// gsutil) anywhere in it: any word, split at spaces and shell
+/// characters, read as a program name as written; with the quotes,
+/// backslashes, backticks and carets a shell drops from a word taken out
+/// (`a''ws`, `a\ws`, PowerShell's ``a`ws``, cmd's `a^ws` all run aws);
+/// and as its path's last part with those out (`"C:\…\az.cmd"`). Each
+/// line is read twice: with a backtick kept in a word (PowerShell's
+/// escape) and with it splitting words (sh's command substitution,
+/// `` echo x`aws s3 rm …` ``).
 pub fn runsCloudCli(cmd: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, cmd, " \t\r\n;&|`$<>(){}\"'=");
-    while (it.next()) |w| if (isCloudCli(w)) return true;
+    for ([_][]const u8{ " \t\r\n;&|$<>(){}=,", " \t\r\n;&|$<>(){}=,`" }) |split| {
+        var it = std.mem.tokenizeAny(u8, cmd, split);
+        while (it.next()) |w| if (wordRunsCloudCli(w)) return true;
+    }
+    return false;
+}
+
+fn wordRunsCloudCli(w: []const u8) bool {
+    if (cloudCliOf(w) != null) return true;
+    var buf: [256]u8 = undefined;
+    const plain = without(&buf, w, "'\"`^\\");
+    if (plain.len > 0 and cloudCliOf(plain) != null) return true;
+    if (std.mem.lastIndexOfAny(u8, w, "/\\")) |i| {
+        const last = without(&buf, w[i + 1 ..], "'\"`^");
+        if (last.len > 0 and cloudCliOf(last) != null) return true;
+    }
     return false;
 }
 
 /// Whether a shell command is a cloud CLI command that only reads: the
-/// program as its first word, then a line `readCommandLine` takes.
+/// program as its first word, then a line that only reads by its CLI's
+/// rules, as a shell reads it (`lineReads`).
 pub fn cloudCliReads(cmd: []const u8) bool {
-    const trimmed = std.mem.trim(u8, cmd, " \t");
+    const trimmed = std.mem.trim(u8, cmd, " ");
     const sp = std.mem.indexOfScalar(u8, trimmed, ' ') orelse return false;
-    if (!isCloudCli(trimmed[0..sp])) return false;
-    return readCommandLine(trimmed[sp + 1 ..]);
+    const cli = cloudCliOf(trimmed[0..sp]) orelse return false;
+    return lineReads(trimmed[sp + 1 ..], cli, if (builtin.os.tag == .windows) .cmd else .shell);
 }
 
-pub fn readCommandLine(cmd: []const u8) bool {
-    if (cmd.len == 0 or cmd.len > 2048) return false;
-    for (cmd) |c| {
-        if (c < 0x20 or c == 0x7f) return false;
-        if (std.mem.indexOfScalar(u8, ";|&$`<>(){}\\\"'*?!#~", c) != null) return false;
+/// Whether a line a server's command tool runs only reads: by the rules
+/// of the CLI it names first (`aws ec2 describe-instances`), else of
+/// `hint`'s (`compute instances list` for `run_gcloud_command`); no
+/// program named and no hint: no read.
+pub fn readCommandLine(cmd: []const u8, hint: ?Cli) bool {
+    const trimmed = std.mem.trim(u8, cmd, " ");
+    const sp = std.mem.indexOfScalar(u8, trimmed, ' ') orelse trimmed.len;
+    if (cliOf(trimmed[0..sp])) |named| return lineReads(trimmed[sp..], named, .tool);
+    return lineReads(trimmed, hint orelse return false, .tool);
+}
+
+/// Who splits a line into words: sh, Windows' cmd (harness's shell
+/// there, where `'` is no quote but a plain character: `--query 'x
+/// --endpoint-url …'` hands aws a second option), or a server's command
+/// tool.
+const LineMode = enum { shell, cmd, tool };
+
+/// What a shell or a tool reads in a line as more than a word: a second
+/// command, a variable, a redirect, an escape. Refused anywhere, quoted
+/// or not (cmd expands `%NAME%` and `!NAME!` inside quotes, and takes
+/// `'` for no quote at all).
+fn refusedAnywhere(c: u8, mode: LineMode) bool {
+    if (c < 0x20 or c == 0x7f) return true;
+    if (std.mem.indexOfScalar(u8, ";|&$`<>\\", c) != null) return true;
+    return mode != .tool and std.mem.indexOfScalar(u8, "%^!", c) != null;
+}
+
+/// What a shell reads outside quotes: globs, brackets, a block, a
+/// comment, a home folder. A command tool splits the line itself, so a
+/// query's brackets and stars may stand unquoted there (`--query
+/// Reservations[*].InstanceId`, `--format=value(name)`); braces may not
+/// (a shell behind the tool would expand them into more words).
+fn refusedOutside(c: u8, mode: LineMode) bool {
+    return switch (mode) {
+        .shell, .cmd => std.mem.indexOfScalar(u8, "(){}[]*?#~", c) != null,
+        .tool => c == '{' or c == '}',
+    };
+}
+
+/// A line's words, quotes taken out (`'…'` and `"…"` keep spaces in a
+/// word); `quoted`: whether a word had a quote.
+const Words = struct {
+    const max = 64;
+    buf: [max][]const u8 = undefined,
+    quoted: [max]bool = undefined,
+    n: usize = 0,
+    store: [4096]u8 = undefined,
+};
+
+/// `cmd` split into `out`'s words; false: a character refused where it
+/// stands, a quote left open, or more than is looked at.
+fn splitWords(cmd: []const u8, mode: LineMode, out: *Words) bool {
+    var i: usize = 0;
+    var used: usize = 0;
+    while (true) {
+        while (i < cmd.len and cmd[i] == ' ') i += 1;
+        if (i >= cmd.len) return true;
+        if (out.n == Words.max) return false;
+        const begin = used;
+        var quoted = false;
+        while (i < cmd.len and cmd[i] != ' ') {
+            const c = cmd[i];
+            if (c == '"' or (c == '\'' and mode != .cmd)) {
+                const close = std.mem.indexOfScalarPos(u8, cmd, i + 1, c) orelse return false;
+                const part = cmd[i + 1 .. close];
+                for (part) |x| if (refusedAnywhere(x, mode)) return false;
+                if (used + part.len > out.store.len) return false;
+                @memcpy(out.store[used..][0..part.len], part);
+                used += part.len;
+                quoted = true;
+                i = close + 1;
+                continue;
+            }
+            if (refusedAnywhere(c, mode) or refusedOutside(c, mode)) return false;
+            if (used == out.store.len) return false;
+            out.store[used] = c;
+            used += 1;
+            i += 1;
+        }
+        out.buf[out.n] = out.store[begin..used];
+        out.quoted[out.n] = quoted;
+        out.n += 1;
     }
-    var it = std.mem.tokenizeScalar(u8, cmd, ' ');
-    var reads = false;
-    var words: usize = 0;
+}
+
+/// What a word before the first option may hold (a group, a verb, a
+/// resource's name): letters, digits and `-_.:/@,+=`, at most 128 bytes.
+fn plainWord(w: []const u8) bool {
+    if (w.len == 0 or w.len > 128) return false;
+    for (w) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_.:/@,+=", c) != null)) return false;
+    return true;
+}
+
+/// Whether `cmd`, a CLI's line without its program, only reads. Its verb
+/// decides, by the CLI's own rules (`verbReads`), never a resource's name
+/// after it (`gcloud compute instances suspend list` suspends a machine
+/// called list). Before the verb: the CLI's groups (an AWS service) and
+/// its own global options; then the verb; then its arguments, plain words
+/// up to the first option, then options, where only what names a secret,
+/// or has the CLI show its credentials or send them elsewhere, counts.
+fn lineReads(cmd: []const u8, cli: Cli, mode: LineMode) bool {
+    if (cmd.len > 4096) return false;
+    var words: Words = .{};
+    if (!splitWords(cmd, mode, &words)) return false;
+    var low: [13][128]u8 = undefined;
+    var pre: [12][]const u8 = undefined;
+    var npre: usize = 0;
+    var verb: ?[]const u8 = null;
     var options = false;
-    while (it.next()) |w| {
-        var lower: [128]u8 = undefined;
-        if (w.len > lower.len) return false;
-        const l = std.ascii.lowerString(&lower, w);
-        // options from here on: only a secret's words count there
-        // (--with-decryption, --secret-id, --password)
-        if (w[0] == '-') options = true;
+    var i: usize = 0;
+    while (i < words.n) : (i += 1) {
+        const w = words.buf[i];
+        if (w.len == 0) return false;
+        if (w[0] == '-') {
+            if (leakOption(w)) return false;
+            if (verb == null) {
+                switch (globalOption(cli, w)) {
+                    .no => return false,
+                    .flag => continue,
+                    .value => {
+                        i += 1;
+                        if (i >= words.n or secretWord(words.buf[i])) return false;
+                        continue;
+                    },
+                }
+            }
+            options = true;
+        }
         if (options) {
-            if (secretWord(l)) return false;
+            if (secretWord(w)) return false;
             continue;
         }
-        words += 1;
-        if (words > 8) return false;
-        if (changesWord(l)) return false;
-        if (readWord(l)) reads = true;
+        if (words.quoted[i] or !plainWord(w)) return false;
+        if (verb != null) {
+            // an argument: a secret's name still counts
+            if (secretWord(w)) return false;
+            continue;
+        }
+        const l = std.ascii.lowerString(&low[npre], w);
+        switch (wordPlace(cli, l, pre[0..npre])) {
+            .group => {
+                if (npre == pre.len) return false;
+                pre[npre] = l;
+                npre += 1;
+            },
+            .verb => verb = l,
+            .no => return false,
+        }
     }
-    return reads;
+    return verbReads(cli, pre[0..npre], verb orelse return false);
 }
 
-/// A word, or a part of one between dashes, `=` or `.`, that names what
-/// an owner keeps apart: a secret, a password, a token, a decryption.
-fn secretWord(w: []const u8) bool {
-    // any option about decrypting (--with-decryption, --decrypt)
-    if (std.mem.indexOf(u8, w, "decrypt") != null) return true;
-    var parts = std.mem.tokenizeAny(u8, w, "-=.");
-    while (parts.next()) |p| {
-        for ([_][]const u8{ "secret", "secrets", "password", "passwords", "token", "tokens", "decryption", "decrypt", "credential", "credentials" }) |c|
-            if (std.mem.eql(u8, p, c)) return true;
+const Place = enum { group, verb, no };
+
+/// Where word `l` stands after the groups `pre`: a group (an AWS
+/// service), the verb, or nothing the CLI has (an unknown top-level
+/// group).
+fn wordPlace(cli: Cli, l: []const u8, pre: []const []const u8) Place {
+    switch (cli) {
+        .aws => {
+            if (pre.len > 0) return .verb;
+            // a service's name: never a verb (`rm get-data`, `get-x list-y`);
+            // the few services named by a word that changes are kept
+            if (inList(&aws_action_services, l)) return .group;
+            if (actionWord(l) or startsWithAny(l, &.{ "describe-", "list-", "get-", "batch-get-", "head-", "filter-", "lookup-", "search-" })) return .no;
+            return .group;
+        },
+        .bq, .gsutil => return .verb,
+        .gcloud => {
+            if (pre.len == 0) return if (inList(&gcloud_top, l) or inList(&gcloud_tracks, l)) .group else .no;
+            // a word that changes something is a verb wherever it stands
+            if (actionWord(l)) return .verb;
+            if (inList(&gcloud_groups, l)) return .group;
+            // after a release track (gcloud beta compute …): a top-level group
+            if (pre.len == 1 and inList(&gcloud_tracks, pre[0]) and inList(&gcloud_top, l)) return .group;
+            return .verb;
+        },
+        .az => {
+            if (pre.len == 0) return if (inList(&az_top, l)) .group else .no;
+            if (actionWord(l)) return .verb;
+            return if (inList(&az_groups, l) or inList(&az_top, l)) .group else .verb;
+        },
     }
+}
+
+fn inList(list: []const []const u8, w: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, w)) return true;
     return false;
 }
 
-fn readWord(w: []const u8) bool {
-    for ([_][]const u8{ "list", "describe", "get", "show", "ls", "head", "read", "search" }) |r| if (std.mem.eql(u8, w, r)) return true;
-    for ([_][]const u8{ "list-", "describe-", "get-", "show-", "search-", "filter-", "lookup-", "batch-get-" }) |p| if (std.mem.startsWith(u8, w, p)) return true;
+fn startsWithAny(w: []const u8, prefixes: []const []const u8) bool {
+    for (prefixes) |p| if (std.mem.startsWith(u8, w, p)) return true;
     return false;
 }
 
-/// A word, or a part of one between dashes, that changes something, or
-/// reads what an owner keeps apart (a secret, a key, a password).
-fn changesWord(w: []const u8) bool {
+const Global = enum { no, flag, value };
+
+/// A global option a CLI takes before its command (`aws --region x ec2
+/// …`, `gcloud --project p compute …`): one whose value follows it
+/// (`value`), one alone or written `--name=value` (`flag`), or none it
+/// knows (`no`).
+fn globalOption(cli: Cli, w: []const u8) Global {
+    const eq = std.mem.indexOfScalar(u8, w, '=');
+    const name = w[0 .. eq orelse w.len];
+    const with_value: []const []const u8 = switch (cli) {
+        .aws => &.{ "--region", "--profile", "--output", "--query", "--color", "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format" },
+        .gcloud => &.{ "--project", "--account", "--configuration", "--format", "--verbosity", "--billing-project" },
+        .az => &.{ "--subscription", "--output", "-o", "--query" },
+        .bq => &.{ "--project_id", "--location", "--format", "--dataset_id", "--max_rows", "-n" },
+        .gsutil => &.{},
+    };
+    for (with_value) |o| if (std.mem.eql(u8, name, o)) return if (eq != null) .flag else .value;
+    if (eq != null) return .no;
+    const flags: []const []const u8 = switch (cli) {
+        .aws => &.{ "--no-paginate", "--no-sign-request", "--no-cli-pager", "--no-cli-auto-prompt" },
+        .gcloud => &.{ "--quiet", "-q", "--user-output-enabled", "--no-user-output-enabled" },
+        .az => &.{ "--only-show-errors", "--verbose" },
+        .bq => &.{ "--headless", "--quiet", "-q" },
+        .gsutil => &.{ "-m", "-q" },
+    };
+    for (flags) |o| if (std.mem.eql(u8, name, o)) return .flag;
+    return .no;
+}
+
+/// An option that has a CLI print what it sends, its credentials with it
+/// (`--debug`, gcloud's `--log-http`, bq's `--apilog`, gsutil's `-D`),
+/// send its credentials elsewhere (`--endpoint-url`, a certificate check
+/// off or replaced), act as another account, or read its options or a
+/// token from a file.
+fn leakOption(w: []const u8) bool {
+    const name = w[0 .. std.mem.indexOfScalar(u8, w, '=') orelse w.len];
+    for ([_][]const u8{
+        "--debug",         "--log-http", "--apilog",     "--api",               "--endpoint-url", "--endpoint",
+        "--no-verify-ssl", "--ca-bundle", "--flags-file", "--access-token-file", "-D",             "-DD",
+        "--trace",         "--trace-token", "--impersonate-service-account",
+    }) |o| if (std.mem.eql(u8, name, o)) return true;
+    return false;
+}
+
+/// Whether a command whose groups (an AWS service) are `pre` and whose
+/// verb is `v` only reads: a read verb by its CLI's rules, and nothing
+/// that changes anything or may hold a secret's value (a secret, a key,
+/// a password, a token, a credential, a connection, an SSM parameter, a
+/// CLI's own settings), but for the reads of names and settings harness
+/// knows (`metadataRead`) and a policy's (`get-account-password-policy`:
+/// rules, no password).
+fn verbReads(cli: Cli, pre: []const []const u8, v: []const u8) bool {
+    if (actionWord(v)) return false;
+    const reads = switch (cli) {
+        .aws => if (std.mem.eql(u8, pre[0], "s3"))
+            std.mem.eql(u8, v, "ls")
+        else
+            (std.mem.eql(u8, pre[0], "logs") and std.mem.eql(u8, v, "tail")) or
+                startsWithAny(v, &.{ "describe-", "list-", "get-", "batch-get-", "head-", "filter-", "lookup-", "search-" }),
+        .gcloud => inList(&.{ "list", "describe", "read", "ls" }, v) or startsWithAny(v, &.{ "list-", "describe-", "get-", "search-" }),
+        .az => inList(&.{ "list", "show" }, v) or startsWithAny(v, &.{ "list-", "show-", "get-" }),
+        .bq => inList(&.{ "ls", "show", "head" }, v),
+        .gsutil => inList(&.{ "ls", "du", "stat" }, v),
+    };
+    if (!reads) return false;
+    // an object's or a stream's body, written to a file on this computer
+    if (cli == .aws and (std.mem.startsWith(u8, v, "get-object") or inList(&.{ "get-job-output", "get-snapshot-block", "get-media", "get-clip" }, v))) return false;
+    if (metadataRead(cli, pre, v)) return true;
+    for (pre) |g| if (holdsSecrets(cli, g)) return false;
+    const policy = std.mem.endsWith(u8, v, "-policy") or std.mem.endsWith(u8, v, "-policies");
+    if (holdsSecrets(cli, v) and !(policy and !hasPart(v, "decrypt"))) return false;
+    return true;
+}
+
+/// Whether `w`, split at `-`, has the part `p`.
+fn hasPart(w: []const u8, p: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, w, '-');
+    while (parts.next()) |x| if (std.mem.eql(u8, x, p)) return true;
+    return false;
+}
+
+/// Whether a group or a verb names what may hold a secret's value, by a
+/// part between dashes (`list-keys`, `connection-string`,
+/// `get-parameters-by-path`, `keyvault secret`), or is one whose answers
+/// do (aws's `configure`, gcloud's `config` and `auth`, az's `iot`, whose
+/// hubs' policies hold their keys, and App Configuration's `kv`).
+fn holdsSecrets(cli: Cli, w: []const u8) bool {
+    switch (cli) {
+        .aws => if (std.mem.eql(u8, w, "configure")) return true,
+        .gcloud => if (inList(&.{ "config", "auth" }, w)) return true,
+        .az => if (inList(&.{ "iot", "kv" }, w)) return true,
+        .bq, .gsutil => {},
+    }
     var parts = std.mem.splitScalar(u8, w, '-');
     while (parts.next()) |p| {
         for ([_][]const u8{
-            "delete",  "remove",    "rm",       "terminate", "destroy",  "purge",   "stop",    "start",    "reboot",
-            "reset",   "restart",   "create",   "update",    "set",      "put",     "add",     "attach",   "detach",
-            "modify",  "scale",     "resize",   "deploy",    "run",      "invoke",  "enable",  "disable",  "restore",
-            "import",  "export",    "copy",     "cp",        "mv",       "move",    "apply",   "patch",    "replace",
-            "cancel",  "insert",    "upload",   "grant",     "revoke",   "rotate",  "tag",     "untag",    "assign",
-            "unassign", "register", "deregister", "allocate", "release", "associate", "disassociate", "authorize", "send",
-            "publish", "execute",   "exec",     "ssh",       "connect",  "login",   "secret",  "secrets",  "password",
-            "key",     "keys",      "credential", "credentials", "token", "decrypt", "encrypt", "sign",    "query",
-            // what holds secrets by its nature: SSM parameters, a storage
-            // account's connection string, a web app's settings
-            "parameter", "parameters", "connection", "appsettings", "publishing", "access", "print", "impersonate", "kubeconfig",
+            "secret",     "secrets",   "password", "passwords",  "token",       "tokens",    "credential",  "credentials",
+            "key",        "keys",      "access",   "connection", "connections", "parameter", "parameters",  "decrypt",
+            "decryption", "plaintext", "login",    "kubeconfig", "impersonate", "print",     "appsettings", "publishing",
+            "sas",        "config",    "auth",
+        }) |s| if (std.mem.eql(u8, p, s)) return true;
+    }
+    return false;
+}
+
+/// Reads of names and settings whose words look like a secret's: keys'
+/// ids and metadata, a list of secrets' names, an account's password
+/// rules. None answers with a secret's value.
+fn metadataRead(cli: Cli, pre: []const []const u8, v: []const u8) bool {
+    const known: []const []const u8 = switch (cli) {
+        .aws => &.{
+            "kms list-keys",                     "kms describe-key",             "kms get-key-rotation-status",    "iam list-access-keys",
+            "iam get-access-key-last-used",      "iam list-ssh-public-keys",     "ec2 describe-key-pairs",         "s3api get-public-access-block",
+            "s3control get-public-access-block", "secretsmanager list-secrets", "secretsmanager describe-secret", "ssm describe-parameters",
+        },
+        .gcloud => &.{ "kms keys list", "kms keys describe", "kms keys versions list", "kms keys versions describe", "secrets list", "secrets versions list" },
+        .az, .bq, .gsutil => &.{},
+    };
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    for (pre) |g| w.print("{s} ", .{g}) catch return false;
+    w.writeAll(v) catch return false;
+    return inList(known, w.buffered());
+}
+
+/// A word of an argument or an option, or a part of one between `-`,
+/// `_`, `=`, `.`, `/` or `:`, that names what an owner keeps apart: a
+/// secret, a password, a token, a credential, a decryption
+/// (`--with-decryption`, `--secret-id`, `aws_secret_access_key`).
+fn secretWord(w: []const u8) bool {
+    if (std.ascii.findIgnoreCase(w, "decrypt") != null) return true;
+    var parts = std.mem.tokenizeAny(u8, w, "-_=./:");
+    while (parts.next()) |p| {
+        var buf: [16]u8 = undefined;
+        if (p.len > buf.len) continue;
+        const l = std.ascii.lowerString(&buf, p);
+        for ([_][]const u8{ "secret", "secrets", "password", "passwords", "token", "tokens", "credential", "credentials", "plaintext" }) |c|
+            if (std.mem.eql(u8, l, c)) return true;
+    }
+    return false;
+}
+
+/// A part of a word, between dashes, that changes something or runs
+/// something.
+fn actionWord(w: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, w, '-');
+    while (parts.next()) |p| {
+        for ([_][]const u8{
+            "delete",   "remove",   "rm",         "terminate", "destroy",   "purge",     "stop",         "start",      "reboot",
+            "reset",    "restart",  "create",     "update",    "set",       "put",       "add",          "attach",     "detach",
+            "modify",   "scale",    "resize",     "deploy",    "run",       "invoke",    "enable",       "disable",    "restore",
+            "import",   "export",   "copy",       "cp",        "mv",        "move",      "apply",        "patch",      "replace",
+            "cancel",   "insert",   "upload",     "grant",     "revoke",    "rotate",    "tag",          "untag",      "assign",
+            "unassign", "register", "deregister", "allocate",  "release",   "associate", "disassociate", "authorize",  "send",
+            "publish",  "execute",  "exec",       "ssh",       "connect",   "encrypt",   "sign",         "query",      "suspend",
+            "resume",   "link",     "unlink",     "submit",    "call",      "scp",       "upgrade",      "failover",   "promote",
+            "sync",     "rsync",    "mb",         "rb",        "mk",        "load",      "extract",      "deallocate", "redeploy",
+            "reimage",  "swap",     "renew",      "purchase",  "undelete",  "pull",      "clone",        "migrate",    "rollback",
+            "truncate", "rename",   "generate",   "write",     "edit",      "accept",    "reject",       "transfer",   "download",
+            "login",    "logout",   "init",       "install",   "uninstall", "wait",      "approve",      "trigger",    "recover",
         }) |c| if (std.mem.eql(u8, p, c)) return true;
     }
     return false;
 }
+
+/// AWS CLI services whose name holds a word that changes something.
+const aws_action_services = [_][]const u8{ "deploy", "connect", "transfer", "connect-contact-lens", "ec2-instance-connect", "cognito-sync", "managedblockchain-query", "timestream-query" };
+
+/// gcloud's release tracks (gcloud beta compute …).
+const gcloud_tracks = [_][]const u8{ "alpha", "beta", "preview" };
+
+/// gcloud's top-level groups.
+const gcloud_top = [_][]const u8{
+    "access-approval",    "access-context-manager", "active-directory",     "ai",                 "ai-platform",        "alloydb",            "anthos",           "api-gateway",
+    "apigee",             "app",                    "artifacts",            "asset",              "assured",            "auth",               "backup-dr",        "batch",
+    "beyondcorp",         "bigtable",               "billing",              "bms",                "builds",             "certificate-manager", "cloud-shell",     "composer",
+    "compute",            "config",                 "container",            "data-catalog",       "database-migration", "dataflow",           "dataplex",         "dataproc",
+    "datastore",          "datastream",             "deploy",               "deployment-manager", "dns",                "domains",            "edge-cache",       "endpoints",
+    "essential-contacts", "eventarc",               "filestore",            "firebase",           "firestore",          "functions",          "healthcare",       "iam",
+    "iap",                "identity",               "ids",                  "kms",                "logging",            "looker",             "memcache",         "metastore",
+    "ml",                 "ml-engine",              "monitoring",           "netapp",             "network-connectivity", "network-management", "network-security", "network-services",
+    "notebooks",          "organizations",          "policy-intelligence",  "privateca",          "projects",           "pubsub",             "recaptcha",        "recommender",
+    "redis",              "resource-manager",       "run",                  "scc",                "scheduler",          "secrets",            "service-directory", "services",
+    "source",             "spanner",                "sql",                  "storage",            "tasks",              "transcoder",         "transfer",         "workflows",
+    "workstations",       "vmware",                 "workbench",            "biglake",            "managed-kafka",      "parallelstore",      "lustre",           "storage-insights",
+};
+
+/// gcloud's groups below the top (`compute instances`, `iam
+/// service-accounts keys`); none of them is also a verb.
+const gcloud_groups = [_][]const u8{
+    "instances",         "disks",                   "snapshots",          "images",              "instance-templates", "instance-groups",    "managed",          "unmanaged",
+    "networks",          "subnets",                 "firewall-rules",     "routers",             "routes",             "addresses",          "forwarding-rules", "backend-services",
+    "backend-buckets",   "target-pools",            "target-http-proxies", "target-https-proxies", "health-checks",    "url-maps",           "ssl-certificates", "ssl-policies",
+    "zones",             "regions",                 "machine-types",      "disk-types",          "accelerator-types",  "operations",         "reservations",     "resource-policies",
+    "security-policies", "interconnects",           "vpn-gateways",       "vpn-tunnels",         "project-info",       "os-login",           "os-config",        "commitments",
+    "clusters",          "node-pools",              "revisions",          "jobs",                "executions",         "domain-mappings",    "buckets",          "objects",
+    "topics",            "subscriptions",           "schemas",            "accounts",            "service-accounts",   "roles",              "policies",         "keys",
+    "keyrings",          "versions",                "databases",          "backups",             "users",              "tables",             "datasets",         "folders",
+    "sinks",             "metrics",                 "logs",               "views",               "channels",           "uptime",             "dashboards",       "budgets",
+    "repositories",      "repos",                   "packages",           "docker",              "tags",               "triggers",           "worker-pools",     "queues",
+    "environments",      "deployments",             "releases",           "rollouts",            "targets",            "delivery-pipelines", "connections",      "managed-zones",
+    "record-sets",       "workload-identity-pools", "providers",          "groups",              "members",            "tag-keys",           "tag-values",       "liens",
+    "org-policies",      "notifications",           "findings",           "sources",             "assets",             "feeds",              "locations",        "services",
+    "fleets",            "memberships",             "features",           "configs",             "variables",          "sole-tenancy",       "node-groups",      "node-templates",
+    "network-endpoint-groups", "target-tcp-proxies", "target-ssl-proxies", "target-grpc-proxies", "service-attachments", "packet-mirrorings", "public-delegated-prefixes", "certificates",
+};
+
+/// az's top-level groups.
+const az_top = [_][]const u8{
+    "account",      "acr",         "ad",          "advisor",      "aks",          "apim",          "appconfig",    "appservice",
+    "backup",       "batch",       "bicep",       "billing",      "cdn",          "cognitiveservices", "consumption", "container",
+    "containerapp", "cosmosdb",    "deployment",  "disk",         "dns",          "eventgrid",     "eventhubs",    "extension",
+    "feature",      "functionapp", "group",       "identity",     "image",        "iot",           "keyvault",     "kusto",
+    "lock",         "logicapp",    "managedapp",  "monitor",      "mysql",        "netappfiles",   "network",      "policy",
+    "postgres",     "provider",    "redis",       "relay",        "resource",     "role",          "search",       "servicebus",
+    "sf",           "sig",         "signalr",     "snapshot",     "sql",          "staticwebapp",  "storage",      "synapse",
+    "tag",          "vm",          "vmss",        "webapp",       "spring",       "databricks",    "datafactory",  "hdinsight",
+    "afd",          "aro",         "maps",        "notification-hub", "communication", "webpubsub", "grafana",     "load",
+};
+
+/// az's groups below the top (`storage account`, `network
+/// vpn-connection`); none of them is also a verb.
+const az_groups = [_][]const u8{
+    "blob",         "share",          "queue",        "table",         "file",             "directory",       "keys",          "secret",
+    "certificate",  "key",            "vnet",         "subnet",        "nsg",              "rule",            "public-ip",     "lb",
+    "nic",          "vpn-connection", "vnet-gateway", "local-gateway", "private-endpoint", "private-dns",     "zone",          "record-set",
+    "application-gateway", "route-table", "route",    "server",        "db",               "flexible-server", "firewall-rule", "log-analytics",
+    "workspace",    "metrics",        "diagnostic-settings", "activity-log", "alert",      "action-group",    "plan",          "config",
+    "appsettings",  "connection-string", "slot",      "function",      "nodepool",         "registry",        "repository",    "definition",
+    "assignment",   "gallery",        "image-definition", "image-version", "sp",           "app",             "user",          "member",
+    "namespace",    "authorization-rule", "eventhub", "topic",         "subscription",     "cluster",         "database",      "collection",
+    "mongodb",      "cassandra",      "gremlin",      "managed-instance", "elastic-pool",  "vault",           "item",          "job",
+    "availability-set", "encryption", "log",          "profile",       "endpoint",         "origin",          "instance",      "connection",
+    "credential",   "env",            "revision",     "replica",       "rule-collection",  "policy-definition", "policy-assignment", "hub",
+    "account",      "container",      "hostname",     "ssl",           "pool",             "node",            "user-assigned", "access-policy",
+};
 
 /// One `sign_in_params =` pair.
 pub const SignInParam = struct { name: []const u8, value: []const u8 };

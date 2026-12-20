@@ -506,9 +506,9 @@ A shell command that runs `az`, `aws`, `gcloud`, `bq` or `gsutil`
 anywhere in it is sorted by the gate itself, wherever it runs:
 
 - the program first and a command that only reads (`az vm list`, `aws
-  ec2 describe-instances`, `gcloud compute instances list`, `bq ls`):
-  decided as any command (asked on this machine, or allowed by a rule
-  or a grant);
+  ec2 describe-instances`, `gcloud compute instances list`, `bq ls`;
+  "Which commands only read" below): decided as any command (asked on
+  this machine, or allowed by a rule or a grant);
 - anything else (`az vm delete`, `aws s3 rm`, `gcloud projects delete`,
   `bq rm`, a cloud command after `;` or `|`, a secret's read): asked
   every time, no grant or `allow` rule lifts it, and a run nobody
@@ -534,18 +534,69 @@ Any server can use them:
   input's FIELD (Google's `run_gcloud_command:command`, AWS's
   `call_aws:cli_command`, which may also take a list of commands: each
   must only read). A call whose command only reads is asked as any call,
-  so it may be allowed for 24 h or by a rule: its words before the first
-  option include list, describe, get, show, ls, head, read or search (or
-  a word starting list-, describe-, get-, show-, search-, filter-,
-  lookup-, batch-get-), and none that changes anything (create, delete,
-  stop, start, set, update, run, deploy, scale and the like) or reads
-  what holds a secret (a secret, a key, a password, a token, an SSM
-  parameter, a connection string, a web app's settings, credentials);
-  an option naming a secret, a password, a token or a decryption
-  (`--with-decryption`) counts too; and it has no shell characters
-  (`;`, `|`, `&`, `$`, backticks, `<`, `>`, brackets, backslashes,
-  quotes, `*`, `?`, `!`, `#`, `~`). An unknown verb is no read. Every
-  other command is asked every time.
+  so it may be allowed for 24 h or by a rule; every other command is
+  asked every time. Which command only reads is told by the rules of its
+  CLI: the one the line names first (`aws ec2 describe-instances`), else
+  the one the tool's name or its server's says (`call_aws`,
+  `run_gcloud_command`, `run_bq_command`, a server named `gcp-…` or
+  `azure-…`); a line that names none, for a tool that says none, is no
+  read. See "Which commands only read" below.
+
+### Which commands only read
+
+The same rules sort a command tool's line and a cloud command in
+harness's shell:
+
+- The verb decides: AWS's operation (the word after the service: `ec2
+  describe-instances`, `s3 ls`), gcloud's and az's first word after
+  their groups (`compute instances list`, `storage account show`), bq's
+  and gsutil's first word. It reads when it is `list`, `describe`,
+  `get`, `show`, `ls`, `read`, `head` (bq), `du` and `stat` (gsutil),
+  `logs tail` (AWS), or starts with `list-`, `describe-`, `get-`,
+  `show-` (az), `search-`, `filter-`, `lookup-`, `batch-get-`, `head-`
+  (AWS). A word after the verb never makes a read: `gcloud compute
+  instances suspend list` suspends a machine named list. A verb that
+  changes anything (suspend, link, submit, call, scp, upgrade, failover,
+  sync, rsync, mb, load and the like) makes none.
+- A gcloud or az group harness doesn't know, before the verb, is no
+  read; nor is any of the CLI's own options before the verb but those it
+  lists (`aws --region R`, `gcloud --project P`, `--format`, `--output`,
+  `--query`). AWS's first word is its service, never a verb or a word
+  that changes something (`rm get-data` is no read); `deploy`,
+  `connect` and `transfer` are services all the same.
+- What may hold a secret's value is no read, in the verb or a group: a
+  secret, a key, a password, a token, a credential, access, a connection
+  (a connection string, a VPN connection's shared key), an SSM
+  parameter, a web app's settings, a publishing profile, a CLI's own
+  settings (`aws configure`, `gcloud config`, `gcloud auth`), an IoT
+  hub's policies, App Configuration's values. Reads of names and
+  settings whose words only look like a secret's are reads: `kms
+  list-keys`, `kms describe-key`, `iam list-access-keys`, `ec2
+  describe-key-pairs`, `s3api get-public-access-block`,
+  `secretsmanager list-secrets`, `ssm describe-parameters`, gcloud's
+  `kms keys list` and `secrets list`, and a policy (`iam
+  get-account-password-policy`).
+- An argument or an option naming a secret, a password, a token, a
+  credential or a decryption (`--with-decryption`, `--secret-id`,
+  `aws_secret_access_key`) makes none; so does an option that has the
+  CLI print its credentials or send them elsewhere (`--debug`,
+  `--log-http`, `--apilog`, gsutil's `-D`, `--endpoint-url`, a
+  certificate check off), act as another account
+  (`--impersonate-service-account`) or read options or a token from a
+  file (`--flags-file`, `--access-token-file`). `aws s3api get-object`
+  and the other operations that write a body to a file here are no read.
+- Characters: no `;`, `|`, `&`, `$`, backticks, `<`, `>` or
+  backslashes anywhere, quoted or not. The words up to the first option
+  are plain (letters, digits, `-_.:/@,+=`). In an option's value quotes
+  may hold spaces, brackets and stars (`--query
+  'Reservations[].Instances[].InstanceId'`, `--format="value(name)"`).
+  In the shell, also no `%`, `^` or `!` (Windows' cmd reads them inside
+  quotes), and brackets, stars, `?`, `#` and `~` only inside quotes; a
+  command tool may have brackets, stars and parentheses unquoted too
+  (`--query Reservations[*].InstanceId`), braces never. On Windows
+  harness's shell is cmd, where `'` is no quote: only `"…"` keeps
+  spaces in a word there, and the words inside `'…'` count one by one
+  (`--query 'x --endpoint-url …'` is no read).
 
 ### Known gaps
 
@@ -563,7 +614,9 @@ Any server can use them:
   Airflow, Secure Source Manager, the Agent Platform's servers) are
   reached through `gcloud`.
 - The shell: harness sees `aws`, `az`, `gcloud`, `bq` and `gsutil` only
-  when the command names them. A script or program that calls them
+  when the command names them, quotes, backslashes, backticks and carets
+  taken out (`a''ws`, `a\ws` count), and a backtick also read as where
+  one word ends (`` echo x`aws s3 rm …` `` counts). A script or program that calls them
   itself (`./cleanup.sh`, a name in a variable, `python -c` that builds
   the command) is asked as an ordinary shell command, so a 24-hour grant
   or a rule for it lets such a change through unasked. The credential is
@@ -615,8 +668,19 @@ money = spend_checkout
 spendmcp runs in `state/mcp/spendmcp` in the data folder, which is its
 state folder: its `spend.ini` goes there (or name another with
 `env = SPENDMCP_RULES=PATH`). harness knows the section as spendmcp's by
-its command, whatever the section is called: any word of it, a
-launcher's too (`npx -y spendmcp`, `node /opt/spendmcp/main.js`).
+its command, whatever the section is called: its program, or the one a
+launcher runs (`npx -y spendmcp`, `npx -p spendmcp spendmcp`, `uvx
+spendmcp`, `uv run spendmcp`, `pipx run spendmcp`, `python -m spendmcp`,
+`timeout 30 spendmcp`, `env -u X spendmcp`), a script of spendmcp's
+(`spendmcp.js`, or `main.js` or `index.js` in a folder named spendmcp or
+its `dist`: `node /opt/spendmcp/main.js`), or a shell's command string
+by its own words (`sh -c "spendmcp serve"`, `cmd /c "C:\tools\spendmcp.exe
+serve"`: then it is asked without the shell). A section named spendmcp
+whose program is another (a script of yours) is asked as that program
+with spendmcp's words after it, so it should pass them on; one that
+starts with a launcher but shows none of these can't be asked whether a
+checkout window is open: desktop control is refused, saying so, until
+mcp.ini says which program is spendmcp.
 
 - **The tools.** `spend_request`, `spend_status` and `spend_list` are
   reads. `spend_checkout` is a money tool: asked every time, and refused in
@@ -642,14 +706,19 @@ launcher's too (`npx -y spendmcp`, `node /opt/spendmcp/main.js`).
   such as `co.uk`), and writes them to
   spendmcp's `handover/ID.json`: readable by you only (0600), written
   whole, never through a link. A hand-over file spendmcp never took (no
-  checkout followed) is deleted a day later, when the next is written or
-  when harness starts. The public suffixes harness knows are keygate's
-  short list (about 56: `co.uk`, `com.au`, `github.io`,
-  `myshopify.com` and such), not the whole public suffix list: a request
-  whose domain is a suffix it lacks (`com.tw`, `net.br`,
-  `s3.amazonaws.com`) is handed the cookies on that name, which every
-  site under it shares. spendmcp's requests name a shop's own domain, so
-  this matters only for a request made for such a name.
+  checkout followed) is deleted a day later: when the next is written,
+  when harness starts, and once an hour while it runs. The cookies read
+  from the browser are zeroed in harness's memory once the file is
+  written. The
+  public suffixes harness knows are keygate's list (about 56: `co.uk`,
+  `com.au`, `github.io`, `myshopify.com` and such), about a hundred more
+  platforms anyone gets a subdomain of (`webflow.io`, `gitlab.io`,
+  `bigcartel.com`, `run.app`, `s3.amazonaws.com`), and every country's
+  second level of the usual kinds (`co.at`, `com.tw`, `org.br`,
+  `gov.pl`), not the whole public suffix list: a request whose domain is
+  a suffix none of these covers is handed the cookies on that name, which
+  every site under it shares. spendmcp's requests name a shop's own
+  domain, so this matters only for a request made for such a name.
   The checkout window then opens with that
   cart. The agent is told "handed over N cookies for DOMAIN", and the log
   says the same; no cookie's name or value is shown or logged.
@@ -664,10 +733,22 @@ launcher's too (`npx -y spendmcp`, `node /opt/spendmcp/main.js`).
   the filled card. harness asks spendmcp (`spendmcp checkout-status`, run
   as its server is; it runs the keygate its `spend.ini` names), at most
   every 2 seconds, and anew for every call while `spend_checkout` runs
-  and right after it returns. Only its "none", or no keygate program to run, counts
+  and right after it returns: after an `opened`, and after a call that
+  got no answer (it failed, timed out or was stopped once sent), its
+  "none" counts as no answer for up to 30 seconds, until keygate shows
+  the window. Only its "none", or no keygate program to run, counts
   as no window: when it can't tell (keygate or spendmcp failing, or no
   answer in 10 seconds), desktop control is refused all the same, saying
-  why, until it answers. Without a spendmcp connector harness asks
+  why, until it answers; such an answer is kept twice as long each time
+  in a row (up to 30 seconds), so a spendmcp that hangs holds one call
+  up, not each. One question is asked at a time: calls that come
+  meanwhile take its answer. A desktop call the owner was asked about
+  is checked again once they answer, asked afresh (no answer kept from
+  before) with the call already counted as under way, and refused if a
+  window opened meanwhile. A desktop call under way holds `spend_checkout` back up to
+  10 seconds (then it is refused: "a desktop tool's call is still
+  running"), and none starts while a `spend_checkout` runs. Without a
+  spendmcp connector harness asks
   `keygate checkout status` itself, from keygate beside harness or on
   `PATH`. Another program that controls this desktop is not stopped by
   this.
