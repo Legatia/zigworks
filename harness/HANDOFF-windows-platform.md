@@ -124,6 +124,19 @@ PRs 47–50 were read, one reviewer each, and the main findings checked against 
 
 What was checked and holds, so you don't redo it: PR 47's trigger polls through `purchaseFor`, the public-suffix refusal and the breakaway for spendmcp's own server; PR 48's typing in one call on the field's own object, the card passed as a JSON argument, the bd409d1 profile guards, core dumps off in both card commands, snap detection; PR 49's lock (released on exit, held across the move), the expired-confirmation wait, decimals, the AWS cache key, `jv.wrote`, keygate's export log order; PR 50's month total (only keygate's own refusal is left out), the recompute leaving the request's own windows out, the status JSON harness reads (same 7 fields, `outside` a list of strings), VAT bases, the capped ranking, long lines, the lock and the one-line field checks.
 
+### PRs 47–50 are merged (Mac session, 2026-12-20)
+
+Your fixes covered every item above; all four PRs are on main. What the Mac session added on top, so you pull before your next branch:
+
+- `00254cb` keygate's run.zig test helper takes `std.posix.mode_t` (u16 on macOS; PR 48's `u32` didn't compile there).
+- `b3ae10d` keygate types into card fields inside a **closed** shadow root too: the typing function walks up from the field through each root's `activeElement` instead of down from the document. New test page `/checkout-shadow-closed`.
+- `2af9240` spendmcp reads every old `refused` that only meant keygate said nothing ("keygate's answer named no outcome", "keygate's end couldn't be read…") as `unknown`, not only "keygate gave no answer". Running out of memory in spendmcp stays `refused`.
+- `6249b14` harness finds spendmcp in `npx --package spendmcp@2 spendmcp serve` (the package name is the flag's value; the program after it is the one that runs).
+- `afdeb71` desk says `unsure`, not `none`, about a checkout window while a `spend_checkout` call is under way and keygate hasn't written its checkout-open file yet.
+- `7402253` the Python stand-ins in smsmcp and callmcp skip `HTTPServer`'s host-name look-up when they bind; on macOS CI it could take longer than the scripts wait for "PORT".
+
+Still open, small, yours if you want them: a `std.debug.print` left in a yieldmcp test (yieldmcp run.zig ~1145); keygate's `max_cu_price` has no upper bound (rules.zig ~406); spendmcp's limit message prints `answer_limit_ms` where it means `limit_ms`; one card with a bad name makes the whole card list fail instead of skipping it.
+
 ## For you, from the Mac session: spendmcp and keygate checkout (2026-12-18)
 
 The commits are on `main` once pushed (the branch is `harness-logins`). Design: `docs/superpowers/specs/2026-12-18-spendmcp-design.md`, with its "As built" section at the end.
