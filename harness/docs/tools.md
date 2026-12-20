@@ -18,6 +18,13 @@ answer says where it ended. `fetch`, `search`, `browse` and each `web`
 action end when the turn's time is up, redirects and all; `/stop` ends
 one under way.
 
+`research` (offered while `/deep on`, or started with `/deep QUESTION` or
+`harness research`) is a run of its own: many wordings, several result
+pages and engines, pages read in full, and a cited report in
+`documents/research/`. It is asked every time and refused in runs nobody
+watches. Its page reads use `fetch` only and are not asked. All of it:
+[Deep research](research.md).
+
 ## Tools the agent writes
 
 `tool_save` lets the agent save a small program of its own as a tool

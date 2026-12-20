@@ -247,6 +247,7 @@ Each file names the sections it holds.
   Reads that ask no one; Money; Purchases: spendmcp; For other agents
   (the proxy).
 - [Research, media and logins](docs/tools.md): Research; Media; Logins.
+- [Deep research](docs/research.md): `/deep` and `harness research`: many searches, pages read in full, a cited report (phase 1, not yet run against a real search engine or model).
 - [Documents](docs/documents.md): Documents; Reading; Text in pictures;
   Files that come in; Forms and packets.
 - [Desktop use](docs/desktop.md): Desktop use (deskmcp).

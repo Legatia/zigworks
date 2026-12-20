@@ -6,6 +6,17 @@ under `harness-vVERSION`.
 
 ## 0.5.1 (not released yet)
 
+### Deep research (phase 1)
+
+- `/deep QUESTION` and `harness research "QUESTION"` start a research run:
+  many wordings of the question, several Brave result pages (and MCP
+  search tools named in `[research] engines`), pages read in full with
+  `fetch`, and a report in `documents/research/` that cites every finding
+  and lists what was read and what was found but not read. `/deep on`
+  offers the agent a `research` tool, asked every time and refused in
+  runs nobody watches. `[research]` holds the limits. Not yet run against
+  a real search engine or model (docs/research.md).
+
 ### Clouds
 
 - Connectors for every service of AWS, Azure and Google Cloud, on the
