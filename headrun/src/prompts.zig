@@ -97,6 +97,55 @@ pub const step_details_schema =
     \\{"type":"object","properties":{"step_id":{"type":"string"},"page":{"type":"integer","minimum":1}},"required":["step_id"]}
 ;
 
+// ---- the assessor ----
+
+/// The assessor's system prompt.
+pub const assessor_system =
+    \\You judge whether a computer-use task is done. You get the request, the requirements, the steps' outcomes and facts, and the observations made on the target: their text, and some of their pictures, the latest first.
+    \\
+    \\Answer with one JSON object and nothing else:
+    \\{"conclusion":"...","requirements":[{"id":"r1","status":"satisfied","reason":"...","evidence":[{"step_id":"s1","observation_id":"obs-7"}]}]}
+    \\
+    \\Rules:
+    \\- Every requirement appears exactly once, by its id.
+    \\- "satisfied" only when an observation shows it. Cite each observation that shows it, with its step. Only observations marked citable can be cited.
+    \\- "unmet" when an observation shows it is not true; "unknown" when nothing shows either way. Say why in "reason".
+;
+
+/// The assessor's message. `note`: what the person said after earlier
+/// answers were refused.
+pub fn assessorUser(arena: Allocator, request: []const u8, requirements_json: []const u8, steps: []const u8, observations: []const u8, note: ?[]const u8) ![]const u8 {
+    const n = if (note) |x| try std.fmt.allocPrint(arena, "\n\nA note from the person running the task:\n{s}", .{x}) else "";
+    return std.fmt.allocPrint(arena,
+        \\Request:
+        \\{s}
+        \\
+        \\Requirements:
+        \\{s}
+        \\
+        \\Steps:
+        \\{s}
+        \\
+        \\Observations:
+        \\{s}{s}
+    , .{ request, requirements_json, steps, observations, n });
+}
+
+/// What the assessor is told when its answer is not one JSON verdict.
+pub const assessment_shape = "the answer is not one JSON object {\"conclusion\":...,\"requirements\":[{\"id\",\"status\":\"satisfied\"|\"unmet\"|\"unknown\",\"reason\",\"evidence\":[{\"step_id\",\"observation_id\"}]}]}";
+
+/// The user message that follows a refused verdict.
+pub fn assessCorrection(arena: Allocator, problems: []const []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "That answer was not accepted:\n");
+    for (problems) |p| try out.print(arena, "- {s}\n", .{p});
+    try out.appendSlice(arena, "Answer again with the whole verdict as one JSON object.");
+    return out.items;
+}
+
+/// Appended to a replan that follows calls that may or may not have taken effect.
+pub const verify_first = "Verify the target first: look at it before acting again, and do not repeat an act that already took effect.";
+
 test "the_executor_tool_schemas_are_json" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

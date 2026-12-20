@@ -56,7 +56,7 @@ pub const Counted = struct {
 };
 
 /// Acts on a pause or stop written for the task; true when the caller must return.
-fn controlled(env: *Env, arena: Allocator, t: *store.Task) !bool {
+pub fn controlled(env: *Env, arena: Allocator, t: *store.Task) !bool {
     const c = env.store.takeControl(t.id) orelse return false;
     t.state = switch (c) {
         .pause => .paused,
@@ -71,13 +71,14 @@ const list_timeout_ms = 20_000;
 const planner_max_tokens = 8192;
 pub const max_plan_corrections = 2;
 
-fn jsonString(arena: Allocator, s: []const u8) ![]const u8 {
+pub fn jsonString(arena: Allocator, s: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try jv.writeString(&out, arena, s);
     return out.items;
 }
 
-fn fail(env: *Env, arena: Allocator, t: *store.Task, reason: []const u8, detail_json: []const u8) !void {
+/// Ends the task as `failed` with `reason`; `detail_json` goes to the event.
+pub fn fail(env: *Env, arena: Allocator, t: *store.Task, reason: []const u8, detail_json: []const u8) !void {
     t.state = .failed;
     t.failure = reason;
     try env.store.save(arena, t);
@@ -395,6 +396,14 @@ fn pendingCall(msgs: []const model.Message) ?model.ToolUse {
     return null;
 }
 
+/// Adds a request to the task as `req-N` (not saved); returns its id.
+pub fn newRequest(arena: Allocator, t: *store.Task, r: store.Request) ![]const u8 {
+    var req = r;
+    req.id = try std.fmt.allocPrint(arena, "req-{d}", .{t.human.len + 1});
+    t.human = try std.mem.concat(arena, store.Request, &.{ t.human, &.{req} });
+    return req.id;
+}
+
 // ---- running steps ----
 
 const builtin_defs = [_]model.ToolDef{
@@ -588,10 +597,7 @@ const Cx = struct {
     }
 
     fn addRequest(cx: *Cx, r: store.Request) ![]const u8 {
-        var req = r;
-        req.id = try std.fmt.allocPrint(cx.arena, "req-{d}", .{cx.t.human.len + 1});
-        cx.t.human = try std.mem.concat(cx.arena, store.Request, &.{ cx.t.human, &.{req} });
-        return req.id;
+        return newRequest(cx.arena, cx.t, r);
     }
 
     /// The text, pictures (stored as artifacts) and frames of a call's answer.
@@ -659,7 +665,13 @@ const Cx = struct {
     fn handleCall(cx: *Cx, u: model.ToolUse) !Flow {
         // a call already recorded is never sent again
         if (cx.recorded(u.id)) |i| return cx.fromRecord(u, i);
-        if (cx.isLost(u.id)) return cx.refuse(u.id, "its arguments were not kept; call again");
+        if (cx.isLost(u.id)) {
+            // an answer given for it covers nothing now
+            for (cx.t.human) |*r| {
+                if (r.kind == .approval and r.open and eql(r.step_id, cx.step().id) and eql(r.call_id, u.id)) r.open = false;
+            }
+            return cx.refuse(u.id, "its arguments were not kept; call again");
+        }
         if (eql(u.name, "finish_step")) return cx.finishStep(u);
         if (eql(u.name, "ask_person")) return cx.askPerson(u);
         if (eql(u.name, "step_details")) return cx.stepDetails(u);
@@ -1026,7 +1038,11 @@ fn runStep(env: *Env, arena: Allocator, t: *store.Task, idx: usize) !void {
         step.status = .running;
         step.turns = 0;
         step.failure = null;
-        const first = try prompts.executorUser(arena, t.request, t.requirements_json orelse "[]", try ledger(arena, t, idx), step.id, step.description);
+        step.plan_version = t.plan_version;
+        var first = try prompts.executorUser(arena, t.request, t.requirements_json orelse "[]", try ledger(arena, t, idx), step.id, step.description);
+        if (env.desk) |d| if (eql(step.profile, "desktop")) {
+            first = try std.fmt.allocPrint(arena, "{s}\n\nThe desktop's name (the `desk` argument of its tools): {s}", .{ first, d });
+        };
         try cx.msgs.append(arena, .{ .role = .user, .content = try arena.dupe(model.Block, &.{.{ .text = first }}) });
         try cx.save();
         try cx.event("step_started", try std.fmt.allocPrint(arena, "{{\"step_id\":{s},\"started\":{d}}}", .{ try cx.js(step.id), t.steps_started }));
@@ -1963,4 +1979,6 @@ test "a_call_whose_arguments_were_not_kept_is_refused_and_not_sent" {
     try testing.expectEqual(@as(usize, 0), t.observations.len);
     try testing.expectEqual(store.State.running, t.state);
     try testing.expect(std.mem.indexOf(u8, t.steps[0].transcript_json, "its arguments were not kept; call again") != null);
+    // the answered approval is closed
+    try testing.expect(!t.human[0].open);
 }

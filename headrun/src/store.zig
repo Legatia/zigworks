@@ -62,6 +62,9 @@ pub const StepRec = struct {
     transcript_json: []const u8 = "[]",
     /// Why the step failed when headrun ended it (e.g. turn_budget_exhausted).
     failure: ?[]const u8 = null,
+    /// The plan version the step was started under (a done step a replan
+    /// keeps keeps it); its observations carry the same version.
+    plan_version: u32 = 0,
 };
 
 pub const RequestKind = enum { approval, question, recovery, assessment_invalid };
@@ -398,11 +401,15 @@ pub const Store = struct {
         return Io.Dir.cwd().readFileAlloc(s.io, path, arena, .limited(64 << 20)) catch null;
     }
 
+    /// Removes `pending.json`, and the temp file a crash in its write can
+    /// leave (it can hold typed text too).
     pub fn dropPending(s: Store, id: []const u8) void {
         var ar: std.heap.ArenaAllocator = .init(s.gpa);
         defer ar.deinit();
-        const path = s.filePath(ar.allocator(), id, "pending.json") catch return;
-        Io.Dir.cwd().deleteFile(s.io, path) catch {};
+        for ([_][]const u8{ "pending.json", "pending.json.tmp" }) |name| {
+            const path = s.filePath(ar.allocator(), id, name) catch return;
+            Io.Dir.cwd().deleteFile(s.io, path) catch {};
+        }
     }
 
     /// Appends one event line; returns its seq.
@@ -967,8 +974,11 @@ test "pending_calls_are_kept_aside_and_gone_once_the_task_is_final" {
     try fx.s.save(a, &t);
     try testing.expect(fx.s.getPending(a, "p1") == null);
     try fx.s.putPending(a, "p1", "{}");
+    // a temp file a crash left behind (it can hold typed text) goes too
+    try fx.write("p1", "pending.json.tmp", "{\"calls\":{\"c1\":\"typed\"}}");
     fx.s.dropPending("p1");
     try testing.expect(fx.s.getPending(a, "p1") == null);
+    try testing.expectError(error.FileNotFound, fx.read("p1", "pending.json.tmp"));
 }
 
 test "list_gives_ids_states_and_times_and_limits_take_the_stricter" {
