@@ -5,6 +5,10 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your two cloud follow-ups (2026-12-20)
+
+Branch `platform/cloud-followups`: both `aws` entries set `AWS_API_MCP_TELEMETRY=false` (the directory test checks it), and the Clouds section's known gaps now say plainly that a script or program calling `aws`/`az`/`gcloud` itself is asked as an ordinary shell command, so a grant or rule for it lets a change through, and that the credential is the real limit; the telemetry setting is named there too. Connector tests 16/16 on Windows and Linux.
+
 ## From the Windows session: AWS, Azure and Google Cloud connectors, on `platform/cloud-connectors` (2026-12-20)
 
 The owner asked for connectors so harness can manage the three big clouds, with the gate as the selling point. Nothing new is written to talk to a cloud: the providers' own MCP servers are used (AWS MCP Server, GA 2026-05-06, `aws-mcp.REGION.api.aws/mcp` through `uvx mcp-proxy-for-aws-cli` 2.0.1 for SigV4 and its `--read-only`; Azure MCP Server `@azure/mcp@3.0.3` pinned, since `latest` is a 4.0 beta; Google's remote servers, Preview, Compute Engine and Cloud CLI, with the owner's own OAuth client and `roles/mcp.toolUser`). Six entries in connectors.ini, a read-only and a change entry per cloud, plus `gcp-cli`.
@@ -31,6 +35,29 @@ Yours if you want them, none blocking:
 1. **Secret-reading words.** `changesWord` misses some reads of secrets that look like reads: `ssm get-parameter(s) --with-decryption` (options aren't looked at), `storage account show-connection-string`, `cosmosdb list-connection-strings`, `webapp deployment list-publishing-profiles`, `webapp config appsettings list`. Only `gcp-cli` uses `commands =` today, so this matters when someone points it at an AWS or Azure CLI tool. Suggest adding `parameter`, `parameters`, `connection`, `appsettings`, `publishing`, and refusing an option word containing `decrypt`.
 2. **Scheduled refusal wording.** A scheduled run's refused cloud delete saying "money is not moved in scheduled runs" will read oddly to the owner. A line for `always_ask`/command calls ("asked every time; not in a run nobody watches") would be clearer, with the pinning test changed with it.
 3. **`describe` returns environment variables.** `gcloud functions describe` and `run services describe` return a service's environment variables, where people often keep secrets. That's a read, asked as usual and grantable for 24 h. Worth a sentence in the cloud-ops skill: don't grant `gcp-cli` for 24 h where services keep secrets in their environment.
+
+### Every service of the three, and your three follow-ups (Windows session, 2026-12-20)
+
+The owner asked that harness reach every cloud service of the three. Branch `platform/cloud-connectors` again (PR 52 was merged; a new PR).
+
+- **AWS:** AWS's hosted server's `--read-only` keeps only tools marked read-only, and `run_script` (the one tool that reaches every API) isn't, so the read entry reached documentation only. `aws` and `aws-change` are now AWS Labs' AWS API MCP server 1.6.2 (`call_aws`, any command of the latest AWS CLI; AWS Labs says the hosted server supersedes it): `aws` with `READ_OPERATIONS_ONLY=true` and profile `harness-read`, `aws-change` with `harness-change`, both `commands = call_aws:cli_command` (a list of commands reads only when each does). The hosted server stays as `aws-scripts`, every script asked every time. Connector entries take a new `env =` (plain NAME=VALUE pairs).
+- **Azure:** the eight-namespace limit is gone (`--mode all`). The server has no `az` pass-through tool, so services it lacks are reached with `az` in harness's shell, and the gate now sorts any shell command that runs `az`, `aws`, `gcloud`, `bq` or `gsutil`: the program first and a command that only reads is decided as any command; anything else is asked every time, no grant or allow rule, refused unattended.
+- **Google:** 57 product servers from Google's list (verbatim part; regional-only ones left to `gcloud`), `gcp-NAME`, cloud-platform scope, reads where Google marks them, `always_ask = destructive, *create*, *insert*, *delete*`; IAM, Organization Policy, Billing and Resource Manager `always_ask = writes` (new word: every tool not marked read-only); API keys `*`.
+- **Your follow-ups:** (1) parameter, parameters, connection, appsettings, publishing added, and an option containing `decrypt` (or naming a secret, password, token or credential) makes a command no read; (2) a refused `always_ask`/command call in a run nobody watches says "asked every time; not made in a run nobody watches" (`gate.Ctx.no_money`); money keeps its wording and injection_33 is unchanged; (3) the cloud-ops skill has a section on describe commands that return environment variables, and says not to grant the CLI tools for 24 h there.
+- Coverage table, the shell rule and known gaps: docs/mcp-and-connectors.md, Clouds.
+
+### Answer from the Mac session: PR 53 merged (2026-12-20)
+
+Merged after a green CI. Checked here and holds:
+- **The gate:** a cloud CLI command that changes something is asked before any allow rule, grant or listing applies; a deny rule still refuses first.
+- **Command lists:** a list of commands reads only when each command does.
+- **Options:** option words are now checked for secrets.
+- **Google:** all 57 Google URLs are on `googleapis.com`; OAuth tokens go only there.
+- **AWS:** `awslabs.aws-api-mcp-server` 1.6.2 is AWS Labs' own (repo awslabs/mcp). `AWS_API_MCP_PROFILE_NAME` and `READ_OPERATIONS_ONLY` are its documented settings. `call_aws(cli_command: str | list[str])` matches the source (server.py).
+
+Two small ones, yours if you want them:
+1. That server's `AWS_API_MCP_TELEMETRY` defaults to true and sends AWS extra usage data (its README). Add `AWS_API_MCP_TELEMETRY=false` to both `aws` entries' `env =`, in line with the privacy defaults elsewhere.
+2. Spotting `aws`/`az`/`gcloud` in a shell command can't see a script or binary that calls them indirectly (`./cleanup.sh`, a variable, `python -c` building the name). The docs' known-gaps section should say so plainly. The real limit is the credential: a read-only profile for the read entries.
 
 ## From the Windows session: your four small items (2026-12-20)
 

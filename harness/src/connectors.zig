@@ -56,6 +56,9 @@ pub const Entry = struct {
     /// mcp.ini's `redirect_port =`: the port the owner's client is
     /// registered with ("": any free port).
     redirect_port: []const u8 = "",
+    /// Plain variables for a program here, NAME=VALUE separated by spaces,
+    /// each written as an `env =` line ("": none). Never a secret.
+    env: []const u8 = "",
 };
 
 /// The directory, in the file's order. A bad entry is an error: the
@@ -71,7 +74,7 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
             try out.append(arena, .{ .name = l.section });
         }
         const e = &out.items[out.items.len - 1];
-        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "money", "always_ask", "commands", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port" };
+        const fields = .{ "title", "about", "url", "command", "token_help", "reads", "money", "always_ask", "commands", "client_secret", "client_help", "scope", "sign_in_params", "redirect_port", "env" };
         if (std.mem.eql(u8, l.key, "sign_in")) {
             e.sign_in = SignIn.parse(l.value) orelse return error.BadConfig;
             continue;
@@ -94,6 +97,12 @@ pub fn parse(arena: std.mem.Allocator, source: []const u8) ![]Entry {
         if ((e.client_help.len > 0 or e.scope.len > 0 or e.sign_in_params.len > 0 or e.redirect_port.len > 0) and e.sign_in != .oauth) return error.BadConfig;
         // a fixed port is for a client registered with it: the owner's
         if (e.redirect_port.len > 0 and e.client_help.len == 0) return error.BadConfig;
+        // plain variables are a program's
+        if (e.env.len > 0) {
+            if (e.command.len == 0) return error.BadConfig;
+            var it = std.mem.tokenizeScalar(u8, e.env, ' ');
+            while (it.next()) |pair| if (std.mem.indexOfScalar(u8, pair, '=') == null) return error.BadConfig;
+        }
     }
     return out.items;
 }
@@ -167,6 +176,8 @@ pub fn section(a: std.mem.Allocator, e: Entry, client_id: []const u8, from: []co
     if (e.money.len > 0) try out.print(a, "money = {s}\n", .{e.money});
     if (e.always_ask.len > 0) try out.print(a, "always_ask = {s}\n", .{e.always_ask});
     if (e.commands.len > 0) try out.print(a, "commands = {s}\n", .{e.commands});
+    var env_it = std.mem.tokenizeScalar(u8, e.env, ' ');
+    while (env_it.next()) |pair| try out.print(a, "env = {s}\n", .{pair});
     return out.items;
 }
 
@@ -299,25 +310,58 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
     // or cost asked every time; a command line asked every time unless it
     // only reads; the read-only entries can't change anything at all
     {
-        const read_only = .{ "aws", "azure", "gcp-compute" };
-        inline for (read_only) |n| {
+        // AWS: every service through the AWS CLI (call_aws), read only
+        // on the server's side too, and the change entry's commands sorted
+        inline for (.{ "aws", "aws-change" }) |n| {
             const e = find(entries, n).?;
-            try t.expectEqualStrings("hints", e.reads);
-            try t.expect(std.mem.indexOf(u8, e.always_ask, "destructive") != null);
+            try t.expectEqualStrings("call_aws:cli_command", e.commands);
+            try t.expect(std.mem.indexOf(u8, e.command, "awslabs.aws-api-mcp-server@") != null);
+            try t.expect(std.mem.indexOf(u8, e.command, "@latest") == null);
         }
-        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.command, "--read-only") != null);
-        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.command, "--profile harness-read") != null);
-        try t.expect(std.mem.indexOf(u8, find(entries, "azure").?.command, "--read-only") != null);
-        try t.expect(std.mem.indexOf(u8, find(entries, "azure").?.command, "@latest") == null);
-        try t.expectEqualStrings("https://www.googleapis.com/auth/compute.read-only", find(entries, "gcp-compute").?.scope);
-        inline for (.{ "aws-change", "azure-change", "gcp-compute-change" }) |n| {
-            const e = find(entries, n).?;
-            try t.expect(std.mem.indexOf(u8, e.always_ask, "destructive") != null);
-            try t.expect(std.mem.indexOf(u8, e.command, "--read-only") == null);
-        }
-        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.command, "--profile harness-change") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.env, "READ_OPERATIONS_ONLY=true") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.env, "AWS_API_MCP_PROFILE_NAME=harness-read") != null);
+        // AWS Labs' server sends usage data to AWS unless told not to
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws").?.env, "AWS_API_MCP_TELEMETRY=false") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.env, "AWS_API_MCP_TELEMETRY=false") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.env, "READ_OPERATIONS_ONLY") == null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.env, "AWS_API_MCP_PROFILE_NAME=harness-change") != null);
         // AWS's script tool does anything its credential may: asked every time
-        try t.expect(std.mem.indexOf(u8, find(entries, "aws-change").?.always_ask, "run_script") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "aws-scripts").?.always_ask, "run_script") != null);
+        {
+            const env_sec = try section(a, find(entries, "aws").?, "", "from harness's directory");
+            const ec = (try mcp.parseConfig(a, env_sec))[0];
+            try t.expect(ec.env.len >= 3);
+            try t.expectEqualStrings("call_aws", ec.commands[0].tool);
+        }
+        // Azure: every namespace (no --namespace limit), read only or not
+        inline for (.{ "azure", "azure-change" }) |n| {
+            const e = find(entries, n).?;
+            try t.expect(std.mem.indexOf(u8, e.command, "--mode all") != null);
+            try t.expect(std.mem.indexOf(u8, e.command, "--namespace") == null);
+            try t.expect(std.mem.indexOf(u8, e.command, "@latest") == null);
+            try t.expect(std.mem.indexOf(u8, e.always_ask, "destructive") != null);
+        }
+        try t.expect(std.mem.indexOf(u8, find(entries, "azure").?.command, "--read-only") != null);
+        try t.expect(std.mem.indexOf(u8, find(entries, "azure-change").?.command, "--read-only") == null);
+        try t.expectEqualStrings("hints", find(entries, "gcp-compute").?.reads);
+        try t.expectEqualStrings("https://www.googleapis.com/auth/compute.read-only", find(entries, "gcp-compute").?.scope);
+        try t.expect(std.mem.indexOf(u8, find(entries, "gcp-compute-change").?.always_ask, "destructive") != null);
+        // Google's servers, one a product: reads unasked, what destroys or
+        // creates asked every time; identity, policy, billing and keys:
+        // every change asked every time
+        var google: usize = 0;
+        for (entries) |e| {
+            if (!std.mem.startsWith(u8, e.name, "gcp-") or e.url.len == 0) continue;
+            google += 1;
+            try t.expect(std.mem.endsWith(u8, e.url, "/mcp") or std.mem.indexOf(u8, e.url, "/mcp/") != null);
+            try t.expect(std.mem.startsWith(u8, e.url, "https://") and std.mem.indexOf(u8, e.url, ".googleapis.com/") != null);
+            try t.expectEqualStrings("google-client", e.client_secret);
+            try t.expect(std.mem.indexOf(u8, e.always_ask, "destructive") != null or std.mem.indexOf(u8, e.always_ask, "writes") != null or std.mem.eql(u8, e.always_ask, "*") or e.commands.len > 0);
+        }
+        try t.expect(google >= 50);
+        inline for (.{ "gcp-iam", "gcp-orgpolicy", "gcp-billing", "gcp-resourcemanager" }) |n|
+            try t.expectEqualStrings("writes", find(entries, n).?.always_ask);
+        try t.expectEqualStrings("*", find(entries, "gcp-apikeys").?.always_ask);
         const cli = find(entries, "gcp-cli").?;
         try t.expectEqualStrings("run_gcloud_command:command, run_bq_command:command", cli.commands);
         // Google takes no registration: the owner's client, as Gmail's

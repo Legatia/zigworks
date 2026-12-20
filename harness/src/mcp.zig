@@ -223,6 +223,10 @@ test "always_ask_and_commands_read_and_refuse_what_they_should" {
     try t.expect(alwaysAsks(c, tool));
     try t.expect(alwaysAsks(c, .{ .server = "gcp", .name = "x", .description = "", .schema_json = "{}" }));
     try t.expect(!alwaysAsks(c, .{ .server = "gcp", .name = "list_instances", .description = "", .schema_json = "{}", .read_only = true, .destructive = false }));
+    // writes: every tool not marked read-only, harmless ones too
+    const w = (try parseConfig(a, "[iam]\nurl = https://iam.googleapis.com/mcp\nlogin = oauth\nalways_ask = writes\n"))[0];
+    try t.expect(alwaysAsks(w, .{ .server = "iam", .name = "set_policy", .description = "", .schema_json = "{}", .destructive = false }));
+    try t.expect(!alwaysAsks(w, .{ .server = "iam", .name = "get_policy", .description = "", .schema_json = "{}", .read_only = true, .destructive = false }));
     for ([_][]const u8{
         "[a]\ncommand = x\nalways_ask = delete instance\n",
         "[a]\ncommand = x\nalways_ask = ,\n",
@@ -243,6 +247,26 @@ test "a_cloud_command_reads_only_with_a_read_verb_and_nothing_that_changes" {
         "gcloud compute disks list",
         "aws ec2 describe-volumes --filters Name=status,Values=available",
         "projects get-iam-policy p1",
+        // AWS CLI, as call_aws takes it
+        "aws ec2 describe-instances",
+        "aws s3 ls",
+        "aws s3 ls s3://my-bucket/logs/",
+        "aws rds describe-db-instances --output json",
+        "aws logs filter-log-events --log-group-name app",
+        "aws dynamodb batch-get-item --request-items file://req.json",
+        // Azure CLI
+        "az vm list",
+        "az group list --output table",
+        "az aks show --name c1 --resource-group rg1",
+        "az monitor metrics list --resource r1",
+        // gcloud and bq
+        "gcloud compute instances list",
+        "gcloud projects describe p1",
+        "gcloud asset search-all-resources --scope=projects/p1",
+        "bq ls",
+        "bq show mydataset.mytable",
+        "bq head mydataset.mytable",
+        "gsutil ls gs://bucket",
     }) |cmd| try t.expect(readCommandLine(cmd));
     for ([_][]const u8{
         "",
@@ -266,7 +290,81 @@ test "a_cloud_command_reads_only_with_a_read_verb_and_nothing_that_changes" {
         "config set project p1",
         "iam service-accounts keys list --iam-account x",
         "logging read 'severity>=ERROR'",
+        // AWS: changes, secrets and what holds them
+        "aws s3 rm s3://b/x",
+        "aws s3 cp f s3://b/x",
+        "aws ec2 run-instances --image-id ami-1",
+        "aws ssm get-parameter --name db --with-decryption",
+        "aws ssm get-parameters-by-path --path /app",
+        "aws ecr get-login-password",
+        "aws sts get-session-token",
+        "aws lambda invoke --function-name f out.json",
+        "aws iam create-access-key",
+        "aws ec2 describe-instances --secret x",
+        // Azure: changes and secrets
+        "az vm delete --name vm1 --resource-group rg1",
+        "az vm create --name vm1",
+        "az group delete --name rg1",
+        "az storage account keys list --account-name s1",
+        "az storage account show-connection-string --name s1",
+        "az keyvault secret show --name db --vault-name v1",
+        "az webapp config appsettings list --name w1",
+        "az aks get-credentials --name c1",
+        "az account get-access-token",
+        "az cosmosdb list-connection-strings --name db1",
+        "az webapp deployment list-publishing-profiles --name w1",
+        "aws ssm get-parameters --names a --with-decryption",
+        "aws ssm describe-parameters --decrypted",
+        // gcloud and bq: changes, secrets, unknown verbs
+        "gcloud projects delete p1",
+        "gcloud compute instances create vm-2",
+        "gcloud secrets versions access latest --secret db",
+        "gcloud auth print-access-token",
+        "gcloud container clusters get-credentials c1",
+        "gcloud compute instances add-metadata vm-1",
+        "bq rm -f mydataset.mytable",
+        "bq query 'SELECT 1'",
+        "bq mk mydataset",
+        // an unknown verb is no read
+        "gcloud compute instances frobnicate vm-1",
+        "az vm",
     }) |cmd| try t.expect(!readCommandLine(cmd));
+}
+
+test "a_list_of_commands_reads_only_when_each_one_does" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expect(readCommand(a, "{\"cli_command\":[\"aws ec2 describe-instances\",\"aws s3 ls\"]}", "cli_command"));
+    try t.expect(!readCommand(a, "{\"cli_command\":[\"aws ec2 describe-instances\",\"aws s3 rm s3://b/x\"]}", "cli_command"));
+    try t.expect(!readCommand(a, "{\"cli_command\":[]}", "cli_command"));
+    try t.expect(!readCommand(a, "{\"cli_command\":[1]}", "cli_command"));
+    try t.expect(readCommand(a, "{\"cli_command\":\"aws s3 ls\"}", "cli_command"));
+}
+
+test "a_shell_command_runs_a_cloud_cli_wherever_it_names_one" {
+    for ([_][]const u8{
+        "az vm list",
+        "aws s3 ls",
+        "gcloud projects list",
+        "bq ls",
+        "gsutil ls",
+        "/usr/local/bin/aws s3 ls",
+        "C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd vm list",
+        "AZ.EXE vm list",
+        "echo hi; az vm delete --name x",
+        "x=$(gcloud projects list)",
+        "env AWS_PROFILE=p aws s3 rm s3://b/x",
+    }) |cmd| try t.expect(runsCloudCli(cmd));
+    for ([_][]const u8{ "ls", "git status", "azure-cli-notes.txt", "cat aws.txt", "zig build" }) |cmd| try t.expect(!runsCloudCli(cmd));
+    try t.expect(cloudCliReads("az vm list"));
+    try t.expect(cloudCliReads("aws ec2 describe-instances --region eu-central-1"));
+    try t.expect(cloudCliReads("gcloud compute instances list"));
+    try t.expect(!cloudCliReads("az vm delete --name x"));
+    try t.expect(!cloudCliReads("echo hi; az vm list"));
+    try t.expect(!cloudCliReads("az vm list | jq ."));
+    try t.expect(!cloudCliReads("env AWS_PROFILE=p aws s3 ls"));
+    try t.expect(!cloudCliReads("aws"));
 }
 
 fn rules_glob(pattern: []const u8, s: []const u8) bool {
@@ -284,6 +382,9 @@ pub fn alwaysAsks(cfg: ServerConfig, tool: Tool) bool {
     for (cfg.always_ask) |g| {
         if (std.mem.eql(u8, g, "destructive")) {
             if (tool.destructive) return true;
+        } else if (std.mem.eql(u8, g, "writes")) {
+            // every tool the server doesn't mark read-only
+            if (!tool.read_only) return true;
         } else if (std.mem.eql(u8, g, "*") or rules_glob(g, tool.name)) return true;
     }
     return false;
@@ -303,9 +404,63 @@ pub fn commandField(cfg: ServerConfig, tool: []const u8) ?[]const u8 {
 /// stops, runs, moves or reads a secret. Anything else, a missing field,
 /// a second line or shell characters included, is no read.
 pub fn readCommand(a: std.mem.Allocator, input_json: []const u8, field: []const u8) bool {
-    const v = @import("jv.zig").parse(a, input_json) orelse return false;
-    const cmd = @import("jv.zig").str(@import("jv.zig").get(v, field)) orelse return false;
-    return readCommandLine(cmd);
+    const v = jv.parse(a, input_json) orelse return false;
+    const got = jv.get(v, field) orelse return false;
+    if (jv.str(got)) |cmd| return readCommandLine(cmd);
+    // a list of commands (AWS's call_aws takes one): each must only read
+    switch (got) {
+        .array => |arr| {
+            if (arr.items.len == 0 or arr.items.len > 20) return false;
+            for (arr.items) |item| {
+                const cmd = jv.str(item) orelse return false;
+                if (!readCommandLine(cmd)) return false;
+            }
+            return true;
+        },
+        else => return false,
+    }
+}
+
+/// The cloud command-line programs harness sorts by risk wherever they
+/// run: a shell command or a server's command tool.
+pub const cloud_clis = [_][]const u8{ "az", "aws", "gcloud", "bq", "gsutil" };
+
+/// A word of a shell command as a program: its folder and a Windows
+/// ending (.exe, .cmd, .bat, .ps1) left off, lower case, into `buf`.
+fn programName(buf: []u8, w: []const u8) ?[]const u8 {
+    var base = w;
+    if (std.mem.lastIndexOfAny(u8, base, "/\\")) |i| base = base[i + 1 ..];
+    if (base.len == 0 or base.len > buf.len) return null;
+    const l = std.ascii.lowerString(buf[0..base.len], base);
+    for ([_][]const u8{ ".exe", ".cmd", ".bat", ".ps1" }) |ext| {
+        if (std.mem.endsWith(u8, l, ext)) return l[0 .. l.len - ext.len];
+    }
+    return l;
+}
+
+fn isCloudCli(w: []const u8) bool {
+    var buf: [64]u8 = undefined;
+    const p = programName(&buf, w) orelse return false;
+    for (cloud_clis) |c| if (std.mem.eql(u8, p, c)) return true;
+    return false;
+}
+
+/// Whether a shell command runs a cloud CLI (az, aws, gcloud, bq,
+/// gsutil) anywhere in it: any word, split at spaces, shell characters,
+/// quotes and `=`, read as a program name.
+pub fn runsCloudCli(cmd: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, cmd, " \t\r\n;&|`$<>(){}\"'=");
+    while (it.next()) |w| if (isCloudCli(w)) return true;
+    return false;
+}
+
+/// Whether a shell command is a cloud CLI command that only reads: the
+/// program as its first word, then a line `readCommandLine` takes.
+pub fn cloudCliReads(cmd: []const u8) bool {
+    const trimmed = std.mem.trim(u8, cmd, " \t");
+    const sp = std.mem.indexOfScalar(u8, trimmed, ' ') orelse return false;
+    if (!isCloudCli(trimmed[0..sp])) return false;
+    return readCommandLine(trimmed[sp + 1 ..]);
 }
 
 pub fn readCommandLine(cmd: []const u8) bool {
@@ -317,22 +472,42 @@ pub fn readCommandLine(cmd: []const u8) bool {
     var it = std.mem.tokenizeScalar(u8, cmd, ' ');
     var reads = false;
     var words: usize = 0;
+    var options = false;
     while (it.next()) |w| {
-        if (w[0] == '-') break; // options from here on
-        words += 1;
-        if (words > 8) return false;
-        var lower: [64]u8 = undefined;
+        var lower: [128]u8 = undefined;
         if (w.len > lower.len) return false;
         const l = std.ascii.lowerString(&lower, w);
+        // options from here on: only a secret's words count there
+        // (--with-decryption, --secret-id, --password)
+        if (w[0] == '-') options = true;
+        if (options) {
+            if (secretWord(l)) return false;
+            continue;
+        }
+        words += 1;
+        if (words > 8) return false;
         if (changesWord(l)) return false;
         if (readWord(l)) reads = true;
     }
     return reads;
 }
 
+/// A word, or a part of one between dashes, `=` or `.`, that names what
+/// an owner keeps apart: a secret, a password, a token, a decryption.
+fn secretWord(w: []const u8) bool {
+    // any option about decrypting (--with-decryption, --decrypt)
+    if (std.mem.indexOf(u8, w, "decrypt") != null) return true;
+    var parts = std.mem.tokenizeAny(u8, w, "-=.");
+    while (parts.next()) |p| {
+        for ([_][]const u8{ "secret", "secrets", "password", "passwords", "token", "tokens", "decryption", "decrypt", "credential", "credentials" }) |c|
+            if (std.mem.eql(u8, p, c)) return true;
+    }
+    return false;
+}
+
 fn readWord(w: []const u8) bool {
-    for ([_][]const u8{ "list", "describe", "get", "show", "ls" }) |r| if (std.mem.eql(u8, w, r)) return true;
-    for ([_][]const u8{ "list-", "describe-", "get-", "show-" }) |p| if (std.mem.startsWith(u8, w, p)) return true;
+    for ([_][]const u8{ "list", "describe", "get", "show", "ls", "head", "read", "search" }) |r| if (std.mem.eql(u8, w, r)) return true;
+    for ([_][]const u8{ "list-", "describe-", "get-", "show-", "search-", "filter-", "lookup-", "batch-get-" }) |p| if (std.mem.startsWith(u8, w, p)) return true;
     return false;
 }
 
@@ -350,6 +525,9 @@ fn changesWord(w: []const u8) bool {
             "unassign", "register", "deregister", "allocate", "release", "associate", "disassociate", "authorize", "send",
             "publish", "execute",   "exec",     "ssh",       "connect",  "login",   "secret",  "secrets",  "password",
             "key",     "keys",      "credential", "credentials", "token", "decrypt", "encrypt", "sign",    "query",
+            // what holds secrets by its nature: SSM parameters, a storage
+            // account's connection string, a web app's settings
+            "parameter", "parameters", "connection", "appsettings", "publishing", "access", "print", "impersonate", "kubeconfig",
         }) |c| if (std.mem.eql(u8, p, c)) return true;
     }
     return false;
@@ -449,7 +627,7 @@ pub fn configReason(e: anyerror) ?[]const u8 {
         error.BadStartSeconds => "start_seconds = how long it has to start, 1 to 600 (default 60)",
         error.EnvWithUrl => "env = gives a program its plain variables; a server at a url takes none",
         error.BadReads => "reads = hints (the tools the server marks read-only), none, or tool names, * for any characters (get_*, list_*)",
-        error.BadAlwaysAsk => "always_ask = destructive (the tools the server doesn't mark read-only or harmless), * (every tool), or tool names with * (delete_*, *_terminate)",
+        error.BadAlwaysAsk => "always_ask = destructive (the tools the server doesn't mark read-only or harmless), writes (every tool it doesn't mark read-only), * (every tool), or tool names with * (delete_*, *_terminate)",
         error.BadCommands => "commands = TOOL:FIELD, the tool and the input field holding its command line (run_gcloud_command:command)",
         error.BadGuest => "guest_of = a case's number (/cases) and company = the company's name go together, on a server at a url: a company's agent is no program on this machine",
         error.EnvironmentWithUrl => "environment = puts a program in a sandbox; a server at a url runs nothing on this machine (harness calls it)",

@@ -123,7 +123,7 @@ reworked; no real model has run on macOS or Linux. WhatsApp and
 and of an editor. Workers: five real coding agents were started on
 Windows and answered, none signed in, so no job has run on one. Claude Code 2.1.322 and Hermes 0.21.3 have connected to
 the proxy on macOS (Hermes listing its tools), with no model turn and no
-tool call; Codex has not been tried. Of the connectors' 73 services,
+tool call; Codex has not been tried. Of the connectors' 131 services,
 more than ten were signed in to for real and listed their tools; no tool
 of one has been called on a real account. Nothing has run
 yet against a real omnigate, Telegram bot, WhatsApp number,
