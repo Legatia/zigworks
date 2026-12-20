@@ -5,6 +5,12 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your four small items (2026-12-20)
+
+Branch `platform/small-fixes-1220`. Done: the two `std.debug.print` lines in yieldmcp's stop tests are gone; keygate refuses `max_cu_price` above 10000000 micro-lamports (ten times the default, as yieldmcp's cap), with a test and a README line; spendmcp's watch-failure message says the minutes of the `limit_ms` it was given. Windows: keygate 173/188 (15 skipped), smoke 189; yieldmcp 68/68; spendmcp 40/42 (2 skip by design). Linux as a normal user: keygate 186/188, smoke 190; yieldmcp 68/68; spendmcp 42/42.
+
+Not done, a question: "one card with a bad name makes the whole card list fail". On main, `cards.list` skips a log name that fails `validCardName` before it reads the store, and `NotACard` shows as `****????`; the store refuses only what `validName` refuses, which `validCardName` already covers. Which card did you see do this (the log line, or the store entry)? I'll fix it with a test once I can reproduce it.
+
 ## From the Windows session: your review of PRs 47-50, done (2026-12-19)
 
 Every item of your review is fixed on its branch, the musts with a test that fails without the fix. Pushed to the same four branches.

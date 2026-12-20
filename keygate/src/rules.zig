@@ -154,6 +154,10 @@ pub const Wallet = struct {
 pub const card_prefix = "card-";
 pub const max_card_name = 64 - card_prefix.len;
 
+/// The highest max_cu_price a wallet's section may set (micro-lamports a
+/// compute unit): ten times the default, as yieldmcp's own cap.
+pub const max_cu_price_cap: u64 = 10_000_000;
+
 /// An amount in a currency's minor units (cents; yen for JPY).
 pub const Money = struct { currency: [3]u8, minor: u64 };
 
@@ -404,6 +408,9 @@ fn walletLine(arena: std.mem.Allocator, w: *WalletDraft, key: []const u8, val: [
         const slot = if (eql(u8, key, "max_cu_price")) &w.max_cu_price else &w.rent_cap;
         if (slot.* != null) return try std.fmt.allocPrint(arena, "{s} is given twice", .{key});
         slot.* = std.fmt.parseInt(u64, val, 10) catch return if (eql(u8, key, "rent_cap")) "rent_cap is a whole number of lamports" else "max_cu_price is a whole number of micro-lamports";
+        // ten times the default; 10 lamports a compute unit is 0.004 SOL
+        // for a 400,000-unit transaction, so a higher value is a typing slip
+        if (slot == &w.max_cu_price and slot.*.? > max_cu_price_cap) return "max_cu_price is at most 10000000 micro-lamports (10 lamports a compute unit)";
     } else if (eql(u8, key, "per_day")) {
         if (w.per_day != null) return "per_day is given twice";
         w.per_day = std.fmt.parseInt(u32, val, 10) catch return "per_day is a whole number of signatures a day (UTC)";
@@ -764,6 +771,7 @@ test "what a wallet section can't say is refused with its line" {
     try expectErr(head ++ "vaults = any, 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF\n", 4, "vaults");
     try expectErr(head ++ "mints = 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF, 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF\n", 4, "each once");
     try expectErr(head ++ "max_cu_price = lots\n", 4, "max_cu_price");
+    try expectErr(head ++ "max_cu_price = 10000001\n", 4, "at most 10000000");
     try expectErr(head ++ "rent_cap = -1\n", 4, "rent_cap");
     try expectErr(head ++ "per_day = 1.5\n", 4, "per_day");
     try expectErr(head ++ "expires = soon\n", 4, "expires");

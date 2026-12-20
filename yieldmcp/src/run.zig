@@ -1142,7 +1142,6 @@ test "a_transaction_signed_and_never_recorded_further_holds_runs_and_stops" {
     fx.sm.pass(300);
     fx.r.fixed_now.? += record.settle_s;
     const s2 = try stop(&fx.r, a);
-    if (s2.halted) |h| std.debug.print("{s}\n", .{h});
     try tt.expect(s2.halted == null);
     try tt.expectEqual(@as(u64, 0), fx.sm.holds(fx.wallet(), "usdc-prime"));
 }
@@ -1218,7 +1217,6 @@ test "stop_brings_everything_back_and_nothing_is_planned_until_start" {
     try tt.expect(out.halted == null);
     try tt.expect(fx.sm.holds(fx.wallet(), "usdc-prime") > 0);
     const s = try stop(&fx.r, a);
-    if (s.halted) |h| std.debug.print("{s}\n", .{h});
     try tt.expect(s.halted == null);
     try tt.expectEqual(@as(u64, 0), fx.sm.holds(fx.wallet(), "usdc-prime"));
     try tt.expectEqual(@as(u64, 0), fx.sm.holds(fx.wallet(), "usdc-main"));
