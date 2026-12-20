@@ -206,7 +206,7 @@ pub fn connectUnless(io: Io, host: []const u8, port: u16, timeout_ms: u32, stop:
 /// that answers; error.NotPublic when it has none (it has been refused,
 /// not failed). `allow_loopback` lets 127.0.0.1 and ::1 through (tests).
 pub fn connectPublic(io: Io, host: []const u8, port: u16, timeout_ms: u32, stop: ?*const std.atomic.Value(bool), allow_loopback: bool) !Handle {
-    return connectChecked(io, host, port, timeout_ms, stop, .{ .allow_loopback = allow_loopback });
+    return connectChecked(io, host, port, timeout_ms, stop, .{ .allow_loopback = builtin.is_test and allow_loopback });
 }
 
 const loopback6 = [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };

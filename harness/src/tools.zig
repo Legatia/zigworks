@@ -826,7 +826,8 @@ fn startOf(arena: std.mem.Allocator, input_json: []const u8) usize {
 fn fetch(env: Env, arena: std.mem.Allocator, url: []const u8, start: usize) !Output {
     var until = limitsOf(env);
     until.public_only = env.public_only;
-    until.allow_loopback = env.public_only_allow_loopback;
+    // a release build never honors the test allowance
+    until.allow_loopback = builtin.is_test and env.public_only_allow_loopback;
     const g = try getUntil(env.gpa, env.io, arena, url, &.{}, fetch_max, env.redirect, until);
     if (g.refused.len > 0) return .{ .text = try std.fmt.allocPrint(arena, "refused: not a public address ({s})", .{g.refused}), .is_error = true };
     var head: std.ArrayList(u8) = .empty;
@@ -2141,6 +2142,21 @@ test "fetch_caps_body_and_refuses_binary" {
     try t.expect(long.text.len < fetch_max + 100);
 }
 
+test "a_public_only_connection_to_a_private_address_is_refused_at_connect_time" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/p.html", .data = "<html><body><p>Public words</p></body></html>" });
+    // getOne is the hop itself: no host-name check ahead of it, so the refusal here is the connect-time one
+    const u = try url_mod.parse(a, try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/page/p.html", .{f.e.server.port}));
+    try t.expectError(error.NotPublic, getOne(t.allocator, t.io, a, u, &.{}, 1000, .{ .public_only = true }, null));
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, "page-requests.jsonl", .{}));
+    // with the test allowance the same hop reads the page
+    const ok = try getOne(t.allocator, t.io, a, u, &.{}, 1000, .{ .public_only = true, .allow_loopback = true }, null);
+    try t.expectEqual(200, ok.got.status);
+}
+
 /// A redirect gate for tests: says what it was asked, refuses when told to.
 const HopLog = struct {
     n: u32 = 0,
@@ -2189,7 +2205,7 @@ test "fetch_follows_redirects_through_the_gate_and_says_where_it_ended" {
     try t.expect(std.mem.indexOf(u8, away.text, "Landed on b") == null);
 }
 
-test "a_public_only_fetch_refuses_a_name_that_resolves_to_a_private_address" {
+test "a_public_only_fetch_refuses_a_loopback_address_and_name_by_the_host_check" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();

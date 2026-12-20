@@ -1389,10 +1389,6 @@ pub fn parsePhones(list: []const u8, out: []u64) ?[]const u64 {
     return out[0..n];
 }
 
-/// `[whatsapp]`: off (no phone_number_id) with its other lines well
-/// formed, or on with at least one owner's number, no number both the
-/// owner's and a member's, a listen address, a path, a version like v27.0,
-/// an http(s) api and the secrets' names.
 /// The ranges of [research], and `engines` as SERVER/TOOL parts separated by commas.
 fn validResearch(r: Config.Research) bool {
     const ranges = [_]struct { v: u32, lo: u32, hi: u32 }{
@@ -1419,6 +1415,10 @@ fn validResearch(r: Config.Research) bool {
     return true;
 }
 
+/// `[whatsapp]`: off (no phone_number_id) with its other lines well
+/// formed, or on with at least one owner's number, no number both the
+/// owner's and a member's, a listen address, a path, a version like v27.0,
+/// an http(s) api and the secrets' names.
 fn validWhatsApp(w: Config.WhatsApp) bool {
     for (w.phone_number_id) |ch| if (!std.ascii.isDigit(ch)) return false;
     if (w.phone_number_id.len > 32) return false;
