@@ -92,6 +92,9 @@ pub const Sim = struct {
     refused: u32 = 0,
     /// Answer 429 to this many requests before answering again.
     busy: u32 = 0,
+    /// The bill watch's provider ("anthropic", "openai" or "aws") that
+    /// answers one day a page: a report longer than paymcp reads (tests).
+    cloud_day_pages: []const u8 = "",
     /// Tokens the stand-in for the books gave out.
     book_tokens: u32 = 0,
     listener: sock.Listener = undefined,
@@ -242,7 +245,19 @@ fn seed(s: *Sim) !void {
     try writeInvoices(s);
 }
 
-const Inv = struct { id: []const u8, number: []const u8, customer: []const u8, status: []const u8, age_days: i64, total: i64, finalized: bool, attempted: bool = false, sub: []const u8 = "", tries: u8 = 0, due_days_ago: ?i64 = null, auto_advance: bool = false, final_today: bool = false };
+const Inv = struct { id: []const u8, number: []const u8, customer: []const u8, status: []const u8, age_days: i64, total: i64, finalized: bool, attempted: bool = false, sub: []const u8 = "", tries: u8 = 0, due_days_ago: ?i64 = null, auto_advance: bool = false, final_today: bool = false, credit: i64 = 0 };
+
+/// A customer's balance on invoice `id`: a credit (more than 0) takes
+/// that much off its amount due, a balance owed (less than 0) adds it
+/// (tests).
+pub fn setBalance(s: *Sim, id: []const u8, credit: i64) !void {
+    s.lock.lockUncancelable(s.io);
+    defer s.lock.unlock(s.io);
+    for (s.invs) |*inv| if (std.mem.eql(u8, inv.id, id)) {
+        inv.credit = credit;
+    };
+    try writeInvoices(s);
+}
 
 /// The invoices as the provider would give them, from the records.
 fn writeInvoices(s: *Sim) !void {
@@ -256,9 +271,9 @@ fn writeInvoices(s: *Sim) !void {
             \\{{"id":"{s}","object":"invoice","amount_due":{d},"amount_paid":{d},"amount_remaining":{d},"attempt_count":{d},"attempted":{},"auto_advance":{},"collection_method":"{s}","created":{d},"currency":"eur","customer":"{s}","due_date":{s},"livemode":false,"next_payment_attempt":null,"number":{s},"parent":{s},"status":"{s}","status_transitions":{{"finalized_at":{s},"marked_uncollectible_at":null,"paid_at":null,"voided_at":null}},"total":{d}}}
         , .{
             inv.id,
-            inv.total,
+            inv.total - inv.credit,
             if (std.mem.eql(u8, inv.status, "paid")) inv.total else 0,
-            if (open) inv.total else 0,
+            if (open) inv.total - inv.credit else 0,
             if (inv.tries > 0) inv.tries else @as(u8, if (inv.attempted) 1 else 0),
             inv.attempted,
             inv.auto_advance,
@@ -514,7 +529,7 @@ fn handle(s: *Sim, a: Allocator, req: Req) !Res {
     // the books: a token for the app's id and secret, then lists
     if (s.opts.books_secret.len > 0 and sim_books.handles(req)) return sim_books.handle(a, s.opts.books_secret, s.opts.now, &s.book_tokens, req);
     // the bill watch's providers, each with its own key and its own errors
-    if (s.opts.cloud_key.len > 0 and sim_cloud.handles(req)) return sim_cloud.handle(a, s.opts.cloud_key, s.opts.now, req);
+    if (s.opts.cloud_key.len > 0 and sim_cloud.handles(req)) return sim_cloud.handle(a, s.opts.cloud_key, s.opts.now, s.cloud_day_pages, req);
     if (!std.mem.startsWith(u8, req.auth, "Bearer ")) return err(a, 401, "invalid_request_error", "", "Invalid API Key provided.");
     const writes = s.opts.write_key.len > 0 and std.mem.eql(u8, req.auth[7..], s.opts.write_key);
     if (!writes and !std.mem.eql(u8, req.auth[7..], s.opts.key))

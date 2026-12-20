@@ -45,8 +45,9 @@ pub const Runner = struct {
     /// The wallet's address, once keygate gave it.
     wallet: ?Pubkey = null,
     fixed_now: ?i64 = null,
-    /// Confirmation: a poll every `poll_ms`, for at most `confirm_s`
-    /// seconds (a blockhash is valid for about 60 to 90 seconds).
+    /// Confirmation: a poll every `poll_ms`, until `confirm_s` seconds
+    /// have gone by on the clock (a blockhash is valid for about 60 to 90
+    /// seconds), however long each answer takes.
     poll_ms: u32 = 2_000,
     confirm_s: u32 = 90,
     /// Why the last call failed, in a sentence (never the key).
@@ -102,6 +103,7 @@ pub const Runner = struct {
         const at = book.unsettled_at orelse return;
         const t_now = r.now();
         if (t_now >= at and t_now - at >= record.settle_s) return;
+        if (at > t_now) return r.fail(a, "transaction {s} was signed to be sent at {d}, {d} seconds after this computer's clock now ({d}): the clock was set back, or the record was written on a machine whose clock is ahead. The record shows it neither confirmed nor failed, so nothing is moved until this clock reads {d}, {d} seconds after it was signed. If this clock is wrong, set it right", .{ book.unsettled_sig, at, at - t_now, t_now, at + record.settle_s, record.settle_s });
         return r.fail(a, "transaction {s} was signed to be sent at {d}, and the record shows it neither confirmed nor failed: it may still land until its blockhash expires, so nothing is moved until {d} seconds after then; then the wallet is read again", .{ book.unsettled_sig, at, record.settle_s });
     }
 
@@ -187,12 +189,12 @@ pub const Snapshot = struct {
 /// holds in Kamino.
 pub const Scope = enum { rules, everything };
 
-/// Reads the record, the wallet and Kamino. Any answer not understood
-/// fails the whole read: the allocator never plans on a partial picture.
-pub fn read(r: *Runner, a: Allocator, scope: Scope) Error!Snapshot {
+/// Reads the wallet and Kamino, with the record as the caller read it
+/// (once a call: it can be long). Any answer not understood fails the
+/// whole read: the allocator never plans on a partial picture.
+pub fn read(r: *Runner, a: Allocator, scope: Scope, book: record.Book) Error!Snapshot {
     const cfg = r.cfg;
     const rules = cfg.rules;
-    const book = try r.loadBook(a);
     const wallet = try r.walletKey(a);
     const wallet_text = try b58(a, wallet);
     const lamports = r.node.getBalance(a, wallet) catch return r.fail(a, "the wallet's SOL couldn't be read: {s}", .{r.node.why()});
@@ -487,7 +489,7 @@ pub fn run(r: *Runner, a: Allocator) Error!Outcome {
     const book = try r.loadBook(a);
     if (book.stopped) return .{ .stopped = true };
     if (r.cfg.autonomous) try r.settled(a, book);
-    const snap = try read(r, a, .rules);
+    const snap = try read(r, a, .rules, book);
     const plan = try planOf(r, a, &snap);
     const limits = try limitsPrint(a, r.cfg);
     if (!r.cfg.autonomous) {
@@ -504,7 +506,7 @@ pub fn run(r: *Runner, a: Allocator) Error!Outcome {
 /// The plan of a run, recording nothing and moving nothing.
 pub fn look(r: *Runner, a: Allocator) Error!Outcome {
     const book = try r.loadBook(a);
-    const snap = try read(r, a, .rules);
+    const snap = try read(r, a, .rules, book);
     const plan = try planOf(r, a, &snap);
     return .{ .snap = snap, .plan = plan, .stopped = book.stopped };
 }
@@ -534,12 +536,24 @@ pub fn accept(r: *Runner, a: Allocator, id_raw: []const u8) Error!Outcome {
     const rules = r.cfg.rules;
     if (book.moves_today + p.moves.len > rules.moves_per_day)
         return r.fail(a, "proposal {s} has {d} moves, and {d} of the day's {d} (moves_per_day) were made today (UTC)", .{ id, p.moves.len, book.moves_today, rules.moves_per_day });
-    const snap = try read(r, a, .rules);
+    const snap = try read(r, a, .rules, book);
     const plan: alloc.Plan = .{ .now_s = now, .goal = rules.goal, .moves = p.moves, .ranked = &.{}, .left_out = &.{}, .deferred = &.{}, .notes = &.{} };
     try r.recLine(a, try planLine(a, plan, .{ .accepts = id, .limits = limits }));
     var out: Outcome = .{ .snap = snap, .plan = plan, .accepted = id };
     try makeMoves(r, a, &snap, p.moves, &out, false);
     return out;
+}
+
+const stop_text = "yield_stop: everything back to the wallet; nothing is planned until yield_start";
+
+/// Records the owner's stop at `at`, from outside a call: the MCP server
+/// does it as soon as a yield_stop arrives, so that a run already moving
+/// money sees it before its next move (the stop's own call then comes
+/// after that run, as `stopNoted`).
+pub fn noteStop(io: Io, path: []const u8, at: i64) !void {
+    var buf: [256]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    try record.append(io, path, try record.line(fba.allocator(), .{ .at = at, .event = .stop, .text = stop_text }));
 }
 
 /// The owner's stop: from now on nothing is planned until `start`, and
@@ -551,7 +565,12 @@ pub fn accept(r: *Runner, a: Allocator, id_raw: []const u8) Error!Outcome {
 /// back to the wallet, the one place it can't be lost through a product.
 /// It also needs no proposal with autonomous = no, for the same reason.
 pub fn stop(r: *Runner, a: Allocator) Error!Outcome {
-    try r.rec(a, .{ .at = 0, .event = .stop, .text = "yield_stop: everything back to the wallet; nothing is planned until yield_start" });
+    return stopNoted(r, a, false);
+}
+
+/// `stop`, for a stop `noteStop` recorded already (`noted`).
+pub fn stopNoted(r: *Runner, a: Allocator, noted: bool) Error!Outcome {
+    if (!noted) try r.rec(a, .{ .at = 0, .event = .stop, .text = stop_text });
     // the stop is in force from here, even when nothing can be read; a run
     // moving now sees it before its next move, and the withdrawals wait
     // for it to end
@@ -562,15 +581,21 @@ pub fn stop(r: *Runner, a: Allocator) Error!Outcome {
     defer held.close(r.io);
     // a transaction that may still land would make the wallet read now
     // wrong: the withdrawals wait for it, as a run does
-    const book = r.loadBook(a) catch |e| {
+    var book = r.loadBook(a) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .stopped = true, .halted = r.why };
     };
+    // a stop noted as it arrived, and a start answered after it: the stop
+    // came last, so it is recorded again
+    if (!book.stopped) {
+        try r.rec(a, .{ .at = 0, .event = .stop, .text = stop_text });
+        book.stopped = true;
+    }
     r.settled(a, book) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .stopped = true, .halted = try std.fmt.allocPrint(a, "{s}. The stop is in force: nothing more is planned, and yield_stop again after then brings everything back to the wallet.", .{r.why}) };
     };
-    const snap = read(r, a, .everything) catch |e| {
+    const snap = read(r, a, .everything, book) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .stopped = true, .halted = r.why };
     };
@@ -691,12 +716,22 @@ fn makeMoves(r: *Runner, a: Allocator, snap: *const Snapshot, moves: []const all
     defer out.steps = steps.items;
     if (moves.len == 0) return;
     if (!(try r.walletKey(a)).eql(snap.wallet)) return r.fail(a, "keygate's wallet changed during the run", .{});
+    // what the record held when the run read it: only what was added after
+    // is read before each move
+    var seen = snap.book.size;
     for (moves) |m| {
         // the owner's stop, recorded while this ran, ends it before the next move
-        if (!by_stop and (try r.loadBook(a)).stopped) {
-            out.halted = "yield_stop was called during the run: no more moves are made";
-            try r.rec(a, .{ .at = 0, .event = .failed, .text = out.halted.? });
-            return;
+        if (!by_stop) {
+            const got = record.stopSince(r.io, r.cfg.log_path, seen, false) catch |e| {
+                if (e == error.OutOfMemory) return error.OutOfMemory;
+                return r.fail(a, "the record {s} can't be read again before the next move ({s}): no more moves are made", .{ r.cfg.log_path, @errorName(e) });
+            };
+            seen = got.size;
+            if (got.stopped) {
+                out.halted = "yield_stop was called during the run: no more moves are made";
+                try r.rec(a, .{ .at = 0, .event = .failed, .text = out.halted.? });
+                return;
+            }
         }
         var amount = m.amount;
         if (m.action == .deposit) {
@@ -794,32 +829,48 @@ fn oneMove(r: *Runner, a: Allocator, snap: *const Snapshot, m: alloc.Move, amoun
     } else |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         const why = try a.dupe(u8, r.node.why());
+        const code = r.node.rpc_code;
         // the node may have taken it before the answer was lost
         const st = r.node.getSignatureStatuses(a, &.{sig}) catch null;
         if (st == null or st.?.len != 1 or st.?[0] == null) {
+            // its preflight check refused it (JSON-RPC -32002; it is sent
+            // with skipPreflight false): the node never passed it on, so
+            // it can't land and nothing waits for it. Any other refusal,
+            // or no answer, is no proof of that.
+            // (known by its code; by its words only when the node gave none)
+            const preflight = if (code) |n| n == -32002 else std.mem.startsWith(u8, why, "the RPC node refused: Transaction simulation failed");
+            if (preflight) {
+                try r.rec(a, .{ .at = 0, .event = .failed, .product = m.product, .signature = sig_text, .text = try std.fmt.allocPrint(a, "{s} ({s})", .{ record.preflight_refused, why }) });
+                return r.fail(a, "the transaction wasn't sent: {s}. The node's preflight check refused it, so it was never passed on: it isn't one of the day's moves, and the next run doesn't wait for it", .{why});
+            }
             try r.rec(a, .{ .at = 0, .event = .failed, .product = m.product, .signature = sig_text, .text = try std.fmt.allocPrint(a, "not sent: {s}", .{why}) });
             return r.fail(a, "the transaction wasn't sent: {s}", .{why});
         }
     }
     try r.rec(a, .{ .at = 0, .event = .sent, .action = m.action, .product = m.product, .mint = m.mint, .amount = amount, .signature = sig_text });
-    const polls = @max(1, @as(u64, r.confirm_s) * 1000 / @max(1, r.poll_ms));
+    // polled until confirm_s have gone by on the clock: a node slow to
+    // answer costs at most one answer's own limit more, never confirm_s
+    // times it (the runs' lock is held all along)
     const want_final = r.cfg.commitment == .finalized;
-    var i: u64 = 0;
-    while (i < polls) : (i += 1) {
-        if (i > 0) r.io.sleep(.fromMilliseconds(r.poll_ms), .awake) catch {};
-        const st = r.node.getSignatureStatuses(a, &.{sig}) catch continue;
-        if (st.len != 1) continue;
-        const s = st[0] orelse continue;
-        if (s.err) |err| {
-            const why = try std.fmt.allocPrint(a, "failed on the chain: {s}", .{err});
-            try r.rec(a, .{ .at = 0, .event = .failed, .product = m.product, .signature = sig_text, .text = why });
-            return r.fail(a, "transaction {s} {s}", .{ sig_text, why });
+    const deadline = Io.Clock.awake.now(r.io).nanoseconds + @as(i96, r.confirm_s) * std.time.ns_per_s;
+    while (true) {
+        poll: {
+            const st = r.node.getSignatureStatuses(a, &.{sig}) catch break :poll;
+            if (st.len != 1) break :poll;
+            const s = st[0] orelse break :poll;
+            if (s.err) |err| {
+                const why = try std.fmt.allocPrint(a, "failed on the chain: {s}", .{err});
+                try r.rec(a, .{ .at = 0, .event = .failed, .product = m.product, .signature = sig_text, .text = why });
+                return r.fail(a, "transaction {s} {s}", .{ sig_text, why });
+            }
+            const c = s.confirmation orelse break :poll;
+            if (c == .finalized or (c == .confirmed and !want_final)) {
+                try r.rec(a, .{ .at = 0, .event = .confirmed, .product = m.product, .signature = sig_text });
+                return .{ .how = .confirmed, .signature = sig_text, .text = try std.fmt.allocPrint(a, "{s}; {s}", .{ res.check_text, res.balance_text }) };
+            }
         }
-        const c = s.confirmation orelse continue;
-        if (c == .finalized or (c == .confirmed and !want_final)) {
-            try r.rec(a, .{ .at = 0, .event = .confirmed, .product = m.product, .signature = sig_text });
-            return .{ .how = .confirmed, .signature = sig_text, .text = try std.fmt.allocPrint(a, "{s}; {s}", .{ res.check_text, res.balance_text }) };
-        }
+        if (Io.Clock.awake.now(r.io).nanoseconds + @as(i96, r.poll_ms) * std.time.ns_per_ms >= deadline) break;
+        r.io.sleep(.fromMilliseconds(r.poll_ms), .awake) catch {};
     }
     return .{ .how = .expired, .signature = sig_text, .text = "" };
 }
@@ -903,6 +954,8 @@ const TestSigner = struct {
     /// When set, the record a stop is written to while the first signature
     /// is asked for: the owner's yield_stop from elsewhere during a run.
     stop_record: ?[]const u8 = null,
+    /// When set, called while the first signature is asked for.
+    on_first: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
 
     fn signer(ts: *TestSigner) signer_mod.Signer {
         return .{ .ptr = ts, .vtable = &.{ .found = found, .address = address, .sign = sign } };
@@ -925,6 +978,7 @@ const TestSigner = struct {
         if (ts.stop_record) |p| if (ts.asked == 1) {
             record.append(tt.io, p, record.line(a, .{ .at = 1, .event = .stop }) catch return .{ .failed = "out of memory" }) catch return .{ .failed = "the record couldn't be written" };
         };
+        if (ts.on_first) |h| if (ts.asked == 1) h.f(h.ctx);
         switch (ts.mode) {
             .refuse => return .{ .refused = "the lending market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF isn't in this wallet's markets" },
             .fail => return .{ .failed = "keygate didn't answer within 120 seconds" },
@@ -1227,6 +1281,21 @@ test "stop_brings_everything_back_and_nothing_is_planned_until_start" {
     try tt.expect(!(try run(&fx.r, a)).stopped);
 }
 
+test "a_stop_noted_early_and_undone_by_a_start_is_recorded_again_by_its_call" {
+    var fx: Fx = undefined;
+    try fx.init("goal = higher_yield\nautonomous = yes\nmax_share = 50%");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // the stop noted as it arrived, then a start answered before its call
+    try noteStop(fx.r.io, fx.r.cfg.log_path, fx.r.now());
+    _ = try start(&fx.r, a);
+    const s = try stopNoted(&fx.r, a, true);
+    try tt.expect(s.stopped);
+    // the record ends on a stop: the next run plans nothing
+    try tt.expect((try run(&fx.r, a)).stopped);
+    try tt.expectEqual(@as(usize, 2), std.mem.count(u8, try fx.recordText(), "\"event\":\"stop\""));
+}
+
 test "the_key_appears_nowhere_after_a_whole_run" {
     var fx: Fx = undefined;
     try fx.init("goal = lower_risk\nautonomous = yes");
@@ -1368,4 +1437,73 @@ test "proposal_ids_and_limit_prints" {
     try tt.expectEqual(@as(u64, std.math.maxInt(u64) / 1_000_000 + 5_000), feeEstimate(&huge));
     huge.max_priority_microlamports = 1 << 62;
     try tt.expectEqual(@as(u64, std.math.maxInt(u64) / 1_000_000 + 5_000), feeEstimate(&huge));
+}
+
+test "confirmation_waits_confirm_s_on_the_clock_however_slow_the_node" {
+    var fx: Fx = undefined;
+    try fx.init("goal = lower_risk\nautonomous = yes");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // each status answer takes 300 ms: counting polls (confirm_s * 1000 /
+    // poll_ms of them, 100 here) would wait 30 seconds
+    fx.sm.setFault(.slow_status);
+    const t0 = Io.Clock.awake.now(tt.io).nanoseconds;
+    const out = try run(&fx.r, a);
+    const ms = @divFloor(Io.Clock.awake.now(tt.io).nanoseconds - t0, std.time.ns_per_ms);
+    try expectIn(out.halted.?, "was not confirmed within 1 seconds");
+    try tt.expect(ms < 5_000);
+}
+
+test "a_transaction_the_nodes_preflight_refused_holds_nothing" {
+    var fx: Fx = undefined;
+    try fx.init("goal = lower_risk\nautonomous = yes");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    fx.sm.setFault(.preflight_fails);
+    const out = try run(&fx.r, a);
+    try expectIn(out.halted.?, "wasn't sent: the RPC node refused: Transaction simulation failed");
+    try expectIn(out.halted.?, "it isn't one of the day's moves, and the next run doesn't wait for it");
+    try tt.expectEqual(@as(u32, 0), (try fx.r.loadBook(a)).moves_today);
+    // the next run moves at once
+    fx.sm.setFault(.none);
+    const again = try run(&fx.r, a);
+    try tt.expect(again.halted == null and again.steps.len == 1 and again.steps[0].ok);
+    try tt.expectEqual(@as(u32, 1), (try fx.r.loadBook(a)).moves_today);
+}
+
+test "a_preflight_refusal_is_known_by_its_code_not_its_words" {
+    var fx: Fx = undefined;
+    try fx.init("goal = lower_risk\nautonomous = yes");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    // -32002 in other words: settled, not one of the day's moves
+    fx.sm.setFault(.preflight_fails_worded);
+    const out = try run(&fx.r, a);
+    try expectIn(out.halted.?, "it isn't one of the day's moves, and the next run doesn't wait for it");
+    const b = try fx.r.loadBook(a);
+    try tt.expectEqual(@as(u32, 0), b.moves_today);
+    try tt.expect(b.unsettled_at == null);
+    // a preflight's words with another code: no proof, so it holds
+    var fx2: Fx = undefined;
+    try fx2.init("goal = lower_risk\nautonomous = yes");
+    defer fx2.deinit();
+    const a2 = fx2.arena.allocator();
+    fx2.sm.setFault(.simulation_words_other_code);
+    const out2 = try run(&fx2.r, a2);
+    try tt.expect(std.mem.indexOf(u8, out2.halted.?, "isn't one of the day's moves") == null);
+    try tt.expect((try fx2.r.loadBook(a2)).unsettled_at != null);
+}
+
+test "a_signed_line_ahead_of_the_clock_says_so" {
+    var fx: Fx = undefined;
+    try fx.init("goal = lower_risk\nautonomous = yes");
+    defer fx.deinit();
+    const a = fx.arena.allocator();
+    const at = fx.r.fixed_now.? + 3600;
+    try record.append(tt.io, fx.cfg.log_path, try record.line(a, .{ .at = at, .event = .signed, .product = "P", .signature = "5hAheadOfTheClock" }));
+    try tt.expectError(error.Failed, run(&fx.r, a));
+    try expectIn(fx.r.why, "transaction 5hAheadOfTheClock was signed to be sent at");
+    try expectIn(fx.r.why, "3600 seconds after this computer's clock now");
+    try expectIn(fx.r.why, try std.fmt.allocPrint(a, "nothing is moved until this clock reads {d}", .{at + record.settle_s}));
+    try tt.expectEqual(@as(u32, 0), fx.ts.asked);
 }
