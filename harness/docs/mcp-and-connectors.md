@@ -480,50 +480,97 @@ no longer read and can be deleted.
 
 ## Clouds: AWS, Azure and Google Cloud
 
-Six entries in the directory reach the providers' own MCP servers
-(checked 2026-12-20). Each cloud comes as a read-only entry and a
-`-change` entry, so the credential that can change things is used only
-where you ask for changes:
+Every service of the three reaches harness through the providers' own
+servers or their command lines (checked 2026-12-20), sorted by risk the
+same way: reads unasked or asked as any call, changes asked, and what
+may destroy or cost asked every time.
 
-| Entry | Server | Signs in with | Reads | Asked every time |
+### How each cloud is reached
+
+| Cloud | Every service through | Read entry | Change entry | Services with a server of their own |
 |---|---|---|---|---|
-| `aws` | AWS MCP Server (eu-central-1) through AWS's proxy, `--read-only` | the AWS profile `harness-read` | what the server marks read-only | anything else it lists |
-| `aws-change` | the same, without `--read-only` | the AWS profile `harness-change` | what the server marks read-only | its script tool, and every tool it doesn't mark read-only or harmless |
-| `azure` | Azure MCP Server 3.0.3, `--read-only`, eight services | your Azure CLI login | what the server marks read-only | anything else |
-| `azure-change` | the same, allowed to write | your Azure CLI login | what the server marks read-only | what it marks destructive, and every tool that creates, deploys or scales |
-| `gcp-compute` | Google's Compute Engine server, read-only scope | your OAuth client | what Google marks read-only | anything else |
-| `gcp-compute-change` | the same, read-write scope | your OAuth client | what Google marks read-only | what Google marks destructive (delete, stop, resize), and creating |
-| `gcp-cli` | Google's Cloud CLI server (`gcloud`, `bq`), `cloud-platform` scope | your OAuth client | none | every command that does more than read |
+| AWS | the AWS CLI: AWS Labs' AWS API MCP server 1.6.2, tool `call_aws`, which takes any command of the latest AWS CLI | `aws`: the server in read-only mode (`READ_OPERATIONS_ONLY`: only operations AWS's Service Authorization Reference lists as reads), AWS profile `harness-read` | `aws-change`: AWS profile `harness-change`; a command that only reads is asked as any call, every other one every time | `aws-scripts`: AWS's hosted AWS MCP Server (`run_script`, Python with AWS API access; every script asked every time); `aws-knowledge`: documentation |
+| Azure | Microsoft's Azure MCP Server 3.0.3 with every namespace (`--mode all`, no `--namespace` limit); for a service it has no tools for, the `az` command in harness's shell | `azure`: `--read-only`, your Azure CLI login | `azure-change`: write tools; destructive, create, deploy and scale asked every time | the server's namespaces (compute, storage, monitor, Key Vault, AKS, Cosmos DB, SQL, App Service, Functions, Event Hubs, Service Bus, Backup and more: `azmcp tools list` names them) |
+| Google Cloud | Google's Cloud CLI server (`gcp-cli`): any `gcloud` or `bq` command but those it refuses (auth, config, init, components, alpha and beta variants among them) | each product's server: reads where Google marks them so | the same server; deletes, creates and inserts asked every time; for IAM, Organization Policy, Billing and Resource Manager every change every time; API keys every call | 57 products, `gcp-NAME`: Compute Engine (with a read-only and a change entry), GKE, Cloud Run, Cloud Storage, BigQuery, Cloud SQL, Spanner, Firestore, Bigtable, AlloyDB, Pub/Sub, Logging, Monitoring, Trace, IAM, Resource Manager, Billing and more (`harness connect` lists them) |
 
-The AWS entries need uv (`uvx`), the Azure ones Node.js (`npx`) and the
-Azure CLI; the Google ones a Desktop OAuth client of yours, stored as
-`google-client` (the one Gmail uses; Google's MCP servers take no
-registration), the API of each server on in your project, and the role
-MCP Tool User (`roles/mcp.toolUser`). Google's servers are in Preview.
+The AWS entries need uv (`uvx`). The Azure ones need Node.js (`npx`)
+and the Azure CLI. The Google ones need a Desktop OAuth client of yours,
+stored as `google-client` (the one Gmail uses; Google's MCP servers take
+no registration), each product's API on in your project, and the IAM
+roles the actions need; the Cloud CLI server also wants the role MCP Tool
+User (`roles/mcp.toolUser`). Many of Google's servers are in Preview.
 
-Two mcp.ini keys do the sorting, and any server can use them:
+### Commands in harness's shell
 
-- `always_ask = destructive, delete_*`: these tools are asked every
-  time, as money tools are: no "Allow 24 h", no "Always", no `allow`
-  rule lifts it, and a run nobody watches refuses them (the gate's
-  answer says so as for money). `destructive` names every tool the
-  server doesn't mark read-only and doesn't mark `destructiveHint:
-  false`, which is MCP's default for a tool that writes; `*` alone
-  names every tool.
+A shell command that runs `az`, `aws`, `gcloud`, `bq` or `gsutil`
+anywhere in it is sorted by the gate itself, wherever it runs:
+
+- the program first and a command that only reads (`az vm list`, `aws
+  ec2 describe-instances`, `gcloud compute instances list`, `bq ls`):
+  decided as any command (asked on this machine, or allowed by a rule
+  or a grant);
+- anything else (`az vm delete`, `aws s3 rm`, `gcloud projects delete`,
+  `bq rm`, a cloud command after `;` or `|`, a secret's read): asked
+  every time, no grant or `allow` rule lifts it, and a run nobody
+  watches doesn't run it ("a cloud command that may change or cost
+  something is not run in scheduled runs"). A `deny` rule still refuses
+  first.
+
+This is how Azure services without tools in the Azure MCP Server are
+reached, and any service of the three from the command line.
+
+### The two mcp.ini keys
+
+Any server can use them:
+
+- `always_ask = destructive, writes, delete_*`: these tools are asked
+  every time, as money tools are: no "Allow 24 h", no "Always", no
+  `allow` rule lifts it, and a run nobody watches refuses them (the
+  gate's answer says so as for money). `destructive` names every tool
+  the server doesn't mark read-only and doesn't mark `destructiveHint:
+  false`, which is MCP's default for a tool that writes; `writes` every
+  tool it doesn't mark read-only; `*` alone every tool.
 - `commands = TOOL:FIELD`: the tool runs a command line given in its
-  input's FIELD (Google's `run_gcloud_command:command`). A call whose
-  command only reads is asked as any call, so it may be allowed for 24 h
-  or by a rule: its words before the first option include list,
-  describe, get, show or ls (or a word starting list-, describe-, get-,
-  show-), and none that changes anything (create, delete, stop, start,
-  set, update, run, deploy, scale and the like) or reads a secret, a key
-  or a password, and it has no shell characters (`;`, `|`, `&`, `$`, backticks, `<`, `>`, brackets, backslashes, quotes, `*`, `?`, `!`, `#`, `~`). Every other command is asked every time.
+  input's FIELD (Google's `run_gcloud_command:command`, AWS's
+  `call_aws:cli_command`, which may also take a list of commands: each
+  must only read). A call whose command only reads is asked as any call,
+  so it may be allowed for 24 h or by a rule: its words before the first
+  option include list, describe, get, show, ls, head, read or search (or
+  a word starting list-, describe-, get-, show-, search-, filter-,
+  lookup-, batch-get-), and none that changes anything (create, delete,
+  stop, start, set, update, run, deploy, scale and the like) or reads
+  what holds a secret (a secret, a key, a password, a token, an SSM
+  parameter, a connection string, a web app's settings, credentials);
+  an option naming a secret, a password, a token or a decryption
+  (`--with-decryption`) counts too; and it has no shell characters
+  (`;`, `|`, `&`, `$`, backticks, `<`, `>`, brackets, backslashes,
+  quotes, `*`, `?`, `!`, `#`, `~`). An unknown verb is no read. Every
+  other command is asked every time.
 
-What keeps your clouds safe is the credential first: give the read-only
-entries a credential that can only read (AWS ViewOnlyAccess or
-ReadOnlyAccess, Azure Reader, Google roles/viewer), and the `-change`
-entries one with only the actions you want made. The gate's questions
-come on top of that.
+### Known gaps
+
+- AWS: a service the AWS CLI doesn't cover yet, and the few commands
+  AWS Labs' server refuses (`deploy install`, `deploy uninstall`, some
+  `emr` commands). AWS Labs says AWS's hosted server supersedes theirs;
+  the hosted one reaches services through Python scripts, which harness
+  asks every time.
+- Azure: what neither the Azure MCP Server nor the `az` command
+  covers; `az` runs in harness's shell, so it needs the Azure CLI on this
+  computer and asks as shell commands do.
+- Google: commands the Cloud CLI server refuses (auth, config, init,
+  components, alpha and beta variants; Google says its list changes);
+  products whose server is regional only (Security Operations, Managed
+  Airflow, Secure Source Manager, the Agent Platform's servers) are
+  reached through `gcloud`.
+
+### Safety comes from the credential first
+
+Give the read-only entries a credential that can only read (AWS
+ViewOnlyAccess or ReadOnlyAccess, Azure Reader, Google roles/viewer),
+and the change entries one with only the actions you want made. The
+gate's questions come on top of that. A read can still show
+configuration; a policy like ViewOnlyAccess leaves out data and secret
+reads.
 
 The skill `cloud-ops` (`harness skill add PATH/harness/examples/cloud/skills`)
 makes an inventory across the three, finds what is likely waste (stopped
@@ -535,7 +582,6 @@ spend beside the inventory.
 
 None of this has met a real account yet: the servers' tools, their
 marks and the sign-ins are as the providers' documents describe them.
-
 ## Purchases: spendmcp
 
 spendmcp keeps the agent's purchase requests and opens keygate's checkout

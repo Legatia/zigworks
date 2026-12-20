@@ -8,14 +8,18 @@ under `harness-vVERSION`.
 
 ### Clouds
 
-- Six connectors for AWS, Azure and Google Cloud, on the providers' own
-  MCP servers: a read-only entry and a `-change` entry for each cloud
-  (docs/mcp-and-connectors.md, Clouds).
+- Connectors for every service of AWS, Azure and Google Cloud, on the
+  providers' own servers (docs/mcp-and-connectors.md, Clouds): AWS through
+  the AWS CLI (AWS Labs' AWS API MCP server, read-only and change entries)
+  and AWS's hosted server for scripts; Azure's MCP Server with every
+  namespace; Google's Cloud CLI server and 57 product servers.
+- A shell command that runs `az`, `aws`, `gcloud`, `bq` or `gsutil` and
+  does more than read is asked every time and never run unattended.
 - mcp.ini's `always_ask =`: tools asked every time, as money tools are;
   `destructive` names every tool its server doesn't mark read-only or
-  harmless.
-- mcp.ini's `commands = TOOL:FIELD`: a tool that runs a command line is
-  asked every time unless the command only reads.
+  harmless, `writes` every tool it doesn't mark read-only.
+- mcp.ini's `commands = TOOL:FIELD`: a tool that runs a command line (or
+  a list of them) is asked every time unless the command only reads.
 - The `cloud-ops` skill in `examples/cloud/skills`: inventory, waste,
   one change at a time with a way back.
 

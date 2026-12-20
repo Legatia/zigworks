@@ -16,6 +16,15 @@ const util = @import("util.zig");
 const url = @import("url.zig");
 const skills_mod = @import("skills.zig");
 const housetool = @import("housetool.zig");
+const mcp_mod = @import("mcp.zig");
+
+/// Why a cloud CLI command that changes something is asked (or refused).
+pub const cloud_every_time_why = "a cloud command that may change or cost something: asked every time";
+/// Why a call asked every time that moves no money (mcp.ini's
+/// `always_ask =`, a command tool's changing command) is refused in a run
+/// nobody watches.
+pub const every_time_scheduled_why = "asked every time; not made in a run nobody watches";
+pub const cloud_scheduled_why = "a cloud command that may change or cost something is not run in scheduled runs";
 const Io = std.Io;
 
 pub const Tool = enum {
@@ -489,6 +498,10 @@ pub const Ctx = struct {
     /// No one is there to answer: `ask` becomes `deny`. Set for runs a
     /// schedule, a trigger or a workflow started (`Who.unattended`).
     scheduled: bool = false,
+    /// A `.money` call that moves no money: asked every time by mcp.ini's
+    /// `always_ask =` or as a command tool's changing command. Refused in
+    /// a run nobody watches with its own reason.
+    no_money: bool = false,
     /// A source the owner listed: the file that lists it (`briefs.ini`,
     /// `triggers.ini`); a read of it is allowed as an allow rule would.
     listed: ?[]const u8 = null,
@@ -849,6 +862,8 @@ pub const Gate = struct {
         // from a run that read such text: its input varies with what was read
         const varies = (ctx.outside or ctx.unmarked) and (keepsText(tool, arg) or (tool == .workflow and std.mem.eql(u8, firstWord(arg), "start")));
         d.allow_day = !(tool == .money or tool.setup(arg) or (tool == .send and ctx.shared) or member or varies);
+        // a cloud command that changes something: asked every time
+        if (tool == .shell and mcp_mod.runsCloudCli(arg) and !mcp_mod.cloudCliReads(arg)) d.allow_day = false;
         // a tool the agent wrote, where no sandbox can run: its input
         // changes from call to call, and it runs as the owner does
         if (tool == .own and !ctx.sandboxed) d.allow_day = false;
@@ -963,6 +978,13 @@ pub const Gate = struct {
             if (g.matches(arena, tool, r.pattern, subject) or (given.len > 0 and g.matches(arena, tool, r.pattern, given)))
                 return .{ .action = .deny, .why = ruleWhy(arena, r), .subject = subject };
         }
+        // a cloud CLI command (az, aws, gcloud, bq, gsutil) that doesn't
+        // only read: asked every time, as money is; no grant, allow rule
+        // or listing lifts it, and a run nobody watches doesn't run it
+        if (tool == .shell and mcp_mod.runsCloudCli(subject) and !mcp_mod.cloudCliReads(subject)) {
+            if (ctx.scheduled) return .{ .action = .deny, .why = cloud_scheduled_why, .subject = subject };
+            return .{ .action = .ask, .why = cloud_every_time_why, .subject = subject };
+        }
         // listing a source in briefs.ini or triggers.ini allows it, as an
         // allow rule would
         if (ctx.listed) |file| return .{ .action = .allow, .why = std.fmt.allocPrint(arena, "listed in {s}", .{file}) catch "listed by the owner", .subject = subject };
@@ -975,7 +997,7 @@ pub const Gate = struct {
         if (tool == .money) {
             // no grant or allow rule lifts this: the owner is asked every time
             if (!ctx.scheduled) return .{ .action = .ask, .why = "money is asked every time", .subject = subject };
-            return .{ .action = .deny, .why = "money is not moved in scheduled runs", .subject = subject };
+            return .{ .action = .deny, .why = if (ctx.no_money) every_time_scheduled_why else "money is not moved in scheduled runs", .subject = subject };
         }
         if (tool.setup(arg) and !(tool == .agent_save and ctx.own_helper and !ctx.scheduled)) {
             // the one exception: what the owner's standing.ini covers, also
@@ -2162,6 +2184,39 @@ test "the_platforms_kinds_have_their_defaults" {
     try t.expectEqual(.allow, f.act(.app_read, "notes log", .{}));
     try t.expectEqual(.allow, f.act(.app_draft, "notes", .{}));
     try t.expectEqual(.allow, f.act(.snapshot, "notes", .{}));
+}
+
+test "a_cloud_cli_command_that_changes_is_asked_every_time_and_a_read_as_any_command" {
+    var f: Fixture = undefined;
+    try f.init("allow shell az *\nallow shell aws *\n");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.grants.add(.shell, "gcloud projects delete p1", 5000);
+    // reads: the rule allows them, as any command
+    try t.expectEqual(.allow, f.act(.shell, "az vm list", .{}));
+    try t.expectEqual(.allow, f.act(.shell, "aws ec2 describe-instances", .{}));
+    // changes: no allow rule or grant lifts them, no day is offered
+    for ([_][]const u8{ "az vm delete --name vm1 --resource-group rg1", "aws s3 rm s3://b/x", "gcloud projects delete p1", "bq rm -f d.t", "echo x; az group delete --name rg1" }) |cmd| {
+        const d = f.gate.decide(a, .shell, cmd, 1000, .{});
+        try t.expectEqual(.ask, d.action);
+        try t.expect(!d.allow_day);
+        try t.expectEqual(@as(?[]const u8, null), d.always);
+        try t.expectEqualStrings(cloud_every_time_why, d.why);
+        // a run nobody watches doesn't run it
+        const s = f.gate.decide(a, .shell, cmd, 1000, .{ .scheduled = true });
+        try t.expectEqual(.deny, s.action);
+        try t.expectEqualStrings(cloud_scheduled_why, s.why);
+    }
+    // a call asked every time that moves no money (always_ask, a command
+    // tool's change) has its own reason in a run nobody watches; money
+    // keeps the money one
+    try t.expectEqualStrings(every_time_scheduled_why, f.gate.decide(a, .money, "aws/vm_delete {}", 1000, .{ .scheduled = true, .no_money = true }).why);
+    try t.expectEqualStrings("money is not moved in scheduled runs", f.gate.decide(a, .money, "shop/order {}", 1000, .{ .scheduled = true }).why);
+    // a deny rule still refuses first
+    f.gate.rules = try rules.parse(a, "deny shell aws *\n");
+    try t.expectEqual(.deny, f.act(.shell, "aws s3 rm s3://b/x", .{}));
+    // other commands are as before
+    try t.expect(f.gate.decide(a, .shell, "ls", 1000, .{}).allow_day);
 }
 
 test "setup_calls_are_asked_every_time_like_money" {
