@@ -34,16 +34,22 @@ fn isTracking(param: []const u8) bool {
     return false;
 }
 
-/// The authority of `url` (between "://" and the first "/", "?" or "#").
-fn authorityOf(url: []const u8) []const u8 {
-    var rest = url;
-    if (std.mem.indexOf(u8, rest, "://")) |i| rest = rest[i + 3 ..];
+/// What follows the scheme's "://", when `url` starts with one.
+fn afterScheme(url: []const u8) []const u8 {
+    const i = std.mem.indexOf(u8, url, "://") orelse return url;
+    if (std.mem.indexOfAny(u8, url[0..i], "/?#") != null) return url;
+    return url[i + 3 ..];
+}
+
+/// The authority at the start of `rest` (what follows "://"): up to the
+/// first "/", "?" or "#".
+fn authorityOf(rest: []const u8) []const u8 {
     return rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
 }
 
-/// The host of `url` as written: no userinfo, no port.
-fn hostOf(url: []const u8) []const u8 {
-    var auth = authorityOf(url);
+/// The host of `auth` (an authority) as written: no userinfo, no port.
+fn hostIn(auth_in: []const u8) []const u8 {
+    var auth = auth_in;
     if (std.mem.lastIndexOfScalar(u8, auth, '@')) |i| auth = auth[i + 1 ..];
     if (auth.len > 0 and auth[0] == '[') {
         const close = std.mem.indexOfScalar(u8, auth, ']') orelse return auth;
@@ -52,9 +58,13 @@ fn hostOf(url: []const u8) []const u8 {
     return auth[0 .. std.mem.indexOfScalar(u8, auth, ':') orelse auth.len];
 }
 
+fn hostOf(url: []const u8) []const u8 {
+    return hostIn(authorityOf(afterScheme(url)));
+}
+
 /// The address in one spelling: scheme and host lower-case, no fragment, no
-/// default port, an empty path as "/", and the tracking parameters (utm_*,
-/// gclid, fbclid, mc_*, ref, ref_src) dropped. Only http and https; null for
+/// default port, no userinfo, an empty path as "/", and the tracking
+/// parameters (utm_*, gclid, fbclid, mc_*, ref, ref_src) dropped. Only http and https; null for
 /// anything else or when it can't be built.
 pub fn normalizeUrl(arena: Allocator, raw: []const u8) ?[]const u8 {
     return normalize(arena, raw) catch null;
@@ -70,14 +80,13 @@ fn normalize(arena: Allocator, raw: []const u8) !?[]const u8 {
     const auth = authorityOf(rest);
     const tail = rest[auth.len..];
     if (std.mem.indexOfAny(u8, auth, " \t\r\n") != null) return null;
-    const host = hostOf(rest);
+    const host = hostIn(auth);
     if (host.len == 0) return null;
-    const userinfo = if (std.mem.lastIndexOfScalar(u8, auth, '@')) |at| auth[0 .. at + 1] else "";
-    const port = auth[userinfo.len + host.len ..]; // ":8080" or ""
+    const hostport = if (std.mem.lastIndexOfScalar(u8, auth, '@')) |at| auth[at + 1 ..] else auth;
+    const port = hostport[host.len..]; // ":8080" or ""
 
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, if (https) "https://" else "http://");
-    try out.appendSlice(arena, userinfo);
     for (host) |c| try out.append(arena, std.ascii.toLower(c));
     if (port.len > 1 and !std.mem.eql(u8, port, if (https) ":443" else ":80")) try out.appendSlice(arena, port);
     const q = std.mem.indexOfScalar(u8, tail, '?');
@@ -150,13 +159,14 @@ pub const DomainCounts = struct {
 };
 
 const Entry = struct { idx: usize, rank: u32 };
-const Slot = struct { wording: []const u8, engine: []const u8, entries: std.ArrayList(Entry) = .empty };
+const Slot = struct { wording: []const u8, engine: []const u8, entries: std.ArrayList(Entry) = .empty, reads: u32 = 0 };
 
+/// Wordings turn fastest, then engines: (w1,e1), (w2,e1), ..., (w1,e2), ...
 fn slotLess(_: void, a: Slot, b: Slot) bool {
-    return switch (std.mem.order(u8, a.wording, b.wording)) {
+    return switch (std.mem.order(u8, a.engine, b.engine)) {
         .lt => true,
         .gt => false,
-        .eq => std.mem.order(u8, a.engine, b.engine) == .lt,
+        .eq => std.mem.order(u8, a.wording, b.wording) == .lt,
     };
 }
 
@@ -164,7 +174,9 @@ const deep_rank = 10;
 
 /// What to read next, without the model: up to `per_round` of the sources
 /// still `found`, as ids. Round-robin over the sub-questions, then over each
-/// one's wordings, then engines. A domain with no reads left is skipped (and
+/// one's wordings, then engines (the wording turns fastest). A round starts
+/// at the slot of each sub-question with the fewest sources already read, so
+/// later rounds reach the wordings the earlier ones did not. A domain with no reads left is skipped (and
 /// each pick uses one of its reads). At least deep_share_num/deep_share_den
 /// of the round (rounded up) comes from results ranked past 10, when that
 /// many exist; the rest is filled from any rank. Within a slot the result
@@ -200,6 +212,24 @@ pub fn choose(arena: Allocator, sources: []Source, subs: u32, per_round: u32, pe
         }.less);
     }
 
+    // fairness across calls, from the sources' statuses alone
+    const start = try arena.alloc(usize, subs);
+    @memset(start, 0);
+    for (sources) |s| {
+        if (s.status != .read) continue;
+        for (s.seen) |sn| {
+            if (sn.sub >= subs) continue;
+            for (slots[sn.sub].items) |*x| {
+                if (std.mem.eql(u8, x.wording, sn.wording) and std.mem.eql(u8, x.engine, sn.engine)) x.reads += 1;
+            }
+        }
+    }
+    for (slots, 0..) |list, sub| {
+        for (list.items, 0..) |x, i| {
+            if (x.reads < list.items[start[sub]].reads) start[sub] = i;
+        }
+    }
+
     const picked = try arena.alloc(bool, sources.len);
     @memset(picked, false);
     const cursor = try arena.alloc(usize, subs);
@@ -208,7 +238,7 @@ pub fn choose(arena: Allocator, sources: []Source, subs: u32, per_round: u32, pe
     const quota: u32 = if (deep_share_den == 0) 0 else @min(per_round, (per_round * deep_share_num + deep_share_den - 1) / deep_share_den);
     const passes = [_]struct { deep: bool, stop_at: u32 }{ .{ .deep = true, .stop_at = quota }, .{ .deep = false, .stop_at = per_round } };
     for (passes) |pass| {
-        @memset(cursor, 0);
+        @memcpy(cursor, start);
         var progress = true;
         while (progress and out.items.len < pass.stop_at) {
             progress = false;
@@ -304,10 +334,17 @@ const min_quote = 20;
 /// ASCII-case-folded, with curly quotes and en/em dashes as ASCII, and with
 /// every other character as it is (punctuation kept; no folding beyond
 /// ASCII). A quote under 20 characters (after that folding) never counts.
+/// A quote that starts or ends in a letter or digit must not cut into a
+/// longer word or number on the page ("likely" in "unlikely", "25" in "250");
+/// that boundary test knows ASCII letters and digits only.
 pub fn quoteIn(page_text: []const u8, quote: []const u8) bool {
     var len: usize = 0;
+    var last: u8 = 0;
     var q = Norm.init(quote);
-    while (q.next()) |_| len += 1;
+    while (q.next()) |c| {
+        len += 1;
+        last = c;
+    }
     if (len < min_quote) return false;
     var start: usize = 0;
     while (start < page_text.len) : (start += 1) {
@@ -316,9 +353,13 @@ pub fn quoteIn(page_text: []const u8, quote: []const u8) bool {
         var qi = Norm.init(quote);
         const first = qi.next().?;
         if (p.next() != first) continue;
-        while (qi.next()) |c| {
-            if (p.next() != c) break;
-        } else return true;
+        if (std.ascii.isAlphanumeric(first) and start > 0 and std.ascii.isAlphanumeric(page_text[start - 1])) continue;
+        const whole = while (qi.next()) |c| {
+            if (p.next() != c) break false;
+        } else true;
+        if (!whole) continue;
+        if (std.ascii.isAlphanumeric(last) and p.i < page_text.len and std.ascii.isAlphanumeric(page_text[p.i])) continue;
+        return true;
     }
     return false;
 }
@@ -392,9 +433,35 @@ pub fn isNew(kept: []const Claim, c: Claim) bool {
 
 pub const Checked = struct { text: []const u8, cut: u32 };
 
-/// Whether every `[n]` in `s` is in `readable`; `count` gets how many
-/// citations there are. Brackets with anything but digits, commas and
-/// spaces (a link's text, say) are not citations.
+const range_max = 1000;
+
+/// One item of a citation bracket: "n", or "n-m" / "n–m" (hyphen or en
+/// dash) with every number in the range readable.
+fn itemReadable(item: []const u8, readable: []const u32) bool {
+    var lo_s = item;
+    var hi_s: []const u8 = "";
+    if (std.mem.indexOfScalar(u8, item, '-')) |i| {
+        lo_s = item[0..i];
+        hi_s = item[i + 1 ..];
+    } else if (std.mem.indexOf(u8, item, "–")) |i| {
+        lo_s = item[0..i];
+        hi_s = item[i + "–".len ..];
+    }
+    const lo = std.fmt.parseInt(u32, std.mem.trim(u8, lo_s, " "), 10) catch return false;
+    const hi = if (hi_s.len == 0 and lo_s.len == item.len) lo else std.fmt.parseInt(u32, std.mem.trim(u8, hi_s, " "), 10) catch return false;
+    if (hi < lo or hi - lo > range_max) return false;
+    var n = lo;
+    while (true) : (n += 1) {
+        if (std.mem.indexOfScalar(u32, readable, n) == null) return false;
+        if (n == hi) return true;
+    }
+}
+
+/// Whether every citation in `s` is valid; `count` gets how many brackets
+/// with a digit in them there are. "[1]", "[1, 2]", "[1-3]" and "[1–3]" are
+/// citations of numbers in `readable`; any other bracket with a digit in it
+/// ("[source 9]") is an invalid citation. Brackets without a digit (a link's
+/// text, say) are not citations.
 fn citesOnly(s: []const u8, readable: []const u32, count: *u32) bool {
     var ok = true;
     var i: usize = 0;
@@ -402,19 +469,11 @@ fn citesOnly(s: []const u8, readable: []const u32, count: *u32) bool {
         const close = std.mem.indexOfScalarPos(u8, s, open, ']') orelse break;
         const inner = s[open + 1 .. close];
         i = close + 1;
-        if (inner.len == 0) continue;
-        const numeric = for (inner) |c| {
-            if (!std.ascii.isDigit(c) and c != ',' and c != ' ') break false;
-        } else true;
-        if (!numeric) continue;
-        var it = std.mem.tokenizeAny(u8, inner, ", ");
-        while (it.next()) |tok| {
-            count.* += 1;
-            const n = std.fmt.parseInt(u32, tok, 10) catch {
-                ok = false;
-                continue;
-            };
-            if (std.mem.indexOfScalar(u32, readable, n) == null) ok = false;
+        if (std.mem.indexOfAny(u8, inner, "0123456789") == null) continue;
+        count.* += 1;
+        var it = std.mem.splitScalar(u8, inner, ',');
+        while (it.next()) |item| {
+            if (!itemReadable(item, readable)) ok = false;
         }
     }
     return ok;
@@ -428,6 +487,24 @@ fn isListItem(line: []const u8) bool {
     return d > 0 and d + 1 < l.len and (l[d] == '.' or l[d] == ')') and l[d + 1] == ' ';
 }
 
+/// The level of a heading line: one to six "#" and then a space.
+fn headingLevel(line: []const u8) ?usize {
+    var n: usize = 0;
+    while (n < line.len and line[n] == '#') n += 1;
+    if (n == 0 or n > 6 or n >= line.len or line[n] != ' ') return null;
+    return n;
+}
+
+/// Sections whose lines may cite nothing (matched by the start of a level 1
+/// or 2 heading, ignoring case). Every other section needs a citation on
+/// each sentence or bullet.
+const uncited_ok = [_][]const u8{ "answer", "disagreements", "gaps", "how this was searched" };
+
+fn uncitedOk(title: []const u8) bool {
+    for (uncited_ok) |p| if (std.ascii.startsWithIgnoreCase(title, p)) return true;
+    return false;
+}
+
 /// The end of the sentence that starts at `from`: just after ". ", "? " or
 /// "! " (the space stays out), or the end of the line.
 fn sentenceEnd(line: []const u8, from: usize) usize {
@@ -438,28 +515,46 @@ fn sentenceEnd(line: []const u8, from: usize) usize {
     return line.len;
 }
 
-/// Cuts from a report the sentences (and bullets, whole) that cite a number
-/// not in `readable`, and, in the "## Findings" section only, those that cite
-/// nothing. Other sections may have lines without a citation. Headings stay.
-/// `cut` is how many sentences or bullets went. Sentences end at ". ", "? ",
-/// "! " or the end of a line.
+/// Cuts from a report the sentences and bullets that cite a source that was
+/// not read (a bad number, a range with one, or a bracket that is not a
+/// citation), and those that cite nothing, except in the sections of
+/// `uncited_ok` (Answer, Disagreements, Gaps, How this was searched: level 1
+/// or 2 headings starting so, any case). A heading of level 3 or more stays in
+/// the section above it; text before any heading is strict. A bullet is cut
+/// or kept whole, with its indented continuation lines. Sentences end at
+/// ". ", "? ", "! " or the end of a line. `cut` is how many went.
 pub fn checkCitations(arena: Allocator, report_md: []const u8, readable: []const u32) !Checked {
-    var out: std.ArrayList(u8) = .empty;
-    var cut: u32 = 0;
-    var findings = false;
-    var first_line = true;
+    // logical lines: a bullet and its indented continuation lines are one
+    var logical: std.ArrayList([]const u8) = .empty;
+    var after_item = false;
     var lines = std.mem.splitScalar(u8, report_md, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
+        const blank = std.mem.trim(u8, line, " \t").len == 0;
+        const indented = line.len > 0 and (line[0] == ' ' or line[0] == '\t');
+        if (after_item and !blank and indented and !isListItem(line)) {
+            const last = &logical.items[logical.items.len - 1];
+            last.* = try std.mem.concat(arena, u8, &.{ last.*, "\n", line });
+            continue;
+        }
+        after_item = !blank and isListItem(line);
+        try logical.append(arena, line);
+    }
+
+    var out: std.ArrayList(u8) = .empty;
+    var cut: u32 = 0;
+    var strict = true;
+    var first_line = true;
+    for (logical.items) |line| {
         var keep: std.ArrayList(u8) = .empty;
-        if (std.mem.startsWith(u8, line, "## ")) {
-            findings = std.ascii.eqlIgnoreCase(std.mem.trim(u8, line[3..], " \t#"), "findings");
+        if (headingLevel(line)) |level| {
+            if (level <= 2) strict = !uncitedOk(std.mem.trim(u8, line[level + 1 ..], " \t#"));
             try keep.appendSlice(arena, line);
-        } else if (line.len > 0 and line[0] == '#' or std.mem.trim(u8, line, " \t").len == 0) {
+        } else if (std.mem.trim(u8, line, " \t").len == 0) {
             try keep.appendSlice(arena, line);
         } else if (isListItem(line)) {
             var n: u32 = 0;
-            if (citesOnly(line, readable, &n) and (n > 0 or !findings)) {
+            if (citesOnly(line, readable, &n) and (n > 0 or !strict)) {
                 try keep.appendSlice(arena, line);
             } else {
                 cut += 1;
@@ -475,7 +570,7 @@ pub fn checkCitations(arena: Allocator, report_md: []const u8, readable: []const
                 at = end;
                 while (at < line.len and line[at] == ' ') at += 1;
                 var n: u32 = 0;
-                if (citesOnly(sentence, readable, &n) and (n > 0 or !findings)) {
+                if (citesOnly(sentence, readable, &n) and (n > 0 or !strict)) {
                     if (!kept_any) try keep.appendSlice(arena, line[0..indent]) else try keep.append(arena, ' ');
                     try keep.appendSlice(arena, sentence);
                     kept_any = true;
@@ -506,7 +601,7 @@ fn idLess(_: void, a: Source, b: Source) bool {
 }
 
 fn sourceLine(out: *std.ArrayList(u8), arena: Allocator, s: Source, reason: bool) !void {
-    try out.print(arena, "{d}. {s} — {s} (", .{ s.id, if (s.title.len > 0) s.title else s.url, s.url });
+    try out.print(arena, "[{d}] {s} — {s} (", .{ s.id, if (s.title.len > 0) s.title else s.url, s.url });
     for (s.seen, 0..) |sn, i| {
         if (i > 0) try out.appendSlice(arena, "; ");
         try out.print(arena, "{s}, \"{s}\", {d}", .{ sn.engine, sn.wording, sn.rank });
@@ -520,7 +615,7 @@ fn sourceLine(out: *std.ArrayList(u8), arena: Allocator, s: Source, reason: bool
 
 /// The list harness writes under the report, not the model: sources read
 /// and cited, read and not cited, and found but not read with the reason.
-/// A line is `n. title — url (engine, "wording", rank)`; a result seen more
+/// A line is `[n] title — url (engine, "wording", rank)` (a bracketed number, so Markdown does not renumber it); a result seen more
 /// than once lists each sighting inside the parentheses, set off by ";".
 /// An empty section is left out; no newline ends the text.
 pub fn sourceList(arena: Allocator, sources: []const Source, cited: []const u32) ![]const u8 {
@@ -757,14 +852,148 @@ test "sourceList_has_three_sections_with_engine_wording_and_rank" {
     const out = try sourceList(ar.allocator(), &list, &.{1});
     const want =
         \\### Read and cited
-        \\1. Alpha — https://a.com/1 (brave, "fed rates", 3)
+        \\[1] Alpha — https://a.com/1 (brave, "fed rates", 3)
         \\
         \\### Read, not cited
-        \\2. Beta — https://b.com/2 (brave, "fed rates", 12; exa, "fed 2026", 2)
+        \\[2] Beta — https://b.com/2 (brave, "fed rates", 12; exa, "fed 2026", 2)
         \\
         \\### Found, not read
-        \\3. Gamma — https://c.com/3 (brave, "fed rates", 3) — skipped, domain limit: 4 pages read from c.com
-        \\4. Delta — https://d.com/4 (brave, "fed rates", 3) — failed: timed out
+        \\[3] Gamma — https://c.com/3 (brave, "fed rates", 3) — skipped, domain limit: 4 pages read from c.com
+        \\[4] Delta — https://d.com/4 (brave, "fed rates", 3) — failed: timed out
     ;
     try t.expectEqualStrings(want, out);
+}
+
+test "normalizeUrl_keeps_an_address_inside_the_path_or_query_and_drops_userinfo" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    try t.expectEqualStrings("https://example.com/redirect?u=https://other.com/x", normalizeUrl(a, "https://example.com/redirect?u=https://other.com/x").?);
+    try t.expectEqualStrings("https://web.archive.org/web/2020/https://example.com/", normalizeUrl(a, "https://web.archive.org/web/2020/https://example.com/").?);
+    try t.expectEqualStrings("https://example.com/p", normalizeUrl(a, "https://user:pass@Example.com/p").?);
+    try t.expectEqualStrings("example.com", domainOf("https://example.com/redirect?u=https://other.com/x"));
+    try t.expectEqualStrings("web.archive.org", domainOf("https://web.archive.org/web/2020/https://example.com/"));
+}
+
+test "choose_reads_every_wording_before_any_is_read_twice" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const words = [_][]const u8{ "w1", "w2", "w3", "w4" };
+    const engines = [_][]const u8{ "brave", "exa" };
+    var list: [8]Source = undefined;
+    var seens: [8][1]Seen = undefined;
+    var n: usize = 0;
+    for (engines) |e| for (words) |w| {
+        seens[n] = .{.{ .engine = e, .wording = w, .sub = 0, .rank = 1 }};
+        list[n] = src(@intCast(n), try std.fmt.allocPrint(a, "https://h{d}.com/", .{n}), &seens[n]);
+        n += 1;
+    };
+    var dc = DomainCounts.init(t.allocator, 4);
+    defer dc.deinit();
+    var reads: [4]u32 = @splat(0); // per wording
+    for (0..2) |_| {
+        const got = try choose(a, &list, 1, 4, &dc, 0, 3);
+        try t.expectEqual(@as(usize, 4), got.len);
+        for (got) |id| {
+            reads[id % 4] += 1;
+            list[id].status = .read;
+        }
+    }
+    // two rounds of four: each wording once per engine
+    for (reads) |r| try t.expectEqual(@as(u32, 2), r);
+    // one round alone reads every wording once
+    for (&list) |*x| x.status = .found;
+    var dc2 = DomainCounts.init(t.allocator, 4);
+    defer dc2.deinit();
+    const one = try choose(a, &list, 1, 4, &dc2, 0, 3);
+    var once: [4]u32 = @splat(0);
+    for (one) |id| once[id % 4] += 1;
+    for (once) |r| try t.expectEqual(@as(u32, 1), r);
+}
+
+test "quoteIn_needs_word_boundaries_at_both_ends" {
+    try t.expect(!quoteIn("analysts say it is unlikely to raise rates in 2026", "likely to raise rates in 2026"));
+    try t.expect(!quoteIn("the Fed raised rates by 250 basis points", "raised rates by 25"));
+    try t.expect(quoteIn("so, likely to raise rates in 2026.", "likely to raise rates in 2026"));
+    try t.expect(quoteIn("the Fed raised rates by 25. Then", "the Fed raised rates by 25"));
+    // a later, whole match still counts
+    try t.expect(quoteIn("unlikely to raise rates in 2026; likely to raise rates in 2026", "likely to raise rates in 2026"));
+}
+
+test "checkCitations_reads_ranges_and_rejects_other_brackets" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try checkCitations(a,
+        \\## Findings
+        \\- Wide claim [1-3].
+        \\- Wider claim [1–9].
+        \\- Dash claim [2–3].
+        \\- Worded claim [source 2].
+        \\- Mixed claim [1, 2].
+        \\- Link text [the report](https://x.org) with nothing else.
+        \\
+    , &.{ 1, 2, 3 });
+    try t.expectEqual(@as(u32, 3), got.cut);
+    try t.expect(std.mem.indexOf(u8, got.text, "[1-3]") != null);
+    try t.expect(std.mem.indexOf(u8, got.text, "[2–3]") != null);
+    try t.expect(std.mem.indexOf(u8, got.text, "[1, 2]") != null);
+    try t.expect(std.mem.indexOf(u8, got.text, "[1–9]") == null);
+    try t.expect(std.mem.indexOf(u8, got.text, "[source 2]") == null);
+    try t.expect(std.mem.indexOf(u8, got.text, "Link text") == null); // no citation in Findings
+}
+
+test "checkCitations_is_strict_unless_the_heading_is_on_the_allow_list" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try checkCitations(a,
+        \\# Findings
+        \\Level one, uncited.
+        \\## Findings by sub-question
+        \\Uncited here.
+        \\## Sources
+        \\Model wrote this, uncited.
+        \\## answer
+        \\Allowed uncited.
+        \\## Disagreements and open points
+        \\Allowed too.
+        \\## How this was searched
+        \\Allowed as well.
+        \\### Findings in detail
+        \\Still the last section's rules.
+        \\## Gaps
+        \\Allowed.
+        \\
+    , &.{1});
+    try t.expectEqual(@as(u32, 3), got.cut);
+    for ([_][]const u8{ "Allowed uncited.", "Allowed too.", "Allowed as well.", "Allowed." }) |w| try t.expect(std.mem.indexOf(u8, got.text, w) != null);
+    try t.expect(std.mem.indexOf(u8, got.text, "Level one") == null);
+    try t.expect(std.mem.indexOf(u8, got.text, "Uncited here") == null);
+    try t.expect(std.mem.indexOf(u8, got.text, "Model wrote") == null);
+    // a ### heading keeps the section it is in (How this was searched: allowed)
+    try t.expect(std.mem.indexOf(u8, got.text, "Still the last") != null);
+}
+
+test "checkCitations_a_hash_without_a_space_is_text_and_wrapped_bullets_stay_whole" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try checkCitations(a,
+        \\## Findings
+        \\#1 risk is rates.
+        \\- A long bullet that wraps
+        \\  onto a second line with the cite [1].
+        \\- Another that wraps
+        \\  and cites [8].
+        \\- Third wraps with the cite only
+        \\  on the second line [2]. And more
+        \\
+    , &.{ 1, 2 });
+    try t.expectEqual(@as(u32, 2), got.cut);
+    try t.expect(std.mem.indexOf(u8, got.text, "#1 risk") == null);
+    try t.expect(std.mem.indexOf(u8, got.text, "- A long bullet that wraps\n  onto a second line with the cite [1].") != null);
+    try t.expect(std.mem.indexOf(u8, got.text, "[8]") == null);
+    try t.expect(std.mem.indexOf(u8, got.text, "Third wraps with the cite only\n  on the second line [2]. And more") != null);
 }
