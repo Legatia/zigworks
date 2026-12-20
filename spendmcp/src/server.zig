@@ -16,8 +16,10 @@ const versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
 
 pub const Result = struct { text: []const u8, is_error: bool = false };
 
-/// A request found in the record, or the answer saying why not.
-pub const Found = union(enum) { ok: *record.Request, bad: Result };
+/// A request found in the record (with the record it was read from, so a
+/// call reads the record once), or the answer saying why not.
+pub const Found = union(enum) { ok: Hit, bad: Result };
+pub const Hit = struct { r: *record.Request, reqs: []record.Request };
 
 pub const Server = struct {
     gpa: Allocator,
@@ -33,6 +35,8 @@ pub const Server = struct {
     lock: Io.Mutex = .init,
     waiting: std.StringHashMapUnmanaged(void) = .empty,
     waiters: std.atomic.Value(u32) = .init(0),
+    /// How many times the record was read (the tests: a call reads it once).
+    loads: u32 = 0,
 
     /// With a waiter still running (serve ended while a window was open)
     /// nothing is freed: the process is about to end, and the waiter still
@@ -136,6 +140,7 @@ pub const Server = struct {
     // ---- the record ----
 
     fn load(s: *Server, a: Allocator) union(enum) { ok: []record.Request, bad: Result } {
+        s.loads += 1;
         const path = s.recordPath(a) catch return .{ .bad = .{ .text = "out of memory", .is_error = true } };
         var d: record.Diag = .{};
         const reqs = record.load(a, s.io, path, &d) catch |e| return .{ .bad = .{
@@ -200,7 +205,7 @@ pub const Server = struct {
             .bad => |b| return .{ .bad = b },
         };
         const r = record.find(reqs, id) orelse return .{ .bad = errNoFail(a, "no request {s} in the record", .{id}) };
-        return .{ .ok = r };
+        return .{ .ok = .{ .r = r, .reqs = reqs } };
     }
 
     fn loadRules(s: *Server, a: Allocator) union(enum) { ok: rules.Rules, bad: Result } {
@@ -284,13 +289,15 @@ pub const Server = struct {
     }
 
     fn checkout(s: *Server, a: Allocator, args: ?jv.Value) !Result {
-        const r = switch (s.findArg(a, args, "spend_checkout")) {
+        // the record and the rules are read once for the whole call
+        const hit = switch (s.findArg(a, args, "spend_checkout")) {
             .ok => |x| x,
             .bad => |b| return b,
         };
+        const r = hit.r;
         // hand-over files nobody will use (an hour old, a request gone);
         // this request's own is prepare's to read or refuse
-        s.cleanHandovers(r.id);
+        s.cleanHandoversIn(r.id, hit.reqs);
         const url = jv.str(jv.get(args, "url")) orelse return err(a, "spend_checkout needs url: the shop's checkout page (https)", .{});
         if (!validUrl(url)) return err(a, "url is the shop's checkout page: https://, at most 2048 bytes, no spaces", .{});
         switch (s.statusOf(r)) {
@@ -317,7 +324,7 @@ pub const Server = struct {
             .ok => |x| x,
             .bad => |b| return b,
         };
-        const outside = try s.outsideNow(a, r);
+        const outside = try s.outsideNow(a, r, ru, hit.reqs);
         var prep = switch (try keygate.prepare(s.gpa, a, s.io, try s.handoverDir(a), r.id, .{
             .card = ru.card,
             .payee_domain = r.domain,
@@ -379,29 +386,23 @@ pub const Server = struct {
     /// can still be opened for it (today's rules, what this month's other
     /// checkouts opened, and its own amount once), else as of its last
     /// window.
-    fn outsideOf(s: *Server, a: Allocator, r: *const record.Request) ![]const []const u8 {
+    /// `reqs`: the record `r` was read from.
+    fn outsideOf(s: *Server, a: Allocator, r: *const record.Request, reqs: []record.Request) ![]const []const u8 {
         return switch (s.statusOf(r)) {
             .paid, .open, .unknown => r.outside,
-            .waiting, .closed, .refused => s.outsideNow(a, r),
+            .waiting, .closed, .refused => {
+                const ru = switch (s.loadRules(a)) {
+                    .ok => |x| x,
+                    .bad => return std.mem.concat(a, []const u8, &.{ r.outside, &.{"your rules can't be read now"} }),
+                };
+                return s.outsideNow(a, r, ru, reqs);
+            },
         };
     }
 
-    /// The rules `r` is outside now. When the rules or the record can't
-    /// be read, what was said before and that they can't be read.
-    fn outsideNow(s: *Server, a: Allocator, r: *const record.Request) ![]const []const u8 {
-        const unreadable = struct {
-            fn f(al: Allocator, before: []const []const u8) ![]const []const u8 {
-                return std.mem.concat(al, []const u8, &.{ before, &.{"your rules can't be read now"} });
-            }
-        }.f;
-        const ru = switch (s.loadRules(a)) {
-            .ok => |x| x,
-            .bad => return unreadable(a, r.outside),
-        };
-        const reqs = switch (s.load(a)) {
-            .ok => |x| x,
-            .bad => return unreadable(a, r.outside),
-        };
+    /// The rules `r` is outside now, by the rules `ru` and the record
+    /// `reqs` the call has read.
+    fn outsideNow(s: *Server, a: Allocator, r: *const record.Request, ru: rules.Rules, reqs: []record.Request) ![]const []const u8 {
         if (r.currency.len != 3) return r.outside;
         const cur = r.currency[0..3].*;
         const minor = rules.parseAmount(r.amount, cur) orelse return r.outside;
@@ -417,6 +418,18 @@ pub const Server = struct {
     pub fn cleanHandovers(s: *Server, except: []const u8) void {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
+        const reqs: ?[]record.Request = switch (s.load(arena.allocator())) {
+            .ok => |x| x,
+            .bad => null,
+        };
+        s.cleanHandoversIn(except, reqs);
+    }
+
+    /// cleanHandovers with the record the call has read; null: it can't
+    /// be read, and every file is taken for no request's, as before.
+    fn cleanHandoversIn(s: *Server, except: []const u8, reqs_read: ?[]record.Request) void {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
         const a = arena.allocator();
         const dir_path = s.handoverDir(a) catch return;
         // the folder itself, never what a link or a junction there leads
@@ -430,10 +443,7 @@ pub const Server = struct {
         // the folder opened is the one checked, not one put in its place since
         const opened = dir.stat(s.io) catch return;
         if (opened.kind != .directory or opened.inode != named.inode) return;
-        const reqs: []record.Request = switch (s.load(a)) {
-            .ok => |x| x,
-            .bad => &.{},
-        };
+        const reqs: []record.Request = reqs_read orelse &.{};
         var drop: std.ArrayList([]const u8) = .empty;
         var it = dir.iterate();
         while (it.next(s.io) catch null) |e| {
@@ -476,10 +486,11 @@ pub const Server = struct {
     }
 
     fn statusTool(s: *Server, a: Allocator, args: ?jv.Value) !Result {
-        const r = switch (s.findArg(a, args, "spend_status")) {
+        const hit = switch (s.findArg(a, args, "spend_status")) {
             .ok => |x| x,
             .bad => |b| return b,
         };
+        const r = hit.r;
         const st = s.statusOf(r);
         return .{ .text = try std.json.Stringify.valueAlloc(a, .{
             .id = r.id,
@@ -488,7 +499,7 @@ pub const Server = struct {
             .domain = r.domain,
             .amount = r.amount,
             .currency = r.currency,
-            .outside = try s.outsideOf(a, r),
+            .outside = try s.outsideOf(a, r, hit.reqs),
             .card = if (r.card.len > 0) r.card else null,
             .why = if ((st == .refused or st == .unknown) and r.why.len > 0) r.why else null,
         }, .{ .emit_null_optional_fields = false }) };
@@ -553,10 +564,11 @@ const Waiter = struct {
 /// asks the owner about spend_checkout). `outside` is as of now while a
 /// window can still be opened: what was opened since the request counts.
 pub fn statusJson(s: *Server, a: Allocator, id: []const u8) !Result {
-    const r = switch (s.find(a, id)) {
+    const hit = switch (s.find(a, id)) {
         .ok => |x| x,
         .bad => |b| return b,
     };
+    const r = hit.r;
     return .{ .text = try std.json.Stringify.valueAlloc(a, .{
         .id = r.id,
         .status = s.statusOf(r).word(),
@@ -564,7 +576,7 @@ pub fn statusJson(s: *Server, a: Allocator, id: []const u8) !Result {
         .domain = r.domain,
         .amount = r.amount,
         .currency = r.currency,
-        .outside = try s.outsideOf(a, r),
+        .outside = try s.outsideOf(a, r, hit.reqs),
     }, .{}) };
 }
 
@@ -1286,4 +1298,29 @@ test "audit_a_line_longer_than_the_buffer_is_answered_and_serving_goes_on" {
     try t.s.serveLines(&r.interface);
     try expectIn(t.out.items, "-32700");
     try expectIn(t.out.items, "\"id\":2,\"result\":{}");
+}
+
+test "audit_a_checkout_and_a_status_read_the_record_once" {
+    var t: T = undefined;
+    const standin = @import("test_options").standin;
+    const text = try std.fmt.allocPrint(tt.allocator, "card = shop\nkeygate = {s}\nbudget_per_month = 100 EUR\n", .{standin});
+    defer tt.allocator.free(text);
+    try t.init(text);
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const id = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    try t.tmp.dir.createDirPath(tt.io, "handover");
+    t.s.loads = 0;
+    _ = try t.call("spend_status", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\"}}", .{id}));
+    try tt.expectEqual(1, t.s.loads);
+    t.s.loads = 0;
+    var ar: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer ar.deinit();
+    _ = try statusJson(&t.s, ar.allocator(), id);
+    try tt.expectEqual(1, t.s.loads);
+    t.s.loads = 0;
+    const g = try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/checkout\"}}", .{id}));
+    try tt.expect(!g.err);
+    // the checkout line's outside is as the status said before it
+    try tt.expectEqual(1, t.s.loads);
 }

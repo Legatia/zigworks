@@ -126,7 +126,13 @@ pub const Diag = struct { line: usize = 0 };
 /// be read, an event for a request the record doesn't have, and a request
 /// twice stop the reading with the line's number: an amount counted
 /// toward a budget is never guessed at.
+///
+/// Each line is parsed in a scratch arena of its own, reset after it;
+/// only what a request keeps is copied into `a` (a long record would
+/// otherwise hold every line's parsed tree at once).
 pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
+    var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer scratch.deinit();
     var out: std.ArrayList(Request) = .empty;
     var index: std.StringHashMapUnmanaged(usize) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
@@ -136,55 +142,57 @@ pub fn parse(a: Allocator, text: []const u8, diag: *Diag) ![]Request {
         const l = std.mem.trim(u8, raw, " \t\r");
         if (l.len == 0) continue;
         errdefer diag.line = n;
-        const h = head(a, l) orelse {
+        _ = scratch.reset(.retain_capacity);
+        const h = head(scratch.allocator(), l) orelse {
             if (std.mem.indexOf(u8, l, "\"event\":\"request\"") != null) return error.BadRecord;
             continue;
         };
         const v = h.v;
         const at = h.at;
         const kind = h.kind;
-        const id = h.id;
         const s = struct {
-            fn f(x: jv.Value, k: []const u8) []const u8 {
-                return jv.str(jv.get(x, k)) orelse "";
+            fn f(al: Allocator, x: jv.Value, k: []const u8) ![]const u8 {
+                const got = jv.str(jv.get(x, k)) orelse return "";
+                return if (got.len == 0) "" else al.dupe(u8, got);
             }
         }.f;
         switch (kind) {
             .request => {
-                if (index.contains(id)) return error.BadRecord;
+                if (index.contains(h.id)) return error.BadRecord;
+                const id = try a.dupe(u8, h.id);
                 var outside: std.ArrayList([]const u8) = .empty;
-                for (jv.arr(jv.get(v, "outside")) orelse &.{}) |o| if (jv.str(o)) |x| try outside.append(a, x);
+                for (jv.arr(jv.get(v, "outside")) orelse &.{}) |o| if (jv.str(o)) |x| try outside.append(a, try a.dupe(u8, x));
                 try index.put(a, id, out.items.len);
                 try out.append(a, .{
                     .id = id,
                     .at = at,
-                    .payee = s(v, "payee"),
-                    .domain = s(v, "domain"),
-                    .amount = s(v, "amount"),
-                    .currency = s(v, "currency"),
-                    .reason = s(v, "reason"),
+                    .payee = try s(a, v, "payee"),
+                    .domain = try s(a, v, "domain"),
+                    .amount = try s(a, v, "amount"),
+                    .currency = try s(a, v, "currency"),
+                    .reason = try s(a, v, "reason"),
                     .outside = outside.items,
                 });
             },
             .checkout, .outcome => {
-                const r = &out.items[index.get(id) orelse return error.BadRecord];
+                const r = &out.items[index.get(h.id) orelse return error.BadRecord];
                 r.last = kind;
                 if (kind == .checkout) {
                     r.checkout_at = at;
-                    r.card = s(v, "card");
+                    r.card = try s(a, v, "card");
                     r.pid = if (jv.int(jv.get(v, "pid"))) |p| std.math.cast(u32, p) else null;
                     r.outcome = "";
                     r.why = "";
                     // the rules it was outside when its window opened
                     if (jv.arr(jv.get(v, "outside"))) |list| {
                         var outside: std.ArrayList([]const u8) = .empty;
-                        for (list) |o| if (jv.str(o)) |x| try outside.append(a, x);
+                        for (list) |o| if (jv.str(o)) |x| try outside.append(a, try a.dupe(u8, x));
                         r.outside = outside.items;
                     }
                     try r.checkouts.append(a, .{ .at = at });
                 } else {
-                    r.outcome = s(v, "outcome");
-                    r.why = s(v, "why");
+                    r.outcome = try s(a, v, "outcome");
+                    r.why = try s(a, v, "why");
                     // before 2026-12-19 keygate's silence was written as
                     // refused: what came of that window is not known
                     if (std.mem.eql(u8, r.outcome, "refused") and oldUnknown(r.why))
@@ -265,10 +273,13 @@ pub fn load(a: Allocator, io: Io, path: []const u8, diag: *Diag) ![]Request {
     defer f.close(io);
     var buf: [16 * 1024]u8 = undefined;
     var r = f.reader(io, &buf);
-    const text = r.interface.allocRemaining(a, .limited(256 << 20)) catch |e| switch (e) {
+    // the file's text only while it is parsed: what a request keeps is
+    // copied into `a`
+    const text = r.interface.allocRemaining(std.heap.page_allocator, .limited(256 << 20)) catch |e| switch (e) {
         error.ReadFailed => return r.err orelse error.ReadFailed,
         else => |x| return x,
     };
+    defer std.heap.page_allocator.free(text);
     return parse(a, text, diag);
 }
 
