@@ -235,6 +235,14 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .chat-head { display: flex; align-items: baseline; gap: 12px; max-width: 900px; width: 100%; margin: 0 auto; }
 .chat-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); }
 .chat-head .note { font-size: 13px; color: var(--soft); }
+/* deep research in this conversation: a switch at the head's right */
+.chat-head .switch { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.04em; }
+.chat-head .switch:hover { color: var(--text); }
+.switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--line-hi); background: var(--panel-2); }
+.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); transition: transform 0.15s ease; }
+.switch[aria-checked="true"] { color: var(--text); }
+.switch[aria-checked="true"] .track { border-color: var(--cyan); }
+.switch[aria-checked="true"] .track::after { transform: translateX(14px); background: var(--cyan); }
 .log { list-style: none; margin: 0 auto; padding: 0 4px 0 0; max-width: 900px; width: 100%; max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
 .msg .text.cut-s { clip-path: none; }
@@ -462,4 +470,5 @@ label.block { display: block; margin: 14px 0 6px; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
   :root.theme-shift, :root.theme-shift * { transition: none !important; }
   .bust { animation: none; }
+  .switch .track::after { transition: none; }
 }

@@ -220,12 +220,17 @@ function renderLive() {
   liveTimer = setTimeout(renderLive, Math.min(left + 500, 60000));
 }
 
+// a press on the Deep research switch, its answer not back yet
+let deepPending = false;
+
 function renderHeader() {
   renderLive();
   const c = S.convs.find((x) => x.name === S.conv);
   const title = c ? c.title : S.conv;
   $("where").textContent = S.conv;
   $("chatTitle").textContent = title;
+  // deep research here: harness's own setting for this conversation
+  if (!deepPending) $("deepBtn").setAttribute("aria-checked", String(!!(c && c.deep)));
   const q = $("quietFact");
   if (S.quiet.hours) {
     const [from, to] = S.quiet.hours.split("-");
@@ -544,6 +549,26 @@ $("stopBtn").addEventListener("click", async () => {
     if (!(err instanceof SignedOut)) note("composeNote", err.message, true);
   }
   b.disabled = false;
+});
+
+// Deep research: /deep on or /deep off in the open conversation, as if
+// typed; harness's answer comes into the chat and the state brings the
+// switch's place back from harness's own setting.
+$("deepBtn").addEventListener("click", async () => {
+  const b = $("deepBtn");
+  const on = b.getAttribute("aria-checked") !== "true";
+  deepPending = true;
+  b.disabled = true;
+  b.setAttribute("aria-checked", String(on));
+  note("composeNote", "");
+  try {
+    await post("send", { conv: S.conv, text: on ? "/deep on" : "/deep off" });
+  } catch (err) {
+    if (!(err instanceof SignedOut)) note("composeNote", err.message, true);
+  }
+  deepPending = false;
+  b.disabled = false;
+  loadState();
 });
 
 // A screen reader hears a new reply once, whole, when it arrives; the log

@@ -90,7 +90,10 @@ asks once more. A second 429, or a longer or missing wait, is noted under
   on, the agent is told to use the tool for any question that needs
   outside information and to write the question so it stands alone, with
   no private details. `/deep` alone says whether it is on. The setting is
-  kept per conversation.
+  kept per conversation; in main before an owner is paired (the desk
+  alone) it is kept in `state/switches`, and main takes it when one is.
+  On the desk, the **Deep research** switch at the chat's head sends
+  `/deep on` or `/deep off` to the conversation open there.
 - **The `research` tool** is asked every time. The question shows the
   exact question that will leave the machine and the limits: "Up to M
   minutes, P pages, S searches, R model requests". "Allow 24 h" is not offered, and an `allow research`

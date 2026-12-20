@@ -107,6 +107,9 @@ once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
 its own field. With Telegram off, harness says so in main the first time it
 starts that way, not at every start (`state/said-at-start`).
+The **Deep research** switch at the chat's head shows whether the agent may
+offer a research run in that conversation, and sends `/deep on` or `/deep
+off` there when pressed (docs/research.md); each run is still asked.
 
 **The floating window** (the Windows desk app, `[desk] float`): a small
 window on top of the others with the portrait, the state and the first
