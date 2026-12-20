@@ -78,6 +78,12 @@ pub const Limits = struct {
     /// Set: the exchange ends soon after it is (it fails; the caller knows
     /// why).
     stop: ?*const std.atomic.Value(bool) = null,
+    /// Connect only to public addresses (url.isPublicAddress), checked on
+    /// the addresses the connection is made to; refused, the exchange
+    /// fails with `ConnectFailed` and `detail` `error.NotPublic`.
+    public_only: bool = false,
+    /// With `public_only`: loopback is let through (tests only).
+    allow_loopback: bool = false,
 };
 
 pub const Request = struct {
@@ -212,7 +218,11 @@ pub const Client = struct {
         // the total limit counts from here: the connection's opening too
         const started = sock.nowNs(c.io);
         const connect_ms = if (limits.total_ms) |total| @min(limits.idle_ms, total) else limits.idle_ms;
-        const handle = sock.connectUnless(c.io, t.host, t.port, connect_ms, limits.stop) catch |e| {
+        const opened = if (limits.public_only)
+            sock.connectPublic(c.io, t.host, t.port, connect_ms, limits.stop, limits.allow_loopback)
+        else
+            sock.connectUnless(c.io, t.host, t.port, connect_ms, limits.stop);
+        const handle = opened catch |e| {
             c.detail = e;
             return if (e == error.OutOfMemory) error.OutOfMemory else if (e == error.ConnectionTimedOut) error.Timeout else error.ConnectFailed;
         };

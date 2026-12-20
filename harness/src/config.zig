@@ -18,7 +18,7 @@ pub const Error = error{ BadConfig, OutOfMemory };
 
 /// What `parse` refuses besides a bad line: the `[provider NAME]`
 /// sections' problems, which `reason` says.
-pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadWhatsApp, BadIMessage, IMessageNotMac, BadPhone };
+pub const ParseError = Error || error{ BadProvider, BadHeader, ProviderNeedsApiAndUrl, UnknownProvider, BadVoice, BadVoiceAgent, BadDesk, SpeechOnlyModel, BadPrivateModel, PrivateForWithoutModel, BadProxy, BadClient, BadWorker, BadMedia, BadDocuments, BadResearch, BadWhatsApp, BadIMessage, IMessageNotMac, BadPhone };
 
 pub const Config = struct {
     model: Model = .{},
@@ -31,6 +31,7 @@ pub const Config = struct {
     browser: Browser = .{},
     media: Media = .{},
     documents: Documents = .{},
+    research: Research = .{},
     apps: Apps = .{},
     inbox: Inbox = .{},
     triggers: Triggers = .{},
@@ -276,6 +277,35 @@ pub const Config = struct {
         /// pdftoppm, for a scanned page whose picture is not a JPEG;
         /// empty: such pages are not read.
         pdftoppm: []const u8 = "",
+    };
+    /// Deep research (`/research`): what a run may spend, and how it reads.
+    pub const Research = struct {
+        /// PROVIDER:MODEL for a run's reading and writing; empty: the main
+        /// model.
+        model: []const u8 = "",
+        /// Longest a run may take, in minutes.
+        minutes: u32 = 30,
+        /// Most pages a run reads.
+        pages: u32 = 150,
+        /// Most requests (searches and page reads) a run makes.
+        requests: u32 = 400,
+        /// Most pages read in one round.
+        per_round: u32 = 24,
+        /// Most pages of one domain in a round.
+        per_domain: u32 = 4,
+        /// Pages read at the same time.
+        parallel: u32 = 6,
+        /// Result pages (20 results each) read from each search engine.
+        engine_pages: u32 = 3,
+        /// SERVER/TOOL, SERVER/TOOL: search tools of MCP servers used besides
+        /// the search of [search]; empty: none.
+        engines: []const u8 = "",
+        /// Most of one page's text kept, in bytes.
+        page_bytes: u32 = 60000,
+        /// Rounds in a row that find nothing new before a run ends.
+        dry: u32 = 2,
+        /// Seconds between the progress notes of a run.
+        progress_s: u32 = 120,
     };
     /// The app server (gap 8): apps shown in your browser.
     pub const Apps = struct {
@@ -1302,6 +1332,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) ParseError!Config {
     for ([_][]const u8{ dc.pdftotext, dc.pdftoppm, dc.ocr }) |p| if (p.len > 0 and p[0] == '-') return error.BadDocuments;
     if (dc.ocr_lang.len > 32) return error.BadDocuments;
     for (dc.ocr_lang, 0..) |ch, i| if (!std.ascii.isAlphanumeric(ch) and ch != '+' and ch != '_' and !(ch == '-' and i > 0)) return error.BadDocuments;
+    if (!validResearch(cfg.research)) return error.BadResearch;
     if (!validWhatsApp(cfg.whatsapp)) return error.BadWhatsApp;
     if (!validIMessage(cfg.imessage)) return error.BadIMessage;
     if (!validPhone(cfg.phone)) return error.BadPhone;
@@ -1362,6 +1393,32 @@ pub fn parsePhones(list: []const u8, out: []u64) ?[]const u64 {
 /// formed, or on with at least one owner's number, no number both the
 /// owner's and a member's, a listen address, a path, a version like v27.0,
 /// an http(s) api and the secrets' names.
+/// The ranges of [research], and `engines` as SERVER/TOOL parts separated by commas.
+fn validResearch(r: Config.Research) bool {
+    const ranges = [_]struct { v: u32, lo: u32, hi: u32 }{
+        .{ .v = r.minutes, .lo = 1, .hi = 240 },
+        .{ .v = r.pages, .lo = 1, .hi = 1000 },
+        .{ .v = r.requests, .lo = 10, .hi = 5000 },
+        .{ .v = r.per_round, .lo = 1, .hi = 100 },
+        .{ .v = r.per_domain, .lo = 1, .hi = 50 },
+        .{ .v = r.parallel, .lo = 1, .hi = 16 },
+        .{ .v = r.engine_pages, .lo = 1, .hi = 10 },
+        .{ .v = r.page_bytes, .lo = 2000, .hi = 1000000 },
+        .{ .v = r.dry, .lo = 0, .hi = 20 },
+        .{ .v = r.progress_s, .lo = 10, .hi = 3600 },
+    };
+    for (ranges) |x| if (x.v < x.lo or x.v > x.hi) return false;
+    if (r.model.len > 0 and (r.model[0] == '-' or std.mem.indexOfAny(u8, r.model, " \t") != null)) return false;
+    if (r.engines.len == 0) return true;
+    var parts = std.mem.splitScalar(u8, r.engines, ',');
+    while (parts.next()) |raw| {
+        const p = std.mem.trim(u8, raw, " \t");
+        const slash = std.mem.indexOfScalar(u8, p, '/') orelse return false;
+        if (slash == 0 or slash + 1 == p.len or std.mem.indexOfAny(u8, p, " \t") != null or std.mem.indexOfScalar(u8, p[slash + 1 ..], '/') != null) return false;
+    }
+    return true;
+}
+
 fn validWhatsApp(w: Config.WhatsApp) bool {
     for (w.phone_number_id) |ch| if (!std.ascii.isDigit(ch)) return false;
     if (w.phone_number_id.len > 32) return false;
@@ -1716,6 +1773,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadPrivateModel => "[model] private_model = PROVIDER:MODEL, where PROVIDER is a preset or a [provider NAME] section with api = anthropic or openai (the provider's name is required here, so that a mistyped one is never read as a model of the default provider)",
         error.PrivateForWithoutModel => "[model] private_for sends runs to private_model: set private_model = PROVIDER:MODEL too",
         error.BadDocuments => "[documents] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 20; turn_mb = 1 to 24; pdftotext, pdftoppm and ocr are paths (not starting with -; ocr may be off); ocr_lang = tesseract's language names with + between them (eng, pol+eng), or for Windows's own recognition a language tag (pl, en-US)",
+        error.BadResearch => "[research] model = PROVIDER:MODEL (empty: the main model); minutes = 1 to 240; pages = 1 to 1000; requests = 10 to 5000; per_round = 1 to 100; per_domain = 1 to 50; parallel = 1 to 16; engine_pages = 1 to 10; engines = SERVER/TOOL, SERVER/TOOL (MCP servers' search tools; empty: none); page_bytes = 2000 to 1000000; dry = 0 to 20; progress_s = 10 to 3600",
         error.BadMedia => "[media] dir = a folder in the workspace, by plain names (a-z, A-Z, 0-9, . - _) with / between them; max_mb = 1 to 4096; max_height = 144 to 4320; seconds = 10 to 7200; max_items = 1 to 100; cookies_from_browser = brave, chrome, chromium, edge, firefox, opera, safari, vivaldi or whale; ytdlp, gallerydl, ffmpeg and cookies are paths (not starting with -)",
         error.BadWhatsApp => "[whatsapp] phone_number_id = the number's id in Meta's app (digits), or not set (off); owner = your own numbers, like +15550100001, comma-separated (at least one when it is on, at most 16); members = numbers household members write from (none of yours); listen = an IP address of this machine and a port, like 127.0.0.1:8771; path = like /whatsapp; version = like v27.0; api = http(s)://...; token, app_secret and verify_token = stored secrets' names (a-z, 0-9, - and _)",
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
@@ -1958,7 +2016,8 @@ fn setField(sec: anytype, l: Line) Error!void {
                 []const u8 => {
                     // only omnigate's address (not set yet) and the model of
                     // private conversations (switched off again) may be left empty
-                    const may_be_empty = comptime (T == Config.Model and (std.mem.eql(u8, fname, "url") or std.mem.eql(u8, fname, "private_model")));
+                    const may_be_empty = comptime ((T == Config.Model and (std.mem.eql(u8, fname, "url") or std.mem.eql(u8, fname, "private_model"))) or
+                        (T == Config.Research and (std.mem.eql(u8, fname, "model") or std.mem.eql(u8, fname, "engines"))));
                     if (l.value.len == 0 and !may_be_empty) return error.BadConfig;
                     @field(sec.*, fname) = l.value;
                 },
@@ -2287,6 +2346,20 @@ pub const defaults_ini =
     \\; ocr_lang = pol+eng                ; tesseract's language (default: its own, eng); for Windows's own a tag such as pl (default: your languages)
     \\; pdftoppm = /opt/homebrew/bin/pdftoppm ; renders a scanned page whose picture is not a JPEG; default: such pages are not read
     \\
+    \\[research]                          ; deep research (/research)
+    \\; model = openrouter:google/gemini-3-pro ; PROVIDER:MODEL for a run; default: the main model
+    \\minutes = 30                       ; longest a run, 1 to 240
+    \\pages = 150                        ; pages read in a run, 1 to 1000
+    \\requests = 400                     ; searches and page reads in a run, 10 to 5000
+    \\per_round = 24                     ; pages read in a round, 1 to 100
+    \\per_domain = 4                     ; pages of one domain in a round, 1 to 50
+    \\parallel = 6                       ; pages read at the same time, 1 to 16
+    \\engine_pages = 3                   ; result pages a search engine is read for (20 results each), 1 to 10
+    \\; engines = exa/web_search_exa, brave/brave_web_search ; MCP servers' search tools used besides [search], SERVER/TOOL
+    \\page_bytes = 60000                 ; text kept of one page, 2000 to 1000000
+    \\dry = 2                            ; rounds in a row with nothing new before a run ends, 0 to 20
+    \\progress_s = 120                   ; seconds between progress notes, 10 to 3600
+    \\
     \\[apps]                              ; apps in your browser, on this machine only
     \\on = on
     \\port = 0                            ; the desk finds harness here; 0: harness picks a free one and writes it here
@@ -2508,7 +2581,6 @@ test "venice_is_an_init_choice_with_its_key_page_and_variable_and_private_models
     const c = try parse(arena.allocator(), "[model]\nprovider = venice\nmodel = deepseek-v4-1-flash-1017\n");
     try t.expectEqualStrings("venice", c.model.provider);
 }
-
 
 test "a_route_of_before_is_read_as_private_model_private_for_and_hide" {
     var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
@@ -2977,6 +3049,43 @@ test "documents_section_and_a_providers_files_are_read_and_checked" {
     try t.expectError(error.BadProvider, parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nfiles = video\n"));
 }
 
+test "research_settings_parse_with_defaults_and_ranges" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try parse(a, "");
+    try t.expectEqualDeep(Config.Research{}, d.research);
+    try t.expectEqual(30, d.research.minutes);
+    try t.expectEqual(60000, d.research.page_bytes);
+    try t.expectEqualDeep(d.research, (try parse(a, defaults_ini)).research);
+    const c = try parse(a, "[research]\nmodel = openrouter:x/y\nminutes = 240\nengines = exa/web_search_exa, brave/x\nprogress_s = 10\ndry = 0\n");
+    try t.expectEqualStrings("openrouter:x/y", c.research.model);
+    try t.expectEqual(240, c.research.minutes);
+    try t.expectEqualStrings("exa/web_search_exa, brave/x", c.research.engines);
+    try t.expectEqual(0, c.research.dry);
+    const edges = [_]struct { key: []const u8, lo: u32, hi: u32 }{
+        .{ .key = "minutes", .lo = 1, .hi = 240 },
+        .{ .key = "pages", .lo = 1, .hi = 1000 },
+        .{ .key = "requests", .lo = 10, .hi = 5000 },
+        .{ .key = "per_round", .lo = 1, .hi = 100 },
+        .{ .key = "per_domain", .lo = 1, .hi = 50 },
+        .{ .key = "parallel", .lo = 1, .hi = 16 },
+        .{ .key = "engine_pages", .lo = 1, .hi = 10 },
+        .{ .key = "page_bytes", .lo = 2000, .hi = 1000000 },
+        .{ .key = "dry", .lo = 0, .hi = 20 },
+        .{ .key = "progress_s", .lo = 10, .hi = 3600 },
+    };
+    for (edges) |e| {
+        _ = try parse(a, try std.fmt.allocPrint(a, "[research]\n{s} = {d}\n", .{ e.key, e.lo }));
+        _ = try parse(a, try std.fmt.allocPrint(a, "[research]\n{s} = {d}\n", .{ e.key, e.hi }));
+        if (e.lo > 0) try t.expectError(error.BadResearch, parse(a, try std.fmt.allocPrint(a, "[research]\n{s} = {d}\n", .{ e.key, e.lo - 1 })));
+        try t.expectError(error.BadResearch, parse(a, try std.fmt.allocPrint(a, "[research]\n{s} = {d}\n", .{ e.key, e.hi + 1 })));
+    }
+    for ([_][]const u8{ "exa", "exa/", "/x", "exa/x,", "exa/x brave/y", "a/b, ,c/d", "a b/c" }) |bad|
+        try t.expectError(error.BadResearch, parse(a, try std.fmt.allocPrint(a, "[research]\nengines = {s}\n", .{bad})));
+    try t.expect(reason(error.BadResearch) != null);
+}
+
 test "media_section_reads_its_limits_and_refuses_what_is_out_of_range" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -3067,7 +3176,6 @@ test "trigger_settings_read" {
     try t.expectError(error.BadConfig, parse(a, "[triggers]\nqueue = 0\n"));
     try t.expectEqualDeep(d.triggers, (try parse(a, defaults_ini)).triggers);
 }
-
 
 test "workflow_settings_read" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
@@ -3450,12 +3558,12 @@ test "the_proxy_and_its_clients_parse" {
     for (0..17) |i| try seventeen.print(a, "[client c{d}]\n", .{i});
     try t.expectEqual(16, (try parse(a, seventeen.items["[client c0]\n".len..])).clients.len);
     for ([_][]const u8{
-        "[client Bad Name]\n",                 "[client -x]\nservers = a\n",
+        "[client Bad Name]\n",                                 "[client -x]\nservers = a\n",
         try std.fmt.allocPrint(a, "[client {s}]\n", .{&long}), "[client cc]\ncolour = red\n",
-        "[client cc]\nservers = a__b\n",       "[client cc]\nservers = *\n",
-        "[client cc]\nservers = a,,b\n",       "[client cc]\nservers = a b\n",
-        "[client cc]\ntoken = -x\n",           "[client cc]\ntoken =\n",
-        "[client cc]\nmoney = maybe\n",        "[client a:b]\n",
+        "[client cc]\nservers = a__b\n",                       "[client cc]\nservers = *\n",
+        "[client cc]\nservers = a,,b\n",                       "[client cc]\nservers = a b\n",
+        "[client cc]\ntoken = -x\n",                           "[client cc]\ntoken =\n",
+        "[client cc]\nmoney = maybe\n",                        "[client a:b]\n",
         seventeen.items,
     }) |text| {
         t.expectError(error.BadClient, parse(a, text)) catch |e| {
@@ -3505,12 +3613,13 @@ test "voice_agent_settings_read_and_checked" {
     try t.expectEqualStrings("off", (try parse(a, "[voice_agent]\nlisten = off\n")).voice_agent.listen);
     // a name, every address, no port, a time out of range: refused
     for ([_][]const u8{
-        "listen = homeassistant.local:8765", "listen = 0.0.0.0:8765", "listen = [::]:8765",
-        "listen = 192.168.1.20",             "listen = ::1:8765",     "listen = 192.168.1.20:99999",
-        "seconds = 3",                       "seconds = 90",          "token = Bad Name",
-        "ask_seconds = 3",                   "ask_seconds = 121",
+        "listen = homeassistant.local:8765",   "listen = 0.0.0.0:8765", "listen = [::]:8765",
+        "listen = 192.168.1.20",               "listen = ::1:8765",     "listen = 192.168.1.20:99999",
+        "seconds = 3",                         "seconds = 90",          "token = Bad Name",
+        "ask_seconds = 3",                     "ask_seconds = 121",
         // an IPv4 address in IPv6's clothes: every IPv4 address, maybe
-        "listen = [::ffff:0.0.0.0]:8765",    "listen = [::ffff:192.168.1.20]:8765",
+            "listen = [::ffff:0.0.0.0]:8765",
+        "listen = [::ffff:192.168.1.20]:8765",
     }) |line| {
         const text = try std.fmt.allocPrint(a, "[voice_agent]\n{s}\n", .{line});
         if (parse(a, text)) |_| {
@@ -3615,4 +3724,3 @@ test "butler_away_and_travel_read" {
         try t.expectEqualStrings("[butler] flight_status", old.unused[0]);
     }
 }
-

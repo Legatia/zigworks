@@ -10,6 +10,7 @@ const builtin = @import("builtin");
 const posix = std.posix;
 const Io = std.Io;
 const net = std.Io.net;
+const url_mod = @import("url.zig");
 const is_windows = builtin.os.tag == .windows;
 const is_linux = builtin.os.tag == .linux;
 
@@ -197,10 +198,41 @@ pub fn connect(io: Io, host: []const u8, port: u16, timeout_ms: u32) !Handle {
 
 /// `connect`, given up soon after `stop` is set (error.Stopped).
 pub fn connectUnless(io: Io, host: []const u8, port: u16, timeout_ms: u32, stop: ?*const std.atomic.Value(bool)) !Handle {
+    return connectChecked(io, host, port, timeout_ms, stop, null);
+}
+
+/// `connectUnless` to public addresses only (`url.isPublicAddress`): of the
+/// addresses `host` resolves to, once, it connects to the first public one
+/// that answers; error.NotPublic when it has none (it has been refused,
+/// not failed). `allow_loopback` lets 127.0.0.1 and ::1 through (tests).
+pub fn connectPublic(io: Io, host: []const u8, port: u16, timeout_ms: u32, stop: ?*const std.atomic.Value(bool), allow_loopback: bool) !Handle {
+    return connectChecked(io, host, port, timeout_ms, stop, .{ .allow_loopback = allow_loopback });
+}
+
+const loopback6 = [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+
+const Public = struct {
+    allow_loopback: bool,
+
+    fn allows(p: Public, ip: *const net.IpAddress) bool {
+        return switch (ip.*) {
+            .ip4 => |a| (p.allow_loopback and a.bytes[0] == 127) or url_mod.isPublicV4(a.bytes),
+            .ip6 => |a| (p.allow_loopback and std.mem.eql(u8, &a.bytes, &loopback6)) or url_mod.isPublicV6(a.bytes),
+        };
+    }
+};
+
+fn connectChecked(io: Io, host: []const u8, port: u16, timeout_ms: u32, stop: ?*const std.atomic.Value(bool), public: ?Public) !Handle {
     var addrs: [16]net.IpAddress = undefined;
     const n = try resolve(io, host, port, &addrs);
     var last: anyerror = error.UnknownHostName;
+    var refused: usize = 0;
     for (addrs[0..n]) |*ip| {
+        // the addresses connected to are the ones checked: no second lookup
+        if (public) |p| if (!p.allows(ip)) {
+            refused += 1;
+            continue;
+        };
         const addr: Addr = .from(ip);
         const h = sys.socket(addr.family(), true) catch |e| {
             last = e;
@@ -215,6 +247,7 @@ pub fn connectUnless(io: Io, host: []const u8, port: u16, timeout_ms: u32, stop:
             if (e == error.Stopped) return e;
         }
     }
+    if (refused == n) return error.NotPublic;
     return last;
 }
 
@@ -966,4 +999,15 @@ test "an_accepted_connection_sends_small_writes_at_once" {
     defer closeHandle(here);
     try std.testing.expect(try sys.getOption(here, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
     try std.testing.expect(try sys.getOption(there, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
+}
+
+test "connecting_public_only_refuses_a_private_address_and_allows_loopback_when_told" {
+    const l = try Listener.open(0);
+    defer l.close();
+    // an address literal and a name that is this machine: both refused, before any connection
+    try std.testing.expectError(error.NotPublic, connectPublic(std.testing.io, "127.0.0.1", l.port, 1000, null, false));
+    try std.testing.expectError(error.NotPublic, connectPublic(std.testing.io, "localhost", l.port, 1000, null, false));
+    try std.testing.expectError(error.NotPublic, connectPublic(std.testing.io, "10.0.0.1", 80, 1000, null, true));
+    const h = try connectPublic(std.testing.io, "127.0.0.1", l.port, 1000, null, true);
+    closeHandle(h);
 }

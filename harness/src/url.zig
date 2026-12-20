@@ -193,6 +193,74 @@ pub fn isIp(host: []const u8) bool {
     return host.len > 0;
 }
 
+/// Whether an IPv4 address (as four bytes) is one anyone on the internet
+/// may be reached at: not this host or network (0/8), private (10/8,
+/// 172.16/12, 192.168/16), shared (100.64/10), loopback (127/8),
+/// link-local (169.254/16, with cloud metadata services), reserved
+/// (192.0.0/24, 198.18/15, 240/4), multicast (224/4) or the broadcast one.
+pub fn isPublicV4(b: [4]u8) bool {
+    if (b[0] == 0 or b[0] == 10 or b[0] == 127) return false;
+    if (b[0] == 100 and b[1] >= 64 and b[1] <= 127) return false;
+    if (b[0] == 169 and b[1] == 254) return false;
+    if (b[0] == 172 and b[1] >= 16 and b[1] <= 31) return false;
+    if (b[0] == 192 and b[1] == 0 and b[2] == 0) return false;
+    if (b[0] == 192 and b[1] == 168) return false;
+    if (b[0] == 198 and (b[1] == 18 or b[1] == 19)) return false;
+    // multicast, reserved, and 255.255.255.255
+    if (b[0] >= 224) return false;
+    return true;
+}
+
+/// `isPublicV4` for an IPv6 address (16 bytes): not `::`, `::1`, unique
+/// local (fc00::/7), link-local (fe80::/10) or multicast (ff00::/8), and
+/// an IPv4 address written inside one (mapped `::ffff:a.b.c.d`, the old
+/// compatible `::a.b.c.d`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) only
+/// if that one is public.
+pub fn isPublicV6(b: [16]u8) bool {
+    if (b[0] & 0xfe == 0xfc) return false;
+    if (b[0] == 0xfe and b[1] & 0xc0 == 0x80) return false;
+    if (b[0] == 0xff) return false;
+    const zeros10 = std.mem.allEqual(u8, b[0..10], 0);
+    // ::, ::1 and ::a.b.c.d (the first of them are in 0/8)
+    if (zeros10 and b[10] == 0 and b[11] == 0) return isPublicV4(b[12..16].*);
+    if (zeros10 and b[10] == 0xff and b[11] == 0xff) return isPublicV4(b[12..16].*);
+    if (std.mem.eql(u8, b[0..12], &[_]u8{ 0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0 })) return isPublicV4(b[12..16].*);
+    if (b[0] == 0x20 and b[1] == 0x02) return isPublicV4(b[2..6].*);
+    return true;
+}
+
+/// Whether an IPv4 or IPv6 address written out (IPv6 with or without
+/// brackets) is a public one; anything that is not an address is not.
+pub fn isPublicAddress(ip: []const u8) bool {
+    var text = ip;
+    if (text.len >= 2 and text[0] == '[' and text[text.len - 1] == ']') text = text[1 .. text.len - 1];
+    if (std.Io.net.Ip4Address.parse(text, 0)) |a| return isPublicV4(a.bytes) else |_| {}
+    if (std.mem.indexOfScalar(u8, text, '%') != null) return false;
+    return switch (std.Io.net.Ip6Address.Unresolved.parse(text)) {
+        .success => |u| isPublicV6(u.bytes),
+        else => false,
+    };
+}
+
+/// Whether a host (as `parse` leaves it, or a bare name or address) may be
+/// one on the internet: not `localhost`, `*.localhost`, `*.local`,
+/// `*.internal`, `*.lan`, `*.home.arpa`, a name of one label (a machine on
+/// the local network), nor an address that is not public. What looks like
+/// an address but is not written in the one form is refused too.
+pub fn isPublicHostName(host: []const u8) bool {
+    if (host.len == 0) return false;
+    if (host[0] == '[') return isPublicAddress(host);
+    const name = if (host[host.len - 1] == '.') host[0 .. host.len - 1] else host;
+    if (std.mem.indexOfScalar(u8, name, ':') != null) return isPublicAddress(name);
+    if (name.len == 0 or std.mem.indexOfScalar(u8, name, '.') == null) return false;
+    const last = name[if (std.mem.lastIndexOfScalar(u8, name, '.')) |i| i + 1 else 0..];
+    if (endsInNumber(last)) return isPublicAddress(name);
+    for ([_][]const u8{ "localhost", "local", "internal", "lan", "home.arpa" }) |sfx| {
+        if (std.ascii.endsWithIgnoreCase(name, sfx) and (name.len == sfx.len or name[name.len - sfx.len - 1] == '.')) return false;
+    }
+    return true;
+}
+
 fn endsInNumber(label: []const u8) bool {
     if (label.len == 0) return false;
     if (std.mem.startsWith(u8, label, "0x")) {
@@ -428,4 +496,28 @@ test "a_host_and_port_alone_read_the_same_way" {
     try t.expectError(error.BadHost, hostPort(a, "github.com/x"));
     try t.expectError(error.UserInfo, hostPort(a, "a@b.com"));
     try t.expect(isIp("127.0.0.1") and isIp("[::1]") and !isIp("a1.com") and !isIp(""));
+}
+
+test "public_addresses_are_told_from_private_ones" {
+    const no = [_][]const u8{
+        "0.0.0.0",       "0.1.2.3",         "10.0.0.1",          "10.255.255.255", "100.64.0.1",       "100.127.255.255", "127.0.0.1",
+        "127.255.0.9",   "169.254.169.254", "172.16.0.1",        "172.31.255.255", "192.0.0.8",        "192.168.1.1",     "198.18.0.1",
+        "198.19.255.1",  "224.0.0.1",       "239.255.255.250",   "240.0.0.1",      "255.255.255.255",  "::",              "::1",
+        "fc00::1",       "fd12:3456::1",    "fe80::1",           "febf::1",        "ff02::1",          "::ffff:10.0.0.1", "::ffff:7f00:1",
+        "::10.0.0.1",    "64:ff9b::a00:1",  "64:ff9b::7f00:1",   "[::1]",          "::ffff:192.168.0.1", "not an address", "",
+    };
+    for (no) |ip| try std.testing.expect(!isPublicAddress(ip));
+    const yes = [_][]const u8{
+        "8.8.8.8",     "1.1.1.1",       "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1", "192.0.2.1",
+        "198.17.0.1",  "198.20.0.1",    "223.255.255.255", "2606:4700::1111", "2001:4860:4860::8888", "::ffff:8.8.8.8", "64:ff9b::808:808",
+        "[2606:4700::1111]",
+    };
+    for (yes) |ip| try std.testing.expect(isPublicAddress(ip));
+}
+
+test "public_host_names" {
+    for ([_][]const u8{ "localhost", "LOCALHOST", "a.localhost", "printer.local", "x.internal", "nas.lan", "router.home.arpa", "router", "10.0.0.1", "[::1]", "127.1", "localhost.", "local", "internal" }) |h|
+        try std.testing.expect(!isPublicHostName(h));
+    for ([_][]const u8{ "example.com", "www.example.co.uk", "8.8.8.8", "[2606:4700::1111]", "example.com.", "my-local.com", "localhost.example.com" }) |h|
+        try std.testing.expect(isPublicHostName(h));
 }

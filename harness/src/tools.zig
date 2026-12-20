@@ -59,6 +59,13 @@ pub const Env = struct {
     /// Unix seconds by which fetch, search and browse must be over (the
     /// turn's end); 0: only their own limits.
     deadline_s: i64 = 0,
+    /// Set by research runs, which read pages unasked: `fetch` reaches
+    /// public addresses only, on every hop of its redirects and on the
+    /// addresses it connects to ("refused: not a public address (HOST)").
+    public_only: bool = false,
+    /// With `public_only`: loopback is let through, so that a test can read
+    /// the fake server on 127.0.0.1. Tests only.
+    public_only_allow_loopback: bool = false,
     /// What `download` works with ([media] in config.ini).
     media: Media = .{},
     /// PDFs and images `read_file` shows ([documents] in config.ini).
@@ -599,6 +606,9 @@ pub const Got = struct {
     etag: []const u8 = "",
     last_modified: []const u8 = "",
     retry_after_s: ?u32 = null,
+    /// A host a `public_only` request would not reach (status 0, no body):
+    /// it is not a public address, or resolves to none.
+    refused: []const u8 = "",
 
     pub const Stopped = struct { to: []const u8, why: []const u8 };
 };
@@ -621,6 +631,11 @@ pub const Until = struct {
     deadline_s: i64 = 0,
     /// Set: the hop under way ends, and no other starts (error.Stopped).
     stop: ?*const std.atomic.Value(bool) = null,
+    /// Public addresses only (see `Env.public_only`): a hop to a host that
+    /// is not one, or that resolves to such addresses, is refused (`Got.refused`).
+    public_only: bool = false,
+    /// With `public_only`: loopback allowed (tests only).
+    allow_loopback: bool = false,
 
     fn stopped(u: Until) bool {
         const f = u.stop orelse return false;
@@ -663,7 +678,12 @@ fn getHops(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_url: []
     var hops: u8 = 0;
     while (true) {
         if (until.stopped()) return error.Stopped;
-        var g = try getOne(gpa, io, arena, cur, hdrs, max, until, sink);
+        if (until.public_only and !(until.allow_loopback and loopbackName(cur.host)) and !url_mod.isPublicHostName(cur.host))
+            return refusedGot(cur, hops);
+        var g = getOne(gpa, io, arena, cur, hdrs, max, until, sink) catch |e| switch (e) {
+            error.NotPublic => return refusedGot(cur, hops),
+            else => return e,
+        };
         g.got.redirects = hops;
         const loc = g.location orelse return g.got;
         const to = resolveUrl(arena, cur.href, loc) catch {
@@ -675,6 +695,9 @@ fn getHops(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_url: []
             if (hops >= max_redirects) break :blk "more than 5 redirects";
             if (hopRefusal(arena, cur.href, to)) |w| break :blk w;
             next = try url_mod.parse(arena, to);
+            // before the gate: the owner is not asked about an address that is refused anyway
+            if (until.public_only and !(until.allow_loopback and loopbackName(next.host)) and !url_mod.isPublicHostName(next.host))
+                break :blk try std.fmt.allocPrint(arena, "refused: not a public address ({s})", .{next.host});
             const known = for (hosts.items) |h| {
                 if (std.mem.eql(u8, h, next.host_port)) break true;
             } else false;
@@ -691,6 +714,16 @@ fn getHops(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, raw_url: []
         cur = next;
         hops += 1;
     }
+}
+
+/// The host and the redirects so far, for a hop `public_only` refuses.
+fn refusedGot(u: url_mod.Url, hops: u8) Got {
+    return .{ .status = 0, .content_type = "", .body = "", .truncated = false, .url = u.href, .redirects = hops, .refused = u.host };
+}
+
+/// 127.0.0.1, [::1] and localhost (what `allow_loopback` lets through).
+fn loopbackName(host: []const u8) bool {
+    return std.mem.eql(u8, host, "127.0.0.1") or std.mem.eql(u8, host, "[::1]") or std.mem.eql(u8, host, "localhost");
 }
 
 /// Why a redirect from `from` to `to` is never followed, whatever the
@@ -740,7 +773,10 @@ fn getOne(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, u: url_mod.U
     }
     var c = http.Client.init(gpa, io, .{ .https = u.https, .host = u.connectHost(), .port = u.port, .prefix = "" });
     defer c.deinit();
-    var resp = c.send(.{ .method = .GET, .path = u.target, .headers = headers, .limits = .{ .idle_ms = @min(30_000, total_ms), .total_ms = total_ms, .stop = until.stop } }) catch |e| return cutShort(e, io, until);
+    var resp = c.send(.{ .method = .GET, .path = u.target, .headers = headers, .limits = .{ .idle_ms = @min(30_000, total_ms), .total_ms = total_ms, .stop = until.stop, .public_only = until.public_only, .allow_loopback = until.allow_loopback } }) catch |e| {
+        if (e == error.ConnectFailed) if (c.detail) |d| if (d == error.NotPublic) return error.NotPublic;
+        return cutShort(e, io, until);
+    };
     defer resp.deinit();
     const ct = try arena.dupe(u8, resp.contentType());
     const etag = if (resp.etag) |x| try arena.dupe(u8, x) else "";
@@ -788,7 +824,11 @@ fn startOf(arena: std.mem.Allocator, input_json: []const u8) usize {
 }
 
 fn fetch(env: Env, arena: std.mem.Allocator, url: []const u8, start: usize) !Output {
-    const g = try getUntil(env.gpa, env.io, arena, url, &.{}, fetch_max, env.redirect, limitsOf(env));
+    var until = limitsOf(env);
+    until.public_only = env.public_only;
+    until.allow_loopback = env.public_only_allow_loopback;
+    const g = try getUntil(env.gpa, env.io, arena, url, &.{}, fetch_max, env.redirect, until);
+    if (g.refused.len > 0) return .{ .text = try std.fmt.allocPrint(arena, "refused: not a public address ({s})", .{g.refused}), .is_error = true };
     var head: std.ArrayList(u8) = .empty;
     // the status, and where it came from when that is not where it was asked
     try head.print(arena, "status {d}", .{g.status});
@@ -2147,6 +2187,57 @@ test "fetch_follows_redirects_through_the_gate_and_says_where_it_ended" {
     try t.expect(!hops.last_known);
     try t.expect(std.mem.indexOf(u8, away.text, try std.fmt.allocPrint(a, "status 302: the redirect to {s}/page/b.html was not followed: denied by the owner", .{other})) != null);
     try t.expect(std.mem.indexOf(u8, away.text, "Landed on b") == null);
+}
+
+test "a_public_only_fetch_refuses_a_name_that_resolves_to_a_private_address" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/p.html", .data = "<html><body><p>Public words</p></body></html>" });
+    const input = try std.fmt.allocPrint(a, "{{\"url\":\"{s}/page/p.html\"}}", .{base});
+    // 127.0.0.1 is the fake server's address: not public
+    f.env.public_only = true;
+    const no = try f.call(.fetch, input);
+    try t.expect(no.is_error);
+    try t.expectEqualStrings("refused: not a public address (127.0.0.1)", no.text);
+    // a name that is the machine itself
+    const lh = try f.call(.fetch, try std.fmt.allocPrint(a, "{{\"url\":\"http://localhost:{d}/page/p.html\"}}", .{f.e.server.port}));
+    try t.expectEqualStrings("refused: not a public address (localhost)", lh.text);
+    // no request reached the server
+    try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, "page-requests.jsonl", .{}));
+    // tests may allow loopback; then the page is read
+    f.env.public_only_allow_loopback = true;
+    const yes = try f.call(.fetch, input);
+    try t.expect(!yes.is_error);
+    try t.expect(std.mem.indexOf(u8, yes.text, "Public words") != null);
+    // without public_only nothing changes
+    f.env.public_only = false;
+    f.env.public_only_allow_loopback = false;
+    try t.expect(!(try f.call(.fetch, input)).is_error);
+}
+
+test "a_public_only_fetch_refuses_a_redirect_to_a_private_address" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const base = try f.e.url();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/to10.redirect", .data = "302 http://10.0.0.1/x" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "pages/tometa.redirect", .data = "302 http://169.254.169.254/latest/meta-data" });
+    f.env.public_only = true;
+    f.env.public_only_allow_loopback = true;
+    var hops: HopLog = .{};
+    f.env.redirect = hops.redirect();
+    for ([_][]const u8{ "to10", "tometa" }) |name| {
+        const o = try f.call(.fetch, try std.fmt.allocPrint(a, "{{\"url\":\"{s}/page/{s}\"}}", .{ base, name }));
+        try t.expect(o.is_error);
+        try t.expect(std.mem.indexOf(u8, o.text, "refused: not a public address (") != null);
+        try t.expect(std.mem.indexOf(u8, o.text, "Landed") == null);
+    }
+    // the gate was not even asked: the address decides first
+    try t.expectEqual(0, hops.n);
 }
 
 test "redirects_stop_after_five_and_headers_stay_with_their_host" {
