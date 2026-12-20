@@ -16,6 +16,7 @@ pub fn build(b: *std.Build) void {
     // Paths the unit tests need (stand-ins join here in later tasks).
     const test_options = b.addOptions();
     test_options.addOptionPath("standin_desk", b.path("scripts/standin_desk.py"));
+    test_options.addOptionPath("standin_model", b.path("scripts/standin_model.py"));
     const test_mod = module(b, "src/main.zig", target, optimize, strip);
     test_mod.addOptions("build_options", options);
     test_mod.addOptions("test_options", test_options);

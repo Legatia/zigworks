@@ -9,6 +9,7 @@ const jv = @import("jv.zig");
 
 test {
     _ = @import("tools.zig");
+    _ = @import("model.zig");
 }
 
 pub const exit_ok: u8 = 0;

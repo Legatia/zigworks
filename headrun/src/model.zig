@@ -1,0 +1,869 @@
+//! Model clients: what a task asks the planner and the executor. One
+//! request at a time, one whole answer back. `Http` speaks the Anthropic
+//! Messages API and OpenAI-compatible chat completions; `Scripted` answers
+//! from a list, for the tests of the code that uses a `Client`.
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const jv = @import("jv.zig");
+const config = @import("config.zig");
+
+pub const ToolUse = struct { id: []const u8, name: []const u8, input_json: []const u8 };
+
+pub const ToolResult = struct {
+    id: []const u8,
+    text: []const u8,
+    /// Raw PNG bytes.
+    images: []const []const u8,
+    is_error: bool,
+};
+
+pub const Block = union(enum) {
+    text: []const u8,
+    /// Raw PNG bytes (not base64).
+    image_png: []const u8,
+    tool_use: ToolUse,
+    tool_result: ToolResult,
+};
+
+pub const Message = struct {
+    role: enum { user, assistant },
+    content: []const Block,
+};
+
+pub const ToolDef = struct {
+    name: []const u8,
+    description: []const u8,
+    /// The tool's input schema, as JSON.
+    schema_json: []const u8,
+};
+
+pub const Request = struct {
+    system: []const u8,
+    messages: []const Message,
+    tools: []const ToolDef,
+    max_tokens: u32,
+};
+
+pub const StopReason = enum { end, tool_use, max_tokens, other };
+
+pub const Reply = struct {
+    content: []const Block,
+    stop: StopReason,
+    /// For Anthropic these include cached input tokens.
+    input_tokens: u64,
+    output_tokens: u64,
+};
+
+/// Http: the provider answered with an error, or no try got through (the
+/// text is in `Http.message`). BadReply: an answer that is not a model
+/// answer. NoKey: the variable `key_env` names is not set or empty.
+/// BudgetSpent: `on_request` refused another try.
+pub const Error = error{ Http, BadReply, NoKey, OutOfMemory, BudgetSpent };
+
+pub const Client = struct {
+    ctx: *anyopaque,
+    vt: *const VTable,
+
+    pub const VTable = struct {
+        send: *const fn (ctx: *anyopaque, arena: Allocator, req: Request) Error!Reply,
+    };
+
+    /// The model's answer to `req`, in `arena`.
+    pub fn send(c: Client, arena: Allocator, req: Request) Error!Reply {
+        return c.vt.send(c.ctx, arena, req);
+    }
+};
+
+// ---- request bodies ----
+
+fn b64(arena: Allocator, bytes: []const u8) ![]const u8 {
+    const enc = std.base64.standard.Encoder;
+    const buf = try arena.alloc(u8, enc.calcSize(bytes.len));
+    return enc.encode(buf, bytes);
+}
+
+/// `raw` is JSON from the model or a tool server; `{}` when it is empty.
+fn rawJson(out: *std.ArrayList(u8), a: Allocator, raw: []const u8) !void {
+    const s = std.mem.trim(u8, raw, " \t\r\n");
+    try out.appendSlice(a, if (s.len == 0) "{}" else s);
+}
+
+fn anthropicImage(out: *std.ArrayList(u8), a: Allocator, png: []const u8) !void {
+    try out.appendSlice(a, "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"");
+    try out.appendSlice(a, try b64(a, png));
+    try out.appendSlice(a, "\"}}");
+}
+
+fn anthropicText(out: *std.ArrayList(u8), a: Allocator, text: []const u8) !void {
+    try out.appendSlice(a, "{\"type\":\"text\",\"text\":");
+    try jv.writeString(out, a, text);
+    try out.append(a, '}');
+}
+
+/// The body of `POST {url}/v1/messages`.
+pub fn anthropicBody(arena: Allocator, model: config.Model, req: Request) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "{\"model\":");
+    try jv.writeString(&out, arena, model.model);
+    try out.print(arena, ",\"max_tokens\":{d}", .{req.max_tokens});
+    if (req.system.len > 0) {
+        try out.appendSlice(arena, ",\"system\":");
+        try jv.writeString(&out, arena, req.system);
+    }
+    try out.appendSlice(arena, ",\"messages\":[");
+    for (req.messages, 0..) |m, i| {
+        if (i > 0) try out.append(arena, ',');
+        try out.appendSlice(arena, if (m.role == .user) "{\"role\":\"user\",\"content\":[" else "{\"role\":\"assistant\",\"content\":[");
+        for (m.content, 0..) |b, j| {
+            if (j > 0) try out.append(arena, ',');
+            switch (b) {
+                .text => |s| try anthropicText(&out, arena, s),
+                .image_png => |png| try anthropicImage(&out, arena, png),
+                .tool_use => |u| {
+                    try out.appendSlice(arena, "{\"type\":\"tool_use\",\"id\":");
+                    try jv.writeString(&out, arena, u.id);
+                    try out.appendSlice(arena, ",\"name\":");
+                    try jv.writeString(&out, arena, u.name);
+                    try out.appendSlice(arena, ",\"input\":");
+                    try rawJson(&out, arena, u.input_json);
+                    try out.append(arena, '}');
+                },
+                .tool_result => |r| {
+                    try out.appendSlice(arena, "{\"type\":\"tool_result\",\"tool_use_id\":");
+                    try jv.writeString(&out, arena, r.id);
+                    try out.appendSlice(arena, ",\"content\":[");
+                    try anthropicText(&out, arena, r.text);
+                    for (r.images) |png| {
+                        try out.append(arena, ',');
+                        try anthropicImage(&out, arena, png);
+                    }
+                    try out.append(arena, ']');
+                    if (r.is_error) try out.appendSlice(arena, ",\"is_error\":true");
+                    try out.append(arena, '}');
+                },
+            }
+        }
+        try out.appendSlice(arena, "]}");
+    }
+    try out.append(arena, ']');
+    if (req.tools.len > 0) {
+        try out.appendSlice(arena, ",\"tools\":[");
+        for (req.tools, 0..) |tool, i| {
+            if (i > 0) try out.append(arena, ',');
+            try out.appendSlice(arena, "{\"name\":");
+            try jv.writeString(&out, arena, tool.name);
+            try out.appendSlice(arena, ",\"description\":");
+            try jv.writeString(&out, arena, tool.description);
+            try out.appendSlice(arena, ",\"input_schema\":");
+            try rawJson(&out, arena, tool.schema_json);
+            try out.append(arena, '}');
+        }
+        try out.append(arena, ']');
+    }
+    try out.append(arena, '}');
+    return out.items;
+}
+
+fn openaiPart(out: *std.ArrayList(u8), a: Allocator, first: *bool, b: Block) !void {
+    if (!first.*) try out.append(a, ',');
+    first.* = false;
+    switch (b) {
+        .text => |s| try anthropicText(out, a, s),
+        else => unreachable,
+    }
+}
+
+fn openaiImagePart(out: *std.ArrayList(u8), a: Allocator, first: *bool, png: []const u8) !void {
+    if (!first.*) try out.append(a, ',');
+    first.* = false;
+    try out.appendSlice(a, "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,");
+    try out.appendSlice(a, try b64(a, png));
+    try out.appendSlice(a, "\"}}");
+}
+
+/// The body of `POST {url}/v1/chat/completions`. A tool result becomes a
+/// `tool` message (text only); its pictures follow in a user message.
+pub fn openaiBody(arena: Allocator, model: config.Model, req: Request) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "{\"model\":");
+    try jv.writeString(&out, arena, model.model);
+    try out.print(arena, ",\"max_tokens\":{d},\"messages\":[", .{req.max_tokens});
+    var first_msg = true;
+    if (req.system.len > 0) {
+        try out.appendSlice(arena, "{\"role\":\"system\",\"content\":");
+        try jv.writeString(&out, arena, req.system);
+        try out.append(arena, '}');
+        first_msg = false;
+    }
+    for (req.messages) |m| switch (m.role) {
+        .assistant => {
+            if (!first_msg) try out.append(arena, ',');
+            first_msg = false;
+            var text: std.ArrayList(u8) = .empty;
+            for (m.content) |b| if (b == .text) try text.appendSlice(arena, b.text);
+            try out.appendSlice(arena, "{\"role\":\"assistant\",\"content\":");
+            if (text.items.len > 0) try jv.writeString(&out, arena, text.items) else try out.appendSlice(arena, "null");
+            var first_call = true;
+            for (m.content) |b| if (b == .tool_use) {
+                try out.appendSlice(arena, if (first_call) ",\"tool_calls\":[" else ",");
+                first_call = false;
+                try out.appendSlice(arena, "{\"id\":");
+                try jv.writeString(&out, arena, b.tool_use.id);
+                try out.appendSlice(arena, ",\"type\":\"function\",\"function\":{\"name\":");
+                try jv.writeString(&out, arena, b.tool_use.name);
+                try out.appendSlice(arena, ",\"arguments\":");
+                var args: std.ArrayList(u8) = .empty;
+                try rawJson(&args, arena, b.tool_use.input_json);
+                try jv.writeString(&out, arena, args.items);
+                try out.appendSlice(arena, "}}");
+            };
+            if (!first_call) try out.append(arena, ']');
+            try out.append(arena, '}');
+        },
+        .user => {
+            // tool results first, each its own message
+            for (m.content) |b| if (b == .tool_result) {
+                if (!first_msg) try out.append(arena, ',');
+                first_msg = false;
+                try out.appendSlice(arena, "{\"role\":\"tool\",\"tool_call_id\":");
+                try jv.writeString(&out, arena, b.tool_result.id);
+                try out.appendSlice(arena, ",\"content\":");
+                try jv.writeString(&out, arena, b.tool_result.text);
+                try out.append(arena, '}');
+            };
+            // then one user message with the text, pictures and result pictures
+            var any = false;
+            for (m.content) |b| switch (b) {
+                .text, .image_png => any = true,
+                .tool_result => |r| if (r.images.len > 0) {
+                    any = true;
+                },
+                .tool_use => {},
+            };
+            if (!any) continue;
+            if (!first_msg) try out.append(arena, ',');
+            first_msg = false;
+            try out.appendSlice(arena, "{\"role\":\"user\",\"content\":[");
+            var first = true;
+            for (m.content) |b| switch (b) {
+                .text => try openaiPart(&out, arena, &first, b),
+                .image_png => |png| try openaiImagePart(&out, arena, &first, png),
+                .tool_result => |r| for (r.images) |png| try openaiImagePart(&out, arena, &first, png),
+                .tool_use => {},
+            };
+            try out.appendSlice(arena, "]}");
+        },
+    };
+    try out.append(arena, ']');
+    if (req.tools.len > 0) {
+        try out.appendSlice(arena, ",\"tools\":[");
+        for (req.tools, 0..) |tool, i| {
+            if (i > 0) try out.append(arena, ',');
+            try out.appendSlice(arena, "{\"type\":\"function\",\"function\":{\"name\":");
+            try jv.writeString(&out, arena, tool.name);
+            try out.appendSlice(arena, ",\"description\":");
+            try jv.writeString(&out, arena, tool.description);
+            try out.appendSlice(arena, ",\"parameters\":");
+            try rawJson(&out, arena, tool.schema_json);
+            try out.appendSlice(arena, "}}");
+        }
+        try out.append(arena, ']');
+    }
+    try out.append(arena, '}');
+    return out.items;
+}
+
+// ---- replies ----
+
+fn compact(arena: Allocator, v: jv.Value) Error![]const u8 {
+    return std.json.Stringify.valueAlloc(arena, v, .{}) catch error.OutOfMemory;
+}
+
+fn tokens(v: ?jv.Value) u64 {
+    const n = jv.int(v) orelse return 0;
+    return if (n < 0) 0 else @intCast(n);
+}
+
+/// An Anthropic Messages answer. Thinking blocks are left out.
+pub fn parseAnthropic(arena: Allocator, body: []const u8) Error!Reply {
+    const root = jv.parse(arena, body) orelse return error.BadReply;
+    const items = jv.arr(jv.get(root, "content")) orelse return error.BadReply;
+    var blocks: std.ArrayList(Block) = .empty;
+    for (items) |it| {
+        const kind = jv.str(jv.get(it, "type")) orelse continue;
+        if (std.mem.eql(u8, kind, "text")) {
+            try blocks.append(arena, .{ .text = jv.str(jv.get(it, "text")) orelse return error.BadReply });
+        } else if (std.mem.eql(u8, kind, "tool_use")) {
+            const input = jv.get(it, "input") orelse jv.Value{ .object = .empty };
+            if (input != .object) return error.BadReply;
+            try blocks.append(arena, .{ .tool_use = .{
+                .id = jv.str(jv.get(it, "id")) orelse return error.BadReply,
+                .name = jv.str(jv.get(it, "name")) orelse return error.BadReply,
+                .input_json = try compact(arena, input),
+            } });
+        }
+    }
+    const reason = jv.str(jv.get(root, "stop_reason")) orelse "";
+    const stop: StopReason = if (std.mem.eql(u8, reason, "end_turn") or std.mem.eql(u8, reason, "stop_sequence"))
+        .end
+    else if (std.mem.eql(u8, reason, "tool_use"))
+        .tool_use
+    else if (std.mem.eql(u8, reason, "max_tokens"))
+        .max_tokens
+    else
+        .other;
+    const usage = jv.get(root, "usage");
+    return .{
+        .content = try blocks.toOwnedSlice(arena),
+        .stop = stop,
+        .input_tokens = tokens(jv.get(usage, "input_tokens")) + tokens(jv.get(usage, "cache_creation_input_tokens")) + tokens(jv.get(usage, "cache_read_input_tokens")),
+        .output_tokens = tokens(jv.get(usage, "output_tokens")),
+    };
+}
+
+/// An OpenAI-compatible chat completion's first choice. Tool-call arguments
+/// arrive as a JSON string; one that is not a JSON object makes the reply bad.
+pub fn parseOpenai(arena: Allocator, body: []const u8) Error!Reply {
+    const root = jv.parse(arena, body) orelse return error.BadReply;
+    const choice = jv.at(root, &.{ "choices", "0" }) orelse return error.BadReply;
+    const msg = jv.get(choice, "message") orelse return error.BadReply;
+    var blocks: std.ArrayList(Block) = .empty;
+    if (jv.get(msg, "content")) |c| switch (c) {
+        .string => |s| if (s.len > 0) try blocks.append(arena, .{ .text = s }),
+        .array => |parts| for (parts.items) |p| {
+            if (jv.str(jv.get(p, "text"))) |s| if (s.len > 0) try blocks.append(arena, .{ .text = s });
+        },
+        else => {},
+    };
+    var calls = false;
+    if (jv.arr(jv.get(msg, "tool_calls"))) |list| for (list) |call| {
+        const raw = jv.str(jv.at(call, &.{ "function", "arguments" })) orelse "";
+        var input_json: []const u8 = "{}";
+        if (std.mem.trim(u8, raw, " \t\r\n").len > 0) {
+            const args = jv.parse(arena, raw) orelse return error.BadReply;
+            if (args != .object) return error.BadReply;
+            input_json = try compact(arena, args);
+        }
+        try blocks.append(arena, .{ .tool_use = .{
+            .id = jv.str(jv.get(call, "id")) orelse return error.BadReply,
+            .name = jv.str(jv.at(call, &.{ "function", "name" })) orelse return error.BadReply,
+            .input_json = input_json,
+        } });
+        calls = true;
+    };
+    const reason = jv.str(jv.get(choice, "finish_reason")) orelse "";
+    var stop: StopReason = if (std.mem.eql(u8, reason, "stop"))
+        .end
+    else if (std.mem.eql(u8, reason, "tool_calls") or std.mem.eql(u8, reason, "function_call"))
+        .tool_use
+    else if (std.mem.eql(u8, reason, "length"))
+        .max_tokens
+    else
+        .other;
+    // gateways that say "stop" with tool calls in the answer
+    if (calls and stop != .max_tokens) stop = .tool_use;
+    const usage = jv.get(root, "usage");
+    return .{
+        .content = try blocks.toOwnedSlice(arena),
+        .stop = stop,
+        .input_tokens = tokens(jv.get(usage, "prompt_tokens")),
+        .output_tokens = tokens(jv.get(usage, "completion_tokens")),
+    };
+}
+
+// ---- over HTTP ----
+
+pub const max_retries: u32 = 4;
+pub const window_ms: i64 = 120_000;
+const max_reply_bytes = 32 * 1024 * 1024;
+
+/// A client of one provider. The key is read from `env` (the variable
+/// `model.key_env`) at each send and is never kept, logged or returned:
+/// `message` holds provider text with every occurrence of it removed.
+pub const Http = struct {
+    io: Io,
+    gpa: Allocator,
+    model: config.Model,
+    env: *const std.process.Environ.Map,
+    on_request: *const fn (ctx: *anyopaque) error{BudgetSpent}!void,
+    ctx: *anyopaque,
+    /// The first wait before a retry; it doubles each time.
+    backoff_ms: u32 = 1000,
+    /// For the jitter; tests seed it.
+    prng: std.Random.DefaultPrng,
+    msg_buf: [400]u8 = undefined,
+    msg_len: usize = 0,
+
+    pub fn init(
+        io: Io,
+        gpa: Allocator,
+        m: config.Model,
+        env: *const std.process.Environ.Map,
+        on_request: *const fn (ctx: *anyopaque) error{BudgetSpent}!void,
+        ctx: *anyopaque,
+    ) Http {
+        const seed: u64 = @truncate(@as(u96, @bitCast(Io.Timestamp.now(io, .awake).nanoseconds)));
+        return .{ .io = io, .gpa = gpa, .model = m, .env = env, .on_request = on_request, .ctx = ctx, .prng = .init(seed) };
+    }
+
+    pub fn client(h: *Http) Client {
+        return .{ .ctx = h, .vt = &vtable };
+    }
+
+    /// Why the last send failed with `error.Http`, without the key.
+    pub fn message(h: *const Http) []const u8 {
+        return h.msg_buf[0..h.msg_len];
+    }
+
+    const vtable: Client.VTable = .{ .send = sendImpl };
+
+    const Attempt = union(enum) {
+        answered: struct { status: u16, body: []const u8, retry_after_ms: ?i64 },
+        failed: []const u8,
+    };
+
+    fn setMessage(h: *Http, arena: Allocator, key: []const u8, text: []const u8) void {
+        const clean = if (key.len > 0) std.mem.replaceOwned(u8, arena, text, key, "[key]") catch "(message dropped)" else text;
+        const n = @min(clean.len, h.msg_buf.len);
+        @memcpy(h.msg_buf[0..n], clean[0..n]);
+        h.msg_len = n;
+    }
+
+    fn sendImpl(ctx: *anyopaque, arena: Allocator, req: Request) Error!Reply {
+        const h: *Http = @ptrCast(@alignCast(ctx));
+        h.msg_len = 0;
+        const key = h.env.get(h.model.key_env) orelse return error.NoKey;
+        if (key.len == 0) return error.NoKey;
+        const body = switch (h.model.api) {
+            .anthropic => try anthropicBody(arena, h.model, req),
+            .openai => try openaiBody(arena, h.model, req),
+        };
+        const base = std.mem.trimEnd(u8, h.model.url, "/");
+        const path = if (h.model.api == .anthropic) "/v1/messages" else "/v1/chat/completions";
+        const url = try std.fmt.allocPrint(arena, "{s}{s}", .{ base, path });
+        const uri = std.Uri.parse(url) catch {
+            h.setMessage(arena, key, "the model url is not a URL");
+            return error.Http;
+        };
+        const start = Io.Timestamp.now(h.io, .awake);
+        var retries: u32 = 0;
+        while (true) {
+            h.on_request(h.ctx) catch return error.BudgetSpent;
+            var retry_after_ms: ?i64 = null;
+            switch (try h.attempt(arena, uri, key, body)) {
+                .answered => |r| {
+                    if (r.status >= 200 and r.status < 300) {
+                        return switch (h.model.api) {
+                            .anthropic => parseAnthropic(arena, r.body),
+                            .openai => parseOpenai(arena, r.body),
+                        } catch |e| {
+                            if (e == error.BadReply) h.setMessage(arena, key, "the reply is not a model reply");
+                            return e;
+                        };
+                    }
+                    const text = try std.fmt.allocPrint(arena, "http {d}: {s}", .{ r.status, r.body });
+                    h.setMessage(arena, key, text);
+                    if (!retryable(r.status)) return error.Http;
+                    retry_after_ms = r.retry_after_ms;
+                },
+                .failed => |why| {
+                    h.setMessage(arena, key, try std.fmt.allocPrint(arena, "no answer: {s}", .{why}));
+                },
+            }
+            if (retries >= max_retries) return error.Http;
+            const waited: i64 = @intCast(@divTrunc(start.durationTo(Io.Timestamp.now(h.io, .awake)).nanoseconds, std.time.ns_per_ms));
+            const wait: i64 = retry_after_ms orelse blk: {
+                const base_ms: f64 = @floatFromInt(@as(u64, h.backoff_ms) << @intCast(retries));
+                const jitter = 0.8 + 0.4 * h.prng.random().float(f64);
+                break :blk @intFromFloat(base_ms * jitter);
+            };
+            if (waited + wait > window_ms) return error.Http;
+            h.io.sleep(.fromMilliseconds(wait), .awake) catch return error.Http;
+            retries += 1;
+        }
+    }
+
+    fn retryable(status: u16) bool {
+        return switch (status) {
+            429, 500, 502, 503, 504, 529 => true,
+            else => false,
+        };
+    }
+
+    fn attempt(h: *Http, arena: Allocator, uri: std.Uri, key: []const u8, body: []const u8) Error!Attempt {
+        return h.attemptInner(arena, uri, key, body) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => .{ .failed = @errorName(e) },
+        };
+    }
+
+    fn attemptInner(h: *Http, arena: Allocator, uri: std.Uri, key: []const u8, body: []const u8) !Attempt {
+        var client_: std.http.Client = .{ .allocator = h.gpa, .io = h.io };
+        defer client_.deinit();
+        const anthropic = h.model.api == .anthropic;
+        const bearer = if (anthropic) "" else try std.fmt.allocPrint(arena, "Bearer {s}", .{key});
+        const anthropic_headers = [_]std.http.Header{
+            .{ .name = "x-api-key", .value = key },
+            .{ .name = "anthropic-version", .value = "2023-06-01" },
+        };
+        var req = try client_.request(.POST, uri, .{
+            .keep_alive = false,
+            .redirect_behavior = .unhandled,
+            .headers = .{
+                .content_type = .{ .override = "application/json" },
+                .accept_encoding = .omit,
+                .authorization = if (anthropic) .default else .{ .override = bearer },
+            },
+            .extra_headers = if (anthropic) &anthropic_headers else &.{},
+        });
+        defer req.deinit();
+        req.transfer_encoding = .{ .content_length = body.len };
+        var bw = try req.sendBodyUnflushed(&.{});
+        try bw.writer.writeAll(body);
+        try bw.end();
+        try req.connection.?.flush();
+        var response = try req.receiveHead(&.{});
+        const status: u16 = @backingInt(response.head.status);
+        var retry_after_ms: ?i64 = null;
+        var it = response.head.iterateHeaders();
+        while (it.next()) |hd| {
+            if (!std.ascii.eqlIgnoreCase(hd.name, "retry-after")) continue;
+            const secs = std.fmt.parseInt(u32, std.mem.trim(u8, hd.value, " "), 10) catch continue;
+            retry_after_ms = @as(i64, secs) * 1000;
+        }
+        var transfer: [4096]u8 = undefined;
+        const reader = response.reader(&transfer);
+        const text = reader.allocRemaining(arena, .limited(max_reply_bytes)) catch |e| switch (e) {
+            error.ReadFailed => return response.bodyErr().?,
+            error.OutOfMemory => return error.OutOfMemory,
+            error.StreamTooLong => return error.StreamTooLong,
+        };
+        return .{ .answered = .{ .status = status, .body = text, .retry_after_ms = retry_after_ms } };
+    }
+};
+
+// ---- a client that answers from a list ----
+
+/// Answers `send`s from `replies`, in order (one more send than replies is
+/// `error.BadReply`), and records each request in `requests` (shallow
+/// copies: what they point at must outlive the checks).
+pub const Scripted = struct {
+    gpa: Allocator,
+    replies: []const Reply,
+    next: usize = 0,
+    requests: std.ArrayList(Request) = .empty,
+
+    pub fn init(gpa: Allocator, replies: []const Reply) Scripted {
+        return .{ .gpa = gpa, .replies = replies };
+    }
+
+    pub fn deinit(s: *Scripted) void {
+        s.requests.deinit(s.gpa);
+    }
+
+    pub fn client(s: *Scripted) Client {
+        return .{ .ctx = s, .vt = &vtable };
+    }
+
+    const vtable: Client.VTable = .{ .send = sendImpl };
+
+    fn sendImpl(ctx: *anyopaque, arena: Allocator, req: Request) Error!Reply {
+        _ = arena;
+        const s: *Scripted = @ptrCast(@alignCast(ctx));
+        try s.requests.append(s.gpa, req);
+        if (s.next >= s.replies.len) return error.BadReply;
+        defer s.next += 1;
+        return s.replies[s.next];
+    }
+};
+
+// ---- tests ----
+
+const t = std.testing;
+
+const png_a = "PNG"; // base64 UE5H
+const png_b = "IMG"; // base64 SU1H
+
+fn sampleRequest() Request {
+    const user1 = [_]Block{ .{ .text = "do it" }, .{ .image_png = png_a } };
+    const asst = [_]Block{ .{ .text = "ok" }, .{ .tool_use = .{ .id = "t1", .name = "desk_click", .input_json = "{\"x\":1}" } } };
+    const user2 = [_]Block{.{ .tool_result = .{ .id = "t1", .text = "done", .images = &.{png_b}, .is_error = false } }};
+    const S = struct {
+        const msgs = [_]Message{
+            .{ .role = .user, .content = &user1 },
+            .{ .role = .assistant, .content = &asst },
+            .{ .role = .user, .content = &user2 },
+        };
+        const tools = [_]ToolDef{.{ .name = "desk_click", .description = "Click", .schema_json = "{\"type\":\"object\"}" }};
+    };
+    return .{ .system = "sys", .messages = &S.msgs, .tools = &S.tools, .max_tokens = 100 };
+}
+
+fn expectSameJson(arena: std.mem.Allocator, want: []const u8, got: []const u8) !void {
+    const w = jv.canonical(arena, want) orelse return error.BadGolden;
+    const g = jv.canonical(arena, got) orelse {
+        std.debug.print("not JSON: {s}\n", .{got});
+        return error.NotJson;
+    };
+    try t.expectEqualStrings(w, g);
+}
+
+const test_model: config.Model = .{ .api = .anthropic, .url = "http://x", .model = "m", .key_env = "K", .max_tokens = 100 };
+
+test "anthropic_body_has_tools_images_and_tool_results" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try anthropicBody(a, test_model, sampleRequest());
+    try expectSameJson(a,
+        \\{"model":"m","max_tokens":100,"system":"sys","messages":[
+        \\{"role":"user","content":[{"type":"text","text":"do it"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"UE5H"}}]},
+        \\{"role":"assistant","content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"t1","name":"desk_click","input":{"x":1}}]},
+        \\{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"done"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"SU1H"}}]}]}],
+        \\"tools":[{"name":"desk_click","description":"Click","input_schema":{"type":"object"}}]}
+    , body);
+    // an error result says so
+    const res = [_]Block{.{ .tool_result = .{ .id = "t9", .text = "bad \"quote\"", .images = &.{}, .is_error = true } }};
+    const msgs = [_]Message{.{ .role = .user, .content = &res }};
+    const b2 = try anthropicBody(a, test_model, .{ .system = "", .messages = &msgs, .tools = &.{}, .max_tokens = 7 });
+    try expectSameJson(a,
+        \\{"model":"m","max_tokens":7,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t9","content":[{"type":"text","text":"bad \"quote\""}],"is_error":true}]}]}
+    , b2);
+}
+
+test "openai_body_has_tools_images_and_tool_results" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try openaiBody(a, test_model, sampleRequest());
+    try expectSameJson(a,
+        \\{"model":"m","max_tokens":100,"messages":[
+        \\{"role":"system","content":"sys"},
+        \\{"role":"user","content":[{"type":"text","text":"do it"},{"type":"image_url","image_url":{"url":"data:image/png;base64,UE5H"}}]},
+        \\{"role":"assistant","content":"ok","tool_calls":[{"id":"t1","type":"function","function":{"name":"desk_click","arguments":"{\"x\":1}"}}]},
+        \\{"role":"tool","tool_call_id":"t1","content":"done"},
+        \\{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,SU1H"}}]}],
+        \\"tools":[{"type":"function","function":{"name":"desk_click","description":"Click","parameters":{"type":"object"}}}]}
+    , body);
+}
+
+test "both_replies_parse_text_and_tool_calls" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const an = try parseAnthropic(a,
+        \\{"id":"x","type":"message","content":[{"type":"thinking","thinking":"hm","signature":"s"},{"type":"text","text":"Clicking."},{"type":"tool_use","id":"toolu_1","name":"desk_click","input":{"x": 1, "y": 2}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}
+    );
+    try t.expectEqual(@as(usize, 2), an.content.len);
+    try t.expectEqualStrings("Clicking.", an.content[0].text);
+    try t.expectEqualStrings("toolu_1", an.content[1].tool_use.id);
+    try t.expectEqualStrings("desk_click", an.content[1].tool_use.name);
+    try t.expectEqualStrings("{\"x\":1,\"y\":2}", an.content[1].tool_use.input_json);
+    try t.expectEqual(StopReason.tool_use, an.stop);
+    try t.expectEqual(@as(u64, 10), an.input_tokens);
+    try t.expectEqual(@as(u64, 5), an.output_tokens);
+    const done = try parseAnthropic(a, "{\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}");
+    try t.expectEqual(StopReason.end, done.stop);
+
+    const oa = try parseOpenai(a,
+        \\{"choices":[{"message":{"role":"assistant","content":"Clicking.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"desk_click","arguments":"{\"x\": 1, \"y\": 2}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}
+    );
+    try t.expectEqual(@as(usize, 2), oa.content.len);
+    try t.expectEqualStrings("Clicking.", oa.content[0].text);
+    try t.expectEqualStrings("call_1", oa.content[1].tool_use.id);
+    try t.expectEqualStrings("{\"x\":1,\"y\":2}", oa.content[1].tool_use.input_json);
+    try t.expectEqual(StopReason.tool_use, oa.stop);
+    try t.expectEqual(@as(u64, 10), oa.input_tokens);
+    try t.expectEqual(@as(u64, 5), oa.output_tokens);
+    const odone = try parseOpenai(a, "{\"choices\":[{\"message\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}");
+    try t.expectEqual(StopReason.end, odone.stop);
+    try t.expectEqualStrings("Done.", odone.content[0].text);
+
+    // arguments that are not JSON, and replies that are not replies
+    try t.expectError(error.BadReply, parseOpenai(a, "{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"n\",\"arguments\":\"{oops\"}}]},\"finish_reason\":\"tool_calls\"}]}"));
+    try t.expectError(error.BadReply, parseOpenai(a, "{\"error\":\"x\"}"));
+    try t.expectError(error.BadReply, parseAnthropic(a, "not json"));
+    try t.expectError(error.BadReply, parseAnthropic(a, "{\"type\":\"error\",\"error\":{}}"));
+}
+
+// ---- tests against the stand-in server ----
+
+fn pythonName() ![]const u8 {
+    for ([_][]const u8{ "python3", "python" }) |name| {
+        var child = std.process.spawn(t.io, .{ .argv = &.{ name, "-I", "-c", "pass" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch continue;
+        _ = child.wait(t.io) catch continue;
+        return name;
+    }
+    return error.SkipZigTest;
+}
+
+const Standin = struct {
+    tmp: t.TmpDir,
+    child: std.process.Child,
+    url: []const u8,
+    log_path: []const u8,
+
+    fn start(a: std.mem.Allocator, script: []const u8, key: []const u8) !*Standin {
+        const py = try pythonName();
+        const s = try a.create(Standin);
+        s.tmp = t.tmpDir(.{});
+        errdefer s.tmp.cleanup();
+        try s.tmp.dir.writeFile(t.io, .{ .sub_path = "script.jsonl", .data = script });
+        const dir = try s.tmp.dir.realPathFileAlloc(t.io, ".", a);
+        const script_path = try std.fs.path.join(a, &.{ dir, "script.jsonl" });
+        s.log_path = try std.fs.path.join(a, &.{ dir, "log.txt" });
+        s.child = try std.process.spawn(t.io, .{
+            .argv = &.{ py, "-I", @import("test_options").standin_model, "--script", script_path, "--log", s.log_path, "--key", key },
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .ignore,
+        });
+        errdefer s.child.kill(t.io);
+        var line: [64]u8 = undefined;
+        var n: usize = 0;
+        while (std.mem.indexOfScalar(u8, line[0..n], '\n') == null) {
+            if (n == line.len) return error.BadStandin;
+            const got = try s.child.stdout.?.readStreaming(t.io, &.{line[n..]});
+            if (got == 0) return error.BadStandin;
+            n += got;
+        }
+        if (!std.mem.startsWith(u8, line[0..n], "PORT ")) return error.BadStandin;
+        const port = try std.fmt.parseInt(u16, std.mem.trim(u8, line[5..n], " \r\n"), 10);
+        s.url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{port});
+        return s;
+    }
+
+    fn stop(s: *Standin) void {
+        s.child.kill(t.io);
+        s.tmp.cleanup();
+    }
+
+    /// How many requests the server has seen (null: its log does not exist).
+    fn requests(s: *Standin, a: std.mem.Allocator) ?usize {
+        const text = s.tmp.dir.readFileAlloc(t.io, "log.txt", a, .limited(1 << 20)) catch return null;
+        return std.mem.count(u8, text, "\n");
+    }
+};
+
+const Counter = struct {
+    n: usize = 0,
+    fn on(ctx: *anyopaque) error{BudgetSpent}!void {
+        const c: *Counter = @ptrCast(@alignCast(ctx));
+        c.n += 1;
+    }
+};
+
+const anthropic_ok =
+    \\{"content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":4}}
+;
+
+fn simpleRequest() Request {
+    const S = struct {
+        const blocks = [_]Block{.{ .text = "hi" }};
+        const msgs = [_]Message{.{ .role = .user, .content = &blocks }};
+    };
+    return .{ .system = "", .messages = &S.msgs, .tools = &.{}, .max_tokens = 50 };
+}
+
+fn testEnv(gpa: std.mem.Allocator, value: ?[]const u8) !std.process.Environ.Map {
+    var env = std.process.Environ.Map.init(gpa);
+    if (value) |v| try env.put("HEADRUN_TEST_KEY", v);
+    return env;
+}
+
+test "a_429_then_200_is_one_send_with_two_tries" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "{\"api_reply\":{\"error\":\"slow down\"},\"status\":429}\n" ++
+        "{\"api_reply\":" ++ anthropic_ok ++ ",\"status\":200}\n", "sk-test-1");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "sk-test-1");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var m = test_model;
+    m.url = si.url;
+    m.key_env = "HEADRUN_TEST_KEY";
+    var h = Http.init(t.io, t.allocator, m, &env, Counter.on, &counter);
+    h.backoff_ms = 5;
+    h.prng = .init(1);
+    const reply = try h.client().send(a, simpleRequest());
+    try t.expectEqualStrings("hello", reply.content[0].text);
+    try t.expectEqual(@as(usize, 2), counter.n);
+    try t.expectEqual(@as(?usize, 2), si.requests(a));
+}
+
+test "an_openai_send_uses_the_chat_path_and_a_bearer_key" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "{\"api_reply\":{\"choices\":[{\"message\":{\"content\":\"yo\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}},\"status\":200}\n", "sk-test-2");
+    defer si.stop();
+    var env = try testEnv(t.allocator, "sk-test-2");
+    defer env.deinit();
+    var counter: Counter = .{};
+    var m = test_model;
+    m.api = .openai;
+    m.url = si.url;
+    m.key_env = "HEADRUN_TEST_KEY";
+    var h = Http.init(t.io, t.allocator, m, &env, Counter.on, &counter);
+    const reply = try h.client().send(a, simpleRequest());
+    try t.expectEqualStrings("yo", reply.content[0].text);
+    try t.expectEqual(@as(usize, 1), counter.n);
+}
+
+test "a_missing_key_is_NoKey_and_no_request_is_made" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const si = try Standin.start(a, "", "sk-test-3");
+    defer si.stop();
+    var env = try testEnv(t.allocator, null);
+    defer env.deinit();
+    var counter: Counter = .{};
+    var m = test_model;
+    m.url = si.url;
+    m.key_env = "HEADRUN_TEST_KEY";
+    var h = Http.init(t.io, t.allocator, m, &env, Counter.on, &counter);
+    try t.expectError(error.NoKey, h.client().send(a, simpleRequest()));
+    try t.expectEqual(@as(usize, 0), counter.n);
+    try t.expectEqual(@as(?usize, null), si.requests(a));
+}
+
+test "the_key_is_never_in_an_error_message" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const key = "sk-secret-VALUE-9";
+    const si = try Standin.start(a, "{\"api_reply\":{\"error\":\"invalid key " ++ key ++ " given\"},\"status\":401}\n", key);
+    defer si.stop();
+    var env = try testEnv(t.allocator, key);
+    defer env.deinit();
+    var counter: Counter = .{};
+    var m = test_model;
+    m.url = si.url;
+    m.key_env = "HEADRUN_TEST_KEY";
+    var h = Http.init(t.io, t.allocator, m, &env, Counter.on, &counter);
+    try t.expectError(error.Http, h.client().send(a, simpleRequest()));
+    const msg = h.message();
+    try t.expect(std.mem.indexOf(u8, msg, "401") != null);
+    try t.expect(std.mem.indexOf(u8, msg, "invalid key") != null);
+    try t.expect(std.mem.indexOf(u8, msg, key) == null);
+    try t.expect(std.mem.indexOf(u8, msg, "secret") == null);
+    try t.expectEqual(@as(usize, 1), counter.n); // 401 is not retried
+}
+
+test "a_scripted_client_answers_in_order_and_records_requests" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const blocks = [_]Block{.{ .text = "one" }};
+    var sc: Scripted = .init(t.allocator, &.{.{ .content = &blocks, .stop = .end, .input_tokens = 1, .output_tokens = 2 }});
+    defer sc.deinit();
+    const c = sc.client();
+    const r = try c.send(a, simpleRequest());
+    try t.expectEqualStrings("one", r.content[0].text);
+    try t.expectError(error.BadReply, c.send(a, simpleRequest()));
+    try t.expectEqual(@as(usize, 2), sc.requests.items.len);
+}
