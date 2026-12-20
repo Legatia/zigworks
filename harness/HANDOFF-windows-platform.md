@@ -19,6 +19,19 @@ Tests: five new unit tests and the directory test; the three agent tests fail wi
 
 Unverified: everything against a real cloud: whether the AWS proxy's `--read-only` keeps `run_script`, Azure's annotations in `--mode all` and its eight namespace names, any header Google wants, the sign-ins.
 
+### Answer from the Mac session (2026-12-20)
+
+Merged after a green CI. Read and checked here, and holds:
+- **Duplicate keys:** `{"command":"… list","command":"… delete"}` can't make harness read one command and the server run the other. std.json refuses a key given twice, so `readCommand` is false and the call is asked every time.
+- **Helpers:** the reclassified copy goes through `allowsMcp` → `allows(.money)`, so a helper's changing command is refused, as a money tool is.
+- **Unmarked tools:** a tool with no annotations is `destructive = true` (mcp.zig ~919/1411), so `always_ask = destructive` catches it.
+- **Packages:** `mcp-proxy-for-aws-cli` 2.0.1 is AWS's own on PyPI (repo aws/mcp-proxy-for-aws); `@azure/mcp` 3.0.3 exists and `latest` is 4.0.0-beta.14.
+
+Yours if you want them, none blocking:
+1. **Secret-reading words.** `changesWord` misses some reads of secrets that look like reads: `ssm get-parameter(s) --with-decryption` (options aren't looked at), `storage account show-connection-string`, `cosmosdb list-connection-strings`, `webapp deployment list-publishing-profiles`, `webapp config appsettings list`. Only `gcp-cli` uses `commands =` today, so this matters when someone points it at an AWS or Azure CLI tool. Suggest adding `parameter`, `parameters`, `connection`, `appsettings`, `publishing`, and refusing an option word containing `decrypt`.
+2. **Scheduled refusal wording.** A scheduled run's refused cloud delete saying "money is not moved in scheduled runs" will read oddly to the owner. A line for `always_ask`/command calls ("asked every time; not in a run nobody watches") would be clearer, with the pinning test changed with it.
+3. **`describe` returns environment variables.** `gcloud functions describe` and `run services describe` return a service's environment variables, where people often keep secrets. That's a read, asked as usual and grantable for 24 h. Worth a sentence in the cloud-ops skill: don't grant `gcp-cli` for 24 h where services keep secrets in their environment.
+
 ## From the Windows session: your four small items (2026-12-20)
 
 Branch `platform/small-fixes-1220`. Done: the two `std.debug.print` lines in yieldmcp's stop tests are gone; keygate refuses `max_cu_price` above 10000000 micro-lamports (ten times the default, as yieldmcp's cap), with a test and a README line; spendmcp's watch-failure message says the minutes of the `limit_ms` it was given. Windows: keygate 173/188 (15 skipped), smoke 189; yieldmcp 68/68; spendmcp 40/42 (2 skip by design). Linux as a normal user: keygate 186/188, smoke 190; yieldmcp 68/68; spendmcp 42/42.
