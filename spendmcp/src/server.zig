@@ -374,12 +374,17 @@ pub const Server = struct {
         return .{ .text = try std.json.Stringify.valueAlloc(a, .{ .id = r.id, .status = "opened", .cookies = prep.cookies, .outside = outside }, .{}) };
     }
 
-    /// Deletes the hand-over file of `id`, if there is one.
+    /// Deletes the hand-over file of `id`, if there is one: in the
+    /// hand-over folder only when it is a plain folder, through it.
     fn dropHandover(s: *Server, a: Allocator, id: []const u8) void {
-        const dir = s.handoverDir(a) catch return;
+        const path = s.handoverDir(a) catch return;
         const name = std.fmt.allocPrint(a, "{s}.json", .{id}) catch return;
-        const path = std.fs.path.join(a, &.{ dir, name }) catch return;
-        Io.Dir.cwd().deleteFile(s.io, path) catch {};
+        var dir = switch (keygate.openFolder(s.io, path)) {
+            .open => |d| d,
+            .missing, .refused => return,
+        };
+        defer dir.close(s.io);
+        dir.deleteFile(s.io, name) catch {};
     }
 
     /// The rules `r` is outside as it stands: as of now while a window
@@ -435,14 +440,11 @@ pub const Server = struct {
         // the folder itself, never what a link or a junction there leads
         // to: anything but a real folder is left alone (as harness's
         // writeHandover and keygate's prepare refuse it)
-        const cwd = Io.Dir.cwd();
-        const named = cwd.statFile(s.io, dir_path, .{ .follow_symlinks = false }) catch return;
-        if (named.kind != .directory) return;
-        var dir = cwd.openDir(s.io, dir_path, .{ .iterate = true, .follow_symlinks = false }) catch return;
+        var dir = switch (keygate.openFolder(s.io, dir_path)) {
+            .open => |d| d,
+            .missing, .refused => return,
+        };
         defer dir.close(s.io);
-        // the folder opened is the one checked, not one put in its place since
-        const opened = dir.stat(s.io) catch return;
-        if (opened.kind != .directory or opened.inode != named.inode) return;
         const reqs: []record.Request = reqs_read orelse &.{};
         var drop: std.ArrayList([]const u8) = .empty;
         var it = dir.iterate();
@@ -1323,4 +1325,38 @@ test "audit_a_checkout_and_a_status_read_the_record_once" {
     try tt.expect(!g.err);
     // the checkout line's outside is as the status said before it
     try tt.expectEqual(1, t.s.loads);
+}
+
+test "audit_a_checkout_through_a_linked_handover_folder_reads_and_deletes_nothing_there" {
+    var t: T = undefined;
+    const standin = @import("test_options").standin;
+    const text = try std.fmt.allocPrint(tt.allocator, "card = shop\nkeygate = {s}\n", .{standin});
+    defer tt.allocator.free(text);
+    try t.init(text);
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const id = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    const paid = jv.str(jv.get((try t.call("spend_request", req_42)).v, "id")).?;
+    const path = try std.fs.path.join(a, &.{ t.dir, "record.jsonl" });
+    try record.append(tt.io, path, try record.line(a, .{ .at = 1, .event = .checkout, .id = paid, .card = "shop", .pid = 0 }));
+    try record.append(tt.io, path, try record.line(a, .{ .at = 2, .event = .outcome, .id = paid, .outcome = "paid" }));
+    try t.tmp.dir.createDirPath(tt.io, "elsewhere");
+    const cookie = "[{\"name\":\"sid\",\"value\":\"not-yours\",\"domain\":\".shop.example\",\"path\":\"/\"}]";
+    const mine = [_][]const u8{ try std.fmt.allocPrint(a, "elsewhere/{s}.json", .{id}), try std.fmt.allocPrint(a, "elsewhere/{s}.json", .{paid}) };
+    for (mine) |n| try t.tmp.dir.writeFile(tt.io, .{ .sub_path = n, .data = cookie, .flags = .{ .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) } });
+    const real = try std.fs.path.join(a, &.{ t.dir, "elsewhere" });
+    const link = try std.fs.path.join(a, &.{ t.dir, "handover" });
+    if (@import("builtin").os.tag == .windows) {
+        var child = try std.process.spawn(tt.io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", link, real }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+        const term = try child.wait(tt.io);
+        if (!(term == .exited and term.exited == 0)) return error.SkipZigTest;
+    } else try t.tmp.dir.symLink(tt.io, real, "handover", .{ .is_directory = true });
+    // a checkout: no window, the folder named, nothing read or deleted there
+    const g = try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/checkout\"}}", .{id}));
+    try tt.expect(g.err);
+    try expectIn(g.text, "isn't a plain folder");
+    try tt.expectEqual(0, t.s.pending());
+    // a paid request's checkout drops its file: not through the link
+    try tt.expect((try t.call("spend_checkout", try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"url\":\"https://shop.example/checkout\"}}", .{paid}))).err);
+    for (mine) |n| try tt.expectEqualStrings(cookie, try t.tmp.dir.readFileAlloc(tt.io, n, a, .limited(1024)));
 }

@@ -124,6 +124,33 @@ pub const Prepared = struct {
 
 pub const Prepare = union(enum) { ok: Prepared, bad: []const u8 };
 
+/// The hand-over folder, opened only when it is a plain folder: never what
+/// a link or a junction there leads to. `refused` says why (for an answer).
+pub const Folder = union(enum) { missing, open: Io.Dir, refused: []const u8 };
+
+/// Checks `path` without following a link, opens it without following
+/// one, and makes sure the folder opened is the one checked (not one put
+/// in its place since). Files in it are then read and deleted through the
+/// opened folder, by name, never by a joined path.
+pub fn openFolder(io: Io, path: []const u8) Folder {
+    const cwd = Io.Dir.cwd();
+    const named = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => return .missing,
+        else => return .{ .refused = "can't be checked" },
+    };
+    if (named.kind != .directory) return .{ .refused = "isn't a plain folder (a link, a junction or a file)" };
+    var dir = cwd.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return .{ .refused = "can't be opened" };
+    const opened = dir.stat(io) catch {
+        dir.close(io);
+        return .{ .refused = "can't be checked" };
+    };
+    if (opened.kind != .directory or opened.inode != named.inode) {
+        dir.close(io);
+        return .{ .refused = "isn't a plain folder (it was replaced while it was opened)" };
+    }
+    return .{ .open = dir };
+}
+
 /// The longest hand-over file: keygate's longest request.
 pub const max_handover = 1 << 20;
 
@@ -143,20 +170,26 @@ pub fn prepare(gpa: Allocator, a: Allocator, io: Io, handover_dir: []const u8, i
     const fa = fba.allocator();
 
     const name = try std.fmt.allocPrint(a, "{s}.json", .{id});
-    const path = try std.fs.path.join(a, &.{ handover_dir, name });
     var raw: ?[]u8 = null;
-    const cwd = Io.Dir.cwd();
+    // the folder: a plain one, opened; the file is read and deleted through it
+    var folder = switch (openFolder(io, handover_dir)) {
+        .missing => null,
+        .open => |d| d,
+        .refused => |why| return .{ .bad = try std.fmt.allocPrint(a, "the hand-over folder {s} {s}; nothing in it was read", .{ handover_dir, why }) },
+    };
+    defer if (folder) |*d| d.close(io);
     // the name itself, not what it may point to: a link or a pipe is refused
     // before it is opened (opening a pipe would wait for a writer)
-    const named: ?Io.File.Stat = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+    const named: ?Io.File.Stat = if (folder) |d| d.statFile(io, name, .{ .follow_symlinks = false }) catch |e| switch (e) {
         error.FileNotFound => null,
         else => return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be checked ({s})", .{ id, @errorName(e) }) },
-    };
+    } else null;
     if (named) |ls| {
-        defer cwd.deleteFile(io, path) catch {};
+        const d = folder.?;
+        defer d.deleteFile(io, name) catch {};
         if (ls.kind != .file) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} isn't a plain file (a link, a pipe or a folder); it was deleted", .{id}) };
         if (!is_windows and ls.permissions.toMode() & 0o077 != 0) return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} could be read by other users (it must be mode 0600); it was deleted, hand the cookies over again", .{id}) };
-        const file = cwd.openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false }) catch |e|
+        const file = d.openFile(io, name, .{ .follow_symlinks = false, .allow_directory = false }) catch |e|
             return .{ .bad = try std.fmt.allocPrint(a, "the hand-over file for {s} can't be opened ({s}); it was deleted", .{ id, @errorName(e) }) };
         defer file.close(io);
         // the file opened is the one checked, not one put in its place since
