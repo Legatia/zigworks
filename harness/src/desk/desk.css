@@ -199,8 +199,11 @@ body[data-state="urgent"] .glow { opacity: 1; }
 .br.tr { right: -1px; top: -1px; border-right-width: 2px; border-top-width: 2px; }
 .br.bl { left: -1px; bottom: -1px; border-left-width: 2px; border-bottom-width: 2px; }
 .br.bk { right: -1px; bottom: -1px; border-right-width: 2px; border-bottom-width: 2px; }
-@keyframes sweep { 0% { top: 0; } 100% { top: 100%; } }
-.sweep { position: absolute; left: 0; right: 0; height: 2px; background: rgba(34, 229, 255, 0.35); box-shadow: 0 0 12px rgba(34, 229, 255, 0.6); animation: sweep 4.5s linear infinite; display: none; pointer-events: none; }
+/* the line moves by transform, which the compositor draws: no layout or
+   paint per frame (it was its top, laid out again sixty times a second) */
+@keyframes sweep { 0% { transform: translateY(0); } 100% { transform: translateY(100%); } }
+.sweep { position: absolute; inset: 0; animation: sweep 4.5s linear infinite; display: none; pointer-events: none; will-change: transform; }
+.sweep::before { content: ""; position: absolute; left: 0; right: 0; top: -2px; height: 2px; background: rgba(34, 229, 255, 0.35); box-shadow: 0 0 12px rgba(34, 229, 255, 0.6); }
 body[data-state="working"] .sweep { display: block; }
 @keyframes blink { 50% { opacity: 0.35; } }
 
@@ -208,8 +211,11 @@ body[data-state="working"] .sweep { display: block; }
 .empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: 28px; pointer-events: none; }
 .empty-stage .btn { flex: none; pointer-events: auto; border-color: var(--cyan); }
 .empty-stage .btn:hover { background: var(--hover); }
-.bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s ease-in-out infinite; }
+.bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
 .bust * { vector-effect: non-scaling-stroke; }
+/* a 0.6 % breath in steps: about four a second, each well under a pixel,
+   so the page isn't drawn again sixty times a second while nothing happens
+   (an open, resting desk took 13 % of a core for it; docs/benchmarks.md) */
 @keyframes breathe { 50% { transform: scale(1.006); } }
 
 .avatar-note { position: absolute; left: 20px; top: 18px; max-width: min(420px, calc(100% - 200px)); margin: 0; font-size: 13px; line-height: 1.4; color: var(--bad); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); overflow-wrap: anywhere; }

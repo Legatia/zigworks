@@ -479,6 +479,29 @@ What it showed:
 - **harness beside it stays under about 1 % of one core**, answering
   the page's long poll; a little more with an item open.
 
-Not measured: the fitted 3D head (no face photo on this machine), the
-desk apps on macOS and Linux, and a long session. The floating window
-of pull request 61 was measured there, on its branch.
+### After: the breaths in steps (`655e2d1`)
+
+The outline's and the portrait's 0.6 % breath now change about four
+times a second instead of every frame (each step well under a pixel),
+and the working state's scan line moves by transform instead of by its
+`top`. The same script, the same machine, the same day, harness and the
+app built the same way from `655e2d1`:
+[benchmarks/desk-windows-x86_64-2026-12-21-stepped.json](benchmarks/desk-windows-x86_64-2026-12-21-stepped.json).
+
+| Case | Processor before | after | GPU before | after |
+|---|---:|---:|---:|---:|
+| Window shown, resting, no portrait | 13.10 | 3.21 | 7.64 | 0.49 |
+| Window shown, an item open, no portrait | 19.68 | 4.19 | 6.74 | 0.54 |
+| Window shown, resting, a portrait | 17.93 | 3.36 | 6.50 | 0.41 |
+| Window shown, an item open, a portrait | 19.56 | 4.41 | 6.46 | 0.60 |
+| Window minimized, any case | 0.17 to 0.90 | 0.23 to 0.60 | 0 | 0 |
+
+Processor in % of one core, GPU in %. The open window now costs about a
+fifth of the processor and a tenth of the GPU it did; memory is as
+before (164 to 172 MB). What is left while shown is mostly the status
+card's dot and the page's long poll.
+
+Not measured: the fitted 3D head (no face photo on this machine; its
+drawing loop is unchanged), the desk apps on macOS and Linux, and a long
+session. The floating window of pull request 61 was measured there, on
+its branch.
