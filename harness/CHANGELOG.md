@@ -33,6 +33,10 @@ under `harness-vVERSION`.
 
 ### The desk
 
+- An open, resting desk window takes about 3 % of one core and 0.5 % of
+  the GPU, from 13 to 20 % and 7 %: the outline's and the portrait's
+  breath step about four times a second, and the working state's scan
+  line moves by transform (docs/benchmarks.md).
 - Stop beside Send while anything runs (what `/stop` does).
 - Switching the theme or the avatar's size no longer makes harness say
   "The settings files changed … send /reload"; a hand edit made before
@@ -48,6 +52,10 @@ under `harness-vVERSION`.
   window on top of the others with the avatar's portrait, what harness is
   doing and the first open item with its answers; the portrait opens the
   desk. Off, it costs nothing: its web view is let go.
+- A Deep research switch at the chat's head: `/deep on` or `/deep off` for
+  the conversation open there. `/deep on` in main works before an owner is
+  paired too (it said "Not switched" on the desk alone); main takes it at
+  pairing.
 
 ### Clouds
 

@@ -199,8 +199,11 @@ body[data-state="urgent"] .glow { opacity: 1; }
 .br.tr { right: -1px; top: -1px; border-right-width: 2px; border-top-width: 2px; }
 .br.bl { left: -1px; bottom: -1px; border-left-width: 2px; border-bottom-width: 2px; }
 .br.bk { right: -1px; bottom: -1px; border-right-width: 2px; border-bottom-width: 2px; }
-@keyframes sweep { 0% { top: 0; } 100% { top: 100%; } }
-.sweep { position: absolute; left: 0; right: 0; height: 2px; background: rgba(34, 229, 255, 0.35); box-shadow: 0 0 12px rgba(34, 229, 255, 0.6); animation: sweep 4.5s linear infinite; display: none; pointer-events: none; }
+/* the line moves by transform, which the compositor draws: no layout or
+   paint per frame (it was its top, laid out again sixty times a second) */
+@keyframes sweep { 0% { transform: translateY(0); } 100% { transform: translateY(100%); } }
+.sweep { position: absolute; inset: 0; animation: sweep 4.5s linear infinite; display: none; pointer-events: none; will-change: transform; }
+.sweep::before { content: ""; position: absolute; left: 0; right: 0; top: -2px; height: 2px; background: rgba(34, 229, 255, 0.35); box-shadow: 0 0 12px rgba(34, 229, 255, 0.6); }
 body[data-state="working"] .sweep { display: block; }
 @keyframes blink { 50% { opacity: 0.35; } }
 
@@ -208,8 +211,11 @@ body[data-state="working"] .sweep { display: block; }
 .empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: 28px; pointer-events: none; }
 .empty-stage .btn { flex: none; pointer-events: auto; border-color: var(--cyan); }
 .empty-stage .btn:hover { background: var(--hover); }
-.bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s ease-in-out infinite; }
+.bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
 .bust * { vector-effect: non-scaling-stroke; }
+/* a 0.6 % breath in steps: about four a second, each well under a pixel,
+   so the page isn't drawn again sixty times a second while nothing happens
+   (an open, resting desk took 13 % of a core for it; docs/benchmarks.md) */
 @keyframes breathe { 50% { transform: scale(1.006); } }
 
 .avatar-note { position: absolute; left: 20px; top: 18px; max-width: min(420px, calc(100% - 200px)); margin: 0; font-size: 13px; line-height: 1.4; color: var(--bad); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); overflow-wrap: anywhere; }
@@ -235,6 +241,14 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .chat-head { display: flex; align-items: baseline; gap: 12px; max-width: 900px; width: 100%; margin: 0 auto; }
 .chat-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); }
 .chat-head .note { font-size: 13px; color: var(--soft); }
+/* deep research in this conversation: a switch at the head's right */
+.chat-head .switch { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.04em; }
+.chat-head .switch:hover { color: var(--text); }
+.switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--line-hi); background: var(--panel-2); }
+.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); transition: transform 0.15s ease; }
+.switch[aria-checked="true"] { color: var(--text); }
+.switch[aria-checked="true"] .track { border-color: var(--cyan); }
+.switch[aria-checked="true"] .track::after { transform: translateX(14px); background: var(--cyan); }
 .log { list-style: none; margin: 0 auto; padding: 0 4px 0 0; max-width: 900px; width: 100%; max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
 .msg .text.cut-s { clip-path: none; }
@@ -462,4 +476,5 @@ label.block { display: block; margin: 14px 0 6px; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
   :root.theme-shift, :root.theme-shift * { transition: none !important; }
   .bust { animation: none; }
+  .switch .track::after { transition: none; }
 }

@@ -2602,12 +2602,13 @@ pub const Core = struct {
         while (it.next()) |line| {
             if (std.mem.eql(u8, line, "private on")) c.switches.private.store(true, .release);
             if (std.mem.eql(u8, line, "dryrun on")) c.switches.dry_run.store(true, .release);
+            if (std.mem.eql(u8, line, "deep on")) c.switches.deep.store(true, .release);
         }
     }
 
     fn saveSwitches(c: *Core) void {
         var buf: [96]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "private {s}\ndryrun {s}\n", .{ onOff(c.switches.private.load(.acquire)), onOff(c.switches.dry_run.load(.acquire)) }) catch return;
+        const s = std.fmt.bufPrint(&buf, "private {s}\ndryrun {s}\ndeep {s}\n", .{ onOff(c.switches.private.load(.acquire)), onOff(c.switches.dry_run.load(.acquire)), onOff(c.switches.deep.load(.acquire)) }) catch return;
         Io.Dir.cwd().writeFile(c.io, .{ .sub_path = c.paths.switches, .data = s }) catch {};
     }
 
@@ -2624,7 +2625,17 @@ pub const Core = struct {
     /// `main` was just made: the instance-wide private switch of 0.3 is
     /// its own from now on. Under convs.mutex.
     fn mainTookPrivate(c: *Core, had_main: bool) void {
-        if (had_main or c.convs.find("main") == null or !c.switches.private.load(.acquire)) return;
+        if (had_main) return;
+        const m = c.convs.find("main") orelse return;
+        // and the desk's /deep on from before main was there
+        if (c.switches.deep.load(.acquire)) {
+            m.deep = true;
+            if (c.convs.save()) |_| {
+                c.switches.deep.store(false, .release);
+                c.saveSwitches();
+            } else |_| m.deep = false;
+        }
+        if (!c.switches.private.load(.acquire)) return;
         c.switches.private.store(false, .release);
         c.saveSwitches();
     }
@@ -7020,7 +7031,7 @@ pub const Core = struct {
     fn convDeep(c: *Core, conv: []const u8) bool {
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
-        const e = c.convs.find(conv) orelse return false;
+        const e = c.convs.find(conv) orelse return std.mem.eql(u8, conv, "main") and c.switches.deep.load(.acquire);
         return e.deep;
     }
 
@@ -7034,15 +7045,23 @@ pub const Core = struct {
         {
             c.convs.mutex.lockUncancelable(c.io);
             defer c.convs.mutex.unlock(c.io);
-            const e = c.convs.find(conv) orelse return "Not switched: harness keeps no settings for this conversation yet. /deep QUESTION starts a run here all the same.";
-            const before = e.deep;
-            e.deep = v;
-            c.convs.save() catch |err| {
-                e.deep = before;
-                return std.fmt.allocPrint(a, "Not switched: state/conversations could not be written ({s}).", .{@errorName(err)});
-            };
+            if (c.convs.find(conv)) |e| {
+                const before = e.deep;
+                e.deep = v;
+                c.convs.save() catch |err| {
+                    e.deep = before;
+                    return std.fmt.allocPrint(a, "Not switched: state/conversations could not be written ({s}).", .{@errorName(err)});
+                };
+            } else if (std.mem.eql(u8, conv, "main")) {
+                // no main before an owner is paired (the desk alone): the
+                // instance's switch, main's once it is there
+                c.switches.deep.store(v, .release);
+                c.saveSwitches();
+            } else return "Not switched: harness keeps no settings for this conversation yet. /deep QUESTION starts a run here all the same.";
         }
         try c.log.write(.config, false, .{ .event = "deep", .name = conv, .on = v });
+        // the desk's switch on the conversation shows it
+        c.desk_feed.push("topics", "");
         return if (v) "Deep research is on here. The agent asks you before each run; /deep QUESTION starts one now." else "Deep research is off here.";
     }
 
@@ -22583,7 +22602,7 @@ pub const Core = struct {
         // card says what waits or comes next; a dot for news since the
         // owner last opened it here
         const cards = Topics.carded(c, a) catch &.{};
-        const Conv = struct { name: []const u8, title: []const u8, topic: bool, private: bool, subject: []const u8 = "" };
+        const Conv = struct { name: []const u8, title: []const u8, topic: bool, private: bool, subject: []const u8 = "", deep: bool = false };
         var convs: std.ArrayList(Conv) = .empty;
         {
             c.convs.mutex.lockUncancelable(c.io);
@@ -22593,10 +22612,10 @@ pub const Core = struct {
             for (c.convs.items.items) |e| {
                 if (e.audience != .own) continue;
                 if ((e.channel == .terminal) != in_chat and !std.mem.eql(u8, e.name, "main")) continue;
-                const conv: Conv = .{ .name = try a.dupe(u8, e.name), .title = try a.dupe(u8, if (std.mem.eql(u8, e.name, "main")) "Main" else if (e.title.len > 0) e.title else e.name), .topic = e.thread != 0, .private = e.isPrivate(), .subject = try a.dupe(u8, e.subject) };
+                const conv: Conv = .{ .name = try a.dupe(u8, e.name), .title = try a.dupe(u8, if (std.mem.eql(u8, e.name, "main")) "Main" else if (e.title.len > 0) e.title else e.name), .topic = e.thread != 0, .private = e.isPrivate(), .subject = try a.dupe(u8, e.subject), .deep = e.deep };
                 if (std.mem.eql(u8, e.name, "main")) try convs.insert(a, 0, conv) else try convs.append(a, conv);
             }
-            if (convs.items.len == 0 or !std.mem.eql(u8, convs.items[0].name, "main")) try convs.insert(a, 0, .{ .name = "main", .title = "Main", .topic = false, .private = false });
+            if (convs.items.len == 0 or !std.mem.eql(u8, convs.items[0].name, "main")) try convs.insert(a, 0, .{ .name = "main", .title = "Main", .topic = false, .private = false, .deep = c.switches.deep.load(.acquire) });
         }
         try out.appendSlice(a, ",\"conversations\":[");
         var next: []const u8 = "";
@@ -22619,7 +22638,7 @@ pub const Core = struct {
             try util.jsonString(&out, a, c.masks.scrubAlloc(a, line) catch line);
             try out.appendSlice(a, ",\"subject\":");
             try util.jsonString(&out, a, cv.subject);
-            try out.append(a, '}');
+            try out.print(a, ",\"deep\":{s}}}", .{if (cv.deep) "true" else "false"});
         }
         try out.append(a, ']');
         // Lately: the cards' own lines, newest first
@@ -56192,6 +56211,12 @@ test "deep_on_off_is_kept_per_conversation" {
     try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep"));
     try t.expectEqualStrings("Deep research is on here. The agent asks you before each run; /deep QUESTION starts one now.", try f.core.commandIn(a, "main", "/deep on"));
     try t.expectEqualStrings("Deep research is on here.", try f.core.commandIn(a, "main", "/deep"));
+    // the desk's switch reads it from the state, each conversation its own
+    const state = deskCall(&f, .GET, "state", "", "").body;
+    const at_main = std.mem.indexOf(u8, state, "{\"name\":\"main\",").?;
+    try expectHas(state[at_main .. std.mem.indexOfScalarPos(u8, state, at_main, '}').? + 1], ",\"deep\":true}");
+    const at_hs = std.mem.indexOf(u8, state, "{\"name\":\"house-search\",").?;
+    try expectHas(state[at_hs .. std.mem.indexOfScalarPos(u8, state, at_hs, '}').? + 1], ",\"deep\":false}");
     // the topic's own
     try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "house-search", "/deep"));
     // kept in state/conversations, main's line alone, and read back so
@@ -56210,8 +56235,51 @@ test "deep_on_off_is_kept_per_conversation" {
     try t.expectEqualStrings("Deep research is on here. The agent asks you before each run; /deep QUESTION starts one now.", try f.core.commandIn(a, "main", "/deep On"));
     try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep off"));
     try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep"));
+    const off = deskCall(&f, .GET, "state", "", "").body;
+    const off_main = std.mem.indexOf(u8, off, "{\"name\":\"main\",").?;
+    try expectHas(off[off_main .. std.mem.indexOfScalarPos(u8, off, off_main, '}').? + 1], ",\"deep\":false}");
     try expectHas(Core.help_text, "/deep on|off");
     try expectHas(Core.help_text, "/deep QUESTION");
+}
+
+test "deep_on_in_main_on_the_desk_alone_is_kept_and_main_takes_it_when_paired" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // the desk alone: no owner paired, so no main among the conversations
+    {
+        const l = &f.core.convs;
+        l.mutex.lockUncancelable(t.io);
+        defer l.mutex.unlock(t.io);
+        for (l.items.items, 0..) |e, i| if (std.mem.eql(u8, e.name, "main")) {
+            try l.gone.append(l.gpa, l.items.orderedRemove(i));
+            break;
+        };
+        try l.save();
+    }
+    f.core.owner = null;
+    try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep"));
+    try t.expectEqualStrings("Deep research is on here. The agent asks you before each run; /deep QUESTION starts one now.", try f.core.commandIn(a, "main", "/deep on"));
+    try t.expectEqualStrings("Deep research is on here.", try f.core.commandIn(a, "main", "/deep"));
+    try expectHas(f.core.readOr(a, f.core.paths.switches), "deep on\n");
+    const state = deskCall(&f, .GET, "state", "", "").body;
+    const at = std.mem.indexOf(u8, state, "{\"name\":\"main\",").?;
+    try expectHas(state[at .. std.mem.indexOfScalarPos(u8, state, at, '}').? + 1], ",\"deep\":true}");
+    // the agent gets the research tool there
+    try f.e.script(1, model.textReply("on"));
+    f.core.chatTurn("hello");
+    try expectHas(try f.e.request(1), "\"name\":\"research\"");
+    // a topic still has no switch of its own to fall back on
+    try t.expectEqualStrings("Not switched: harness keeps no settings for this conversation yet. /deep QUESTION starts a run here all the same.", try f.core.commandIn(a, "nowhere", "/deep on"));
+    // paired: main is there and takes it; the instance's switch lets go
+    try f.core.setOwner(42);
+    try t.expect(f.core.convs.find("main").?.deep);
+    try t.expect(!f.core.switches.deep.load(.acquire));
+    try expectHas(f.core.readOr(a, f.core.paths.switches), "deep off\n");
+    try t.expectEqualStrings("Deep research is on here.", try f.core.commandIn(a, "main", "/deep"));
+    try t.expectEqualStrings("Deep research is off here.", try f.core.commandIn(a, "main", "/deep off"));
+    try t.expect(!f.core.switches.deep.load(.acquire));
 }
 
 test "deep_question_starts_a_run_unasked" {

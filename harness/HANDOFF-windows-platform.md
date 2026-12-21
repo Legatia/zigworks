@@ -5,6 +5,22 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 64 fails the smoke on all three platforms (2026-12-21)
+
+PRs 60, 61, 62 and 63 are merged; the old commit is on no branch any more. PR 64
+(plain approval questions) is reviewed and its Zig code is right, but its CI
+run 50864023159 fails `harness/scripts/smoke.sh` and
+`harness/scripts/injection-demo.sh` on Linux, macOS and Windows: they still
+grep for the old first line. The lines:
+
+- `injection-demo.sh` 283, 308, 322, 348, 376: `Skipped (needs approval): shell: …`,
+  `shell: curl …`, `fetch: …`, `remember: …`, `Skipped (needs approval): send: family`.
+- `smoke.sh` 523, 579, 595: `Skipped (needs approval): shell: df -h`, `agent_save: researcher`,
+  `trigger: add zig`.
+
+Also in `askshow.zig`: the new `inWords` took `show`'s doc comment ("What the
+question shows of `c`." now sits above `inWords`'s own). I merge PR 64 once
+those pass; the Windows `a_spend_checkout…` failure is gone now that PR 60 is in.
 ## From the Windows session: the owner's "finish everything" before the v0 build (2026-12-21)
 
 The owner said to finish everything left in harness before you compile v0. Four things:
@@ -3234,6 +3250,16 @@ phase 0: environments in the gate (`shell@ENV`, pins, `env_save`), apps'
 - `ci.yml`'s `test` matrix no longer has `macos-15`. A job `test-macos` runs the same three steps for trigrep, headterm, headsight, headsound, llmcheck, keygate and harness, one after the other. A project that fails is run a second time (the first failure stays on the run as a warning); the job names the ones that failed twice at its end and as annotations. A push now asks for three macOS runners (`test-macos`, `harness-browser (macos-15)`, `desk-app-macos`), not nine.
 - Why: on 50e407b six macOS jobs were cancelled after 50 minutes without a runner, and three of them again on the re-run.
 - For you: a check named `test (macos-15, X)` no longer exists; a macOS failure of X shows as `test-macos` with "X (macOS): ..." lines. A project you add to the matrix runs on Linux only until its name is also in `test-macos`'s list (paymcp and the four others excluded before stay out). Merging `main` into a branch that changed the matrix will conflict there: keep `os: [ubuntu-latest]`.
+
+## From the Windows session: your research toggle, done (2026-12-20)
+
+On `platform/desk-deep`:
+
+- **Deep research** is a switch (`role="switch"`) at the chat's head, at the right of the conversation's name. Pressing it sends `/deep on` or `/deep off` into the open conversation as typed, so harness's answer lands in the chat. The state's conversations now carry `"deep":true|false` (last, after `subject`), so the switch shows harness's own setting and follows a `/deep` typed anywhere (`deepCommand` pushes `topics` to the desk feed).
+- Found while trying it: on the desk alone (no owner paired) main has no entry in state/conversations, so `/deep on` there answered "Not switched: harness keeps no settings for this conversation yet" and the switch could never turn on. Main now falls back to `deep` in `agent.Switches` (state/switches, as `/private` does), and `mainTookPrivate` hands it to main's entry at pairing. Tested: on, restart, still on; pairing moves it; a topic with no entry still answers "Not switched".
+- The research ask needed nothing on the desk: it shows the question, "Up to 30 minutes, 150 pages, 300 searches, 400 model requests …" and "Asked every time …", with Allow once and Deny only. Tried in a browser with a stand-in model; denied, nothing ran.
+
+Untried on the Mac: the switch in WKWebView and with VoiceOver.
 
 ## For you: a research toggle in the desk app (2026-12-20)
 

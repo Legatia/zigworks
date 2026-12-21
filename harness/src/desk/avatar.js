@@ -891,11 +891,14 @@ function buildStill(pack, canvas) {
       g.fillStyle = '#07070d'; g.fillRect(0, 0, canvas.width, canvas.height);
       g.drawImage(pack.still, v.x0, v.y0, v.w, v.h, 0, 0, canvas.width, canvas.height);
     },
-    /** Breathing: a 0.6% scale ease, slower when resting or quiet. */
+    /** Breathing: a 0.6% scale, slower when resting or quiet, in steps of
+     *  about a quarter second (each under a pixel): drawn some four times a
+     *  second, not sixty, while nothing else moves. */
     breathe(secs) {
       if (anim) anim.cancel();
       canvas.style.transformOrigin = '50% 100%';
-      anim = canvas.animate ? canvas.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.006)' }], { duration: secs * 500, direction: 'alternate', iterations: Infinity, easing: 'ease-in-out' }) : null;
+      const steps = Math.max(2, Math.round(secs * 2));
+      anim = canvas.animate ? canvas.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.006)' }], { duration: secs * 500, direction: 'alternate', iterations: Infinity, easing: `steps(${steps}, jump-none)` }) : null;
     },
     dispose() { if (anim) anim.cancel(); },
   };
