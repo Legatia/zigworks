@@ -342,3 +342,143 @@ What is still as found:
 - At 10,000 memory items a search takes about 4 ms; `index.txt` is read
   from disk and parsed on every search (src/recall.zig, `itemDocs`).
   Reading the 10,000 item files takes about 100 ms.
+
+## 2026-12-21: Windows, WSL 2 and a Raspberry Pi 4 again, at `d35ac8d`
+
+The same script, nine days and 312 commits later, at commit `d35ac8d`
+(main on 2026-12-21) with no uncommitted changes in any of the three:
+
+- **Windows**: the same 12th Gen Intel Core i7-12700T as above (20
+  logical cores, 32 GB, integrated graphics), Windows 11 (10.0.26300),
+  under Git Bash, built there by the script.
+- **WSL 2** on that machine: Ubuntu 24.04, kernel 6.18, 12 GB given to
+  it, built there by the script from a fresh clone of main.
+- **Raspberry Pi 4 Model B** (Rev 1.5, Cortex-A72 at up to 1.8 GHz, 4
+  cores, 2 GB), Raspberry Pi OS 12 (Debian bookworm, kernel 6.12), its
+  root on a microSD card. It has no Zig: harness, harness-fake and
+  harness-bench were built on the Windows machine with the release's
+  flags for it (`zig build -Dtarget=aarch64-linux-gnu
+  -Doptimize=ReleaseSafe -Dstrip=true`, and `bench-tool` the same) and
+  given to the script on a fresh clone of main. It wasn't throttled
+  (`vcgencmd get_throttled`: 0x0, 43 °C after the run). The script
+  reads no processor name there (ARM's `/proc/cpuinfo` has none), so the
+  JSON's `cpu` is empty.
+
+Desk machines all three, with other programs running. The raw values:
+[benchmarks/windows-x86_64-2026-12-21.json](benchmarks/windows-x86_64-2026-12-21.json),
+[benchmarks/linux-x86_64-wsl2-2026-12-21.json](benchmarks/linux-x86_64-wsl2-2026-12-21.json),
+[benchmarks/linux-aarch64-pi4-2026-12-21.json](benchmarks/linux-aarch64-pi4-2026-12-21.json).
+Medians, the macOS run of 2026-12-12 beside them (another machine, and
+an older commit):
+
+| Measurement | Unit | Windows | WSL 2 | Raspberry Pi 4 | macOS (12-12) |
+|---|---|---:|---:|---:|---:|
+| `binary_size` | bytes | 14999552 | 14014312 | 11960040 | 11127016 |
+| `package_without_mediapipe_tar_gz` | bytes | 7833082 | 7532518 | 7203911 | 6644903 |
+| `version_start_to_exit` | ms | 13.0 | 0.570 | 1.053 | 3.029 |
+| `start_to_ready` | ms | 26.8 | 147.5 | 14.8 | 11.3 |
+| `chat_start_to_exit_stdin_closed` | ms | 46.8 | 149.4 | 20.5 | 26.6 |
+| `rss_idle_after_start` | MiB | – | 10.8 | 8.031 | 9.125 |
+| `turn_text` | ms | 5.928 | 9.104 | 20.3 | 3.899 |
+| `turn_read_file` | ms | 8.625 | 10.1 | 25.1 | 5.357 |
+| `turn_shell` | ms | 51.6 | 16.8 | 38.3 | 21.1 |
+| `turn_text_back_to_back` | ms | 4.213 | 13.5 | 22.7 | 6.496 |
+| `rss_after_50_turns_text` | MiB | – | 14.7 | 11.2 | 14.6 |
+| `peak_rss_50_turns_text` | MiB | 16.6 | 14.3 | 11.5 | 14.8 |
+| `memory_load_1000` | ms | 31.3 | 4.467 | 15.2 | 7.503 |
+| `recall_search_1000` | ms | 0.698 | 0.808 | 3.254 | 0.381 |
+| `memory_load_10000` | ms | 347.7 | 35.0 | 168.2 | 96.0 |
+| `recall_search_10000_index_rebuilt` | ms | 45.6 | 52.8 | 204.9 | 19.7 |
+| `recall_search_10000` | ms | 7.651 | 7.312 | 35.4 | 4.287 |
+| `gate_decision` | us | 12.1 | 1.258 | 6.222 | 1.783 |
+| `log_append` | lines/s | 184242.3 | 185851.7 | 49855.4 | 274538.5 |
+| `log_verify_10000_in_process` | ms | 8.579 | 2.803 | 32.1 | 1.637 |
+| `log_verify_cli_10000` | ms | 16.3 | 3.234 | 34.7 | 4.212 |
+
+The injection demo held in 8 of 8 cases on all three, 28 of 28 checks.
+Every run's full table, with p90, min and max, is in its JSON file.
+
+What these showed:
+
+- **The Raspberry Pi 4 runs harness comfortably.** It starts in about
+  15 ms, answers a text turn in about 20 ms of its own time (the model's
+  time comes on top), peaks at 11.5 MiB after 50 turns, and searches
+  1,000 memory items in about 3 ms and 10,000 in about 35 ms. It was run
+  twice (the first run's binaries sat in a folder with the user's name
+  in its path, so it was run again elsewhere): the two runs' medians are
+  within 3 % of each other on every measurement.
+- **Start under WSL 2 halved** (286 to 148 ms): harness now looks
+  through `PATH`'s folders once at start, on several threads
+  (`34d6425a`; see above). The rest is still Windows's folders on WSL's
+  `PATH`.
+- **Windows is faster almost everywhere on the same machine**: start
+  to ready 69 to 27 ms, a shell turn 95 to 52 ms, a gate decision 29
+  to 12 µs, 1,000 memory items read 104 to 31 ms, log lines appended
+  86,000 to 184,000 a second. Some of it is harness (the start), but
+  `harness version`, which no change of harness's speeds up, went from
+  23 to 13 ms too: the machine was in another state (other programs,
+  the virus scanner, the power plan). Read Windows's change as "no
+  slower", not as a measured gain of harness's.
+- WSL 2's turns were 1 to 3 ms slower than on 12-12 and its search with
+  the index made again 13.6 against 10.4 ms; within what this machine
+  varies by from one day to another.
+- `binary_size` grew about 1 MB on each system: the 312 commits added
+  deep research, cloud connectors, the shopping tools and more.
+
+## The desk app on Windows, 2026-12-21
+
+What the desk app costs while it runs: the app and every WebView2
+process under it (the browser, its GPU process, the page's renderer,
+utilities), and harness's own process beside it.
+`desk-app/scripts/measure-windows.sh` measures it:
+
+    sh scripts/measure-windows.sh --harness PATH --fake PATH --app DIR --seconds 60
+
+It starts harness on a new data folder with the stand-in model, the desk
+app on it, and measures each case for 60 s: the processor time used (as
+a share of one core), the GPU engines' use (the mean of a sample every
+5 s), and private memory at the end. The cases are the desk window
+shown or minimized, resting or with an item open (a question of the
+stand-in's), and with no portrait (the drawn outline a new install
+shows) or with a portrait. The portrait is one the script draws (no
+one's photo), its still and eyes-closed images only: no fitted 3D head.
+
+The run: 2026-12-21, the Windows machine above, WebView2 runtime
+159.0.4402.72. harness and the app built from `d35ac8d` as the release
+builds them (`zig build -Doptimize=ReleaseSafe -Dstrip=true`; the app
+`zig build app -Doptimize=ReleaseSafe -Dstrip=true
+-Dtarget=x86_64-windows-gnu`, as `scripts/package-windows.sh`), measured
+at `dacdda1`, which adds only the measuring scripts. The raw values:
+[benchmarks/desk-windows-x86_64-2026-12-21.json](benchmarks/desk-windows-x86_64-2026-12-21.json).
+
+| Case | Processor (% of one core) | GPU (%) | Private memory (MiB) | harness (% of one core) |
+|---|---:|---:|---:|---:|
+| Window shown, resting, no portrait | 13.10 | 7.64 | 167.8 | 0.28 |
+| Window minimized, resting, no portrait | 0.90 | 0.00 | 167.8 | 0.40 |
+| Window shown, an item open, no portrait | 19.68 | 6.74 | 170.5 | 0.74 |
+| Window minimized, an item open, no portrait | 0.80 | 0.00 | 169.4 | 1.11 |
+| Window shown, resting, a portrait | 17.93 | 6.50 | 170.5 | 0.38 |
+| Window minimized, resting, a portrait | 0.17 | 0.00 | 168.7 | 0.50 |
+| Window shown, an item open, a portrait | 19.56 | 6.46 | 175.6 | 0.67 |
+| Window minimized, an item open, a portrait | 0.21 | 0.00 | 171.1 | 0.75 |
+
+Seven processes in every case.
+
+What it showed:
+
+- **The open desk window costs 13 to 20 % of one core and about 7 % of
+  the GPU, even with nothing happening.** Minimized, the whole app uses
+  0.2 to 0.9 %. The page keeps drawing while it is shown: the outline's
+  slow breathing (a CSS animation), the avatar's own drawing loop with a
+  portrait, and the status card's blinking dot while an item is open.
+  Which of them costs most wasn't measured apart. On this machine it is
+  1 % or less of all 20 cores, but it is the one cost here that matters,
+  and it doesn't go when nothing changes.
+- **Memory is WebView2's**: about 170 MB private over its processes,
+  the same shown or minimized. The app itself is a small part of it.
+- **harness beside it stays under about 1 % of one core**, answering
+  the page's long poll; a little more with an item open.
+
+Not measured: the fitted 3D head (no face photo on this machine), the
+desk apps on macOS and Linux, and a long session. The floating window
+of pull request 61 was measured there, on its branch.
