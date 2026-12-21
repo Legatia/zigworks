@@ -1926,7 +1926,7 @@ test "acp_a_call_the_gate_asks_about_asks_the_editor_and_runs_only_when_allowed"
     // the exact call is shown, as Telegram shows it, without the reply in
     // words there is no way to give here
     const shown = jv.arr(jv.at(ask, &.{ "params", "toolCall", "content" })).?[0];
-    try t.expectEqualStrings("Allow this? [1]\nwrite_file: .notes/a.txt, 3 bytes:\none", jv.str(jv.at(shown, &.{ "content", "text" })).?);
+    try t.expectEqualStrings("Allow this? [1]\nWrite a file (write_file): .notes/a.txt, 3 bytes:\none", jv.str(jv.at(shown, &.{ "content", "text" })).?);
     // the gate offers no Always for a dot path; Allow 24 h is never
     // offered here (Always is below, for a file outside the workspace)
     try t.expectEqualStrings("once=allow_once deny=reject_once ", try optionsOf(f.a(), ask));

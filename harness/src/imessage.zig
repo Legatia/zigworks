@@ -1265,8 +1265,8 @@ test "imessage_a_bare_number_or_a_number_with_a_code_is_an_answer" {
     try t.expectEqualStrings("K7Q", &parseAnswer("K7Q 2").?.code.?);
     for ([_][]const u8{ "", "0", "two", "2 please", "2 K7", "2 K7Q now", "100", "2.", "K7Q" }) |m|
         try t.expectEqual(null, parseAnswer(m));
-    const q = try questionText(a, "shell: echo hi\n", &.{ "Allow once", "Allow 24 h", "Deny" }, "K7Q");
-    try t.expectEqualStrings("shell: echo hi\n\n1 Allow once  2 Allow 24 h  3 Deny\nReply with a number (code K7Q).", q);
+    const q = try questionText(a, "Run a command (shell): echo hi\n", &.{ "Allow once", "Allow 24 h", "Deny" }, "K7Q");
+    try t.expectEqualStrings("Run a command (shell): echo hi\n\n1 Allow once  2 Allow 24 h  3 Deny\nReply with a number (code K7Q).", q);
     const many = try questionText(a, "Waiting:", &.{ "a", "b", "c", "d", "e" }, "ABC");
     try t.expect(std.mem.indexOf(u8, many, "1 a\n2 b\n3 c\n4 d\n5 e\n") != null);
 }

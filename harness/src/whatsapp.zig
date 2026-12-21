@@ -1629,9 +1629,9 @@ test "whatsapp_a_button_answers_only_its_own_question" {
     try f.e.script(3, model.textReply("ran the first"));
     try f.e.script(4, model.textReply("did not run the second"));
     try f.text(owner_a, "run one");
-    try f.waitOut("shell: echo wa-one");
+    try f.waitOut("Run a command (shell): echo wa-one");
     try f.text(owner_b, "run two");
-    try f.waitOut("shell: echo wa-two");
+    try f.waitOut("Run a command (shell): echo wa-two");
     const q1 = try f.question(owner_a, "echo wa-one");
     const q2 = try f.question(owner_b, "echo wa-two");
     try t.expect(q1.ids.len >= 2 and q1.ids.len <= max_buttons);

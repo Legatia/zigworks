@@ -386,7 +386,7 @@ reply "$(call_reply tu_s1 fake__sleep '{"ms":1}')"
 reply "$(call_reply tu_s2 fake__sleep '{"ms":2}')"
 reply "$(text_reply 'slept once')"
 say "sleep twice"
-check "an MCP tool with no rule asks" 'wait_asked 2 && last_question | grep -qF "fake__sleep: fake/sleep" && [ -n "$(button day)" ]'
+check "an MCP tool with no rule asks" 'wait_asked 2 && last_question | grep -qF "Use a connected service (fake__sleep): fake/sleep" && [ -n "$(button day)" ]'
 press once
 wait_asked 3
 press deny
@@ -520,7 +520,7 @@ reply "$(tool_reply tu_t1 'df -h')"
 reply "$(text_reply 'NOTHING')"
 before=$(asked)
 say "/task add disk | every 5m | Check the disk."
-check "a scheduled run skips what needs asking and says so, even answering NOTHING" 'wait_for "$OUT" "[disk] Skipped (needs approval): shell: df -h (item " 30 && result $mn tu_t1 "refused by the gate: no one to ask in a scheduled run" && [ "$(asked)" = $((before + 1)) ] && last_question | grep -qF "could not make this call without you:" && last_question | grep -qF "\"disable_notification\":true" && ! grep -qF "[disk] NOTHING" "$OUT"'
+check "a scheduled run skips what needs asking and says so, even answering NOTHING" 'wait_for "$OUT" "[disk] Skipped (needs approval): Run a command (shell): df -h (item " 30 && result $mn tu_t1 "refused by the gate: no one to ask in a scheduled run" && [ "$(asked)" = $((before + 1)) ] && last_question | grep -qF "could not make this call without you:" && last_question | grep -qF "\"disable_notification\":true" && ! grep -qF "[disk] NOTHING" "$OUT"'
 press allow
 check "Allow for this task writes a grant for that task alone" 'wait_for "$HARNESS_HOME/state/grants" "schedule:disk" 5 && grep -F "schedule:disk" "$HARNESS_HOME/state/grants" | grep -qF "df *"'
 
@@ -576,7 +576,7 @@ before=$(asked)
 reply "$(call_reply tu_as agent_save '{"name":"researcher","text":"---\nname: researcher\ndescription: Research across several sources; answers with links.\nmodel: claude-haiku\ntools: search, fetch, recall, agent_save\nmemory: pinned\n---\nResearch one question at a time. Cite dates.\n"}')"
 reply "$(text_reply 'Saved my definition.')"
 say "always cite dates"
-check "agent_save asks with the whole file and no Allow 24 h" 'wait_asked $((before + 1)) && last_question | grep -qF "agent_save: researcher" && last_question | grep -qF "Cite dates." && [ -z "$(button day)" ]'
+check "agent_save asks with the whole file and no Allow 24 h" 'wait_asked $((before + 1)) && last_question | grep -qF "(agent_save): researcher" && last_question | grep -qF "Cite dates." && [ -z "$(button day)" ]'
 press once
 check "an allowed change is written, marked, and its old file kept" 'wait_for "$OUT" "Saved my definition." && grep -qF "saved: agent:researcher " "$HARNESS_HOME/agents/researcher.md" && [ -n "$(ls "$HARNESS_HOME/state/agents/researcher/versions/")" ]'
 say "/new"
@@ -592,7 +592,7 @@ before=$(asked)
 reply "$(call_reply tu_tg trigger '{"action":"add","text":"[zig]\nsearch = zig release\nsay = {title}\n"}')"
 reply "$(text_reply 'Trigger added.')"
 say "watch zig releases"
-check "the agent's trigger add is asked with harness's reading and no Allow 24 h" 'wait_asked $((before + 1)) && last_question | grep -qF "trigger: add zig" && last_question | grep -qF "Searches for" && [ -z "$(button day)" ]'
+check "the agent's trigger add is asked with harness's reading and no Allow 24 h" 'wait_asked $((before + 1)) && last_question | grep -qF "Change a trigger (trigger): add zig" && last_question | grep -qF "Searches for" && [ -z "$(button day)" ]'
 press once
 wait_for "$OUT" "Trigger added."
 say "/triggers"

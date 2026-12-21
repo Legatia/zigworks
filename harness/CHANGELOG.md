@@ -20,6 +20,17 @@ under `harness-vVERSION`.
   kept is written. `[research]` holds the limits. Not yet run against
   a real search engine or model (docs/research.md).
 
+### Approval questions in plain words
+
+- A question's first line says what the call does, the tool's own name
+  after it: "Run a command (shell): git log -3", "Open a web page (fetch):
+  …", "Spend or move money (…)". The exact command, address or arguments
+  stay as they were.
+- "It only reads the page (GET): nothing is sent but the address." for
+  "Method: GET, no body."; "Allow 24 h also allows, for 24 hours: …" for
+  "Allow 24 h grants: …"; "Always allows it from now on, adding this rule:
+  …" for "Always adds to rules: …".
+
 ### The desk
 
 - An open, resting desk window takes about 3 % of one core and 0.5 % of
