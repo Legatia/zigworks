@@ -22,6 +22,10 @@ under `harness-vVERSION`.
 
 ### The desk
 
+- An open, resting desk window takes about 3 % of one core and 0.5 % of
+  the GPU, from 13 to 20 % and 7 %: the outline's and the portrait's
+  breath step about four times a second, and the working state's scan
+  line moves by transform (docs/benchmarks.md).
 - Stop beside Send while anything runs (what `/stop` does).
 - Switching the theme or the avatar's size no longer makes harness say
   "The settings files changed … send /reload"; a hand edit made before
