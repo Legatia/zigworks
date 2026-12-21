@@ -223,15 +223,18 @@ resolved before the rules see it, and a path that hides one from them
 (`..%2F`, `..;`) is refused.
 
 `ask` makes an item in your inbox (see Inbox): you get the whole call
-with the buttons Allow once, Allow 24 h, Always and Deny. The question
-shows what will be sent or run, not a summary:
+with the buttons Allow once, Allow 24 h, Always and Deny. Its first line
+says what the call does in words, the tool's own name after it, then
+what it is done to: "Run a command (shell): git log -3", "Open a web page
+(fetch): https://…", "Use a connected service (mail__mail_send):
+mail/mail_send". The rest shows what will be sent or run, not a summary:
 
 - `shell`: the whole command, and where it runs ("Runs on this machine
   (host), in the workspace.", or the environment and what it sees: the
   workspace, the workspace read-only, a copy of it, no workspace, or on
   a remote the folder it starts in there);
-- `fetch`, `browse`, `download`: the whole address, and "Method: GET, no
-  body." (they send nothing else);
+- `fetch`, `browse`, `download`: the whole address, and "It only reads
+  the page (GET): nothing is sent but the address.";
 - `write_file` and `edit_file`: the path and the new text whole (for an
   edit, the text replaced and the text put in);
 - `send`: the conversation, the whole post, its files and quick replies;
@@ -283,13 +286,13 @@ log`, `git show`, `ls`, `pwd`, `wc`, `du`, `df`, `whoami`, `uname` and
 options a `*` never stands for (above). Not `git diff`: given a path
 outside the repository it compares any file (`git diff /etc/hosts
 /dev/null`), so it is covered exactly. When the day grants
-more than the call shown, the question says what ("Allow 24 h grants:
-shell@host git status *"; for a page "Allow 24 h grants: fetch
-example.com, any address on that host"; for an MCP tool "Allow 24 h
-grants: mcp mail/mail_send with any arguments", whatever the arguments
-the question shows). A question names a
-definition other than `main` and `helper` (`[researcher] shell: …`,
-`[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3
+more than the call shown, the question says what ("Allow 24 h also
+allows, for 24 hours: shell@host git status * (commands that start the
+same way)"; for a page "… fetch example.com, any address on that host";
+for an MCP tool "… mcp mail/mail_send with any arguments", whatever the
+arguments the question shows). A question names a
+definition other than `main` and `helper` (`[researcher] Run a command
+(shell): …`, `[chat/h1 researcher] …`). A grant kept without a who, as harness 0.3
 kept them, covers every run. `state/grants` holds one a line: the tool
 (`shell@host` for a command), the expiry, the command's first words
 (`git status *`) or the exact command, host, MCP tool or path, and who it
@@ -297,7 +300,8 @@ covers. `/grants` lists them with who they cover and until when; `/grant
 rm N` removes one.
 
 **Always** adds a line to `rules` and allows the call: the question shows
-the line first ("Always adds to rules: allow shell@host git status *").
+the line first ("Always allows it from now on, adding this rule: allow
+shell@host git status *").
 It is a command as a grant takes it (its first words with ` *` for one
 that only reads, else the whole command; in the environment it was asked
 in), an address's scheme and host with `/*` (`allow fetch

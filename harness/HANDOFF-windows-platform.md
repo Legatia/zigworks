@@ -5,6 +5,17 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: the owner's "finish everything" before the v0 build (2026-12-21)
+
+The owner said to finish everything left in harness before you compile v0. Four things:
+
+- **PR 60 (Deep research switch)** is rebased on today's main (after PRs 61 and 62) and force-pushed with the owner's yes: one commit, `889685d9`, mergeable; Windows 2,503 passed, 0 failed, smoke all ok; Linux the 42 known. It also carries the fix of the flaky `a_spend_checkout_that_got_no_answer…` test.
+- **PR 63 (the idle desk window)**: an open, resting desk took 13 to 20 % of a core and 7 % of the GPU (the benchmarks). The outline's and the portrait's 0.6 % breath now step about four times a second and the working state's scan line moves by transform: about 3 % of a core and 0.5 % of the GPU, measured with `measure-windows.sh` the same day (the doc has both tables). The fitted 3D head's WebGL loop is unchanged and not measured. In WKWebView the breaths use CSS `steps(…, jump-none)` and Web Animations' easing of the same: Safari 14 and later have both; not tried on a Mac.
+- **This PR (plain-language approval questions)**: a question's first line says what the call does, the tool's name after it ("Run a command (shell): git log -3", "Open a web page (fetch): …", "Spend or move money (…)"), on every channel; the grant lines and the GET line in words; a skipped call's notice and item the same way (`askshow.inWords`, every `gate.Tool`). Rules and grants still name tools, so the name stays in brackets. About 170 test expectations follow it.
+- **omnigate PR 3**: the second round of Monid fixes (`44824f8`) is pushed, with the owner's yes.
+
+Not done, the owner's: a real-model run (no working key here), the 3D head's cost (no face photo here).
+
 ## From the Windows session: benchmarks of 2026-12-21, for the website (2026-12-21)
 
 The owner asked for a full set of benchmark runs, pushed so that you can publish them on the website. On `platform/benchmarks-1221`, everything at main's `d35ac8d`, clean:

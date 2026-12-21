@@ -774,8 +774,8 @@ test "an_items_message_shows_no_reply_hint_on_the_desk" {
     defer arena.deinit();
     const a = arena.allocator();
     var out: std.ArrayList(u8) = .empty;
-    try msgJson(&out, a, .{ .id = 3, .from = .harness, .text = "Allow this? [1]\nshell: ls\n(Reply with text to deny it and say why.)\nAllowed once, 18:51", .at = 1, .item = 1 });
-    try t.expectEqualStrings("{\"id\":3,\"from\":\"harness\",\"text\":\"Allow this? [1]\\nshell: ls\\nAllowed once, 18:51\",\"at\":1,\"item\":1,\"say\":\"Allow this? [1]\\nshell: ls\\nAllowed once, 18:51\"}", out.items);
+    try msgJson(&out, a, .{ .id = 3, .from = .harness, .text = "Allow this? [1]\nRun a command (shell): ls\n(Reply with text to deny it and say why.)\nAllowed once, 18:51", .at = 1, .item = 1 });
+    try t.expectEqualStrings("{\"id\":3,\"from\":\"harness\",\"text\":\"Allow this? [1]\\nRun a command (shell): ls\\nAllowed once, 18:51\",\"at\":1,\"item\":1,\"say\":\"Allow this? [1]\\nRun a command (shell): ls\\nAllowed once, 18:51\"}", out.items);
     // the last line, or the only one
     try t.expectEqualStrings("Question [2]\nWhich?", try withoutHint(a, "Question [2]\nWhich?\n(Reply with text to answer.)"));
     try t.expectEqualStrings("", try withoutHint(a, "(Reply with text to answer.)"));

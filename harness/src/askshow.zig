@@ -51,6 +51,50 @@ pub const Shown = struct {
 };
 
 /// What the question shows of `c`.
+/// What a call of `tool` does, in words for whoever answers: the head of
+/// its question, before the tool's own name ("Run a command (shell): …").
+pub fn inWords(tool: gate.Tool) []const u8 {
+    return switch (tool) {
+        .shell => "Run a command",
+        .read_file => "Read a file",
+        .write_file => "Write a file",
+        .fetch => "Open a web page",
+        .search => "Search the web",
+        .recall => "Look in its memory",
+        .remember => "Remember something",
+        .history => "Search past conversations",
+        .browse => "Open a web page in a browser",
+        .delegate => "Hand work to helpers",
+        .skill => "Use a skill",
+        .skill_save => "Save a skill",
+        .mcp => "Use a connected service",
+        .money => "Spend or move money",
+        .web => "Use a site in the browser",
+        .login => "Use a saved login",
+        .send => "Send a message",
+        .ask_owner => "Ask you",
+        .mail => "Read a mailbox",
+        .trigger => "Change a trigger",
+        .workflow => "Change or run a workflow",
+        .agent_save => "Change an agent's definition",
+        .app_read => "Read an app's data",
+        .app_draft => "Copy an app to change it",
+        .app_save => "Install an app",
+        .env_save => "Save an environment",
+        .tool_save => "Save a tool it wrote",
+        .own => "Run a tool it wrote",
+        .snapshot => "Take a snapshot of a folder",
+        .download => "Download a file",
+        .people => "Look up or note people",
+        .job => "Manage a job it handed out",
+        .household => "Change the household's lists",
+        .reminder => "Set a reminder",
+        .case => "Work on a case",
+        .goal => "Change a goal",
+        .research => "Start a deep research run",
+    };
+}
+
 pub fn show(a: Allocator, c: Call) !Shown {
     // a carriage return is shown even where a line break follows it
     const subject = try crShown(a, c.subject);
@@ -68,7 +112,7 @@ pub fn show(a: Allocator, c: Call) !Shown {
             return .{ .subject = subject, .lines = try std.fmt.allocPrint(a, "\nRuns in {s}, not on this machine{s}.", .{ c.env, in }) };
         },
         // these tools send nothing but the address
-        .fetch, .browse, .download => return .{ .subject = subject, .lines = "\nMethod: GET, no body." },
+        .fetch, .browse, .download => return .{ .subject = subject, .lines = "\nIt only reads the page (GET): nothing is sent but the address." },
         .mcp, .money => return try mcpShown(a, c.subject) orelse .{ .subject = subject },
         else => return .{ .subject = subject },
     }
@@ -328,7 +372,7 @@ test "a_command_says_where_it_runs_and_an_address_what_is_sent" {
     try t.expectEqualStrings("\nRuns in box, not on this machine, in the workspace.", (try show(a, .{ .tool = .shell, .subject = "make", .env = "box", .env_note = "sandbox; workspace rw, no network" })).lines);
     const f = try show(a, .{ .tool = .fetch, .subject = "https://example.com/a?b=c" });
     try t.expectEqualStrings("https://example.com/a?b=c", f.subject);
-    try t.expectEqualStrings("\nMethod: GET, no body.", f.lines);
+    try t.expectEqualStrings("\nIt only reads the page (GET): nothing is sent but the address.", f.lines);
     // others as they were
     const w = try show(a, .{ .tool = .write_file, .subject = "notes/a.md" });
     try t.expectEqualStrings("notes/a.md", w.subject);
