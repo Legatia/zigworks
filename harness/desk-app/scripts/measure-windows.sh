@@ -83,9 +83,11 @@ URL="http://127.0.0.1:$(sed -n 's/^port //p' "$work/fake.out" | tr -d '\r')"
 printf 'og-measure-stand-in-key-1\n' | "$H" --home "$HW" secret add omnigate --stdin >/dev/null 2>&1
 $PSH -Do portrait -Dir "$(w "$home/avatars/measure-portrait")" >/dev/null
 "$H" --home "$HW" run >"$work/harness.out" 2>&1 &
-HPID=$(cat /proc/$!/winpid)
 i=0
 until [ -s "$home/state/desk.json" ]; do i=$((i + 1)); [ $i -lt 100 ] || { say "harness did not start"; exit 1; }; sleep 0.2; done
+# harness's Windows process: the one running on this data folder
+HPID=$(powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter \"Name='harness.exe'\" | Where-Object { \$_.CommandLine -like '*$(w "$home")*' -and \$_.CommandLine -like '* run*' } | Select-Object -First 1).ProcessId" | tr -d '\r')
+[ -n "$HPID" ] || { say "harness's process wasn't found"; exit 1; }
 port=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$home/state/desk.json" | head -n 1)
 BASE="http://127.0.0.1:$port"
 
@@ -100,8 +102,10 @@ post() { api -X POST -H 'content-type: application/json' --data "$2" "$BASE/desk
 
 # ---- the app ----
 "$APP/harness-desk.exe" --home "$HW" >"$work/app.out" 2>&1 &
-APID=$(cat /proc/$!/winpid)
 sleep 15
+# (by its path: the process Git Bash started isn't always the app's own)
+APID=$(powershell -NoProfile -Command "(Get-Process harness-desk -ErrorAction SilentlyContinue | Where-Object { \$_.Path -eq '$(w "$APP")\harness-desk.exe' } | Select-Object -First 1).Id" | tr -d '\r')
+[ -n "$APID" ] || { say "the desk app did not start"; exit 1; }
 
 # ---- the cases ----
 ASK='{"content":[{"type":"tool_use","id":"q","name":"ask_owner","input":{"question":"Pay the electricity bill of 184.20 PLN on Friday?","choices":["Yes, Friday","Not yet"]}}],"stop_reason":"tool_use"}'
@@ -135,7 +139,7 @@ measure_case() { # AVATAR WINDOW STATE
 		sleep 5
 	fi
 	if [ "$3" = needs ]; then open_item; else answer_all; fi
-	$PSH -Do window -AppPid "$APID" -Show "$2" >/dev/null
+	$PSH -Do window -AppPid "$APID" -Show "$2" >/dev/null || { say "the desk window wasn't found"; exit 1; }
 	sleep 5
 	say "$1, window $2, $3 ($secs s)"
 	line=$($PSH -Do sample -AppPid "$APID" -HarnessPid "$HPID" -Seconds "$secs" | tr -d '\r')
