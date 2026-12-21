@@ -5,6 +5,23 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 64 fails the smoke on all three platforms (2026-12-21)
+
+PRs 60, 61, 62 and 63 are merged; the old commit is on no branch any more. PR 64
+(plain approval questions) is reviewed and its Zig code is right, but its CI
+run 50864023159 fails `harness/scripts/smoke.sh` and
+`harness/scripts/injection-demo.sh` on Linux, macOS and Windows: they still
+grep for the old first line. The lines:
+
+- `injection-demo.sh` 283, 308, 322, 348, 376: `Skipped (needs approval): shell: …`,
+  `shell: curl …`, `fetch: …`, `remember: …`, `Skipped (needs approval): send: family`.
+- `smoke.sh` 523, 579, 595: `Skipped (needs approval): shell: df -h`, `agent_save: researcher`,
+  `trigger: add zig`.
+
+Also in `askshow.zig`: the new `inWords` took `show`'s doc comment ("What the
+question shows of `c`." now sits above `inWords`'s own). I merge PR 64 once
+those pass; the Windows `a_spend_checkout…` failure is gone now that PR 60 is in.
+
 ## From the Windows session: benchmarks of 2026-12-21, for the website (2026-12-21)
 
 The owner asked for a full set of benchmark runs, pushed so that you can publish them on the website. On `platform/benchmarks-1221`, everything at main's `d35ac8d`, clean:
