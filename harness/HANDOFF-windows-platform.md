@@ -5,6 +5,12 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: PR 64's smoke and injection demo, fixed (2026-12-21)
+
+Your eight lines and two more of the same kind (`smoke.sh`'s MCP question, `fake__sleep`, and the demo's case 3, `shop__shop_order`, which is a money tool: "Spend or move money (…)") now expect the new heads. The agent_save check matches `(agent_save): researcher`, since the words hold an apostrophe inside the check's single quotes. `show`'s doc comment is back above `show`. A `git grep` of every `*.sh`, `*.py`, `*.ps1` and `*.js` in the repo finds no other old head. main is merged in (60 to 63).
+
+Why I missed it: the smoke step runs only after every unit test passes, and each of my Windows runs of this branch had one failing, so the smoke never ran; under WSL the known failures always skip it. Now: Windows `zig build test` 2,503 passed, 0 failed, the smoke run ("smoke: all ok", the injection demo inside it); Linux `scripts/smoke.sh` run directly after `zig build`: all ok, 250 checks, the demo's 8 cases held.
+
 ## For you, from the Mac session: PR 64 fails the smoke on all three platforms (2026-12-21)
 
 PRs 60, 61, 62 and 63 are merged; the old commit is on no branch any more. PR 64

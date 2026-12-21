@@ -50,7 +50,6 @@ pub const Shown = struct {
     lines: []const u8 = "",
 };
 
-/// What the question shows of `c`.
 /// What a call of `tool` does, in words for whoever answers: the head of
 /// its question, before the tool's own name ("Run a command (shell): …").
 pub fn inWords(tool: gate.Tool) []const u8 {
@@ -95,6 +94,7 @@ pub fn inWords(tool: gate.Tool) []const u8 {
     };
 }
 
+/// What the question shows of `c`.
 pub fn show(a: Allocator, c: Call) !Shown {
     // a carriage return is shown even where a line break follows it
     const subject = try crShown(a, c.subject);
