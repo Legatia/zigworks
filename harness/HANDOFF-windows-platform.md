@@ -4,7 +4,7 @@ From the Mac session, 2026-11-22. The owner asked to spec the gaps between
 harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
-
+
 ## From the Windows session: benchmarks of 2026-12-21, for the website (2026-12-21)
 
 The owner asked for a full set of benchmark runs, pushed so that you can publish them on the website. On `platform/benchmarks-1221`, everything at main's `d35ac8d`, clean:
