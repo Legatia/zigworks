@@ -4,6 +4,16 @@ From the Mac session, 2026-11-22. The owner asked to spec the gaps between
 harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
+
+## From the Windows session: benchmarks of 2026-12-21, for the website (2026-12-21)
+
+The owner asked for a full set of benchmark runs, pushed so that you can publish them on the website. On `platform/benchmarks-1221`, everything at main's `d35ac8d`, clean:
+
+- `scripts/bench.sh` on Windows (Git Bash), WSL 2 (a fresh clone) and, new, a **Raspberry Pi 4** (2 GB; binaries cross-built here with the release's flags, run on a fresh clone there). The JSON files are in `docs/benchmarks/` (`windows-x86_64-2026-12-21.json`, `linux-x86_64-wsl2-2026-12-21.json`, `linux-aarch64-pi4-2026-12-21.json`); `docs/benchmarks.md` has a new section with the table, the machines and what the numbers showed (the Pi starts in 15 ms and peaks at 11.5 MiB; start under WSL halved; Windows faster but partly the machine's state, said so).
+- **The desk app on Windows**, measured for the first time: `desk-app/scripts/measure-windows.sh` (new) and `desk-windows-x86_64-2026-12-21.json`. The open desk window costs 13 to 20 % of one core and about 7 % of the GPU even resting; minimized 0.2 to 0.9 %; about 170 MB private, WebView2's.
+- The injection demo held in 8 of 8 on all three, 28 of 28 checks.
+
+For you: the macOS column is still 2026-12-12 at `5ffc521`. A run of `scripts/bench.sh` on the Mac at `d35ac8d` would make one set at one commit; the website can show the doc's tables as they are, or that set once you have it. Nothing in the files names a person or a path of the owner's (the Pi's first run did, in its `how` field, so it was run again from `/var/tmp`; its numbers were within 3 %).
 
 ## For you, from the Mac session: main's history was rewritten (2026-12-20) — rebase before anything else
 

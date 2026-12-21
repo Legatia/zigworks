@@ -1,0 +1,17 @@
+{
+  "format": "desk-measure 1",
+  "date_utc": "2026-12-21T10:54:36Z",
+  "machine": {"os_name": "Microsoft Windows [Version 10.0.26300.10251]", "cpu": "12th Gen Intel(R) Core(TM) i7-12700T", "gpu": "Intel(R) UHD Graphics 770", "cores": "20", "memory_bytes": "34013253632", "webview2_runtime": "159.0.4402.72"},
+  "build": {"harness_version": "harness 0.5.0", "git_commit": "dacdda168eca86555a896b971378b32eba4a6309", "git_dirty": false, "harness": "given", "app": "given"},
+  "method": {"seconds_each": 60, "processor": "CPU time of the app and every process under it (WebView2: browser, GPU, renderers, utilities) over the span, as a share of one core", "gpu": "the GPU engines' use by those processes, the mean of a sample every 5 s", "memory": "private bytes and working set summed at the end", "model": "harness-fake on 127.0.0.1"},
+  "results": [
+    {"avatar": "butler", "window": "show", "state": "resting", "what": "the desk window shown, resting, with no portrait (the drawn outline)", "processes": 7, "cpu_core_pct": 13.10, "gpu_pct": 7.64, "private_mib": 167.8, "working_mib": 391.3, "harness_cpu_core_pct": 0.28, "seconds": 82.7},
+    {"avatar": "butler", "window": "min", "state": "resting", "what": "the desk window minimized, resting, with no portrait (the drawn outline)", "processes": 7, "cpu_core_pct": 0.90, "gpu_pct": 0.00, "private_mib": 167.8, "working_mib": 394.6, "harness_cpu_core_pct": 0.40, "seconds": 81.7},
+    {"avatar": "butler", "window": "show", "state": "needs", "what": "the desk window shown, an item open (needs you), with no portrait (the drawn outline)", "processes": 7, "cpu_core_pct": 19.68, "gpu_pct": 6.74, "private_mib": 170.5, "working_mib": 398.4, "harness_cpu_core_pct": 0.74, "seconds": 82.3},
+    {"avatar": "butler", "window": "min", "state": "needs", "what": "the desk window minimized, an item open (needs you), with no portrait (the drawn outline)", "processes": 7, "cpu_core_pct": 0.80, "gpu_pct": 0.00, "private_mib": 169.4, "working_mib": 399.5, "harness_cpu_core_pct": 1.11, "seconds": 81.6},
+    {"avatar": "measure-portrait", "window": "show", "state": "resting", "what": "the desk window shown, resting, with a drawn portrait (still and eyes-closed photos, no 3D head)", "processes": 7, "cpu_core_pct": 17.93, "gpu_pct": 6.50, "private_mib": 170.5, "working_mib": 401.6, "harness_cpu_core_pct": 0.38, "seconds": 82.2},
+    {"avatar": "measure-portrait", "window": "min", "state": "resting", "what": "the desk window minimized, resting, with a drawn portrait (still and eyes-closed photos, no 3D head)", "processes": 7, "cpu_core_pct": 0.17, "gpu_pct": 0.00, "private_mib": 168.7, "working_mib": 399.9, "harness_cpu_core_pct": 0.50, "seconds": 81.2},
+    {"avatar": "measure-portrait", "window": "show", "state": "needs", "what": "the desk window shown, an item open (needs you), with a drawn portrait (still and eyes-closed photos, no 3D head)", "processes": 7, "cpu_core_pct": 19.56, "gpu_pct": 6.46, "private_mib": 175.6, "working_mib": 408.4, "harness_cpu_core_pct": 0.67, "seconds": 81.6},
+    {"avatar": "measure-portrait", "window": "min", "state": "needs", "what": "the desk window minimized, an item open (needs you), with a drawn portrait (still and eyes-closed photos, no 3D head)", "processes": 7, "cpu_core_pct": 0.21, "gpu_pct": 0.00, "private_mib": 171.1, "working_mib": 404.4, "harness_cpu_core_pct": 0.75, "seconds": 81.3}
+  ]
+}
