@@ -505,3 +505,56 @@ Not measured: the fitted 3D head (no face photo on this machine; its
 drawing loop is unchanged), the desk apps on macOS and Linux, and a long
 session. The floating window of pull request 61 was measured there, on
 its branch.
+
+## 2026-12-21: the Mac again, beside the other three
+
+The same script on the same Mac as the first run (Apple M4, 10 cores,
+16 GB, macOS 15.7.1), at `48a3282` (main on 2026-12-21; the three runs
+above are at `d35ac8d`; the commits between them add the desk's floating
+window and Deep research switch, a `[desk] float` setting and its desk
+calls, and the idle desk's stepped animations, about 120 lines of
+`core.zig`, none of them on a path this script times). The JSON says
+`"git_dirty": true`: the one uncommitted thing in the clone was an
+untracked `smsmcp/scripts/__pycache__/` folder, nothing of harness's;
+`__pycache__/` is ignored from now on. Load averages at the end 2.55,
+2.88, 2.93, 579 processes: a busier machine than on 12-12. The raw values:
+[benchmarks/macos-arm64-2026-12-21.json](benchmarks/macos-arm64-2026-12-21.json).
+
+All four of 2026-12-21, medians:
+
+| Measurement | Unit | macOS | Windows | WSL 2 | Raspberry Pi 4 |
+|---|---|---:|---:|---:|---:|
+| `binary_size` | bytes | 11980840 | 14999552 | 14014312 | 11960040 |
+| `package_without_mediapipe_tar_gz` | bytes | 7113516 | 7833082 | 7532518 | 7203911 |
+| `version_start_to_exit` | ms | 2.756 | 13.0 | 0.57 | 1.053 |
+| `chat_start_to_exit_stdin_closed` | ms | 30.0 | 46.8 | 149.4 | 20.5 |
+| `start_to_ready` | ms | 14.4 | 26.8 | 147.5 | 14.8 |
+| `rss_idle_after_start` | MiB | 10.1 | – | 10.8 | 8.031 |
+| `turn_text` | ms | 3.476 | 5.928 | 9.104 | 20.3 |
+| `rss_after_50_turns_text` | MiB | 15.3 | – | 14.7 | 11.2 |
+| `peak_rss_50_turns_text` | MiB | 15.5 | 16.6 | 14.3 | 11.5 |
+| `turn_read_file` | ms | 5.508 | 8.625 | 10.1 | 25.1 |
+| `turn_shell` | ms | 21.2 | 51.6 | 16.8 | 38.3 |
+| `turn_text_back_to_back` | ms | 5.312 | 4.213 | 13.5 | 22.7 |
+| `memory_load_1000` | ms | 8.011 | 31.3 | 4.467 | 15.2 |
+| `recall_search_1000_index_rebuilt` | ms | 1.983 | 6.082 | 13.6 | 34.1 |
+| `recall_search_1000` | ms | 0.407 | 0.698 | 0.808 | 3.254 |
+| `memory_load_10000` | ms | 107.5 | 347.7 | 35.0 | 168.2 |
+| `recall_search_10000_index_rebuilt` | ms | 19.6 | 45.6 | 52.8 | 204.9 |
+| `recall_search_10000` | ms | 4.507 | 7.651 | 7.312 | 35.4 |
+| `gate_decision` | us | 2.081 | 12.1 | 1.258 | 6.222 |
+| `log_append` | lines/s | 255521.6 | 184242.3 | 185851.7 | 49855.4 |
+| `log_verify_10000_in_process` | ms | 1.619 | 8.579 | 2.803 | 32.1 |
+| `log_verify_cli_10000` | ms | 4.317 | 16.3 | 3.234 | 34.7 |
+
+The injection demo held in 8 of 8 cases on all four, 28 of 28 checks.
+
+What the Mac's showed against its run of 12-12:
+
+- `binary_size` grew from 10.6 to 11.4 MiB, as on the other systems.
+- Start to ready 11.3 to 14.4 ms, start and exit 26.6 to 30.0 ms, and
+  idle memory 9.1 to 10.1 MiB: more is set up at start than nine days
+  ago, on a busier machine. Which part is which wasn't measured apart.
+- A text turn 3.9 to 3.5 ms and a turn sent right after a reply 6.5 to
+  5.3 ms; a shell turn, memory search and the log are within a few
+  percent of 12-12.

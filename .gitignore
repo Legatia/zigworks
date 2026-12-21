@@ -16,3 +16,4 @@ alfie-avatar/
 
 # crash logs that Git for Windows tools write next to themselves
 *.stackdump
+__pycache__/
