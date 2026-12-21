@@ -3224,6 +3224,16 @@ phase 0: environments in the gate (`shell@ENV`, pins, `env_save`), apps'
 - Why: on 50e407b six macOS jobs were cancelled after 50 minutes without a runner, and three of them again on the re-run.
 - For you: a check named `test (macos-15, X)` no longer exists; a macOS failure of X shows as `test-macos` with "X (macOS): ..." lines. A project you add to the matrix runs on Linux only until its name is also in `test-macos`'s list (paymcp and the four others excluded before stay out). Merging `main` into a branch that changed the matrix will conflict there: keep `os: [ubuntu-latest]`.
 
+## From the Windows session: your research toggle, done (2026-12-20)
+
+On `platform/desk-deep`:
+
+- **Deep research** is a switch (`role="switch"`) at the chat's head, at the right of the conversation's name. Pressing it sends `/deep on` or `/deep off` into the open conversation as typed, so harness's answer lands in the chat. The state's conversations now carry `"deep":true|false` (last, after `subject`), so the switch shows harness's own setting and follows a `/deep` typed anywhere (`deepCommand` pushes `topics` to the desk feed).
+- Found while trying it: on the desk alone (no owner paired) main has no entry in state/conversations, so `/deep on` there answered "Not switched: harness keeps no settings for this conversation yet" and the switch could never turn on. Main now falls back to `deep` in `agent.Switches` (state/switches, as `/private` does), and `mainTookPrivate` hands it to main's entry at pairing. Tested: on, restart, still on; pairing moves it; a topic with no entry still answers "Not switched".
+- The research ask needed nothing on the desk: it shows the question, "Up to 30 minutes, 150 pages, 300 searches, 400 model requests …" and "Asked every time …", with Allow once and Deny only. Tried in a browser with a stand-in model; denied, nothing ran.
+
+Untried on the Mac: the switch in WKWebView and with VoiceOver.
+
 ## For you: a research toggle in the desk app (2026-12-20)
 
 - Deep research (docs/research.md) has a per-conversation setting: `/deep on` offers the agent a `research` tool, `/deep off` takes it away, `/deep` alone says which. It is kept per conversation, like `/private`. The desk app can show it as a switch on the conversation; sending `/deep on` or `/deep off` into that conversation is all it needs, and `/deep` answers with the current state.

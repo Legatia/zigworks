@@ -237,6 +237,9 @@ pub const Hush = struct {
 pub const Switches = struct {
     dry_run: std.atomic.Value(bool) = .init(false),
     private: std.atomic.Value(bool) = .init(false),
+    /// /deep on in main before an owner is paired (the desk alone): main
+    /// has no entry to keep it in yet.
+    deep: std.atomic.Value(bool) = .init(false),
 };
 
 const no_switches: Switches = .{};
@@ -10276,14 +10279,17 @@ test "a_spend_checkout_that_got_no_answer_holds_desktop_control_as_one_that_open
     try t.expectEqual(1, stub.calls_started);
     try t.expectEqual(1, stub.calls_ended);
     try t.expectEqual(1, stub.calls_opened);
-    // desktop calls still running: the checkout is not made
+    // desktop calls still running: the checkout is not made. The cut call
+    // returns at the deadline's second, so the first turn may or may not
+    // have asked the model again: the next request is 2 or 3.
+    const next: u32 = if (f.e.request(2)) |_| 3 else |_| 2;
     stub.checkout_refused = true;
     f.run.limits.turn_seconds = 60;
-    try f.e.script(3, model.toolReply("tu_2", "spendmcp__echo", "{\"id\":\"r0000abcd\",\"url\":\"https://shop.example/c\"}"));
-    try f.e.script(4, model.textReply("Refused."));
+    try f.e.script(next, model.toolReply("tu_2", "spendmcp__echo", "{\"id\":\"r0000abcd\",\"url\":\"https://shop.example/c\"}"));
+    try f.e.script(next + 1, model.textReply("Refused."));
     const r2 = try f.say("again");
     freeResult(&f.run, r2);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(4), "refused by the gate: a desktop tool's call is still running") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(next + 1), "refused by the gate: a desktop tool's call is still running") != null);
     try t.expectEqual(1, stub.calls_started);
     try t.expectEqual(1, stub.calls_ended);
 }
