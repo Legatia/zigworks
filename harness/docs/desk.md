@@ -108,6 +108,10 @@ there leaves out the chat's "(Reply with text …)" line, since the item has
 its own field. With Telegram off, harness says so in main the first time it
 starts that way, not at every start (`state/said-at-start`).
 
+**The floating window** (the Windows desk app, `[desk] float`): a small
+window on top of the others with the portrait, the state and the first
+open item; see docs/desk-app.md.
+
 **Needs you** lists every open item, urgent ones first; **Topics** has a
 dot for news since you last opened a topic on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.

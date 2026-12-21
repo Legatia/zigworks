@@ -704,6 +704,27 @@ if [ -n "${DESK_SMOKE_HARNESS:-}" ]; then
     cmd "js document.getElementById('muteBtn').click()"
     desk_probe unmuted "$sound"
     expect_probe '"sounding waves on cross off"' "real harness: and the waves again once unmuted"
+    # the floating window (Windows): on from the desk's button, harness's
+    # floating page in it; its portrait brings the desk up, it loads nothing
+    # but its own page, and its own button closes it and writes it off
+    if [ $OS = windows ]; then
+        cmd "js document.getElementById('floatBtn').click()"
+        expect_log "float on" "real harness: the floating window opens from the desk's button"
+        expect_log "float ready" "real harness: and is up" 20
+        expect_log "float height " "real harness: its page says its height, which the window takes" 20
+        cmd "fjs document.getElementById('face').click()"
+        expect_log "float: open the desk" "real harness: its portrait brings the desk up"
+        cmd "fjs location.href = 'http://example.com/'"
+        expect_log "float nav cancel http://example.com/" "real harness: it loads nothing but its own page"
+        cmd "fjs document.getElementById('close').click()"
+        expect_log "float off" "real harness: its own button closes it"
+        if desk_until floatbtn "document.getElementById('floatBtn').getAttribute('aria-pressed')" '"floatbtn":"false"' 20; then
+            ok "real harness: and the desk's button follows"
+        else
+            not_ok "real harness: and the desk's button follows (the page said: ${PROBE:-nothing})"
+        fi
+        if grep -q '^float = off' "$REAL_HP/config.ini"; then ok "real harness: and [desk] float = off is written"; else not_ok "real harness: and [desk] float = off is written"; fi
+    fi
     cmd "menu provider"
     expect_log "read ok=1" "real harness: Provider and key… reads the values in use"
     wait_page 3

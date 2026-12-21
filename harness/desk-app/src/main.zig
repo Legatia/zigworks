@@ -55,7 +55,17 @@ const sys = struct {
     extern fn hdesk_set_window_frame(x: f64, y: f64, w: f64, h: f64) void;
     extern fn hdesk_screen_frame(x: *f64, y: *f64, w: *f64, h: *f64) void;
     extern fn hdesk_min_frame(w: *f64, h: *f64) void;
+    /// The floating window (Windows only so far): opened on harness's
+    /// floating page, closed (its web view let go), its height in the
+    /// page's CSS pixels; and the desk's window brought up.
+    extern fn hdesk_float_open(url: [*:0]const u8) void;
+    extern fn hdesk_float_close() void;
+    extern fn hdesk_float_height(css_px: c_int) void;
+    extern fn hdesk_show_main() void;
+    extern fn hdesk_test_float_js(js: [*:0]const u8) void;
 };
+
+const has_float = @import("builtin").os.tag == .windows;
 
 const App = struct {
     io: Io,
@@ -209,6 +219,7 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
             sys.hdesk_attention();
         },
         .theme => |th| setTheme(th),
+        .float => |on| floatSet(on),
         .talk => |key| talkKey(key),
         .menu => |m| {
             log("menu start={d} stop={d} autostart={s} provider={d}", .{
@@ -671,6 +682,68 @@ fn talkKey(key: ?bridge.TalkKey) void {
     }
 }
 
+/// The floating window on harness's floating page, or closed. Where the
+/// native layer has none yet, nothing.
+fn floatSet(on: bool) void {
+    if (comptime !has_float) return;
+    log("float {s}", .{if (on) "on" else "off"});
+    if (!on) return sys.hdesk_float_close();
+    const port = app.ctl.port() orelse return;
+    var buf: [64]u8 = undefined;
+    const url = std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/desk/float\x00", .{port}) catch return;
+    sys.hdesk_float_open(url[0 .. url.len - 1 :0].ptr);
+}
+
+/// A message of the floating window's page: `{"open": true}` brings the
+/// desk's window up, `{"float": false}` closes the floating window (the page
+/// has written `[desk] float = off`), `{"height": N}` sizes it. Only from
+/// harness's own origin.
+export fn hdesk_on_float_message(json: [*:0]const u8, proto: [*:0]const u8, host: [*:0]const u8, port: c_int) void {
+    if (comptime !has_float) return;
+    if (!policy.isHarnessOrigin(std.mem.span(proto), std.mem.span(host), @intCast(@max(port, 0)), app.ctl.port())) return;
+    const text = std.mem.span(json);
+    var arena: std.heap.ArenaAllocator = .init(app.gpa);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), text, .{}) catch return;
+    const obj = switch (parsed.value) {
+        .object => |o| o,
+        else => return,
+    };
+    if (obj.get("open")) |v| if (v == .bool and v.bool) {
+        log("float: open the desk", .{});
+        sys.hdesk_show_main();
+    };
+    if (obj.get("height")) |v| if (v == .integer) {
+        log("float height {d}", .{v.integer});
+        sys.hdesk_float_height(@intCast(std.math.clamp(v.integer, 0, 2000)));
+    };
+    if (obj.get("float")) |v| if (v == .bool and !v.bool) {
+        floatSet(false);
+        // the desk page's own button follows
+        sys.hdesk_eval_js("window.deskFloat&&window.deskFloat(false)");
+    };
+}
+
+/// The floating window is up, its page on its way.
+export fn hdesk_on_float_ready() void {
+    log("float ready", .{});
+}
+
+/// The floating window closed by the system (Alt+F4): as its own button,
+/// the desk page writes `[desk] float = off`.
+export fn hdesk_on_float_closed() void {
+    if (comptime !has_float) return;
+    log("float closed", .{});
+    sys.hdesk_eval_js("window.deskFloat&&window.deskFloat(false,true)");
+}
+
+/// A navigation in the floating window: 0 lets it load, 2 drops it.
+export fn hdesk_on_float_navigate(url: [*:0]const u8) c_int {
+    const ok = policy.floatAllows(std.mem.span(url), app.ctl.port());
+    if (!ok) log("float nav cancel {s}", .{url});
+    return if (ok) 0 else 2;
+}
+
 /// The talk key went down or was let go: the page records while it is held.
 export fn hdesk_on_talk(down: c_int) void {
     log("talk {s}", .{if (down != 0) "down" else "up"});
@@ -846,6 +919,7 @@ fn onHooks(_: ?*anyopaque) callconv(.c) void {
     const cmds = h.take(a) catch return;
     for (cmds) |c| switch (c) {
         .js => |js| sys.hdesk_eval_js(z(a, js)),
+        .float_js => |js| if (comptime has_float) sys.hdesk_test_float_js(z(a, js)),
         .menu => |m| dispatch(.{ .menu = m }),
         .frame => |f| {
             sys.hdesk_set_window_frame(f[0], f[1], f[2], f[3]);

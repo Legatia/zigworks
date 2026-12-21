@@ -1,0 +1,114 @@
+/* The floating window: the avatar's portrait, what harness is doing and
+   what needs you, in a small window on top of the others. The system's own
+   font and no 3D: it stays on for hours. Moves only where the state says
+   so, and not at all with reduced motion. */
+
+:root {
+  color-scheme: dark;
+  --bg: #0B0B15;
+  --panel: #0E0F1A;
+  --line: #24263A;
+  --line-hi: #3A3D5C;
+  --text: #E8E9F3;
+  --muted: #9A9CB8;
+  --soft: #B9BBD3;
+  --cyan: #22E5FF;
+  --magenta: #FF2BD6;
+  --alert: #FF4D3D;
+  --grey: #8C8FAE;
+  --on-accent: #07070D;
+  --ring: var(--grey);
+}
+:root[data-theme="bright"] {
+  color-scheme: light;
+  --bg: #F7F8FC;
+  --panel: #FFFFFF;
+  --line: #CDD1DF;
+  --line-hi: #A4A9C0;
+  --text: #10122B;
+  --muted: #5A5E7C;
+  --soft: #3A3D58;
+  --cyan: #006C8A;
+  --magenta: #B0008F;
+  --alert: #C4261A;
+  --grey: #70748F;
+  --on-accent: #FFFFFF;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --bg: #F7F8FC;
+    --panel: #FFFFFF;
+    --line: #CDD1DF;
+    --line-hi: #A4A9C0;
+    --text: #10122B;
+    --muted: #5A5E7C;
+    --soft: #3A3D58;
+    --cyan: #006C8A;
+    --magenta: #B0008F;
+    --alert: #C4261A;
+    --grey: #70748F;
+    --on-accent: #FFFFFF;
+  }
+}
+body[data-state="working"] { --ring: var(--cyan); }
+body[data-state="needs"] { --ring: var(--magenta); }
+body[data-state="urgent"] { --ring: var(--alert); }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); overflow: hidden; }
+body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1px solid var(--line); border-left: 3px solid var(--ring); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
+[hidden] { display: none !important; }
+
+/* the head: the window is dragged by it (the Windows app's drag region) */
+.head { display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 12px; app-region: drag; -webkit-app-region: drag; }
+.head button { app-region: no-drag; -webkit-app-region: no-drag; }
+.face { position: relative; flex: none; width: 64px; height: 64px; padding: 0; border: 0; border-radius: 50%; background: #0A0A14; overflow: hidden; }
+.ring { position: absolute; inset: 0; z-index: 2; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--ring); pointer-events: none; }
+.photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 28%; }
+/* the eyes-closed photo over the open one: shown resting, a blink otherwise */
+.closed { opacity: 0; }
+body[data-state="resting"] .closed, body[data-state="quiet"] .closed { opacity: 1; }
+@keyframes blink { 0%, 95.9% { opacity: 0; } 96%, 98.5% { opacity: 1; } 98.6%, 100% { opacity: 0; } }
+body[data-state="working"] .closed, body[data-state="needs"] .closed, body[data-state="urgent"] .closed { animation: blink 5.3s steps(1) infinite; }
+body[data-state="quiet"] .photo { filter: brightness(0.6); }
+.bust { position: absolute; inset: 8% 0 0; width: 100%; height: 92%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 10; stroke-linecap: round; }
+/* working: the ring breathes; it is opacity only, which the compositor draws */
+@keyframes pulse { 50% { opacity: 0.35; } }
+body[data-state="working"] .ring, body[data-state="urgent"] .ring { animation: pulse 2.4s ease-in-out infinite; }
+
+.who { flex: 1; min-width: 0; }
+.top { display: flex; align-items: baseline; gap: 8px; }
+.name { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.state { font-size: 12.5px; color: var(--ring); white-space: nowrap; }
+.line { font-size: 14px; color: var(--soft); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.x { flex: none; align-self: flex-start; width: 32px; height: 32px; border: 0; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
+.x:hover { color: var(--text); background: var(--line); }
+.x svg { width: 12px; height: 12px; }
+
+/* what needs you: the first open item, its choices; the rest on the desk */
+.need { margin: 0 10px 10px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--magenta); }
+.need.urgent { box-shadow: inset 2px 0 0 var(--alert); }
+.need .title { font-weight: 600; font-size: 14.5px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.need .body { margin-top: 4px; font-size: 13px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.need .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.need .choices button { min-height: 36px; padding: 0 12px; border: 1px solid var(--line-hi); background: transparent; font-size: 13.5px; font-weight: 500; }
+.need .choices button.first { border: 0; background: var(--magenta); color: var(--on-accent); font-weight: 700; }
+.need.urgent .choices button.first { background: var(--alert); }
+.need .choices button:disabled { opacity: 0.5; cursor: default; }
+.need .more { display: block; margin-top: 8px; padding: 0; min-height: 24px; border: 0; background: none; color: var(--cyan); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.need .said { margin: 6px 0 0; font-size: 13px; color: var(--soft); }
+
+/* a new reply, for a while: a press opens the desk */
+.said { margin: 0 10px 10px; }
+.said-btn { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-left: 2px solid var(--cyan); background: var(--panel); }
+.said-who { display: block; font-size: 12px; color: var(--cyan); }
+.said-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ring, body[data-state] .ring { animation: none; }
+  body[data-state] .closed { animation: none; }
+}

@@ -25,6 +25,18 @@
 // The data folder, from Zig.
 const char *hdesk_home(void);
 
+// The floating window ([desk] float), Windows only so far: its calls and
+// Zig's answers (main.zig), not in ../mac/desk.h.
+void hdesk_float_open(const char *url);
+void hdesk_float_close(void);
+void hdesk_float_height(int css_px);
+void hdesk_show_main(void);
+void hdesk_on_float_message(const char *json, const char *proto, const char *host, int port);
+void hdesk_on_float_closed(void);
+void hdesk_on_float_ready(void);
+int hdesk_on_float_navigate(const char *url);
+void hdesk_test_float_js(const char *js);
+
 // shobjidl.h's, for the taskbar's overlay (WebView2.h defines its own ids).
 DEFINE_GUID(HD_CLSID_TaskbarList, 0x56fdf344, 0xfd6d, 0x11d0, 0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90);
 DEFINE_GUID(HD_IID_ITaskbarList3, 0xea1afb91, 0x9e28, 0x4b86, 0x90, 0xe9, 0x9e, 0x9f, 0x8a, 0x5e, 0xef, 0xaf);
@@ -870,6 +882,362 @@ static void start_web_view(void) {
     if (FAILED(hr)) no_web_view(hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? L"isn't installed on this computer" : L"couldn't start here");
 }
 
+// ---- the floating window ----
+//
+// A small window on top of the others ([desk] float): harness's floating
+// page (/desk/float) in a web view of its own, made in the desk's
+// environment and profile, so the desk's session is its session too. Closed,
+// its web view and window are let go: off, it costs nothing. The page is
+// dragged by its head (CSS app-region, IsNonClientRegionSupportEnabled);
+// its height follows the page's, the window's lower edge kept where it is.
+
+enum { FLOAT_W = 300, FLOAT_MARGIN = 16 };
+static HWND float_hwnd;
+static ICoreWebView2Controller *fctl;
+static ICoreWebView2 *fweb;
+static int float_on;
+static int float_css_h = 90;
+static wchar_t float_url[512];
+static const wchar_t float_cls[] = L"harness-desk-float";
+
+static UINT float_dpi(void) {
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    UINT(WINAPI * for_window)(HWND) = (UINT(WINAPI *)(HWND))(void *)GetProcAddress(u, "GetDpiForWindow");
+    if (for_window && float_hwnd) {
+        UINT d = for_window(float_hwnd);
+        if (d) return d;
+    }
+    return dpi();
+}
+
+static void float_frame_path(wchar_t *out, size_t len) {
+    wchar_t *home = wide(hdesk_home());
+    _snwprintf(out, len, L"%ls\\desk-webview\\float-frame", home ? home : L".");
+    out[len - 1] = 0;
+    free(home);
+}
+
+// Where it was: its left edge and its lower edge.
+static void float_save(void) {
+    if (!float_hwnd) return;
+    RECT r;
+    if (!GetWindowRect(float_hwnd, &r)) return;
+    wchar_t path[MAX_PATH * 2];
+    float_frame_path(path, sizeof path / sizeof path[0]);
+    FILE *f = _wfopen(path, L"w");
+    if (!f) return;
+    fprintf(f, "%ld %ld\n", r.left, r.bottom);
+    fclose(f);
+}
+
+// The window's place for a page `css_h` high: where it was kept, on a
+// screen that is still there; else the work area's lower right corner.
+static RECT float_rect(int css_h, UINT d) {
+    int w = MulDiv(FLOAT_W, (int)d, 96), h = MulDiv(css_h, (int)d, 96), m = MulDiv(FLOAT_MARGIN, (int)d, 96);
+    RECT r;
+    wchar_t path[MAX_PATH * 2];
+    float_frame_path(path, sizeof path / sizeof path[0]);
+    FILE *f = _wfopen(path, L"r");
+    long left = 0, bottom = 0;
+    int n = 0;
+    if (f) {
+        n = fscanf(f, "%ld %ld", &left, &bottom);
+        fclose(f);
+    }
+    POINT corner = { left + w / 2, bottom - 8 };
+    if (n == 2 && MonitorFromPoint(corner, MONITOR_DEFAULTTONULL)) {
+        r.left = left;
+        r.bottom = bottom;
+    } else {
+        RECT work;
+        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+            work.left = 0;
+            work.top = 0;
+            work.right = GetSystemMetrics(SM_CXSCREEN);
+            work.bottom = GetSystemMetrics(SM_CYSCREEN);
+        }
+        r.left = work.right - w - m;
+        r.bottom = work.bottom - m;
+    }
+    r.right = r.left + w;
+    r.top = r.bottom - h;
+    return r;
+}
+
+static void float_release(void) {
+    if (fweb) {
+        ICoreWebView2_Release(fweb);
+        fweb = NULL;
+    }
+    if (fctl) {
+        ICoreWebView2Controller_Close(fctl);
+        ICoreWebView2Controller_Release(fctl);
+        fctl = NULL;
+    }
+    if (float_hwnd) {
+        HWND w = float_hwnd;
+        float_hwnd = NULL;
+        DestroyWindow(w);
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE on_float_nav(void *self, ICoreWebView2 *sender, ICoreWebView2NavigationStartingEventArgs *args) {
+    (void)self;
+    (void)sender;
+    wchar_t *wuri = NULL;
+    ICoreWebView2NavigationStartingEventArgs_get_Uri(args, &wuri);
+    char *uri = utf8(wuri);
+    free_co(wuri);
+    if (!uri || hdesk_on_float_navigate(uri) != HDESK_ALLOW) ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, TRUE);
+    free(uri);
+    return S_OK;
+}
+HANDLER(float_nav, ICoreWebView2NavigationStartingEventHandler, on_float_nav);
+
+// The floating page has no frames and opens no windows.
+static HRESULT STDMETHODCALLTYPE on_float_frame_nav(void *self, ICoreWebView2 *sender, ICoreWebView2NavigationStartingEventArgs *args) {
+    (void)self;
+    (void)sender;
+    ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, TRUE);
+    return S_OK;
+}
+HANDLER(float_frame_nav, ICoreWebView2NavigationStartingEventHandler, on_float_frame_nav);
+
+static HRESULT STDMETHODCALLTYPE on_float_new_window(void *self, ICoreWebView2 *sender, ICoreWebView2NewWindowRequestedEventArgs *args) {
+    (void)self;
+    (void)sender;
+    ICoreWebView2NewWindowRequestedEventArgs_put_Handled(args, TRUE);
+    return S_OK;
+}
+HANDLER(float_new_window, ICoreWebView2NewWindowRequestedEventHandler, on_float_new_window);
+
+static HRESULT STDMETHODCALLTYPE on_float_message(void *self, ICoreWebView2 *sender, ICoreWebView2WebMessageReceivedEventArgs *args) {
+    (void)self;
+    (void)sender;
+    char *json = message_json(args);
+    if (!json) return S_OK;
+    wchar_t *wsrc = NULL;
+    ICoreWebView2WebMessageReceivedEventArgs_get_Source(args, &wsrc);
+    char *src = utf8(wsrc);
+    free_co(wsrc);
+    char proto[16], host[256];
+    int port = 0;
+    origin_of(src ? src : "", proto, sizeof proto, host, sizeof host, &port);
+    hdesk_on_float_message(json, proto, host, port);
+    free(src);
+    free(json);
+    return S_OK;
+}
+HANDLER(float_message, ICoreWebView2WebMessageReceivedEventHandler, on_float_message);
+
+// No microphone, camera or anything else for the floating page.
+static HRESULT STDMETHODCALLTYPE on_float_permission(void *self, ICoreWebView2 *sender, ICoreWebView2PermissionRequestedEventArgs *args) {
+    (void)self;
+    (void)sender;
+    ICoreWebView2PermissionRequestedEventArgs_put_State(args, COREWEBVIEW2_PERMISSION_STATE_DENY);
+    return S_OK;
+}
+HANDLER(float_permission, ICoreWebView2PermissionRequestedEventHandler, on_float_permission);
+
+// Its page gone: the window goes; the desk's next page opens it again.
+static void float_gone(void *unused) {
+    (void)unused;
+    float_release();
+}
+static HRESULT STDMETHODCALLTYPE on_float_failed(void *self, ICoreWebView2 *sender, ICoreWebView2ProcessFailedEventArgs *args) {
+    (void)self;
+    (void)sender;
+    (void)args;
+    hdesk_post_main(float_gone, NULL);
+    return S_OK;
+}
+HANDLER(float_failed, ICoreWebView2ProcessFailedEventHandler, on_float_failed);
+
+static HRESULT STDMETHODCALLTYPE on_float_controller(void *self, HRESULT result, ICoreWebView2Controller *controller) {
+    (void)self;
+    if (FAILED(result) || !controller) return S_OK;
+    // closed meanwhile, or a controller of a window closed before: let go
+    HWND parent = NULL;
+    ICoreWebView2Controller_get_ParentWindow(controller, &parent);
+    if (!float_on || !float_hwnd || parent != float_hwnd || fctl) {
+        ICoreWebView2Controller_Close(controller);
+        return S_OK;
+    }
+    fctl = controller;
+    ICoreWebView2Controller_AddRef(fctl);
+    if (FAILED(ICoreWebView2Controller_get_CoreWebView2(fctl, &fweb)) || !fweb) {
+        fweb = NULL;
+        float_release();
+        return S_OK;
+    }
+    ICoreWebView2Controller2 *c2 = NULL;
+    if (SUCCEEDED(ICoreWebView2Controller_QueryInterface(fctl, &IID_ICoreWebView2Controller2, (void **)&c2)) && c2) {
+        COREWEBVIEW2_COLOR bg = { 255, 11, 11, 21 };
+        ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, bg);
+        ICoreWebView2Controller2_Release(c2);
+    }
+    ICoreWebView2Settings *settings = NULL;
+    if (SUCCEEDED(ICoreWebView2_get_Settings(fweb, &settings)) && settings) {
+        ICoreWebView2Settings_put_IsWebMessageEnabled(settings, TRUE);
+        ICoreWebView2Settings_put_IsStatusBarEnabled(settings, FALSE);
+        ICoreWebView2Settings_put_AreDevToolsEnabled(settings, FALSE);
+        ICoreWebView2Settings_put_IsZoomControlEnabled(settings, FALSE);
+        ICoreWebView2Settings_put_AreHostObjectsAllowed(settings, FALSE);
+        ICoreWebView2Settings_put_AreDefaultContextMenusEnabled(settings, FALSE);
+        ICoreWebView2Settings_put_AreDefaultScriptDialogsEnabled(settings, FALSE);
+        ICoreWebView2Settings3 *s3 = NULL;
+        if (SUCCEEDED(ICoreWebView2Settings_QueryInterface(settings, &IID_ICoreWebView2Settings3, (void **)&s3)) && s3) {
+            ICoreWebView2Settings3_put_AreBrowserAcceleratorKeysEnabled(s3, FALSE);
+            ICoreWebView2Settings3_Release(s3);
+        }
+        // the head's app-region: drag moves the window
+        ICoreWebView2Settings9 *s9 = NULL;
+        if (SUCCEEDED(ICoreWebView2Settings_QueryInterface(settings, &IID_ICoreWebView2Settings9, (void **)&s9)) && s9) {
+            ICoreWebView2Settings9_put_IsNonClientRegionSupportEnabled(s9, TRUE);
+            ICoreWebView2Settings9_Release(s9);
+        }
+        ICoreWebView2Settings_Release(settings);
+    }
+    EventRegistrationToken tok;
+    ICoreWebView2_add_NavigationStarting(fweb, (ICoreWebView2NavigationStartingEventHandler *)&float_nav, &tok);
+    ICoreWebView2_add_FrameNavigationStarting(fweb, (ICoreWebView2NavigationStartingEventHandler *)&float_frame_nav, &tok);
+    ICoreWebView2_add_NewWindowRequested(fweb, (ICoreWebView2NewWindowRequestedEventHandler *)&float_new_window, &tok);
+    ICoreWebView2_add_WebMessageReceived(fweb, (ICoreWebView2WebMessageReceivedEventHandler *)&float_message, &tok);
+    ICoreWebView2_add_PermissionRequested(fweb, (ICoreWebView2PermissionRequestedEventHandler *)&float_permission, &tok);
+    ICoreWebView2_add_ProcessFailed(fweb, (ICoreWebView2ProcessFailedEventHandler *)&float_failed, &tok);
+    ICoreWebView2_4 *w4 = NULL;
+    if (SUCCEEDED(ICoreWebView2_QueryInterface(fweb, &IID_ICoreWebView2_4, (void **)&w4)) && w4) {
+        ICoreWebView2_4_add_DownloadStarting(w4, (ICoreWebView2DownloadStartingEventHandler *)&download, &tok);
+        ICoreWebView2_4_Release(w4);
+    }
+    RECT r;
+    GetClientRect(float_hwnd, &r);
+    ICoreWebView2Controller_put_Bounds(fctl, r);
+    ICoreWebView2Controller_put_IsVisible(fctl, TRUE);
+    ICoreWebView2_Navigate(fweb, float_url);
+    ShowWindow(float_hwnd, SW_SHOWNOACTIVATE);
+    hdesk_on_float_ready();
+    return S_OK;
+}
+HANDLER(float_controller_done, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, on_float_controller);
+
+static LRESULT CALLBACK float_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_SIZE:
+        if (fctl) {
+            RECT r;
+            GetClientRect(w, &r);
+            ICoreWebView2Controller_put_Bounds(fctl, r);
+        }
+        return 0;
+    case WM_MOVE:
+        if (fctl) ICoreWebView2Controller_NotifyParentWindowPositionChanged(fctl);
+        return 0;
+    case WM_EXITSIZEMOVE:
+        float_save();
+        return 0;
+    case WM_SETFOCUS:
+        if (fctl) ICoreWebView2Controller_MoveFocus(fctl, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return 0;
+    case WM_DPICHANGED: {
+        RECT *r = (RECT *)lp;
+        SetWindowPos(w, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    // Alt+F4 on it: as its own close button
+    case WM_CLOSE:
+        hdesk_float_close();
+        hdesk_on_float_closed();
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+void hdesk_float_open(const char *url) {
+    if (!env || !url) return;
+    wchar_t *w = wide(url);
+    if (!w) return;
+    int same = wcscmp(w, float_url) == 0;
+    wcsncpy(float_url, w, sizeof float_url / sizeof float_url[0] - 1);
+    float_url[sizeof float_url / sizeof float_url[0] - 1] = 0;
+    free(w);
+    float_on = 1;
+    if (fctl) {
+        // (the desk page loaded again, perhaps on a new session: its page too)
+        if (!same) ICoreWebView2_Navigate(fweb, float_url);
+        else ICoreWebView2_Reload(fweb);
+        ShowWindow(float_hwnd, SW_SHOWNOACTIVATE);
+        return;
+    }
+    // its web view is on its way
+    if (float_hwnd) return;
+    static int registered;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    if (!registered) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = float_proc;
+        wc.hInstance = inst;
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = CreateSolidBrush(RGB(11, 11, 21));
+        wc.lpszClassName = float_cls;
+        if (!RegisterClassExW(&wc)) return;
+        registered = 1;
+    }
+    RECT r = float_rect(float_css_h, dpi());
+    // on top of the others, not in the taskbar or Alt+Tab
+    float_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, float_cls, L"Gweyn Harness", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
+    if (!float_hwnd) return;
+    // its own screen's scale, if it isn't the desk's
+    RECT again = float_rect(float_css_h, float_dpi());
+    SetWindowPos(float_hwnd, NULL, again.left, again.top, again.right - again.left, again.bottom - again.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    // round corners where Windows draws them (11 and later)
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        HRESULT(WINAPI * set_attr)(HWND, DWORD, LPCVOID, DWORD) = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        int round = 2; // DWMWA_WINDOW_CORNER_PREFERENCE (33): DWMWCP_ROUND
+        if (set_attr) set_attr(float_hwnd, 33, &round, sizeof round);
+    }
+    ICoreWebView2Environment10 *e10 = NULL;
+    HRESULT hr = E_FAIL;
+    if (SUCCEEDED(ICoreWebView2Environment_QueryInterface(env, &IID_ICoreWebView2Environment10, (void **)&e10)) && e10) {
+        ICoreWebView2ControllerOptions *opts = NULL;
+        hr = ICoreWebView2Environment10_CreateCoreWebView2ControllerOptions(e10, &opts);
+        if (SUCCEEDED(hr) && opts) {
+            ICoreWebView2ControllerOptions_put_IsInPrivateModeEnabled(opts, TRUE);
+            hr = ICoreWebView2Environment10_CreateCoreWebView2ControllerWithOptions(e10, float_hwnd, opts, (ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *)&float_controller_done);
+            ICoreWebView2ControllerOptions_Release(opts);
+        }
+        ICoreWebView2Environment10_Release(e10);
+    }
+    if (FAILED(hr) && FAILED(ICoreWebView2Environment_CreateCoreWebView2Controller(env, float_hwnd, (ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *)&float_controller_done))) float_release();
+}
+
+void hdesk_float_close(void) {
+    float_on = 0;
+    float_save();
+    float_release();
+}
+
+void hdesk_float_height(int css_px) {
+    if (css_px < 48) css_px = 48;
+    if (css_px > 640) css_px = 640;
+    float_css_h = css_px;
+    if (!float_hwnd) return;
+    RECT r;
+    if (!GetWindowRect(float_hwnd, &r)) return;
+    int h = MulDiv(css_px, (int)float_dpi(), 96);
+    if (h == r.bottom - r.top) return;
+    SetWindowPos(float_hwnd, NULL, r.left, r.bottom - h, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void hdesk_show_main(void) {
+    if (!hwnd) return;
+    ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(hwnd);
+}
+
 // ---- the window ----
 
 static LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1020,6 +1388,8 @@ int hdesk_run(const char *ua) {
         DispatchMessageW(&msg);
     }
     save_frame();
+    float_save();
+    float_release();
     if (ctl) ICoreWebView2Controller_Close(ctl);
     return exit_code;
 }
@@ -1359,6 +1729,19 @@ void hdesk_test_click(const char *element) {
     click_at(element, 0);
 #else
     (void)element;
+#endif
+}
+
+// Script in the floating window's page (the smoke's `fjs`).
+void hdesk_test_float_js(const char *js) {
+#ifdef HDESK_TEST_HOOKS
+    if (!fweb || !js) return;
+    wchar_t *w = wide(js);
+    if (!w) return;
+    ICoreWebView2_ExecuteScript(fweb, w, NULL);
+    free(w);
+#else
+    (void)js;
 #endif
 }
 

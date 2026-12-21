@@ -1,7 +1,8 @@
 //! The messages the page sends the app, one way: `{"badge": N}`,
 //! `{"attention": "urgent"}`, `{"reenter": true}`,
 //! `{"theme": "system"|"bright"|"dark"}` (the window takes the page's
-//! colours), and from the app's own
+//! colours), `{"float": true|false}` (the floating window, on Windows), and
+//! from the app's own
 //! "harness isn't running" page `{"start": true}`, and from its "Set up"
 //! page `{"setup": {provider, model, url, api, replace}}` and `{"cancel": true}`. Through
 //! `window.webkit.messageHandlers.harness.postMessage(…)`, an object or its JSON
@@ -22,6 +23,8 @@ pub const Message = struct {
     cancel: bool = false,
     /// The desk's theme, for the window around the page.
     theme: ?Theme = null,
+    /// The floating window (`[desk] float`): opened or closed.
+    float: ?bool = null,
     /// The page wants the talk key held for it (a live session runs), or
     /// no longer.
     talk: ?bool = null,
@@ -118,6 +121,10 @@ pub fn parse(a: std.mem.Allocator, json: []const u8) ?Message {
         m.theme = th;
         any = true;
     };
+    if (obj.get("float")) |v| if (v == .bool) {
+        m.float = v.bool;
+        any = true;
+    };
     if (obj.get("talk")) |v| if (v == .bool) {
         m.talk = v.bool;
         any = true;
@@ -197,6 +204,9 @@ test "messages_parse" {
     try t.expectEqual(@as(?u32, 99999), parse(a, "{\"badge\": 1000000}").?.badge);
     try t.expect(parse(a, "{\"attention\": \"urgent\"}").?.attention);
     try t.expect(parse(a, "{\"reenter\": true}").?.reenter);
+    try t.expectEqual(@as(?bool, true), parse(a, "{\"float\": true}").?.float);
+    try t.expectEqual(@as(?bool, false), parse(a, "{\"float\": false}").?.float);
+    try t.expect(parse(a, "{\"float\": \"on\"}") == null);
     try t.expect(parse(a, "{\"start\": true}").?.start);
     const both = parse(a, "{\"badge\": 2, \"attention\": \"urgent\", \"other\": 1}").?;
     try t.expectEqual(@as(?u32, 2), both.badge);

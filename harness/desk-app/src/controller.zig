@@ -87,6 +87,8 @@ pub const Effect = union(enum) {
     attention,
     /// The window takes the desk's theme.
     theme: bridge.Theme,
+    /// The floating window opens or closes (Windows).
+    float: bool,
     /// The talk key is taken for the desk's page, or given back (null).
     talk: ?bridge.TalkKey,
     menu: Menu,
@@ -220,6 +222,7 @@ pub const Controller = struct {
                 .desk => {
                     if (m.msg.badge) |n| try fx.add(.{ .badge = n });
                     if (m.msg.theme) |th| try fx.add(.{ .theme = th });
+                    if (m.msg.float) |on| try fx.add(.{ .float = on });
                     if (m.msg.talk) |on| try fx.add(.{ .talk = if (on) m.msg.talk_key else null });
                     // a page that keeps asking gets one of each in
                     // `page_ask_every_ms`: no check, entry and reload, and
@@ -1069,6 +1072,20 @@ test "the_window_takes_the_theme_from_the_desk_page_only" {
     try t.expectEqual(@as(usize, 1), count(fx, .theme));
     for ([_]bridge.Source{ .builtin, .other }) |src| {
         try t.expectEqual(@as(usize, 0), count(try r.ev(.{ .message = .{ .msg = .{ .theme = .dark }, .source = src } }), .theme));
+    }
+}
+
+test "the_floating_window_opens_and_closes_from_the_desk_page_only" {
+    var r: Rig = .init();
+    defer r.deinit();
+    try r.getIn(d1, "c1");
+    const on = try r.ev(.{ .message = .{ .msg = .{ .float = true }, .source = .desk } });
+    try t.expectEqual(@as(usize, 1), count(on, .float));
+    for (on) |f| if (f == .float) try t.expect(f.float);
+    const off = try r.ev(.{ .message = .{ .msg = .{ .float = false }, .source = .desk } });
+    for (off) |f| if (f == .float) try t.expect(!f.float);
+    for ([_]bridge.Source{ .builtin, .other }) |src| {
+        try t.expectEqual(@as(usize, 0), count(try r.ev(.{ .message = .{ .msg = .{ .float = true }, .source = src } }), .float));
     }
 }
 

@@ -33,6 +33,10 @@ under `harness-vVERSION`.
   not at every start.
 - Larger text in the chat (16 px) and the side panel; "Nothing needs
   you" for an empty Needs you; the message field says whom you write to.
+- The floating window (the Windows desk app, `[desk] float`): a small
+  window on top of the others with the avatar's portrait, what harness is
+  doing and the first open item with its answers; the portrait opens the
+  desk. Off, it costs nothing: its web view is let go.
 
 ### Clouds
 

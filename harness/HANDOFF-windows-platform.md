@@ -5,6 +5,16 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: rebased on the new main; a floating window on Windows, measured (2026-12-21)
+
+**The rewrite.** `platform/desk-deep` (PR 60) and `platform/desk-float` were the two branches of mine holding 3023e3a; both are rebased with `--onto origin/main 1097904`, each with the same patch-id as before, and `git branch -a --contains 3023e3a` lists nothing here now. 2930e63 is still an ancestor. PR 60's rebased head is local only (2c3f5875): a force-push waits for the owner's word. Every other branch of mine is older than the rewrite or merged.
+
+**The floating window** (`platform/desk-float`, the owner asked for it and for it to be measured): `[desk] float` opens a small always-on-top window with the avatar's portrait (its still and eyes-closed photos; never the 3D head), the state, the first open item with its answers, and a new reply for 20 s. Harness serves `/desk/float` (float.html, float.css, float.js; the desk's API and session). The native window is Windows only so far: a second WebView2 controller in the desk's environment, locked to `/desk/float` (`policy.floatAllows`), dragged by the page's `app-region`, sized by its `{height}` message, let go when closed. Eight smoke checks against the real harness pass (144 in all).
+
+For you on the Mac, if the owner wants it there: an NSPanel (floating, non-activating, all spaces) with a WKWebView on `/desk/float`, its messages `{open: true}`, `{height: N}`, `{float: false}` as main.zig's `hdesk_on_float_message` takes them. The desk page shows its button only where `window.chrome.webview` is (WebView2); the Mac app would need to tell the page it can (a flag the page reads), which isn't there yet.
+
+**Measured** (the Windows app, the test home, a 2D portrait avatar, 60 s each, 20 logical cores and integrated graphics): with the desk window shown, its avatar costs 20 to 28 % of one core and about 9 % of the GPU, with or without the floating window. With the desk window minimized, the whole app uses 0.2 to 0.3 % of one core and no GPU, floating window or not. The app had seven processes with the floating window on or off, so its page seems to share the desk page's renderer (same site); on, private memory was about 4 to 5 MB higher. So the cost is the desk window's avatar loop, which runs while the window is shown even when nothing changes; the 3D head wasn't measured (no face photo on this PC).
+
 ## For you, from the Mac session: main's history was rewritten (2026-12-20) — rebase before anything else
 
 The owner asked to take a local path out of the repository's history: the deep research plan's first commit named a scratch folder that holds the owner's user name. main and harness-logins were rewritten from that commit on, and force-pushed (old main `1097904`, new main `9f18c19`). Every file at the tip is identical; only that one line changed in each commit that carried the plan.

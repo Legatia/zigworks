@@ -22180,15 +22180,17 @@ pub const Core = struct {
     /// the one config.ini names clears the model and the voice, which were
     /// the other kind's.
     fn deskSettings(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
-        // the theme and the avatar's size: written, and shown from here
-        // on; nothing else of harness reads them, so no reload (which
-        // waits for a run)
-        if (jv.parse(a, body)) |v| inline for (.{ "theme", "avatar_size" }) |key| if (jv.get(v, key)) |x| {
-            const want = std.meta.stringToEnum(@TypeOf(@field(c.cfg.desk, key)), jv.str(x) orelse "") orelse return deskErr(a, .bad_request, "{\"theme\": \"system\", \"bright\" or \"dark\"} or {\"avatar_size\": \"large\" or \"small\"}");
+        // the theme, the avatar's size and the floating window: written,
+        // and shown from here on; nothing else of harness reads them, so
+        // no reload (which waits for a run)
+        if (jv.parse(a, body)) |v| inline for (.{ "theme", "avatar_size", "float" }) |key| if (jv.get(v, key)) |x| {
+            const shape = "{\"theme\": \"system\", \"bright\" or \"dark\"}, {\"avatar_size\": \"large\" or \"small\"} or {\"float\": true or false}";
+            const want = if (comptime std.mem.eql(u8, key, "float")) jv.boolean(x) orelse return deskErr(a, .bad_request, shape) else std.meta.stringToEnum(@TypeOf(@field(c.cfg.desk, key)), jv.str(x) orelse "") orelse return deskErr(a, .bad_request, shape);
+            const value: []const u8 = if (comptime std.mem.eql(u8, key, "float")) (if (want) "on" else "off") else @tagName(want);
             c.setup_mutex.lockUncancelable(c.io);
             defer c.setup_mutex.unlock(c.io);
             const old = c.readOr(a, c.paths.config);
-            const text = try mail_mod.setKey(a, old, "desk", key, @tagName(want));
+            const text = try mail_mod.setKey(a, old, "desk", key, value);
             c.writeSetting(c.paths.config, text) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
@@ -22749,7 +22751,7 @@ pub const Core = struct {
         try out.appendSlice(a, ",\"voice_host\":");
         try util.jsonString(out, a, if (vp.len > 0) c.providerHost(a, vp) else "");
         // the data folder's (the last place looked in): where the owner puts them
-        try out.print(a, ",\"theme\":\"{s}\",\"avatar_size\":\"{s}\"", .{ @tagName(d.theme), @tagName(d.avatar_size) });
+        try out.print(a, ",\"theme\":\"{s}\",\"avatar_size\":\"{s}\",\"float\":{s}", .{ @tagName(d.theme), @tagName(d.avatar_size), if (d.float) "true" else "false" });
         // the key held to talk in a live session: as written one way, and
         // as the Mac app takes it (talkkey.zig)
         {
@@ -51839,6 +51841,14 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"small\"");
     try t.expectEqual(appserver.Look{ .theme = .bright, .avatar_size = .small }, Core.deskLook(f.core));
     try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"avatar_size\":\"huge\"}").status);
+    // the floating window the same way: on and off
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar_size\":\"small\",\"float\":false");
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"float\":true}").body);
+    try expectHas(f.core.readOr(a, f.core.paths.config), "float = on");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"float\":true");
+    try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"float\":\"yes\"}").status);
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"float\":false}").body);
+    try expectHas(f.core.readOr(a, f.core.paths.config), "float = off");
     // the desk's own writes are no "settings files changed, send /reload"
     f.core.checkSettingsChanged();
     try t.expect(!f.core.told_settings_changed);

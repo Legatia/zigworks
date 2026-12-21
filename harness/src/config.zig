@@ -570,6 +570,9 @@ pub const Config = struct {
         /// The avatar: large above the chat, or small in the window's
         /// lower right corner, the chat taking the room.
         avatar_size: Size = .large,
+        /// A small window on top of the others (the Windows desk app): the
+        /// avatar, what harness is doing and what needs you.
+        float: bool = false,
         /// The key held to talk in a live session, for the whole system
         /// (the Mac desk app; talkkey.zig).
         hold_to_talk: []const u8 = talkkey.default,
@@ -2406,6 +2409,7 @@ pub const defaults_ini =
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)
     \\; theme = system                    ; the window's colours: system, bright or dark
     \\; avatar_size = large               ; large above the chat, or small in the lower right corner
+    \\; float = off                       ; the Windows desk app: a small window on top of the others, the avatar and what needs you
     \\; hold_to_talk = control+option+space ; the Mac desk app: held to talk in a live session; modifiers and space or f1 to f19
     \\
     \\[butler]
@@ -3280,6 +3284,8 @@ test "desk_section_reads_and_checks" {
     try t.expectEqual(Config.Desk.Size.large, d.desk.avatar_size);
     try t.expectEqual(Config.Desk.Size.small, (try parse(a, "[desk]\navatar_size = small\n")).desk.avatar_size);
     try t.expectError(error.BadConfig, parse(a, "[desk]\navatar_size = huge\n"));
+    try t.expect(!d.desk.float);
+    try t.expect((try parse(a, "[desk]\nfloat = on\n")).desk.float);
     try t.expectEqualDeep(d.desk, (try parse(a, defaults_ini)).desk);
     const b = try parse(a, "[desk]\necho = off\navatar = my-face\nspeak = browser\n");
     try t.expect(!b.desk.echo);
