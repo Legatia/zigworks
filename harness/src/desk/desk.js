@@ -507,8 +507,8 @@ $("compose").addEventListener("submit", async (e) => {
   }
 });
 // The floating window ([desk] float): opened by the app when the page
-// says so, at each load of the page and at each press; its own close button
-// and Alt+F4 tell this page (deskFloat) through the app.
+// says so, at each load of the page and at each press. Closed by its own
+// button or Alt+F4, the app tells this page (deskFloat), which writes it.
 let floatSaid = null;
 function sayFloat() {
   const on = !!S.settings.float;
@@ -527,11 +527,11 @@ $("floatBtn").addEventListener("click", async () => {
     if (!(err instanceof SignedOut)) note("composeNote", err.message, true);
   }
 });
-window.deskFloat = (on, write) => {
+window.deskFloat = (on) => {
   S.settings.float = !!on;
   floatSaid = !!on;
   renderHeader();
-  if (write) post("settings", { float: !!on }).catch(() => {});
+  post("settings", { float: !!on }).catch(() => {});
 };
 
 // off in the page as served: before this script ran, the form would have

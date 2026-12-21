@@ -153,11 +153,12 @@ static int load_frame(RECT *r) {
     return MonitorFromRect(r, MONITOR_DEFAULTTONULL) != NULL;
 }
 
-static UINT dpi(void) {
+// The scale of `w`'s screen, or the system's.
+static UINT dpi_of(HWND w) {
     HMODULE u = GetModuleHandleW(L"user32.dll");
     UINT(WINAPI * for_window)(HWND) = (UINT(WINAPI *)(HWND))(void *)GetProcAddress(u, "GetDpiForWindow");
-    if (for_window && hwnd) {
-        UINT d = for_window(hwnd);
+    if (for_window && w) {
+        UINT d = for_window(w);
         if (d) return d;
     }
     HDC dc = GetDC(NULL);
@@ -165,6 +166,8 @@ static UINT dpi(void) {
     ReleaseDC(NULL, dc);
     return d ? d : 96;
 }
+
+static UINT dpi(void) { return dpi_of(hwnd); }
 
 // The window's size for a client area of w by h at 96 dots an inch.
 static SIZE outer(int w, int h) {
@@ -900,16 +903,6 @@ static int float_css_h = 90;
 static wchar_t float_url[512];
 static const wchar_t float_cls[] = L"harness-desk-float";
 
-static UINT float_dpi(void) {
-    HMODULE u = GetModuleHandleW(L"user32.dll");
-    UINT(WINAPI * for_window)(HWND) = (UINT(WINAPI *)(HWND))(void *)GetProcAddress(u, "GetDpiForWindow");
-    if (for_window && float_hwnd) {
-        UINT d = for_window(float_hwnd);
-        if (d) return d;
-    }
-    return dpi();
-}
-
 static void float_frame_path(wchar_t *out, size_t len) {
     wchar_t *home = wide(hdesk_home());
     _snwprintf(out, len, L"%ls\\desk-webview\\float-frame", home ? home : L".");
@@ -1190,7 +1183,7 @@ void hdesk_float_open(const char *url) {
     float_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, float_cls, L"Gweyn Harness", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
     if (!float_hwnd) return;
     // its own screen's scale, if it isn't the desk's
-    RECT again = float_rect(float_css_h, float_dpi());
+    RECT again = float_rect(float_css_h, dpi_of(float_hwnd));
     SetWindowPos(float_hwnd, NULL, again.left, again.top, again.right - again.left, again.bottom - again.top, SWP_NOZORDER | SWP_NOACTIVATE);
     // round corners where Windows draws them (11 and later)
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
@@ -1227,7 +1220,7 @@ void hdesk_float_height(int css_px) {
     if (!float_hwnd) return;
     RECT r;
     if (!GetWindowRect(float_hwnd, &r)) return;
-    int h = MulDiv(css_px, (int)float_dpi(), 96);
+    int h = MulDiv(css_px, (int)dpi_of(float_hwnd), 96);
     if (h == r.bottom - r.top) return;
     SetWindowPos(float_hwnd, NULL, r.left, r.bottom - h, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
