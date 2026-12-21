@@ -695,8 +695,8 @@ fn floatSet(on: bool) void {
 }
 
 /// A message of the floating window's page: `{"open": true}` brings the
-/// desk's window up, `{"float": false}` closes the floating window (the page
-/// has written `[desk] float = off`), `{"height": N}` sizes it. Only from
+/// desk's window up, `{"float": false}` closes the floating window (the desk
+/// page writes `[desk] float = off`), `{"height": N}` sizes it. Only from
 /// harness's own origin.
 export fn hdesk_on_float_message(json: [*:0]const u8, proto: [*:0]const u8, host: [*:0]const u8, port: c_int) void {
     if (comptime !has_float) return;
@@ -719,7 +719,7 @@ export fn hdesk_on_float_message(json: [*:0]const u8, proto: [*:0]const u8, host
     };
     if (obj.get("float")) |v| if (v == .bool and !v.bool) {
         floatSet(false);
-        // the desk page's own button follows
+        // the desk page's own button follows, and it writes the setting
         sys.hdesk_eval_js("window.deskFloat&&window.deskFloat(false)");
     };
 }
@@ -734,7 +734,7 @@ export fn hdesk_on_float_ready() void {
 export fn hdesk_on_float_closed() void {
     if (comptime !has_float) return;
     log("float closed", .{});
-    sys.hdesk_eval_js("window.deskFloat&&window.deskFloat(false,true)");
+    sys.hdesk_eval_js("window.deskFloat&&window.deskFloat(false)");
 }
 
 /// A navigation in the floating window: 0 lets it load, 2 drops it.

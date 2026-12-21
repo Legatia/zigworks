@@ -258,12 +258,7 @@ async function poll() {
 
 $("face").addEventListener("click", () => bridge({ open: true }));
 $("saidBtn").addEventListener("click", () => bridge({ open: true }));
-$("close").addEventListener("click", async () => {
-  try {
-    await post("settings", { float: false });
-  } catch (_) {}
-  bridge({ float: false });
-});
-window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", render);
+// the app closes it and the desk page writes [desk] float = off
+$("close").addEventListener("click", () => bridge({ float: false }));
 
 loadState().then(poll);
