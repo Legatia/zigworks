@@ -196,13 +196,23 @@
   <section class="frame block" id="interest">
     <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
     <h2>Research interest: a telecom robot</h2>
-    <p class="intro">A tabletop robot that keeps a household reachable when its usual lines fail. This is a proposal: no hardware is built, and nothing here is offered.</p>
+    <p class="intro">A robot that makes a local network when the public one is down: phones near it connect to it, and through it to each other. This is a proposal, now in its second version. The program for the network runs; no robot is built, and nothing here is offered.</p>
     <ul class="next three">
-      <li><h3>What it would do</h3><p>Have its own number and several independent lines: home internet, two mobile operators, an 868 MHz LoRa mesh and satellite text. Find out which ones work, move messages between them, ask the people at home whether they are all right, and tell the people outside who can be reached and how.</p></li>
-      <li><h3>What is open</h3><p>Several radios and antennas centimetres apart, beside a battery, a speaker and a light, without deafening each other. Indoor reception at the edge of coverage. A full day on battery, at an estimated 5 W. Choosing a line on partial evidence: a mast that can be heard may still not carry a message.</p></li>
-      <li><h3>What exists</h3><p>The software it would start from: Gweyn Harness, which runs on a Raspberry Pi 4, and tools for texts and phone calls that have met stand-ins only. For the robot itself there is a written proposal and a first parts list.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a>, as source.</p></li>
+      <li><h3>What it would do</h3><p>Make a Wi-Fi of its own, with no internet behind it. A phone in reach joins, opens a page and gives a name, with no SIM and no app. People text and call each other and ask everyone “Are you OK?”; who needs help comes first in everyone’s list. A message for someone out of reach waits until they are back. While a public line is still up, the robot would share it too.</p></li>
+      <li><h3>What is open</h3><p>Real phones, and how far its Wi-Fi carries them. A full day on a battery. Two robots that link up. A certificate of its own for each robot, so that phones open the page for calls without a warning. After the household, an office that needs its talk kept to itself, which asks for stricter rules and an independent test.</p></li>
+      <li><h3>What exists</h3><p>lantern, the program for the network: one file of about half a megabyte that runs on a Raspberry Pi 4 and makes a Wi-Fi of its own there. Texts and calls with sound were tried between browsers on a computer. No real phone has joined it yet.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/lantern">lantern</a>, as source.</p></li>
     </ul>
-    <p class="fine">It would transmit only as a subscriber, never as a phone mast, and would not replace emergency services. Why we are looking at it: at the peak of the Iberian blackout of 28 April 2025, more than half of mobile users across large parts of Spain had no service (<a href="https://www.gsma.com/get-involved/gsma-membership/gsma_resources/how-spains-mobile-networks-performed-during-the-iberian-grid-collapse/">Ookla, published by GSMA</a>).</p>
+    <p class="fine">It is a Wi-Fi network and no phone mast: phones have to join it. It does not replace emergency services. Why we are looking at it: at the peak of the Iberian blackout of 28 April 2025, more than half of mobile users across large parts of Spain had no service (<a href="https://www.gsma.com/get-involved/gsma-membership/gsma_resources/how-spains-mobile-networks-performed-during-the-iberian-grid-collapse/">Ookla, published by GSMA</a>).</p>
+    <details class="earlier">
+      <summary>Proposal v1, 22 December 2026: a robot with its own number</summary>
+      <p class="intro">A tabletop robot that keeps a household reachable when its usual lines fail. The first version of the proposal, kept as it was.</p>
+      <ul class="next three">
+        <li><h4>What it would do</h4><p>Have its own number and several independent lines: home internet, two mobile operators, an 868 MHz LoRa mesh and satellite text. Find out which ones work, move messages between them, ask the people at home whether they are all right, and tell the people outside who can be reached and how.</p></li>
+        <li><h4>What is open</h4><p>Several radios and antennas centimetres apart, beside a battery, a speaker and a light, without deafening each other. Indoor reception at the edge of coverage. A full day on battery, at an estimated 5 W. Choosing a line on partial evidence: a mast that can be heard may still not carry a message.</p></li>
+        <li><h4>What exists</h4><p>The software it would start from: Gweyn Harness, which runs on a Raspberry Pi 4, and tools for texts and phone calls that have met stand-ins only. For the robot itself there is a written proposal and a first parts list.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a>, as source.</p></li>
+      </ul>
+      <p class="fine">It would transmit only as a subscriber, never as a phone mast, and would not replace emergency services.</p>
+    </details>
   </section>
 
   <section class="frame block" id="harness">

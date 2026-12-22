@@ -114,6 +114,12 @@
       "summary": "A machine's screen, keyboard and mouse as a few tools for an AI agent, over MCP on stdio. Nothing is installed on the machine that is operated. It sees a USB keyboard and mouse, and its video output goes to a capture device. The owner's file lists the machines and says what may be done on each.",
       "build": "zig build -Doptimize=ReleaseSafe",
       "zig": null
+    },
+    "lantern": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/lantern/README.md",
+      "summary": "A local network's node: phones that join its Wi-Fi open its page, and text and call each other through it, with no internet, no SIM and nothing to install. The first step of the telecom robot.",
+      "build": null,
+      "zig": "0.17.1"
     }
   }
 }
