@@ -1634,6 +1634,13 @@ await check('log/app.js: the open run\'s row is among the first five or after th
   eq(p.el('title').textContent, 'Run 1: run 1', 'a press of its own does:');
   p.press(p.el('runsMore'));
   eq(shownRuns(), '987651', 'fewer, with the open one:');
+  // the half second is the rows': "All lines", which didn't move, takes a press at once, but not a second one
+  p.el('back').fire('click', { detail: 2 });
+  await p.settle();
+  eq(p.el('title').textContent, 'Run 1: run 1', 'the second of a double press leaves the run open:');
+  p.el('back').fire('click', { detail: 1 });
+  await p.settle();
+  eq(p.el('title').textContent, 'Lines, newest first', '"All lines" right after the rows changed:');
 });
 
 await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {

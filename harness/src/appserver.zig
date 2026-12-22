@@ -1644,8 +1644,9 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
     try expectHas(shell_js, "if (b.gone || b.hold || !typed(b)) return;");
     // back in the field of the same item: its number and the time it was made
     try expectHas(shell_js, "var b = w && w.it && w.words && !w.said ? boxes[keyOf(w.it)] : null;");
-    // the control has the room of its widest words before "Live session" stands beside it
-    try expectHas(shell_js, "toggle.style.minWidth = w + \"px\";");
+    // "Live session" keeps clear of the control's widest words from the start
+    try expectHas(shell_js, "live.style.marginRight = most - now - 8 + \"px\";");
+    try expectHas(shell_js, "if (!same) clear();");
 }
 
 test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew" {
@@ -1659,6 +1660,9 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "if (e.key === \"Enter\" && e.repeat) e.preventDefault();");
     }
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
+    // the half second is of other rows than before; what is no row waits only where the page was moved
+    try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
+    try expectHas(log_js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");
