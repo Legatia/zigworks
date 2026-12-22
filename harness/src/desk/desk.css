@@ -118,7 +118,7 @@
 html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--body); -webkit-font-smoothing: antialiased; }
 h2, h3, legend, button, .mark, .title, .name, .line1 { font-family: var(--display); }
-body[data-state="working"], body[data-state="speaking"], body[data-state="working"] .frame, body[data-state="speaking"] .frame { --ring: var(--cyan); }
+body[data-state="working"], body[data-state="live"], body[data-state="speaking"], body[data-state="working"] .frame, body[data-state="live"] .frame, body[data-state="speaking"] .frame { --ring: var(--cyan); }
 body[data-state="needs"], body[data-state="needs"] .frame { --ring: var(--magenta); }
 body[data-state="urgent"], body[data-state="urgent"] .frame { --ring: var(--alert); }
 
@@ -265,7 +265,7 @@ body[data-state="urgent"] .glow { opacity: 1; }
 @keyframes sweep { 0% { transform: translateY(0); } 100% { transform: translateY(100%); } }
 .sweep { position: absolute; inset: 0; animation: sweep 4.5s linear infinite; display: none; pointer-events: none; will-change: transform; }
 .sweep::before { content: ""; position: absolute; left: 0; right: 0; top: -2px; height: 2px; background: rgba(34, 229, 255, 0.35); box-shadow: 0 0 12px rgba(34, 229, 255, 0.6); }
-body[data-state="working"] .sweep { display: block; }
+body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: block; }
 @keyframes blink { 50% { opacity: 0.35; } }
 
 /* no avatar: a head and shoulders drawn in the page, and the way to add one */
@@ -350,15 +350,17 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .switch[aria-checked="true"] .track::after { transform: translateX(14px); background: var(--cyan); }
 /* the log's box: the log, and what lies over its foot (a new message's
    button, a sentence about the message field), so neither takes a line of
-   its own and nothing moves when they come and go */
-.log-box { position: relative; flex: 0 1 auto; min-height: 72px; display: flex; flex-direction: column; max-width: 900px; width: 100%; margin: 0 auto; }
-.log { list-style: none; margin: 0 -6px 0 0; padding: 0 10px 0 0; width: calc(100% + 6px); max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
+   its own and nothing moves when they come and go. At its least (--log-least)
+   three lines of the talk stay clear of them. */
+:root { --log-least: 143px; --chat-least: calc(var(--chat-rest, 168px) + var(--log-least)); }
+.log-box { position: relative; flex: 0 1 auto; min-height: var(--log-least); display: flex; flex-direction: column; max-width: 900px; width: 100%; margin: 0 auto; }
+.log { list-style: none; margin: 0 -6px 0 0; padding: 0 10px 0 0; width: calc(100% + 6px); max-height: 26vh; min-height: var(--log-least); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
 /* (10 px at its right, an overlay scrollbar's own strip, 6 of them over
    the edge: the messages still end where Send does) */
 /* more below: the foot fades as the top does */
 .log.below { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); }
-.log-foot { position: absolute; left: 0; right: 4px; bottom: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
-.log-foot > * { pointer-events: auto; }
+.log-foot { position: absolute; left: 0; right: 4px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; pointer-events: none; }
+.log-foot > * { flex: none; pointer-events: auto; }
 #newBtn { height: 44px; background: var(--panel-2); --edge: var(--cyan); }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
 .msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -382,6 +384,18 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .msg.urgent .who { color: var(--alert); }
 .msg.urgent .text { padding: 8px 12px; background: var(--urgent-bg); border-left-color: var(--alert); }
 .msg .item { margin-top: 2px; }
+/* An open item's answers are never in view without its title: that stays at
+   the log's top (under the fade) while the rest scrolls beneath it, and what
+   came of an answer stays at its foot. --stay, --over: logTitles. */
+.log .item:not(.gone) > .title { position: sticky; top: var(--stay, 2px); z-index: 2; background: var(--ground); scroll-margin-top: 10px; }
+.log .item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }
+.log.below .item > .said:not(:empty) { bottom: 13px; }
+/* (in the fade beside them no answer takes a press either: a part of them lies over it) */
+.log .item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: ""; position: absolute; left: 0; right: 0; height: 13px; background: var(--ground); }
+.log .item > .title::before { bottom: 100%; }
+.log .item > .said::after { top: 100%; }
+.log .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: var(--over, 0px) 0 8px; }
+.log .item:not(.gone):has(> .said:not(:empty)) :is(button, a, input, [tabindex]) { scroll-margin-bottom: 28px; }
 .log .empty { color: var(--muted); font-size: 14px; }
 /* a conversation that didn't load: said in the log, with the way to ask again */
 .log .empty.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; color: var(--bad); }
@@ -405,8 +419,21 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 #micBtn[aria-pressed="true"] { background: var(--alert); color: var(--on-accent); }
 .compose-note { max-width: 900px; width: 100%; margin: 0 auto; font-size: 13px; color: var(--muted); min-height: 0; overflow-wrap: anywhere; }
 .compose-note.bad { color: var(--bad); }
-/* a sentence about the message field (a refused send, a recording): over the log's foot, on its own ground */
-.log-foot .compose-note { align-self: stretch; width: auto; max-width: none; margin: 0; padding: 6px 12px; background: var(--panel-2); border: 1px solid var(--line-hi); color: var(--soft); font-variant-numeric: tabular-nums; }
+/* (only the log gives way: the line under the field keeps its height) */
+.chat > .compose-note { flex: none; }
+/* the sentences about the message field (a refused send, a recording): over
+   the log's foot, in one box on its own ground. It leaves three lines of the
+   talk free over it, and scrolls inside itself where that is less than it
+   needs: its foot fades then. */
+.log-lines { position: relative; align-self: stretch; min-height: 34px; max-height: calc(100% - 100px); overflow-y: auto; background: var(--panel-2); border: 1px solid var(--line-hi); }
+#newBtn:not([hidden]) + .log-lines { max-height: max(34px, calc(100% - 150px)); }
+/* (where the window has the room, both sentences are in sight however short the talk is) */
+@media (min-width: 641px) and (min-height: 701px) {
+  .log-lines { max-height: max(min(79px, calc(100% - 64px)), calc(100% - 100px)); }
+}
+.log-lines.below { -webkit-mask-image: linear-gradient(to top, transparent 0, #000 10px); mask-image: linear-gradient(to top, transparent 0, #000 10px); }
+.log-foot .compose-note { width: auto; max-width: none; margin: 0; padding: 6px 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.log-foot .compose-note:not([hidden]) + .compose-note { border-top: 1px solid var(--line); }
 .log-foot .compose-note.bad { color: var(--bad); }
 /* the recording's line: with two buttons when it was refused, no taller for them */
 #recNote.bad { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; }
@@ -444,6 +471,9 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* (whole pixels: the list is scrolled by a new item's height, and a scroll lands on whole ones) */
 .item .title { font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
 /* an item's text: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
+/* a character that hides or reorders text, as its code: the look Files has for it (on an answer's fill in the label's colour) */
+.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
+.choices button .spelled { color: inherit; }
 .item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden; }
 .item .body.scrolls { overflow-y: auto; }
 .item .body.whole { max-height: none; }
@@ -538,7 +568,7 @@ details.fold[open] > summary { margin-bottom: 0; }
 /* the heading's box is the fold's own, so the keyboard's ring lies just inside the fold's edge */
 .dlg details.fold > summary { margin: -12px -14px; padding: 0 14px; font: 600 14px var(--display); color: var(--text); }
 .dlg details.fold[open] > summary { margin-bottom: 10px; }
-.msg .text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; overflow: hidden; }
+.msg .text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; overflow: hidden; overflow: clip; }
 /* with the avatar in its place the log is lower: a folded reply fits it with its head and "Show all" */
 :root:not([data-avatar="small"]) .msg .text.clamp { -webkit-line-clamp: 5; line-clamp: 5; }
 @media (max-height: 820px) { :root:not([data-avatar="small"]) .msg .text.clamp { -webkit-line-clamp: 4; line-clamp: 4; } }
@@ -845,14 +875,32 @@ label.block { display: block; margin: 2px 0 6px; }
   /* The first screen is the top bar, the avatar and the chat, as in a wide
      window: the conversation gives way, and in a short window the stage too
      (down to 140 px), so the message field stays in it. desk.js measures
-     --above, the height of what is over the columns, and --chat-least, what
-     the chat takes with its log at its least. */
-  .stage { min-height: min(360px, max(140px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))); }
-  .main { max-height: max(calc(min(360px, max(140px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))) + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
-  :root[data-avatar="small"] .main { max-height: max(calc(190px + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
+     --above, the height of what is over the columns, and --chat-rest, what
+     the chat takes besides its log. */
+  .stage { min-height: min(360px, max(140px, calc(100vh - var(--above, 53px) - var(--chat-least)))); }
+  .main { max-height: max(calc(min(360px, max(140px, calc(100vh - var(--above, 53px) - var(--chat-least)))) + var(--chat-least)), calc(100vh - var(--above, 53px))); }
+  :root[data-avatar="small"] .main { max-height: max(calc(190px + var(--chat-least)), calc(100vh - var(--above, 53px))); }
   /* Needs you is in the same column: an item is answered there, once */
   .msg .item .choices, .msg .item > .said { display: none; }
   .msg .item .to-needs { display: block; }
+}
+/* a low window: the stage gives way beside the side panel too, and what is round the log is closer */
+@media (min-width: 901px) and (max-height: 600px) {
+  .stage { min-height: 140px; }
+}
+@media (max-height: 500px) {
+  :root { --log-least: 128px; }
+  .chat, :root[data-avatar="small"] .chat { padding-top: 8px; padding-bottom: 6px; gap: 4px; }
+  .compose { margin-top: 0; }
+  .log-lines { max-height: calc(100% - 92px); }
+}
+/* (lower still, the message field comes first: it stays inside the window) */
+@media (max-height: 430px) {
+  :root { --log-least: 96px; }
+}
+@media (max-width: 900px) and (max-height: 500px) {
+  :root[data-avatar="small"] .stage { height: 128px; }
+  :root[data-avatar="small"] .main { max-height: max(calc(140px + var(--chat-least)), calc(100vh - var(--above, 53px))); }
 }
 @media (max-width: 1180px) {
   .top.live-on .facts > span:not([hidden]) { display: none; }
@@ -862,7 +910,11 @@ label.block { display: block; margin: 2px 0 6px; }
 }
 @media (max-width: 640px) {
   /* the bar is one row: the mark and the buttons. What the facts say is on the buttons and in Settings */
+  .top { flex-wrap: nowrap; }
+  .facts { flex: none; }
   .facts > span { display: none; }
+  /* (where the mark's second word has no room it is on a line that isn't shown) */
+  .brand .mark { display: flex; flex-wrap: wrap; column-gap: 0.45em; height: 20px; line-height: 20px; overflow: hidden; }
   .top.lost .brand, .top.live-on .brand { display: none; }
   /* a live session: what it is on, and until when under it. What came of a press on its Stop is there in place of both */
   .live-what { display: block; }
@@ -938,7 +990,7 @@ label.block { display: block; margin: 2px 0 6px; }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */
 @media (prefers-reduced-motion: reduce) {
-  .sweep, body[data-state="working"] .sweep { display: none; animation: none; }
+  .sweep, body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: none; animation: none; }
   .card .dot { animation: none; }
   .glow { transition: none; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
