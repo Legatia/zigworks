@@ -189,8 +189,7 @@
   name would be handed over
   ([Purchases](mcp-and-connectors.md#purchases-spendmcp)).
 
-Not in 0.5.0: email, Slack and voice as conversations
-(voice notes in Telegram and Home Assistant's voice satellites are in;
-spoken replies in Telegram are not), a reply in the room after you allow
-what speech asked for, cards and payments for the agent,
-screenshots, and the hosted service.
+Not in 0.5.1: email and Slack as conversations, spoken replies in
+Telegram (voice notes to it, Home Assistant's voice satellites and phone
+calls are in), a reply in the room after you allow what speech asked
+for, and the hosted service.

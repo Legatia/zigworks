@@ -1,6 +1,6 @@
 # Trying Gweyn Harness
 
-For the first invited testers of 0.5.0. It takes about an hour: install,
+For the first invited testers of 0.5.1. It takes about an hour: install,
 nine things to try, and a report. If you are here for the home butler
 (Home Assistant, a car, the household), use [TESTERS.md](../TESTERS.md)
 instead.
@@ -82,7 +82,7 @@ same data folder, and only one can hold it at a time.
 
 ### The desk app
 
-Download the file for your system from the `harness-v0.5.0` entry on
+Download the file for your system from the newest `harness-v…` entry on
 <https://github.com/Legatia/zigworks/releases>. Each file has a `.sha256`
 beside it.
 

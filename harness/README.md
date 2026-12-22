@@ -14,7 +14,7 @@ It is one program for macOS, Linux and Windows, by
 account and no server of ours: it calls a model with a key of your own.
 The command, its settings and its folders are named `harness`.
 
-**State: 0.5.0, early.** It passes its own tests on the three systems,
+**State: 0.5.1, early.** It passes its own tests on the three systems,
 and it has seen little real use yet: [what has met the real
 thing](#what-has-met-the-real-thing) says exactly how little.
 [Limits](docs/limits.md) says what it does not do, and
