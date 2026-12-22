@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { get } from "node:https";
 
 // With NODE=https://lantern.home:PORT (a node elsewhere, reached through a
 // tunnel to this machine) it starts none, and leaves out losing it.
@@ -35,8 +36,8 @@ const wsUrl = await new Promise((ok, no) => { let t = ""; browser.stderr.on("dat
 const ws = new WebSocket(wsUrl);
 await new Promise((ok) => ws.addEventListener("open", ok));
 let id = 0;
-const waiting = new Map();
-ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } });
+const waiting = new Map(), keys = new Map();
+ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } if (m.method === "Network.responseReceived") keys.set(m.sessionId, (m.params.response.securityDetails || {}).keyExchangeGroup); });
 const cdp = (method, params = {}, sessionId) => new Promise((ok, no) => { const n = ++id; waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result))); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
 
 // each phone is a browser of its own: nothing shared
@@ -45,6 +46,7 @@ async function phone(url, language = "en-GB") {
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId: s } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   await cdp("Page.enable", {}, s);
+  await cdp("Network.enable", {}, s);
   await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 2, mobile: true }, s);
   await cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Linux; Android 16) Chrome/140 Mobile", acceptLanguage: language }, s);
   await cdp("Page.navigate", { url }, s);
@@ -57,6 +59,8 @@ async function phone(url, language = "en-GB") {
     open: (name) => p.eval(`[...document.querySelectorAll("#people button")].find((b) => b.querySelector(".who").firstChild.data === ${JSON.stringify(name)}).click()`),
     say: (text) => p.eval(`document.getElementById("say").value = ${JSON.stringify(text)}; document.getElementById("sayForm").requestSubmit()`),
     shot: async (name) => { if (pictures) writeFileSync(join(pictures, name + ".png"), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" }, s)).data, "base64")); },
+    // what its https connection got its keys from, as Chrome sees it
+    keys: () => keys.get(s),
     dark: () => cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }, s),
     // sound that came in over the call: bytes, and whether it was more than silence
     heard: () => p.eval(`(async () => { let b = 0, e = 0; (await C.pc.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "audio") { b += r.bytesReceived; e += r.totalAudioEnergy || 0; } }); return { b, e }; })()`),
@@ -73,6 +77,9 @@ try {
   check("a phone joins with a name", await anna.join("Anna"));
   check("another, whose page is in Polish", (await marek.join("Marek")) && (await marek.text("#imOk")) === "U mnie wszystko dobrze");
   check("a third on the plain page", await ola.join("Ola"));
+  check("the https page has post-quantum keys, and node and Chrome agree", anna.keys() === "X25519MLKEM768" && (await anna.eval(`call("about").then((a) => a.keys)`)) === "X25519MLKEM768", String(anna.keys()));
+  const older = await new Promise((ok) => get({ host: "127.0.0.1", port: new URL(page).port, path: "/api/about", headers: { host: "lantern.home" }, servername: "lantern.home", ecdhCurve: "X25519", rejectUnauthorized: false }, (r) => { let b = ""; r.on("data", (d) => { b += d; }); r.on("end", () => ok(JSON.parse(b).keys)); }).on("error", (e) => ok(e.message)));
+  check("a phone that knows only the older keys gets in with those", older === "X25519", String(older));
   check("each sees who is there", (await anna.until(`S.people.size === 3`)) && (await marek.until(`document.querySelectorAll("#people li").length === 3`)));
 
   await anna.open("Everyone"); await marek.open("Wszyscy"); await ola.open("Everyone");

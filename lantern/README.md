@@ -86,6 +86,18 @@ its own, fetched while the internet is up.
 - **Keep the node from its owner.** Who has the Pi has the texts.
 - **112.** It is no way to an emergency service.
 
+**Recorded today, read later.** Radio can be recorded and kept until a
+quantum computer opens it. So the https page takes its keys from X25519 and
+ML-KEM-768 together (X25519MLKEM768, RFC 10024) with every browser that offers
+that: Chrome from 131, Firefox from 132 and on Android from 145, iPhones from
+iOS 26. Others get in with X25519 alone. `https://ADDRESS/api/about` says which
+of the two a phone has, under `keys`. This covers the texts, the names and how
+a call is set up. The sound of a call has the keys the two browsers make:
+post-quantum between two Chromes (seen in the packets, 159), not yet on a
+released iPhone or from Firefox. The plain page has none of it. The
+certificate is an ordinary one: forging it takes such a computer at the moment
+a phone connects.
+
 Its https is a small TLS 1.3 server of ours (`src/tls.zig`) that nobody else
 has reviewed: good for a try on one's own network.
 
@@ -102,12 +114,14 @@ kernel counts memory, and 1 GB of data where it doesn't (Raspberry Pi OS).
 ## What was run
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
-  them) and `scripts/smoke.sh` (17 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 42 checks with separate
+  them) and `scripts/smoke.sh` (18 checks with curl), on Windows and Linux.
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 44 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-22.
-- The same against the node on a Raspberry Pi 4, through a tunnel, but for
+- Firefox 162 with Firefox, on Windows: joining, a text, a call with sound in
+  both directions, and post-quantum keys for the page. 2026-12-22, by hand.
+- The same as in Chrome against the node on a Raspberry Pi 4, through a tunnel, but for
   losing it: the calls set up by the Pi.
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
   by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within

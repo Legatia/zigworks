@@ -140,11 +140,11 @@ pub const Server = struct {
             out = &w.tc.writer;
             w.sk.idle_ms = idle_ms;
         }
-        s.serve(in, out, from, secure, h);
+        s.serve(in, out, from, if (secure) w.tc.group else null, h);
     }
 
     /// Answers one connection's requests. Anything at all may come in.
-    fn serve(s: *Server, in: *Io.Reader, out: *Io.Writer, from: node_mod.From, secure: bool, handle: ?sock.Handle) void {
+    fn serve(s: *Server, in: *Io.Reader, out: *Io.Writer, from: node_mod.From, secure: ?tls.Group, handle: ?sock.Handle) void {
         var http: httpguard.Server = .init(in, out);
         while (!s.stopping.load(.acquire)) {
             var req = http.receiveHead() catch return;
@@ -161,7 +161,8 @@ const Call = struct {
     a: Allocator,
     req: *httpguard.Request,
     from: node_mod.From,
-    secure: bool,
+    /// What an https connection got its keys from; null: plain http.
+    secure: ?tls.Group,
     handle: ?sock.Handle,
     /// The request's body was read, or tried to be.
     read: bool = false,
@@ -202,7 +203,7 @@ const Call = struct {
             var o: std.ArrayList(u8) = .empty;
             try o.print(c.a, "{{\"node\":\"{x:0>16}\",\"title\":", .{s.node.lasting});
             try node_mod.jsonString(&o, c.a, s.site.title);
-            try o.print(c.a, ",\"secure\":{},\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"wifi\":", .{ c.secure, try s.address(c.a, false), try s.address(c.a, true), s.node.count() });
+            try o.print(c.a, ",\"secure\":{},\"keys\":\"{s}\",\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"wifi\":", .{ c.secure != null, if (c.secure) |g| @tagName(g) else "", try s.address(c.a, false), try s.address(c.a, true), s.node.count() });
             try node_mod.jsonString(&o, c.a, s.site.wifi);
             // the password only to who is on the Wi-Fi already, for the sign
             try o.appendSlice(c.a, ",\"password\":");
@@ -380,7 +381,7 @@ const Fix = struct {
     /// What the node answers to these bytes on one connection.
     fn ask(f: *Fix, bytes: []const u8, out: *Io.Writer) void {
         var in: Io.Reader = .fixed(bytes);
-        f.s.serve(&in, out, @splat(1), false, null);
+        f.s.serve(&in, out, @splat(1), null, null);
     }
     fn answer(f: *Fix, bytes: []const u8, buf: []u8) []const u8 {
         var w: Io.Writer = .fixed(buf);
