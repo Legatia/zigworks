@@ -1580,7 +1580,10 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     try expectHas(files_js, "e.gone = r.status >= 500;");
     try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
     // while nothing has been read yet the Inbox says what went wrong itself
-    try expectHas(inbox_js, "if (e.gone && (shown !== null || !e.message)) {");
+    try expectHas(inbox_js, "if (e.gone && shown !== null) {");
+    // and so does the Log, in one sentence for its two lists; no answer is said in harness's words, not the browser's
+    try expectHas(@embedFile("apps/log/app.js"), "runsLine = because(\"The log didn't load\", trouble.away) + again;");
+    for ([_][]const u8{ files_js, inbox_js, @embedFile("apps/log/app.js") }) |js| try expectHas(js, "new Error(\"harness isn't answering.\")");
     for (builtins) |b| {
         const css = b.file("style.css").?;
         const contrast = std.mem.indexOf(u8, css, "@media (forced-colors: active) {").?;
@@ -1618,6 +1621,58 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "var said = \"Live session: \" + app + until;");
     try expectHas(shell_js, "[\"live\", \"live brief\", \"live brief two\"]");
     try expectHas(shell_css, "header .live.brief .more { display: none; }");
+}
+
+test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_move_the_live_link" {
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    // an urgent alert nobody is on: "Urgent" with no item too, and one sentence in the three places that say it
+    try expectHas(shell_js, "var loud = urgent > 0 || alerts > 0;");
+    try expectHas(shell_js, "typeof d.alerts === \"number\" ? d.alerts : 0);");
+    for ([_][]const u8{ deskFile("desk.js").?, shell_js, inbox_js }) |js| {
+        try expectHas(js, "n === 1 ? \"1 urgent alert open\" : n + \" urgent alerts open\"");
+        try expectHas(js, "n === 1 ? \"Answer it in Telegram, or under Needs you when it asks.\" : \"Answer them in Telegram, or under Needs you when they ask.\"");
+    }
+    try expectHas(inbox_js, "JSON.stringify([items, data.alerts, data.utc_offset,");
+    try expectHas(@embedFile("apps/inbox/index.html"), "<p class=\"state\" id=\"alerts\" role=\"status\" hidden></p>");
+    // words typed in an item's field: with the tab alone, as the page is left, under the desk's key
+    try expectHas(deskFile("desk.js").?, "const LEFT = \"desk.unsent\";");
+    try expectHas(shell_js, "var LEFT = \"desk.unsent\";");
+    try t.expectEqual(1, std.mem.count(u8, shell_js, "Storage.setItem("));
+    try t.expectEqual(1, std.mem.count(u8, shell_js, "sessionStorage.setItem(LEFT, "));
+    try t.expectEqual(1, std.mem.count(u8, shell_js, " leaving("));
+    try expectHas(shell_js, "window.addEventListener(\"pagehide\", leaving);");
+    try expectHas(shell_js, "if (b.gone || b.hold || !typed(b)) return;");
+    // back in the field of the same item: its number and the time it was made
+    try expectHas(shell_js, "var b = w && w.it && w.words && !w.said ? boxes[keyOf(w.it)] : null;");
+    // the control has the room of its widest words before "Live session" stands beside it
+    try expectHas(shell_js, "toggle.style.minWidth = w + \"px\";");
+}
+
+test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew" {
+    const log_js: []const u8 = @embedFile("apps/log/app.js");
+    const files_js: []const u8 = @embedFile("apps/files/app.js");
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    // the second press of a double click, and any in the half second after a list was drawn, opens nothing
+    for ([_][]const u8{ log_js, files_js }) |js| {
+        try expectHas(js, "var HOLD = 500;");
+        try expectHas(js, "return e.detail > 1 || Date.now() - drawnAt < HOLD;");
+        try expectHas(js, "if (e.key === \"Enter\" && e.repeat) e.preventDefault();");
+    }
+    try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
+    // runs that started since are offered, and the open run's row is among those shown
+    try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
+    try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");
+    try expectHas(@embedFile("apps/log/index.html"), "<button type=\"button\" class=\"link\" id=\"runsFresh\" hidden></button>");
+    // the times are written anew when harness's day changes
+    try expectHas(log_js, "var now = dayOf(Date.now());");
+    try expectHas(deskFile("desk.js").?, "if (day === dayOf(Date.now() / 1000)) return;");
+    // the owner's theme: from the answer the bar reads anyway, and to the app in its frame; an app takes it from the page it is in alone
+    try expectHas(shell_js, "wear(d.theme);");
+    try expectHas(shell_js, "frame.contentWindow.postMessage({ theme: theme }, \"*\");");
+    for ([_][]const u8{ log_js, files_js, inbox_js }) |js| {
+        try expectHas(js, "var name = e.source === win.parent && e.data && e.data.theme;");
+        try expectHas(js, "if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute(\"data-theme\", name);");
+    }
 }
 
 test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {

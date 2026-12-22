@@ -71,10 +71,11 @@ from what the model wrote:
 **Theme.** The desk is dark or bright: the sun or moon button in the top
 bar switches, and Settings has System (the computer's own setting), Bright
 and Dark. The choice is kept as `[desk] theme = system | bright | dark` in
-config.ini and applies to the desk, to the pages of apps opened from it and
-to the window (macOS; on Windows and Linux the page changes and the
-window's own frame stays the system's). The stage's frame stays dark in
-both. The change is a short cross-fade; with reduced motion it is instant.
+config.ini and applies to the desk, to the pages of apps opened from it
+(an open one follows a change within seconds) and to the window (macOS;
+on Windows and Linux the page changes and the window's own frame stays the
+system's). The stage's frame stays dark in both. The change is a short
+cross-fade; with reduced motion it is instant.
 
 **Avatar size and folding.** The button at the stage's lower right makes
 the avatar small, docked in the window's lower right corner with one line
@@ -111,7 +112,9 @@ is gone, the text stands under the chat, to copy. What is typed and not
 sent, in an item's field too, goes with the tab: the page puts it in the
 tab's own storage (`sessionStorage`) only as it is left, and the next desk
 in that tab takes it back and removes it there. An item's words go back
-only into the same item.
+only into the same item: the same number and the same time it was made.
+"Needs you" above an app (docs/apps.md) keeps its items' words in the same
+place, so what was typed in one stands in the other.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
 blocks, `- ` lists, a heading as bold, and links, by the rules of
 `src/markdown.zig`. Only http and https addresses are links, they open

@@ -350,10 +350,18 @@ const setup_script =
     \\    if (!s) return;
     \\    shown = null;
     \\    s.b.hidden = true;
+    \\    clocks(false);
     \\    s.i.setAttribute("aria-expanded", "false");
     \\    var at = document.activeElement;
     \\    if (refocus && (!at || at === document.body)) s.i.focus();
     \\  }
+    \\  // whether the open bubble lies over `w`: it can't be read then
+    \\  function covered(w) {
+    \\    if (!shown) return false;
+    \\    var r = w.getBoundingClientRect(), b = shown.b.getBoundingClientRect();
+    \\    return b.top < r.bottom && b.bottom > r.top && b.left < r.right && b.right > r.left;
+    \\  }
+    \\  function clocks(over) { [warn, pwarn].forEach(function (x) { if (x) x.clock(over); }); }
     \\  // An http:// warning comes at once when its field is left or set from outside, after a pause while the
     \\  // address is typed, and not while what is typed may still become this computer's; it goes at once.
     \\  // Its room is kept on the page, so its coming moves nothing.
@@ -363,7 +371,7 @@ const setup_script =
     \\      clearTimeout(timer);
     \\      if (w.hidden !== yes) return;
     \\      w.hidden = !yes;
-    \\      since = Date.now();
+    \\      since = covered(w) ? Infinity : Date.now();
     \\      seen = false;
     \\      f.classList[yes ? "add" : "remove"]("risk");
     \\      describe(f, w.id, yes);
@@ -384,6 +392,12 @@ const setup_script =
     \\      show(true);
     \\      var r = w.getBoundingClientRect();
     \\      return Date.now() - since < 1000 || !(seen || (r.top >= 0 && r.bottom <= window.innerHeight));
+    \\    };
+    \\    // the second a warning is to be seen for is one with nothing over it: a bubble that opens over it within that
+    \\    // second stops the count, and it starts again when the bubble goes
+    \\    look.clock = function (over) {
+    \\      if (!over && since === Infinity) since = Date.now();
+    \\      if (over && Date.now() - since < 1000 && covered(w)) since = Infinity;
     \\    };
     \\    look.bring = function () {
     \\      seen = true;
@@ -429,6 +443,7 @@ const setup_script =
     \\      i.setAttribute("aria-expanded", "true");
     \\      shown = {i: i, b: b};
     \\      i.focus();
+    \\      clocks(true);
     \\      // in a short window it can open under the fold. A pointer's press grows it from the "i"; the keyboard shows it at
     \\      // once, and so does a page that had to scroll for it (grown, it would be longer than the page was then)
     \\      b.scrollIntoView({block: "nearest"});
@@ -896,6 +911,10 @@ test "a_plain_address_elsewhere_is_said_on_the_page" {
     // a warning that has only just come, or is not wholly in the window, is seen before Continue goes on
     try t.expect(has(far, "return Date.now() - since < 1000 || !(seen || (r.top >= 0 && r.bottom <= window.innerHeight));"));
     try t.expect(has(far, "if (a || b) return (a ? warn : pwarn).bring();"));
+    // and the second it is to be seen for is one with no bubble over it
+    try t.expect(has(far, "since = covered(w) ? Infinity : Date.now();"));
+    try t.expect(has(far, "if (!over && since === Infinity) since = Date.now();"));
+    try t.expect(has(far, "if (over && Date.now() - since < 1000 && covered(w)) since = Infinity;"));
 }
 
 test "setup_page_has_the_fields_and_labels" {
