@@ -68,7 +68,7 @@ p.state.bad, .bad { color: var(--bad); }
 p.lost { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2; margin: 0; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--panel); color: var(--bad); overflow-wrap: anywhere; }
 body.lost { padding-bottom: 84px; }
 /* a character that hides or reorders text, as its code: the look the review page has for it */
-.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; }
+.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 /* still being read: what is shown is the place before */
 .busy { opacity: 0.55; }
 
