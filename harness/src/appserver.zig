@@ -1526,7 +1526,7 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
         try expectHas(css, "#verified.bad { color: var(--bad); }");
         try expectHas(css, "ul.lines li.bad > .what { color: var(--bad); }");
         // a character that hides or reorders text looks as on the review page; code has no ligatures
-        try expectHas(css, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; }");
+        try expectHas(css, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
         try expectHas(css, "code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }");
         const js = b.file("app.js").?;
         if (std.mem.eql(u8, b.name, "files")) {
