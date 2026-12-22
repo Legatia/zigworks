@@ -4,6 +4,22 @@ What each release of Gweyn Harness changed, newest first. The packages
 are on the [releases page](https://github.com/Legatia/zigworks/releases)
 under `harness-vVERSION`.
 
+## 0.5.2 (not released yet)
+
+### The desk
+
+- In the chat, an answer that allows something takes no press while part of
+  the item's text is out of view under its title: "Show all" brings it into
+  view. "Deny" can always be pressed.
+- The bar says "Urgent" while an urgent alert is open, and the Inbox says
+  what the desk says about it. Words typed under Needs you in the bar come
+  through a reload, as on the desk.
+- Open apps follow a change of `[desk] theme`. In the Log and in Files the
+  second press of a double click opens nothing, and a list that has just
+  been drawn takes no press for half a second.
+- "Off" chosen right after a provider under Read replies aloud turns it
+  off again, and until it has, the page names where replies are sent.
+
 ## 0.5.1 (December 2026)
 
 ### Deep research (phase 1)
@@ -66,9 +82,6 @@ under `harness-vVERSION`.
   second, on the desk, in the apps' list and in the floating window: a
   press already on its way can't answer something else. After an answer
   the focus goes to the next item, not to a button.
-- In the chat, an answer that allows something takes no press while part of
-  the item's text is out of view under its title: "Show all" brings it into
-  view. "Deny" can always be pressed.
 - No item can be answered while harness isn't answering. An item answered
   elsewhere stays, its answers off: with what you were writing in it until
   you dismiss it, or under the pointer until the pointer has left it.
@@ -88,21 +101,13 @@ under `harness-vVERSION`.
 - Settings says at each setting what wasn't saved and why; Undo under
   Changes asks once more, and its row says what came of it. The avatar
   can be "None".
-- "Off" chosen right after a provider under Read replies aloud turns it
-  off again, and until it has, the page names where replies are sent.
 - Settings change while harness works: the portrait and the voice at once,
   the provider and the models by themselves when the run ends (before:
   refused, or "send /reload").
 - The bar above the apps says that a live session is running and leads to
   the desk, where it is stopped.
-- The bar says "Urgent" while an urgent alert is open, and the Inbox says
-  what the desk says about it. Words typed under Needs you in the bar come
-  through a reload, as on the desk.
 - The Inbox keeps the row you are at when new items come. The Log says
   which runs are still going.
-- Open apps follow a change of `[desk] theme`. In the Log and in Files the
-  second press of a double click opens nothing, and a list that has just
-  been drawn takes no press for half a second.
 - The desk app's own pages follow `[desk] theme`; on the Mac its window
   fits a small screen. A warning there must be in view before Continue
   goes on.
