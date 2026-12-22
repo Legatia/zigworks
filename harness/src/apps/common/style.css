@@ -161,6 +161,10 @@ img { max-width: 100%; }
 /* ---- Log: the runs, then the lines ---- */
 /* a run: its label, and under it when, who and how it ended */
 ul.runs button.open { flex-direction: column; align-items: stretch; gap: 2px; }
+/* their count, and the runs started since: the button's room is always there */
+.runs-title { display: flex; align-items: center; gap: 0 16px; min-height: 44px; margin-top: -12px; }
+.runs-title h2 { margin: 0; min-width: 0; }
+.runs-title button.link { flex: none; }
 .fold + .row { margin-top: 12px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 44px; margin-bottom: 8px; }
 .row h2 { margin: 0; }

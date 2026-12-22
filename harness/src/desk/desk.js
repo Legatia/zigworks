@@ -4854,6 +4854,13 @@ document.addEventListener("visibilitychange", () => {
   }
   poll();
   setInterval(renderCard, 30000);
+  // the day turned, by harness's zone: the chat's times get their date ("21 Dec 23:58")
+  let day = dayOf(Date.now() / 1000);
+  setInterval(() => {
+    if (day === dayOf(Date.now() / 1000)) return;
+    day = dayOf(Date.now() / 1000);
+    renderChat();
+  }, 5000);
   // a narrower window wraps an item's text into more lines
   addEventListener("resize", () => { for (const d of document.querySelectorAll(".item .body")) fade(d); });
 })();
