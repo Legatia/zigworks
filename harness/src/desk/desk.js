@@ -26,6 +26,8 @@ const S = {
   // the open conversation's messages: "loading" (none shown yet), "ok", or "failed"
   hist: "loading",
   histSlow: false,
+  // it has messages before the ones here
+  earlier: false,
   // drawn once: from then on a row of answers that appears or moves is held still for a moment
   drawn: false,
   items: [],
@@ -101,7 +103,7 @@ async function api(path, opts = {}) {
   const body = type.startsWith("application/json") ? await r.json() : await r.text();
   if (!r.ok) {
     const why = body && body.error ? body.error : typeof body === "string" ? body : "It didn't work (" + r.status + ").";
-    throw new Error(why);
+    throw Object.assign(new Error(why), { status: r.status });
   }
   return body;
 }
@@ -238,9 +240,10 @@ document.documentElement.addEventListener("pointerleave", () => { pointerAt = nu
 function anchors() {
   const out = [];
   const a = document.activeElement;
-  if (a && a !== document.body) out.push(a);
+  // (the log is no such place: its rows move in it)
+  if (a && a !== document.body && a !== $("log")) out.push(a);
   const hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
-  const on = hit && hit.closest("button, a, input, textarea, select, summary, label, [tabindex]");
+  const on = hit && hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log)");
   if (on && on !== a) out.push(on);
   return out;
 }
@@ -334,13 +337,15 @@ function settled(change, otherwise) {
 }
 
 function note(id, text, bad) {
-  // (the sentence about the message field lies over the log's foot: see logDrawn)
-  if (id === "composeNote") {
-    const end = logAtEnd;
-    steady(...logDrawn(() => noteNow(id, text, bad), () => end), true);
-    return logFoot();
-  }
-  noteNow(id, text, bad);
+  if (id === "composeNote") overLog(() => noteNow(id, text, bad));
+  else noteNow(id, text, bad);
+}
+
+/** Runs `change`, by which a sentence over the log's foot comes, goes or changes (see logDrawn). */
+function overLog(change) {
+  const end = logAtEnd;
+  steady(...logDrawn(change, () => end), true);
+  logFoot();
 }
 
 function noteNow(id, text, bad) {
@@ -384,6 +389,7 @@ function setLink(to, why) {
   $("linkNote").title = text;
   document.querySelector(".top").classList.toggle("lost", to !== "ok");
   document.body.dataset.link = to;
+  if (to === "out") recOut();
   renderOff();
   renderCard();
 }
@@ -929,8 +935,10 @@ function renderTopics() {
   steady(() => sync($("topics"), S.convs.map((c) => {
     const on = c.name === S.conv;
     const news = !!c.news && !on;
+    // a refused message waits in it (drafts): said until it is opened
+    const unsent = !on && drafts.has(c.name) && drafts.get(c.name).why !== null;
     // (harness writes its line to follow a title: here it stands alone, with a capital)
-    const line = on ? "Open now" : news ? "New since you looked" + (c.line ? " · " + c.line : "") : capital(c.line || "");
+    const line = on ? "Open now" : (unsent ? "Not sent" + (news || c.line ? " · " : "") : "") + (news ? "New since you looked" + (c.line ? " · " + c.line : "") : capital(c.line || ""));
     // a topic's button is changed in place: the focus and the pointer stay on it
     const fill = (li) => {
       const b = li.firstChild;
@@ -1009,7 +1017,252 @@ function renderLately() {
   $("latelyEmpty").hidden = list.length > 0;
 }
 
+// ---- the forms in a reply ----
+//
+// What src/markdown.zig reads, read here with the same rules, so that the desk
+// shows what Telegram shows: **bold**, *italic* or _italic_, `code`, ``` code
+// blocks ```, "# " lines (bold) and [text](https://address); plain http(s)
+// addresses are links too. The text comes from a language model that may have
+// read hostile pages: elements are made of text only, and anything that does
+// not read as one of these stays as it was typed.
+
+const MARKS = "*_`[]()#\\";
+const alnum = (c) => c !== undefined && /[0-9A-Za-z]/.test(c);
+// marks inside marks to this depth; deeper ones stay as typed
+const DEEPEST = 20;
+
+/** The address `s` as the browser reads it, or null: http and https with a host only. */
+function readUrl(s) {
+  try {
+    const u = new URL(s);
+    return /^https?:$/.test(u.protocol) && u.host ? u : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Where the code block opened before `from` ends: { body: the end of its text, after }. null: never closed. */
+function fenceEnd(src, from) {
+  for (let i = from; i < src.length;) {
+    const nl = src.indexOf("\n", i);
+    const eol = nl < 0 ? src.length : nl;
+    const next = nl < 0 ? eol : eol + 1;
+    if (/^ *```/.test(src.slice(i, eol))) return { body: i, after: next };
+    i = next;
+  }
+  return null;
+}
+
+/** Whether a single * or _ at `i` can open: no space after it, not doubled, and a _ not inside a word. */
+function opens(s, i) {
+  if (i + 1 >= s.length || s[i + 1] === " " || s[i + 1] === s[i] || s[i - 1] === s[i]) return false;
+  return s[i] !== "_" || !alnum(s[i - 1]);
+}
+
+/**
+ * For every place in `s` the next one where `mark` (single or double) closes,
+ * or -1: not after a space, a _ not inside a word. Read once, from the end:
+ * looking anew from every mark takes seconds on a long line of them.
+ */
+function closers(s, mark) {
+  const at = new Int32Array(s.length + 2).fill(-1);
+  const c = mark[0];
+  for (let j = s.length - 1; j >= 0; j--) {
+    if (mark.length > 1) at[j] = s[j] === c && s[j + 1] === c && s[j - 1] !== " " && s[j - 1] !== "\\" ? j : at[j + 1];
+    else if (s[j] === "\\" || (s[j] === c && s[j + 1] === c)) at[j] = at[j + 2];
+    else at[j] = s[j] === c && s[j - 1] !== " " && !(c === "_" && alnum(s[j + 1])) ? j : at[j + 1];
+  }
+  return at;
+}
+
+/** The link [text](address) at `i`, or null. */
+function linkAt(s, i) {
+  const close = s.indexOf("]", i + 1);
+  if (close <= i + 1 || s[close + 1] !== "(") return null;
+  const end = s.indexOf(")", close + 2);
+  if (end < 0) return null;
+  const to = s.slice(close + 2, end);
+  if (!/^https?:\/\//.test(to) || /[ \t]/.test(to)) return null;
+  const url = readUrl(to);
+  return url && { text: s.slice(i + 1, close), url, after: end + 1 };
+}
+
+const formText = (parts) => parts.map((x) => (typeof x === "string" ? x : formText(x.parts))).join("");
+
+/** One line's parts, added to `out`: strings, and { tag, parts, url } for a form. */
+function readLine(s, out, depth) {
+  let text = "";
+  const close = {};
+  const closing = (mark, from) => (close[mark] ||= closers(s, mark))[from];
+  const flush = () => { if (text) out.push(text); text = ""; };
+  const form = (tag, inner, url) => {
+    const parts = tag === "code" ? [inner] : readLine(inner, [], depth + 1);
+    if (!formText(parts)) return;
+    flush();
+    out.push({ tag, parts, url });
+  };
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === "\\" && i + 1 < s.length && MARKS.includes(s[i + 1])) {
+      text += s[i + 1];
+      i += 2;
+      continue;
+    }
+    if (depth < DEEPEST) {
+      if (c === "`") {
+        const end = s.indexOf("`", i + 1);
+        if (end > i + 1) {
+          form("code", s.slice(i + 1, end));
+          i = end + 1;
+          continue;
+        }
+      }
+      if ((c === "*" || c === "_") && s[i + 1] === c && i + 2 < s.length && s[i + 2] !== " ") {
+        const end = closing(c + c, i + 3);
+        if (end >= 0) {
+          form("strong", s.slice(i + 2, end));
+          i = end + 2;
+          continue;
+        }
+      }
+      if ((c === "*" || c === "_") && opens(s, i)) {
+        const end = closing(c, i + 1);
+        if (end >= 0) {
+          form("em", s.slice(i + 1, end));
+          i = end + 1;
+          continue;
+        }
+      }
+      if (c === "[") {
+        const l = linkAt(s, i);
+        if (l) {
+          form("a", l.text, l.url);
+          i = l.after;
+          continue;
+        }
+      }
+    }
+    text += c;
+    i++;
+  }
+  flush();
+  return out;
+}
+
+/** A reply's parts: strings, and { tag, parts, url } for a form (strong, em, code, pre, a). */
+function readForms(src) {
+  const out = [];
+  for (let i = 0; i < src.length;) {
+    const nl = src.indexOf("\n", i);
+    const eol = nl < 0 ? src.length : nl;
+    const next = nl < 0 ? eol : eol + 1;
+    const line = src.slice(i, eol);
+    const fence = /^ *```/.test(line) ? fenceEnd(src, next) : null;
+    if (fence) {
+      const body = src.slice(next, fence.body).replace(/[\r\n]+$/, "");
+      // (the line break after the block is in it: beside it, it would show as an empty line)
+      const br = src[fence.after - 1] === "\n" ? "\n" : "";
+      if (body) out.push({ tag: "pre", parts: [body + br] });
+      else if (br) out.push(br);
+      i = fence.after;
+      continue;
+    }
+    const title = /^#{1,6} [ \r]*([^ \r].*)$/s.exec(line);
+    if (title) {
+      let to = title[1].length;
+      while (" \r".includes(title[1][to - 1])) to--;
+      const parts = readLine(title[1].slice(0, to), [], 1);
+      if (formText(parts)) out.push({ tag: "strong", parts });
+    } else readLine(line, out, 0);
+    if (nl >= 0) out.push("\n");
+    i = next;
+  }
+  // strings beside each other are one: an address may hold an escaped mark
+  return out.reduce((all, x) => {
+    if (typeof x === "string" && typeof all[all.length - 1] === "string") all[all.length - 1] += x;
+    else all.push(x);
+    return all;
+  }, []);
+}
+
+/** `src` without its marks: what is said of a reply, and read aloud. */
+const plainText = (src) => formText(readForms(src));
+
+/** Whether `text` itself shows the host the link goes to: it starts with it (and "https://"), in letters that can't be taken for others. */
+function showsHost(text, url) {
+  if (!/^[!-~]+$/.test(text)) return false;
+  const t = text.toLowerCase().replace(/^https?:\/\//, "");
+  return t.startsWith(url.host) && (t.length === url.host.length || "/?#".includes(t[url.host.length]));
+}
+
+/** A link, opened in the browser. Its real host stands after it unless its text is that host. */
+function drawLink(url, parts, cls) {
+  const a = el("a", cls);
+  a.href = url.href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  drawParts(a, parts, true);
+  return showsHost(formText(parts), url) ? [a] : [a, el("span", "host", " (" + url.host + ")")];
+}
+
+/** Where the address at the start of `s` ends: before what closes the sentence, and a bracket that was opened before it. */
+function addressEnd(s) {
+  const opener = { ")": "(", "]": "[", "}": "{" };
+  const n = {};
+  for (const c of s) n[c] = (n[c] || 0) + 1;
+  let end = s.length;
+  for (; end > 0; end--) {
+    const c = s[end - 1];
+    if (opener[c] && n[c] > (n[opener[c]] || 0)) n[c]--;
+    else if (!".,;:!?'*_".includes(c)) break;
+  }
+  return end;
+}
+
+/** Plain text, the http(s) addresses in it as links. `last`: nothing follows it; an address a form runs into stays as typed. */
+function drawText(to, text, last) {
+  let from = 0;
+  // (an address starts after no letter, taken along here: a lookbehind is a
+  // syntax error in an older WebKit. It ends at a space, a quote, or a
+  // character that turns the writing around)
+  for (const m of text.matchAll(/(^|[^\p{L}\p{N}])(https?:\/\/[^\s<>"\u201c\u201d\u2018\u2019\u200b-\u200f\u202a-\u202e\u2060-\u2069]+)/gu)) {
+    if (!last && m.index + m[0].length === text.length) break;
+    const s = m[2].slice(0, addressEnd(m[2]));
+    const url = readUrl(s);
+    if (!url) continue;
+    const at = m.index + m[1].length;
+    to.append(text.slice(from, at), ...drawLink(url, [s], "bare"));
+    from = at + s.length;
+  }
+  if (from < text.length) to.append(text.slice(from));
+}
+
+function drawParts(to, parts, inLink) {
+  parts.forEach((x, i) => {
+    if (typeof x === "string") return inLink ? to.append(x) : drawText(to, x, i === parts.length - 1);
+    if (x.tag === "a") return to.append(...drawLink(x.url, x.parts));
+    const e = el(x.tag);
+    if (x.tag === "code" || x.tag === "pre") e.textContent = formText(x.parts);
+    else drawParts(e, x.parts, inLink);
+    to.append(e);
+  });
+}
+
+/** A reply as the chat shows it. */
+function drawForms(src) {
+  const out = document.createDocumentFragment();
+  drawParts(out, readForms(src), false);
+  return out;
+}
+
 // ---- the chat ----
+
+/** Whether the message is harness's own words, drawn with their forms. An item's are not: the owner approves exactly the characters shown. */
+const formed = (m) => m.from === "harness" && !m.item && !m.plain;
+/** A message's words without the marks of its forms. */
+const words = (m) => (formed(m) ? plainText(m.text) : m.text);
+/** What is read aloud of it, and stands in the caption. */
+const spoken = (m) => m.say || words(m);
 
 function msgItem(m) {
   if (!m.item) return null;
@@ -1027,7 +1280,8 @@ function msgEl(m) {
   const open = msgItem(m);
   if (open) li.append(itemBox(open, true));
   else {
-    const text = el("div", "text", m.text);
+    const text = el("div", "text", formed(m) ? null : m.text);
+    if (formed(m)) text.append(drawForms(m.text));
     li.append(text);
     // a long reply shows its start; the rest is one press away
     if (m.from === "harness" && !m.urgent && (m.text.length > 1400 || m.text.split("\n").length > 18)) {
@@ -1044,6 +1298,10 @@ function msgEl(m) {
         if (whole) shownWhole.add(m.id);
         else shownWhole.delete(m.id);
         show(whole);
+        // folded, its start and the button are in view, not what happened to come after it
+        if (whole) return;
+        li.firstChild.scrollIntoView({ block: "nearest" });
+        more.scrollIntoView({ block: "nearest" });
       });
       li.append(more);
     }
@@ -1105,6 +1363,9 @@ function logFoot() {
   logAtEnd = far < 40;
   if (logAtEnd) unread = 0;
   $("log").classList.toggle("below", far > 1);
+  // the keyboard can scroll it, where it scrolls
+  if ($("log").scrollHeight > $("log").clientHeight + 1) $("log").tabIndex = 0;
+  else if (document.activeElement !== $("log")) $("log").removeAttribute("tabindex");
   put($("newBtn"), unread === 1 ? "New message" : unread + " new messages");
   hide($("newBtn"), unread === 0);
 }
@@ -1125,8 +1386,8 @@ function logFoot() {
   });
 }
 
-// The log's box keeps its height while a sentence lies over its foot (the
-// log is padded inside by as much, so its end stays clear of the sentence),
+// The log's box keeps its height while a sentence or two lie over its foot (the
+// log is padded inside by as much, so its end stays clear of them),
 // and while growing would move what the owner is on (the chat's heading, a
 // button on the stage): then it scrolls instead, and takes its height once
 // that moves nothing. Gives the change as steady() takes it: [the change,
@@ -1138,9 +1399,9 @@ function logDrawn(change, stick) {
   clearTimeout(logTimer);
   const draw = (held) => {
     change();
-    const said = !$("composeNote").hidden;
-    log.style.height = held || said ? h + "px" : "";
-    log.style.paddingBottom = said ? $("composeNote").offsetHeight + 8 + "px" : "";
+    const said = [$("recNote"), $("composeNote")].filter((p) => !p.hidden);
+    log.style.height = held || said.length ? h + "px" : "";
+    log.style.paddingBottom = said.length ? said.reduce((sum, p) => sum + p.offsetHeight + 6, 2) + "px" : "";
     if (stick()) log.scrollTop = log.scrollHeight;
     clearTimeout(logTimer);
     if (held) logTimer = setTimeout(renderChat, 400);
@@ -1175,7 +1436,8 @@ function failedRow() {
  * message changes, so a reply opened with "Show all" stays open and the
  * place read at stays. While the conversation loads the log is empty (and
  * says so when it takes a while), never another conversation's messages.
- * The owner's messages still on their way are its last rows. `mine`: the
+ * The owner's messages still on their way are its last rows, also while the
+ * conversation loads or didn't load. `mine`: the
  * owner has just sent one, so the log goes to its end; else it stays at its
  * end when it was there, and says so over its foot when a message came in
  * below what is being read.
@@ -1185,14 +1447,14 @@ function renderChat(mine) {
   const atEnd = logFar() < 40;
   const one = (sig, make) => [{ key: "state", sig, make }];
   const today = dayOf(Date.now() / 1000);
-  const waiting = S.hist === "ok" ? S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) })) : [];
-  const rows = S.hist === "loading" ? (S.histSlow ? one("loading", () => el("li", "empty", "Loading…")) : [])
+  const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) }));
+  const rows = (S.hist === "loading" ? (S.histSlow ? one("loading", () => el("li", "empty", "Loading…")) : [])
     : S.hist === "failed" ? one("failed", failedRow)
     : S.msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
-    : S.msgs.map((m) => {
+    : (S.earlier ? [{ key: "earlier", sig: "", make: () => el("li", "empty", "Earlier messages aren't shown.") }] : []).concat(S.msgs.map((m) => {
       const it = msgItem(m);
       return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today]), make: () => msgEl(m) };
-    }).concat(waiting);
+    }))).concat(waiting);
   settled(...logDrawn(() => sync(log, rows), () => atEnd || mine === true));
   for (const d of log.querySelectorAll(".item .body")) fade(d);
   // what came in below the place being read
@@ -1200,6 +1462,18 @@ function renderChat(mine) {
   if (newest !== null && last !== null && logFar() >= 40) unread += S.msgs.filter((m) => m.id > newest).length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
+}
+
+// The newest messages kept in the log (as many as harness gives of a
+// conversation), and the most while older ones are being read: what is read
+// is not dropped under the owner's eyes.
+const KEPT = 50;
+const MOST = 200;
+function trimMsgs() {
+  const over = S.msgs.length - (logAtEnd ? KEPT : MOST);
+  if (over <= 0) return;
+  S.msgs.splice(0, over);
+  S.earlier = true;
 }
 
 /**
@@ -1212,6 +1486,7 @@ async function loadHistory(anew) {
   let slow = 0;
   if (anew) {
     S.msgs = [];
+    S.earlier = false;
     S.hist = "loading";
     S.histSlow = false;
     newest = null;
@@ -1229,7 +1504,12 @@ async function loadHistory(anew) {
   try {
     const h = await api("history?conv=" + encodeURIComponent(conv));
     if (conv !== S.conv) return;
-    S.msgs = h.messages || [];
+    const list = h.messages || [];
+    // asked for again while older ones are being read: those stay before the new ones
+    const same = S.hist === "ok" && !logAtEnd && list.length ? S.msgs.findIndex((m) => m.id === list[0].id && m.at === list[0].at && m.text === list[0].text) : -1;
+    S.earlier = list.length >= KEPT || (same >= 0 && S.earlier);
+    S.msgs = same > 0 ? S.msgs.slice(0, same).concat(list) : list;
+    trimMsgs();
     S.hist = "ok";
     // a message harness has by now is its own row, not one still on its way
     S.pending = S.pending.filter((x) => !(x.sent && x.conv === conv && S.msgs.slice(-8).some((m) => m.from === "you" && m.text === x.text)));
@@ -1256,6 +1536,122 @@ function markSeen() {
   seenTimer = setTimeout(() => post("seen", { conv }).catch(() => {}), 400);
 }
 
+// ---- what is typed and not sent ----
+//
+// A draft for each conversation, in memory only (it is private text): the
+// open one's is the message field itself, the others' wait here, as
+// { text, head, why }. `head`: the refused messages the text starts with, in
+// the order they were sent. `why`: the reason the last one was refused ("":
+// none to say); null: nothing in it was refused.
+const drafts = new Map();
+// the open conversation's `head`
+let fieldHead = "";
+// the refusal said under the chat, { conv, why, said }: with another conversation opened it names its own
+let refused = null;
+
+function sayRefused(conv, why) {
+  refused = { conv, why, said: "Not sent" + (conv === S.conv ? "" : " to " + titleOf(conv)) + ": " + ended(why) };
+  note("composeNote", refused.said, true);
+}
+
+/** The message field's text is `text` from now on. */
+function setField(text) {
+  $("msg").value = text;
+  fieldHeight();
+  sendOff();
+}
+
+/** The conversation `was` was open, another is now: the field's text is kept for `was`, and the field has the open one's own. */
+function swapDraft(was) {
+  const text = $("msg").value.trim() ? $("msg").value : "";
+  const on = refused && $("composeNote").textContent === refused.said ? refused : null;
+  const its = on && on.conv === was;
+  if (text) drafts.set(was, { text, head: fieldHead, why: its ? on.why : null });
+  const d = drafts.get(S.conv) || { text: "", head: "", why: null };
+  drafts.delete(S.conv);
+  fieldHead = d.head;
+  setField(d.text);
+  if (d.why) sayRefused(S.conv, d.why);
+  // (a refused text cleared by hand: nothing more to say of it)
+  else if (its && !text) note("composeNote", "");
+  else if (on) sayRefused(on.conv, on.why);
+}
+
+/** `text`, refused, back in `now`: after the refused ones it starts with, before what was typed since, each on a line of its own. */
+function putBack(text, now, head) {
+  const h = head && (now + "\n").startsWith(head + "\n") ? head + "\n" : "";
+  const since = now.slice(h.length);
+  return { head: h + text, text: h + text + (since ? "\n" + since : ""), at: h.length };
+}
+
+/** A message to `conv` was not sent: `text` goes back to that conversation's own draft, never into another's field. */
+function unsent(conv, text, why) {
+  const f = $("msg");
+  if (conv === S.conv) {
+    const typing = document.activeElement === f;
+    const sel = [f.selectionStart, f.selectionEnd];
+    const d = putBack(text, f.value, fieldHead);
+    fieldHead = d.head;
+    const since = !!f.value;
+    setField(d.text);
+    // the caret stays in what is being typed
+    if (typing && since) f.setSelectionRange(...sel.map((n) => (n < d.at ? n : n + text.length + 1)));
+  } else if (S.data && !listed(conv)) {
+    return showLost(conv, text);
+  } else {
+    const had = drafts.get(conv) || { text: "", head: "" };
+    drafts.set(conv, { ...putBack(text, had.text, had.head), why });
+    renderTopics();
+  }
+  if (why) sayRefused(conv, why);
+}
+
+/** Whether harness has the conversation `conv` ("main" always is there). */
+const listed = (conv) => conv === "main" || S.convs.some((c) => c.name === conv);
+
+// the conversations' titles, also of the ones that are gone
+const titles = new Map();
+const titleOf = (conv) => titles.get(conv) || conv;
+
+/** The drafts of conversations that are gone are put under the chat. */
+function lostDrafts() {
+  for (const [conv, d] of drafts) {
+    if (listed(conv)) continue;
+    drafts.delete(conv);
+    showLost(conv, d.text);
+  }
+}
+
+/** What was typed to a conversation that is gone: under the chat, to read and to copy, until it is dismissed. */
+function showLost(conv, text) {
+  const box = $("stray");
+  const row = el("div");
+  const words = el("div", "words", text);
+  const acts = el("div", "actions");
+  const b = el("button", "link", "Dismiss");
+  b.type = "button";
+  acts.append(b);
+  row.append(el("p", null, "Not sent to " + titleOf(conv) + ": no conversation has that name now."), words, acts);
+  // (the rows move: a press already on its way must not put another one away)
+  const still = () => { for (const r of box.querySelectorAll(".actions")) hold(r, true); };
+  b.addEventListener("click", () => {
+    if (unsettled(b)) return;
+    $("msg").focus();
+    settled(() => {
+      row.remove();
+      box.hidden = !box.childElementCount;
+    });
+    still();
+  });
+  settled(() => {
+    box.append(row);
+    box.hidden = false;
+  });
+  // the keyboard can scroll a long one
+  if (words.scrollHeight > words.clientHeight + 1) words.tabIndex = 0;
+  still();
+}
+
 /** Opens the conversation `name`. `fromList`: pressed under Conversations. */
 async function openConv(name, fromList) {
   // In one column the chat is above the lists, out of sight from them: the
@@ -1268,7 +1664,10 @@ async function openConv(name, fromList) {
   }
   // the one that is open, and shown: nothing more to do
   if (name === S.conv && S.hist === "ok") return;
+  const was = S.conv;
   S.conv = name;
+  if (was !== name) swapDraft(was);
+  recSay();
   try {
     history.replaceState(null, "", "#" + encodeURIComponent(name));
   } catch (_) {}
@@ -1293,22 +1692,27 @@ function msgPlaceholder() {
 }
 if (globalThis.ResizeObserver) new ResizeObserver(msgPlaceholder).observe($("msg"));
 
-// The message field: one line, growing with its lines to five. Enter sends,
+// The message field: one line, growing with its lines to five whole ones (its
+// greatest height, also in desk.css; then it scrolls). Enter sends,
 // Shift+Enter starts a new line; the line breaks of what is typed or pasted
 // are sent as they are.
+const FIELD_MAX = 130;
 function fieldHeight() {
   const f = $("msg");
   f.style.height = "";
-  if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, 140) + "px";
+  if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, FIELD_MAX) + "px";
 }
 $("msg").addEventListener("input", () => {
   fieldHeight();
+  // typed at the end: to the very end, so the first line in view is a whole one
+  if ($("msg").selectionStart === $("msg").value.length) $("msg").scrollTop = $("msg").scrollHeight;
   sendOff();
 });
 $("msg").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   e.preventDefault();
-  sendMessage();
+  // (a key still held down from a button that has just gone, its focus now here, sends nothing)
+  if (!e.repeat) sendMessage();
 });
 addEventListener("resize", fieldHeight);
 
@@ -1323,16 +1727,15 @@ let pendingN = 0;
 /**
  * Sends what is in the message field. It is in the chat at once, marked as
  * on its way, until harness has it (its own row then takes the marked one's
- * place). Not sent, it is back in the field, before anything typed since,
- * and the reason is said.
+ * place). Not sent, it is back in its own conversation's field or draft,
+ * before anything typed since, and the reason is said (unsent).
  */
 async function sendMessage() {
   const input = $("msg");
   const text = input.value.trim();
   if (!text || noSend()) return;
-  input.value = "";
-  fieldHeight();
-  sendOff();
+  fieldHead = "";
+  setField("");
   note("composeNote", "");
   const mine = { n: ++pendingN, conv: S.conv, text, sent: false };
   S.pending.push(mine);
@@ -1352,11 +1755,10 @@ async function sendMessage() {
   } catch (err) {
     drop();
     renderChat();
-    input.value = input.value ? text + " " + input.value : text;
-    fieldHeight();
-    sendOff();
-    if (err instanceof SignedOut) setLink("out");
-    else note("composeNote", "Not sent: " + ended(err.message), true);
+    // (signed out: the bar says why)
+    const out = err instanceof SignedOut;
+    unsent(mine.conv, text, out ? "" : err.message);
+    if (out) setLink("out");
   }
 }
 // The floating window ([desk] float): opened by the app when the page
@@ -1468,15 +1870,20 @@ $("skipNeeds").addEventListener("click", (e) => {
   $("needsH").focus({ preventScroll: true });
 });
 
-// A screen reader hears a new reply once, whole, when it arrives; the log
-// itself says nothing.
-let saidTimer = 0;
+// A screen reader hears a new reply once, whole and without its marks, when it
+// arrives; the log itself says nothing. Replies that come together are said
+// together, in order.
+let arrived = [];
 function announce(m) {
   const p = $("said");
-  const text = m.text.length > 600 ? m.text.slice(0, 600) + "…" : m.text;
-  clearTimeout(saidTimer);
+  const text = words(m);
+  arrived.push((S.who.name || "Gweyn Harness") + " said: " + (text.length > 600 ? text.slice(0, 600) + "…" : text));
+  if (arrived.length > 1) return;
   p.textContent = "";
-  saidTimer = setTimeout(() => { p.textContent = (S.who.name || "Gweyn Harness") + " said: " + text; }, 60);
+  setTimeout(() => {
+    p.textContent = arrived.join("\n");
+    arrived = [];
+  }, 60);
 }
 
 // ---- the voice: speaking replies, and the microphone ----
@@ -1495,7 +1902,8 @@ function speakable(m, live) {
 }
 
 async function speakNext() {
-  if (S.speaking) return;
+  // (nothing is read into an open microphone: what waits is read once the recording has ended)
+  if (S.speaking || opening || recorder) return;
   const m = S.speakQueue.shift();
   if (!m) return;
   await speakMsg(m, m.conv);
@@ -1508,11 +1916,11 @@ async function speakMsg(m, conv) {
   S.speaking = true;
   S.lastSpoken = m;
   if (conv) S.speakingConv = conv;
-  $("captionText").textContent = m.say || m.text;
+  $("captionText").textContent = spoken(m);
   renderCard();
   try {
     if (S.settings.speak === "browser") {
-      await voice().speak({ text: m.say || m.text, browser: true });
+      await voice().speak({ text: spoken(m), browser: true });
     } else {
       const r = await fetch(API + "speech", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: m.id }) }).catch(() => {
         // (the browser's own words for this say nothing)
@@ -1532,12 +1940,12 @@ async function speakMsg(m, conv) {
       const audio = await r.blob();
       if (turn !== S.speakTurn) return;
       // the audio itself: the page may fetch only harness, not a blob: address
-      await voice().speak({ text: m.say || m.text, audio });
+      await voice().speak({ text: spoken(m), audio });
     }
     if ($("composeNote").textContent.startsWith("Not read aloud: ")) note("composeNote", "");
   } catch (err) {
     // said under the chat, in the provider's words as harness put them
-    if (turn === S.speakTurn && !(err instanceof SignedOut)) note("composeNote", "Not read aloud: " + ((err && err.message) || "the voice didn't play."), true);
+    if (turn === S.speakTurn && !(err instanceof SignedOut)) note("composeNote", "Not read aloud: " + ended((err && err.message) || "the voice didn't play."), true);
   } finally {
     if (turn === S.speakTurn) {
       S.speaking = false;
@@ -1599,21 +2007,119 @@ $("muteBtn").addEventListener("click", () => {
 });
 
 let recorder = null;
+// the microphone is being opened
+let opening = false;
+// the recording running now: { conv, brief, started }
+let recNow = null;
+// the last recording harness has not taken yet: { conv, blob, type, full, why }
+// (`why`: it was refused, else it is on its way). In memory only, until harness
+// has it, another is started, it is dismissed or the session ends.
+let recKept = null;
+const NO_MIC = "The microphone isn't available.";
+
+/** The recording's own line over the log's foot (no other sentence clears it): what runs, is sent or was refused, and for which conversation unless that is the open one. */
+function recSay() {
+  const p = $("recNote");
+  const r = recNow || recKept;
+  const other = r && r.conv !== S.conv ? titleOf(r.conv) : "";
+  const text = !r ? ""
+    : recNow ? "Recording" + (other && " for " + other) + (r.brief ? " while the key is held…" : "…")
+    : r.why ? "Not sent" + (other && " to " + other) + ": " + ended(r.why)
+    : (r.full ? "Stopped at 2 minutes. " : "") + "Transcribing" + (other && " for " + other) + "…";
+  if (p.dataset.text === text) return;
+  p.dataset.text = text;
+  // (its button went: the focus to the message field)
+  if (p.contains(document.activeElement)) $("msg").focus();
+  overLog(() => {
+    noteNow("recNote", text, !recNow && !!r && !!r.why);
+    if (recNow) p.append(recTime());
+    if (!recNow && r && r.why) p.append(recActions(r));
+  });
+}
+
+/** The time a recording has run: beside the words, and not read out second by second. */
+function recTime() {
+  const time = el("span");
+  time.id = "recTime";
+  time.setAttribute("aria-hidden", "true");
+  recTick(time);
+  return time;
+}
+function recTick(time) {
+  const sec = recNow ? Math.floor((Date.now() - recNow.started) / 1000) : 0;
+  if (time) time.textContent = " " + Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+
+/** For a recording that was refused: sending the same one again, or letting it go. */
+function recActions(r) {
+  const row = el("span", "actions");
+  for (const [label, does] of [["Try again", () => sendRecording(r)], ["Dismiss", () => { recKept = null; recSay(); }]]) {
+    const b = el("button", "link", label);
+    b.type = "button";
+    b.addEventListener("click", () => { if (!unsettled(b)) does(); });
+    row.append(b);
+  }
+  hold(row, true);
+  return row;
+}
+
+/** Sends the recording `r` to be transcribed, to the conversation it was started in. */
+async function sendRecording(r) {
+  r.why = "";
+  recSay();
+  try {
+    await api("voice?conv=" + encodeURIComponent(r.conv), { method: "POST", headers: { "content-type": r.type }, body: r.blob });
+    if (recKept === r) recKept = null;
+    recSay();
+    if (!r.full) return;
+    const sent = "Sent after 2 minutes.";
+    note("composeNote", sent);
+    setTimeout(() => { if ($("composeNote").textContent === sent) note("composeNote", ""); }, 4000);
+  } catch (err) {
+    r.why = err.message;
+    if (err instanceof SignedOut) {
+      if (recKept !== r) note("composeNote", REC_LOST, true);
+      return setLink("out");
+    }
+    // sent again it would be refused again (no words in it, no such conversation), or another recording has its place
+    if (recKept === r && (err.status === 422 || !listed(r.conv))) recKept = null;
+    recSay();
+    if (recKept !== r) note("composeNote", "Not sent" + (r.conv === S.conv ? "" : " to " + titleOf(r.conv)) + ": " + ended(r.why), true);
+  }
+}
+
+/** The session is gone: a recording that was refused can't be sent any more. */
+const REC_LOST = "The recording wasn't sent.";
+function recOut() {
+  if (!recKept || !recKept.why) return;
+  recKept = null;
+  recSay();
+  note("composeNote", REC_LOST, true);
+}
+
 // Records a message for the conversation `conv` until stopRecording (or two
 // minutes); what was recorded is sent to be transcribed. `brief`: the talk
 // key's recording, where one let go at once was a slip and is not sent.
+// The reading of a reply ends at the press; the replies after it wait until
+// the recording has ended (speakNext).
 async function startRecording(conv, brief) {
-  if (recorder) return;
+  if (recorder || opening) return;
+  opening = true;
+  if (S.speaking) stopReading();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (_) {
-    note("composeNote", "The microphone isn't available.", true);
+    opening = false;
+    note("composeNote", NO_MIC, true);
+    speakNext();
     return;
   }
-  // let go, or started elsewhere, while the microphone was being opened
-  if (recorder || (brief && !talkHeld)) {
+  opening = false;
+  // let go while the microphone was being opened
+  if (brief && !talkHeld) {
     stream.getTracks().forEach((t) => t.stop());
+    speakNext();
     return;
   }
   const chunks = [];
@@ -1627,7 +2133,9 @@ async function startRecording(conv, brief) {
     clearInterval(ticking);
     stream.getTracks().forEach((t) => t.stop());
     recorder = null;
+    recNow = null;
     $("micBtn").setAttribute("aria-pressed", "false");
+    speakNext();
   };
   let rec;
   try {
@@ -1635,43 +2143,37 @@ async function startRecording(conv, brief) {
   } catch (_) {
     // no recorder here, or none for this microphone: the microphone is let go
     idle();
-    note("composeNote", "The microphone isn't available.", true);
+    note("composeNote", NO_MIC, true);
     return;
   }
   recorder = rec;
   rec.addEventListener("dataavailable", (e) => chunks.push(e.data));
-  rec.addEventListener("stop", async () => {
+  rec.addEventListener("stop", () => {
     const type = rec.mimeType || "audio/webm";
     idle();
-    if (brief && Date.now() - started < 400) return note("composeNote", "");
+    if (brief && Date.now() - started < 400) return recSay();
     const blob = new Blob(chunks, { type });
-    if (blob.size > 10 * 1024 * 1024) return note("composeNote", "That recording is over 10 MB.", true);
-    note("composeNote", full ? "Stopped at 2 minutes. Transcribing…" : "Transcribing…");
-    try {
-      await api("voice?conv=" + encodeURIComponent(conv), { method: "POST", headers: { "content-type": type }, body: blob });
-      note("composeNote", full ? "Sent after 2 minutes." : "");
-    } catch (err) {
-      if (!(err instanceof SignedOut)) note("composeNote", "Not sent: " + ended(err.message), true);
+    if (blob.size > 10 * 1024 * 1024) {
+      recSay();
+      return note("composeNote", "That recording is over 10 MB.", true);
     }
+    recKept = { conv, blob, type, full, why: "" };
+    sendRecording(recKept);
   });
   try {
     rec.start();
   } catch (_) {
     idle();
-    note("composeNote", "The microphone isn't available.", true);
+    note("composeNote", NO_MIC, true);
     return;
   }
   $("micBtn").setAttribute("aria-pressed", "true");
-  // Said in words, not by the button's colour alone, with the time it has
-  // run (the time is not read out second by second: it is beside the words).
-  note("composeNote", brief ? "Recording while the key is held…" : "Recording…");
-  const time = el("span", null, " 0:00");
-  time.setAttribute("aria-hidden", "true");
-  $("composeNote").append(time);
-  ticking = setInterval(() => {
-    const sec = Math.floor((Date.now() - started) / 1000);
-    time.textContent = " " + Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
-  }, 1000);
+  if ($("composeNote").textContent === NO_MIC) note("composeNote", "");
+  // Said in words, not by the button's colour alone, with the time it has run
+  recKept = null;
+  recNow = { conv, brief, started };
+  recSay();
+  ticking = setInterval(() => recTick($("recTime")), 1000);
   // two minutes at most, as for Telegram's voice notes; dropped when the
   // recording ends sooner, so it never stops the next one
   limit = setTimeout(() => {
@@ -1786,11 +2288,18 @@ function take(d) {
   S.quiet = d.quiet || { now: false, hours: "" };
   S.live = d.live || null;
   S.convs = d.conversations || [];
+  for (const c of S.convs) titles.set(c.name, c.title);
   S.settings = d.settings || S.settings;
   S.who = d.personality || S.who;
   S.version = d.version || "";
   S.offset = d.utc_offset || 0;
-  if (!S.convs.some((c) => c.name === S.conv)) S.conv = "main";
+  const open = S.conv;
+  if (!listed(open)) {
+    S.conv = "main";
+    swapDraft(open);
+  }
+  lostDrafts();
+  recSay();
   // an urgent item or alert that wasn't there: the desk app asks for attention once
   const ids = new Set(S.items.map((it) => it.id));
   if (S.seenItems) {
@@ -1861,10 +2370,12 @@ function onEvent(ev) {
       if (ev.conv === S.conv && S.msgs.some((x) => x.id === m.id)) break;
       if (ev.conv === S.conv) {
         S.msgs.push(m);
-        if (S.msgs.length > 50) S.msgs.shift();
+        trimMsgs();
         // the owner's own message, sent from here: harness's row takes the place of the one marked as on its way
         const mine = m.from === "you" ? S.pending.findIndex((x) => x.conv === ev.conv && x.text === m.text) : -1;
-        if (mine >= 0) S.pending.splice(mine, 1);
+        // (while the conversation loads there is no such row yet: the marked one stays until there is, see loadHistory)
+        if (mine >= 0 && S.hist !== "ok") S.pending[mine].sent = true;
+        else if (mine >= 0) S.pending.splice(mine, 1);
         renderChat(mine >= 0);
         if (m.from === "harness") announce(m);
         if (!document.hidden) markSeen();

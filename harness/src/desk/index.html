@@ -83,9 +83,10 @@
           <div class="bubble" id="deepInfo" role="note" hidden><p>Lets the agent offer a deep research run in this conversation; it asks you before each one.</p></div>
         </div>
         <div class="log-box">
-          <ol class="log" id="log"></ol>
+          <ol class="log" id="log" aria-label="Messages"></ol>
           <div class="log-foot">
             <button type="button" id="newBtn" class="btn cut-s" hidden></button>
+            <p class="compose-note" id="recNote" role="status" hidden></p>
             <p class="compose-note" id="composeNote" role="status" hidden></p>
           </div>
         </div>
@@ -98,6 +99,7 @@
           </button>
           <button type="submit" id="sendBtn" class="send cut-s" disabled>Send</button>
         </form>
+        <div class="stray" id="stray" role="group" aria-label="Not sent" aria-live="polite" hidden></div>
         <p class="sr" id="said" aria-live="polite"></p>
         <p class="compose-note" id="micWhere" hidden></p>
       </section>
