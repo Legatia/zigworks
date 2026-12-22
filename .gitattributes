@@ -8,6 +8,15 @@ harness/src/personalities/*.md text eol=lf
 *.wf text eol=lf
 *.sh text eol=lf
 
+# The desk's pages and the built-in apps' are built in: the same bytes on
+# every system
+harness/src/desk/**/*.js text eol=lf
+harness/src/desk/**/*.css text eol=lf
+harness/src/desk/**/*.html text eol=lf
+harness/src/apps/**/*.js text eol=lf
+harness/src/apps/**/*.css text eol=lf
+harness/src/apps/**/*.html text eol=lf
+
 # A Windows command file keeps Windows line ends
 *.cmd text eol=crlf
 harness/src/personalities/** text eol=lf
