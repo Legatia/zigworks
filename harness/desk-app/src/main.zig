@@ -138,18 +138,18 @@ pub fn main(init: std.process.Init) u8 {
     if (pages.ownTheme(init.io, app.turn.allocator(), home)) |th| {
         app.theme = th;
         // nothing logged: a second start ends in hdesk_run, having done nothing
-        if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(th));
+        sys.hdesk_theme(@intFromEnum(th));
     }
     _ = app.turn.reset(.free_all);
     return @intCast(sys.hdesk_run("harness-desk/" ++ build_options.version));
 }
 
-/// The window's appearance; where the native layer has none yet, the page
-/// alone carries the theme (the desk's own, and pages.html's).
+/// The window's appearance; the pages carry the theme themselves (the
+/// desk's own, and pages.html's).
 fn setTheme(th: bridge.Theme) void {
     app.theme = th;
     log("theme {t}", .{th});
-    if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(th));
+    sys.hdesk_theme(@intFromEnum(th));
 }
 
 /// Takes the theme config.ini has now; whether that is another one.
