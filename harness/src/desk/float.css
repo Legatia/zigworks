@@ -20,6 +20,8 @@
   --link-hi: #9AF3FF;
   --magenta: #FF2BD6;
   --alert: #FF4D3D;
+  --urgent-bg: #1E0D0C;
+  --urgent-line: #6B2720;
   --grey: #8C8FAE;
   --bad: #FF8A7D;
   --on-accent: #07070D;
@@ -42,6 +44,8 @@
   --link-hi: #004E66;
   --magenta: #B0008F;
   --alert: #C4261A;
+  --urgent-bg: #FCEBE8;
+  --urgent-line: #E5A49C;
   --grey: #70748F;
   --bad: #B3261A;
   --on-accent: #FFFFFF;
@@ -62,20 +66,26 @@
     --link-hi: #004E66;
     --magenta: #B0008F;
     --alert: #C4261A;
+    --urgent-bg: #FCEBE8;
+    --urgent-line: #E5A49C;
     --grey: #70748F;
     --bad: #B3261A;
     --on-accent: #FFFFFF;
   }
 }
-body[data-state="working"] { --ring: var(--cyan); }
+body[data-state="working"], body[data-state="live"] { --ring: var(--cyan); }
 body[data-state="needs"] { --ring: var(--magenta); }
 body[data-state="urgent"] { --ring: var(--alert); }
 
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
 html, body { margin: 0; background: var(--panel); color: var(--text); overflow: hidden; }
-/* a column no taller than the app makes the window (640 px): past that the
-   item's box scrolls in itself, so nothing is ever out of reach */
-body { display: flex; flex-direction: column; max-height: 640px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1px solid var(--line); border-left: 2px solid var(--ring); }
+/* the page stands on the window's lower edge, which the app holds still on
+   the screen: what comes or goes over the answers moves none of them, not
+   even before the window has grown to its new height */
+html { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+/* a column no taller than the app makes the window (640 px): past that
+   what is over the item's answers scrolls, so nothing is ever out of reach */
+body { flex: none; display: flex; flex-direction: column; max-height: 640px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1px solid var(--line); border-left: 2px solid var(--ring); }
 button { font: inherit; color: inherit; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
 button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 /* the keyboard's ring: 2 px inside the element's own box, as on the desk,
@@ -97,12 +107,12 @@ button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 .closed { opacity: 0; }
 body[data-state="resting"] .closed, body[data-state="quiet"] .closed, body[data-state="lost"] .closed { opacity: 1; }
 @keyframes blink { 0%, 95.9% { opacity: 0; } 96%, 98.5% { opacity: 1; } 98.6%, 100% { opacity: 0; } }
-body[data-state="working"] .closed, body[data-state="needs"] .closed, body[data-state="urgent"] .closed { animation: blink 5.3s steps(1) infinite; }
+body[data-state="working"] .closed, body[data-state="live"] .closed, body[data-state="needs"] .closed, body[data-state="urgent"] .closed { animation: blink 5.3s steps(1) infinite; }
 body[data-state="quiet"] .photo, body[data-state="lost"] .photo { filter: brightness(0.6); }
 .bust { position: absolute; inset: 8% 0 0; width: 100%; height: 92%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 10; stroke-linecap: round; }
 /* working: the ring breathes; it is opacity only, which the compositor draws */
 @keyframes pulse { 50% { opacity: 0.35; } }
-body[data-state="working"] .ring, body[data-state="urgent"] .ring { animation: pulse 2.4s ease-in-out infinite; }
+body[data-state="working"] .ring, body[data-state="live"] .ring, body[data-state="urgent"] .ring { animation: pulse 2.4s ease-in-out infinite; }
 
 /* four sizes: 12 (who said it), 13 (state, an item's text, the links),
    14 (the line, a reply, the choices), 15 (the name, an item's title) */
@@ -112,12 +122,21 @@ body[data-state="working"] .ring, body[data-state="urgent"] .ring { animation: p
 .name { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* resting and quiet are said in the text's grey; the other states in their colour */
 .state { font-size: 13px; color: var(--muted); white-space: nowrap; }
-body[data-state="working"] .state, body[data-state="needs"] .state, body[data-state="urgent"] .state { color: var(--ring); }
+body[data-state="working"] .state, body[data-state="live"] .state, body[data-state="needs"] .state, body[data-state="urgent"] .state { color: var(--ring); }
 body[data-state="lost"] .state { color: var(--bad); }
 /* (a run's label may be long: two rows of it, whole on hover) */
 .line { font-size: 14px; color: var(--soft); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 /* harness isn't answering: the whole sentence, in the colour the desk says it in */
 .line.bad { display: block; -webkit-line-clamp: none; line-clamp: none; color: var(--bad); }
+/* urgent items wait behind the one in the box */
+.line.urg { color: var(--alert); }
+/* a live session: the whole line is pressed to open the desk. A 44 px
+   target; the window is still dragged by what is around it. */
+.line.live { display: block; overflow: visible; }
+.line .link { display: block; min-height: 44px; margin: -8px 0 -16px; padding: 8px 0 16px; border: 0; background: none; color: var(--cyan); text-align: left; overflow-wrap: anywhere; }
+.line .link span { text-decoration: underline; text-underline-offset: 3px; }
+.line .link:focus-visible { outline: none; }
+.line .link:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
 /* a 12 px cross in a 44 px target; what shows of it, on hover and under
    the keyboard's ring, is a 32 px plate as far from the top as from the side */
 .x { position: relative; flex: none; align-self: flex-start; width: 44px; height: 44px; margin: -6px; padding: 0; border: 0; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
@@ -127,8 +146,12 @@ body[data-state="lost"] .state { color: var(--bad); }
 
 /* what needs you: the first open item, whole, and its choices; the rest on
    the desk. The window's own edge says the state: the box has a plain one. */
-.need { flex: 0 1 auto; min-height: 0; overflow-y: auto; scroll-padding-bottom: 32px; display: flex; flex-direction: column; margin: 0 10px 10px; padding: 10px 12px 0; background: var(--panel-2); border: 1px solid var(--line); }
+.need { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; margin: 0 10px 10px; padding: 10px 12px 0; background: var(--panel-2); border: 1px solid var(--line); }
 .need > * { flex: none; }
+.need.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); }
+/* what is over the answers: past 640 px it scrolls, and they stay in sight.
+   (Its box is 8 px wider than its words, for the keyboard's ring.) */
+.need .scroll { flex: 0 1 auto; min-height: 48px; overflow-y: auto; margin: -6px -8px 0; padding: 6px 8px 0; }
 /* its title is never cut */
 .need .title { font-weight: 600; font-size: 15px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* its text, and the draft an answer would send (ruled at its left, as on
@@ -136,9 +159,9 @@ body[data-state="lost"] .state { color: var(--bad); }
    pointer or the keyboard; its foot fades while more is below */
 .need .body, .need .draft { max-height: 11.2em; overflow-y: auto; margin-top: 4px; font-size: 13px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .need .draft { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line-hi); }
-.need .body.more, .need .draft.more, .need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.need .body.more, .need .draft.more, .need .scroll.more, .need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 /* (under the keyboard's ring it is drawn whole: a faded foot would take the ring's with it) */
-.need .body:focus-visible, .need .draft:focus-visible, .need:focus-visible { -webkit-mask-image: none; mask-image: none; }
+.need .body:focus-visible, .need .draft:focus-visible, .need .scroll:focus-visible, .need:focus-visible { -webkit-mask-image: none; mask-image: none; }
 .need .meta { margin-top: 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .need .meta .urg { color: var(--alert); }
 .need .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -170,9 +193,9 @@ body[data-state="lost"] .state { color: var(--bad); }
 .need .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* just drawn: its buttons take no press for half a second, and show it */
 .need.settling .choices { opacity: 0.55; }
-/* an item that is closed keeps its words: where its choices were (and as
-   tall as they were), what harness said; where the line under them was,
-   the way to put it away. Nothing else in the window moves. */
+/* an item that is closed keeps its words: where its choices were, what
+   harness said (as tall as they were); where the line under them was, the
+   way to put it away. Nothing else in the window moves. */
 .need .ended { display: flex; align-items: center; min-height: 44px; margin-top: 8px; }
 .need .ended .said { margin: 0; min-height: 0; }
 /* what an answer came to: the line's room is always there, so its coming
@@ -187,7 +210,12 @@ body[data-state="lost"] .state { color: var(--bad); }
 .need .link:focus-visible { outline: none; }
 .need .link:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .need .link.all { margin: -9px 0 -13px; }
-.need .link.away { margin: -11px 0 -13px; }
+/* ("Dismiss" and the way to the desk, on the line under it: each one's 44 px
+   end halfway between the two, one's above its word, the other's below, over
+   the box's edge) */
+.need.gone { overflow: visible; }
+.need .link.away { align-items: flex-end; margin: -24px 0 0; }
+.need .link.away + .link { align-items: flex-start; margin: 0 0 -11px; padding-top: 2px; }
 
 /* a new reply, for a while: a press opens the desk. Its words start where
    an item's do. */
@@ -214,8 +242,21 @@ body[data-state="lost"] .state { color: var(--bad); }
   .need .choices button:not(.first):not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (a filled one: an edge of its own text's colour, which shows on any fill) */
   .need .choices button.first:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
-  .need .link:hover { color: var(--link-hi); }
+  .need .link:hover, .line .link:hover { color: var(--link-hi); }
   .said-btn:hover { border-color: var(--line-hi); border-left-color: var(--cyan); }
+}
+
+/* the system's contrast theme draws its own colours: no cut corners (its
+   border would go with them), the filled answer in its highlight, and an
+   answer that is off in its grey */
+@media (forced-colors: active) {
+  :focus-visible, .need .link:focus-visible span, .line .link:focus-visible span { outline-color: Highlight; }
+  .need .choices button, .need .choices button.first { clip-path: none; border: 1px solid ButtonText; }
+  .need .choices button::after { content: none; }
+  .need .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
+  .need .choices button[aria-disabled="true"], .need .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  .need .choices button.first:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .need .choices button.first:focus-visible { outline-color: HighlightText; }
 }
 
 @media (prefers-reduced-motion: reduce) {

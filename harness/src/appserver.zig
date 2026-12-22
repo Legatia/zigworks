@@ -1825,6 +1825,16 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     // no press is taken in the half second after a box is made or moved
     try expectHas(js.body, "if (b.busy || b.hold || Date.now() - moved < 500) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
+    // nor after a change the list made by itself, when it moved an answer,
+    // nor as harness comes back and the answers come on again
+    try expectHas(js.body, "if (went) settle();");
+    try expectHas(js.body, "if (was) settle();");
+    // while a field holds text no answer but "Send" is taken, and a box with
+    // typed words or the focus is not taken away when its item is closed
+    try expectHas(js.body, "if (typed(b) && pressed !== b.send) return say(b, WORDED, false);");
+    try expectHas(js.body, "if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(");
+    // what the owner is on keeps its place when the list changes by itself
+    try expectHas(js.body, "steady(function () {");
     // the bar's calls, with the shell token
     const inbox = try get(a, f.s.port, try f.shellPath("api/inbox"), f.host);
     try t.expectEqualStrings("{\"shell\":\"inbox\",\"method\":\"GET\",\"body\":0}", inbox.body);
@@ -2510,6 +2520,18 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
     try expectHas(float, "if (fresh() || answering || hold) return;");
+    // answers that moved on the screen or came on again are new ones; an
+    // urgent item waits while the hand is on the answers of the one shown;
+    // an answered item's box waits for a read made after the answer
+    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();");
+    try expectHas(float, "if (offBefore && !off) settle();");
+    try expectHas(float, "waits = at > 0 && handOn();");
+    try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
+    // a reply stands over the item, and the page on the window's lower edge,
+    // the one the app holds still: its coming and going moves no answer
+    const small = deskFile("float.html").?;
+    try t.expect(std.mem.indexOf(u8, small, "id=\"said\"").? < std.mem.indexOf(u8, small, "id=\"need\"").?);
+    try expectHas(deskFile("float.css").?, "justify-content: flex-end; height: 100%; }");
 }
 
 test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing" {
