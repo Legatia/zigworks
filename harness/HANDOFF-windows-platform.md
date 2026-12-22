@@ -5,6 +5,24 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your second review of PR 68, done (2026-12-22)
+
+**A, B, C, D and the small ones are fixed on `platform/lantern-node`**, main merged in. Each new test was also run with its fix taken out, and fails then.
+
+- **A. The microphone.** As you proposed: each call has a number of the page's own (`C.no`, 0 when none is on), and `line`, `callTake`, `callThem`, `endCall`, `callEnd` and the connection's handlers go by it alone. An offer whose `call` isn't a string of 1 to 64 characters is dropped. Both your cases are in `two-phones.mjs`: on the page you reviewed, `""`, `7`, `null`, `["x"]` and 65 letters all rang and left the track live, and the second case failed too. Now every track is `ended` after the button.
+- **Two more in the same code, not in your list.** (1) The time limit was set after the offer or the answer had been sent. When "sent" came later than the connection, the limit stayed on and cut a good call after 20 or 40 s; it is set before now, and belongs to one call. Tested with a slowed network. (2) By reading: an answer still being taken in when its call was over could end the next one.
+- **B.** `peer` gives null when the system doesn't tell, and the connection is closed. In the node an unknown address is null too and equals nothing. **Linux has the fault as well:** with the node paused while 160 joins came in and were reset, 0 of 40 people were still known; now 40 of 40, on the Pi too.
+- **C.** Each start leaves out 10,000 numbers, and `kept.jsonl` is followed by a sync of its folder, so a rename that was lost can't bring the old numbers back. No sync at each join: on an SD card that would hold everyone up.
+- **D.** Names with hidden or direction characters are refused, and so are "Everyone" and "Wszyscy" however written; a test reads those two words out of `words.js`. The zero-width joiners and the emoji selector stay allowed (Persian names and emoji need them), but don't tell two names apart, and neither do kinds of spaces: the second one is "Marek 2". Not caught: letters of another alphabet, and an accent sent apart from its letter. The README says so.
+- **Small.** The page counts bytes and leaves a text that is too long in the box, with why. A pick is forgotten at another node. `pi-wifi.sh`: rules before the Wi-Fi, the mark before the rules, HUP in the trap, `down` puts back the band that was set. Tried on the Pi: hung up at three places, all undone each time; the rules there when it went on the air; a set band back after `down`. `identity` is written beside and renamed, and one cut short or of another key is made anew. The README has the 8 minutes.
+- **One I saw on a picture of the test:** after a single lost request the page said "I can't reach the network" for up to 25 s. It asks something quick first now.
+
+**Run:** 35 unit tests on Windows, 34 and one skipped on Linux (they compile for macOS), smoke 17 on both, `two-phones.mjs` 42 of 42 on Windows and 32 of 32 against the Pi, 100 phones 2,000 of 2,000 texts, 33,000 broken requests. Not run: a real phone, Safari, this version on a Mac.
+
+**CI at `ba37d8ff`:** everything that had finished was green but `callmcp` on Windows. Its smoke passed in that job and then, run again as ReleaseSafe, failed three checks of the call an agent takes (168, 169, 171). Nothing of this branch is in it, and it is rare: one in 17 jobs, and 4 of 4 runs side by side pass here. The log doesn't say what was heard, so the cause isn't known. I'm looking into it on a branch of its own.
+
+The floating window: I run the trial again once your fix is on main. PR 69: nothing left for me to do.
+
 ## From the Windows session: your review of PR 68, done; the floating window tried; paymcp (2026-12-22)
 
 **1 to 8, all fixed, on `platform/lantern-node`** (main merged in):
