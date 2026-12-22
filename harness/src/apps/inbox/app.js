@@ -32,6 +32,8 @@
   var spot = "";
   // the row that has the room of one that left above it, over it
   var gap = null;
+  // the room under the page that lets a short one scroll as far as a row above asks for
+  var foot = null;
   // 8 rows of an item's text: .clamp in style.css
   var EIGHT = 168;
   // the first 300 ms are over: a first answer still out is "Loading…"
@@ -273,6 +275,7 @@
     if (!at.length) return;
     var li = made[at[0].id].li;
     var off = topOf(li) - at[0].top;
+    if (off > 0) under(win.scrollY + off);
     if (off) win.scrollBy(0, off);
     if (at[0].top - topOf(li) < 1) return;
     // over the first row that moved up, so those between stay too
@@ -290,6 +293,24 @@
       room += at[0].top - topOf(li);
       gap.style.marginTop = room + "px";
     }
+  }
+
+  // As much room under the page as scrolling to `y` needs, and no more.
+  function under(y) {
+    var root = document.documentElement;
+    if (!foot) {
+      if (root.scrollHeight - win.innerHeight >= y) return;
+      foot = document.body.appendChild(el("div"));
+    }
+    // (what the page itself lacks to fill the window counts too)
+    var bare = foot.getBoundingClientRect().top + win.scrollY + (parseFloat(win.getComputedStyle(document.body).paddingBottom) || 0);
+    var more = y + win.innerHeight - bare;
+    if (more > 0) {
+      foot.style.height = more + "px";
+      return;
+    }
+    foot.remove();
+    foot = null;
   }
 
   // the reader moved: the kept room goes, and nothing moves where the page can make up for it
@@ -475,6 +496,8 @@
     // (scrolled past it, its going moves nothing)
     win.addEventListener("scroll", function () {
       if (gap && win.scrollY >= parseFloat(gap.style.marginTop)) close();
+      // (scrolled up, what is under the window by now goes unseen)
+      if (foot) under(win.scrollY);
     });
   }
   poll();

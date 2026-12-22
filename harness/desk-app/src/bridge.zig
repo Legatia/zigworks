@@ -44,21 +44,39 @@ pub const Theme = enum(c_int) { system = 0, bright = 1, dark = 2 };
 /// doesn't read. The window has it before harness answers.
 pub fn themeOfConfig(text: []const u8) Theme {
     var in_desk = false;
-    var lines = std.mem.splitScalar(u8, text, '\n');
+    var lines = std.mem.splitScalar(u8, if (std.mem.startsWith(u8, text, "\xef\xbb\xbf")) text[3..] else text, '\n');
     while (lines.next()) |raw| {
-        var line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len == 0 or line[0] == ';' or line[0] == '#') continue;
+        const line = std.mem.trim(u8, uncomment(raw), " \t\r");
+        if (line.len == 0) continue;
         if (line[0] == '[') {
-            in_desk = std.mem.eql(u8, line, "[desk]");
+            in_desk = line[line.len - 1] == ']' and std.mem.eql(u8, std.mem.trim(u8, line[1 .. line.len - 1], " \t"), "desk");
             continue;
         }
         if (!in_desk) continue;
-        if (std.mem.indexOfScalar(u8, line, ';')) |c| line = line[0..c];
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
         if (!std.mem.eql(u8, std.mem.trim(u8, line[0..eq], " \t"), "theme")) continue;
         return std.meta.stringToEnum(Theme, std.mem.trim(u8, line[eq + 1 ..], " \t")) orelse .system;
     }
     return .system;
+}
+
+/// A line up to its comment, as harness reads it (stripComment in
+/// harness/src/ini.zig): `;` or `#` at its start or after a space.
+fn uncomment(raw: []const u8) []const u8 {
+    for (raw, 0..) |c, i| {
+        if ((c == ';' or c == '#') and (i == 0 or raw[i - 1] == ' ' or raw[i - 1] == '\t')) return raw[0..i];
+    }
+    return raw;
+}
+
+test "config_inis_theme_is_read_by_harness_own_rules" {
+    // a comment starts with ; or # after a space, or is the whole line; a header may have spaces in it, a file a BOM
+    try std.testing.expectEqual(Theme.bright, themeOfConfig("[desk]\ntheme = bright # by day\n"));
+    try std.testing.expectEqual(Theme.bright, themeOfConfig("[desk]\ntheme = bright\t; by day\n"));
+    try std.testing.expectEqual(Theme.bright, themeOfConfig("[ desk ] ; the window\r\ntheme=bright\r\n"));
+    try std.testing.expectEqual(Theme.bright, themeOfConfig("\xef\xbb\xbf[desk]\ntheme = bright\n"));
+    try std.testing.expectEqual(Theme.system, themeOfConfig("[desk]\n# theme = bright\n"));
+    try std.testing.expectEqual(Theme.system, themeOfConfig("[desk]\nname = a;b\n[model]\ntheme = bright\n"));
 }
 
 test "the_theme_is_read_from_the_page_and_from_config_ini" {
