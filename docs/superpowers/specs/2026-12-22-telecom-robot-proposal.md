@@ -1,12 +1,14 @@
 # The telecom robot (proposal)
 
-2026-12-22, from the Windows session, for the Mac session to read. Of all this
-only the node's program exists: `lantern/`, in
-[pull request 68](https://github.com/Legatia/zigworks/pull/68) and, with
-post-quantum keys and the fixes of a security review,
-[71](https://github.com/Legatia/zigworks/pull/71). It was tried on a
-Raspberry Pi 4 with Chrome and Firefox in place of phones, and with no real
-phone yet. The parts side is in the repo: `shopmcp/examples/lantern.json`
+2026-12-22, last changed 2026-12-23, from the Windows session, for the Mac
+session to read. **For gweyn.si:** go to
+[For the website](#for-the-website). Of all this only the node's program
+exists: `lantern/`, on main since
+[pull request 68](https://github.com/Legatia/zigworks/pull/68). Post-quantum
+keys and the fixes of two more reviews are in
+[71](https://github.com/Legatia/zigworks/pull/71), not merged yet. It was tried
+on a Raspberry Pi 4 with Chrome and Firefox in place of phones, and with no
+real phone yet. The parts side is in the repo: `shopmcp/examples/lantern.json`
 (what a first prototype needs) and `lantern-guide.json` (putting it together).
 
 Settled by the owner:
@@ -28,6 +30,57 @@ connect to it, and through it to each other.
 
 **The test for every part:** does it help somebody reach somebody, or know
 whether they can? If not, it stays out.
+
+## For the website
+
+The section "Research interest: a telecom robot" on gweyn.si is from the first
+draft of this proposal: a robot with its own number that moves messages between
+several phone lines. Since then the owner has settled that it is a local
+network, and its first part runs. Words to start from:
+
+> **Research interest: a telecom robot**
+>
+> A robot that is the network when the public one is gone: phones near it
+> connect to it, and through it to each other. For a household first. The
+> program that does this runs; no robot is built, and nothing here is offered.
+>
+> **What it would do.** Make a Wi-Fi of its own, with no internet behind it.
+> Any phone in reach joins, opens a page and gives a name, with no SIM and no
+> app. People text and call each other, ask everyone "Are you OK?", and see who
+> needs help first. A message for someone out of reach waits until they are
+> back. While some public line is still up, it would share that line too.
+>
+> **What exists.** lantern, the node's program: one file of about half a
+> megabyte that runs on a Raspberry Pi 4 and makes a Wi-Fi of its own there.
+> Texts and calls with sound were tried between browsers on a computer. No real
+> phone has joined it yet.
+>
+> **What is open.** Real phones, and how far its Wi-Fi carries them. A day on a
+> battery. Two robots that link up. A certificate of its own for each robot, so
+> that phones open its page for calls without a warning. Then an office that
+> needs its talk kept to itself, which asks for stricter rules and a test by
+> someone independent.
+>
+> *It is a Wi-Fi network and no phone mast: phones have to join it. It does not
+> replace emergency services.*
+
+- **Link:** `https://github.com/Legatia/zigworks/tree/main/lantern`. smsmcp and
+  callmcp are for the outside lines and come later: they can go from "What
+  exists".
+- **The Iberian blackout** and its source still fit as the reason why.
+- **Pictures** of the real page, with made-up names: from `lantern/`,
+  `node scripts/two-phones.mjs zig-out/bin/lantern FOLDER` writes them (the list
+  of people, a call, dark and light, English and Polish).
+- **Once 71 is merged**, this can be added to "What exists": "Its secure page
+  takes post-quantum keys with every browser that offers them, against
+  recordings made today and opened later." No more than that: the plain page has
+  no such keys, and a text to everyone goes to its readers in the clear. The
+  sound of a call has the keys the two browsers make.
+- **The 100 phones in lantern's README** were played by a program on the Pi
+  itself. They say how many the program can serve, and nothing about the radio.
+- **Not to be said yet:** confidential, secure or private of the whole; that it
+  works with iPhones or Android phones; how far it reaches; how long a battery
+  lasts; a price or a date; that it calls 112.
 
 ## What it does
 
@@ -286,7 +339,7 @@ An office would start with steps 1 to 3 and might never need a SIM.
 | Calls | callmcp: SIP, or a stand-in; it has never placed a real call | a modem as a carrier |
 | A message that couldn't be sent | harness keeps it and sends it again (`harness/docs/conversations.md`) | trying the next line |
 | Urgent things reaching someone | `[butler] escalate` | nothing |
-| **The node:** Wi-Fi of its own, the page, texts, calls, who is there | `lantern/`, pull requests 68 and 71 | real phones; several nodes; a real certificate |
+| **The node:** Wi-Fi of its own, the page, texts, calls, who is there | `lantern/`, on main; pull request 71 for the newer keys | real phones; several nodes; a real certificate |
 | Who can be reached outside, and how | not found in the docs | the state of the lines |
 | Confidential calls | not possible: callmcp has no TLS or SRTP | encryption, and the rule that such a call never changes to an open line |
 | Mesh, radio, scanner | nothing | one adapter each, when its step comes |
