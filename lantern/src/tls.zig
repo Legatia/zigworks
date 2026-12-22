@@ -91,8 +91,13 @@ pub const Identity = struct {
     pub fn load(bytes: []const u8) !Identity {
         if (bytes.len < 32 + 64 or bytes.len > 32 + 512) return error.BadIdentity;
         var id: Identity = .{ .key = try Ecdsa.KeyPair.fromSecretKey(try Ecdsa.SecretKey.fromBytes(bytes[0..32].*)) };
-        id.cert_len = bytes.len - 32;
-        @memcpy(id.cert_buf[0..id.cert_len], bytes[32..]);
+        const der_cert = bytes[32..];
+        // whole (its first bytes say how long it is), and of this key
+        const len = 4 + @as(usize, std.mem.readInt(u16, der_cert[2..4], .big));
+        if (der_cert[0] != 0x30 or der_cert[1] != 0x82 or len != der_cert.len) return error.BadIdentity;
+        if (std.mem.indexOf(u8, der_cert, &id.key.public_key.toUncompressedSec1()) == null) return error.BadIdentity;
+        id.cert_len = der_cert.len;
+        @memcpy(id.cert_buf[0..id.cert_len], der_cert);
         return id;
     }
 

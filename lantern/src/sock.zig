@@ -359,12 +359,15 @@ pub fn connectIp(io: Io, ip: *const net.IpAddress, timeout_ms: u32, stop: ?*cons
     return h;
 }
 
-/// The address at the other end of `h`, as 16 bytes; all zero when it is gone.
-pub fn peer(h: Handle) [16]u8 {
-    var out: [16]u8 = @splat(0);
-    var addr: Addr = undefined;
-    sys.peerAddress(h, &addr) catch return out;
+/// The address at the other end of `h`, as 16 bytes; null when the system
+/// doesn't tell, as when the other end is gone already.
+pub fn peer(h: Handle) ?[16]u8 {
+    // (a system may also say "fine" and fill in nothing)
+    var addr: Addr = std.mem.zeroes(Addr);
+    sys.peerAddress(h, &addr) catch return null;
     if (addr.family() == sys.AF_INET6) return addr.in6.addr;
+    if (addr.family() != sys.AF_INET) return null;
+    var out: [16]u8 = @splat(0);
     out[10..12].* = .{ 0xff, 0xff };
     out[12..16].* = @bitCast(addr.in.addr);
     return out;
@@ -491,6 +494,7 @@ const unix = struct {
 
     const In = posix.sockaddr.in;
     const In6 = posix.sockaddr.in6;
+    const AF_INET: u32 = posix.AF.INET;
     const AF_INET6: u32 = posix.AF.INET6;
 
     const IPPROTO_TCP: i32 = posix.IPPROTO.TCP;
@@ -738,6 +742,7 @@ const unix = struct {
 const winsock = struct {
     const In = std.os.windows.ws2_32.sockaddr.in;
     const In6 = std.os.windows.ws2_32.sockaddr.in6;
+    const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
     const SOCK_STREAM = 1;
     const IPPROTO_TCP: i32 = 6;
@@ -1050,7 +1055,35 @@ test "the_address_at_the_other_end_is_told" {
     const there = try connect(std.testing.io, "127.0.0.1", l.port, 1000);
     const here = try l.accept();
     defer closeHandle(here);
-    const from = peer(here);
+    const from = peer(here).?;
     try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 127, 0, 0, 1 }, from[10..]);
     closeHandle(there);
+}
+
+/// Closes `h` so that the other side is reset, not told of an end.
+fn closeWithReset(h: Handle) void {
+    // SO_LINGER: on, and no time at all
+    const at_once = if (is_windows) [2]u16{ 1, 0 } else [2]c_int{ 1, 0 };
+    const size = @sizeOf(@TypeOf(at_once));
+    if (is_windows) {
+        _ = sys.ws.setsockopt(h, sys.SOL_SOCKET, 0x80, @ptrCast(&at_once), size);
+    } else if (is_linux) {
+        _ = sys.linux.setsockopt(h, sys.SOL_SOCKET, posix.SO.LINGER, @ptrCast(&at_once), size);
+    } else {
+        _ = sys.c.setsockopt(h, sys.SOL_SOCKET, posix.SO.LINGER, @ptrCast(&at_once), size);
+    }
+    closeHandle(h);
+}
+
+test "of_one_that_is_gone_the_address_is_told_or_nothing_is" {
+    const l = try Listener.open(0);
+    defer l.close();
+    for (0..20) |_| {
+        const there = try connect(std.testing.io, "127.0.0.1", l.port, 1000);
+        closeWithReset(there);
+        const here = l.accept() catch continue;
+        defer closeHandle(here);
+        const from = peer(here) orelse continue;
+        try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 127, 0, 0, 1 }, from[10..]);
+    }
 }

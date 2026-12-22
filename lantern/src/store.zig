@@ -16,6 +16,10 @@ const max_line = 32 * 1024;
 /// The file is written anew at twice the size it last had then, and at
 /// this size or more.
 const least_anew = 1 << 20;
+/// The numbers left out at each start. What was written last is gone after a
+/// power cut, and with it who joined last; a phone may still have a text for
+/// that person, and nobody else may get their number.
+const left_out = 10_000;
 
 const Line = struct {
     /// The node: its own number in hex, and the next person's number.
@@ -43,15 +47,17 @@ pub const Store = struct {
     pub fn open(gpa: Allocator, io: Io, path: []const u8, n: *node_mod.Node) !Store {
         const cwd = Io.Dir.cwd();
         // (it may be a link to a folder, as systemd's StateDirectory is)
-        var dir = cwd.openDir(io, path, .{}) catch |e| made: {
+        // ("iterate": or Linux gives one that can't be synced)
+        var dir = cwd.openDir(io, path, .{ .iterate = true }) catch |e| made: {
             if (e != error.FileNotFound) return e;
             try cwd.createDirPath(io, path);
-            break :made try cwd.openDir(io, path, .{});
+            break :made try cwd.openDir(io, path, .{ .iterate = true });
         };
         errdefer dir.close(io);
         if (dir.openFile(io, "kept.jsonl", .{})) |file| {
             defer file.close(io);
             try read(gpa, io, file, n);
+            n.givenOut(n.next_id +| left_out - 1);
         } else |e| if (e != error.FileNotFound) return e;
         var s: Store = .{ .gpa = gpa, .io = io, .dir = dir, .file = undefined, .node = n };
         try s.write();
@@ -93,8 +99,24 @@ pub const Store = struct {
         }
     }
 
-    /// What the node holds, written whole beside the old file and put in its
-    /// place: a power cut leaves the one or the other.
+    /// A file written whole beside the old one and put in its place: a power
+    /// cut leaves the one or the other, and once this is done the new one
+    /// (where the system can write a folder out, as Linux can).
+    fn replace(s: *Store, name: []const u8, beside: []const u8, bytes: []const u8) !void {
+        {
+            const file = try s.dir.createFile(s.io, beside, .{ .permissions = private });
+            defer file.close(s.io);
+            try file.writePositionalAll(s.io, bytes, 0);
+            try file.sync(s.io);
+        }
+        try s.dir.rename(beside, s.dir, name, s.io);
+        if (@import("builtin").os.tag == .windows) return;
+        const folder: Io.File = .{ .handle = s.dir.handle, .flags = .{ .nonblocking = false } };
+        // (no error: the new file is in its place, and has to be the one used)
+        folder.sync(s.io) catch {};
+    }
+
+    /// What the node holds, as a new file.
     fn write(s: *Store) !void {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
@@ -111,13 +133,7 @@ pub const Store = struct {
             }
             for (n.messages.items) |m| try messageLine(&out, a, m);
         }
-        {
-            const file = try s.dir.createFile(s.io, "kept.new", .{ .permissions = private });
-            defer file.close(s.io);
-            try file.writePositionalAll(s.io, out.items, 0);
-            try file.sync(s.io);
-        }
-        try s.dir.rename("kept.new", s.dir, "kept.jsonl", s.io);
+        try s.replace("kept.jsonl", "kept.new", out.items);
         s.end = out.items.len;
         s.anew_at = @max(least_anew, 2 * s.end);
     }
@@ -179,7 +195,7 @@ pub const Store = struct {
             if (tls.Identity.load(bytes)) |id| return id else |_| {}
         } else |e| if (e != error.FileNotFound) return e;
         const id = try tls.Identity.generate(s.io);
-        try s.dir.writeFile(s.io, .{ .sub_path = "identity", .data = id.save(&buf), .flags = .{ .permissions = private } });
+        try s.replace("identity", "identity.new", id.save(&buf));
         return id;
     }
 };
@@ -265,7 +281,7 @@ test "people and texts are there after a restart, and a half line is left out" {
     try t.expectEqual(1, f.n.messages.items.len);
     try t.expectEqualStrings("line\none", f.n.messages.items[0].text);
     try t.expectEqual(lasting, f.n.lasting);
-    try t.expectEqual(2, try f.join("Ola", "other", 1, 11));
+    try t.expectEqual(2 + left_out, try f.join("Ola", "other", 1, 11));
     try t.expectEqualSlices(u8, cert, (try f.s.identity()).cert());
     try f.s.help(a, z, false, 12);
     // reached by a link, it is the same folder
@@ -309,9 +325,40 @@ test "a number is given out once, whoever was forgotten and however often it sta
         try t.expectEqual(last, f.n.who(secret[0..4], @splat(1), now, null).?);
         f.n.sweep(now + node_mod.here_ms + 1);
         const new = try f.join("new", try std.fmt.allocPrint(a, "new{d}", .{i}), 201, now);
-        try t.expectEqual(last + 1 + i, new);
+        try t.expectEqual(last + (1 + i) * (1 + left_out), new);
         const got = (try f.n.news(a, new, 0, now)).?;
         try t.expect(std.mem.indexOf(u8, got, "for the last one") == null);
+    }
+}
+
+test "after a power cut nobody gets the number of who had just joined" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const anna = try f.join("Anna", "anna", 1, 1);
+    const before = f.s.end;
+    const lost = try f.join("Marek", "marek", 2, 2);
+    // what was written last never got to the disk
+    try f.s.file.setLength(t.io, before);
+    f.stop();
+    try f.start();
+    try t.expect(f.n.who("marek", @splat(2), 3, null) == null);
+    try t.expect(try f.join("Ola", "ola", 3, 3) != lost);
+    // Anna's phone still had a text for Marek
+    _ = f.n.who("anna", @splat(1), 3, null);
+    try t.expectError(error.NoOne, f.n.say(anna, lost, "Only for you", 1, 4));
+    // and a certificate cut short, or of another key, is made anew
+    const key = (try f.s.identity()).key.public_key.toUncompressedSec1();
+    const bytes = try f.s.dir.readFileAlloc(t.io, "identity", a, .limited(4096));
+    const other = try a.dupe(u8, bytes);
+    other[5] ^= 1;
+    for ([_][]const u8{ bytes[0 .. bytes.len - 1], bytes[0 .. 32 + 64], bytes[0..20], "", other }) |bad| {
+        try f.s.dir.writeFile(t.io, .{ .sub_path = "identity", .data = bad });
+        const id = try f.s.identity();
+        const new = id.key.public_key.toUncompressedSec1();
+        try t.expect(!std.mem.eql(u8, &key, &new) and std.mem.indexOf(u8, id.cert(), &new) != null);
+        try t.expectEqualSlices(u8, id.cert(), (try f.s.identity()).cert());
     }
 }
 

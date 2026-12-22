@@ -54,7 +54,11 @@ pub const Server = struct {
                 s.io.sleep(.fromMilliseconds(100), .awake) catch {};
                 continue;
             }) orelse continue;
-            const from = sock.peer(h);
+            // (all is counted by address: one without is not served)
+            const from = sock.peer(h) orelse {
+                sock.closeHandle(h);
+                continue;
+            };
             if (!s.enter(from)) {
                 sock.closeHandle(h);
                 continue;
@@ -384,6 +388,20 @@ const Fix = struct {
         return w.buffered();
     }
 };
+
+test "the page's words for everyone are no names, and its longest text is the node's" {
+    var n: node_mod.Node = .init(t.allocator, t.io);
+    defer n.deinit();
+    var words: usize = 0;
+    var it = std.mem.splitSequence(u8, words_js, " everyone: \"");
+    _ = it.next();
+    while (it.next()) |rest| : (words += 1) {
+        const word = rest[0..std.mem.indexOfScalar(u8, rest, '"').?];
+        try t.expectError(error.BadName, n.join(word, "s", @splat(1), 1));
+    }
+    try t.expectEqual(2, words);
+    try t.expect(std.mem.indexOf(u8, app_js, std.fmt.comptimePrint("const max_text = {d};", .{node_mod.max_text})) != null);
+}
 
 test "requests that make no sense end their own connection and nothing else" {
     var f: Fix = undefined;

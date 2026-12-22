@@ -62,8 +62,9 @@
     </div>
     <ol id="texts" role="log" aria-live="polite"></ol>
     <form id="sayForm">
+      <p id="sayError" class="error" role="alert"></p>
       <label for="say" id="sayLabel" class="unseen"></label>
-      <textarea id="say" rows="1" maxlength="900" enterkeyhint="send"></textarea>
+      <textarea id="say" rows="1" enterkeyhint="send" aria-describedby="sayError"></textarea>
       <button type="submit" class="main" id="sayButton"></button>
     </form>
   </section>

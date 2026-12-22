@@ -77,6 +77,9 @@ function atNode(node) {
   if (keep.get("node") === node) return;
   keep.set("node", node);
   S.read = {}; keep.set("read", null);
+  for (const m of S.out) delete m.pick;
+  keep.set("out", JSON.stringify(S.out));
+  drawnUnsent = "";
 }
 
 function begin() {
@@ -101,6 +104,8 @@ function leave() {
 async function news() {
   while (S.running) {
     try {
+      // (something quick first: a question for news may be out for 25 s)
+      if (S.lost) { await call("about"); setLost(false); }
       const d = await call(`news?after=${S.seq}&epoch=${S.epoch}&calls=${canCall() ? 1 : 0}`, null, 40000);
       setLost(false);
       if (d) take(d);
@@ -141,11 +146,15 @@ const unread = (id) => textsOf(id).filter((m) => m.from !== S.me && m.at > (S.re
 const nameOf = (id) => (S.people.get(id) || { name: "?" }).name;
 const time = (at) => new Date(at - S.skew).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
 
+const max_text = 1000; // bytes, as in node.zig
+$("say").addEventListener("input", () => { $("sayError").textContent = ""; });
 $("sayForm").addEventListener("submit", (e) => {
   e.preventDefault();
   // (what is pasted may have control characters, which the node refuses)
   const text = $("say").value.replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, "").trim();
   if (!text || S.with == null) return;
+  if (new TextEncoder().encode(text).length > max_text) return void ($("sayError").textContent = W("too_long"));
+  $("sayError").textContent = "";
   $("say").value = "";
   S.out.push(addressed({ text }, S.with));
   keep.set("out", JSON.stringify(S.out));
@@ -308,7 +317,7 @@ function drawTalk() {
 
 function openTalk(id) {
   S.with = id;
-  $("texts").textContent = "";
+  $("texts").textContent = $("sayError").textContent = "";
   show("talk");
   drawTalk();
   window.scrollTo(0, document.body.scrollHeight);
@@ -328,8 +337,19 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { dr
 
 // ---- calls: from phone to phone ----
 
-const C = { id: "", with: 0, pc: null, mic: null, ice: [], offer: null, ringing: false, mine: false, timer: 0, up: false };
+// `no` is this page's own number for the call that is on, 0 when none is: what
+// is done here goes by it alone. `id` is what the two phones call it, and the
+// other one may have chosen it: it only says which call a step belongs to.
+const C = { no: 0, id: "", with: 0, pc: null, mic: null, ice: [], offer: null, ringing: false, mine: false, timer: 0, up: false };
 const send = (to, m) => call("signal", { to, data: JSON.stringify(m) });
+let calls = 0;
+
+/// Ends the call that is on after `ms`, in place of the time it had.
+function within(ms, why, tell) {
+  const no = C.no;
+  clearTimeout(C.timer);
+  C.timer = setTimeout(() => { if (C.no === no) endCall(why, tell); }, ms);
+}
 
 let sound = null, ring = 0;
 function beep(times) {
@@ -359,7 +379,7 @@ function callView(state) {
   $("callMute").hidden = !C.up;
   $("callMute").setAttribute("aria-pressed", String(!!C.muted));
   $("callMute").textContent = W(C.muted ? "unmute" : "mute");
-  $("callEnd").textContent = !C.id ? W("close") : C.ringing ? W("decline") : W("end");
+  $("callEnd").textContent = !C.no ? W("close") : C.ringing ? W("decline") : W("end");
   if (!$("call").open) $("call").showModal();
 }
 
@@ -368,12 +388,12 @@ function clearCall() {
   if (C.pc) { C.pc.onicecandidate = C.pc.ontrack = C.pc.onconnectionstatechange = null; C.pc.close(); }
   if (C.mic) for (const t of C.mic.getTracks()) t.stop();
   $("callSound").srcObject = null;
-  Object.assign(C, { id: "", pc: null, mic: null, ice: [], offer: null, ringing: false, mine: false, up: false, muted: false });
+  Object.assign(C, { no: 0, id: "", pc: null, mic: null, ice: [], offer: null, ringing: false, mine: false, up: false, muted: false });
 }
 
 /// The call is over; the window stays with why, until it is closed.
 function endCall(why, tell) {
-  if (!C.id) return;
+  if (!C.no) return;
   if (tell) send(C.with, { kind: tell, call: C.id }).catch(() => {});
   clearCall();
   callView(why);
@@ -382,17 +402,17 @@ function endCall(why, tell) {
 /// The microphone and the connection for the call that is on; null when it
 /// was ended while the browser asked for the microphone.
 async function line() {
-  const id = C.id, to = C.with;
+  const no = C.no, id = C.id, to = C.with;
   const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  if (C.id !== id) { for (const t of mic.getTracks()) t.stop(); return null; }
+  if (C.no !== no) { for (const t of mic.getTracks()) t.stop(); return null; }
   C.mic = mic;
   const pc = new RTCPeerConnection({ iceServers: [] });
   C.pc = pc;
   for (const t of C.mic.getTracks()) pc.addTrack(t, C.mic);
-  pc.onicecandidate = (e) => { if (e.candidate && C.id === id) send(to, { kind: "ice", call: id, ice: e.candidate.toJSON() }).catch(() => {}); };
+  pc.onicecandidate = (e) => { if (e.candidate && C.no === no) send(to, { kind: "ice", call: id, ice: e.candidate.toJSON() }).catch(() => {}); };
   pc.ontrack = (e) => { $("callSound").srcObject = e.streams[0]; $("callSound").play().catch(() => {}); };
   pc.onconnectionstatechange = () => {
-    if (C.id !== id) return;
+    if (C.no !== no) return;
     if (pc.connectionState === "connected") { C.up = true; clearTimeout(C.timer); callView("talking"); }
     if (pc.connectionState === "failed") endCall(C.up ? "ended" : "failed", "bye");
   };
@@ -400,22 +420,20 @@ async function line() {
 }
 
 $("callThem").addEventListener("click", async () => {
-  if (C.id || !S.with) return;
-  Object.assign(C, { id: Math.random().toString(36).slice(2), with: S.with, mine: true });
-  const id = C.id;
+  if (C.no || !S.with) return;
+  Object.assign(C, { no: ++calls, id: Math.random().toString(36).slice(2), with: S.with, mine: true });
+  const { no, id, with: to } = C;
   $("callError").textContent = "";
   callView("calling");
   try {
     const pc = await line();
-    if (C.id !== id) return;
+    if (C.no !== no) return;
     await pc.setLocalDescription(await pc.createOffer());
-    await send(C.with, { kind: "offer", call: id, sdp: pc.localDescription.sdp });
-    C.timer = setTimeout(() => endCall("no_answer", "bye"), 40000);
-  } catch (err) {
-    if (C.id !== id) return;
-    endCall("ended", "bye");
-    $("callError").textContent = err && err.name === "NotAllowedError" ? W("mic_no") : W("failed");
-  }
+    if (C.no !== no) return;
+    // (before it is sent: the answer may be here sooner than "sent" is)
+    within(40000, "no_answer", "bye");
+    await send(to, { kind: "offer", call: id, sdp: pc.localDescription.sdp });
+  } catch (err) { noCall(no, err, "bye"); }
 });
 
 $("callTake").addEventListener("click", async () => {
@@ -423,24 +441,29 @@ $("callTake").addEventListener("click", async () => {
   clearInterval(ring); clearTimeout(C.timer);
   C.ringing = false;
   callView("connecting");
-  const id = C.id;
+  const { no, id, with: to } = C;
   try {
     const pc = await line();
-    if (C.id !== id) return;
+    if (C.no !== no) return;
     await pc.setRemoteDescription({ type: "offer", sdp: C.offer });
+    if (C.no !== no) return;
     for (const i of C.ice.splice(0)) await pc.addIceCandidate(i).catch(() => {});
     await pc.setLocalDescription(await pc.createAnswer());
-    await send(C.with, { kind: "answer", call: id, sdp: pc.localDescription.sdp });
-    C.timer = setTimeout(() => endCall("failed", "bye"), 20000);
-  } catch (err) {
-    if (C.id !== id) return;
-    endCall("ended", "no");
-    $("callError").textContent = err && err.name === "NotAllowedError" ? W("mic_no") : W("failed");
-  }
+    if (C.no !== no) return;
+    within(20000, "failed", "bye");
+    await send(to, { kind: "answer", call: id, sdp: pc.localDescription.sdp });
+  } catch (err) { noCall(no, err, "no"); }
 });
 
+/// Call `no` couldn't be set up. Nothing when it is over already.
+function noCall(no, err, tell) {
+  if (C.no !== no) return;
+  endCall("ended", tell);
+  $("callError").textContent = err && err.name === "NotAllowedError" ? W("mic_no") : W("failed");
+}
+
 $("callEnd").addEventListener("click", () => {
-  if (!C.id) return $("call").close();
+  if (!C.no) return $("call").close();
   endCall("ended", C.ringing ? "no" : "bye");
   $("call").close();
 });
@@ -454,36 +477,39 @@ $("callMute").addEventListener("click", () => {
 $("call").addEventListener("cancel", (e) => { e.preventDefault(); $("callEnd").click(); });
 
 async function onSignal(from, m) {
+  // (anything at all may come from another phone)
+  if (!m || typeof m.call !== "string" || !m.call || m.call.length > 64) return;
   if (m.kind === "offer") {
-    if (!canCall()) return;
+    if (!canCall() || typeof m.sdp !== "string") return;
     // both called at the same moment: the call of the one who joined first stands
-    if (C.id && C.mine && C.with === from && !C.up) { if (S.me < from) return; clearCall(); }
-    if (C.id) return void send(from, { kind: "busy", call: m.call }).catch(() => {});
-    Object.assign(C, { id: m.call, with: from, offer: m.sdp, ringing: true, ice: [] });
+    if (C.no && C.mine && C.with === from && !C.up) { if (S.me < from) return; clearCall(); }
+    if (C.no) return void send(from, { kind: "busy", call: m.call }).catch(() => {});
+    Object.assign(C, { no: ++calls, id: m.call, with: from, offer: m.sdp, ringing: true, ice: [] });
     $("callError").textContent = "";
     callView("");
     beep(2);
     ring = setInterval(() => beep(2), 2500);
-    C.timer = setTimeout(() => endCall("ended", ""), 42000);
+    within(42000, "ended", "");
     return;
   }
-  if (!C.id || m.call !== C.id || from !== C.with) return;
+  if (!C.no || m.call !== C.id || from !== C.with) return;
+  const { no, pc } = C;
   if (m.kind === "ice") {
-    if (C.pc && C.pc.remoteDescription) C.pc.addIceCandidate(m.ice).catch(() => {});
+    if (pc && pc.remoteDescription) pc.addIceCandidate(m.ice).catch(() => {});
     else C.ice.push(m.ice);
-  } else if (m.kind === "answer" && C.pc) {
+  } else if (m.kind === "answer" && C.mine && pc && !pc.remoteDescription) {
     callView("connecting");
-    clearTimeout(C.timer);
-    C.timer = setTimeout(() => endCall("failed", "bye"), 20000);
+    within(20000, "failed", "bye");
     try {
-      await C.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
-      for (const i of C.ice.splice(0)) await C.pc.addIceCandidate(i).catch(() => {});
-    } catch (_) { endCall("failed", "bye"); }
+      await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+      if (C.no !== no) return;
+      for (const i of C.ice.splice(0)) await pc.addIceCandidate(i).catch(() => {});
+    } catch (_) { if (C.no === no) endCall("failed", "bye"); }
   } else if (m.kind === "busy") endCall("busy");
   else if (m.kind === "no") endCall("declined");
-  else if (m.kind === "bye") endCall(C.ringing ? "ended" : "ended");
+  else if (m.kind === "bye") endCall("ended");
 }
-window.addEventListener("pagehide", () => { if (C.id) navigator.sendBeacon && send(C.with, { kind: "bye", call: C.id }).catch(() => {}); });
+window.addEventListener("pagehide", () => { if (C.no) navigator.sendBeacon && send(C.with, { kind: "bye", call: C.id }).catch(() => {}); });
 
 // ---- the screen kept on ----
 

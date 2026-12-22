@@ -78,7 +78,8 @@ input:not([type="checkbox"]), textarea, select {
 #texts li.mine { align-self: flex-end; background: var(--mine); }
 #texts li small { display: block; color: var(--soft); white-space: normal; font-size: 0.875rem; }
 #texts li.waiting { border-style: dashed; }
-#sayForm { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; background: var(--bg); padding: 8px 0; padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+#sayForm { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; background: var(--bg); padding: 8px 0; padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+#sayError { flex: 0 0 100%; margin: 0; }
 #say { flex: 1; resize: none; max-height: 8rem; min-width: 0; }
 #signSteps { font-size: 1.25rem; padding-left: 1.5rem; }
 #signSteps li { margin-bottom: 14px; }

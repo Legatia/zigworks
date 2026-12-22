@@ -61,12 +61,14 @@ radar() { [ "$1" -ge 5260 ] && [ "$1" -le 5720 ]; }
 down() {
     systemctl stop lantern-node lantern-dns lantern-undo.timer 2> /dev/null
     systemctl reset-failed lantern-node lantern-dns 2> /dev/null
-    if [ -e $RUN/rules ]; then rules -D 2> /dev/null; rm -f $RUN/rules; fi
     nmcli -t -f NAME con show 2> /dev/null | grep -qx lantern-ap && nmcli con delete lantern-ap > /dev/null
     [ -e /sys/class/net/$AP ] && iw dev $AP del
+    # (last, when nobody is on it any more; one that isn't there is no harm)
+    if [ -e $RUN/rules ]; then rules -D 2> /dev/null; rm -f $RUN/rules; fi
     if [ -s $RUN/moved ]; then
-        local con; con=$(cat $RUN/moved); rm -f $RUN/moved
-        nmcli con modify --temporary "$con" 802-11-wireless.band "" && nmcli con up "$con" > /dev/null
+        # its name, and the band it was set to ("": none)
+        local con band; { read -r con; read -r band; } < $RUN/moved; rm -f $RUN/moved
+        nmcli con modify --temporary "$con" 802-11-wireless.band "$band" && nmcli con up "$con" > /dev/null
     fi
     rm -rf $RUN
 }
@@ -83,13 +85,14 @@ up)
     mkdir -p $RUN; chmod 700 $RUN
     # (handed on in files and pipes: a program's arguments can be read by all)
     (umask 077; printf '%s\n' "$PASSWORD" > $RUN/password)
-    trap 'echo "pi-wifi: failed at: $BASH_COMMAND (line $LINENO); undoing" >&2; down; exit 1' ERR INT TERM
+    trap 'echo "pi-wifi: stopped at: $BASH_COMMAND (line $LINENO); undoing" >&2; trap "" INT TERM HUP; trap - ERR; down; exit 1' ERR INT TERM HUP
     set -E
     f=$(freq)
     if [ -n "$f" ] && radar "$f"; then
         [ $MOVE = yes ] || { trap - ERR; rm -rf $RUN; die "the Pi is on channel $(channel_of "$f"), where it may not open a network. With --move-band it moves to the 2.4 GHz side of the same Wi-Fi meanwhile"; }
         con=$(nmcli -g GENERAL.CONNECTION device show "$STA")
-        echo "$con" > $RUN/moved
+        was=$(nmcli -g 802-11-wireless.band con show "$con")
+        printf '%s\n' "$con" "$was" > $RUN/moved
         nmcli con modify --temporary "$con" 802-11-wireless.band bg
         nmcli con up "$con" > /dev/null
         for _ in $(seq 1 20); do f=$(freq); [ -n "$f" ] && ! radar "$f" && break; sleep 1; done
@@ -108,8 +111,10 @@ up)
         802-11-wireless-security.pmf 1 \
         ipv4.method manual ipv4.addresses $NET.1/24 ipv4.never-default yes ipv6.method disabled > /dev/null
     printf 'set 802-11-wireless-security.psk %s\nsave temporary\nquit\n' "$PASSWORD" | nmcli con edit lantern-ap > /dev/null
+    # (before anyone can join, and marked first: half of them are taken out too)
+    touch $RUN/rules
+    rules -I
     nmcli con up lantern-ap > /dev/null
-    rules -I; touch $RUN/rules
     # every name leads to the node; no phone is told of a way to the internet
     systemd-run --quiet --collect --unit=lantern-dns $DNSMASQ --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts \
         --interface=$AP --except-interface=lo --bind-interfaces --dhcp-range=$NET.10,$NET.250,255.255.255.0,12h --dhcp-authoritative \
@@ -125,7 +130,7 @@ up)
     # (each on its own line: `a && b` with a failing sets off no trap)
     systemctl is-active --quiet lantern-node
     systemctl is-active --quiet lantern-dns
-    trap - ERR INT TERM
+    trap - ERR INT TERM HUP
     echo "Wi-Fi:    $SSID (channel $ch)"
     echo "Password: $PASSWORD"
     echo "Page:     http://$NET.1/   for calls: https://$NET.1/"

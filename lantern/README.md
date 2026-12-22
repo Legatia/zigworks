@@ -80,7 +80,9 @@ its own, fetched while the internet is up.
 - **Encrypt texts on the plain page.** They are as safe as the Wi-Fi's
   password. On the https page they are encrypted up to the node, and the node
   can read them. Calls are encrypted between the two phones (WebRTC).
-- **Prove who is who.** A name is what somebody typed.
+- **Prove who is who.** A name is what somebody typed. Two that look the same
+  are told apart ("Marek 2"), but not when it is letters of another alphabet
+  that look the same, or an accent sent apart from its letter.
 - **Keep the node from its owner.** Who has the Pi has the texts.
 - **112.** It is no way to an emergency service.
 
@@ -88,7 +90,9 @@ Its https is a small TLS 1.3 server of ours (`src/tls.zig`) that nobody else
 has reviewed: good for a try on one's own network.
 
 Limits: 250 people (who is gone for longest makes room), 2,000 texts of up
-to 1,000 bytes (the oldest go first). From one address: 8 names, 24
+to 1,000 bytes (the oldest go first). So one guest who writes without a pause
+has pushed out all the others' kept texts after about 8 minutes; a phone whose
+page stays open still shows those it had. From one address: 8 names, 24
 connections, 40 posts in 10 s, 128 steps of calls in 45 s. An address is what
 the Wi-Fi gives a phone, so this keeps one phone from taking all the room by
 accident or by a simple trick; one that keeps changing its address still can,
@@ -99,7 +103,7 @@ kernel counts memory, and 1 GB of data where it doesn't (Raspberry Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (17 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 34 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 42 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-22.
@@ -108,11 +112,11 @@ kernel counts memory, and 1 GB of data where it doesn't (Raspberry Pi OS).
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
   by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within
   0.06 s and 95 % within 0.12 s, the node at 25 MB.
-- On that Pi, over real connections: 34,000 broken requests in 20 s; 200
+- On that Pi, over real connections: 33,000 broken requests in 20 s; 200
   connections that ask for 2,000 long texts and never read (83 MB, let go
   after a minute); one address that wants everything.
-- A first version was reviewed by someone who hadn't seen it written; what
-  they found is fixed, and has its tests.
+- Reviewed twice by someone who hadn't seen it written, on a Mac too; what
+  they found is fixed, with a test where one can show it.
 
 **Not run:** a real phone, iPhone or Android; a real microphone; how far it
 reaches and how many calls one Pi's Wi-Fi carries; a day on a battery.

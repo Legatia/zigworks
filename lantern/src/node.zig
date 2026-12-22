@@ -35,7 +35,6 @@ pub const everyone: u32 = 0;
 
 /// The address a phone's connection comes from.
 pub const From = [16]u8;
-const nowhere: From = @splat(0);
 
 pub const State = enum { none, ok, help };
 
@@ -47,9 +46,10 @@ pub const Person = struct {
     state: State = .none,
     /// When the state was given; 0: not since the last question to all.
     state_ms: i64 = 0,
-    /// When the phone last asked, and from where; not kept over a restart.
+    /// When the phone last asked, and from where; not kept over a restart
+    /// (null: it hasn't asked since).
     seen_ms: i64 = 0,
-    from: From = nowhere,
+    from: ?From = null,
     /// Its page can make calls (a secure page with a microphone).
     calls: bool = false,
     posts: u32 = 0,
@@ -60,13 +60,17 @@ pub const Person = struct {
     /// The last change of this row that the others are to see.
     seq: u64 = 0,
     was_here: bool = false,
+
+    fn isAt(p: *const Person, from: From) bool {
+        return if (p.from) |f| std.mem.eql(u8, &f, &from) else false;
+    }
 };
 
 pub const Message = struct { seq: u64, from: u32, to: u32, at_ms: i64, text: []const u8 };
 
 /// One step of a call's set-up, for one phone: what the browsers need to
 /// find each other. The node hands it on and reads none of it.
-const Signal = struct { seq: u64, from: u32, to: u32, at_ms: i64, data: []const u8, address: From };
+const Signal = struct { seq: u64, from: u32, to: u32, at_ms: i64, data: []const u8, address: ?From };
 
 pub const Error = error{ Again, BadName, BadText, Full, TooLong, Empty, NoOne, TooFast, OutOfMemory };
 
@@ -150,7 +154,7 @@ pub const Node = struct {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         var held: usize = 0;
-        for (n.people.items) |p| held += @intFromBool(std.mem.eql(u8, &p.from, &from));
+        for (n.people.items) |*p| held += @intFromBool(p.isAt(from));
         var forgot: u32 = 0;
         if (held >= max_people_one) {
             forgot = n.dropLongestGone(from) orelse return error.Full;
@@ -178,9 +182,9 @@ pub const Node = struct {
     /// gives its name again. Null: all are here.
     fn dropLongestGone(n: *Node, of: ?From) ?u32 {
         var at: ?usize = null;
-        for (n.people.items, 0..) |p, i| {
+        for (n.people.items, 0..) |*p, i| {
             if (p.was_here or p.state == .help) continue;
-            if (of) |f| if (!std.mem.eql(u8, &p.from, &f)) continue;
+            if (of) |f| if (!p.isAt(f)) continue;
             if (at == null or p.seen_ms < n.people.items[at.?].seen_ms) at = i;
         }
         const gone = n.people.orderedRemove(at orelse return null);
@@ -189,7 +193,7 @@ pub const Node = struct {
     }
 
     fn taken(n: *Node, name: []const u8) bool {
-        for (n.people.items) |p| if (std.ascii.eqlIgnoreCase(p.name, name)) return true;
+        for (n.people.items) |p| if (sameLook(p.name, name)) return true;
         return false;
     }
 
@@ -225,8 +229,9 @@ pub const Node = struct {
         }
         // all names at one address together
         var posts: u32 = 0;
-        for (n.people.items) |o| {
-            if (std.mem.eql(u8, &o.from, &p.from) and now - o.posts_from_ms <= rate_ms and now >= o.posts_from_ms) posts += o.posts;
+        for (n.people.items) |*o| {
+            const same = o == p or if (p.from) |f| o.isAt(f) else false;
+            if (same and now - o.posts_from_ms <= rate_ms and now >= o.posts_from_ms) posts += o.posts;
         }
         if (posts >= rate_posts) return error.TooFast;
         p.posts += 1;
@@ -297,7 +302,7 @@ pub const Node = struct {
         n.dropOldSignals(now);
         var steps: usize = 0;
         var bytes: usize = data.len;
-        for (n.signals.items) |s| if (std.mem.eql(u8, &s.address, &p.from)) {
+        for (n.signals.items) |s| if (s.from == from or if (s.address) |f| p.isAt(f) else false) {
             steps += 1;
             bytes += s.data.len;
         };
@@ -454,11 +459,74 @@ pub const Node = struct {
     }
 };
 
-/// A name as shown: one line, no control characters, at most `max_name` bytes.
+/// What the page calls everyone, in its languages: nobody's name.
+const for_all = [_][]const u8{ "Everyone", "Wszyscy" };
+
+/// A name as shown: one line, no control characters, at most `max_name`
+/// bytes, nothing in it that can't be seen or that turns the line around.
 fn cleanName(in: []const u8) Error![]const u8 {
     const name = std.mem.trim(u8, in, " \t\r\n");
     if (name.len == 0 or name.len > max_name or !plain(name, false)) return error.BadName;
+    var it = std.unicode.Utf8View.initUnchecked(name).iterator();
+    while (it.nextCodepoint()) |c| if (kind(c) == .hidden) return error.BadName;
+    var buf: [max_look]u8 = undefined;
+    if (look(&buf, name).len == 0) return error.BadName;
+    for (for_all) |all| if (sameLook(all, name)) return error.BadName;
     return name;
+}
+
+/// `joins`: it isn't seen either, and has its place in names all the same,
+/// in Persian or in an emoji of several. It tells no two names apart.
+fn kind(c: u21) enum { seen, space, joins, hidden } {
+    return switch (c) {
+        ' ', 0xa0, 0x1680, 0x2000...0x200a, 0x202f, 0x205f, 0x2800, 0x3000 => .space,
+        0x200c, 0x200d, 0xfe0e, 0xfe0f => .joins,
+        // soft hyphen, joiner, fillers, marks and turns of direction, ends of
+        // lines, what stands for nothing, other variants, tags, private use
+        0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b...0x180f => .hidden,
+        0x200b, 0x200e, 0x200f, 0x2028...0x202e, 0x2060...0x206f, 0x3164 => .hidden,
+        0xe000...0xf8ff, 0xfe00...0xfe0d, 0xfeff, 0xffa0, 0xfff0...0xfffb => .hidden,
+        0x1bca0...0x1bca3, 0x1d173...0x1d17a, 0xe0000...0x10ffff => .hidden,
+        else => .seen,
+    };
+}
+
+const max_look = max_name + 8;
+
+/// A name as the eye has it: small letters (of A to Z), any spaces one, and
+/// without what isn't seen. Letters of two alphabets that look alike stay two.
+fn look(buf: *[max_look]u8, name: []const u8) []const u8 {
+    const view = std.unicode.Utf8View.init(name) catch return "";
+    var it = view.iterator();
+    var len: usize = 0;
+    var space = false;
+    while (it.nextCodepointSlice()) |s| {
+        switch (kind(std.unicode.utf8Decode(s) catch unreachable)) {
+            .hidden, .joins => continue,
+            .space => {
+                space = true;
+                continue;
+            },
+            .seen => {},
+        }
+        if (len + 1 + s.len > buf.len) break;
+        if (space and len > 0) {
+            buf[len] = ' ';
+            len += 1;
+        }
+        space = false;
+        for (s) |c| {
+            buf[len] = std.ascii.toLower(c);
+            len += 1;
+        }
+    }
+    return buf[0..len];
+}
+
+fn sameLook(a: []const u8, b: []const u8) bool {
+    var one: [max_look]u8 = undefined;
+    var two: [max_look]u8 = undefined;
+    return std.mem.eql(u8, look(&one, a), look(&two, b));
 }
 
 /// UTF-8 with no control characters, but for line ends and tabs when `lines`.
@@ -502,6 +570,8 @@ fn xs(comptime n: usize) *const [n]u8 {
     }.s;
 }
 
+const nowhere: From = @splat(0);
+
 /// One address of many.
 fn place(i: usize) From {
     var a = nowhere;
@@ -535,6 +605,48 @@ test "people join by name, and a second of the same name is told apart" {
     for ([_][]const u8{ "", "   ", "a\nb", "a\x01", "a\u{85}b", xs(max_name + 1), "\xff\xfe", "\xc2" }) |bad| try t.expectError(error.BadName, f.n.join(bad, "s", nowhere, 1));
     // the secret itself is nowhere in what the others get
     try t.expect(!has(try f.news(anna.id, 0, 2000), "secret"));
+}
+
+test "names that look the same are told apart, and nobody is Everyone" {
+    var f = Fix.init();
+    defer f.deinit();
+    for ([_][2][]const u8{
+        .{ "Marek", "Marek" },
+        // (only the space of a kind more, or a joiner, tells them apart)
+        .{ "marek\u{200d}", "marek\u{200d} 2" },
+        .{ "MA\u{fe0f}REK", "MA\u{fe0f}REK 3" },
+        .{ "Anna  Nowak", "Anna  Nowak" },
+        .{ "Anna\u{a0}Nowak", "Anna\u{a0}Nowak 2" },
+        .{ "Anna Nowak\u{3000}", "Anna Nowak\u{3000} 3" },
+        // names people have
+        .{ "علی\u{200c}رضا", "علی\u{200c}رضا" },
+        .{ "Ola ❤\u{fe0f}", "Ola ❤\u{fe0f}" },
+        .{ "👩\u{200d}🔧", "👩\u{200d}🔧" },
+        .{ "Żaneta", "Żaneta" },
+        .{ "Everyone else", "Everyone else" },
+    }, 0..) |c, i| try t.expectEqualStrings(c[1], (try f.n.join(c[0], c[0], place(i), 1)).name());
+    for ([_][]const u8{
+        "Mar\u{200b}ek",  "Marek\u{ad}",      "\u{202e}keraM",  "\u{2066}Marek\u{2069}", "\u{feff}Marek", "Marek\u{3164}",
+        "Marek\u{e0020}", "Mar\u{2060}ek",    "\u{200d}",       "\u{a0}\u{2003}",        "Everyone",      " everyone ",
+        "WSZYSCY",        "Every\u{200d}one", "Everyone\u{a0}", "Marek\u{2028}",
+    }) |bad| try t.expectError(error.BadName, f.n.join(bad, "s", nowhere, 1));
+}
+
+test "those from before a restart are nobody's to push out" {
+    var f = Fix.init();
+    defer f.deinit();
+    for (1..41) |i| try f.n.restorePerson(@intCast(i), "p", @splat(@intCast(i)));
+    // one phone takes name after name, whatever its address is
+    var secret: [16]u8 = undefined;
+    for ([_]From{ nowhere, place(1) }) |from| {
+        for (0..3 * max_people_one) |i| {
+            const now: i64 = @intCast(1 + i * (here_ms + 1));
+            f.n.sweep(now);
+            _ = try f.n.join("Eve", try std.fmt.bufPrint(&secret, "e{d}", .{i}), from, now);
+        }
+    }
+    try t.expectEqual(40 + 2 * max_people_one, f.n.people.items.len);
+    for (f.n.people.items[0..40], 1..) |p, i| try t.expectEqual(i, p.id);
 }
 
 test "a text to all is seen by all, one to a person by the two of them only" {
