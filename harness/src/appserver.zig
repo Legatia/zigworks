@@ -17,6 +17,7 @@ const sock = @import("sock.zig");
 const apps = @import("apps.zig");
 const log_mod = @import("log.zig");
 const deskwin = @import("deskwin.zig");
+const askshow = @import("askshow.zig");
 const config = @import("config.zig");
 
 /// The desk loop's pause between two looks (tests make it long).
@@ -773,7 +774,7 @@ pub const Server = struct {
             const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
             break :blk apps.parse(a, ini) catch return null;
         };
-        return .{ .name = name, .title = if (m.title.len > 0) m.title else name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
+        return .{ .name = name, .title = if (m.title.len > 0) try askshow.visible(a, m.title) else name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
     }
 
     /// The approved apps, by name.
@@ -837,16 +838,16 @@ pub const Server = struct {
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
         try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
-        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try escape(a, ini)});
+        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, ini)});
         for (f.files) |file| {
             // its size as the Files app writes one; the hash on a row of its own, in the code font
-            try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try escape(a, file.rel), try sizeText(a, file.size), &file.sha });
+            try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try spelled(a, file.rel), try sizeText(a, file.size), &file.sha });
             if (!isText(file.rel)) {
                 try out.appendSlice(a, "<p>Not text (an image or a font); the draft below shows it.</p>");
                 continue;
             }
             const text = (try readFileIn(s.io, a, dir, file.rel)) orelse "";
-            try out.print(a, "<pre>{s}</pre>", .{try escape(a, text)});
+            try out.print(a, "<pre>{s}</pre>", .{try spelled(a, text)});
         }
         try out.appendSlice(a, "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>");
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=review\" title=\"The draft\"></iframe></main>", .{&s.appToken(id, "draft")});
@@ -1178,6 +1179,16 @@ fn escape(a: std.mem.Allocator, s: []const u8) ![]const u8 {
         else => try out.append(a, c),
     };
     return out.items;
+}
+
+/// `s` as a page shows a file in full: HTML's own characters written out,
+/// and each one that would hide or reorder the text as its code, in an
+/// element of its own, so that it can be told from the same letters typed
+/// in the file.
+fn spelled(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    const html = try escape(a, try askshow.visibleBetween(a, s, "\x01", "\x02"));
+    const opened = try std.mem.replaceOwned(u8, a, html, "\x01", "<span class=\"spelled\">");
+    return std.mem.replaceOwned(u8, a, opened, "\x02", "</span>");
 }
 
 /// `rel` in the folder `dir`: each part a folder or, the last, a file,
@@ -1838,6 +1849,41 @@ test "the_review_page_shows_a_save_in_full_and_its_draft_reads_nothing" {
     try expectHas(gone.head, note_csp);
     try t.expectEqual(404, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/", .{&token}), try f.frame())).status);
     for ([_][]const u8{ "review/../../x", "review/zz", "review/" }) |bad| try t.expectEqual(404, (try get(a, f.s.port, try f.shellPath(bad), f.host)).status);
+}
+
+test "the_review_page_spells_out_characters_that_hide_or_reorder_code" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withHost(&f, &fh);
+    try f.tmp.dir.createDirPath(t.io, "ws/draft");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\ndescription = a\u{200B}b\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/index.html", .data = "<!doctype html><p>draft</p>" });
+    // an override that turns the line round, a zero-width space in a name,
+    // the same code typed out as text, an emoji with its selector, a tab, a
+    // Windows line end, a control character and a byte that is no UTF-8
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/app.js", .data = "if (a) { /*\u{202E}*/ }\r\nlet a\u{200B}b = '\\u{202E}';\t// \u{2764}\u{FE0F}\x01\xff<b>" });
+    const root = try f.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    _ = try apps.stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try std.fs.path.join(a, &.{ root, "ws", "draft" }) }, "00000000000000d2");
+    const page = try get(a, f.s.port, try f.shellPath("review/00000000000000d2"), f.host);
+    try t.expectEqual(200, page.status);
+    // each in an element of its own, so that it can be told from the same
+    // letters typed in the file
+    try expectHas(page.body, "if (a) { /*<span class=\"spelled\">\\u{202E}</span>*/ }\r\nlet a<span class=\"spelled\">\\u{200B}</span>b = &#39;\\u{202E}&#39;;\t// \u{2764}\u{FE0F}<span class=\"spelled\">\\u{0001}</span><span class=\"spelled\">\\x{FF}</span>&lt;b&gt;</pre>");
+    try expectHas(page.body, "title = No<span class=\"spelled\">\\u{202E}</span>tes\ndescription = a<span class=\"spelled\">\\u{200B}</span>b\n");
+    // the page holds none of them as they came
+    for ([_][]const u8{ "\u{202E}", "\u{200B}", "\x01", "\x02", "\xff" }) |raw| try t.expect(std.mem.indexOf(u8, page.body, raw) == null);
+    // an approved app's title in the page of apps, in its own page's
+    // heading and the frame's name
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\n" });
+    for ([_][]const u8{ "", "notes" }) |path| {
+        const p = try get(a, f.s.port, try f.shellPath(path), f.host);
+        try t.expectEqual(200, p.status);
+        try expectHas(p.body, "No\\u{202E}tes");
+        try t.expect(std.mem.indexOf(u8, p.body, "\u{202E}") == null);
+    }
 }
 
 // ---- the desk ----

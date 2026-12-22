@@ -240,6 +240,13 @@ pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
 /// presentation selector (U+FE0E, U+FE0F) right after an emoji or symbol
 /// that takes one stays ("❤️"). The same text when there is none.
 pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
+    return visibleBetween(a, text, "", "");
+}
+
+/// `visible`, with `open` before and `close` after each code it writes. A
+/// control character in either is none of the text's own: those are all
+/// written as codes.
+pub fn visibleBetween(a: Allocator, text: []const u8, open: []const u8, close: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     var from: usize = 0;
@@ -249,7 +256,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
     while (i < text.len) {
         const n = std.unicode.utf8ByteSequenceLength(text[i]) catch {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
+            try out.print(a, "{s}\\x{{{X:0>2}}}{s}", .{ open, text[i], close });
             i += 1;
             from = i;
             prev = null;
@@ -257,7 +264,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
         };
         if (i + n > text.len) {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
+            try out.print(a, "{s}\\x{{{X:0>2}}}{s}", .{ open, text[i], close });
             i += 1;
             from = i;
             prev = null;
@@ -265,7 +272,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
         }
         const cp = std.unicode.utf8Decode(text[i .. i + n]) catch {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
+            try out.print(a, "{s}\\x{{{X:0>2}}}{s}", .{ open, text[i], close });
             i += 1;
             from = i;
             prev = null;
@@ -277,7 +284,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
         const presents = (cp == 0xfe0e or cp == 0xfe0f) and if (prev) |p| takesSelector(p) else false;
         if (hides(cp) and !crlf and !presents) {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\u{{{X:0>4}}}", .{cp});
+            try out.print(a, "{s}\\u{{{X:0>4}}}{s}", .{ open, cp, close });
             from = i + n;
         }
         prev = cp;
