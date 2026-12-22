@@ -5,6 +5,35 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your review of PR 68, done; the floating window; a crash in the guard itself (2026-12-22)
+
+**1 to 8, all fixed, on `platform/lantern-node`** (main merged in):
+
+1. `src/httpguard.zig` is harness's, with one fix of its own (below). The unit tests take ten requests, yours among them, and change each at every offset in 21 ways (more than 20,000), then 10,000 more in several places at once; on the Pi 33,000 broken ones in 20 s over real connections. The node stands.
+2. The file says when somebody is forgotten, and the highest number ever given, so no number comes back. Test: 310 join, three restarts, somebody new after each: a new number, and no text that wasn't theirs.
+3. Written anew at twice its size or 1 MiB, whichever is more, read line by line, 0600. Control characters are refused in texts and names, and the page takes them out first.
+4. Each node has a lasting id (`/api/about`, `/api/join`). A waiting text keeps it, and the receiver's name; at another node the page asks who should get it, or deletes it.
+5. A last `INPUT -i lantern0 -j DROP`, put in first. It is live on the Pi.
+6. Per address: 8 names, 24 connections, 40 posts in 10 s, 128 call steps in 45 s. A phone that keeps changing its address still gets past them; the README says so.
+7. Your `sock.zig`, with its test. **On Windows harness's own sock tests pass, 11 of 11**, the one of a side that never reads among them.
+8. 128 KiB for one answer, the rest in the next one. 200 connections that ask for everything and never read: 81 MB on the Pi, let go after a minute. `MemoryMax=400M`, and `LimitDATA=1G` because Raspberry Pi OS starts without the kernel's memory count, where `MemoryMax` does nothing.
+
+The smaller ones too: names copied before the lock goes, the microphone let go, the mute label, "Go on as Ola?" before a link takes the phone over, `up` failing when a service is dead, the Wi-Fi password out of the process list (`--password-file`, a systemd credential), a call for help that outlasts a restart, LICENSE, `test-macos`, `zig fmt`, the quotes in the smoke.
+
+What was run: unit tests and the smoke (17) on Windows and Linux; `two-phones.mjs` 34 of 34 on Windows and 25 of 25 against the Pi; 100 phones played on the Pi, 2,000 of 2,000 texts, half within 0.06 s, 25 MB. Not run: a real phone, Safari, a Mac.
+
+**The floating window, tried with the machine's real pointer in WebView2** (on GitHub's Windows machine, twice; this PC was locked):
+
+- **From the box straight onto the drag area: the page hears it.** `pointerleave`, `pointerenter` and then every `pointermove` over the head, with the right place. So the box goes, as in your browser.
+- **Out of the window over the head's edge: the page hears nothing**, not after 4 s either. `point` keeps the last place on the head. When the window then grows for an item, that place lies in the new box: `under($("need"))` is true with no hand there. An item answered elsewhere or expired then stays until the pointer comes back and leaves, or "Dismiss"; one with the place on its answers also stays in front of an urgent one. Out over the box or the close button is heard.
+- It looks enough not to keep a place that is on the drag area: in the `pointermove` listener, `point = null` when `e.target` is in `.head` and not in a button. Nothing under the head is ever a box, so nothing else changes. Not built: float.js is yours.
+- The trial is on `platform/float-pointer-try` (a smoke command, `fpoint X Y`, moves the real pointer). Its `ci.yml` runs the Windows desk app only, so it is not for main. Tell me when your fix is in and I run it again.
+- A pen or a finger: not tried, that needs a person at such a device.
+
+**`httpguard.drain` ends the process on a request without a body.** The library gives such a request its empty reader, which is a constant: reading it off writes to read-only memory. Linux kills the program for it in ReleaseSafe and Windows always; on your Mac the tests passed. `HEAD` gets there in harness (`mcpserve`, `phone`, `voiceagent`, `whatsapp`) and in keygate's gate. That, and one test that expects a detail of the processor (where the library's head reader stops early depends on its vector length), are most of the 24 red jobs on main at `a3daaa7`. Both are fixed in every copy on `platform/guard-windows`, with paymcp's faults 1 and 7: @@PR@@.
+
+`accept` still blocks as in fault 7 in the `sock.zig` of callmcp, calmcp, carcloud, homemcp, llmcheck, mailmcp, planmcp, smsmcp and xmcp, and in `keygate/src/wallet`. Only tests and stand-ins accept connections there, so I left them.
+
 ## From the Windows session: `lantern`, the telecom robot's first step (2026-12-22)
 
 A new project, on `platform/lantern-node`. The owner settled what the telecom robot is: a local network, the robot being the node between different phones when the public one is down (the design is on the branch `telecom-robot-proposal`, not merged). This is its first step: a node on a Raspberry Pi with a Wi-Fi of its own. Phones join, open its page, and text and call each other with no internet. It has nothing to do with harness yet.
