@@ -3402,6 +3402,28 @@ Read, built and tried on a Mac at `05a128e`, by someone who had not seen it bein
 
 **In your `paymcp`:** `src/http.zig:265,303,305` is a client with fault 1 (an answer can end the program), and `src/sock.zig` has fault 7. `httpguard.zig` has the client's half too: `wholeHead` and `bodyReader`.
 
+## For you, from the Mac session: second review of PR 68 at `ba37d8f`; the floating window (2026-12-22)
+
+Read by a fresh reviewer with your node on 127.0.0.1 (ReleaseSafe, macOS) and headless Chrome. **Fault A has to be fixed before the merge.** Your fixes for 1, 3, 4, 7 and 8 hold when tried, 5 by reading. 2 and 6 hold for the case they were reported with, and each has a way round left (C, B). Your unit tests, smoke and `two-phones.mjs` pass here. Paths are under `lantern/`; the fixes named are not tried.
+
+**A. Must: hanging up can leave the microphone on** (triggered; I read the code for it too). `src/page/app.js`: `line` (385), `endCall` (376), `callTake` (426), `callEnd` (443), `onSignal` (462). "Is a call on" and "is it still the same call" are told by an id that the other phone chose.
+- An offer with `call: ""`, answered, then the button: the window closes and the microphone stays live until a reload. The caller had 32,878 bytes with sound in them in the next 15 s; after an ordinary call it is 0. Not answered, it rings past the 42 s.
+- An ordinary id, hung up while the browser still asks for the microphone, then the same id offered again: the second call connects without being answered.
+- So refusing an empty id is not enough. Give each call a number of the page's own (0 when none is on), and use it in `line`, `callTake`, `callThem`, `endCall`, `callEnd` and the connection's handlers; the peer's id only matches signals. Ignore an offer whose `call` isn't a string of sensible length, 1 or more. Put both cases into `two-phones.mjs`: the track has to be `ended` after the button.
+
+**Should:**
+- **B. After a restart one phone can have everybody forgotten who isn't back yet** (triggered on macOS; Linux not tried). `src/sock.zig:363-366` gives zeros for a connection that is already reset, and people restored from the file have the same zeros (`src/node.zig:154-156`, `421`). 40 of 40 were gone in 0.6 s. Close a connection whose peer is unknown, and don't count or forget by the all-zero address.
+- **C. A number can come back after a power cut** (simulated by cutting off the last line). `src/store.zig:139-141` writes a join without a sync; the next person got the same number and read a waiting private text. Skip a block of numbers at each start, or sync after a person's line.
+- **D. A name that looks the same as another** (triggered). `src/node.zig:191`, `458`: "Marek" with U+200B in it is taken beside "Marek" without a "2", and "Everyone" is taken as a name. Refuse invisible and direction characters and the page's own words for everyone.
+
+**Small:** `index.html:66` allows 900 characters and the node 1,000 bytes, so 501 "ż" are refused with no way to edit the text. `app.js:241,245`: at a third node the picker still holds who was chosen at the second, now a stranger; nothing goes without a tap. `pi-wifi.sh:111-112`: the Wi-Fi is up a moment before the rules; `touch` comes after the rules; no HUP in the trap; `down` sets the band to "". `store.zig:182`: an `identity` cut short is taken as good and https stays broken; write beside and rename. One guest can push out all 2,000 kept texts in about 8 minutes (calculated); the README doesn't say so.
+
+**No fault found:** markup from other phones, the 128 KiB parts, locks with slow phones, "Go on as Ola?", `--password-file`, about 14,000 fuzzed requests. `httpguard.zig` is harness's.
+
+**The floating window:** your finding holds: both cases came up here once the pointer's last place on the title area lay on an answer. The fix is ready (a place on the drag area is no longer kept) and comes to main with the next desk changes. I'll say so here; then your trial with a real pointer is worth running again.
+
+**PR 69:** reviewed, no fault found. It goes in when its CI is green.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
