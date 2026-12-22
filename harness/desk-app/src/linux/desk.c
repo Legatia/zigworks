@@ -628,6 +628,151 @@ static int sandbox_works(void) {
     return g_spawn_check_wait_status(status, NULL) ? 1 : 0;
 }
 
+// ---- the room on the screen ----
+
+// Left for a title bar: only the window manager knows its own.
+enum { TITLE_H = 48 };
+
+// The work area of the window's screen, or of the one at a kept frame.
+static GdkRectangle work_area(const GdkRectangle *kept) {
+    GdkRectangle r = { 0, 0, START_W, 800 };
+    GdkDisplay *display = gdk_display_get_default();
+    GdkWindow *gw = win ? gtk_widget_get_window(win) : NULL;
+    GdkMonitor *m = NULL;
+    if (display && kept) m = gdk_display_get_monitor_at_point(display, kept->x + kept->width / 2, kept->y + kept->height / 2);
+    else if (display) m = gw ? gdk_display_get_monitor_at_window(display, gw) : gdk_display_get_primary_monitor(display);
+    // (not every desktop has a primary one)
+    if (!m && display) m = gdk_display_get_monitor(display, 0);
+    if (m) gdk_monitor_get_workarea(m, &r);
+#ifdef HDESK_TEST_HOOKS
+    // "X Y W H": a small screen, pretended
+    const char *t = g_getenv("HDESK_TEST_WORK");
+    GdkRectangle p;
+    if (t && sscanf(t, "%d %d %d %d", &p.x, &p.y, &p.width, &p.height) == 4) r = p;
+#endif
+    return r;
+}
+
+static int menu_height(void) {
+    int h = 0;
+    if (menu_bar) gtk_widget_get_preferred_height(menu_bar, NULL, &h);
+    return h;
+}
+
+// The least size of the page: its own, or what the screen has.
+static void least(int *w, int *h) {
+    GdkRectangle r = work_area(NULL);
+    *w = MIN(MIN_W, r.width);
+    *h = MAX(MIN(MIN_H, r.height - TITLE_H - menu_height()), 1);
+}
+
+// Follows the screen the window is on.
+static void limit_least(void) {
+    static int had_w, had_h;
+    int w, h;
+    least(&w, &h);
+    if (w == had_w && h == had_h) return;
+    had_w = w;
+    had_h = h;
+    gtk_widget_set_size_request(GTK_WIDGET(web), w, h);
+}
+
+// `f` made to fit into `r`, title bar and all, when it is larger; whether
+// it was.
+static int fit_into(GdkRectangle r, GdkRectangle *f) {
+    int h = r.height - TITLE_H;
+    if (f->width <= r.width && f->height <= h) return 0;
+    f->width = MIN(f->width, r.width);
+    f->height = MIN(f->height, h);
+    f->x = CLAMP(f->x, r.x, r.x + r.width - f->width);
+    f->y = CLAMP(f->y, r.y, r.y + r.height - TITLE_H - f->height);
+    return 1;
+}
+
+// The screens changed: a window larger than its own is made to fit. Never
+// while it is being moved.
+static gboolean keep_on_screen(gpointer d) {
+    (void)d;
+    limit_least();
+    if (gtk_window_is_maximized(GTK_WINDOW(win))) return G_SOURCE_REMOVE;
+    GdkRectangle f;
+    gtk_window_get_position(GTK_WINDOW(win), &f.x, &f.y);
+    gtk_window_get_size(GTK_WINDOW(win), &f.width, &f.height);
+    if (fit_into(work_area(NULL), &f)) {
+        gtk_window_resize(GTK_WINDOW(win), f.width, f.height);
+        gtk_window_move(GTK_WINDOW(win), f.x, f.y);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void on_screens(GdkScreen *screen, gpointer d) {
+    (void)screen;
+    (void)d;
+    g_idle_add(keep_on_screen, NULL);
+}
+
+static gboolean on_configure(GtkWidget *w, GdkEvent *e, gpointer d) {
+    (void)w;
+    (void)e;
+    (void)d;
+    limit_least();
+    return FALSE;
+}
+
+// ---- the owner's theme ----
+
+static int theme; // hdesk_theme's: 0 the system's, 1 bright, 2 dark
+static GtkCssProvider *ground;
+
+// Whether pages are bright now, by WebKitGTK's own reading of the system:
+// its prefers-color-scheme is dark with the setting that prefers it, or
+// with a theme named so.
+static int bright(void) {
+    if (theme) return theme == 1;
+    gboolean dark = FALSE;
+    char *name = NULL;
+    g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", &dark, "gtk-theme-name", &name, NULL);
+    const char *env = g_getenv("GTK_THEME");
+    const char *n = env && *env ? env : name;
+    if (n && (g_str_has_suffix(n, "-dark") || g_str_has_suffix(n, "-Dark") || g_str_has_suffix(n, ":dark"))) dark = TRUE;
+    g_free(name);
+    return !dark;
+}
+
+// The ground where a page hasn't drawn yet: the pages' own --bg, on the
+// window and on the web view.
+static void take_ground(void) {
+    const char *colour = bright() ? "#eef0f6" : "#07070d";
+    char css[64];
+    snprintf(css, sizeof css, "window { background-color: %s; }", colour);
+    gtk_css_provider_load_from_data(ground, css, -1, NULL);
+    GdkRGBA c;
+    gdk_rgba_parse(&c, colour);
+    webkit_web_view_set_background_color(web, &c);
+}
+
+static void on_system_theme(GObject *o, GParamSpec *p, gpointer d) {
+    (void)o;
+    (void)p;
+    (void)d;
+    take_ground();
+}
+
+// The window's appearance (desk.h). Bright and dark are the owner's; the
+// system's is left to the desktop, or its pages would be dark on a bright
+// one.
+static void take_theme(void) {
+    GtkSettings *s = gtk_settings_get_default();
+    if (theme) g_object_set(s, "gtk-application-prefer-dark-theme", theme == 2, NULL);
+    else gtk_settings_reset_property(s, "gtk-application-prefer-dark-theme");
+    take_ground();
+}
+
+void hdesk_theme(int t) {
+    theme = t;
+    if (web) take_theme();
+}
+
 // ---- the window ----
 
 // Closing the window leaves the app running, with its badge: it goes to
@@ -649,7 +794,6 @@ static void on_activate(GApplication *a, gpointer d) {
 static void build_window(void) {
     win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(win), "Gweyn Harness");
-    gtk_window_set_default_size(GTK_WINDOW(win), START_W, START_H);
     size_t icon_len = 0;
     const unsigned char *icon = hdesk_icon(&icon_len);
     GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
@@ -658,7 +802,6 @@ static void build_window(void) {
         if (pix) gtk_window_set_icon(GTK_WINDOW(win), pix);
     }
     g_object_unref(loader);
-    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
     GtkAccelGroup *keys = gtk_accel_group_new();
     gtk_window_add_accel_group(GTK_WINDOW(win), keys);
     build_menu(keys);
@@ -697,8 +840,11 @@ static void build_window(void) {
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, NULL);
     web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", ctx, "user-content-manager", ucm, "settings", settings, "website-policies", policies, NULL));
     g_object_unref(policies);
-    GdkRGBA black = { 7 / 255.0, 7 / 255.0, 13 / 255.0, 1 };
-    webkit_web_view_set_background_color(web, &black);
+    ground = gtk_css_provider_new();
+    gtk_style_context_add_provider(gtk_widget_get_style_context(win), GTK_STYLE_PROVIDER(ground), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    take_theme();
+    g_signal_connect(gtk_settings_get_default(), "notify::gtk-application-prefer-dark-theme", G_CALLBACK(on_system_theme), NULL);
+    g_signal_connect(gtk_settings_get_default(), "notify::gtk-theme-name", G_CALLBACK(on_system_theme), NULL);
     g_signal_connect(web, "decide-policy", G_CALLBACK(on_decide), NULL);
     g_signal_connect(web, "create", G_CALLBACK(on_create), NULL);
     g_signal_connect(web, "load-changed", G_CALLBACK(on_load_changed), NULL);
@@ -708,25 +854,32 @@ static void build_window(void) {
     g_signal_connect(web, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(web, "script-dialog", G_CALLBACK(on_script_dialog), NULL);
     g_signal_connect(web, "run-file-chooser", G_CALLBACK(on_file_chooser), NULL);
-    gtk_widget_set_size_request(GTK_WIDGET(web), MIN_W, MIN_H);
 
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_pack_start(GTK_BOX(box), menu_bar, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), GTK_WIDGET(web), TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(win), box);
+    // (a menu that isn't shown yet has no height)
+    gtk_widget_show_all(box);
+    limit_least();
     g_signal_connect(win, "delete-event", G_CALLBACK(on_delete), NULL);
     g_signal_connect(win, "focus-in-event", G_CALLBACK(on_focus_in), NULL);
 
-    int x, y, w, h;
-    if (load_frame(&x, &y, &w, &h)) {
-        gtk_window_resize(GTK_WINDOW(win), w, h);
-        gtk_window_move(GTK_WINDOW(win), x, y);
+    GdkRectangle f = { 0, 0, START_W, START_H };
+    int kept = load_frame(&f.x, &f.y, &f.width, &f.height);
+    fit_into(work_area(kept ? &f : NULL), &f);
+    if (kept) {
+        gtk_window_resize(GTK_WINDOW(win), f.width, f.height);
+        gtk_window_move(GTK_WINDOW(win), f.x, f.y);
         have_frame = 1;
-        frame_x = x;
-        frame_y = y;
-        frame_w = w;
-        frame_h = h;
-    }
+        frame_x = f.x;
+        frame_y = f.y;
+        frame_w = f.width;
+        frame_h = f.height;
+    } else gtk_window_set_default_size(GTK_WINDOW(win), f.width, f.height);
+    g_signal_connect(win, "configure-event", G_CALLBACK(on_configure), NULL);
+    g_signal_connect(gdk_screen_get_default(), "monitors-changed", G_CALLBACK(on_screens), NULL);
+    g_signal_connect(gdk_screen_get_default(), "size-changed", G_CALLBACK(on_screens), NULL);
     gtk_widget_show_all(win);
     gtk_widget_grab_focus(GTK_WIDGET(web));
 }
@@ -883,11 +1036,7 @@ void hdesk_set_window_frame(double x, double y, double w, double h) {
 }
 
 void hdesk_screen_frame(double *x, double *y, double *w, double *h) {
-    GdkRectangle r = { 0, 0, 1280, 800 };
-    GdkDisplay *display = gdk_display_get_default();
-    GdkWindow *gw = win ? gtk_widget_get_window(win) : NULL;
-    GdkMonitor *m = display ? (gw ? gdk_display_get_monitor_at_window(display, gw) : gdk_display_get_primary_monitor(display)) : NULL;
-    if (m) gdk_monitor_get_workarea(m, &r);
+    GdkRectangle r = work_area(NULL);
     *x = r.x;
     *y = r.y;
     *w = r.width;
@@ -895,8 +1044,8 @@ void hdesk_screen_frame(double *x, double *y, double *w, double *h) {
 }
 
 void hdesk_min_frame(double *w, double *h) {
-    int menu_h = 0;
-    if (menu_bar) gtk_widget_get_preferred_height(menu_bar, NULL, &menu_h);
-    *w = MIN_W;
-    *h = MIN_H + menu_h;
+    int pw, ph;
+    least(&pw, &ph);
+    *w = pw;
+    *h = ph + menu_height();
 }

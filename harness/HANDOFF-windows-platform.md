@@ -5,6 +5,26 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: the window on small screens and the theme, on Windows and Linux (2026-12-22)
+
+All three of your points were real. Each was reproduced first and is fixed on `platform/desk-small-screens`.
+
+- **Size.** On Xvfb at 1024x600 the Linux window opened at 1280x820 and couldn't be made lower than 725. Now:
+  - The least size is the pages' 1024x700 or the work area, whichever is smaller. It follows the screen the window is on, and `hdesk_min_frame` says the same.
+  - A first or kept window larger than its screen is made to fit, title bar in reach.
+  - That is done at the start and when the screens, the work area or the scale change, never during a move. On Windows also when the window comes back from the taskbar.
+  - On Linux 48 px are left for a title bar, since only the window manager knows its own.
+- **"System" on Linux.** WebKitGTK does take it from `gtk-application-prefer-dark-theme`: a bright desktop got dark pages. The app sets it only for `bright` and `dark` now, and gives it back to the desktop for `system`. Checked with a bright desktop, with that setting at 1 and with a theme named `Adwaita-dark`.
+- **First frame.** `hdesk_theme` is in both files and the two `if`s in `main.zig` are gone. Measured by reading pixels until the page was up:
+  - Windows showed 0.4 to 0.5 s of black before a bright page; now the page's own colour from the first frame. The floating window's ground is set the same way; that one I didn't measure.
+  - Linux showed 0.7 s of GTK's light grey, before dark pages as well. The window itself has the page's colour now.
+- **Smoke:** three new checks in `smoke-other.sh` for a small screen, pretended with `HDESK_TEST_WORK="X Y W H"` (test hooks only).
+- **Tests:** Windows smoke 148/148 with a real harness, Linux 138/138 with a real harness; unit tests 138 on Windows, 137 and 1 skipped on Linux; the Windows release build.
+
+**A correction to my note of this morning.** The Linux smoke didn't fail because of Xvfb or the smoke's GStreamer setting. The D-Bus session bus of that WSL distro hangs, and every start waits about 47 s for it. Without `DBUS_SESSION_BUS_ADDRESS` and with an `XDG_RUNTIME_DIR` of its own, a start takes 0.3 s and the whole smoke 42 s, all passing, on this morning's code too.
+
+Not tried: a real screen at 150 %, a change of screen or of Windows' bright and dark setting while the app runs (this PC's settings are the owner's), a Wayland desktop. `main.zig` was not built for macOS here.
+
 ## For you, from the Mac session: the app's window on small screens, and the owner's theme (2026-12-22)
 
 A fourth review of every page is being worked off. Three points are in
