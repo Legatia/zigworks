@@ -184,7 +184,7 @@
     setHidden(urgentWord, !loud);
     setText(count, n ? String(n) : "");
     setText(empty, alerts > 0 ? alertsOpen(alerts) + ". " + alertsHow(alerts) : "Nothing needs you.");
-    if (live && !same) fitLive();
+    if (!same) clear();
     var said = "Needs you: " + (n ? (n === 1 ? "1 open item" : n + " open items") + (urgent ? ", " + urgent + " urgent" : "") : "no open items") + (alerts > 0 ? ", " + alertsOpen(alerts) : "");
     setAttr(toggle, "aria-label", (loud ? "Urgent " : "") + said);
     return said;
@@ -971,27 +971,31 @@
     fitLive();
   }
 
-  // The room "Needs you" takes at its widest ("Urgent", and a count of two
-  // figures). It has that room from the start while "Live session" stands
-  // before it: what it comes to say grows within its own box, away from the
-  // link, and the link stays under the press that was meant for it.
-  function widest() {
-    toggle.style.minWidth = "";
-    if (!live) return;
+  // "Needs you" grows away from the link: what it lacks to its widest words
+  // ("Urgent", and a count of two figures) lies free between the two from
+  // the start, as the link's margin. So the link stays under the press that
+  // was meant for it, whatever the control comes to say.
+  function clear() {
+    if (!live || typeof window === "undefined") return;
     var cls = toggle.className;
     var n = count.textContent;
     var calm = urgentWord.hidden;
-    var w = 0;
+    var wide = function () {
+      return parseFloat(getComputedStyle(toggle).width) || 0;
+    };
+    var now = wide();
+    var most = now;
     count.textContent = n.length > 2 ? n : "99";
     [false, true].forEach(function (loud) {
       toggle.className = loud ? "needs some urgent" : "needs some";
       urgentWord.hidden = !loud;
-      w = Math.max(w, toggle.offsetWidth);
+      most = Math.max(most, wide());
     });
     toggle.className = cls;
     count.textContent = n;
     urgentWord.hidden = calm;
-    toggle.style.minWidth = w + "px";
+    // (8: a link's box reaches that far past its word, shell.css)
+    live.style.marginRight = most - now - 8 + "px";
   }
 
   // It takes the room the header has left and moves nothing there: all of
@@ -1003,8 +1007,8 @@
     name.classList.remove("cut");
     name.style.webkitLineClamp = "";
     name.title = "";
-    widest();
     if (!live) return;
+    clear();
     live.className = "live out";
     var was = name.getBoundingClientRect();
     var fits = ["live", "live brief", "live brief two"].some(function (as) {

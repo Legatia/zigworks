@@ -268,7 +268,7 @@
     }
     show(!!whole[seq]);
     b.addEventListener("click", function (e) {
-      if (early(e)) return;
+      if (stray(e)) return;
       whole[seq] = !whole[seq];
       show(whole[seq]);
       // (folded again in a window now wide enough for all of it: no link is left that does nothing)
@@ -481,12 +481,18 @@
   }
 
   // A press that was on its way opens nothing: the second one of a double
-  // click, and any in the first half second of a list that was just drawn or
-  // moved, as with a row of answers on the desk.
+  // click, and any in the first half second of a list with other rows than
+  // before, or that moved, as with a row of answers on the desk.
   var HOLD = 500;
   var drawnAt = -HOLD;
+  var rowsWere = "";
   function early(e) {
     return e.detail > 1 || Date.now() - drawnAt < HOLD;
+  }
+  // The other buttons wait only where the page itself was moved (reveal).
+  var movedAt = -HOLD;
+  function stray(e) {
+    return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
   // (nor does it take the focus from where the first one left it)
   document.addEventListener("mousedown", function (e) {
@@ -597,7 +603,12 @@
     runsMore.hidden = list.length <= 5;
     runsMore.textContent = runsAll ? "Show less" : "Show all";
     runsMore.setAttribute("aria-expanded", String(runsAll));
-    drawnAt = Date.now();
+    // (the same rows with other facts are where they were: they take a press)
+    var rows = some.map(function (r) {
+      return r.rid;
+    }).join(" ");
+    if (rows !== rowsWere) drawnAt = Date.now();
+    rowsWere = rows;
     mark();
     var again = at == null ? null : button(at);
     if (again) again.focus({ preventScroll: true });
@@ -674,7 +685,7 @@
     if (!win) return;
     if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
     win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
-    drawnAt = Date.now();
+    drawnAt = movedAt = Date.now();
     if (document.hasFocus()) title.focus({ preventScroll: true });
   }
 
@@ -805,7 +816,7 @@
     (b || filter).focus();
   }
   back.addEventListener("click", function (e) {
-    if (early(e)) return;
+    if (stray(e)) return;
     step("");
     close();
   });
@@ -856,7 +867,7 @@
   // The button keeps its name and the focus while it checks; what the check
   // found is said beside it, with when, so it is never read as the log's state now.
   verify.addEventListener("click", function (e) {
-    if (early(e)) return;
+    if (stray(e)) return;
     if (verify.getAttribute("aria-disabled") === "true") return;
     verify.setAttribute("aria-disabled", "true");
     verified.className = "";

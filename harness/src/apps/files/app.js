@@ -129,6 +129,13 @@
   function early(e) {
     return e.detail > 1 || Date.now() - drawnAt < HOLD;
   }
+  // The folders in the trail stand where they stood: a press on them waits only
+  // where the page itself was moved.
+  var stood = 0;
+  var movedAt = -HOLD;
+  function stray(e) {
+    return e.detail > 1 || Date.now() - movedAt < HOLD;
+  }
   // (nor does it take the focus from where the first one left it)
   document.addEventListener("mousedown", function (e) {
     if (Date.now() - drawnAt < HOLD) e.preventDefault();
@@ -144,7 +151,7 @@
     var b = put(el("button", "link"), label);
     b.type = "button";
     b.addEventListener("click", function (e) {
-      if (!early(e)) open(path, "press");
+      if (!stray(e)) open(path, "press");
     });
     return b;
   }
@@ -157,6 +164,7 @@
     var last = null;
     var at = "";
     drawnAt = Date.now();
+    if (win) stood = win.scrollY;
     crumbs.textContent = "";
     [""].concat(parts).forEach(function (part, i) {
       at = i === 0 ? "" : at ? at + "/" + part : part;
@@ -273,6 +281,7 @@
     var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
     var known = (how === "back" || up) && places[here] != null;
     win.scrollTo(0, known ? places[here] : 0);
+    if (win.scrollY !== stood) movedAt = Date.now();
     if (how === "load" || still) return;
     // The focus: on the folder the reader came out of, else on where this
     // is in the trail; never left on the page's body.

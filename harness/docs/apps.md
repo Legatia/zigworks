@@ -55,8 +55,8 @@ Apps can't reach the list or press its buttons: only the owner answers.
 you", in the words of the desk's floating window: "Live session: Safari
 until 14:02", with "paused" and "dry run" where they are so. Where the
 header is narrow it says only "Live session". It leads to the desk, where
-"Stop session" is, and goes when the session ends. "Needs you" has the
-room of its widest words beside it, so the link stays where it is whatever
+"Stop session" is, and goes when the session ends. It keeps clear of the
+widest words "Needs you" can come to say, so it stays where it is whatever
 the count.
 
 **The theme.** The page and the app in its frame wear the owner's theme. A
@@ -68,6 +68,8 @@ own can, and should take it from `window.parent` alone.
 **Rows that open.** In Log and Files the second press of a double click
 opens nothing, nor does a press in the first half second of a list that
 was just drawn, and Enter held down opens one row, not one after another.
+The folders in the trail of Files stay where they are and take a press at
+once, unless the page was scrolled with the new list.
 A run opened in Log leaves its list of runs as it is; those that started
 since wait behind "1 new run".
 
