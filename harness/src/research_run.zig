@@ -755,7 +755,7 @@ const Run = struct {
         for (r.sources.items) |*src| if (src.status == .found) {
             if (r.domains.left(src.domain) == 0) {
                 src.status = .skipped_domain;
-                src.why = try std.fmt.allocPrint(a, "domain limit ({d}) reached", .{r.b.per_domain});
+                src.why = try std.fmt.allocPrint(a, "{d} page{s} tried from {s}", .{ r.b.per_domain, if (r.b.per_domain == 1) "" else "s", src.domain });
             } else if (budget) |which| {
                 src.status = .skipped_budget;
                 src.why = which;
@@ -996,7 +996,8 @@ fn oneLine(a: Allocator, s: []const u8) ![]const u8 {
 /// Why a search failed, as the report says it.
 fn searchWhy(e: anyerror) []const u8 {
     return switch (e) {
-        error.SearchRateLimited => "the engine said too many requests (429), after one wait",
+        error.SearchRateLimited => "the engine said too many requests (429)",
+        error.SearchRateLimitedAgain => "the engine said too many requests (429), after one wait",
         error.SearchFailed => "the engine answered an error",
         error.SearchNotJson => "the engine's answer was not JSON",
         error.SearchRedirectStopped => "the engine redirected elsewhere",
@@ -1302,7 +1303,7 @@ test "a_run_reads_past_the_top_ten_across_domains_and_engines" {
     // no claims kept: no write request
     try t.expectEqual(@as(u32, 10), out.counts.requests);
     try t.expectEqual(@as(u32, 10), e.server.modelRequests());
-    try t.expect(has(out.report_md, "skipped, domain limit: domain limit (2) reached"));
+    try t.expect(has(out.report_md, "skipped, domain limit: 2 pages tried from "));
 }
 
 test "quotes_not_in_their_page_are_dropped" {

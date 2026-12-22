@@ -1011,9 +1011,17 @@ pub fn searchResults(env: Env, arena: std.mem.Allocator, query: []const u8, coun
 
 /// `searchResults`, and on error.SearchRateLimited (status 429) the
 /// seconds the engine asked to wait in `retry_after_s`, when it said.
+/// Stored secrets are masked in every part of a result.
 pub fn searchResultsOr(env: Env, arena: std.mem.Allocator, query: []const u8, count: u32, offset: u32, retry_after_s: *?u32) ![]SearchResult {
     switch (try searchRaw(env, arena, query, count, offset)) {
-        .ok => |r| return r,
+        .ok => |r| {
+            for (r) |*one| {
+                one.title = try mask(arena, env.secrets, one.title, true);
+                one.url = try mask(arena, env.secrets, one.url, true);
+                one.description = try mask(arena, env.secrets, one.description, true);
+            }
+            return r;
+        },
         .fail => |f| {
             if (f.status == 429) {
                 retry_after_s.* = f.retry_after_s;
@@ -2483,6 +2491,12 @@ test "search_results_carry_rank_and_pages" {
     // a page with no file of its own answers search.json
     const first = try searchResults(f.env, arena.allocator(), "x", 8, 0);
     try t.expectEqual(@as(usize, 0), first.len);
+    // a stored secret in a result is masked in every part of it
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "search-3.json", .data = "{\"web\":{\"results\":[{\"title\":\"T 123456:SECRET-bot-token-value\",\"url\":\"https://a.example/?k=123456:SECRET-bot-token-value\",\"description\":\"d 123456:SECRET-bot-token-value.\"}]}}" });
+    const m = try searchResults(f.env, arena.allocator(), "x", 8, 3);
+    try t.expectEqualStrings("T [secret:telegram]", m[0].title);
+    try t.expectEqualStrings("https://a.example/?k=[secret:telegram]", m[0].url);
+    try t.expectEqualStrings("d [secret:telegram].", m[0].description);
     f.env.search_key = null;
     try t.expectError(error.SearchNotSetUp, searchResults(f.env, arena.allocator(), "x", 8, 0));
 }

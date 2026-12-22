@@ -6726,7 +6726,8 @@ pub const Core = struct {
                 const e = if (got) |r| return r else |e| e;
                 // too many requests, and when to come back: waited out once,
                 // when it is soon and inside the run's time
-                if (e != error.SearchRateLimited or waited) return e;
+                if (e != error.SearchRateLimited) return e;
+                if (waited) return error.SearchRateLimitedAgain;
                 const s = wait_s orelse return e;
                 if (s > max_search_wait_s or util.nowSeconds(x.c.io) + s >= x.deadline_s) return e;
                 if (!x.pause(s)) return error.Stopped;
@@ -56320,7 +56321,8 @@ test "a_brave_429_that_asks_too_long_a_wait_is_not_waited" {
     waitIdle(f.core);
     try t.expect(util.nowMs(t.io) - before < 8000);
     try t.expectEqual(1, std.mem.count(u8, searchAsks(&f), "\"q\":\"sky blue\""));
-    try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md"), "the engine said too many requests (429)");
+    // nothing was waited for, so the report doesn't say so
+    try expectHas(workspaceText(&f, "documents/research/2026-12-20-why-is-the-sky-blue.md"), "the engine said too many requests (429).");
 }
 
 test "a_research_report_that_cannot_be_written_comes_to_chat_whole" {
