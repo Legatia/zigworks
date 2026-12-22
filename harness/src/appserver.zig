@@ -2973,6 +2973,10 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(js, "const logFar = () => logPlace() - $(\"log\").scrollTop;");
     try expectHas(js, "if (stick() && logFar() > 0) log.scrollTop = logPlace();");
     try expectHas(js, "if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();");
+    // a scroll the browser has not told of yet counts: a change right after it does not take the reader to the end
+    try expectHas(js, "const logStood = () => ($(\"log\").scrollTop === logAt ? logAtEnd : logNear());");
+    try expectHas(js, "const atEnd = logStood();");
+    try expectHas(js, "const end = logStood();");
     try expectHas(js, "log.scrollTo({ top: logPlace(), behavior:");
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     // ("Show less" goes to the title's own place, not to where it stays)

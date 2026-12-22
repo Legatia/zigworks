@@ -390,7 +390,7 @@ function note(id, text, bad) {
 
 /** Runs `change`, by which the sentence `line` over the log's foot comes, goes or changes (see logDrawn). */
 function overLog(change, line) {
-  const end = logAtEnd;
+  const end = logStood();
   steady(...logDrawn(change, () => end), true);
   // (in a low window its box may have room for one: the one that changed is in sight)
   if (!line.hidden) $("logLines").scrollTop = line.offsetTop;
@@ -1788,6 +1788,8 @@ async function press(li, id, n, pressed) {
 // a smaller window makes the log shorter and its lines wrap, which would leave
 // the newest one below the edge.
 let logAtEnd = true;
+// how far down it stood when that was found
+let logAt = 0;
 // messages that came in below while older ones were being read: a button over the log's foot says so and goes to them
 let unread = 0;
 // the newest message drawn (null: none yet of this conversation)
@@ -1818,6 +1820,9 @@ function logNear() {
     return top >= title - 2 && top - far < log.getBoundingClientRect().top + logHeld(f.parentNode) - 2;
   });
 }
+// The same as it is now: what was found last holds while nothing has scrolled
+// it since (the browser tells of a scroll only with its next frame).
+const logStood = () => ($("log").scrollTop === logAt ? logAtEnd : logNear());
 // the height the log shows its messages in: the lines over its foot take theirs from it
 const logRoom = () => $("log").clientHeight - (parseFloat($("log").style.paddingBottom) || 0);
 
@@ -1906,6 +1911,7 @@ function logTexts() {
 function logFoot() {
   logTexts();
   logAtEnd = logNear();
+  logAt = $("log").scrollTop;
   if (logAtEnd) unread = 0;
   $("log").classList.toggle("below", $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight > 1);
   // the box of the lines over it, the same way: it scrolls where it is too long for a low window
@@ -2032,7 +2038,7 @@ function renderChat(mine) {
 const KEPT = 50;
 const MOST = 200;
 function trimMsgs() {
-  const over = S.msgs.length - (logAtEnd ? KEPT : MOST);
+  const over = S.msgs.length - (logStood() ? KEPT : MOST);
   if (over <= 0) return;
   S.msgs.splice(0, over);
   S.earlier = true;
@@ -2068,7 +2074,7 @@ async function loadHistory(anew) {
     if (conv !== S.conv) return;
     const list = h.messages || [];
     // asked for again while older ones are being read: those stay before the new ones
-    const same = S.hist === "ok" && !logAtEnd && list.length ? S.msgs.findIndex((m) => m.id === list[0].id && m.at === list[0].at && m.text === list[0].text) : -1;
+    const same = S.hist === "ok" && !logStood() && list.length ? S.msgs.findIndex((m) => m.id === list[0].id && m.at === list[0].at && m.text === list[0].text) : -1;
     S.earlier = list.length >= KEPT || (same >= 0 && S.earlier);
     S.msgs = same > 0 ? S.msgs.slice(0, same).concat(list) : list;
     trimMsgs();
@@ -3590,7 +3596,7 @@ function showAvatarSize(size) {
   const apply = () => {
     if (sizeGoing === size) sizeGoing = "";
     // the log stays at its end if it was there; a place being read further up stays
-    const atEnd = logAtEnd;
+    const atEnd = logStood();
     root.dataset.avatar = size;
     renderStageBtn();
     // (its line about a live session is another at each size)
