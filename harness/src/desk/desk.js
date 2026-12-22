@@ -268,11 +268,14 @@ const under = (e) => !!pointerAt && e.contains(document.elementFromPoint(pointer
 function anchors() {
   const out = [];
   const a = document.activeElement;
-  // (the log is no such place: its rows move in it)
-  if (a && a !== document.body && a !== $("log")) out.push(a);
+  // (the log is no such place: its rows move in it; nor is an item's box
+  // the page put the focus on after a press of the mouse: nothing shows it)
+  const unseen = a && a.matches(".item") && !a.matches(":focus-visible");
+  if (a && a !== document.body && a !== $("log") && !unseen) out.push(a);
   const hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
-  const on = hit && hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log)");
-  if (on && on !== a) out.push(on);
+  // (answers that take no press now let the pointer through: their row, or the closed item's box, is what it is on)
+  const on = hit && (hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .item)") || hit.closest(".choices, .actions, .item.sent, .item.gone, .msg.sent"));
+  if (on && !out.includes(on)) out.push(on);
   return out;
 }
 

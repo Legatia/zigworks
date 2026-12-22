@@ -1614,6 +1614,9 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     // an item that closes while the mouse or the pen rests on its answers
     // stays, its answers off, until the pointer has left it
     try expectHas(shell_js, "pointerAt = e.pointerType === \"mouse\" || e.pointerType === \"pen\" ? [e.clientX, e.clientY] : null;");
+    // a closed item stays under the pointer, not only its buttons
+    try expectHas(shell_js, "(hit.closest(\"button, input\") || hit.closest(\".item.gone\"));");
+    try expectHas(shell_js, "var unseen = a && a.matches(\".item\") && !a.matches(\":focus-visible\");");
     try expectHas(shell_js, "if (!held && b.row.contains(under())) rested = b;");
     try expectHas(shell_js, "if (held || rested === b) return keep(");
     // the same item is the same number and the same time: another one under it is new, and held as any new one
@@ -2698,6 +2701,8 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "[\"id\", \"created\", \"title\", \"body\", \"draft\", \"text\", \"choices\", \"conversation\"].every(");
     try expectHas(js, "if (old && (!its(old) || !its(made) || sameItem(its(old), its(made)))) {");
     try expectHas(js, "keepUsed(list, (box) => S.items.some((it) => sameItem(it, box.it)));");
+    // (a closed item, or answers that take no press now, keep their place under the pointer too)
+    try expectHas(js, "|| hit.closest(\".choices, .actions, .item.sent, .item.gone, .msg.sent\"));");
     try expectHas(js, "!b.classList.contains(\"gone\") && sameItem(b.it, w.it));");
     // "Nothing needs you." comes and goes in the same change as the list
     try expectHas(js, "$(\"needsEmpty\").hidden = list.childElementCount > 0;");

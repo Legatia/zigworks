@@ -248,10 +248,13 @@
   function anchors() {
     var out = [];
     var a = document.activeElement;
-    if (a && list.contains(a)) out.push(a);
+    // (not a box the page put the focus on after a press of the mouse: nothing shows it)
+    var unseen = a && a.matches(".item") && !a.matches(":focus-visible");
+    if (a && list.contains(a) && !unseen) out.push(a);
     var hit = under();
-    var on = hit && hit.closest("button, input");
-    if (on && on !== a && list.contains(on)) out.push(on);
+    // (a closed item has a line where its answers were: its box is what the pointer is on)
+    var on = hit && (hit.closest("button, input") || hit.closest(".item.gone"));
+    if (on && out.indexOf(on) < 0 && list.contains(on)) out.push(on);
     return out;
   }
 
