@@ -95,8 +95,14 @@ under `harness-vVERSION`.
   refused, or "send /reload").
 - The bar above the apps says that a live session is running and leads to
   the desk, where it is stopped.
+- The bar says "Urgent" while an urgent alert is open, and the Inbox says
+  what the desk says about it. Words typed under Needs you in the bar come
+  through a reload, as on the desk.
 - The Inbox keeps the row you are at when new items come. The Log says
   which runs are still going.
+- Open apps follow a change of `[desk] theme`. In the Log and in Files the
+  second press of a double click opens nothing, and a list that has just
+  been drawn takes no press for half a second.
 - The desk app's own pages follow `[desk] theme`; on the Mac its window
   fits a small screen. A warning there must be in view before Continue
   goes on.
