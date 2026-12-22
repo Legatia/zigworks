@@ -8,6 +8,8 @@ here is built. In the repo so far there is only the parts side:
 Settled by the owner:
 
 - **It is about telecom first.** Everything else serves that.
+- **It is a local network.** The robot is the node between different phones
+  when the public network is down.
 - **Hardware may be bought for it.** The Raspberry Pi 4 of those two files is
   the bench to start on, and no limit.
 - **The household comes first.** An office comes next, where a business needs
@@ -17,46 +19,70 @@ Everything below is a proposal.
 
 ## In one sentence
 
-A robot that keeps a household reachable: it has every way out that a home
-can have, picks the one that works, and says who can be reached and how.
+A robot that is the network when the public one is gone: phones near it
+connect to it, and through it to each other.
 
 **The test for every part:** does it help somebody reach somebody, or know
 whether they can? If not, it stays out.
 
 ## What it does
 
-1. **It has its own number.** It rings, answers, texts and takes messages,
-   as a member of the household with a phone.
-2. **It has several lines and picks one.** Home internet first, then a mobile
-   operator, then a second operator, then the mesh, then a satellite text. It
-   changes over by itself and says so once.
-3. **It passes messages between lines.** A text from the mesh goes on as an
-   SMS. An official alert that came by SMS is read aloud and sent to the
-   mesh, for those whose phones are flat.
-4. **It is the exchange inside the house.** Phones, rooms and the robot can
-   ring each other on the home's own Wi-Fi, with no internet at all.
-5. **It knows the state of the air.** Which operators' masts can still be
-   heard, how strongly, and what the radio news says.
-6. **It counts heads.** "Are you OK?" to each member over whatever line
-   reaches them, and who has answered.
-
-On an ordinary day that is a house phone with a mind: it takes the calls
-nobody wants, rings the one who must know, and finds the person instead of
-the number. In an outage it is the last thing in the house that still gets a
-message through. Phone masts have batteries for some hours; ours is our own.
+1. **It is the node.** Any phone in reach joins it, with no SIM of ours and
+   nothing installed beforehand, and can text and call the others there.
+2. **It knows who is there.** A list of the people joined, by the name they
+   gave. "Are you OK?" to all of them, and who has answered.
+3. **It keeps messages.** For someone who is out of reach now, until they are
+   back in reach.
+4. **It reaches further than its own Wi-Fi.** Several robots link up, and a
+   text goes on by LoRa mesh to nodes a few kilometres away.
+5. **It uses a public line while there is one.** When some operator or a
+   satellite is still up, it takes that in through its modem and gives it out
+   as Wi-Fi. A phone with Wi-Fi Calling then has its own number back. It
+   passes SMS and official alerts on to those who joined.
+6. **On an ordinary day it is the house's phone.** It has its own number,
+   takes messages, rings the one who must know, and connects rooms and
+   phones. What is used every day works on the bad day.
 
 **Whom it serves:** the household first, and above all the people the others
 worry about. Then an office that needs its talk kept to itself: the same
 robot with stricter rules (below).
 
-## The lines
+## How a phone joins
+
+| Way | What a person does | What it carries | Its limits |
+|---|---|---|---|
+| **Wi-Fi and a page** | joins the robot's Wi-Fi, opens its page, gives a name | texts, pictures, a group for all; calls | the page has to be open: it can't ring a phone that is asleep |
+| An app put on before | nothing: it signs in when the robot is near | calls that ring, texts | somebody has to have installed it in time. An ordinary SIP app would do |
+| A SIM of ours, over Wi-Fi Calling | nothing: the phone's own dialler | calls and texts | only phones we gave a SIM; an experiment |
+| A mobile cell of our own | nothing | calls, texts, data, further than Wi-Fi | only with a licence, and only phones with our SIM. For an office site, if ever |
+
+**The first way is the one to build first**: it works with every phone and
+with strangers. Two things have to be right in it:
+
+- **Calls need a certificate.** A browser gives a page the microphone only
+  over https ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)).
+  So each robot has a name and a key of its own, and renews its certificate
+  while the internet is up. Let's Encrypt's last 90 days today, and
+  [45 by 2028](https://letsencrypt.org/2025/12/02/from-90-to-45.html). After
+  that, with still no internet, texts go on and calls in the browser stop.
+- **A phone that finds no internet may leave the Wi-Fi** or ask whether to
+  stay. The robot's sign says so in one line, and its page has to come up by
+  itself where the phone allows it. To be tried on real phones, old ones too.
+
+**How far:** a house or an office floor, or a yard. That is Wi-Fi's reach,
+and it has to be measured with real phones, since a phone's own transmitter
+is the weaker side. More robots reach further. A whole village needs the
+LoRa mesh (texts only) or a licensed cell.
+
+## The lines to the outside
+
+The node works with none of these. Each one that is up adds something.
 
 | Line | Hardware | Carries | State |
 |---|---|---|---|
 | Home internet | what is there | everything | today's harness |
 | Mobile, operator A | 4G or 5G modem with a SIM | calls, texts, data | calls over 4G from such a modem in Poland are not tested |
 | Mobile, operator B | a second modem and SIM | the same | operators don't all fail alike in a blackout |
-| House exchange | Wi-Fi, SIP phones or apps; later SIMs of our own | calls and texts at home | SIP is known ground; own SIMs are an experiment |
 | Mesh | LoRa radio, 868 MHz (Meshtastic) | texts of about 200 bytes, a few km at best | needs others with nodes |
 | Satellite text | an Iridium-class modem | a few words, anywhere | the last resort, paid by the message |
 | Receive only | FM/DAB receiver; a mobile cell scanner | news; which masts are on the air | needs no permit |
@@ -84,7 +110,7 @@ way, one message at a time.
 
 | Line | Who else can read or hear it | Confidential? |
 |---|---|---|
-| The house exchange, encrypted | nobody outside | yes, once it is built so |
+| The robot's own network, encrypted | nobody outside | yes, once it is built so |
 | Between two sites, through a tunnel of one's own | the internet provider sees that the two sites talk, and when | yes |
 | Signal, through smsmcp | nobody between its two ends, and the robot is one of them | texts, yes |
 | The mesh, with a key of one's own | nobody reads the text. Anyone near hears that a message was sent and how long it is, and whoever records it can read it later if the key leaks ([Meshtastic](https://meshtastic.org/docs/about/overview/encryption/limitations/)) | short notes only |
@@ -116,12 +142,12 @@ independent has tested it.
 
 ## What it looks like
 
-A lantern: a signal lamp for the house's lines. A column that stands where
-the reception is best, with its antennas inside.
+A lantern: a signal lamp. In an outage people have to see from afar where the
+network is, so the lamp is the sign. A column with its antennas inside.
 
-- **A ring of light** says how the lines are, across the room.
-- **One small round screen** says it in words: which line is in use, who can
-  be reached, who has answered.
+- **A ring of light** says how things are, across the room or the yard.
+- **One small round screen** says it in words: how to join, who is here, which
+  line to the outside is up.
 - **Speaker and microphones**, for calls first and for talking to it second,
   and a real switch that cuts the microphones' power.
 - **The base** holds the radios and the battery.
@@ -129,9 +155,9 @@ the reception is best, with its antennas inside.
 
 | Light | Means |
 |---|---|
-| Steady white, dim | All lines are well |
-| Amber | On a backup line, or on battery |
-| Red | No way out of the house |
+| Steady white, dim | The public lines are well |
+| Amber | The public network is gone: phones near here reach each other through me |
+| Red | My battery is nearly empty |
 | Slow blink | A message or a missed call waits |
 | Fast blink, with a sound | A call, or something urgent |
 | Soft pulse | A call is on, or it is listening |
@@ -140,15 +166,15 @@ The screen always says the same in words, so nothing hangs on colour alone.
 
 ### Does it move?
 
-**Proposed: the top turns.** That has a telecom reason. A directional antenna
-in it can be pointed at the strongest mast, and in a call the microphones can
-face whoever speaks. Whether a turning antenna gains anything indoors, where
-signals bounce, has to be measured first, by hand, with a cheap antenna.
+As a node it has a reason to: it can go where the people are who can't be
+reached, or stand halfway between two groups.
 
-Wheels would let it drive to where the signal is, or to someone who doesn't
-answer. They bring stairs, a dock and a bigger battery, and deserve a design
-of their own. Arms fail the test above. So do a face and a droid's character,
-and it must not resemble a robot from a film.
+**Proposed: first one that can be carried**, with a handle and its battery,
+put down where it is needed. That does the same on the first day. Then a top
+that turns, if a measurement shows that pointing an antenna gains anything.
+Then wheels, for a yard, a hall or an office floor. They bring stairs, a dock
+and a bigger battery, and deserve a design of their own. Arms fail the test above. So do a face
+and a droid's character, and it must not resemble a robot from a film.
 
 ## Parts
 
@@ -169,21 +195,23 @@ and it must not resemble a robot from a film.
 
 ## Order of building
 
-Steps 1 to 3 use the Pi 4 and the parts already in `lantern.json`, and show
-whether it is worth buying the rest. An office would start with steps 2 and 5,
-and might never need a SIM.
+Step 1 needs nothing bought: the Pi 4 has Wi-Fi of its own.
 
-1. **Its own number.** A modem and a SIM; text, then ring. The first test
-   decides much: does a voice call work at all from this modem on a Polish
-   network? If not, calls go through callmcp's SIP side.
-2. **Knowing its lines.** Which are up, which is in use, when it changed. And
-   the battery, with the power gone.
-3. **The mesh**, and passing messages between it and SMS.
-4. **The second operator**, and changing over by itself.
-5. **The house exchange:** SIP between rooms and phones.
-6. **The body:** light, screen, speaker, case, the turning top if the
-   measurement says yes.
-7. **Beyond:** satellite text, the cell scanner, own SIMs over Wi-Fi.
+1. **The node.** The Pi makes its own Wi-Fi with no internet behind it. Two
+   phones of different makes join, open the page, text each other, and call.
+   Then five phones. Then through walls, with the distance written down.
+2. **The battery**, and the same with the house's power off. How many hours.
+3. **Two nodes** that link up; then LoRa for texts between houses.
+4. **A public line, when there is one:** a modem and a SIM, given out as
+   Wi-Fi. First test: does a phone in airplane mode call its family over it,
+   with Wi-Fi Calling?
+5. **Its own number**, for the ordinary day. First test: does a voice call
+   work from this modem on a Polish network? If not, by callmcp's SIP side.
+6. **The body:** light, screen, speaker, case, handle.
+7. **Beyond:** a second operator, satellite text, the cell scanner, own SIMs
+   over Wi-Fi.
+
+An office would start with steps 1 to 3 and might never need a SIM.
 
 ## What exists, and what would be new
 
@@ -193,7 +221,8 @@ and might never need a SIM.
 | Calls | callmcp: SIP, or a stand-in; it has never placed a real call | a modem as a carrier |
 | A message that couldn't be sent | harness keeps it and sends it again (`harness/docs/conversations.md`) | trying the next line |
 | Urgent things reaching someone | `[butler] escalate` | nothing |
-| Who can be reached, and how | not found in the docs | **the state of the lines**, the heart of it |
+| **The node:** Wi-Fi of its own, the page, texts, calls, who is there | nothing | **the heart of it**, a small program of its own that works with no internet and no model |
+| Who can be reached outside, and how | not found in the docs | the state of the lines |
 | Confidential calls | not possible: callmcp has no TLS or SRTP | encryption, and the rule that such a call never changes to an open line |
 | Mesh, radio, scanner | nothing | one adapter each, when its step comes |
 | "Are you OK?" to each member | not found in the docs | a household check-in |
@@ -204,7 +233,8 @@ line is only a way out, and a new one gives nobody a new permission.
 
 ## Limits to be honest about
 
-- **It is no phone mast.** It uses the operators' networks as a subscriber
+- **It is no phone mast.** Phones don't find it by themselves as they find a
+  mast: they join its Wi-Fi. It uses the operators' networks as a subscriber
   does. Transmitting on their frequencies without a permit is an offence in
   Poland, so it never does. A cell of one's own needs a licence.
 - **112.** It never claims to replace an emergency call. With no mobile
@@ -214,9 +244,13 @@ line is only a way out, and a new one gives nobody a new permission.
   ([Sixfab](https://docs.sixfab.com/docs/sixfab-ups-hat-v1-technical-details)).
   The draw has to be measured before the base is designed.
 - **The mesh is a pager.** In the EU band a node may send 10 % of the time.
-- **For others than the household** the law may see a public telephone
-  service, with duties to match. That is a question for a lawyer before any
-  neighbour is a user.
+- **Strangers on the node.** They see only what is sent to all or to them,
+  and never the household's own data: harness and the node are two programs,
+  and a guest's words are outside text to harness. For others than the
+  household the law may see a public telephone service, with duties to match.
+  That is a question for a lawyer before it is offered to neighbours.
+- **It can't reach a phone that hasn't joined.** Somebody has to know that it
+  is there: the light, a sign, a word from the neighbour.
 - **A voice proves nothing.** A "yes" said aloud, in the room or on the
   phone, is only words. What needs a tap today still needs it.
 
@@ -224,20 +258,25 @@ line is only a way out, and a new one gives nobody a new permission.
 
 For the owner:
 
-1. Does it stand still, turn, or drive?
+1. Carried first and wheels later, or wheels from the start?
+2. Should strangers be able to join in an outage, or only people who were
+   invited before?
 
 For the Mac session:
 
-2. Where does the state of the lines live: in harness, or in a small tool of
+3. Where does the state of the lines live: in harness, or in a small tool of
    its own that smsmcp, callmcp and the light all read?
-3. The modem: one tool that both smsmcp and callmcp use, or a carrier in
+4. The modem: one tool that both smsmcp and callmcp use, or a carrier in
    each?
-4. LoRa: a radio the Pi drives (`meshtasticd`), or a node with its own
+5. LoRa: a radio the Pi drives (`meshtasticd`), or a node with its own
    firmware on USB, which stays on the air when the Pi is off?
    `lantern.json` asks for the first, and `lantern-guide.json` was written
    for the second.
-5. Who marks a message or a conversation as confidential, and where is the
+6. Who marks a message or a conversation as confidential, and where is the
    rule kept? It should be in code beside the gate, so that no model can
    talk its way past it.
-6. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard) under
+7. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard) under
    it?
+8. The node's program: a new folder in this repo, in Zig, with a page and
+   WebRTC between the browsers? Calls between two phones would then go past
+   the robot's processor, straight through its Wi-Fi.
