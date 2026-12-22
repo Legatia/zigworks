@@ -1081,6 +1081,10 @@ pub const Core = struct {
     /// Tests: an instance's job stops there, as if harness stopped.
     wf_test_stop: WfStop = .none,
     told_settings_changed: bool = false,
+    /// The desk's writes of `[model]`, and how many of them the settings in
+    /// use have. Not the same: one waits for a run to end (`applyOwed`).
+    model_wrote: std.atomic.Value(u32) = .init(0),
+    model_used: std.atomic.Value(u32) = .init(0),
     /// `utc_offset = auto` and the computer's zone couldn't be read (UTC
     /// is used); when the offset was last read.
     zone_unread: bool = false,
@@ -2420,6 +2424,8 @@ pub const Core = struct {
 
     /// Re-reads the settings files; refused while anything runs.
     pub fn reload(c: *Core) ![]const u8 {
+        // the desk's writes the files read below have in them
+        const wrote = c.model_wrote.load(.acquire);
         // briefs.ini and tasks.ini of before (one written since, or one
         // fixed): into triggers.ini first, as no trigger is written then
         var moved_arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -2535,6 +2541,7 @@ pub const Core = struct {
         c.findBrowser();
         c.findOcr();
         c.told_settings_changed = false;
+        c.model_used.store(wrote, .release);
         // nothing runs now (reload waits for that), so servers can restart;
         // nothing may start until they have (popQueue and
         // startBackground look at `restarting`), but the locks are let go:
@@ -2598,8 +2605,31 @@ pub const Core = struct {
         return std.fmt.bufPrint(&c.problem_buf, "The settings files have an error; nothing changed: {s}", .{why}) catch generic;
     }
 
+    /// Whether the provider or a model chosen on the desk waits for the
+    /// work under way to end.
+    fn modelWaits(c: *const Core) bool {
+        return c.model_wrote.load(.acquire) != c.model_used.load(.acquire);
+    }
+
+    /// The desk's choice of a provider or a model that came while something
+    /// ran: applied by the first tick with nothing running. Settings files
+    /// that don't read are said once, not tried again.
+    fn applyOwed(c: *Core) void {
+        if (!c.modelWaits()) return;
+        const wrote = c.model_wrote.load(.acquire);
+        const said = c.reload() catch |e| @errorName(e);
+        if (std.mem.startsWith(u8, said, "Settings reloaded.") or std.mem.startsWith(u8, said, "Busy")) return;
+        c.model_used.store(wrote, .release);
+        c.desk_feed.push("facts", "");
+        // (the files differ from what is in use: not told a second time)
+        c.told_settings_changed = true;
+        var buf: [1200]u8 = undefined;
+        c.say(std.fmt.bufPrint(&buf, "The change made in Settings isn't applied. {s}. Fix it, then send /reload.", .{std.mem.trimEnd(u8, util.cut(said, 1000), ".")}) catch "The change made in Settings isn't applied. The settings files have an error: /reload says which.");
+    }
+
     fn checkSettingsChanged(c: *Core) void {
-        if (c.told_settings_changed) return;
+        // the desk's own change is applied by itself
+        if (c.told_settings_changed or c.modelWaits()) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const texts = c.readSettingsFiles(arena.allocator()) catch return;
@@ -9016,12 +9046,12 @@ pub const Core = struct {
 
         fn fetch(x: *HereFetch, a: std.mem.Allocator, text: []const u8, stop: ?*const std.atomic.Value(bool)) !here_mod.Fetched {
             const c = x.core;
-            const sp = try a.dupe(u8, c.cfg.desk.speak);
+            const d = try c.aloudVoice(a);
+            const sp = d.speak;
             if (std.mem.eql(u8, sp, "off") or std.mem.eql(u8, sp, "browser")) return .{ .refused = try here_mod.noVoice(a, sp) };
             const prov_ref = c.providers.find(sp) orelse return .{ .refused = try std.fmt.allocPrint(a, "the provider {s} isn't set up", .{sp}) };
             const prov = try ownProvider(a, prov_ref.*);
             const def = voice_mod.speakDefaults(prov.api) orelse return .{ .refused = try std.fmt.allocPrint(a, "the provider {s} can't speak", .{sp}) };
-            const d = c.cfg.desk;
             var speaker: voice_mod.Speaker = .{ .gpa = c.gpa, .io = c.io, .provider = prov, .model = try a.dupe(u8, if (d.speak_model.len > 0) d.speak_model else def.model), .voice = try a.dupe(u8, if (d.speak_voice.len > 0) d.speak_voice else def.voice), .format = .wav, .call_ms = 20_000 };
             const audio = speaker.speak(a, text, stop) catch |e| {
                 const why = speaker.failure(a, e);
@@ -9033,9 +9063,20 @@ pub const Core = struct {
         }
     };
 
+    /// `[desk] speak` and its model and voice, copied: the desk changes
+    /// them while harness works.
+    const AloudVoice = struct { speak: []const u8, speak_model: []const u8, speak_voice: []const u8 };
+
+    fn aloudVoice(c: *Core, a: std.mem.Allocator) !AloudVoice {
+        c.settings_mutex.lockUncancelable(c.io);
+        defer c.settings_mutex.unlock(c.io);
+        const d = c.cfg.desk;
+        return .{ .speak = try a.dupe(u8, d.speak), .speak_model = try a.dupe(u8, d.speak_model), .speak_voice = try a.dupe(u8, d.speak_voice) };
+    }
+
     /// The parts of this computer's voice, for its status line.
     fn hereStatus(c: *Core, a: std.mem.Allocator) !here_mod.Status {
-        const sp = c.cfg.desk.speak;
+        const sp = (try c.aloudVoice(a)).speak;
         const prov = c.providers.find(sp);
         const speaks = config.speakApi(c.cfg, sp) != null and prov != null;
         const player: ?[]const u8 = if (here_mod.findPlayer(c.io, a, builtin.os.tag, c.cfg.voice.player, c.path_var)) |p| p.label else |_| null;
@@ -9856,7 +9897,8 @@ pub const Core = struct {
             try out.print(a, " What is said here is still sent to the model's provider ({s}).", .{c.providers.pick(usual).provider.name});
         }
         if (c.cfg.voice.provider.len > 0) try out.print(a, " Voice notes are still sent to {s} to be transcribed.", .{c.cfg.voice.provider});
-        if (config.speakApi(c.cfg, c.cfg.desk.speak) != null) try out.print(a, " Replies read aloud on the desk are still sent to {s}.", .{c.cfg.desk.speak});
+        const aloud_by = (try c.aloudVoice(a)).speak;
+        if (config.speakApi(c.cfg, aloud_by) != null) try out.print(a, " Replies read aloud on the desk are still sent to {s}.", .{aloud_by});
         return out.items;
     }
 
@@ -10660,6 +10702,7 @@ pub const Core = struct {
         c.liveTick();
         // MCP servers a try again started, tools listed again
         c.mcpAdopt();
+        c.applyOwed();
         if (util.nowSeconds(c.io) - c.last_status_s >= 30) {
             c.last_status_s = util.nowSeconds(c.io);
             c.writeStatus() catch {};
@@ -22308,10 +22351,11 @@ pub const Core = struct {
 
     /// `POST settings {"avatar":NAME}`, `{"speak":VALUE}`,
     /// `{"speak_model":M}` or `{"speak_voice":V}` ("": the kind's
-    /// default), one at a time: `[desk]` in config.ini, written and
-    /// applied (as /persona does). Choosing a provider of another kind than
-    /// the one config.ini names clears the model and the voice, which were
-    /// the other kind's.
+    /// default), one at a time: `[desk]` in config.ini, written and in use
+    /// at once, whatever harness is doing (no reload: the next portrait
+    /// drawn and the next reply read aloud have it). Choosing a provider of
+    /// another kind than the one config.ini names clears the model and the
+    /// voice, which were the other kind's.
     fn deskSettings(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         // the theme, the avatar's size and the floating window: written,
         // and shown from here on; nothing else of harness reads them, so
@@ -22328,23 +22372,53 @@ pub const Core = struct {
             c.settings_mutex.lockUncancelable(c.io);
             defer c.settings_mutex.unlock(c.io);
             @field(c.cfg.desk, key) = want;
-            // config.ini as harness wrote it is no change to /reload for;
-            // a hand edit made before it still is
-            var was: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(old, &was, .{});
-            if (std.mem.eql(u8, &was, &c.settings_hashes[0])) std.crypto.hash.sha2.Sha256.hash(text, &c.settings_hashes[0], .{});
+            c.ownWrite(old, text);
             return .{ .body = "{\"ok\":true}" };
         };
         if (try c.deskSettingWrite(a, body)) |refused| return refused;
-        // applied after the write's lock: a reload that waits for a run
-        // holds up no other setting
-        if (c.applySetup()) |why| return deskErr(a, .conflict, why);
+        c.desk_feed.push("facts", "");
         return .{ .body = "{\"ok\":true}" };
+    }
+
+    /// config.ini as harness itself wrote it, in use already, is no change
+    /// to send /reload for; a hand edit made before it (`old` isn't what
+    /// was read) still is. Under settings_mutex.
+    fn ownWrite(c: *Core, old: []const u8, text: []const u8) void {
+        var was: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(old, &was, .{});
+        if (std.mem.eql(u8, &was, &c.settings_hashes[0])) std.crypto.hash.sha2.Sha256.hash(text, &c.settings_hashes[0], .{});
+    }
+
+    /// The desk's setting `key` in use, as `text` (config.ini, just
+    /// written) has it: with `speak` its model and voice, which are that
+    /// voice's. A file that doesn't read otherwise: `value`, and the kind's
+    /// own model and voice.
+    fn useDeskSetting(c: *Core, a: std.mem.Allocator, old: []const u8, text: []const u8, key: []const u8, value: []const u8) !void {
+        const usual: config.Config.Desk = .{};
+        var d: config.Config.Desk = if (config.parse(a, text)) |written| written.desk else |_| blk: {
+            var d = usual;
+            inline for (.{ "avatar", "speak", "speak_model", "speak_voice" }) |k| if (std.mem.eql(u8, key, k) and value.len > 0) {
+                @field(d, k) = value;
+            };
+            break :blk d;
+        };
+        c.settings_mutex.lockUncancelable(c.io);
+        defer c.settings_mutex.unlock(c.io);
+        const sa = c.settings_arena.allocator();
+        // all copied before any is in use
+        inline for (.{ "avatar", "speak", "speak_model", "speak_voice" }) |k| @field(d, k) = try sa.dupe(u8, @field(d, k));
+        const of_speak = std.mem.eql(u8, key, "speak");
+        inline for (.{ "avatar", "speak", "speak_model", "speak_voice" }) |k| {
+            if (std.mem.eql(u8, key, k) or (of_speak and comptime std.mem.startsWith(u8, k, "speak"))) @field(c.cfg.desk, k) = @field(d, k);
+        }
+        c.ownWrite(old, text);
     }
 
     /// `POST system`: the provider and the models (`[model]` in config.ini,
     /// read back at once) and quiet hours (as `/quiet` sets them). Any of
-    /// them in one call; all checked before anything is written.
+    /// them in one call; all checked before anything is written. While
+    /// something runs the provider and the models are written and wait
+    /// (`"waits":true`): the first tick after it applies them.
     fn deskSystem(c: *Core, a: std.mem.Allocator, body: []const u8) !appserver.Answer {
         const shape = "{\"provider\":NAME}, {\"model\":M}, {\"worker_model\":M}, {\"memory_model\":M} or {\"quiet\":\"22:00-07:00\"} (\"\" for off)";
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, shape);
@@ -22375,6 +22449,7 @@ pub const Core = struct {
             const got = try config_cmd.setAll(a, c.readOr(a, c.paths.config), pairs.items);
             if (got.refused) |line| return deskErr(a, .bad_request, line);
             c.writeSetting(c.paths.config, got.text.?) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
+            _ = c.model_wrote.fetchAdd(1, .acq_rel);
             for (pairs.items) |pr| c.log.write(.config, false, .{ .event = "desk setting", .key = pr.key.key, .value = pr.value }) catch {};
         }
         if (quiet) |q| {
@@ -22383,15 +22458,25 @@ pub const Core = struct {
             const now_hours = c.quiet.effective(c.cfg.butler.quiet);
             c.log.write(.config, false, .{ .event = "quiet", .on = q.on, .hours = if (now_hours) |h| quiet_mod.hoursText(&hb, h) else null }) catch {};
         }
-        // applied after the write's lock: a reload that waits for a run
-        // holds up no other setting
-        if (pairs.items.len > 0) if (c.applySetup()) |why| return deskErr(a, .conflict, why);
         c.desk_feed.push("topics", "");
+        if (pairs.items.len > 0) {
+            const wrote = c.model_wrote.load(.acquire);
+            const said = c.reload() catch |e| @errorName(e);
+            if (std.mem.startsWith(u8, said, "Busy")) {
+                c.desk_feed.push("facts", "");
+                return .{ .body = "{\"ok\":true,\"waits\":true}" };
+            }
+            // persona.md's note after it is no failure
+            if (!std.mem.startsWith(u8, said, "Settings reloaded.")) {
+                c.model_used.store(wrote, .release);
+                return deskErr(a, .conflict, said);
+            }
+        }
         return .{ .body = "{\"ok\":true}" };
     }
 
-    /// deskSettings' change written to config.ini, one writer at a time;
-    /// null when written, else the refusal.
+    /// deskSettings' change written to config.ini and in use, one writer at
+    /// a time; null when done, else the refusal.
     fn deskSettingWrite(c: *Core, a: std.mem.Allocator, body: []const u8) !?appserver.Answer {
         const shape = "{\"avatar\":NAME}, {\"speak\":VALUE}, {\"speak_model\":M} or {\"speak_voice\":V}";
         const v = jv.parse(a, body) orelse return deskErr(a, .bad_request, shape);
@@ -22407,7 +22492,8 @@ pub const Core = struct {
         // one writer of config.ini at a time (setup's answers take it too)
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
-        var text = c.readOr(a, c.paths.config);
+        const old = c.readOr(a, c.paths.config);
+        var text = old;
         if (std.mem.eql(u8, key, "avatar")) {
             if (!config.avatarName(value)) return deskErr(a, .bad_request, "No such portrait.");
             // `none`: no portrait; no folder of that name is listed
@@ -22436,6 +22522,7 @@ pub const Core = struct {
         } else if (value.len > 0 and !speakName(value)) return deskErr(a, .bad_request, "Model and voice use letters, digits and . _ - : / @ +, up to 100.");
         text = if (value.len == 0) try mail_mod.unsetKey(a, text, "desk", key) else try mail_mod.setKey(a, text, "desk", key, value);
         c.writeSetting(c.paths.config, text) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
+        try c.useDeskSetting(a, old, text, key, value);
         c.log.write(.config, false, .{ .event = "desk setting", .key = key, .value = value }) catch {};
         return null;
     }
@@ -22548,7 +22635,8 @@ pub const Core = struct {
     /// `POST speech {"id":N}`: message N of the desk's history read aloud
     /// by `[desk] speak`'s provider, fetched here with its key.
     fn deskSpeech(c: *Core, a: std.mem.Allocator, call: appserver.DeskCall) !appserver.Answer {
-        const sp = try a.dupe(u8, c.cfg.desk.speak);
+        const d = try c.aloudVoice(a);
+        const sp = d.speak;
         if (std.mem.eql(u8, sp, "off") or std.mem.eql(u8, sp, "browser")) return deskErr(a, .conflict, "Speech from a provider is off ([desk] speak).");
         const v = jv.parse(a, call.body) orelse return deskErr(a, .bad_request, "{\"id\":N}");
         const id = jv.int(jv.get(v, "id")) orelse return deskErr(a, .bad_request, "{\"id\":N}");
@@ -22563,7 +22651,6 @@ pub const Core = struct {
         const prov = try ownProvider(a, prov_ref.*);
         // its kind's model and voice unless [desk] names them
         const def = voice_mod.speakDefaults(prov.api) orelse return deskErr(a, .conflict, "That provider can't speak.");
-        const d = c.cfg.desk;
         var speaker: voice_mod.Speaker = .{ .gpa = c.gpa, .io = c.io, .provider = prov, .model = try a.dupe(u8, if (d.speak_model.len > 0) d.speak_model else def.model), .voice = try a.dupe(u8, if (d.speak_voice.len > 0) d.speak_voice else def.voice) };
         const audio = speaker.speak(a, try deskwin.spoken(a, found.msg.text), call.stop) catch |e| {
             const why = speaker.failure(a, e);
@@ -22900,18 +22987,21 @@ pub const Core = struct {
             var tbuf: [40]u8 = undefined;
             try out.print(a, ",\"hold_to_talk\":\"{s}\",\"talk_mods\":{d},\"talk_code\":{d}", .{ talkkey.write(&tbuf, tk), tk.mods, tk.code });
         }
-        // what harness runs on, to read (config.ini's to change)
+        // what harness runs on, or, chosen here and waiting for a run to
+        // end, will run on
+        const waits = c.modelWaits();
+        const m = if (waits) (if (config.parse(a, c.readOr(a, c.paths.config))) |file| file.model else |_| c.cfg.model) else c.cfg.model;
         try out.appendSlice(a, ",\"system\":{\"home\":");
         try util.jsonString(out, a, c.paths.home);
         try out.appendSlice(a, ",\"provider\":");
-        try util.jsonString(out, a, c.cfg.model.provider);
-        try out.appendSlice(a, ",\"model\":");
-        try util.jsonString(out, a, c.cfg.model.model);
-        try out.appendSlice(a, ",\"worker_model\":");
-        try util.jsonString(out, a, c.cfg.model.worker_model);
-        try out.appendSlice(a, ",\"memory_model\":");
-        try util.jsonString(out, a, c.cfg.model.memory_model);
-        // each provider, and whether it has what it needs to be called
+        try util.jsonString(out, a, m.provider);
+        inline for (.{ "model", "worker_model", "memory_model" }) |k| {
+            try out.appendSlice(a, ",\"" ++ k ++ "\":");
+            try util.jsonString(out, a, @field(m, k));
+        }
+        try out.print(a, ",\"waits\":{s}", .{if (waits) "true" else "false"});
+        // each provider, whether it has what it needs to be called, and
+        // its usual models ("": none harness knows)
         try out.appendSlice(a, ",\"providers\":[");
         var listed: usize = 0;
         for (c.providers.list) |pv| {
@@ -22921,7 +23011,14 @@ pub const Core = struct {
             listed += 1;
             try out.appendSlice(a, "{\"name\":");
             try util.jsonString(out, a, pv.name);
-            try out.print(a, ",\"key\":{s}}}", .{if (pv.hasKey()) "true" else "false"});
+            try out.print(a, ",\"key\":{s}", .{if (pv.hasKey()) "true" else "false"});
+            // `local` is Ollama only at Ollama's address
+            const usual = if (std.mem.eql(u8, pv.name, "local") and !std.mem.eql(u8, pv.url, config.local_url)) null else config.starterFor(pv.name);
+            inline for (.{ "model", "worker_model", "memory_model" }) |k| {
+                try out.appendSlice(a, ",\"" ++ k ++ "\":");
+                try util.jsonString(out, a, if (usual) |u| @field(u, k) else "");
+            }
+            try out.append(a, '}');
         }
         try out.appendSlice(a, "]}");
         try out.print(a, ",\"fit_files\":{s},\"fit_dir\":", .{if (fit_there) "true" else "false"});
@@ -52174,9 +52271,10 @@ test "the_desk_changes_the_models_the_provider_and_quiet_hours" {
     const p = f.core.paths;
     // what there is to choose from: each provider, whether its key is stored
     var st = deskCall(&f, .GET, "state", "", "").body;
-    try expectHas(st, "\"provider\":\"omnigate\",\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"providers\":[{\"name\":\"omnigate\",\"key\":true}");
-    try expectHas(st, "{\"name\":\"anthropic\",\"key\":false}");
-    try expectHas(st, "{\"name\":\"local\",\"key\":true}");
+    try expectHas(st, "\"provider\":\"omnigate\",\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"waits\":false,\"providers\":[{\"name\":\"omnigate\",\"key\":true,\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\"}");
+    try expectHas(st, "{\"name\":\"anthropic\",\"key\":false,\"model\":\"claude-haiku-5-5\",\"worker_model\":\"claude-haiku-4-5\",\"memory_model\":\"claude-haiku-4-5\"}");
+    // `local` here is no Ollama: harness knows no usual model for it
+    try expectHas(st, "{\"name\":\"local\",\"key\":true,\"model\":\"\",\"worker_model\":\"\",\"memory_model\":\"\"}");
     try t.expect(std.mem.indexOf(u8, st, "{\"name\":\"gemini\",\"key\":") == null);
     // the model and the provider: config.ini, in use at once
     try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "system", "", "{\"provider\":\"local\",\"model\":\"llama3.1:8b\"}").body);
@@ -52203,6 +52301,83 @@ test "the_desk_changes_the_models_the_provider_and_quiet_hours" {
     }
     try t.expectEqualStrings(before, f.core.readOr(a, p.config));
     try t.expectEqualStrings("llama3.1:8b", f.core.cfg.model.model);
+}
+
+test "the_desks_model_waits_for_a_run_and_is_applied_by_itself" {
+    var f: Fix = undefined;
+    try f.init("[provider local]\napi = openai\nurl = http://127.0.0.1:9/v1\nauth = none\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = f.core.paths;
+    // a run is going: the change is written, not refused
+    f.core.busy.store(true, .release);
+    const got = deskCall(&f, .POST, "system", "", "{\"provider\":\"local\",\"model\":\"llama3.1:8b\"}");
+    try t.expectEqual(std.http.Status.ok, got.status);
+    try t.expectEqualStrings("{\"ok\":true,\"waits\":true}", got.body);
+    try expectHas(f.core.readOr(a, p.config), "provider = local");
+    try t.expectEqualStrings("omnigate", f.core.cfg.model.provider);
+    // the desk shows what was chosen, and that it waits
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"provider\":\"local\",\"model\":\"llama3.1:8b\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"waits\":true");
+    // nobody is told to send /reload for it, and a tick changes nothing yet
+    f.core.checkSettingsChanged();
+    f.core.tick();
+    try t.expectEqual(0, f.rec.count("The settings files changed."));
+    try t.expectEqualStrings("omnigate", f.core.cfg.model.provider);
+    // the run is over: the next tick applies it, and the pages hear of it
+    f.core.busy.store(false, .release);
+    f.core.tick();
+    try t.expectEqualStrings("local", f.core.cfg.model.provider);
+    try t.expectEqualStrings("llama3.1:8b", f.core.cfg.model.model);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"model\":\"llama3.1:8b\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"waits\":false");
+    f.core.checkSettingsChanged();
+    try t.expectEqual(0, f.rec.count("The settings files changed."));
+    // a file broken by hand meanwhile: said once, not tried for ever
+    f.core.busy.store(true, .release);
+    try expectHas(deskCall(&f, .POST, "system", "", "{\"model\":\"m2\"}").body, "\"waits\":true");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.rules, .data = "no such rule here\n" });
+    f.core.busy.store(false, .release);
+    f.core.tick();
+    f.core.tick();
+    try f.rec.waitFor("The change made in Settings isn't applied. ");
+    try t.expectEqual(1, f.rec.count("The change made in Settings isn't applied. "));
+    try t.expectEqualStrings("llama3.1:8b", f.core.cfg.model.model);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"waits\":false");
+}
+
+test "the_desks_portrait_and_voice_need_no_reload" {
+    var f: Fix = undefined;
+    try f.init("[desk]\nspeak = openai\nspeak_voice = onyx\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = f.core.paths;
+    try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ f.home, "avatars", "me" }));
+    // in use at once though a run is going
+    f.core.busy.store(true, .release);
+    defer f.core.busy.store(false, .release);
+    for ([_][]const u8{ "{\"avatar\":\"me\"}", "{\"speak_model\":\"tts-2\"}", "{\"speak_voice\":\"nova\"}" }) |body|
+        try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", body).body);
+    try t.expectEqualStrings("me", f.core.cfg.desk.avatar);
+    try t.expectEqualStrings("tts-2", f.core.cfg.desk.speak_model);
+    try t.expectEqualStrings("nova", f.core.cfg.desk.speak_voice);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"avatar\":\"me\"");
+    // another kind of voice: the model and the voice go with the old one
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"speak\":\"gemini\"}").body);
+    try t.expectEqualStrings("gemini", f.core.cfg.desk.speak);
+    try t.expectEqualStrings("", f.core.cfg.desk.speak_model);
+    try t.expectEqualStrings("", f.core.cfg.desk.speak_voice);
+    // harness's own writes are nothing to send /reload for
+    f.core.checkSettingsChanged();
+    try t.expect(!f.core.told_settings_changed);
+    // what config.ini says of the voice chosen is what is used: a voice
+    // written by hand for it counts, the one of before doesn't
+    var text = try mail_mod.setKey(a, f.core.readOr(a, p.config), "desk", "speak", "openai");
+    text = try mail_mod.setKey(a, text, "desk", "speak_voice", "sage");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.config, .data = text });
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"speak\":\"openai\"}").body);
+    try t.expectEqualStrings("sage", f.core.cfg.desk.speak_voice);
+    // and the hand edit is still told
+    f.core.checkSettingsChanged();
+    try t.expect(f.core.told_settings_changed);
 }
 
 test "desk_model_and_voice_are_checked_then_written" {

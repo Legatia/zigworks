@@ -75,6 +75,9 @@ under `harness-vVERSION`.
 - Settings says at each setting what wasn't saved and why; Undo under
   Changes asks once more, and its row says what came of it. The avatar
   can be "None".
+- Settings change while harness works: the portrait and the voice at once,
+  the provider and the models by themselves when the run ends (before:
+  refused, or "send /reload").
 - The Inbox keeps the row you are at when new items come. The Log says
   which runs are still going.
 - The desk app's own pages follow `[desk] theme`; on the Mac its window

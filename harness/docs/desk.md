@@ -187,8 +187,8 @@ has a dot for news since you last opened one on the desk
   with `{"n":N}` is `/change undo N`.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
-  once (when a run is under way: after `/reload`); quiet hours, as `/quiet`
-  sets them (empty is off); the version and the data folder. A provider
+  once; while something runs, harness applies them by itself when it ends.
+  Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
@@ -328,8 +328,15 @@ For the desk apps (harness's side, on the app server's port):
   `GET history?conv=`, `GET events?after=N&wait=25`, `POST send`,
   `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
   `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
-  `GET connectors`, `GET changes`, `POST change-undo`. A lost
-  session answers 401 `{"error":"signed out"}`.
+  `GET connectors`, `GET changes`, `POST change-undo`, `POST system`. A
+  lost session answers 401 `{"error":"signed out"}`.
+- `POST settings` (the portrait, the voice, its model): written and in use
+  at once, whatever harness is doing. `POST system` (the provider, the
+  models, quiet hours): `{"ok":true}`, and `{"ok":true,"waits":true}` when
+  the provider or a model is written and waits for a run to end. In
+  `GET state`, `settings.system` has the written ones and `waits`, and for
+  each provider its usual `model`, `worker_model` and `memory_model` (""
+  when harness knows none).
 - The page tells the app `{"badge": N}`, `{"attention": "urgent"}` and
   `{"reenter": true}` through `window.webkit.messageHandlers.harness` or
   `window.chrome.webview`.
