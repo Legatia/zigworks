@@ -80,7 +80,8 @@ the avatar small, docked in the window's lower right corner with one line
 of status, and gives the chat the whole column; the same button brings it
 back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
-long reply shows its first 12 lines with "Show all". Open items never fold.
+long reply shows its first 12 lines with "Show all"; so does an open item's
+text, which also scrolls in its place. Open items never fold.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -96,7 +97,10 @@ quiet "You, on the desk: …" first, so the phone's thread reads right
 new line; a message is in the chat at once, marked "sending…" until
 harness has it, and is back in the field with the reason if it wasn't
 taken. Buttons answer items as Telegram's
-do, and words typed while one approval waits in that conversation answer
+do; while an item's own field holds words, only "Send" answers it. An item
+answered elsewhere while you were writing in it stays, with your words,
+until you dismiss it. No item can be answered while harness isn't
+answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
@@ -105,7 +109,9 @@ microphone ("Record a message") shows when `[voice]` is set: what you say
 is transcribed, shown in quotes, and taken as typed. Under it the desk
 names where recordings go: the `[voice]` provider and its host.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
-every run, background ones too, and a live session. A new reply is read
+every run, background ones too, and a live session. A live session shows in
+the top bar: the app and desktop it is on, until when, its last action, and
+**Stop session**. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
 its own field. With Telegram off, harness says so in main the first time it

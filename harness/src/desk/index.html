@@ -14,6 +14,14 @@
       <h1 class="mark">GWEYN <span class="mark-2">HARNESS</span></h1>
     </div>
     <p class="link-note" id="linkNote" role="status" hidden></p>
+    <p class="sr" id="liveHeard" role="status"></p>
+    <div class="live" id="liveStrip" hidden>
+      <div class="live-words" id="liveWords">
+        <div class="live-what" id="liveWhat"><span class="live-lead">Live session:&nbsp;</span><span class="live-app" id="liveApp"></span><span class="live-until" id="liveUntil"></span></div>
+        <div class="live-last" id="liveLast"></div>
+      </div>
+      <button type="button" id="liveStop" class="btn cut-s">Stop session</button>
+    </div>
     <div class="facts">
       <span id="quietFact" hidden></span>
       <span id="speakFact" hidden></span>
@@ -31,12 +39,6 @@
       </button>
     </div>
   </header>
-
-  <div class="live" id="liveStrip" hidden>
-    <span class="live-what" id="liveWhat"></span>
-    <span class="live-last" id="liveLast" role="status"></span>
-    <button type="button" id="liveStop" class="btn cut-s">Stop session</button>
-  </div>
 
   <div class="cols">
     <main class="main">
@@ -56,7 +58,8 @@
           <div class="sweep" aria-hidden="true"></div>
           <div class="readouts" id="readouts" aria-hidden="true"></div>
           <div class="caption" id="caption" aria-hidden="true" hidden><span id="captionText"></span></div>
-          <div class="card" id="card" role="status" aria-live="polite" hidden>
+          <p class="sr" id="cardSaid" role="status"></p>
+          <div class="card" id="card" hidden>
             <div class="state"><span class="dot" aria-hidden="true"></span><span class="who-name" id="whoShown" hidden></span><span id="stateLabel"></span></div>
             <div class="line1" id="line1"></div>
             <div class="line2" id="line2"></div>

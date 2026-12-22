@@ -195,18 +195,27 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
    no longer hold), and in a narrow window the mark gives it its room. */
 .link-note { flex: 1 1 0; min-width: 0; margin: 0; font-size: 13px; line-height: 17px; color: var(--bad); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .top.lost .facts > span { display: none; }
-/* a live session on a desktop: what it is on, the last action, Stop session.
-   It takes its row under the bar only when that moves nothing the pointer
-   or the focus is on; until then it lies over the page's top (.over; desk.js) */
-.live { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 6px 20px 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; font-variant-numeric: tabular-nums; }
+/* (with "Stop session" beside them they keep their room: it stays where it is) */
+@media (min-width: 1181px) { .top.lost.live-on .facts > span:not([hidden]) { display: inline; visibility: hidden; } }
+/* A live session on a desktop: what it is on, the last action, Stop session.
+   In the bar's free middle: a line each, cut short when long (whole in its
+   tip), and the button at the same place whatever they say. While it is
+   there the facts, the first words and the mark make room as the window
+   gets narrower (see the narrow layouts). harness not answering: what the
+   session does isn't known, but it can still be told to stop. */
+.live { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .live[hidden] { display: none; }
-/* (on a row of its own in a narrow window, the button keeps to the right) */
-#liveStop { margin-left: auto; }
-.live.over { position: absolute; left: 0; right: 0; z-index: 5; }
-.live.gone { visibility: hidden; }
-.live-what { color: var(--cyan); font-weight: 600; overflow-wrap: anywhere; }
-.live-last { color: var(--muted); flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-words { flex: 1 1 0; min-width: 0; }
+.live-what { display: flex; color: var(--cyan); font-weight: 600; white-space: nowrap; }
+.live-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.live-lead, .live-until { flex: none; }
+.live-until::before { content: " · "; white-space: pre; }
+.live-last { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-last.bad { color: var(--bad); }
+#liveStop { flex: none; }
+.top.lost .live { flex: 0 0 auto; }
+.top.lost:not(.refused) .live-words, .top.lost.refused .link-note, .top.lost.refused .live-what { display: none; }
+.top.lost.refused .live { flex: 1 1 0; }
 .facts > span { margin-right: 14px; }
 .icon { width: 44px; height: 44px; border: 0; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
 #themeMoon { display: none; }
@@ -226,18 +235,24 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .side-foot { flex: none; position: sticky; bottom: -28px; height: 28px; margin: -28px -20px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
 
 /* ---- the stage: the avatar takes most of the window ---- */
-.stage { position: relative; flex: 1 1 auto; min-height: 240px; padding: 16px 16px 0; display: flex; background: var(--bg); overflow: hidden; }
+.stage { position: relative; flex: 1 1 auto; min-height: 240px; padding: 16px 16px 0; display: flex; background: var(--bg); overflow: hidden; overflow: clip; }
 /* the frame is a screen: dark, and neon, in both themes */
-.frame { position: relative; flex: 1; border: 1px solid #24263A; overflow: hidden; background: radial-gradient(ellipse 60% 90% at 50% 60%, #14162E 0, #05050A 75%); color-scheme: dark; color: var(--text);
+/* (clip, not only hidden: a hidden one can still be scrolled, the moving line in it gives it room to, and the portrait slid up with its button) */
+.frame { position: relative; flex: 1; border: 1px solid #24263A; overflow: hidden; overflow: clip; background: radial-gradient(ellipse 60% 90% at 50% 60%, #14162E 0, #05050A 75%); color-scheme: dark; color: var(--text);
   --line: #24263A; --line-hi: #3A3D5C; --raised: #14152A; --hover: #1C1E38; --text: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3;
   --cyan: #22E5FF; --magenta: #FF2BD6; --alert: #FF4D3D; --grey: #8C8FAE; --link-hi: #9AF3FF; --bad: #FF8A7D; --ring: var(--grey); }
 /* the photo at its own shape (16:9 at the widest), whole, in the middle;
    its sides fade into the screen */
-.avatar { position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); aspect-ratio: 16 / 9; max-width: 100%; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%); }
+.avatar { position: absolute; top: 0; bottom: 0; left: calc(50% + var(--aside, 0px)); transform: translateX(-50%); aspect-ratio: 16 / 9; max-width: 100%; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%); }
 body[data-state="quiet"] .avatar { filter: brightness(0.45) saturate(0.6); }
 body[data-state="resting"] .avatar { filter: saturate(0.85); }
 body[data-state="urgent"] .avatar { filter: saturate(1.15) contrast(1.05); }
 .avatar canvas { display: block; width: 100%; height: 100%; }
+/* a frame taller than the photo: beside the card it stands on the frame's
+   foot, above the card it hangs from the top; the edge that lies in the
+   frame fades like its sides */
+.standing .avatar { top: auto; width: 100%; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%), linear-gradient(to bottom, transparent 0, #000 24%); mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%), linear-gradient(to bottom, transparent 0, #000 24%); -webkit-mask-composite: source-in; mask-composite: intersect; }
+.stacked .avatar { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%), linear-gradient(to top, transparent 0, #000 32%); mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 84%, transparent 100%), linear-gradient(to top, transparent 0, #000 32%); -webkit-mask-composite: source-in; mask-composite: intersect; }
 .glow { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 140px rgba(255, 77, 61, 0.55); opacity: 0; transition: opacity 280ms cubic-bezier(0.23, 1, 0.32, 1); }
 body[data-state="urgent"] .glow { opacity: 1; }
 .br { position: absolute; width: 18px; height: 18px; border: 0 solid var(--ring); pointer-events: none; }
@@ -266,7 +281,7 @@ body[data-state="working"] .sweep { display: block; }
 @keyframes breathe { 50% { transform: scale(1.006); } }
 
 .avatar-note { position: absolute; left: 20px; top: 18px; max-width: min(420px, calc(100% - 200px)); margin: 0; font-size: 13px; line-height: 1.4; color: var(--bad); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); overflow-wrap: anywhere; }
-.readouts { position: absolute; right: 18px; top: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font: 12px var(--mono); color: var(--muted); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); }
+.readouts { position: absolute; right: 18px; top: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font: 12px var(--mono); color: var(--soft); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); }
 
 /* the status card: harness's own facts */
 .card { position: absolute; left: 16px; bottom: 16px; max-width: min(360px, calc(100% - 74px)); background: rgba(9, 9, 18, 0.72); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid rgba(255, 255, 255, 0.08); border-left: 2px solid var(--ring); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 4px; }
@@ -286,6 +301,11 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 #replayCross, .speaking-now #replayWaves { display: none; }
 .speaking-now #replayCross { display: inline; }
 .card .actions:empty { display: none; }
+/* beside the portrait's face, never on it (fitStage) */
+.beside .card { max-width: min(360px, 62%); }
+/* a short frame: the state, its line and its buttons */
+.short .card { bottom: 8px; padding: 6px 12px 8px; }
+.short .card .line2 { display: none; }
 .btn { height: 44px; padding: 0 16px; border: 1px solid var(--field-line); background: transparent; color: var(--text); display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
 .btn svg { width: 16px; height: 16px; }
 /* An action that reads as a link ("Show all", "Dismiss", "Answer under Needs
@@ -387,10 +407,12 @@ body.blank .side details.fold, body.blank #deepBtn, body.blank #deepAbout { disp
 #needsH.on { color: var(--magenta); }
 #needsH:focus-visible { outline-offset: 4px; }
 .count:empty { display: none; }
-.count { font: 500 12px var(--mono); color: var(--on-accent); background: var(--magenta); padding: 1px 6px; }
+.count { min-width: 20px; padding: 1px 6px; font: 500 12px/1.5 var(--mono); letter-spacing: 0; text-align: center; color: var(--on-accent); background: var(--magenta); }
 .count.urgent { background: var(--alert); }
 .empty { margin: 0; color: var(--muted); font-size: 14px; }
 #needs:empty { display: none; }
+/* what waited is not known while harness isn't answering: the line keeps its room, not its words */
+body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibility: hidden; }
 .item { --ground: var(--panel-2); min-width: 0; background: var(--ground); border: 1px solid var(--line); padding: 14px 14px 8px 16px; display: flex; flex-direction: column; gap: 6px; }
 .item.open { box-shadow: inset 2px 0 0 var(--magenta); }
 .item.urgent { --ground: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
@@ -401,13 +423,14 @@ body.blank .side details.fold, body.blank #deepBtn, body.blank #deepAbout { disp
 /* an item's text: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
 .item .body { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden; }
 .item .body.scrolls { overflow-y: auto; }
-.item .body:focus-visible { outline-offset: 2px; }
+.item .body.whole { max-height: none; }
+.item .link.more { align-self: flex-start; margin: -12px 0 -10px; }
 /* the words that would be sent: ruled at the left, as a quotation is */
 .item .body.draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
 /* more of it below: its foot fades into the box's ground (a strip that stays at the foot, so the keyboard's ring is whole) */
 .item .body.more::after { content: ""; display: block; position: sticky; bottom: 0; height: 28px; margin-top: -28px; background: linear-gradient(to bottom, transparent, var(--ground)); pointer-events: none; }
 .item .meta { font-size: 13px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; }
-.item .meta.urgent { color: var(--alert); }
+.item .meta .urg { color: var(--alert); }
 .item .choices, .msg > .choices { position: relative; display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .item .choices button, .msg > .choices button { height: 44px; padding: 0 16px; background: transparent; font-size: 14px; font-weight: 500; letter-spacing: 0.02em; }
 /* a long label wraps inside its button; going off and coming on, a button fades */
@@ -421,6 +444,13 @@ body.blank .side details.fold, body.blank #deepBtn, body.blank #deepAbout { disp
 .item .answer { display: flex; gap: 6px; width: 100%; }
 .item .answer input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; background: var(--field); border: 1px solid var(--field-line); font-size: 14px; }
 .item .answer input:read-only { opacity: 0.5; }
+/* While the field holds text "Send" is the lit one and the rest are off
+   (worded, desk.js): by colour alone, so no button changes its width. A
+   press on one that is off is still heard: it says why. */
+.item.worded .answer button { --edge: transparent; background: var(--magenta); color: var(--on-accent); }
+.item.worded .choices > button.first { --edge: var(--field-line); background: transparent; color: var(--text); }
+.item.urgent.worded .answer button { background: var(--alert); }
+.item.worded .answer button:focus-visible, .item.worded .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* The buttons of a row that has just appeared or moved take no pointer for
    half a second and are dimmed meanwhile: a click already on its way can't
    land on another answer, and the wait shows. (A field being typed in stays
@@ -442,6 +472,10 @@ body.blank .side details.fold, body.blank #deepBtn, body.blank #deepAbout { disp
 .item .ended { display: flex; align-items: center; min-height: 44px; margin-top: 6px; }
 .item .ended .said { margin: 0; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
 .item > .away { align-self: flex-start; margin: -11.5px 0; }
+/* one that was being answered here when it was closed elsewhere: the words typed can be read and selected, and the way to put it away is in its line, which is no taller for it */
+.item.gone > .said { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.item > .said .away { margin: -11.5px 0; }
+.item.gone .answer input { opacity: 1; pointer-events: auto; }
 .msg .item.gone .to-needs { display: none; }
 /* the chat's copy of an item, where Needs you is in the same column: its answers are there */
 .msg .item .to-needs { display: none; align-self: flex-start; margin: -6px 0 -10px; }
@@ -483,7 +517,7 @@ details.fold[open] > summary { margin-bottom: 0; }
 .dlg details.fold[open] > summary { margin-bottom: 10px; }
 .msg .text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; overflow: hidden; }
 /* one left edge in a reply: its words, "Show all" and its own buttons */
-.msg .more { align-self: flex-start; margin: -6px 0 -6px 14px; }
+.msg > .more { align-self: flex-start; margin: -6px 0 -6px 14px; }
 .msg.harness > .choices { margin-left: 14px; }
 
 /* ---- the avatar small, in the lower right corner: the chat takes the room ---- */
@@ -754,29 +788,46 @@ label.block { display: block; margin: 2px 0 6px; }
   .side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 16px 28px; }
   .side-foot { display: none; }
   .top { padding-right: 3px; }
-  .live { padding-right: 16px; }
   /* The first screen is the top bar, the avatar and the chat, as in a wide
      window: the conversation gives way, and in a short window the stage too
-     (down to 160 px), so the message field stays in it. desk.js measures
+     (down to 140 px), so the message field stays in it. desk.js measures
      --above, the height of what is over the columns, and --chat-least, what
      the chat takes with its log at its least. */
-  .stage { min-height: min(360px, max(160px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))); }
-  .main { max-height: max(calc(min(360px, max(160px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))) + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
+  .stage { min-height: min(360px, max(140px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))); }
+  .main { max-height: max(calc(min(360px, max(140px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))) + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
   :root[data-avatar="small"] .main { max-height: max(calc(190px + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
   /* Needs you is in the same column: an item is answered there, once */
   .msg .item .choices, .msg .item > .said { display: none; }
   .msg .item .to-needs { display: block; }
 }
+@media (max-width: 1180px) {
+  .top.live-on .facts > span:not([hidden]) { display: none; }
+}
+@media (max-width: 760px) {
+  .live-lead { display: none; }
+}
 @media (max-width: 640px) {
   /* the bar is one row: the mark and the buttons. What the facts say is on the buttons and in Settings */
   .facts > span { display: none; }
-  .top.lost .brand { display: none; }
+  .top.lost .brand, .top.live-on .brand { display: none; }
+  /* a live session: what it is on, and until when under it. What came of a press on its Stop is there in place of both */
+  .live-what { display: block; }
+  .live-app, .live-until { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .live-until::before { content: none; }
+  .live-last:not(.bad), .top.refused .live-what { display: none; }
+  .live-last.bad { white-space: normal; line-height: 17px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 }
 @media (max-width: 520px) {
   .readouts { display: none; }
+  #liveStop { width: min-content; padding: 0 12px; line-height: 16px; }
   /* with the microphone the buttons go under the field, which keeps the box's width */
   .compose.voiced { flex-wrap: wrap; justify-content: flex-end; }
   .compose.voiced .field { flex: 1 0 100%; }
+}
+@media (max-width: 360px) {
+  /* "Stop" would leave the field room for one word: the buttons always go under it, so none of them coming or going moves it */
+  .compose { flex-wrap: wrap; justify-content: flex-end; }
+  .compose .field { flex: 1 0 100%; }
 }
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on.
@@ -792,7 +843,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .send:not(:disabled):not([aria-disabled="true"]):hover { background: var(--link-hi); }
   .item .choices button:not(.first):not([aria-disabled="true"]):hover, .msg > .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (a filled one: an edge of its own text's colour, which shows on any fill; the brightness is for a web view without color-mix) */
-  .item .choices button.first:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  .item .choices button.first:not([aria-disabled="true"]):hover, .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   .topics button:not([aria-current="true"]):hover, .apps a:hover { background: var(--hover); }
   details.fold > summary:hover, details.fold > summary:hover h2 { color: var(--text); }
   /* Settings: its tabs, choices, cards, folds, "i" and fields */
@@ -801,6 +852,34 @@ label.block { display: block; margin: 2px 0 6px; }
   /* an option that is not the chosen one answers with its mark's edge, a card with its own: cyan stays the chosen one's */
   .choice:hover input:not(:checked):not(:disabled), .who-choices label:hover input:not(:checked), .consent:hover input:not(:checked):not(:disabled), .who-choices label:has(input:not(:checked)):hover { border-color: var(--muted); }
   .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
+}
+
+/* ---- a contrast theme of the system's: every button keeps an edge, the "i"
+   its ring, a choice and a list the system's own marks. What a fill says
+   here (the lit answer, what is on, the open one) its Highlight says there ---- */
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  button.cut-s, .send.cut-s, .icon.cut-s, .item .choices button.first { clip-path: none; border: 1px solid ButtonText; }
+  button.cut-s::after { content: none; }
+  button.cut-s:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
+  button.cut-s:is(:disabled, [aria-disabled="true"]), .item .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  .send:not(:disabled):not([aria-disabled="true"]), .item .choices button.first:not([aria-disabled="true"]), .item.worded .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .send:focus-visible, .item .choices button.first:focus-visible, .item.worded .answer button:focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
+  .switch .track::after { background: ButtonText; }
+  .switch[aria-checked="true"] .track { border-color: Highlight; background: Highlight; }
+  .switch[aria-checked="true"] .track::after { background: HighlightText; }
+  .info > button { position: relative; background: none; }
+  .info > button::after { content: ""; position: absolute; inset: 9px; border: 1px solid ButtonText; border-radius: 50%; }
+  .info > button[aria-expanded="true"]::after { border-color: Highlight; }
+  .choice input, .who-choices input, .consent input, .dlg select { -webkit-appearance: auto; appearance: auto; }
+  .consent input:checked::after { content: none; }
+  .dlg select { padding-right: 10px; background-image: none; }
+  .who-choices label:has(input:checked) { border-color: Highlight; }
+  .tabs [role="tab"] { margin-bottom: 0; border-bottom-color: Canvas; }
+  .tabs [role="tab"][aria-selected="true"] { border-bottom-color: Highlight; }
+  .topics button[aria-current="true"]:not(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
+  .topics .news-dot { background: Canvas; }
+  .card .dot, .topics .news-dot.on, .side details:not([open]) h2.news::after { background: CanvasText; box-shadow: none; }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */
