@@ -6039,7 +6039,7 @@ pub const Core = struct {
         // main's pointer: its own line (rebuilt with its link), the outcome
         var edits: std.ArrayList(Edit) = .empty;
         for (it.shown.items) |s| edits.append(a, if (s.short)
-            .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = out, .pointer = a.dupe(u8, it.conversation) catch "", .title = a.dupe(u8, it.title) catch "" }
+            .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = out, .pointer = a.dupe(u8, it.conversation) catch "", .title = a.dupe(u8, inbox_mod.readable(a, it.title) catch "") catch "" }
         else
             .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = text }) catch {};
         return .{ .edits = edits.items, .outcome = out };
@@ -6154,7 +6154,7 @@ pub const Core = struct {
             const list = a.alloc([2][]const u8, it.choices.len) catch return false;
             for (it.choices, list) |choice, *b| {
                 var data: [64]u8 = undefined;
-                b.* = .{ a.dupe(u8, choice.label) catch return false, a.dupe(u8, inbox_mod.buttonData(&data, it, choice.key)) catch return false };
+                b.* = .{ a.dupe(u8, inbox_mod.readable(a, choice.label) catch return false) catch return false, a.dupe(u8, inbox_mod.buttonData(&data, it, choice.key)) catch return false };
             }
             bs = list;
             conv = a.dupe(u8, at orelse it.conversation) catch return false;
@@ -6261,12 +6261,12 @@ pub const Core = struct {
             const it = c.inbox.find(id) orelse return;
             if (it.status != .open) return;
             conv = a.dupe(u8, it.conversation) catch return;
-            title = a.dupe(u8, it.title) catch return;
+            title = a.dupe(u8, inbox_mod.readable(a, it.title) catch return) catch return;
             quiet = std.mem.eql(u8, it.waiter, "harness");
             const list = a.alloc([2][]const u8, it.choices.len) catch return;
             for (it.choices, list) |choice, *b| {
                 var data: [64]u8 = undefined;
-                b.* = .{ a.dupe(u8, choice.label) catch return, a.dupe(u8, inbox_mod.buttonData(&data, it, choice.key)) catch return };
+                b.* = .{ a.dupe(u8, inbox_mod.readable(a, choice.label) catch return) catch return, a.dupe(u8, inbox_mod.buttonData(&data, it, choice.key)) catch return };
             }
             bs = list;
         }

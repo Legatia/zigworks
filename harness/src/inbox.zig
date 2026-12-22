@@ -8,6 +8,7 @@
 //! Transport-free: the core shows items and takes their answers; this
 //! file says what an item is and how it reads.
 const std = @import("std");
+const askshow = @import("askshow.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const Io = std.Io;
@@ -445,12 +446,23 @@ fn mark(key: ?[32]u8, s: []const u8) Mark {
     return m;
 }
 
+/// An item's text as the owner reads it, on a page or in a chat: a
+/// character that hides or reorders what is shown is written as its code.
+/// What is kept, and sent once it is allowed, stays as it came.
+pub fn readable(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    return askshow.visibleProse(a, text);
+}
+
 // ---- the file and format v1 ----
 
 /// Appends `it` as one JSON object: format v1, and with `kept` the fields
-/// kept in the file only.
+/// kept in the file only. Without `kept` it is for the owner to read: its
+/// title, body, draft and labels as `readable` writes them.
 pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, kept: bool) !void {
     var tb: [20]u8 = undefined;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
     const h = it.hidden;
     try out.print(gpa, "{{\"v\":1,\"id\":{d},\"kind\":", .{it.id});
     try util.jsonString(out, gpa, it.kind);
@@ -465,20 +477,20 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     try field(out, gpa, "waiter", it.waiter);
     try fieldOpt(out, gpa, "app", it.app);
     try out.appendSlice(gpa, ",\"title\":");
-    try textOrMark(out, gpa, it.title, if (h) |x| x.title else null);
+    try textOrMark(out, gpa, if (kept) it.title else try readable(a, it.title), if (h) |x| x.title else null);
     try out.appendSlice(gpa, ",\"body\":");
-    try textOrMark(out, gpa, it.body, if (h) |x| x.body else null);
+    try textOrMark(out, gpa, if (kept) it.body else try readable(a, it.body), if (h) |x| x.body else null);
     try out.appendSlice(gpa, ",\"choices\":[");
     for (it.choices, 0..) |c, i| {
         if (i > 0) try out.append(gpa, ',');
         try out.appendSlice(gpa, "{\"key\":");
         try util.jsonString(out, gpa, c.key);
         try out.appendSlice(gpa, ",\"label\":");
-        try util.jsonString(out, gpa, c.label);
+        try util.jsonString(out, gpa, if (kept) c.label else try readable(a, c.label));
         try out.append(gpa, '}');
     }
     try out.print(gpa, "],\"text\":\"{s}\",\"draft\":", .{@tagName(it.text)});
-    if (h != null and h.?.draft != null) try writeMark(out, gpa, h.?.draft.?) else if (it.draft) |d| try util.jsonString(out, gpa, d) else try out.appendSlice(gpa, "null");
+    if (h != null and h.?.draft != null) try writeMark(out, gpa, h.?.draft.?) else if (it.draft) |d| try util.jsonString(out, gpa, if (kept) d else try readable(a, d)) else try out.appendSlice(gpa, "null");
     try out.print(gpa, ",\"count\":{d},\"answer\":", .{it.count});
     if (it.answer) |an| {
         try out.appendSlice(gpa, "{\"key\":");
@@ -703,7 +715,7 @@ fn hintOf(it: *const Item) []const u8 {
 pub fn messageParts(a: std.mem.Allocator, it: *const Item) ![]const []const u8 {
     const head = try headOf(a, it);
     const hint = hintOf(it);
-    const body = if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ it.body, d }) else it.body;
+    const body = try readable(a, if (it.draft) |d| try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ it.body, d }) else it.body);
     const room = message_max -| (head.len + 16 + hint.len + 1 + outcome_room);
     var pieces: std.ArrayList([]const u8) = .empty;
     var rest = body;
@@ -823,10 +835,11 @@ pub fn listLine(a: std.mem.Allocator, it: *const Item, now_s: i64) ![]const u8 {
     else
         std.fmt.bufPrint(&ab, "{d} d", .{@divFloor(age, 86400)}) catch "";
     // one line: the title's breaks and control bytes shown as spaces
-    const title = if (it.hidden != null) try a.dupe(u8, "(private)") else try a.dupe(u8, it.title);
-    for (title) |*ch| if (ch.* < 0x20 or ch.* == 0x7f) {
+    const line = if (it.hidden != null) try a.dupe(u8, "(private)") else try a.dupe(u8, it.title);
+    for (line) |*ch| if (ch.* < 0x20 or ch.* == 0x7f) {
         ch.* = ' ';
     };
+    const title = try readable(a, line);
     return std.fmt.allocPrint(a, "[{d}] {s}, {s}, {s}: {s}", .{ it.id, it.kind, it.conversation, ago, title });
 }
 
@@ -1132,6 +1145,42 @@ test "texts_with_quotes_breaks_and_control_bytes_round_trip" {
     try t.expectEqualStrings(odd, it.body);
     try t.expectEqualStrings(odd, it.choices[0].label);
     try t.expectEqualStrings(odd, it.draft.?);
+}
+
+test "what_the_owner_reads_of_an_item_spells_out_characters_that_hide_or_reorder" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    var n = approval("Pay \u{202E}001 to Anna?");
+    n.kind = "draft";
+    n.text = .draft;
+    n.choices = &.{.{ .key = "use", .label = "Use\u{200B} it" }};
+    n.draft = "Hi Anna \u{1F469}\u{200D}\u{1F4BB}, see you at\u{200B} 7.";
+    const it = try b.add(n, test_now, test_token);
+    // as pages and apps get it, in a chat's message, in a list's line
+    var out: std.ArrayList(u8) = .empty;
+    try render(&out, a, it, false);
+    const said = try std.mem.concat(a, u8, try messageParts(a, it));
+    const line = try listLine(a, it, test_now);
+    for ([_][]const u8{ out.items, said, line }) |shown| {
+        try t.expect(std.mem.indexOf(u8, shown, "\u{202E}") == null);
+        try t.expect(std.mem.indexOf(u8, shown, "\u{200B}") == null);
+        try t.expect(std.mem.indexOf(u8, shown, "u{202E}001 to Anna?") != null);
+    }
+    for ([_][]const u8{ out.items, said }) |shown| {
+        try t.expect(std.mem.indexOf(u8, shown, "\u{1F469}\u{200D}\u{1F4BB}") != null);
+        try t.expect(std.mem.indexOf(u8, shown, "u{200B} 7.") != null);
+    }
+    try t.expect(std.mem.indexOf(u8, out.items, "Use\\\\u{200B} it") != null);
+    // what is kept, and what is sent once it is allowed, is as it came
+    out.clearRetainingCapacity();
+    try render(&out, a, it, true);
+    try t.expect(std.mem.indexOf(u8, out.items, "\u{202E}001") != null);
+    try t.expectEqualStrings(n.draft.?, it.draft.?);
 }
 
 test "messages_outcomes_and_lines_read_as_the_spec_writes_them" {
