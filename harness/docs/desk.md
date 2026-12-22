@@ -81,7 +81,8 @@ of status, and gives the chat the whole column; the same button brings it
 back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
-large one, 4 in a low window) with "Show all". Open items never fold.
+large one, 4 in a low window) with "Show all"; so does an open item's
+text, which also scrolls in its place. Open items never fold.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -107,10 +108,12 @@ blocks, `- ` lists, a heading as bold, and links, by the rules of
 outside the desk, and one whose words don't show the host it goes to has
 the host after it: "the school's page (example.org)". An item is never
 formatted, in the chat or under Needs you: you approve exactly the
-characters shown. Your own messages stay as typed too. With Telegram
-connected a reply reaches the desk with its marks already taken out.
+characters shown. Your own messages stay as typed too.
 Buttons answer items as Telegram's
-do, and words typed while one approval waits in that conversation answer
+do; while an item's own field holds words, only "Send" answers it. An item
+answered elsewhere while you were writing in it stays, with your words,
+until you dismiss it. No item can be answered while harness isn't
+answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
@@ -125,7 +128,9 @@ read aloud while the microphone is open; the replies that came meanwhile
 are read after it. A recording harness didn't take is kept in the page's
 memory, with "Try again", until it is taken, dismissed, or another starts.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
-every run, background ones too, and a live session. A new reply is read
+every run, background ones too, and a live session. A live session shows in
+the top bar: the app and desktop it is on, until when, its last action, and
+**Stop session**. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
 its own field. With Telegram off, harness says so in main the first time it

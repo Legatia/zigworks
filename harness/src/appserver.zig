@@ -2510,8 +2510,13 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // focus goes to the next item's box, never to one of its buttons.
     const js = deskFile("desk.js").?;
     try expectHas(js, "return !!r && Date.now() - (r.settledAt || 0) < 500;");
-    try expectHas(js, "if (box.classList.contains(\"sent\") || unsettled(pressed)) return;");
-    try expectHas(js, "if (li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    // every row a change made or moved is held, one that comes on again with
+    // the link and one an opened text pushed down too
+    try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
+    try expectHas(js, "if (to === \"ok\") hold(r, true);");
+    try expectHas(js, "if (whole) heldRows(change, true);");
     try expectHas(js, "if (next) next.tabIndex = -1;");
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
     // "Dismiss" on a closed item's refusal takes no press in its first half
@@ -2532,6 +2537,45 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     const small = deskFile("float.html").?;
     try t.expect(std.mem.indexOf(u8, small, "id=\"said\"").? < std.mem.indexOf(u8, small, "id=\"need\"").?);
     try expectHas(deskFile("float.css").?, "justify-content: flex-end; height: 100%; }");
+}
+
+test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
+    const js = deskFile("desk.js").?;
+    // answered here: it says so until a read of harness's facts that started
+    // after the answer, so a link lost in between never offers it again
+    try expectHas(js, "if (asked <= a.at || performance.now() < a.at + 1600) continue;");
+    try expectHas(js, "for (const t of twins(box)) tookIt(t, said);");
+    // no answer can be given while harness isn't answering
+    try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
+    // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
+    try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
+    try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
+    // closed elsewhere while it was in use here: the box and its words stay
+    try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
+    // "Nothing needs you." comes and goes in the same change as the list
+    try expectHas(js, "$(\"needsEmpty\").hidden = list.childElementCount > 0;");
+    try expectHas(deskFile("desk.css").?, "body[data-link=\"lost\"] #needsEmpty, body[data-link=\"out\"] #needsEmpty { visibility: hidden; }");
+}
+
+test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
+    const html = deskFile("index.html").?;
+    const css = deskFile("desk.css").?;
+    // its words and "Stop session" are in the top bar, which is as tall without them
+    const top = std.mem.indexOf(u8, html, "<header class=\"top\"").?;
+    const top_end = std.mem.indexOfPos(u8, html, top, "</header>").?;
+    try expectHas(html[top..top_end], "id=\"liveStrip\"");
+    try expectHas(html[top..top_end], "id=\"liveStop\"");
+    try t.expect(std.mem.indexOf(u8, css, ".live.over") == null);
+    // the count beside "Needs you" doesn't push the lists down
+    try expectHas(css, "#needsH { min-height: 20px; }");
+    // the portrait's frame can't be scrolled under its own button
+    try expectHas(css, "border: 1px solid #24263A; overflow: hidden; overflow: clip;");
+    // the card is read out by its state and first line, not by its minutes
+    try expectHas(html, "<p class=\"sr\" id=\"cardSaid\" role=\"status\"></p>");
+    try expectHas(html, "<div class=\"card\" id=\"card\" hidden>");
+    // a contrast theme of the system's: buttons keep an edge, what is on is marked
+    try expectHas(css, "@media (forced-colors: active) {");
+    try expectHas(css, "button.cut-s, .send.cut-s, .icon.cut-s, .item .choices button.first { clip-path: none; border: 1px solid ButtonText; }");
 }
 
 test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing" {
