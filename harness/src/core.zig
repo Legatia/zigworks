@@ -38824,9 +38824,10 @@ test "app_answers_carry_harnesss_zone_and_the_conversations_titles" {
     // the inbox, as an app and as the bar read it: the zone in minutes east
     // of UTC, and each conversation the items name, once, with its title
     // ("Main"; a topic's title; a name the list does not have, as it is)
-    const places = "],\"utc_offset\":60,\"conversations\":[{\"name\":\"main\",\"title\":\"Main\"},{\"name\":\"house-search\",\"title\":\"House search\"},{\"name\":\"gone\",\"title\":\"gone\"}]}";
-    try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, places));
-    try t.expect(std.mem.endsWith(u8, barCall(&f, .GET, "inbox", "").body, places));
+    const places = "],\"utc_offset\":60,\"conversations\":[{\"name\":\"main\",\"title\":\"Main\"},{\"name\":\"house-search\",\"title\":\"House search\"},{\"name\":\"gone\",\"title\":\"gone\"}]";
+    try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, places ++ "}"));
+    // (the bar is told of a live session too; an app is not)
+    try t.expect(std.mem.endsWith(u8, barCall(&f, .GET, "inbox", "").body, places ++ ",\"live\":null}"));
     // what was there before is as it was
     try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "{\"items\":[{\"v\":1,\"id\":");
     // the log's lines (a run's too) end with the zone; its runs with both
