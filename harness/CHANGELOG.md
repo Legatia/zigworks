@@ -85,6 +85,8 @@ under `harness-vVERSION`.
 - Settings says at each setting what wasn't saved and why; Undo under
   Changes asks once more, and its row says what came of it. The avatar
   can be "None".
+- "Off" chosen right after a provider under Read replies aloud turns it
+  off again, and until it has, the page names where replies are sent.
 - Settings change while harness works: the portrait and the voice at once,
   the provider and the models by themselves when the run ends (before:
   refused, or "send /reload").

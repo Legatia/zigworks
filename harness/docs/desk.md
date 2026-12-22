@@ -108,8 +108,9 @@ another one keeps it, and a message refused
 meanwhile goes back to its own conversation ("Not sent to NAME: …", and
 "Not sent" in its row), never into another's field. If that conversation
 is gone, the text stands under the chat, to copy. What is typed and not
-sent, in an item's field too, goes with the tab: the page puts it in the
-tab's own storage (`sessionStorage`) only as it is left, and the next desk
+sent, in an item's field too, goes with the tab, as do your own words in
+Settings while they are not saved: the page puts it in the tab's own
+storage (`sessionStorage`) only as it is left, and the next desk
 in that tab takes it back and removes it there. An item's words go back
 only into the same item.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
@@ -179,7 +180,8 @@ has a dot for news since you last opened one on the desk
   drops the edit and saves nothing. Your own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
-  saved, it closes once harness has taken them. A change harness refused
+  saved, it closes once harness has taken them. After a reload of the
+  page they stand there again, not saved. A change harness refused
   is said at its setting, or under the chat when Settings is closed. A
   personality's portrait is a change of its own: refused, that is said
   under Portrait, and the personality stays chosen.
@@ -217,7 +219,8 @@ provider itself (`omnigate:claude-haiku`) stays. Where harness knows no
 usual model the one before stays, and the line under it says whose it is
 ("This model was set for Anthropic.") until it is changed; the page
 remembers that only while it is open. A change that waits for a run to end
-says so there: "Saved. It applies when the work under way ends."
+says so under the field you changed: "Saved. It applies when the work
+under way ends."
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".
