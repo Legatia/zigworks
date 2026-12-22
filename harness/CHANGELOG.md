@@ -4,7 +4,7 @@ What each release of Gweyn Harness changed, newest first. The packages
 are on the [releases page](https://github.com/Legatia/zigworks/releases)
 under `harness-vVERSION`.
 
-## 0.5.1 (not released yet)
+## 0.5.1 (December 2026)
 
 ### Deep research (phase 1)
 
