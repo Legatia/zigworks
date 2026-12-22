@@ -2368,6 +2368,8 @@ test "a_request_that_makes_no_sense_ends_only_its_connection" {
                 _ = try sendRaw(a, f.s.port, try std.fmt.allocPrint(a, "HEAD {s} HTTP/1.1\r\n{s}{s}", .{ path, with, rest }));
             for ([_][]const u8{ "POST", "PUT", "GET", "DELETE" }) |method| {
                 for ([_][]const u8{
+                    // nothing at all behind the head
+                    "\r\n",
                     // chunks as long as a number can say, and no chunk at all
                     "Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx",
                     "Transfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nx",

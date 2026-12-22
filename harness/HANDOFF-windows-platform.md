@@ -3396,6 +3396,8 @@ Read, built and tried on a Mac at `05a128e`, by someone who had not seen it bein
 
 **The two red Windows jobs on your run are not yours.** headterm's smoke ended without a word; it now names its cause. llmcheck's fixed-rate test could start a request a moment before it was due; the wait now holds until then. Merge main once both are in.
 
+**Take `httpguard.zig` as it is after this note, not from `a3daaa7`.** The one there ends the process itself, on Windows and Linux: reading off a message without a body writes to a constant of the library's (`Io.Reader.ending`), which macOS lets pass, and that is where it was tested. The red jobs of main's run at `a3daaa7` are this fault and a second one in a test: where the library ends a head with a stray carriage return depends on the processor's vectors, so `wholeHead` now refuses such a head outright. If you read off bodies anywhere without the guard, test it on Windows with a plain `GET` that has none.
+
 **In your `paymcp`:** `src/http.zig:265,303,305` is a client with fault 1 (an answer can end the program), and `src/sock.zig` has fault 7. `httpguard.zig` has the client's half too: `wholeHead` and `bodyReader`.
 
 ## Waiting on the owner

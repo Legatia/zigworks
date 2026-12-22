@@ -563,7 +563,7 @@ test "an_answer_that_makes_no_sense_is_an_error" {
         chunked ++ "3\r\nabcX\r\n0\r\n\r\n",
         chunked ++ "3\r\nabc\r\n",
         // heads that end in bare line feeds, or (the library's reading of
-        // one, at this place in it) before their end
+        // one, which depends on the processor) before their end
         "HTTP/1.1 200 OK\r\nA: b\n\n",
         "HTTP/1.1 200 OK\n\n",
         "HTTP/1.1 200 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
