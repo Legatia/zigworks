@@ -2532,11 +2532,37 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");
     try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
+    // an item that goes under the hand (answered elsewhere, expired) keeps
+    // its box without its answers, until the pointer has left it or
+    // "Dismiss"; what is drawn after it is new, whatever its number
+    try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
+    try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
+    try expectHas(float, "const same = it && shownId === it.id && sameItem(it, shownItem);");
+    try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
     // a reply stands over the item, and the page on the window's lower edge,
     // the one the app holds still: its coming and going moves no answer
     const small = deskFile("float.html").?;
     try t.expect(std.mem.indexOf(u8, small, "id=\"said\"").? < std.mem.indexOf(u8, small, "id=\"need\"").?);
     try expectHas(deskFile("float.css").?, "justify-content: flex-end; height: 100%; }");
+}
+
+test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {
+    const float = deskFile("float.js").?;
+    for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
+        try t.expect(std.mem.indexOf(u8, float, way) == null);
+    // harness has written a character that hides or reorders text as its
+    // code: marked in the title, the text, the draft, the answers and the
+    // line that says which one was given
+    try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
+    try expectHas(float, "put(el(\"div\", \"title\"), it.title || kind)");
+    try expectHas(float, "const d = put(el(\"div\", cls), text);");
+    try expectHas(float, "const b = put(el(\"button\", i === 0 ? \"first\" : \"\"), c.label);");
+    try expectHas(float, "put(line, text);");
+    const css = deskFile("float.css").?;
+    try expectHas(css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
+    try expectHas(css, ".need .choices button .spelled { color: inherit; }");
+    // a shadow is not drawn in forced colours
+    try expectHas(css, ".spelled { outline: 1px solid currentColor; outline-offset: -1px; }");
 }
 
 test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
