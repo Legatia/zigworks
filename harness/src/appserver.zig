@@ -2545,6 +2545,12 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     // each row says how to change it, as a sentence with its command
     try expectHas(js, "off: [\"Not connected\", (c) => [\"\", \"harness connect \" + c.name, \" turns it on.\"]],");
     try t.expect(std.mem.indexOf(u8, js, "post(\"connectors\"") == null);
+    // one not signed in or without a token is not counted as connected
+    try expectHas(js, "const on = all.filter((c) => c.state !== \"off\").length - todo;");
+    // with the session gone the pane says so, it is never an empty frame
+    try expectHas(js, "loadFailed($(\"connFailed\"), failed);");
+    try expectHas(js, "loadFailed($(\"chgFailed\"), failed);");
+    try t.expectEqual(2, std.mem.count(u8, js, "failed = refusal(e, \"\");"));
 }
 
 test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_click" {
@@ -2557,15 +2563,21 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     const at = std.mem.indexOf(u8, html, tab).?;
     try t.expect(std.mem.indexOf(u8, html, "id=\"tabConn\"").? < at);
     try t.expect(at < std.mem.indexOf(u8, html, "id=\"tabSystem\"").?);
-    // asked for when its tab opens, and after an Undo; nowhere else
+    // asked for when its tab opens and nowhere else: an Undo changes only its
+    // own row, so no other row moves and no other question is lost
     try expectHas(js, "if (tab.id === \"tabChanges\") loadChanges();");
     try t.expectEqual(1, std.mem.count(u8, js, "api(\"changes\")"));
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
-    try t.expectEqual(1, std.mem.count(u8, js, "loadChanges(outcome);"));
+    try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
+    try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
-    try expectHas(js, "if (!armed) {");
-    try expectHas(js, "return ask(true);");
+    try expectHas(js, "if (!armed) return ask(true);");
+    // a double click, or Enter held down, is no second press
+    const ask = std.mem.indexOf(u8, js, "if (!armed) return ask(true);").?;
+    const held = std.mem.indexOfPos(u8, js, ask, "if (performance.now() - askedAt < 500) return;").?;
+    try t.expect(held < std.mem.indexOfPos(u8, js, ask, "post(\"change-undo\"").?);
+    try expectHas(js, "if (e.repeat && e.key === \"Enter\") e.preventDefault();");
     try expectHas(js, "put(tag, on ? \"Press again to undo.\" : going ? \"Undoing…\" : \"\");");
     try t.expect(std.mem.indexOf(u8, js, "Confirm undo") == null);
     // Escape lets an Undo that asked go before it closes Settings
@@ -2602,6 +2614,13 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "$(\"settingsClose\").addEventListener(\"click\", closeSettings);");
     try t.expectEqual(1, std.mem.count(u8, js, "$(\"settings\").close()"));
     try expectHas(js, "\"Not saved. Save or discard first.\"");
+    // asked to close while the words are on their way: closed once they are taken
+    try expectHas(js, "if (wordsLeave) closeSettings();");
+    // what the owner typed last wins until harness has answered that value: a
+    // state load leaves a field that has a save on its way, and only the
+    // latest save's answer says or marks anything
+    try expectHas(js, "if (!leftAlone(field) && (wordsPut === null || field.value === wordsPut)) {");
+    try expectHas(js, "return () => turns.get(at) === mine;");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
