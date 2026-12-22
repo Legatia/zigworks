@@ -65,7 +65,7 @@ stands is read from the undo lines after it.
 **Seeing it.** In a conversation only you read:
 
 - `/changes`: the newest 20, newest first:
-  `14  2026-12-08 14:02  main added trigger btc (you allowed it). /change undo 14 takes it back.`
+  `14  2026-12-08 14:02  main added trigger btc (you allowed it). /change undo 14 undoes it.`
 - `/change N`: one in full: its run, its item, what was written (masked
   again with the secrets stored now), and how to take it back.
 - `harness changes` at the terminal lists all of them and changes
@@ -108,7 +108,7 @@ otherwise does nothing and says why:
 
 Versions are kept ten deep, so a much older save's replaced file may be
 gone; then the undo is refused. An undo is recorded as a change of its
-own and can't itself be undone; a change is taken back once.
+own and can't itself be undone; a change is undone once.
 
 The record is never read whole: harness reads it back from its end, a
 piece at a time, so however long it grows a line is still added and the
@@ -180,7 +180,7 @@ per_day = 2                            ; tools the agent writes, after their che
   an undo takes the mark with the section.
 - *The count.* Fewer than `per_day` changes of that kind were made under
   a standing permission since your day began (`[chat] utc_offset`; one
-  you took back since still counts, it was made), and for triggers and
+  you undid since still counts, it was made), and for triggers and
   goals fewer than `total` that the agent added are there now (those it
   was asked for count too: they carry its mark). If `state/changes` can't
   be read or written, nothing is covered; a change made under it that the
@@ -240,13 +240,13 @@ does not cover is refused there and listed as skipped, as ever). You get
 one line in main, without a sound:
 
 ```
-Added trigger btc under your standing permission. /change undo 14 takes it back.
+Added trigger btc under your standing permission. /change undo 14 undoes it.
 ```
 
 The change is in the record with *your standing permission*, its mark in
 the file says so (`; added by agent:main 2026-12-08 (standing
 permission)`), the log's gate line says `your standing permission
-(standing.ini)`, and `/change undo N` takes it back exactly as one you
+(standing.ini)`, and `/change undo N` undoes it exactly as one you
 allowed. A proposal the file does not cover is asked as ever; the log
 says why it was not covered (`standing permission does not cover it`).
 

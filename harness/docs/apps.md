@@ -28,12 +28,23 @@ styles, JSON, images, fonts, text and Markdown, 200 files and 4 MiB at
 most. A script or an `on...=` handler written into a page never runs:
 scripts go in files of their own.
 
-**The bar.** Above every app, harness's page shows every open inbox item,
-oldest first, each with its choices and a text box where the item takes
-text. An answer there goes the same way as Telegram's buttons and the
-terminal's keys (the log says `via bar`); the first answer wins and the
-other places are updated. Apps can't reach the bar or press its buttons:
-only the owner answers.
+**Needs you.** The header of harness's page, above every app, says how
+many inbox items are open ("Needs you 3", and "Urgent" while an urgent
+one is). A press on it lays the list over the page: every open item,
+urgent ones first, then the oldest, each whole (its text, and the draft
+an answer would send) with its choices and a text box where the item
+takes text. The list never opens by itself and pushes nothing, so the app
+keeps its place. An answer there goes the same way as Telegram's buttons
+and the terminal's keys (the log says `via bar`); the first answer wins
+and the other places are updated. Apps can't reach the list or press its
+buttons: only the owner answers.
+
+These pages and the built-in apps are set in the desk's fonts, served
+beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
+`/a/TOKEN/fonts/NAME.woff2`). Nothing answers without this start's token,
+a font and the stylesheet included: an old link, an unknown app or a save
+that is no longer waiting gets a 404 page that says so, holds its own few
+rules and loads nothing.
 
 **What an app can call** (`fetch('api/...')` from its pages; JSON; stored
 secrets masked):
@@ -42,13 +53,19 @@ secrets masked):
 |---|---|
 | `GET api/info` | its name, version and manifest |
 | `GET api/memory` | every memory: id, in_prompt, created, touched, body |
-| `GET api/inbox?state=open\|all` | the inbox's items (never their tokens) |
-| `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N; `wait` holds up to 25 s for a new line |
-| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify` |
-| `GET api/files?path=P` | a folder's entries, a text file up to 1 MiB, or an image |
+| `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset` and `conversations` |
+| `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N, with `utc_offset`; `wait` holds up to 25 s for a new line |
+| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the runs with `utc_offset` and `conversations`, a session's lines with `utc_offset` |
+| `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more), a text file up to 1 MiB, or an image |
 | `GET api/data`, `GET\|PUT\|DELETE api/data/KEY` | its own data: 1000 keys of 256 KiB, in `apps/NAME/data/` |
 | `POST api/act {"tool","input"}`, `GET api/act/ID?wait=S` | one tool call; `running`, `asked`, `done` or `refused`, with its output |
 | `POST api/run {"agent","text"}`, `GET api/run/ID?wait=S` | a run of a definition; its answer goes to the app |
+
+Times in these answers are UTC. `utc_offset` is harness's own zone in
+minutes east of UTC (`[chat] utc_offset`), so a page can show them as the
+desk does; `conversations` lists each conversation the answer names once,
+as `{"name","title"}`, the title being what the desk shows ("Main", a
+topic's title, else the name).
 
 A read the manifest does not list is refused before the gate. A listed
 one passes the gate as `app_read NAME memory|inbox|log` (allowed unless

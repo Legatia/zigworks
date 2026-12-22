@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,11 +8,11 @@
 </head>
 <body>
 <h1 class="sr">Inbox</h1>
-<p class="state" id="state" role="status">Loading…</p>
-<p class="state bad" id="lost" role="status" hidden></p>
+<p class="state" id="state" role="status"></p>
 <section id="open"></section>
-<h2 id="closedTitle" hidden>Answered and closed</h2>
+<h2 id="closedTitle" hidden>Closed</h2>
 <section id="closed"></section>
+<p class="lost" id="lost" role="status" hidden></p>
 <script src="app.js"></script>
 </body>
 </html>

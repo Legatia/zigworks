@@ -1,7 +1,9 @@
 //! The app server (gap 8): apps (apps.zig) and harness's page around them,
 //! on 127.0.0.1 alone, entered by links that hold a token made at each
 //! start: the shell's (`/s/TOKEN/`) and each app's (`/a/TOKEN/`, an HMAC of
-//! its name and version under the start's key). An app is shown in a
+//! its name and version under the start's key). Nothing is served without
+//! one (or the desk's session): a link this start never gave gets a 404
+//! page that holds its own few rules and loads nothing. An app is shown in a
 //! sandboxed frame of the shell with an opaque origin; it can't reach the
 //! shell, another app, cookies or storage, and its responses carry a CSP
 //! that keeps every load on this server. Requests whose Host isn't
@@ -179,6 +181,37 @@ pub const Builtin = struct {
 
 const shell_css = @embedFile("apps/common/shell.css");
 const shell_js = @embedFile("apps/common/shell.js");
+
+/// One of the desk's fonts by the path the stylesheets ask for it under
+/// (`fonts/NAME.woff2`, relative to `/s/TOKEN/shell.css` and to an app's
+/// `/a/TOKEN/style.css`); null: not one. Looked up by its whole name in
+/// what the binary holds, so no path leads anywhere else.
+fn fontFile(rel: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, rel, "fonts/") or !std.mem.endsWith(u8, rel, ".woff2")) return null;
+    return deskFile(rel);
+}
+
+/// The page that says one sentence (notePage): whole in itself. Its few
+/// rules are harness's colours and sizes by the system's scheme, in the
+/// system's font; it asks this server for nothing.
+const note_style =
+    \\:root { color-scheme: dark; --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --link-hi: #9AF3FF; }
+    \\@media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --link-hi: #004E66; } }
+    \\* { box-sizing: border-box; }
+    \\html, body { margin: 0; }
+    \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+    \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    \\.mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
+    \\.mark span { font-weight: 500; color: var(--muted); }
+    \\a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
+    \\a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    \\h1 { min-width: 0; margin: 0; font-weight: 600; font-size: 15px; line-height: 1.3; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+    \\a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); font-weight: 500; }
+    \\main { padding: 16px 20px; }
+    \\main p { margin: 0; max-width: 1100px; color: var(--soft); overflow-wrap: anywhere; }
+    \\@media (max-width: 720px) { .mark { display: none; } }
+    \\@media (hover: hover) and (pointer: fine) { a:hover { color: var(--link-hi); } }
+;
 
 /// What a draft's API answers: it is shown, and reads and does nothing.
 const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks harness for nothing\"}";
@@ -495,7 +528,7 @@ pub const Server = struct {
         }
         if (std.mem.startsWith(u8, path, "/s/")) return s.shell(a, rq, path["/s/".len..]);
         if (in_app) return s.app(a, rq, path["/a/".len..]);
-        return s.plain(req, .not_found, old_link, own_origin, null);
+        return s.oldLink(a, rq, false);
     }
 
     /// One request, its head read.
@@ -601,7 +634,7 @@ pub const Server = struct {
     /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it.
     fn deskApp(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
         const req = rq.req;
-        const found = (try s.findApp(a, name)) orelse return s.plain(req, .not_found, "No app by that name; the page of apps lists them.", rq.own_origin, null);
+        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{try escape(a, found.title)}));
@@ -623,25 +656,37 @@ pub const Server = struct {
     fn shell(s: *Server, a: std.mem.Allocator, rq: Rq, rest: []const u8) !bool {
         const req = rq.req;
         const own_origin = rq.own_origin;
-        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return s.refuse(req, .token, .not_found, old_link);
-        if (!tokenEql(rest[0..slash], &s.shell_token)) return s.refuse(req, .token, .not_found, old_link);
+        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse {
+            s.refused(.token);
+            return s.oldLink(a, rq, false);
+        };
         const sub = rest[slash + 1 ..];
+        // nothing here answers without this start's token: not the
+        // stylesheet, not a font
+        if (!tokenEql(rest[0..slash], &s.shell_token)) {
+            s.refused(.token);
+            return s.oldLink(a, rq, std.mem.startsWith(u8, sub, "api/"));
+        }
         if (std.mem.startsWith(u8, sub, "api/")) {
             const h = s.host orelse return s.respond(req, .not_found, "{\"error\":\"not here\"}", "application/json", own_origin, .plain, null);
             if (rq.method == .OPTIONS) return s.plain(req, .method_not_allowed, "Only GET and POST.", own_origin, null);
             const got = h.shell(h.ctx, a, .{ .method = rq.method, .path = sub["api/".len..], .query = rq.query, .body = rq.body });
             return s.respond(req, got.status, got.body, got.content_type, own_origin, .plain, null);
         }
-        if (sub.len == 0) return s.shellPage(req, try s.homeHtml(a), own_origin);
+        const apps_link = try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a>", .{&s.shell_token});
+        // (opened in the desk's own window, the page of apps has the way back to it)
+        if (sub.len == 0) return s.shellPage(req, try s.homeHtml(a, s.deskSession(rq.cookie)), own_origin);
         if (std.mem.eql(u8, sub, "shell.css")) return s.respond(req, .ok, shell_css, "text/css; charset=utf-8", own_origin, .shell, null);
         if (std.mem.eql(u8, sub, "shell.js")) return s.respond(req, .ok, shell_js, "text/javascript; charset=utf-8", own_origin, .shell, null);
+        // the desk's fonts, beside the stylesheet that asks for them
+        if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
         if (std.mem.startsWith(u8, sub, "review/")) {
             const html = (try s.reviewHtml(a, sub["review/".len..])) orelse
-                return s.plain(req, .not_found, "That save is not waiting any more: it was answered, or harness started again.", own_origin, null);
+                return s.notePage(a, rq, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
             return s.shellPage(req, html, own_origin);
         }
         const found = try s.findApp(a, sub);
-        const app_ = found orelse return s.plain(req, .not_found, "No app by that name; the page of apps lists them.", own_origin, null);
+        const app_ = found orelse return s.notePage(a, rq, "No such app", apps_link, "No app by that name; the page of apps lists them.");
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
@@ -651,16 +696,58 @@ pub const Server = struct {
         return s.shellPage(req, out.items, own_origin);
     }
 
-    /// The start of one of harness's own pages: its header and the bar,
-    /// where every open inbox item is answered.
+    /// The start of one of harness's own pages: its header and, laid over
+    /// what follows (pageTail closes that part), the list where every open
+    /// inbox item is answered. The list is opened from the header
+    /// (shell.js) and pushes nothing: the app keeps its place.
     fn pageHead(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator, title: []const u8, header: []const u8) !void {
         try out.print(a,
-            \\<!doctype html><html lang="en" data-theme="{s}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{s}</title>
+            \\<!doctype html><html lang="en" data-theme="{s}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{s} · Gweyn Harness</title>
             \\<link rel="stylesheet" href="/s/{s}/shell.css"></head><body data-api="/s/{s}/api/">
-            \\<header>{s}</header>
-            \\<section id="bar" aria-label="What waits for you"></section>
+            \\<header><p class="mark">GWEYN <span>HARNESS</span></p>{s}</header>
+            \\<div class="under"><div class="over"><section id="bar" aria-label="Needs you" hidden></section></div>
             \\
         , .{ @tagName(s.look().theme), try escape(a, title), &s.shell_token, &s.shell_token, header });
+    }
+
+    /// A page that says one sentence of harness's (a link from an earlier
+    /// start, an app or a save that is not there), with the way back; 404.
+    /// It is whole in itself: its rules are in it, it loads nothing and
+    /// runs nothing, and its own policy says so. `title` and `text` are
+    /// harness's own words and `back` its own link: nothing of the request
+    /// is written into the page.
+    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, title: []const u8, back: []const u8, text: []const u8) !bool {
+        const page = try std.mem.concat(a, u8, &.{
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
+            title,
+            " · Gweyn Harness</title>\n<style>\n",
+            note_style,
+            "\n</style></head><body>\n<header><p class=\"mark\">GWEYN <span>HARNESS</span></p>",
+            back,
+            "<h1>",
+            title,
+            "</h1></header>\n<main><p>",
+            text,
+            "</p></main></body></html>",
+        });
+        return s.respond(rq.req, .not_found, page, "text/html; charset=utf-8", rq.own_origin, .note, null);
+    }
+
+    /// A link this start never gave: one from an earlier start, or none
+    /// of harness's; 404. To a page's script (`api`) in one line; to a
+    /// person as the page above. The asker holds no token, so the page
+    /// has none either, and the way back only where the desk's own
+    /// session asks.
+    fn oldLink(s: *Server, a: std.mem.Allocator, rq: Rq, api: bool) !bool {
+        if (api) return s.respond(rq.req, .not_found, old_link, "text/plain; charset=utf-8", "", .plain, null);
+        return s.notePage(a, rq, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
+    }
+
+    /// Whether the request comes with the desk's session.
+    fn deskSession(s: *Server, cookie: []const u8) bool {
+        if (s.desk_home.len == 0) return false;
+        const tok = deskwin.cookieOf(cookie, deskwin.cookie_name) orelse return false;
+        return s.sessions.valid(s.io, tok);
     }
 
     /// The owner's theme and avatar size, as the core has them now.
@@ -671,7 +758,7 @@ pub const Server = struct {
     }
 
     fn pageTail(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
-        try out.print(a, "<script src=\"/s/{s}/shell.js\"></script></body></html>", .{&s.shell_token});
+        try out.print(a, "</div><script src=\"/s/{s}/shell.js\"></script></body></html>", .{&s.shell_token});
     }
 
     const Found = struct { name: []const u8, title: []const u8, version: []const u8, builtin: ?Builtin = null, draft: bool = false };
@@ -720,14 +807,17 @@ pub const Server = struct {
         return out.items;
     }
 
-    fn homeHtml(s: *Server, a: std.mem.Allocator) ![]const u8 {
+    /// The page of apps: each a row that opens it. `from_desk`: asked for
+    /// with the desk's session, so its header has the way back to the desk.
+    fn homeHtml(s: *Server, a: std.mem.Allocator, from_desk: bool) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
-        try s.pageHead(&out, a, "Apps", "<h1>Apps</h1>");
+        const header: []const u8 = if (from_desk) "<a href=\"/desk\">Desk</a><h1>Apps</h1>" else "<h1>Apps</h1>";
+        try s.pageHead(&out, a, "Apps", header);
         try out.appendSlice(a, "<main><ul>");
-        for (builtins) |b| try out.print(a, "<li><a href=\"{s}\">{s}</a> <small>built in</small></li>", .{ b.name, b.title });
+        for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in</small></a></li>", .{ b.name, b.title });
         for (try s.approvedNames(a)) |name| {
             const f = (try s.findApp(a, name)) orelse continue;
-            try out.print(a, "<li><a href=\"{s}\">{s}</a> <small>v{s}</small></li>", .{ name, try escape(a, f.title), f.version });
+            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, try escape(a, f.title), f.version });
         }
         try out.appendSlice(a, "</ul></main>");
         try s.pageTail(&out, a);
@@ -746,10 +836,11 @@ pub const Server = struct {
         var out: std.ArrayList(u8) = .empty;
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
         try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
-        try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer it in the bar above, or where the question was sent.</p>");
+        try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
         try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try escape(a, ini)});
         for (f.files) |file| {
-            try out.print(a, "<h2>{s} <small>{d} bytes, SHA-256 {s}</small></h2>", .{ try escape(a, file.rel), file.size, &file.sha });
+            // its size as the Files app writes one; the hash on a row of its own, in the code font
+            try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try escape(a, file.rel), try sizeText(a, file.size), &file.sha });
             if (!isText(file.rel)) {
                 try out.appendSlice(a, "<p>Not text (an image or a font); the draft below shows it.</p>");
                 continue;
@@ -757,7 +848,7 @@ pub const Server = struct {
             const text = (try readFileIn(s.io, a, dir, file.rel)) orelse "";
             try out.print(a, "<pre>{s}</pre>", .{try escape(a, text)});
         }
-        try out.appendSlice(a, "<h2>The draft <small>shown as it would look; here it reads nothing and asks harness for nothing</small></h2>");
+        try out.appendSlice(a, "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>");
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=review\" title=\"The draft\"></iframe></main>", .{&s.appToken(id, "draft")});
         try s.pageTail(&out, a);
         return out.items;
@@ -808,9 +899,13 @@ pub const Server = struct {
         // a page in a tab of its own could navigate itself anywhere
         if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, "Open the app from harness's page of apps.");
         if (found.builtin) |b| {
-            const body = b.file(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+            // (its stylesheet asks for the desk's fonts beside it: `fonts/NAME.woff2`)
+            const body = b.file(rel) orelse fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
             if (is_html) if (s.host) |h| h.opened(h.ctx, found.name, found.version);
-            return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
+            // a built-in app's page says the owner's theme from its first
+            // byte, as harness's page around it does: not every web view
+            // hands a frame the scheme of the page it is in
+            return s.respond(req, .ok, if (is_html) try appThemed(a, body, s.look().theme) else body, contentType(rel), own_origin, .app, cors);
         }
         if (found.draft) {
             const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", found.name });
@@ -825,6 +920,14 @@ pub const Server = struct {
         const body = (try readFileIn(s.io, a, try std.fs.path.join(a, &.{ s.apps_dir, found.name }), rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
         if (is_html) if (s.host) |h| h.opened(h.ctx, found.name, found.version);
         return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
+    }
+
+    /// A built-in app's page with the owner's theme where it says
+    /// `data-theme="system"` (a page without the mark is served as it is).
+    fn appThemed(a: std.mem.Allocator, page: []const u8, theme: Theme) ![]const u8 {
+        const mark = "data-theme=\"system\"";
+        const at = std.mem.indexOf(u8, page, mark) orelse return page;
+        return std.fmt.allocPrint(a, "{s}data-theme=\"{s}\"{s}", .{ page[0..at], @tagName(theme), page[at + mark.len ..] });
     }
 
     /// The answer to a browser asking whether an app's frame (its origin
@@ -852,16 +955,21 @@ pub const Server = struct {
     }
 
     fn refuse(s: *Server, req: *std.http.Server.Request, why: Refusal, status: std.http.Status, text: []const u8) !bool {
+        s.refused(why);
+        return s.respond(req, status, text, "text/plain; charset=utf-8", "", .plain, null);
+    }
+
+    /// A refusal, in the log: one line a minute for each kind.
+    fn refused(s: *Server, why: Refusal) void {
         const now = std.Io.Clock.awake.now(s.io).toMilliseconds();
         const i = @backingInt(why);
         if (now - s.last_refusal_ms[i] >= 60 * 1000) {
             s.last_refusal_ms[i] = @intCast(now);
             if (s.log) |l| l.write(.app, false, .{ .event = "refused", .why = @tagName(why) }) catch {};
         }
-        return s.respond(req, status, text, "text/plain; charset=utf-8", "", .plain, null);
     }
 
-    const Kind = enum { shell, app, plain, desk };
+    const Kind = enum { shell, app, plain, desk, note };
 
     /// What a response carries beyond the usual: its caching, and headers
     /// (a cookie, a redirect, an ETag).
@@ -902,6 +1010,11 @@ pub const Server = struct {
             },
             .plain => {
                 headers[n] = .{ .name = "content-security-policy", .value = "default-src 'none'; frame-ancestors 'none'" };
+                n += 1;
+            },
+            // a page that holds its own rules and nothing else (notePage)
+            .note => {
+                headers[n] = .{ .name = "content-security-policy", .value = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
                 n += 1;
             },
             .desk => {
@@ -1082,6 +1195,18 @@ fn readFileIn(io: Io, a: std.mem.Allocator, dir: []const u8, rel: []const u8) !?
     return Io.Dir.cwd().readFileAlloc(io, path, a, .limited(apps.max_file)) catch null;
 }
 
+/// A file's size as the Files app writes one: "0 B", "4.7 KB", "20 KB",
+/// "1.5 MB" (one decimal, and no ".0").
+fn sizeText(a: std.mem.Allocator, n: u64) ![]const u8 {
+    if (n < 1024) return std.fmt.allocPrint(a, "{d} B", .{n});
+    const mb = n >= 1024 * 1024;
+    const unit: u64 = if (mb) 1024 * 1024 else 1024;
+    const tenths = (n * 10 + unit / 2) / unit;
+    const name: []const u8 = if (mb) "MB" else "KB";
+    if (tenths % 10 == 0) return std.fmt.allocPrint(a, "{d} {s}", .{ tenths / 10, name });
+    return std.fmt.allocPrint(a, "{d}.{d} {s}", .{ tenths / 10, tenths % 10, name });
+}
+
 /// Whether a file of an app is text the review page shows in full.
 fn isText(rel: []const u8) bool {
     const ext = rel[(std.mem.lastIndexOfScalar(u8, rel, '.') orelse return false) + 1 ..];
@@ -1170,11 +1295,60 @@ const Fix = struct {
     }
 };
 
+/// The policy of a page that says one sentence (notePage): it may style
+/// itself, and nothing else.
+const note_csp = "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 fn expectHas(text: []const u8, part: []const u8) !void {
     if (std.mem.indexOf(u8, text, part) == null) {
         std.debug.print("expected {s} in:\n{s}\n", .{ part, text });
         return error.TestExpectedEqual;
     }
+}
+
+/// Whether the place `at` of `html` is inside an "i" bubble: the last
+/// element opened before it with `class="bubble"` is still open there.
+/// Its end is its own closing tag: elements of its kind opened inside it
+/// are counted, whatever the kind is (a `<div>` now).
+fn inBubble(html: []const u8, at: usize) bool {
+    const mark = std.mem.lastIndexOf(u8, html[0..at], "class=\"bubble\"") orelse return false;
+    const lt = std.mem.lastIndexOfScalar(u8, html[0..mark], '<') orelse return false;
+    var end = lt + 1;
+    while (end < mark and std.ascii.isAlphanumeric(html[end])) end += 1;
+    const tag = html[lt + 1 .. end];
+    var buf: [2][34]u8 = undefined;
+    if (tag.len == 0 or tag.len > 30) return true;
+    const open = std.fmt.bufPrint(&buf[0], "<{s}", .{tag}) catch return true;
+    const close = std.fmt.bufPrint(&buf[1], "</{s}>", .{tag}) catch return true;
+    var depth: usize = 1;
+    var i = mark;
+    while (true) {
+        const o = std.mem.indexOfPos(u8, html, i, open) orelse html.len;
+        const c = std.mem.indexOfPos(u8, html, i, close) orelse html.len;
+        if (@min(o, c) >= at) return true;
+        if (o < c) {
+            // (`<div` and not, say, `<divider`)
+            const after = if (o + open.len < html.len) html[o + open.len] else ' ';
+            if (after == ' ' or after == '>' or after == '\n') depth += 1;
+            i = o + open.len;
+        } else {
+            depth -= 1;
+            if (depth == 0) return false;
+            i = c + close.len;
+        }
+    }
+}
+
+test "a_place_is_inside_a_bubble_until_the_bubbles_own_closing_tag" {
+    const html = "<p>before</p><div class=\"bubble\" hidden><ul><li>one <span class=\"mono\">x</span></li></ul><div>inner</div> tail</div><p>after</p>";
+    try t.expect(!inBubble(html, std.mem.indexOf(u8, html, "before").?));
+    try t.expect(inBubble(html, std.mem.indexOf(u8, html, "one").?));
+    // past a </span> and an inner </div>, still inside
+    try t.expect(inBubble(html, std.mem.indexOf(u8, html, "tail").?));
+    try t.expect(!inBubble(html, std.mem.indexOf(u8, html, "after").?));
+    const spans = "<span class=\"bubble\">in <span>x</span> it</span> out";
+    try t.expect(inBubble(spans, std.mem.indexOf(u8, spans, " it").?));
+    try t.expect(!inBubble(spans, std.mem.indexOf(u8, spans, " out").?));
 }
 
 test "app_server_binds_loopback_alone" {
@@ -1199,19 +1373,36 @@ test "app_requests_need_host_token_origin" {
     // the right Host: the page of apps, the built-ins and the approved app
     const ok = try get(a, f.s.port, home, f.host);
     try t.expectEqual(200, ok.status);
-    try expectHas(ok.body, ">Inbox</a>");
+    try expectHas(ok.body, "<li><a href=\"inbox\"><span>Inbox</span><small>Built in</small></a></li>");
     try expectHas(ok.body, "My &lt;Notes&gt;");
     // another name for this machine: refused (DNS rebinding)
     try t.expectEqual(403, (try get(a, f.s.port, home, try std.fmt.allocPrint(a, "Host: localhost:{d}\r\n", .{f.s.port}))).status);
     try t.expectEqual(403, (try get(a, f.s.port, home, "")).status);
-    // an old or unknown token: 404, one body
+    // an old or unknown token: 404, one sentence; to a person on a page
+    // that is whole in itself: its own rules, nothing loaded, nothing run
+    // (its policy says so), and no token of this start
     const old = try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/", f.host);
     try t.expectEqual(404, old.status);
-    try t.expectEqualStrings(old_link, old.body);
+    try expectHas(old.head, "content-type: text/html; charset=utf-8");
+    try expectHas(old.body, try std.fmt.allocPrint(a, "<main><p>{s}</p></main>", .{old_link}));
+    try expectHas(old.body, "<title>Old link · Gweyn Harness</title>");
+    try expectHas(old.body, "<header><p class=\"mark\">GWEYN <span>HARNESS</span></p><h1>Old link</h1></header>");
+    try expectHas(old.body, "@media (prefers-color-scheme: light)");
+    for ([_][]const u8{ "<link", "<script", "<a ", "<img", "url(", "@import", "src=", &f.s.shell_token }) |no| try t.expect(std.mem.indexOf(u8, old.body, no) == null);
+    try expectHas(old.head, note_csp);
+    try t.expectEqual(1, std.mem.count(u8, old.head, "content-security-policy"));
     const app_old = try get(a, f.s.port, "/a/AAAAAAAAAAAAAAAAAAAAAA/index.html", try f.frame());
     try t.expectEqual(404, app_old.status);
     try t.expectEqualStrings(old_link, app_old.body);
-    try t.expectEqualStrings(old_link, (try get(a, f.s.port, "/elsewhere", f.host)).body);
+    const elsewhere = try get(a, f.s.port, "/elsewhere", f.host);
+    try t.expectEqual(404, elsewhere.status);
+    try expectHas(elsewhere.body, old_link);
+    // nothing of the request is written into it
+    const odd = try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/%3Cb%3Ex%22y", f.host);
+    try t.expectEqual(404, odd.status);
+    try t.expectEqualStrings(old.body, odd.body);
+    // a page's script, asking with an old token, gets the one line
+    try t.expectEqualStrings(old_link, (try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/api/inbox", f.host)).body);
     // another site's Origin: refused; `null` only on an app's paths
     try t.expectEqual(403, (try get(a, f.s.port, home, try std.fmt.allocPrint(a, "{s}Origin: http://evil.test\r\n", .{f.host}))).status);
     try t.expectEqual(403, (try get(a, f.s.port, home, try std.fmt.allocPrint(a, "{s}Origin: null\r\n", .{f.host}))).status);
@@ -1313,6 +1504,98 @@ test "builtin_apps_from_the_binary" {
         // with no host, their API is not on
         try t.expectEqual(404, (try get(f.a, f.s.port, try f.appPath(b.name, "0.3.0", "api/info"), f.host)).status);
     }
+}
+
+test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const null_origin = try std.fmt.allocPrint(a, "{s}Origin: null\r\n", .{f.host});
+    const never: i64 = -std.math.maxInt(i32);
+    const token_refusals = &f.s.last_refusal_ms[@backingInt(Refusal.token)];
+    const font = "fonts/chakra-petch-latin-600-normal.woff2";
+    const bytes = deskFile(font).?;
+    // harness's stylesheet asks for them beside itself, never from the
+    // desk's own paths (which only the desk's session may read)
+    const css = try get(a, f.s.port, try f.shellPath("shell.css"), f.host);
+    try expectHas(css.body, "url(fonts/chakra-petch-latin-600-normal.woff2)");
+    try expectHas(css.body, "url(fonts/jetbrains-mono-latin-400-normal.woff2)");
+    try t.expect(std.mem.indexOf(u8, css.body, "/desk/") == null);
+    // served as the desk serves them: the same bytes, type and caching
+    const sh = try get(a, f.s.port, try f.shellPath(font), f.host);
+    try t.expectEqual(200, sh.status);
+    try t.expectEqualStrings(bytes, sh.body);
+    for ([_][]const u8{ "content-type: font/woff2", "cache-control: no-store", "x-content-type-options: nosniff" }) |h| try expectHas(sh.head, h);
+    try t.expectEqual(200, (try get(a, f.s.port, try f.shellPath("fonts/jetbrains-mono-latin-ext-500-normal.woff2"), f.host)).status);
+    // beside a built-in app's stylesheet too, to its frame (whose origin is `null`)
+    for (builtins) |b| {
+        const got = try get(a, f.s.port, try f.appPath(b.name, "0.3.0", font), null_origin);
+        try t.expectEqual(200, got.status);
+        try t.expectEqualStrings(bytes, got.body);
+        for ([_][]const u8{ "content-type: font/woff2", "cache-control: no-store", "access-control-allow-origin: null" }) |h| try expectHas(got.head, h);
+    }
+    // an app of the owner's serves its own files alone
+    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", font), f.host)).status);
+    // a name that is no font of the desk's, and tricks: nothing
+    for ([_][]const u8{
+        "fonts/nothing.woff2",
+        "fonts/OFL-chakra-petch.txt",
+        "fonts/",
+        "fonts/../shell.js",
+        "fonts/../desk.js",
+        "fonts/%2e%2e/index.html",
+        "fonts/..%2fdesk.js",
+        "fonts/chakra-petch-latin-600-normal.woff2/",
+        "fonts/sub/chakra-petch-latin-600-normal.woff2",
+        "fonts/chakra-petch-latin-600-normal.woff2%00",
+        "FONTS/chakra-petch-latin-600-normal.woff2",
+        "fonts\\chakra-petch-latin-600-normal.woff2",
+    }) |tr| {
+        for ([_][]const u8{ try f.shellPath(tr), try f.appPath("inbox", "0.3.0", tr) }) |p| {
+            const got = try get(a, f.s.port, p, f.host);
+            if (got.status != 404) std.debug.print("{s}: {d}\n", .{ p, got.status });
+            try t.expectEqual(404, got.status);
+            try t.expect(!std.mem.eql(u8, got.body, bytes));
+        }
+    }
+    try t.expectEqual(never, token_refusals.*);
+    // without this start's token, nothing: a font, the stylesheet and the
+    // script are refused like every other path, with the same answer, and
+    // the refusal is noted for the log
+    const other = try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/inbox", f.host);
+    try t.expectEqual(404, other.status);
+    try t.expect(token_refusals.* != never);
+    for ([_][]const u8{ font, "shell.css", "shell.js", "fonts/jetbrains-mono-latin-400-normal.woff2" }) |sub| {
+        token_refusals.* = never;
+        const got = try get(a, f.s.port, try std.fmt.allocPrint(a, "/s/AAAAAAAAAAAAAAAAAAAAAA/{s}", .{sub}), f.host);
+        try t.expectEqual(other.status, got.status);
+        try t.expectEqualStrings(other.body, got.body);
+        try expectHas(got.head, note_csp);
+        try t.expect(token_refusals.* != never);
+    }
+    try t.expectEqual(404, (try get(a, f.s.port, "/s/-/shell.css", f.host)).status);
+    try t.expectEqual(404, (try get(a, f.s.port, "/shell.css", f.host)).status);
+    try t.expectEqual(404, (try get(a, f.s.port, "/" ++ font, f.host)).status);
+    // the same under an app's path: an old token gets no font and no file
+    const app_other = try get(a, f.s.port, "/a/AAAAAAAAAAAAAAAAAAAAAA/style.css", null_origin);
+    try t.expectEqual(404, app_other.status);
+    token_refusals.* = never;
+    const app_font = try get(a, f.s.port, "/a/AAAAAAAAAAAAAAAAAAAAAA/" ++ font, null_origin);
+    try t.expectEqual(app_other.status, app_font.status);
+    try t.expectEqualStrings(app_other.body, app_font.body);
+    try t.expect(!std.mem.eql(u8, app_font.body, bytes));
+    try t.expect(token_refusals.* != never);
+    // and another site gets none of it
+    try t.expectEqual(403, (try get(a, f.s.port, try f.shellPath(font), try std.fmt.allocPrint(a, "{s}Origin: http://evil.test\r\n", .{f.host}))).status);
+    try t.expectEqual(405, (try send(a, f.s.port, "POST", try f.shellPath(font), f.host, "x")).status);
+}
+
+test "a_files_size_is_written_as_the_files_app_writes_it" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { u64, []const u8 }{ .{ 0, "0 B" }, .{ 4, "4 B" }, .{ 1023, "1023 B" }, .{ 1024, "1 KB" }, .{ 4812, "4.7 KB" }, .{ 20480, "20 KB" }, .{ 1048576, "1 MB" }, .{ 1572864, "1.5 MB" } }) |x| try t.expectEqualStrings(x[1], try sizeText(a, x[0]));
 }
 
 test "app_server_stops_within_2s" {
@@ -1465,6 +1748,28 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
         try expectHas(got.body, try std.fmt.allocPrint(a, "data-api=\"/s/{s}/api/\"", .{&f.s.shell_token}));
         try expectHas(got.body, try std.fmt.allocPrint(a, "<script src=\"/s/{s}/shell.js\"></script>", .{&f.s.shell_token}));
         try t.expect(std.mem.indexOf(u8, got.body, "<script>") == null);
+        // the list is named as the desk names it, and is laid over the page
+        // under the header (closed until the header's control opens it): it
+        // pushes nothing, so the app's frame keeps its place
+        try expectHas(got.body, "<div class=\"under\"><div class=\"over\"><section id=\"bar\" aria-label=\"Needs you\" hidden></section></div>");
+        try expectHas(got.body, " · Gweyn Harness</title>");
+    }
+    // an app that is not there: said on a page that is whole in itself,
+    // with the way back, and nothing of the name asked for
+    const none = try get(a, f.s.port, try f.shellPath("no%3Cb%3Esuch"), f.host);
+    try t.expectEqual(404, none.status);
+    try expectHas(none.head, "content-type: text/html; charset=utf-8");
+    try expectHas(none.head, note_csp);
+    try expectHas(none.body, "<main><p>No app by that name; the page of apps lists them.</p></main>");
+    try expectHas(none.body, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>No such app</h1>", .{&f.s.shell_token}));
+    for ([_][]const u8{ "<link", "<script", "<section" }) |no| try t.expect(std.mem.indexOf(u8, none.body, no) == null);
+    try t.expectEqual(std.mem.count(u8, none.body, "such app"), std.mem.count(u8, none.body, "such"));
+    try t.expect(std.mem.indexOf(u8, none.body, "%3C") == null and std.mem.indexOf(u8, none.body, "<b>") == null);
+    {
+        const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
+        // a refusal on an item that is closed stays until it is put away,
+        // and its Dismiss takes no press in its first half second either
+        try expectHas(js.body, "if (Date.now() - b.goneAt < 500) return;");
     }
     const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
     try t.expectEqual(200, js.status);
@@ -1508,7 +1813,7 @@ test "the_review_page_shows_a_save_in_full_and_its_draft_reads_nothing" {
     _ = try apps.stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try std.fs.path.join(a, &.{ root, "ws", "draft" }) }, id);
     const page = try get(a, f.s.port, try f.shellPath("review/00000000000000d1"), f.host);
     try t.expectEqual(200, page.status);
-    for ([_][]const u8{ "Review: notes v2", "reads = log", "&lt;p&gt;draft &amp; page&lt;/p&gt;", "fetch(&#39;api/log&#39;)", "dot.png <small>4 bytes", "Not text", "<section id=\"bar\"" }) |want| try expectHas(page.body, want);
+    for ([_][]const u8{ "<title>Review: notes v2 · Gweyn Harness</title>", "reads = log", "&lt;p&gt;draft &amp; page&lt;/p&gt;", "fetch(&#39;api/log&#39;)", "<h2>dot.png</h2><p class=\"fact\">4 B · SHA-256 <span class=\"hash\">", "Not text", "<section id=\"bar\"", "under Needs you, above", "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>" }) |want| try expectHas(page.body, want);
     try t.expect(std.mem.indexOf(u8, page.body, "<p>draft") == null);
     const token = f.s.appToken(id, "draft");
     try expectHas(page.body, try std.fmt.allocPrint(a, "src=\"/a/{s}/?in=review\"", .{&token}));
@@ -1523,9 +1828,14 @@ test "the_review_page_shows_a_save_in_full_and_its_draft_reads_nothing" {
     try t.expectEqual(403, (try send(a, f.s.port, "POST", try std.fmt.allocPrint(a, "/a/{s}/api/act", .{&token}), f.host, "{}")).status);
     try t.expectEqual(0, fh.api_calls);
     try t.expectEqual(0, fh.opened);
-    // answered: the page and the draft are gone
+    // answered: the page and the draft are gone; said on a page of
+    // harness's own, with the way back to the page of apps
     apps.dropPending(t.io, a, f.state_dir, id);
-    try t.expectEqual(404, (try get(a, f.s.port, try f.shellPath("review/00000000000000d1"), f.host)).status);
+    const gone = try get(a, f.s.port, try f.shellPath("review/00000000000000d1"), f.host);
+    try t.expectEqual(404, gone.status);
+    try expectHas(gone.body, "<main><p>That save is not waiting any more: it was answered, or harness started again.</p></main>");
+    try expectHas(gone.body, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>Review</h1>", .{&f.s.shell_token}));
+    try expectHas(gone.head, note_csp);
     try t.expectEqual(404, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/", .{&token}), try f.frame())).status);
     for ([_][]const u8{ "review/../../x", "review/zz", "review/" }) |bad| try t.expectEqual(404, (try get(a, f.s.port, try f.shellPath(bad), f.host)).status);
 }
@@ -1893,11 +2203,11 @@ test "the_settings_page_carries_the_photo_rules" {
         "The photo is fitted onto a 3D head and becomes the whole scene: its background, hair, shoulders and lighting.",
         "These are refused, with the reason: a face turned more than about 8°, an open mouth or teeth showing, closed eyes, more than one face, a face too small to find.",
         "These fit but may look off: glasses (the eyes move behind frames drawn on the skin), hair over the eyes, cartoon or anime styles (which may not be found at all).",
-        "Every avatar gets the same teeth and mouth, and turns its head a few degrees at most.",
+        "Every portrait gets the same teeth and mouth, and turns its head a few degrees at most.",
         "Make one with an image tool: ask it to close the eyes and change nothing else. It's one image edit, not a video.",
         "It must line up with the first photo, and the desk checks this.",
         "Without it, closed eyes are drawn in the skin's tone.",
-        "Play the message",
+        "Play the reply",
         "Needs you",
         "Lately",
     }) |line| try expectHas(page, line);
@@ -1910,7 +2220,7 @@ test "the_settings_page_carries_the_photo_rules" {
     for ([_]struct { []const u8, usize, usize }{
         .{ "Facing the camera, eyes open, mouth closed.", photo_info, up_controls },
         .{ "One face, head and shoulders, wider than tall.", photo_info, up_controls },
-        .{ "Recommended: the avatar rests with its eyes closed.", closed_info, closed_controls },
+        .{ "Recommended: the portrait rests with its eyes closed.", closed_info, closed_controls },
     }) |c| {
         try t.expectEqual(@as(usize, 1), std.mem.count(u8, page, c[0]));
         const at = std.mem.indexOf(u8, page, c[0]).?;
@@ -1960,7 +2270,18 @@ test "an_app_opens_from_the_desk_in_its_frame" {
     try expectHas(page.body, try std.fmt.allocPrint(f.a, "src=\"/a/{s}/?in=page&amp;view=\"", .{&f.s.appToken("notes", "1")}));
     try expectHas(page.body, "<a href=\"/desk\">Desk</a>");
     try t.expectEqual(401, (try get(f.a, f.s.port, "/desk/apps/notes", f.host)).status);
-    try t.expectEqual(404, (try get(f.a, f.s.port, "/desk/apps/nothing", with)).status);
+    // an app that is not there: a page of harness's own, with the way back
+    const none = try get(f.a, f.s.port, "/desk/apps/nothing", with);
+    try t.expectEqual(404, none.status);
+    try expectHas(none.body, "<a href=\"/desk\">Desk</a><h1>No such app</h1>");
+    try expectHas(none.body, "<main><p>No app by that name. The desk lists them under Apps.</p></main>");
+    try expectHas(none.head, note_csp);
+    // the page of apps and an old link's page have the way back to the
+    // desk only for the desk's own session
+    try expectHas((try get(f.a, f.s.port, try f.shellPath(""), with)).body, "<a href=\"/desk\">Desk</a><h1>Apps</h1>");
+    try t.expect(std.mem.indexOf(u8, (try get(f.a, f.s.port, try f.shellPath(""), f.host)).body, "href=\"/desk\"") == null);
+    try expectHas((try get(f.a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/inbox", with)).body, "<a href=\"/desk\">Desk</a><h1>Old link</h1>");
+    try t.expect(std.mem.indexOf(u8, (try get(f.a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/inbox", f.host)).body, "href=\"/desk\"") == null);
 }
 
 test "desk_assets_come_from_the_first_place_that_has_them" {
@@ -2101,6 +2422,9 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (next) next.tabIndex = -1;");
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
+    // "Dismiss" on a closed item's refusal takes no press in its first half
+    // second either: a key held down on the answer must not put it away unread
+    try expectHas(js, "if (Date.now() - at < 500) return;");
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
     try expectHas(float, "if (fresh() || answering || hold) return;");
@@ -2123,9 +2447,7 @@ test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing
     try expectHas(css[reduced..], ".bust");
     // no fit files: said inline with the folder, the upload turned off
     const line = std.mem.indexOf(u8, html, "The fit files aren't installed.").?;
-    const bubble_open = std.mem.lastIndexOf(u8, html[0..line], "class=\"bubble\"");
-    const bubble_close = std.mem.lastIndexOf(u8, html[0..line], "</span>");
-    try t.expect(bubble_open == null or (bubble_close != null and bubble_close.? > bubble_open.?));
+    try t.expect(!inBubble(html, line));
     try expectHas(html, "id=\"fitDir\"");
     try expectHas(html, "<fieldset class=\"bare\" id=\"upControls\">");
     try expectHas(js, "$(\"upControls\").disabled = !fit;");
@@ -2166,6 +2488,14 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     fh.look_now.theme = .bright;
     try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"bright\" data-avatar=\"large\">");
     try expectHas((try get(a, f.s.port, "/desk/apps/inbox", with)).body, "<html lang=\"en\" data-theme=\"bright\">");
+    // a built-in app's own page, in its frame, says it too (its stylesheet
+    // holds both themes by that name)
+    for (builtins) |b| {
+        try expectHas(b.file("index.html").?, "<html lang=\"en\" data-theme=\"system\">");
+        try expectHas((try get(a, f.s.port, try f.appPath(b.name, "0.3.0", ""), try f.frame())).body, "<html lang=\"en\" data-theme=\"bright\">");
+        try expectHas(b.file("style.css").?, ":root[data-theme=\"bright\"] {");
+        try expectHas(b.file("style.css").?, ":root[data-theme=\"system\"], :root:not([data-theme]) {");
+    }
     fh.look_now.theme = .dark;
     try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"large\">");
     // the floating window's page the same way, and only signed in
@@ -2188,7 +2518,7 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try expectHas(deskFile("index.html").?, "<html lang=\"en\" data-theme=\"system\" data-avatar=\"large\">");
     fh.look_now = .{ .theme = .dark, .avatar_size = .small };
     try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"small\">");
-    try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"stageBtn\" class=\"icon stage-btn\"");
+    try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"stageBtn\" class=\"icon stage-btn cut-s\"");
     try expectHas(deskFile("desk.js").?, "post(\"settings\", { avatar_size: size })");
     try expectHas(deskFile("desk.css").?, ":root[data-avatar=\"small\"] .stage { position: fixed; right: 16px; bottom: 16px;");
     // what folds: the side's lists and the long part of Settings; never
@@ -2212,7 +2542,8 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     // asked for when its tab opens; nothing on the page turns one on
     try expectHas(js, "if (tab.id === \"tabConn\") loadConnectors();");
     try expectHas(js, "connectors = await api(\"connectors\");");
-    try expectHas(js, "off: [\"Not connected\", (c) => \"harness connect \" + c.name],");
+    // each row says how to change it, as a sentence with its command
+    try expectHas(js, "off: [\"Not connected\", (c) => [\"\", \"harness connect \" + c.name, \" turns it on.\"]],");
     try t.expect(std.mem.indexOf(u8, js, "post(\"connectors\"") == null);
 }
 
@@ -2231,14 +2562,49 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try t.expectEqual(1, std.mem.count(u8, js, "api(\"changes\")"));
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
     try t.expectEqual(1, std.mem.count(u8, js, "loadChanges(outcome);"));
-    // the first click only asks; the second posts, and what harness said is shown
+    // the first click only asks (a tag on the row, the button's size and
+    // place as they were); the second posts, and what harness said is shown
     try expectHas(js, "if (!armed) {");
-    try expectHas(js, "b.textContent = \"Confirm undo\";");
+    try expectHas(js, "return ask(true);");
+    try expectHas(js, "put(tag, on ? \"Press again to undo.\" : going ? \"Undoing…\" : \"\");");
+    try t.expect(std.mem.indexOf(u8, js, "Confirm undo") == null);
+    // Escape lets an Undo that asked go before it closes Settings
+    try expectHas(js, "if (armedUndo) return armedUndo();");
     try expectHas(js, "const d = await post(\"change-undo\", { n: c.n });");
     try expectHas(js, "outcome = { said: d.said, ok: d.ok };");
     try t.expectEqual(1, std.mem.count(u8, js, "post(\"change-undo\""));
     // what was written is not on the page: the list has no text to show
     try t.expect(std.mem.indexOf(u8, js, "c.text") == null);
+}
+
+test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
+    const js = deskFile("desk.js").?;
+    // Escape is taken at the key, before the web view does anything with
+    // it, whether or not the key's default can be refused
+    try expectHas(js, "if (e.key !== \"Escape\" || e.isComposing || !(bubbleOf || $(\"settings\").open)) return;");
+    const key = std.mem.indexOf(u8, js, "if ($(\"settings\").open) escapeSettings();").?;
+    try t.expect(std.mem.lastIndexOf(u8, js[0..key], "e.preventDefault();") != null);
+    try expectHas(js[key..], "}, true);");
+    // the edit in the focused field is dropped before Settings closes
+    const esc = std.mem.indexOf(u8, js, "function escapeSettings() {").?;
+    const drop = std.mem.indexOfPos(u8, js, esc, "dropEdit(at);").?;
+    try t.expect(drop < std.mem.indexOfPos(u8, js, esc, "closeSettings();").?);
+    // a dropped field posts nothing, whatever fires as it loses the focus,
+    // until it has the focus again or is typed in
+    try expectHas(js, "if (dropped || v === going) return;");
+    try expectHas(js, "dropped = true;\n    input.value = now();");
+    try expectHas(js, "input.addEventListener(\"focus\", () => { dropped = false; input.title = \"\"; });");
+    // a dialog's own cancel is refused and answered the same way, once
+    try expectHas(js, "$(\"settings\").addEventListener(\"cancel\", (e) => {\n  e.preventDefault();\n  if (performance.now() - escapeAt > 250) escapeSettings();");
+    // Close, Escape and a press beside the dialog all close through one
+    // place, which stays open over words that are not saved
+    try expectHas(js, "if (!wordsChanged() && !wordsGoing) {\n    $(\"settings\").close();");
+    try expectHas(js, "$(\"settingsClose\").addEventListener(\"click\", closeSettings);");
+    try t.expectEqual(1, std.mem.count(u8, js, "$(\"settings\").close()"));
+    try expectHas(js, "\"Not saved. Save or discard first.\"");
+    // the page behind the open dialog is held still
+    try expectHas(js, "document.documentElement.classList.add(\"modal\");");
+    try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
 }
 
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
@@ -2255,11 +2621,12 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(html, "<label for=\"speakModel\">Model</label>");
     try expectHas(html, "<label for=\"speakVoice\">Voice</label>");
     const free = std.mem.indexOf(u8, html, "id=\"speakFree\"").?;
-    try expectHas(html[free..], "On Gemini's free tier, Google may use the spoken text to improve its products. A key on a paid plan keeps it out.");
-    const line_at = std.mem.indexOf(u8, html, "On Gemini's free tier").?;
-    const bubble_open = std.mem.lastIndexOf(u8, html[0..line_at], "class=\"bubble\"");
-    const bubble_close = std.mem.lastIndexOf(u8, html[0..line_at], "</span>");
-    try t.expect(bubble_open == null or (bubble_close != null and bubble_close.? > bubble_open.?));
+    try expectHas(html[free..], "on Gemini's free tier, Google may use the spoken text to improve its products. A key on a paid plan keeps it out.");
+    // it names the choice it is about
+    try expectHas(html[free..], "With <span id=\"speakFreeWho\">");
+    try expectHas(js, "put($(\"speakFreeWho\"), all.filter((x) => x.api === \"gemini\").map((x) => providerName(x.name)).join(\", \"));");
+    const line_at = std.mem.indexOf(u8, html, "on Gemini's free tier").?;
+    try t.expect(!inBubble(html, line_at));
     try expectHas(js, "\"Not read aloud: \"");
     // seen before choosing: shown whenever a Gemini-format voice is offered
     try expectHas(js, "$(\"speakFree\").hidden = !(S.settings.speakers || []).some((x) => x.api === \"gemini\");");

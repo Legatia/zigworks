@@ -1,31 +1,36 @@
-/* harness's own pages around an app: the desk's colours, shapes and sizes,
-   by the owner's theme (data-theme, written by harness), else the system's.
-   The desk's display font where the desk's session serves it (an app
-   opened from the desk: the header then links to /desk); the system's
-   elsewhere, with the same sizes and weights. */
-@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 500; font-display: swap; src: url(/desk/static/fonts/chakra-petch-latin-500-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 500; font-display: swap; src: url(/desk/static/fonts/chakra-petch-latin-ext-500-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 600; font-display: swap; src: url(/desk/static/fonts/chakra-petch-latin-600-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 600; font-display: swap; src: url(/desk/static/fonts/chakra-petch-latin-ext-600-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 700; font-display: swap; src: url(/desk/static/fonts/chakra-petch-latin-700-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 700; font-display: swap; src: url(/desk/static/fonts/chakra-petch-latin-ext-700-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+/* harness's own pages around an app: the desk's colours, type, shapes and
+   sizes, by the owner's theme (data-theme, written by harness), else the
+   system's. The fonts are the desk's files, served beside this stylesheet
+   (fonts/NAME, under the same token). */
+@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/chakra-petch-latin-500-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/chakra-petch-latin-ext-500-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/chakra-petch-latin-600-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/chakra-petch-latin-ext-600-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/chakra-petch-latin-700-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Chakra Petch"; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/chakra-petch-latin-ext-700-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/jetbrains-mono-latin-ext-400-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/jetbrains-mono-latin-ext-500-normal.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 
+/* the desk's names and values (--fg is its --text, --accent its --cyan,
+   --need its --magenta); --field is what every text field is filled with */
 :root {
   color-scheme: dark;
-  --bg: #07070D; --panel: #0B0B15; --panel-2: #0E0F1A; --raised: #14152A;
+  --bg: #07070D; --panel: #0B0B15; --panel-2: #0E0F1A; --raised: #14152A; --hover: #1C1E38; --field: #0E0F1A;
   --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3;
   --line: #24263A; --line-hi: #3A3D5C; --field-line: #62668F;
   --accent: #22E5FF; --link-hi: #9AF3FF; --need: #FF2BD6; --alert: #FF4D3D; --bad: #FF8A7D; --on-accent: #07070D;
   --urgent-bg: #1E0D0C; --urgent-line: #6B2720;
   --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --display: var(--body);
-  --mono: ui-monospace, Menlo, Consolas, monospace;
+  --display: "Chakra Petch", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 /* bright: the two blocks below hold the same lines (the owner's choice, and
    the system's when the choice is left to it) */
 :root[data-theme="bright"] {
   color-scheme: light;
-  --bg: #EEF0F6; --panel: #F7F8FC; --panel-2: #FFFFFF; --raised: #E3E6F0;
+  --bg: #EEF0F6; --panel: #F7F8FC; --panel-2: #FFFFFF; --raised: #E3E6F0; --hover: #D6DAE8; --field: #FFFFFF;
   --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58;
   --line: #CDD1DF; --line-hi: #A4A9C0; --field-line: #7A7F9A;
   --accent: #006C8A; --link-hi: #004E66; --need: #B0008F; --alert: #C4261A; --bad: #B3261A; --on-accent: #FFFFFF;
@@ -34,15 +39,13 @@
 @media (prefers-color-scheme: light) {
 :root[data-theme="system"], :root:not([data-theme]) {
   color-scheme: light;
-  --bg: #EEF0F6; --panel: #F7F8FC; --panel-2: #FFFFFF; --raised: #E3E6F0;
+  --bg: #EEF0F6; --panel: #F7F8FC; --panel-2: #FFFFFF; --raised: #E3E6F0; --hover: #D6DAE8; --field: #FFFFFF;
   --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58;
   --line: #CDD1DF; --line-hi: #A4A9C0; --field-line: #7A7F9A;
   --accent: #006C8A; --link-hi: #004E66; --need: #B0008F; --alert: #C4261A; --bad: #B3261A; --on-accent: #FFFFFF;
   --urgent-bg: #FCEBE8; --urgent-line: #E5A49C;
 }
 }
-/* (the fonts are the desk's files: asked for only on a page the desk serves) */
-:root:has(header a[href="/desk"]) { --display: "Chakra Petch", system-ui, sans-serif; }
 
 /* the app in its frame sees the same scheme as the page around it */
 iframe { color-scheme: inherit; }
@@ -55,98 +58,173 @@ a { color: var(--accent); }
 ::placeholder { color: var(--muted); opacity: 1; }
 
 /* the keyboard's ring: inside a box, where nothing that scrolls or cuts a
-   corner can clip it; around a plain link */
+   corner can clip it and no neighbour is drawn through */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-a:focus-visible { outline-offset: 2px; }
 
-/* the header: as tall as the desk's top bar, the app's name after the way back */
-header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+/* ---- the header: as tall as the desk's top bar and one row at every
+   width, so nothing in it moves what is under it: the mark, the way back,
+   the page's name, and "Needs you" at its end ---- */
+header { flex: none; display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header .mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font: 700 15px/1.3 var(--display); letter-spacing: 0.16em; white-space: nowrap; }
+header .mark span { font-weight: 500; color: var(--muted); }
 /* (the link's box reaches 8 px past its word on each side: 44 px to press) */
-header a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; font: 500 13px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; }
-header h1 { min-width: 0; margin: 0; font: 600 15px/1.3 var(--display); letter-spacing: 0.06em; overflow-wrap: anywhere; }
-header a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); font-weight: 400; }
-/* harness isn't answering: said here, where it moves nothing */
-header .lost { margin: 0 0 0 auto; padding: 4px 0; font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
+header a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; font: 500 13px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; }
+header h1 { flex: 0 1 auto; min-width: 0; margin: 0; font: 600 15px/1.3 var(--display); letter-spacing: 0.06em; overflow-wrap: anywhere; }
+header a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); font-weight: 500; }
+/* "Needs you" and how many: the desk's own heading and count, as a
+   control. It opens the list below over the page. Its box is wide enough
+   for every count it shows, so a new item moves nothing beside it. */
+header .needs { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 132px; min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.08em; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+header .needs.some { color: var(--need); }
+header .needs .urg { color: var(--alert); }
+header .needs .count { min-width: 20px; padding: 1px 6px; font: 500 12px/1.5 var(--mono); letter-spacing: 0; text-align: center; color: var(--on-accent); background: var(--need); }
+header .needs .count:empty { display: none; }
+header .needs.urgent .count { background: var(--alert); }
+header .needs .chev { flex: none; width: 12px; height: 12px; color: var(--muted); }
+header .needs[aria-expanded="true"] { background: var(--raised); }
+header .needs[aria-expanded="true"] .chev { transform: rotate(180deg); }
+header .needs:active { transform: scale(0.97); }
 
-/* ---- the bar: every open item, each on a row of its own: what it is on
-   the left, its answers on the right (under it in a narrow window) ---- */
-#bar { flex: none; max-height: 33vh; overflow: auto; border-bottom: 1px solid var(--line); background: var(--panel-2); }
-#bar:empty { display: none; }
-/* more items below: the bar fades out at its foot */
-#bar.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
-/* (a row's answers end where the app's lines below do, 1100 px from the left edge of the text) */
-#bar .item { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 24px; padding: 10px max(20px, calc(100% - 1120px)) 10px 20px; border-top: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--need); }
-#bar .item:first-child { border-top: 0; }
-#bar .item.urgent { background: var(--urgent-bg); border-top-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
-#bar .what { flex: 1 1 320px; min-width: 0; }
-#bar .head { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+/* ---- under the header: the page (an app's frame, the list of apps, a
+   review), and laid over its top, pushing nothing: the line that says
+   harness isn't answering, and the "Needs you" list when it is open ---- */
+.under { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.over { position: absolute; z-index: 2; inset: 0; pointer-events: none; }
+.over > * { pointer-events: auto; }
+/* the line: across the page's top, and beside the list while that is open
+   (in a narrow window, where the list takes the whole width, across the
+   page's foot), so its coming moves neither the page nor a box of the list */
+.over .lost { position: absolute; top: 0; left: 0; right: 0; margin: 0; padding: 6px 20px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
+.over.open .lost { right: min(460px, 100%); }
+
+/* ---- "Needs you": every open item, urgent ones first, each whole in a
+   box of its own as on the desk; the list scrolls in itself and fades at
+   its foot while more is below ---- */
+#bar { position: absolute; top: 0; right: 0; max-height: 100%; width: min(460px, 100%); overflow-y: auto; scroll-padding: 12px 0 52px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--panel); border: solid var(--line); border-width: 0 0 1px 1px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4); transform-origin: top right; }
+/* (the fade is the list's own colour laid over its foot, not a mask: a mask
+   would show the page under the list through it; a control the keyboard
+   reaches is scrolled clear of it: scroll-padding) */
+#bar.more::after { content: ""; flex: none; position: sticky; bottom: -12px; height: 40px; margin: -50px -12px -12px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
+/* opened with the pointer, it grows out of its control */
+@keyframes bar-pop { from { opacity: 0; transform: scale(0.96); } }
+#bar.pop { animation: bar-pop 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+#bar .empty { margin: 0; color: var(--muted); font-size: 14px; }
+#bar .list { flex: none; display: flex; flex-direction: column; gap: 10px; }
+#bar .list:empty { display: none; }
+#bar .item { flex: none; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 14px 14px 8px 16px; background: var(--panel-2); border: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--need); }
+#bar .item.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
 #bar .title { font: 600 16px/1.35 var(--display); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* "All of it": a chevron and its words on one line, in a 44 px target that
-   reaches over the title above and the row's padding below */
-#bar summary { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin: -8px -6px -10px; padding: 0 6px; list-style: none; cursor: pointer; font-size: 13px; color: var(--muted); }
-#bar summary::-webkit-details-marker { display: none; }
-#bar summary::before { content: ""; flex: none; width: 6px; height: 6px; margin: 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1); }
-#bar details[open] > summary { margin-bottom: 0; }
-#bar details[open] > summary::before { transform: rotate(45deg); }
-#bar pre { margin: 0 0 10px; font: 14px/1.5 var(--body); color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
-#bar pre.draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
-#bar .choices { flex: 0 1 auto; max-width: 100%; display: flex; flex-wrap: wrap; gap: 6px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
-#bar .choices.wide { flex: 1 1 440px; }
-#bar .answer { flex: 1 1 240px; min-width: 0; display: flex; gap: 6px; }
-#bar input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; border: 1px solid var(--field-line); background: var(--panel); color: var(--fg); font: 14px var(--body); }
-/* what an answer came to, in its item's own row */
-#bar .note { flex: 1 1 100%; margin: 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
+/* its text, and the draft an answer would send (ruled at its left): eight
+   lines in sight; past that "Show all" opens it in place */
+#bar .text { display: flex; flex-direction: column; gap: 6px; max-height: 168px; overflow: hidden; font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+#bar .text.all { max-height: none; }
+#bar .text.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+#bar .draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
+#bar .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+#bar .meta .urg { color: var(--alert); }
+#bar .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+#bar .answer { flex: 1 1 100%; min-width: 0; display: flex; gap: 6px; }
+#bar input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; border: 1px solid var(--field-line); background: var(--field); color: var(--fg); font: 14px var(--body); }
+#bar input:read-only { opacity: 0.5; }
+/* what an answer came to, in its item's box: the line's room is always
+   there, so its coming moves nothing */
+#bar .note { margin: 0; min-height: 21px; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
 #bar .note.bad { color: var(--bad); }
-/* an item above has just gone and these moved up: no press is taken for
-   half a second, and the buttons show it */
-#bar.settling .choices { opacity: 0.55; }
+/* a row was added, made again, or went and those under it moved, or the
+   list has just opened: no press is taken for half a second, and the
+   buttons show it. The same while harness isn't answering. */
+#bar.settling .choices, #bar.off .choices { opacity: 0.55; }
+/* an item that is closed keeps its words: where its answers were (and as
+   tall as they were), what harness said; where the line under them was,
+   the way to put it away. No box under it moves. */
+#bar .ended { display: flex; align-items: center; min-height: 44px; margin-top: 6px; }
+#bar .ended .note { min-height: 0; }
+#bar .link.away { margin: -11.5px 0; }
 
-/* A command button, as the desk's: 44 px, cut corners. A cut corner clips a
-   border and an outline alike, so its edge is one drawn frame that follows
-   the cut: 1 px of --edge at rest (none on a filled button), and the
-   keyboard's ring, 2 px, when the focus is on it. */
-#bar button { position: relative; min-height: 44px; max-width: 100%; padding: 8px 16px; border: 0; background: transparent; color: var(--fg); font: 500 14px var(--display); letter-spacing: 0.02em; overflow-wrap: anywhere; cursor: pointer; --edge: var(--line-hi);
-  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
-#bar button::after { content: ""; position: absolute; inset: var(--focus-in, 0px); pointer-events: none; background: var(--focus-edge, var(--edge));
-  --w: var(--focus-w, 1px); --co: calc(8px - 0.586 * var(--focus-in, 0px)); --ci: calc(var(--co) - 0.586 * var(--w));
-  clip-path: polygon(evenodd, 0 0, calc(100% - var(--co)) 0, 100% var(--co), 100% 100%, var(--co) 100%, 0 calc(100% - var(--co)), 0 0,
-    var(--w) var(--w), calc(100% - var(--w) - var(--ci)) var(--w), calc(100% - var(--w)) calc(var(--w) + var(--ci)), calc(100% - var(--w)) calc(100% - var(--w)), calc(var(--w) + var(--ci)) calc(100% - var(--w)), var(--w) calc(100% - var(--w) - var(--ci)), var(--w) var(--w)); }
-#bar button:focus-visible { outline: none; --focus-edge: var(--accent); --focus-w: 2px; }
-#bar button.first { background: var(--need); color: var(--on-accent); font-weight: 700; --edge: transparent; }
-#bar .item.urgent button.first { background: var(--alert); }
-#bar button.first:focus-visible { --focus-edge: var(--on-accent); --focus-in: 2px; }
-#bar button:disabled { cursor: default; opacity: 0.5; }
-#bar button:not(:disabled):active { transform: scale(0.97); }
-/* the press: links and "All of it" give a little too */
-header a, main li a, #bar summary { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
-header a:active, main li a:active { transform: scale(0.97); }
-#bar summary:active { transform: scale(0.99); }
+/* An answer's button, as the desk's: 44 px, cut corners. A cut corner clips
+   a border and an outline alike, so its edge is one drawn frame that
+   follows the cut: 1 px of --edge at rest (none on a filled button), and
+   the keyboard's ring, 2 px, when the focus is on it. A web view that can't
+   cut such a frame keeps a plain border and the ring above. */
+#bar .choices button { position: relative; min-height: 44px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--field-line); background: transparent; color: var(--fg); font: 500 14px var(--display); letter-spacing: 0.02em; overflow-wrap: anywhere; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+#bar .choices button.first { border: 0; background: var(--need); color: var(--on-accent); font-weight: 700; }
+#bar .item.urgent .choices button.first { background: var(--alert); }
+#bar .choices button.first:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
+@supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
+  #bar .choices button { border: 0; --edge: var(--field-line); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
+  #bar .choices button::after { content: ""; position: absolute; inset: var(--focus-in, 0px); pointer-events: none; background: var(--focus-edge, var(--edge));
+    --w: var(--focus-w, 1px); --co: calc(8px - 0.586 * var(--focus-in, 0px)); --ci: calc(var(--co) - 0.586 * var(--w));
+    clip-path: polygon(evenodd, 0 0, calc(100% - var(--co)) 0, 100% var(--co), 100% 100%, var(--co) 100%, 0 calc(100% - var(--co)), 0 0,
+      var(--w) var(--w), calc(100% - var(--w) - var(--ci)) var(--w), calc(100% - var(--w)) calc(var(--w) + var(--ci)), calc(100% - var(--w)) calc(100% - var(--w)), calc(var(--w) + var(--ci)) calc(100% - var(--w)), var(--w) calc(100% - var(--w) - var(--ci)), var(--w) var(--w)); }
+  #bar .choices button.first { --edge: transparent; }
+  #bar .choices button:focus-visible { outline: none; --focus-edge: var(--accent); --focus-w: 2px; }
+  #bar .choices button.first:focus-visible { --focus-edge: var(--on-accent); --focus-in: 2px; }
+}
+/* an answer on its way: the pressed button keeps its strength and gets a
+   frame, the rest of the row is off (by aria-disabled: the focus stays) */
+#bar .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+#bar .choices button.pressed { opacity: 1; --focus-edge: var(--fg); --focus-w: 2px; }
+#bar .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
+#bar .choices button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 
-/* ---- the page of apps and the review of a save ---- */
-main { padding: 16px 20px; }
-main ul { list-style: none; margin: 0; padding: 0; max-width: 1100px; }
-main li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; border-top: 1px solid var(--line); }
-main li:first-child { border-top: 0; }
-main li a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; font: 600 15px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; overflow-wrap: anywhere; }
-main small { color: var(--muted); font-size: 13px; font-weight: 400; letter-spacing: 0; }
+/* "Show all" / "Show less" and "Dismiss": the desk's link, in a 44 px
+   target that reaches over the lines beside it; the keyboard's ring is
+   drawn round the words alone */
+#bar .link { align-self: flex-start; display: inline-flex; align-items: center; min-height: 44px; margin: -12px 0; padding: 0; border: 0; background: none; color: var(--accent); font: 500 13px var(--display); letter-spacing: 0.02em; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+#bar .link span { text-decoration: underline; text-underline-offset: 3px; }
+#bar .link:focus-visible { outline: none; }
+#bar .link:focus-visible span { outline: 2px solid var(--accent); outline-offset: 2px; }
+#bar .link:active { transform: scale(0.97); }
+/* the press: the header's link and the rows of the page of apps give a little too */
+header a, main li a { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+header a:active { transform: scale(0.97); }
+main li a:active { transform: scale(0.99); }
+
+/* ---- the page of apps, the review of a save ---- */
+main { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; }
+main ul { list-style: none; margin: 0 -10px; padding: 0; max-width: 1120px; display: flex; flex-direction: column; gap: 2px; }
+/* an app: the whole row opens it, as a conversation's row does on the desk */
+main li a { display: grid; grid-template-columns: minmax(0, 320px) auto; justify-content: start; align-items: center; gap: 4px 24px; min-height: 44px; padding: 9px 10px; color: var(--fg); text-decoration: none; font: 600 15px/1.4 var(--display); overflow-wrap: anywhere; }
+main li a span { min-width: 0; }
+main small { color: var(--muted); font: 400 13px var(--body); letter-spacing: 0; }
 iframe { flex: 1; width: 100%; border: 0; }
-main.review { overflow: auto; flex: 1; display: flex; flex-direction: column; }
-main.review > * { width: 100%; max-width: 1100px; }
-main.review p { margin: 0 0 4px; max-width: 1100px; color: var(--soft); }
+main.review { display: flex; flex-direction: column; }
+main.review > * { flex: none; width: 100%; max-width: 1100px; }
+main.review p { margin: 0 0 4px; color: var(--soft); overflow-wrap: anywhere; }
 main.review h2 { margin: 18px 0 6px; font: 600 15px/1.4 var(--display); letter-spacing: 0.04em; overflow-wrap: anywhere; }
+/* a file's size and hash: a row of their own under its name */
+main.review p.fact { margin: -4px 0 6px; font-size: 13px; color: var(--muted); }
+main.review .hash { font-family: var(--mono); overflow-wrap: anywhere; }
 main.review pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 var(--mono); }
-main.review iframe { flex: none; min-height: 480px; border: 1px solid var(--line); }
+main.review iframe { min-height: 480px; border: 1px solid var(--line); }
+
+/* a narrow window: the mark gives its room to the page's name, and the
+   word "Urgent" in the header to the count (the list says it in words) */
+@media (max-width: 720px) {
+  header .mark { display: none; }
+  .over .lost, .over.open .lost { z-index: 1; top: auto; bottom: 0; right: 0; border-bottom: 0; border-top: 1px solid var(--line); }
+  /* (the list's last box stays in reach above the line) */
+  #bar.off { padding-bottom: 72px; }
+}
+@media (max-width: 480px) {
+  header .needs { min-width: 0; }
+  header .needs .urg { display: none; }
+}
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on ---- */
 @media (hover: hover) and (pointer: fine) {
-  a:hover { color: var(--link-hi); }
-  #bar summary:hover { color: var(--fg); }
-  #bar button:not(.first):not(:disabled):hover { --edge: var(--muted); }
-  #bar button.first:not(:disabled):hover { filter: brightness(1.08); }
-  #bar input:hover { border-color: var(--muted); }
+  a:hover, #bar .link:hover { color: var(--link-hi); }
+  main li a:hover { background: var(--hover); color: var(--fg); }
+  header .needs:hover { background: var(--raised); }
+  header .needs[aria-expanded="true"]:hover { background: var(--hover); }
+  #bar .choices button:not(.first):not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
+  /* (a filled one: an edge of its own text's colour, which shows on any fill) */
+  #bar .choices button.first:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  #bar input:not(:read-only):hover { border-color: var(--muted); }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */
 @media (prefers-reduced-motion: reduce) {
-  #bar button, #bar .choices, #bar summary, #bar summary::before, header a, main li a { transition: none; }
+  #bar .choices button, #bar .choices, #bar .link, header a, header .needs, main li a { transition: none; }
+  #bar.pop { animation: none; }
 }

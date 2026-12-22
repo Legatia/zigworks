@@ -24,6 +24,7 @@
   --raised: #14152A;
   --line: #24263A;
   --line-hi: #3A3D5C;
+  --field: #0E0F1A;
   --field-line: #62668F;
   --text: #E8E9F3;
   --muted: #9A9CB8;
@@ -32,19 +33,13 @@
   --magenta: #FF2BD6;
   --alert: #FF4D3D;
   --grey: #8C8FAE;
-  --stage: #0A0A14;
-  --scan: rgba(255, 255, 255, 0.025);
   --hover: #1C1E38;
-  --hover-soft: #11122A;
   --link-hi: #9AF3FF;
   --on-accent: #07070D;
   --bad: #FF8A7D;
-  --harness-bg: #0E1A22;
   --harness-line: #16404A;
   --urgent-bg: #1E0D0C;
   --urgent-line: #6B2720;
-  --open-bg: #1A0C1E;
-  --open-line: #5C1E57;
   --backdrop: rgba(7, 7, 13, 0.75);
   --ring: var(--grey);
   --display: "Chakra Petch", system-ui, sans-serif;
@@ -63,6 +58,7 @@
   --raised: #E3E6F0;
   --line: #CDD1DF;
   --line-hi: #A4A9C0;
+  --field: #FFFFFF;
   --field-line: #7A7F9A;
   --text: #10122B;
   --muted: #5A5E7C;
@@ -71,19 +67,13 @@
   --magenta: #B0008F;
   --alert: #C4261A;
   --grey: #70748F;
-  --stage: #E6E9F2;
-  --scan: rgba(16, 18, 43, 0.035);
   --hover: #D6DAE8;
-  --hover-soft: #E6E9F2;
   --link-hi: #004E66;
   --on-accent: #FFFFFF;
   --bad: #B3261A;
-  --harness-bg: #E7F3F7;
   --harness-line: #A9D3DF;
   --urgent-bg: #FCEBE8;
   --urgent-line: #E5A49C;
-  --open-bg: #FBEAF7;
-  --open-line: #E0A3D3;
   --backdrop: rgba(16, 18, 43, 0.45);
 }
 :root[data-theme="bright"] #themeSun { display: none; }
@@ -97,6 +87,7 @@
   --raised: #E3E6F0;
   --line: #CDD1DF;
   --line-hi: #A4A9C0;
+  --field: #FFFFFF;
   --field-line: #7A7F9A;
   --text: #10122B;
   --muted: #5A5E7C;
@@ -105,19 +96,13 @@
   --magenta: #B0008F;
   --alert: #C4261A;
   --grey: #70748F;
-  --stage: #E6E9F2;
-  --scan: rgba(16, 18, 43, 0.035);
   --hover: #D6DAE8;
-  --hover-soft: #E6E9F2;
   --link-hi: #004E66;
   --on-accent: #FFFFFF;
   --bad: #B3261A;
-  --harness-bg: #E7F3F7;
   --harness-line: #A9D3DF;
   --urgent-bg: #FCEBE8;
   --urgent-line: #E5A49C;
-  --open-bg: #FBEAF7;
-  --open-line: #E0A3D3;
   --backdrop: rgba(16, 18, 43, 0.45);
 }
 :root[data-theme="system"] #themeSun { display: none; }
@@ -153,23 +138,24 @@ button { cursor: pointer; }
    end; what moves is stilled in the reduced-motion block, the last one. ==== */
 
 /* The keyboard's ring: 2 px inside the element's own box, where no scrolling
-   list, sticky row or cut corner can clip it. Small marks and plain links
-   have it around them. */
+   list, sticky row or cut corner can clip it. Small marks have it around
+   them; a plain link has it round its words (see .link). */
 :focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
-input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible, .link:focus-visible { outline-offset: 2px; }
+input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible { outline-offset: 2px; }
 .info > button:focus-visible { outline-offset: -9px; }
-.dlg details.fold > summary:focus-visible { outline-offset: 4px; }
 
 /* A cut corner clips a border and an outline alike, so a cut button has
    neither. Its edge is one drawn frame that follows the cut: 1 px of --edge
    at rest (transparent on a filled button), and the keyboard's ring, 2 px,
    when the focus is on it (--focus-in moves the ring inside a filled one).
-   A web view that can't cut such a frame keeps a plain border and the ring
+   A plain button's edge is its only shape, so it is --field-line: 3:1 or
+   more against what it lies on, as in the bar and the floating window. A
+   web view that can't cut such a frame keeps a plain border and the ring
    above. */
-button.cut-s { border: 1px solid var(--line-hi); }
+button.cut-s { border: 1px solid var(--field-line); }
 .send.cut-s, .item .choices button.first, .icon.cut-s { border: 0; --edge: transparent; }
 @supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
-  button.cut-s { position: relative; border: 0; --edge: var(--line-hi); }
+  button.cut-s { position: relative; border: 0; --edge: var(--field-line); }
   button.cut-s::after { content: ""; position: absolute; inset: var(--focus-in, 0px); pointer-events: none; background: var(--focus-edge, var(--edge));
     --w: var(--focus-w, 1px); --co: calc(8px - 0.586 * var(--focus-in, 0px)); --ci: calc(var(--co) - 0.586 * var(--w));
     clip-path: polygon(evenodd, 0 0, calc(100% - var(--co)) 0, 100% var(--co), 100% 100%, var(--co) 100%, 0 calc(100% - var(--co)), 0 0,
@@ -180,8 +166,8 @@ button.cut-s { border: 1px solid var(--line-hi); }
 
 /* the press: every button gives a little */
 button, .apps a, details.fold > summary, .who-choices label { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
-button:not(:disabled):not([aria-disabled="true"]):active, .apps a:active, .who-choices label:active { transform: scale(0.97); }
-.topics button:not(:disabled):active, details.fold > summary:active { transform: scale(0.99); }
+button:not(:disabled):not([aria-disabled="true"]):active, .who-choices label:active { transform: scale(0.97); }
+.topics button:not(:disabled):active, .apps a:active, details.fold > summary:active { transform: scale(0.99); }
 .topics button[aria-current="true"]:active { transform: none; }
 
 /* off: by the attribute, or by aria-disabled where the focus must stay on it */
@@ -191,19 +177,33 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 
 /* ---- the window: as tall as it is, so the message field stays in it; the
    stage takes what the top bar and the chat leave ---- */
-.app { height: 100vh; display: flex; flex-direction: column; }
-.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 12px 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.app { position: relative; height: 100vh; display: flex; flex-direction: column; }
+/* the bar's edges are the page's: the mark starts where the stage's frame does, the last glyph ends where the side panel's content does */
+.top { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 53px; padding: 4px 7px 4px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+/* the way past the bar and the chat to what waits: in sight only while the focus is on it */
+.skip { position: absolute; left: 8px; top: 4px; z-index: 6; display: inline-flex; align-items: center; height: 44px; padding: 0 14px; background: var(--panel-2); border: 1px solid var(--field-line); font: 600 13px var(--display); letter-spacing: 0.02em; text-decoration: none; }
+.skip:not(:focus) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .brand { display: flex; align-items: baseline; gap: 16px; min-width: 0; }
 .brand .mark { margin: 0; font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
 .brand .mark-2 { font-weight: 500; color: var(--muted); }
-.brand .where { font-size: 13px; color: var(--muted); padding-left: 16px; border-left: 1px solid var(--line-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .facts { display: flex; align-items: center; gap: 2px; margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .facts .fact-on { color: var(--cyan); }
-/* harness not answering, or the session gone: one line, there until it is back */
-.link-note { margin: 0; padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
-/* a live session on a desktop: what it is on, the last action, Stop */
-.live { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 2px 12px 2px 20px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; font-variant-numeric: tabular-nums; }
+/* harness not answering, or the session gone: said in the top bar, there until
+   it is back. The bar is as tall with it as without (two lines at most; the
+   whole of a longer one is in its tip), so nothing under the bar moves when
+   it comes or goes. While it is there the facts beside it are off (they may
+   no longer hold), and in a narrow window the mark gives it its room. */
+.link-note { flex: 1 1 0; min-width: 0; margin: 0; font-size: 13px; line-height: 17px; color: var(--bad); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.top.lost .facts > span { display: none; }
+/* a live session on a desktop: what it is on, the last action, Stop session.
+   It takes its row under the bar only when that moves nothing the pointer
+   or the focus is on; until then it lies over the page's top (.over; desk.js) */
+.live { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 6px 20px 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; font-variant-numeric: tabular-nums; }
 .live[hidden] { display: none; }
+/* (on a row of its own in a narrow window, the button keeps to the right) */
+#liveStop { margin-left: auto; }
+.live.over { position: absolute; left: 0; right: 0; z-index: 5; }
+.live.gone { visibility: hidden; }
 .live-what { color: var(--cyan); font-weight: 600; overflow-wrap: anywhere; }
 .live-last { color: var(--muted); flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-last.bad { color: var(--bad); }
@@ -220,6 +220,10 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .cols { flex: 1; display: flex; min-height: 0; }
 .main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .side { flex: 0 0 348px; min-width: 0; background: var(--panel); border-left: 1px solid var(--line); padding: 20px 20px 28px; display: flex; flex-direction: column; gap: 28px; overflow-x: hidden; overflow-y: auto; scroll-padding: 8px; }
+/* more below the panel's foot: its last lines fade. A strip (the panel's last
+   child) that stays at the foot while the panel scrolls further; at the
+   panel's end it lies on the padding and shows nothing */
+.side-foot { flex: none; position: sticky; bottom: -28px; height: 28px; margin: -28px -20px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
 
 /* ---- the stage: the avatar takes most of the window ---- */
 .stage { position: relative; flex: 1 1 auto; min-height: 240px; padding: 16px 16px 0; display: flex; background: var(--bg); overflow: hidden; }
@@ -252,6 +256,8 @@ body[data-state="working"] .sweep { display: block; }
 /* no avatar: a head and shoulders drawn in the page, and the way to add one */
 .empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: 28px; pointer-events: none; }
 .empty-stage .btn { flex: none; pointer-events: auto; --edge: var(--cyan); }
+/* (not shown where the card has come up to it, in a short window: desk.js) */
+.empty-stage.tight .btn { visibility: hidden; }
 .bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
 .bust * { vector-effect: non-scaling-stroke; }
 /* a 0.6 % breath in steps: about four a second, each well under a pixel,
@@ -263,110 +269,180 @@ body[data-state="working"] .sweep { display: block; }
 .readouts { position: absolute; right: 18px; top: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font: 12px var(--mono); color: var(--muted); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); }
 
 /* the status card: harness's own facts */
-.card { position: absolute; left: 16px; bottom: 16px; max-width: min(360px, calc(100% - 32px)); background: rgba(9, 9, 18, 0.72); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid rgba(255, 255, 255, 0.08); border-left: 2px solid var(--ring); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 4px; }
+.card { position: absolute; left: 16px; bottom: 16px; max-width: min(360px, calc(100% - 74px)); background: rgba(9, 9, 18, 0.72); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid rgba(255, 255, 255, 0.08); border-left: 2px solid var(--ring); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 4px; }
 .card .state { display: flex; align-items: center; gap: 8px; min-width: 0; font: 500 12px var(--display); letter-spacing: 0.08em; color: var(--ring); }
 /* the name gives way to the state: a long one is cut short, the state never wraps */
 .card .who-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .card .who-name::after { content: none; }
 .card .who-name:not([hidden]) + #stateLabel::before { content: "·"; margin-right: 8px; color: var(--muted); }
 #stateLabel { flex: none; white-space: nowrap; }
+/* harness not answering, or signed out: in the error colour, as the line in the top bar is */
+body[data-link="lost"] #stateLabel, body[data-link="out"] #stateLabel { color: var(--bad); }
 .card .dot { flex: none; width: 6px; height: 6px; background: var(--ring); box-shadow: 0 0 10px var(--ring); animation: blink 1.6s steps(2) infinite; }
 body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { animation: none; box-shadow: none; }
 .card .line1 { font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 .card .line2 { font-size: 14px; color: var(--muted); }
-.card .actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.card .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+#replayCross, .speaking-now #replayWaves { display: none; }
+.speaking-now #replayCross { display: inline; }
 .card .actions:empty { display: none; }
-.btn { height: 44px; padding: 0 16px; border: 1px solid var(--line-hi); background: transparent; color: var(--text); display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
+.btn { height: 44px; padding: 0 16px; border: 1px solid var(--field-line); background: transparent; color: var(--text); display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
 .btn svg { width: 16px; height: 16px; }
-.link { background: none; border: 0; padding: 0; min-height: 44px; font: 500 13px var(--display); text-decoration: underline; text-underline-offset: 3px; }
-.caption { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); width: min(46rem, calc(100% - 520px)); text-align: center; font-size: clamp(15px, 1.6vw, 19px); text-shadow: 0 1px 12px rgba(0, 0, 0, 0.95); pointer-events: none; }
+/* An action that reads as a link ("Show all", "Dismiss", "Answer under Needs
+   you", "Try again"): a real button, 44 px to press (13 px of room above and
+   below its 18 px rows, however many it wraps to). The keyboard's ring is
+   drawn round its words, 2 px off them, in the same form as in the apps and
+   the bar, so it never lies over the rows above and below. */
+.link { position: relative; display: inline-block; min-width: 24px; max-width: 100%; padding: 13px 0; background: none; border: 0; font: 500 13px/18px var(--display); text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.link:focus-visible { outline: none; }
+.link:focus-visible::after { content: ""; position: absolute; inset: 9px -4px; border: 2px solid var(--cyan); pointer-events: none; }
+/* What is being read aloud, as a caption on the card's kind of ground. desk.js
+   gives it its place (--cap-l, --cap-r, --cap-b): in the middle of the frame's
+   foot where a line can be read between the card and the size button, else
+   over the card; and as many lines, three at most, as stay inside the frame
+   and clear of what is at its top. Where not one line fits it is not shown
+   (the reply is the chat's newest message). */
+.caption { position: absolute; left: var(--cap-l, 16px); right: var(--cap-r, 16px); bottom: var(--cap-b, 16px); width: -webkit-fit-content; width: fit-content; max-width: 46rem; margin: 0 auto; padding: 6px 12px; background: rgba(9, 9, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); text-align: center; font-size: clamp(15px, 1.6vw, 19px); line-height: 1.4; pointer-events: none; }
+#captionText { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.caption.l2 #captionText { -webkit-line-clamp: 2; line-clamp: 2; }
+.caption.l1 #captionText { -webkit-line-clamp: 1; line-clamp: 1; }
 
 /* ---- the chat ---- */
 .chat { flex: 0 1 auto; min-height: 0; padding: 14px 16px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
-.chat-head { display: flex; align-items: baseline; gap: 12px; max-width: 900px; width: 100%; margin: 0 auto; }
-.chat-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); }
-.chat-head .note { font-size: 13px; color: var(--soft); }
-/* deep research in this conversation: a switch at the head's right */
-.chat-head .switch { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-block: -6px; padding: 0 6px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.04em; }
-.switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--field-line); background: var(--panel-2); }
+.chat-head { position: relative; display: flex; align-items: center; gap: 12px; max-width: 900px; width: 100%; margin: 0 auto; }
+/* (a long title is cut short: whole in its tip, and in Conversations) */
+.chat-head h2 { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-head h2:focus-visible { outline-offset: 2px; }
+.chat-head .note { min-width: 0; font-size: 13px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* deep research in this conversation: a switch at the head's right, and its
+   "i". The switch's words end where the bubbles and Send do. (Cut corners are
+   the command buttons'; a switch's track and its knob are square marks.) */
+.chat-head .switch { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-block: -6px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.02em; white-space: nowrap; }
+/* (the "i" ends on the same edge as the bubbles and Send) */
+.chat-head .info { flex: none; margin: 0 4px 0 -4px; }
+/* the bubble of that "i": over the log, under the head's row */
+.chat-head .bubble { left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 4px; }
+.chat-head .bubble p { margin: 0; }
+.switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--field-line); background: var(--field); }
 .switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1); }
 .switch[aria-checked="true"] { color: var(--text); }
 .switch[aria-checked="true"] .track { border-color: var(--cyan); }
 .switch[aria-checked="true"] .track::after { transform: translateX(14px); background: var(--cyan); }
-.log { list-style: none; margin: 0 auto; padding: 0 4px 0 0; max-width: 900px; width: 100%; max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
+/* the log's box: the log, and what lies over its foot (a new message's
+   button, a sentence about the message field), so neither takes a line of
+   its own and nothing moves when they come and go */
+.log-box { position: relative; flex: 0 1 auto; min-height: 72px; display: flex; flex-direction: column; max-width: 900px; width: 100%; margin: 0 auto; }
+.log { list-style: none; margin: 0; padding: 0 4px 0 0; width: 100%; max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
+/* more below: the foot fades as the top does */
+.log.below { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); }
+.log-foot { position: absolute; left: 0; right: 4px; bottom: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+.log-foot > * { pointer-events: auto; }
+#newBtn { height: 44px; background: var(--panel-2); --edge: var(--cyan); }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
 .msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .msg .text { padding: 8px 12px; font-size: 16px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.you { align-self: flex-end; align-items: flex-end; max-width: min(72ch, 78%); }
 .msg.you .text { background: var(--raised); border: 1px solid var(--line); }
+/* on its way to harness: the same row, marked, until harness has it */
+.msg.pending .text { border-style: dashed; color: var(--soft); }
 .msg.harness { align-self: flex-start; }
 .msg.harness .who { color: var(--cyan); }
 .msg.harness .text { padding: 0 0 0 12px; border-left: 2px solid var(--harness-line); }
 .msg.urgent .who { color: var(--alert); }
 .msg.urgent .text { padding: 8px 12px; background: var(--urgent-bg); border-left-color: var(--alert); }
 .msg .item { margin-top: 2px; }
-.log .empty { color: var(--muted); font-size: 15px; }
+.log .empty { color: var(--muted); font-size: 14px; }
 /* a conversation that didn't load: said in the log, with the way to ask again */
 .log .empty.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; color: var(--bad); }
-.compose { display: flex; align-items: center; gap: 4px; max-width: 900px; width: 100%; margin: 4px auto 0; padding: 3px; background: var(--panel-2); border: 1px solid var(--field-line); }
+/* the buttons keep to the box's foot: a message of several lines grows upward from them */
+.compose { display: flex; align-items: flex-end; gap: 4px; max-width: 900px; width: 100%; margin: 4px auto 0; padding: 3px; background: var(--field); border: 1px solid var(--field-line); }
 /* the field's focus is the box's edge: 2 px while the caret is in it */
 .compose:focus-within { border-color: var(--cyan); }
-.compose:has(.field input:focus) { box-shadow: inset 0 0 0 1px var(--cyan); }
-.field { flex: 1; min-width: 0; display: flex; align-items: center; height: 44px; padding: 0 12px; }
-.field input { flex: 1; min-width: 0; height: 44px; border: 0; background: transparent; font-size: 16px; outline: none; }
-.compose .stop { flex: none; }
-.send { height: 44px; padding: 0 20px; border: 0; background: var(--cyan); color: var(--on-accent); font-size: 13px; font-weight: 700; letter-spacing: 0.06em; }
-.send:disabled { background: var(--raised); color: var(--muted); opacity: 1; }
+.compose:has(.field textarea:focus) { box-shadow: inset 0 0 0 1px var(--cyan); }
+.field { flex: 1; min-width: 0; display: flex; padding: 0 12px; }
+/* one line is 44 px; it grows with its lines to five, then scrolls (desk.js sets its height) */
+.field textarea { flex: 1; min-width: 0; height: 44px; max-height: 140px; margin: 0; padding: 10px 0; border: 0; background: transparent; color: inherit; font: 16px/24px var(--body); resize: none; outline: none; overflow-y: auto; }
+/* (the placeholder is one line: desk.js leaves the name out of it where it would not fit) */
+.field textarea::placeholder { white-space: nowrap; }
+.compose .stop, .compose .icon, .send { flex: none; }
+.send { height: 44px; padding: 0 20px; border: 0; background: var(--cyan); color: var(--on-accent); font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
+/* off: nothing to send, or harness isn't there to take it */
+.send:disabled, .send[aria-disabled="true"] { background: var(--raised); color: var(--muted); opacity: 1; }
+/* signed out: the field is off too. Its box loses its fill and its edge is dashed (still 3:1); what is in it stays readable */
+.compose.off { background: transparent; border-style: dashed; }
+.compose.off textarea { color: var(--muted); }
 #micBtn[aria-pressed="true"] { background: var(--alert); color: var(--on-accent); }
 .compose-note { max-width: 900px; width: 100%; margin: 0 auto; font-size: 13px; color: var(--muted); min-height: 0; overflow-wrap: anywhere; }
 .compose-note.bad { color: var(--bad); }
+/* a sentence about the message field (a refused send, a recording): over the log's foot, on its own ground */
+.log-foot .compose-note { align-self: stretch; width: auto; max-width: none; margin: 0; padding: 6px 12px; background: var(--panel-2); border: 1px solid var(--line-hi); color: var(--soft); font-variant-numeric: tabular-nums; }
+.log-foot .compose-note.bad { color: var(--bad); }
 
 /* ---- the side panel ---- */
 .side h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); display: flex; align-items: center; gap: 10px; }
 .side section { display: flex; flex-direction: column; gap: 12px; }
-#needsH { color: var(--magenta); }
+/* nothing has loaded and harness isn't there: the lists and the switch, of which nothing can be said, are not shown */
+body.blank .side details.fold, body.blank #deepBtn, body.blank #deepAbout { display: none; }
+/* the colour of what waits, only while something does */
+#needsH.on { color: var(--magenta); }
+#needsH:focus-visible { outline-offset: 4px; }
 .count:empty { display: none; }
-.count { font: 600 12px var(--mono); color: var(--on-accent); background: var(--magenta); padding: 1px 6px; }
+.count { font: 500 12px var(--mono); color: var(--on-accent); background: var(--magenta); padding: 1px 6px; }
 .count.urgent { background: var(--alert); }
 .empty { margin: 0; color: var(--muted); font-size: 14px; }
 #needs:empty { display: none; }
-.item { min-width: 0; background: var(--panel-2); border: 1px solid var(--line); padding: 14px 14px 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.item { --ground: var(--panel-2); min-width: 0; background: var(--ground); border: 1px solid var(--line); padding: 14px 14px 8px 16px; display: flex; flex-direction: column; gap: 6px; }
 .item.open { box-shadow: inset 2px 0 0 var(--magenta); }
-.item.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
-.item .title { font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-.item .body { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
-/* more of it below: its foot fades */
-.item .body.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
-.item .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.item.urgent { --ground: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
+/* the box "Answer under Needs you" led to: marked while the focus is on it, from the mouse as from the keyboard */
+.item.aimed:focus { outline: 2px solid var(--cyan); outline-offset: -2px; }
+/* (whole pixels: the list is scrolled by a new item's height, and a scroll lands on whole ones) */
+.item .title { font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+/* an item's text: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
+.item .body { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden; }
+.item .body.scrolls { overflow-y: auto; }
+.item .body:focus-visible { outline-offset: 2px; }
+/* the words that would be sent: ruled at the left, as a quotation is */
+.item .body.draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
+/* more of it below: its foot fades into the box's ground (a strip that stays at the foot, so the keyboard's ring is whole) */
+.item .body.more::after { content: ""; display: block; position: sticky; bottom: 0; height: 28px; margin-top: -28px; background: linear-gradient(to bottom, transparent, var(--ground)); pointer-events: none; }
+.item .meta { font-size: 13px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; }
 .item .meta.urgent { color: var(--alert); }
-.item .choices, .msg > .choices { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.item .choices, .msg > .choices { position: relative; display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .item .choices button, .msg > .choices button { height: 44px; padding: 0 16px; background: transparent; font-size: 14px; font-weight: 500; letter-spacing: 0.02em; }
 /* a long label wraps inside its button; going off and coming on, a button fades */
 .item .choices button, .msg > .choices button { height: auto; min-height: 44px; max-width: 100%; padding: 8px 16px; overflow-wrap: anywhere; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
 .side .item .choices button { padding: 8px 12px; }
 .item .choices button.first, .msg > .choices button.first { background: var(--magenta); color: var(--on-accent); font-weight: 700; }
 /* a message's own button is no call on the owner: outlined */
-.msg > .choices button.first { background: transparent; color: var(--text); font-weight: 600; }
+.msg > .choices button.first { background: transparent; color: var(--text); font-weight: 500; }
 #needs > * + * { margin-top: 10px; }
 .item.urgent .choices button.first { background: var(--alert); }
 .item .answer { display: flex; gap: 6px; width: 100%; }
-.item .answer input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; background: var(--panel); border: 1px solid var(--field-line); font-size: 14px; }
+.item .answer input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; background: var(--field); border: 1px solid var(--field-line); font-size: 14px; }
 .item .answer input:read-only { opacity: 0.5; }
 /* The buttons of a row that has just appeared or moved take no pointer for
    half a second and are dimmed meanwhile: a click already on its way can't
    land on another answer, and the wait shows. (A field being typed in stays
    as it is.) */
-.choices.settling button { opacity: 0.55; pointer-events: none; }
+.choices.settling button, .actions.settling button { opacity: 0.55; pointer-events: none; }
 /* an answer sent: the pressed button keeps its strength and gets a frame, the rest of the row is off */
 .item.sent .choices, .msg.sent > .choices { pointer-events: none; }
 .choices button.pressed { opacity: 1; --focus-edge: var(--text); --focus-w: 2px; }
 .item .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
-/* what harness said of the answer; a refusal in the error colour, with the way to put it away */
-.item .said, .msg > .said { margin: 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
+/* What an answer came to ("Sending…", "Answered: Allow once.", a refusal in
+   the error colour), in its box: the line under the row of answers. Its
+   room is always there, so its words move nothing. The same form as in the
+   bar and the floating window. */
+.item > .said, .msg > .said { margin: 0; min-height: 21px; font-size: 14px; line-height: 21px; color: var(--soft); overflow-wrap: anywhere; }
 .said.bad { color: var(--bad); }
-.item > .away { align-self: flex-start; margin: -6px 0 -10px; }
-/* an item that is gone keeps its words and what was said of the answer, not its answers */
-.item.gone .choices, .msg .item.gone .to-needs { display: none; }
+/* An item that is closed keeps its words: where its answers were (and as
+   tall as they were), what harness said; where the line under them was, the
+   way to put it away. No box under it moves. */
+.item .ended { display: flex; align-items: center; min-height: 44px; margin-top: 6px; }
+.item .ended .said { margin: 0; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
+.item > .away { align-self: flex-start; margin: -11.5px 0; }
+.msg .item.gone .to-needs { display: none; }
 /* the chat's copy of an item, where Needs you is in the same column: its answers are there */
 .msg .item .to-needs { display: none; align-self: flex-start; margin: -6px 0 -10px; }
 
@@ -378,14 +454,17 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .topics .news-dot.on { background: var(--magenta); box-shadow: 0 0 8px var(--magenta); }
 .topics .names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .topics .name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.topics .line { font-size: 14px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
-.apps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; font-family: var(--display); font-size: 14px; }
-.apps li { max-width: 100%; }
-.apps a { display: inline-flex; align-items: center; max-width: 100%; min-height: 44px; padding: 8px 16px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); text-decoration: none; font-size: 13px; font-weight: 500; letter-spacing: 0.02em; overflow-wrap: anywhere; }
+.topics .line { font: 14px/1.4 var(--body); color: var(--muted); overflow-wrap: anywhere; }
+/* an app opens as a conversation does: a row in the text's colour that fills when the pointer is on it, two to a line */
+.apps { list-style: none; margin: 0 -10px; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+.apps li { min-width: 0; }
+.apps a { display: flex; align-items: center; min-height: 44px; padding: 9px 10px; color: var(--text); text-decoration: none; font: 600 15px var(--display); overflow-wrap: anywhere; }
 .lately { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
 .lately li { display: flex; gap: 4px; color: var(--soft); overflow-wrap: anywhere; }
-.lately .at { flex: none; font-size: 13px; line-height: 21px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
-.lately.days .at { min-width: 10.5ch; }
+.lately .at { flex: none; min-width: 5ch; font-size: 13px; line-height: 21px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+/* the day, once, over the rows of a day that isn't today */
+.lately li.day { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.lately li.day:first-child { margin-top: 0; }
 
 /* ---- what folds: a heading with a chevron; shut, the chevron points right ---- */
 details.fold { display: flex; flex-direction: column; }
@@ -399,32 +478,39 @@ details.fold[open] > summary { margin-bottom: 0; }
 .side details.fold > :not(summary) { margin-top: 0; }
 .side details:not([open]) h2.news::after { content: ""; width: 6px; height: 6px; background: var(--magenta); box-shadow: 0 0 8px var(--magenta); }
 .dlg details.fold { border: 1px solid var(--line); padding: 12px 14px; }
-.dlg details.fold > summary { font: 600 14px var(--display); color: var(--text); }
+/* the heading's box is the fold's own, so the keyboard's ring lies just inside the fold's edge */
+.dlg details.fold > summary { margin: -12px -14px; padding: 0 14px; font: 600 14px var(--display); color: var(--text); }
 .dlg details.fold[open] > summary { margin-bottom: 10px; }
 .msg .text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; overflow: hidden; }
-.msg .more { align-self: flex-start; margin: -6px 0 -6px 12px; }
+/* one left edge in a reply: its words, "Show all" and its own buttons */
+.msg .more { align-self: flex-start; margin: -6px 0 -6px 14px; }
+.msg.harness > .choices { margin-left: 14px; }
 
 /* ---- the avatar small, in the lower right corner: the chat takes the room ---- */
 .stage { view-transition-name: stage; }
-.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; color: #B9BBD3; background: rgba(9, 9, 18, 0.55); }
+::view-transition-group(stage) { animation-duration: 0.26s; animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1); }
+button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; color: #B9BBD3; background: rgba(9, 9, 18, 0.55); }
 #stageUp { display: none; }
 :root[data-avatar="small"] #stageUp { display: inline; }
 :root[data-avatar="small"] #stageDown { display: none; }
 :root[data-avatar="small"] .stage { position: fixed; right: 16px; bottom: 16px; z-index: 4; width: 316px; height: 178px; min-height: 0; padding: 0; flex: none; background: none; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
 :root[data-avatar="small"] .avatar { -webkit-mask-image: none; mask-image: none; }
 :root[data-avatar="small"] .readouts, :root[data-avatar="small"] .caption, :root[data-avatar="small"] .avatar-note, :root[data-avatar="small"] .card .line2, :root[data-avatar="small"] .card .actions, :root[data-avatar="small"] .empty-stage .btn { display: none; }
-:root[data-avatar="small"] .card { left: 0; right: 0; bottom: 0; max-width: none; flex-direction: row; align-items: center; gap: 10px; padding: 0 50px 0 10px; height: 32px; border: 0; border-left: 2px solid var(--ring); }
+:root[data-avatar="small"] .card { left: 0; right: 0; bottom: 0; max-width: none; flex-direction: row; align-items: center; gap: 10px; padding: 0 50px 0 10px; height: 44px; border: 0; border-left: 2px solid var(--ring); }
+/* the frame's lower corners are drawn over the bar, the size button is in it */
+:root[data-avatar="small"] .br { z-index: 1; }
 :root[data-avatar="small"] .card .state { flex: 0 1 auto; max-width: 62%; }
 :root[data-avatar="small"] .card .line1 { flex: 1 1 0; min-width: 0; font: 500 13px var(--body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:root[data-avatar="small"] .stage-btn { right: 0; bottom: 0; width: 44px; height: 44px; background: none; }
+:root[data-avatar="small"] button.stage-btn { right: 0; bottom: 0; width: 44px; height: 44px; background: none; }
 :root[data-avatar="small"] .chat { flex: 1 1 auto; padding-top: 16px; }
+:root[data-avatar="small"] .log-box { flex: 1 1 auto; }
 :root[data-avatar="small"] .log { flex: 1 1 auto; max-height: none; }
 :root[data-avatar="small"] .log > :first-child { margin-top: auto; }
-/* beside the chat, the avatar docks under the side panel's lists */
+/* beside the chat, the avatar docks under the side panel's lists, as wide as they are */
 @media (min-width: 901px) {
   :root[data-avatar="small"] .cols { background: linear-gradient(to left, var(--panel) 348px, var(--line) 348px, var(--line) 349px, transparent 349px); }
-  :root[data-avatar="small"] .side { margin-bottom: 210px; border-bottom: 1px solid var(--line); }
-  :root[data-avatar="small"] .stage { box-shadow: none; }
+  :root[data-avatar="small"] .side { margin-bottom: 205px; border-bottom: 1px solid var(--line); }
+  :root[data-avatar="small"] .stage { right: 20px; width: 307px; height: 173px; box-shadow: none; }
 }
 /* in one column it is a band above the chat, in the page's flow: nothing lies
    over the message field */
@@ -434,80 +520,141 @@ details.fold[open] > summary { margin-bottom: 0; }
 
 /* ---- settings ---- */
 dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-hi); background: var(--panel); color: var(--text); }
-dialog::backdrop { background: var(--backdrop); }
-.dlg { padding: 20px 22px 22px; display: flex; flex-direction: column; gap: 20px; }
+/* the page behind the dialog is dimmed and held still (desk.js sets .modal
+   on the page while Settings is open). In bright it is dimmed more than the
+   page's --backdrop: the desk's text must not read on beside the dialog's. */
+dialog::backdrop { background: var(--backdrop, rgba(7, 7, 13, 0.75)); }
+:root[data-theme="bright"] dialog::backdrop { background: rgba(16, 18, 43, 0.6); }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] dialog::backdrop { background: rgba(16, 18, 43, 0.6); }
+}
+html.modal { overflow: hidden; }
+html.modal.gutter { scrollbar-gutter: stable; }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; }
 .dlg h2 { margin: 0; font-size: 19px; letter-spacing: 0.06em; }
-.dlg h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; }
-.dlg h3:not(:first-of-type) { margin-top: 22px; }
+/* a part of a box: a step under the box's own title */
+.dlg h3 { margin: 0 0 6px; min-height: 26px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; }
+.dlg h3:not(:first-of-type) { margin-top: 20px; }
 .dlg fieldset { position: relative; min-width: 0; border: 1px solid var(--line); padding: 14px; margin: 0; }
-.dlg legend { padding: 0 6px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+/* every title is as tall as one with an "i": the first frame is at one height on every tab */
+.dlg legend { min-height: 26px; padding: 0 6px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .choice { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; overflow-wrap: anywhere; }
 .choices-row { display: flex; flex-wrap: wrap; gap: 4px 24px; }
-.choice input { flex: none; width: 18px; height: 18px; accent-color: var(--cyan); }
+/* A choice's mark is drawn, the same in both themes and in every web view:
+   a ring with cyan in it when chosen; a tick's box, filled when ticked. */
+.choice input, .who-choices input, .consent input { -webkit-appearance: none; appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border: 1px solid var(--field-line); border-radius: 0; background: var(--field); cursor: pointer; }
+.choice input, .who-choices input { border-radius: 50%; }
+.choice input:checked, .who-choices input:checked { border-color: var(--cyan); background: radial-gradient(circle, var(--cyan) 0 4.5px, var(--field) 5px); }
+.consent input { position: relative; }
+.consent input:checked { border-color: var(--cyan); background: var(--cyan); }
+.consent input:checked::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.row input[type="text"] { height: 44px; padding: 0 10px; background: var(--bg); border: 1px solid var(--field-line); min-width: 0; flex: 1 1 160px; }
 /* a chosen photo's name beside the button that chooses it */
 .file-name { flex: 1 1 120px; min-width: 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
-.consent { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 2px 0 0; font-size: 14px; cursor: pointer; }
-.consent input { flex: none; margin: 0; width: 18px; height: 18px; accent-color: var(--magenta); }
-.fine { margin: 4px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-/* a provider's model and voice: two fields side by side, one under the other in a narrow window */
-.tune { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); gap: 10px; align-items: start; margin-top: 10px; }
-.tune > label, .form > label { display: flex; align-items: center; min-height: 44px; }
+.consent { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; font-size: 14px; cursor: pointer; }
+.fine, .hint, .why, .tally { margin: 0; font-size: 13px; line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.fine { margin-top: 4px; }
 .disclose { margin: 8px 0 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
-/* A setting and what came of changing it. A refusal is a line under the
-   setting and stays until the next attempt; "Saved." is a tag on the
-   setting's top right corner, so nothing in the pane moves when it comes
-   and when it goes. */
-.setting { position: relative; min-width: 0; }
+/* where replies go is said right under the choice; the provider's own fields come last, so their coming and going moves nothing */
+.setting + .disclose { margin-top: 0; }
+.disclose + .form { margin-top: 14px; }
+/* A setting, and under it the room for one line (two in a narrow window):
+   a hint, or harness's sentence when it refused a change, which stays until
+   the next attempt. The line lies in that room and never makes any, so
+   nothing in the pane moves when it comes or goes; one longer than the room
+   is cut, with "Show all". "Saving…" and "Saved." are a tag on the thing
+   itself: a field's corner, the chosen card's, under the chosen option. */
+.dlg { --said: 22px; --lines: 1; }
+.setting { position: relative; min-width: 0; padding-bottom: var(--said); }
+/* (a row of options ends in 13 px of its own that nothing is drawn in: the line takes them) */
+.setting.pick { padding-bottom: calc(var(--said) - 12px); }
 .outcome { margin: 10px 0 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
-.setting > .outcome { margin-top: 6px; }
-.outcome.bad, .disclose.bad { color: var(--bad); }
-.outcome.ok { font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--cyan); }
-.setting > .outcome.ok { position: absolute; top: -9px; right: 8px; margin: 0; padding: 0 6px; background: var(--panel); pointer-events: none; }
-.dlg [aria-invalid="true"] { border-color: var(--bad); }
-/* a value longer than its field ends in an ellipsis while the caret is elsewhere */
-.dlg input[type="text"] { text-overflow: ellipsis; }
+.setting > .outcome, .setting > .hint { position: absolute; left: 0; right: 0; top: calc(100% - var(--said) - 1px); max-height: calc(var(--said) + 2px); margin: 0; padding: 3px 0; font-size: 13px; line-height: 18px; overflow: hidden; pointer-events: none; }
+.setting > .outcome.bad, .setting > .hint.bad { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); line-clamp: var(--lines); }
+.setting > .outcome.bad:not([hidden]) ~ .hint { visibility: hidden; }
+.outcome.bad, .disclose.bad, .hint.bad { color: var(--bad); }
+/* (cut, the line ends in its ellipsis before "Show all") */
+.setting > .cut { padding-right: 70px; }
+.setting > p .more { position: absolute; right: 0; bottom: 0; height: 24px; min-height: 24px; padding: 0; pointer-events: auto; }
+.setting > .outcome.bad.whole, .setting > .hint.bad.whole { position: static; display: block; max-height: none; margin: -1px 0 calc(1px - var(--said)); padding-right: 0; pointer-events: auto; }
+.setting > .whole .more { position: static; margin-left: 8px; }
+/* a field the keyboard comes to shows with the room under it; the words with their buttons */
+.setting > input, .setting > select { scroll-margin-bottom: var(--said); }
+.dlg textarea { scroll-margin-bottom: 64px; }
+.outcome.ok, .outcome.todo { font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--cyan); }
+.outcome.todo { color: var(--magenta); }
+/* (on a field's edge the tag's ground is the dialog's above the line and the field's under it) */
+.setting > .outcome.ok { top: -9px; right: 8px; left: auto; max-height: none; padding: 0 6px; background: linear-gradient(to bottom, var(--panel) 9px, var(--field) 9px); }
+
+.setting.pick > .outcome.ok { right: auto; padding: 0; background: none; }
+
 .dlg fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
 /* without the fit files the upload is off: its controls are dimmed, the lines to be read are not */
-.dlg fieldset.bare:disabled input, .dlg fieldset.bare:disabled .file-name { opacity: 0.5; }
+.dlg fieldset.bare:disabled input { opacity: 0.6; cursor: default; }
 .dlg fieldset.bare:disabled .consent { cursor: default; }
-.missing { position: relative; margin: 4px 0 18px; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--line-hi); }
+.missing { margin: 4px 0 18px; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--line-hi); }
 .missing-line { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .missing .mono { overflow-wrap: anywhere; color: var(--soft); }
-/* Settings' tabs: one pane at a time. The heading, Close and the tabs are one
-   block that stays put above the pane; --top is that block's height, and
-   what scrolls into view (a field the focus moves to) stays clear of it. */
-#settings { height: min(700px, calc(100vh - 32px)); --top: 112px; scroll-padding: calc(var(--top) + 10px) 0 14px; }
-.dlg-top { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; margin: -20px -22px 0; padding: 16px 22px 0; background: var(--panel); }
+/* Settings' tabs: one pane at a time. The heading, Close and the tabs stay
+   put; the pane under them is what scrolls (.dlg-body), so the scrollbar
+   runs beside the pane only, and a field the focus moves to comes into
+   view clear of both ends. */
+#settings { height: min(700px, calc(100vh - 32px)); overflow: hidden; --tabs: 45px; }
+.dlg { height: 100%; display: flex; flex-direction: column; }
+.dlg-top { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px 22px 0; background: var(--panel); }
+.dlg-body { flex: 1 1 auto; min-height: 0; padding: 20px 22px 22px; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 10px 0 14px; }
 .tabs { display: flex; gap: 4px; margin: 0 -22px; padding: 0 22px; border-bottom: 1px solid var(--line); }
 .tabs [role="tab"] { flex: none; height: 44px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
 .tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--cyan); }
-.pane { display: flex; flex-direction: column; gap: 20px; min-height: 320px; }
+.pane { display: flex; flex-direction: column; gap: 20px; }
 .pane[hidden] { display: none; }
+/* a frame without a title stands as far from the frame before it as one with a title does */
+.pane > details.fold { margin-top: 13px; }
 .who-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 8px; }
-.who-choices label { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 56px; padding: 8px 12px; border: 1px solid var(--line); cursor: pointer; overflow-wrap: anywhere; }
-.who-choices label:has(input:checked) { border-color: var(--cyan); background: var(--panel-2); }
-.who-choices input { flex: none; width: 18px; height: 18px; accent-color: var(--cyan); }
+.who-choices label { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 56px; padding: 8px 12px; border: 1px solid var(--line-hi); cursor: pointer; overflow-wrap: anywhere; }
+.who-choices label:has(input:checked) { border-color: var(--cyan); background: var(--field); }
 .who-choices .name { display: block; font-weight: 600; }
 .who-choices .kind { display: block; font-size: 13px; color: var(--muted); }
-.dlg details.fold.plain { border: 0; padding: 0; margin-top: 12px; }
-.dlg details.fold.plain > summary { justify-content: flex-start; margin: 0; font: 500 13px var(--body); color: var(--muted); }
+.dlg details.fold.plain { border: 0; padding: 0; margin-top: -8px; }
+/* (its chevron is at the row's right end, where every fold's is) */
+.dlg details.fold.plain > summary { margin: 0; padding: 0; font: 500 13px var(--body); color: var(--muted); }
 .dlg details.fold.plain[open] > summary { margin-bottom: 4px; }
 .quote { margin: 0; padding-left: 12px; border-left: 2px solid var(--line-hi); font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* labels in one column of one width, so the values of every box start at the same place */
-.form, .facts-list { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 10px 14px; align-items: start; }
-.form label, label.block, .tune label { font-size: 14px; color: var(--soft); }
-.form input, .tune input, .dlg textarea { width: 100%; padding: 0 10px; background: var(--bg); border: 1px solid var(--field-line); min-width: 0; font: inherit; color: inherit; }
-.form input, .tune input { height: 44px; }
-.form + .fact { margin-top: 10px; }
-label.block { display: block; margin: 14px 0 6px; }
-.dlg textarea { display: block; padding: 10px; resize: vertical; min-height: 96px; line-height: 1.45; }
+.form, .facts-list { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 2px 14px; align-items: start; }
+.form > label, .form > .lab { display: flex; align-items: center; min-height: 44px; }
+.form > label, .form > .lab, label.block { font-size: 14px; color: var(--soft); }
+/* One field: a text field, a list and the words are filled and edged one way,
+   the setup pages' way (--field: in bright, lighter than the dialog). */
+.dlg input[type="text"], .dlg input[type="search"], .dlg select, .dlg textarea { -webkit-appearance: none; appearance: none; width: 100%; min-width: 0; height: 44px; margin: 0; padding: 0 10px; background-color: var(--field); border: 1px solid var(--field-line); border-radius: 0; font: inherit; color: inherit; text-overflow: ellipsis; }
+/* a value harness refused: marked until the next attempt */
+.dlg input[aria-invalid="true"], .dlg select[aria-invalid="true"], .dlg textarea[aria-invalid="true"] { border-color: var(--bad); }
+.form + .disclose { margin-top: 4px; }
+.form + .consent { margin-top: 0; }
+label.block { display: block; margin: 2px 0 6px; }
+.dlg textarea { display: block; height: auto; min-height: 96px; padding: 10px; resize: vertical; line-height: 1.45; }
+/* its corner to drag is drawn: two strokes in the field's edge colour */
+.dlg textarea::-webkit-resizer { background: linear-gradient(135deg, transparent 0 52%, var(--field-line) 52% 60%, transparent 60% 72%, var(--field-line) 72% 80%, transparent 80%); }
+/* a list's arrow is the desk's chevron, drawn: two strokes */
+.dlg select { padding-right: 32px; background-repeat: no-repeat; background-size: 5px 5px; background-position: right 17px center, right 12px center;
+  background-image: linear-gradient(45deg, transparent calc(50% - 0.8px), var(--muted) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)), linear-gradient(-45deg, transparent calc(50% - 0.8px), var(--muted) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)); }
+.dlg input[type="search"]::-webkit-search-cancel-button, .dlg input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+/* the act of a block is at its right end; what it waits for, or what came of it, is said beside it */
 .row.end { justify-content: flex-end; margin-top: 10px; }
-.row.end .outcome { flex: 1; min-width: 0; margin: 0; text-align: right; }
-.fact { margin: 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
-.conn-find { width: 100%; height: 44px; margin: 10px 0; padding: 0 10px; background: var(--bg); border: 1px solid var(--field-line); font: inherit; color: inherit; }
+.row.end .outcome, .row.end .why { flex: 1 1 150px; min-width: 0; margin: 0; text-align: right; }
+.row.end .hint { flex: none; margin-right: auto; }
+.row.end .acts { flex: none; display: flex; justify-content: flex-end; gap: 10px; }
+.row.end .outcome.bad { font-size: 13px; line-height: 18px; }
+.row.pick { min-height: 44px; }
+.chooser { min-width: 0; padding-bottom: 6px; }
+.conn-find { margin: 0; }
+/* a list's count and its filter stay in sight while its rows scroll */
+.list-top { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; background: var(--panel); }
+.tally { margin: 0; }
+#chgCount { margin-bottom: 10px; }
+.dlg .empty { margin: 0; }
+/* a list that didn't load: the sentence, and the way to ask again */
+.outcome.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; }
 .conn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .conn-list li { padding: 10px 12px; border: 1px solid var(--line); }
 .conn-list li.on, .conn-list li.todo { border-color: var(--line-hi); }
@@ -519,50 +666,75 @@ label.block { display: block; margin: 14px 0 6px; }
 /* in mcp.ini with a sign-in or a token still to come: the colour of what needs the owner, not of what is done */
 .conn-list li.todo .conn-state { color: var(--magenta); }
 .conn-how { margin: 6px 0 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
-/* a change's row is as tall with Undo as without; what its Undo asks or says is a line under it */
-#chgList .conn-head { align-items: center; min-height: 44px; }
+/* A change's row: its number and time over what happened, Undo at its right.
+   It is as tall with Undo as without. What Undo asks is a tag on the row's
+   corner, over the button, so nothing moves; what came of it is a line
+   under the change. */
+#chgList li { position: relative; }
+#chgList .conn-head { flex-wrap: nowrap; align-items: center; min-height: 44px; }
 #chgList .outcome { margin-top: 4px; }
-#chgCount, #chgFail, #connNote { margin: 0 0 10px; }
-.chg-what { flex: 1; min-width: 12em; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.facts-list { gap: 8px 14px; margin: 0 0 12px; font-size: 14px; }
+#chgFail, #connNote { margin: 0 0 10px; }
+.chg-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chg-meta { font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chg-what { font-size: 14px; overflow-wrap: anywhere; }
+#chgList .ask { position: absolute; top: -9px; right: 8px; margin: 0; padding: 0 6px; background: var(--panel); font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--magenta); pointer-events: none; }
+#chgList button.armed { --edge: var(--magenta); border-color: var(--magenta); }
+/* (a list of facts: a label longer than the column widens it, it is not broken) */
+.facts-list { grid-template-columns: minmax(132px, max-content) minmax(0, 1fr); gap: 8px 14px; margin: 0; font-size: 14px; }
 .facts-list dt { color: var(--muted); }
 .facts-list dd { margin: 0; overflow-wrap: anywhere; }
-.who-name { color: var(--text); }
-.who-name::after { content: "·"; margin-left: 8px; color: var(--muted); }
-/* a list is as wide as the fields around it, and never wider than its box */
-.dlg select { width: 100%; min-width: 0; height: 44px; padding: 0 10px 0 6px; background: var(--bg); border: 1px solid var(--field-line); text-overflow: ellipsis; }
-.row.speak { align-items: flex-start; flex-wrap: nowrap; }
-.row.speak .setting { flex: 0 1 240px; }
-.row.speak .info { margin-top: 9px; }
 @media (max-width: 680px) {
   /* the six tabs in two rows of three, each row on its own line: all in sight, none scrolled away */
-  #settings { --top: 156px; }
+  #settings { --tabs: 88px; }
   .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; padding: 0; border-bottom: 0; }
   .tabs [role="tab"] { margin-bottom: 0; padding: 0 4px; border-bottom: 1px solid var(--line); }
   .tabs [role="tab"][aria-selected="true"] { box-shadow: inset 0 -1px 0 var(--cyan); }
 }
+@media (max-width: 600px) {
+  /* the words' buttons are under their line, always: "Not saved" and "Discard" coming never move "Save words" */
+  .row.end.words .acts { flex: 1 1 100%; }
+  .row.end.words .hint { min-height: 18px; }
+}
 @media (max-width: 520px) {
+  /* a narrow line holds less: the room under a setting is two lines */
+  .dlg { --said: 40px; --lines: 2; }
   .form, .facts-list { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .form > label { min-height: 0; }
-  .form .setting, .facts-list dd { margin-bottom: 8px; }
-  .tune { grid-template-columns: max-content minmax(0, 1fr); }
+  .form > label, .form > .lab { min-height: 0; }
+  .facts-list dd { margin-bottom: 8px; }
+}
+@media (max-width: 380px) {
+  /* three options no longer fit one row: one under the other, not two and one */
+  .choices-row { flex-direction: column; gap: 0; }
+}
+@media (max-height: 480px) {
+  /* A short window: the heading and Close scroll away with the pane, and
+     only the tabs stay; the dialog is what scrolls. */
+  #settings { overflow-y: auto; overscroll-behavior: contain; scroll-padding: calc(var(--tabs) + 10px) 0 14px; }
+  .dlg { display: block; height: auto; }
+  .dlg-top { position: sticky; top: -68px; z-index: 4; }
+  .dlg-body { overflow: visible; }
+  .list-top { position: static; }
 }
 
 /* the "i" and its bubble: the bubble lies over its part of the dialog, under
    the line its "i" is on (desk.js puts it above when there is no room under) */
 .info { display: inline-flex; }
 /* a 26 px circle in a 44 px target */
-.info > button { width: 44px; height: 44px; margin: -9px; border: 0; padding: 0; border-radius: 50%; background: radial-gradient(circle, var(--panel-2) 0 12px, var(--line-hi) 12px 13px, transparent 13.5px); color: var(--muted); font: 600 13px/1 var(--mono); }
+.info > button { width: 44px; height: 44px; margin: -9px; border: 0; padding: 0; border-radius: 50%; background: radial-gradient(circle, var(--panel-2) 0 12px, var(--line-hi) 12px 13px, transparent 13.5px); color: var(--muted); font: 500 13px/1 var(--mono); }
 .info > button[aria-expanded="true"] { color: var(--cyan); }
 .dlg details.fold { position: relative; }
-.bubble { position: absolute; z-index: 1; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: 12px 14px; background: var(--raised); border: 1px solid var(--line-hi); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
+.bubble { --pad: 12px; --side: 14px; position: absolute; z-index: 3; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: var(--pad) var(--side); background: var(--raised); border: 1px solid var(--line-hi); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
 .dlg legend + .bubble { margin-top: -8px; }
-.dlg h3 + .bubble { margin-top: -4px; }
+.dlg h3 + .bubble { margin-top: 0; }
 .bubble ul { margin: 0; padding-left: 18px; }
 .bubble li + li { margin-top: 6px; }
-/* taller than the room there is (desk.js caps its height then), it scrolls in itself; its foot fades while more is below */
+/* a command in a bubble is no larger than the words around it */
+.bubble .mono { font-size: 13px; }
+/* Taller than the room there is (desk.js caps its height then), it scrolls
+   in itself. While more is below, its last lines fade into its own ground:
+   the ground stays whole, so nothing under the bubble shows through it. */
 .bubble { overflow-y: auto; overscroll-behavior: contain; }
-.bubble.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.bubble.more::after { content: ""; display: block; position: sticky; bottom: calc(-1 * var(--pad)); height: 32px; margin: -32px calc(-1 * var(--side)) calc(-1 * var(--pad)); background: linear-gradient(to bottom, transparent, var(--raised) 80%); pointer-events: none; }
 /* opened with the pointer it grows from its "i"; from the keyboard, and for those who ask for stillness, it is there at once */
 @keyframes bubble-in { from { opacity: 0; transform: scale(0.96); } }
 @media (prefers-reduced-motion: no-preference) {
@@ -570,7 +742,7 @@ label.block { display: block; margin: 14px 0 6px; }
 }
 /* in a narrow window it takes its box's whole width, to be no taller than it must be */
 @media (max-width: 520px) {
-  .bubble { left: 0; right: 0; max-width: none; padding: 10px 12px; }
+  .bubble { --pad: 10px; --side: 12px; left: 0; right: 0; max-width: none; }
   .bubble ul { padding-left: 16px; }
 }
 
@@ -578,20 +750,33 @@ label.block { display: block; margin: 14px 0 6px; }
 @media (max-width: 900px) {
   .app { height: auto; min-height: 100vh; }
   .cols { flex-direction: column; }
-  .side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--line); }
-  .stage { min-height: 360px; }
-  .caption { display: none; }
+  /* one gutter down the page: 16 px */
+  .side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 16px 28px; }
+  .side-foot { display: none; }
+  .top { padding-right: 3px; }
+  .live { padding-right: 16px; }
   /* The first screen is the top bar, the avatar and the chat, as in a wide
-     window: the conversation gives way, so the message field stays in it.
-     --above is the height of what is over the columns (desk.js measures it). */
-  .main { max-height: max(580px, calc(100vh - var(--above, 53px))); }
-  :root[data-avatar="small"] .main { max-height: max(420px, calc(100vh - var(--above, 53px))); }
+     window: the conversation gives way, and in a short window the stage too
+     (down to 160 px), so the message field stays in it. desk.js measures
+     --above, the height of what is over the columns, and --chat-least, what
+     the chat takes with its log at its least. */
+  .stage { min-height: min(360px, max(160px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))); }
+  .main { max-height: max(calc(min(360px, max(160px, calc(100vh - var(--above, 53px) - var(--chat-least, 240px)))) + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
+  :root[data-avatar="small"] .main { max-height: max(calc(190px + var(--chat-least, 240px)), calc(100vh - var(--above, 53px))); }
   /* Needs you is in the same column: an item is answered there, once */
-  .msg .item .choices { display: none; }
+  .msg .item .choices, .msg .item > .said { display: none; }
   .msg .item .to-needs { display: block; }
+}
+@media (max-width: 640px) {
+  /* the bar is one row: the mark and the buttons. What the facts say is on the buttons and in Settings */
+  .facts > span { display: none; }
+  .top.lost .brand { display: none; }
 }
 @media (max-width: 520px) {
   .readouts { display: none; }
+  /* with the microphone the buttons go under the field, which keeps the box's width */
+  .compose.voiced { flex-wrap: wrap; justify-content: flex-end; }
+  .compose.voiced .field { flex: 1 0 100%; }
 }
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on.
@@ -601,20 +786,21 @@ label.block { display: block; margin: 14px 0 6px; }
   .icon:hover { background: var(--raised); color: var(--text); }
   .stage-btn:hover { background: rgba(9, 9, 18, 0.85); color: #E8E9F3; }
   .btn:not(:disabled):not([aria-disabled="true"]):hover { --edge: var(--muted); }
-  .empty-stage .btn:not(:disabled):not([aria-disabled="true"]):hover { background: var(--hover); --edge: var(--cyan); }
+  .empty-stage .btn:not(:disabled):not([aria-disabled="true"]):hover, #newBtn:hover { background: var(--hover); --edge: var(--cyan); }
   .chat-head .switch:hover { color: var(--text); }
   .compose:not(:focus-within):hover, .item .answer input:hover { border-color: var(--muted); }
-  .send:not(:disabled):hover { background: var(--link-hi); }
-  .item .choices button:not(.first):hover, .msg > .choices button:hover { --edge: var(--muted); }
-  .item .choices button.first:hover { filter: brightness(1.08); }
-  .topics button:not([aria-current="true"]):hover { background: var(--hover-soft); }
-  .apps a:hover { border-color: var(--cyan); color: var(--cyan); }
+  .send:not(:disabled):not([aria-disabled="true"]):hover { background: var(--link-hi); }
+  .item .choices button:not(.first):not([aria-disabled="true"]):hover, .msg > .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
+  /* (a filled one: an edge of its own text's colour, which shows on any fill; the brightness is for a web view without color-mix) */
+  .item .choices button.first:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  .topics button:not([aria-current="true"]):hover, .apps a:hover { background: var(--hover); }
   details.fold > summary:hover, details.fold > summary:hover h2 { color: var(--text); }
   /* Settings: its tabs, choices, cards, folds, "i" and fields */
   .tabs [role="tab"]:hover, .info > button:not([aria-expanded="true"]):hover { color: var(--text); }
-  .choice:has(input:not(:checked):not(:disabled)):hover, .dlg details.fold > summary:hover { color: var(--cyan); }
-  .who-choices label:has(input:not(:checked)):hover { border-color: var(--line-hi); }
-  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:hover, .conn-find:hover, .dlg select:hover { border-color: var(--muted); }
+  .dlg details.fold > summary:hover { color: var(--cyan); }
+  /* an option that is not the chosen one answers with its mark's edge, a card with its own: cyan stays the chosen one's */
+  .choice:hover input:not(:checked):not(:disabled), .who-choices label:hover input:not(:checked), .consent:hover input:not(:checked):not(:disabled), .who-choices label:has(input:not(:checked)):hover { border-color: var(--muted); }
+  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */

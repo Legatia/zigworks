@@ -556,7 +556,8 @@ pub const Config = struct {
     pub const Desk = struct {
         /// Telegram gets a quiet echo of what you type on the desk.
         echo: bool = true,
-        /// The avatar: a folder of `avatars/` (`butler` is built in).
+        /// The avatar: a folder of `avatars/` (`butler` is built in), or
+        /// `none`.
         avatar: []const u8 = "butler",
         /// Replies read aloud: off, browser (the system's voice), or a
         /// provider that can speak (`speakApi`).
@@ -1788,7 +1789,7 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.BadIMessage => "[imessage] on = yes or no; owner = your own handles, comma-separated: phone numbers in E.164 like +15550100001, or Apple ID addresses (at least one when it is on, at most 16); members = handles household members write from (none of yours); poll = 1 to 60 seconds, like 2s; db = the path of Messages' database",
         error.BadPhone => "[phone] account = the Twilio account's id (AC and 32 hex digits), or not set (off); from = your Twilio number and owner = your own number, each like +15550100001 with no spaces (both, and not the same, when it is on); url = the public address Twilio dials, like wss://calls.example.com/phone; listen = an IP address of this machine and a port, like 127.0.0.1:8772; language = like en-US or pl-PL; ring_seconds = 10 to 60; max_seconds = 30 to 600; api = http(s)://...; dial_in = on or off (on needs the account's lines); dial_seconds = 30 to 900; try_calls = on or off (on needs the account's lines); try_prefixes = like +1, +48 (one to eight); try_per_day = 1 to 200; try_seconds = 30 to 600; try_alert = one line of up to 200 letters, no < or >; token, dial_key, pin and try_code = stored secrets' names (a-z, 0-9, - and _)",
         error.IMessageNotMac => "[imessage] on works only on macOS: harness reads this Mac's Messages app. Set on = no here",
-        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -); speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default); hold_to_talk = modifiers (control, option, shift, command) and one key (space, or f1 to f19) with + between them, like control+option+space",
+        error.BadDesk => "[desk] avatar = a folder name in avatars/ (a-z, 0-9, -) or none; speak = off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini; speak_model and speak_voice are that provider's (unset: its default); hold_to_talk = modifiers (control, option, shift, command) and one key (space, or f1 to f19) with + between them, like control+option+space",
         else => null,
     };
 }
@@ -2403,7 +2404,7 @@ pub const defaults_ini =
     \\
     \\[desk]                              ; the desk, harness's own window (README: Desk)
     \\echo = on                           ; Telegram gets a quiet echo of what you type on the desk
-    \\avatar = butler                     ; a folder in avatars/
+    \\avatar = butler                     ; a folder in avatars/, or none
     \\speak = off                         ; replies read aloud: off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini
     \\; speak_model = tts-1               ; the provider's speech model; default tts-1 (openai), gemini-3.8-flash-lite-tts (gemini)
     \\; speak_voice = alloy               ; its voice; default alloy (openai), Schedar (gemini)

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,13 +9,14 @@
 <body>
 <h1 class="sr">Log</h1>
 <h2 id="runsTitle">Runs</h2>
-<p class="state bad" id="runsLost" role="status" hidden></p>
-<ul class="list short runs" id="runs"></ul>
+<p class="state" id="runsState" role="status"></p>
+<ul class="list rows runs" id="runs" aria-labelledby="runsTitle"></ul>
+<div class="fold"><button type="button" class="link" id="runsMore" aria-controls="runs" hidden></button></div>
 <div class="row"><h2 id="title">Lines, newest first</h2><button type="button" class="btn" id="back" hidden>All lines</button></div>
-<p class="tools"><input type="search" id="filter" placeholder="Filter: a run, by, kind, tool, decision…" aria-label="Filter the lines"> <button type="button" class="btn" id="verify">Verify the log</button> <span id="verified" role="status"></span></p>
-<p class="state" id="state" role="status">Loading…</p>
-<p class="state bad" id="lost" role="status" hidden></p>
-<ul class="list lines" id="lines"></ul>
+<p class="tools"><input type="search" id="filter" placeholder="Filter" aria-label="Filter the lines"> <button type="button" class="btn" id="verify">Verify the log</button> <span id="verified" role="status"></span></p>
+<div class="count"><p class="state" id="state" role="status"></p><button type="button" class="link" id="fresh" hidden></button></div>
+<ul class="list lines" id="lines" aria-labelledby="title"></ul>
+<p class="lost" id="lost" role="status" hidden></p>
 <script src="app.js"></script>
 </body>
 </html>

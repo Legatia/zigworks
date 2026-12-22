@@ -38,6 +38,8 @@ function node(doc, tag) {
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     append(...kids) { for (const k of kids) { if (k.parentNode) k.remove(); k.parentNode = this; this.children.push(k); } },
     remove() { const p = this.parentNode; if (p) p.children.splice(p.children.indexOf(this), 1); this.parentNode = null; if (doc.activeElement && this.contains(doc.activeElement)) doc.activeElement = null; },
+    insertBefore(k, ref) { if (k.parentNode) k.remove(); k.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(k); else this.children.splice(i, 0, k); },
+    removeAttribute(k) { delete this.attrs[k]; },
     replaceWith(other) { const p = this.parentNode; if (other.parentNode) other.remove(); p.children[p.children.indexOf(this)] = other; other.parentNode = p; this.parentNode = null; },
     contains(other) { for (let x = other; x; x = x.parentNode) if (x === this) return true; return false; },
     get nextElementSibling() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; },
@@ -163,30 +165,91 @@ for (const file of [SHELL, INBOX]) {
   });
 }
 
-// ---- the bar: what it keeps, what an answer does, what it says ----
+// ---- "Needs you" on harness's pages: what it keeps, what an answer does, what it says ----
 
 const approval = (id, extra = {}) => ({ id, kind: 'approval', by: 'owner', status: 'open', title: 'Run it? ' + id, body: 'Run it? ' + id + '\nAll of it.', choices: [{ key: 'once', label: 'Allow once' }, { key: 'deny', label: 'Deny' }], text: 'none', ...extra });
-// the bar with `items`, and its rows' parts
+// the list with `items`, and its boxes' parts
 async function bar(items, answer, fresh = false) {
-  const state = { items };
-  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items }));
+  const state = { items, conversations: [] };
+  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, utc_offset: 60, conversations: state.conversations }));
   await p.settle();
   // past the half second after the first drawing, in which no press is taken (`fresh`: still in it)
   if (!fresh) p.later(600);
   p.state = state;
-  p.rows = () => p.el('bar').children;
-  p.parts = (row) => ({ buttons: row.querySelectorAll('button'), input: row.querySelector('input'), note: row.querySelector('.note'), more: row.querySelector('details'), head: row.querySelector('.head') });
+  p.rows = () => p.el('bar').querySelector('.list').children;
+  p.parts = (row) => ({ buttons: row.querySelector('.choices') ? row.querySelector('.choices').querySelectorAll('button') : [], input: row.querySelector('input'), note: row.querySelector('.note'), text: row.querySelector('.text'), more: row.querySelectorAll('.link').find((x) => !x.classList.contains('away')) || null, away: row.querySelector('.away'), meta: row.querySelector('.meta'), title: row.querySelector('.title') });
+  p.toggle = () => p.el('header').querySelector('.needs');
+  p.off = (b) => b.getAttribute('aria-disabled') === 'true';
   p.poll = async () => { p.tick(); await p.settle(); };
   return p;
 }
 
+await check('shell.js: the list is closed until its control is pressed; the control says how many are open, and Escape closes it', async () => {
+  const p = await bar([approval(11), approval(12, { urgent: true })], () => ({ took: 'taken', said: '' }));
+  const t = p.toggle();
+  eq(p.el('bar').hidden, true, 'closed at first:');
+  eq(t.getAttribute('aria-expanded'), 'false', 'aria-expanded:');
+  eq(t.textContent, 'UrgentNeeds you2', 'the control reads:');
+  eq(t.querySelector('.urg').hidden, false, '"Urgent" in words:');
+  eq(t.getAttribute('aria-label'), 'Needs you: 2 open items, 1 urgent', 'its name:');
+  eq(p.rows().length, 2, 'the boxes are kept while it is closed:');
+  // a new item never opens it
+  p.state.items = [...p.state.items, approval(13)];
+  await p.poll();
+  eq(p.el('bar').hidden, true, 'still closed after a new item:');
+  eq(t.querySelector('.count').textContent, '3', 'the count:');
+  t.click();
+  eq(p.el('bar').hidden, false, 'open after a press:');
+  eq(t.getAttribute('aria-expanded'), 'true', 'aria-expanded:');
+  // just opened: its answers take no press for half a second
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'POSTs right after it opened:');
+  eq(p.el('bar').classList.contains('settling'), true, 'the list shows the hold:');
+  p.parts(p.rows()[0]).buttons[0].focus();
+  (p.listeners.keydown || []).forEach((fn) => fn({ key: 'Escape' }));
+  eq(p.el('bar').hidden, true, 'closed by Escape:');
+  eq(p.document.activeElement === t, true, 'the focus goes back to the control:');
+  // nothing open: the control stays, without a count, and the list says so
+  p.state.items = [];
+  await p.poll();
+  eq(t.querySelector('.count').textContent, '', 'no count:');
+  eq(t.querySelector('.urg').hidden, true, 'no "Urgent":');
+  eq(t.getAttribute('aria-label'), 'Needs you: no open items', 'its name:');
+  eq(p.el('bar').querySelector('.empty').hidden, false, '"Nothing needs you." shows:');
+  eq(p.el('bar').querySelector('.empty').textContent, 'Nothing needs you.', 'the line:');
+});
+
+await check('shell.js: urgent items come first, then the oldest; a new one is put in at its place and the others keep their boxes', async () => {
+  const p = await bar([approval(11), approval(12), approval(9, { urgent: true })], () => ({ took: 'taken', said: '' }));
+  const ids = () => p.rows().map((r) => p.parts(r).title.textContent);
+  eq(ids().join(' | '), 'Run it? 9 | Run it? 11 | Run it? 12', 'order:');
+  const [u, a, b] = p.rows();
+  p.state.items = [approval(11), approval(12), approval(9, { urgent: true }), approval(13, { urgent: true }), approval(10)];
+  await p.poll();
+  eq(ids().join(' | '), 'Run it? 9 | Run it? 13 | Run it? 10 | Run it? 11 | Run it? 12', 'order after two more:');
+  eq(p.rows()[0] === u && p.rows()[3] === a && p.rows()[4] === b, true, 'the boxes that were there are the same elements:');
+  eq(p.parts(p.rows()[1]).meta.textContent, 'Urgent · Approval · started by you', 'an urgent one says so in words:');
+});
+
 await check('shell.js: an item that is as it was keeps its box, with what was typed and opened in it', async () => {
   const p = await bar([approval(11, { text: 'reason' }), approval(12)], () => ({ took: 'taken', said: '' }));
   eq(p.rows().length, 2, 'rows:');
+  p.toggle().click();
   const first = p.rows()[0], parts = p.parts(first);
+  // its text is taller than eight lines: "Show all" is offered, and opens it in place
+  parts.text.scrollHeight = 400;
+  parts.text.clientHeight = 168;
+  p.toggle().click();
+  p.toggle().click();
+  eq(parts.more.hidden, false, '"Show all" shows for a long text:');
+  eq(parts.more.textContent, 'Show all', 'its words:');
+  eq(p.parts(p.rows()[1]).more.hidden, true, 'none for a short text:');
+  parts.more.click();
+  eq(parts.text.classList.contains('all'), true, 'opened:');
+  eq(parts.more.textContent, 'Show less', 'its words when open:');
+  eq(parts.more.getAttribute('aria-expanded'), 'true', 'aria-expanded:');
   parts.input.value = 'wait for the corrected invoice';
   parts.input.focus();
-  parts.more.open = true;
   p.state.items = [...p.state.items, approval(13)];
   await p.poll();
   await p.poll();
@@ -194,33 +257,58 @@ await check('shell.js: an item that is as it was keeps its box, with what was ty
   eq(p.rows()[0] === first, true, 'the first box is the same element:');
   eq(parts.input.value, 'wait for the corrected invoice', 'the field:');
   eq(p.document.activeElement === parts.input, true, 'the focus is still in the field:');
-  eq(parts.more.open, true, '"All of it" still open:');
+  eq(parts.text.classList.contains('all'), true, 'the text still open:');
   // the item itself changes: a new box in its place, with what was in the old one
   p.state.items = [approval(11, { text: 'reason', count: 2 }), approval(12), approval(13)];
   await p.poll();
   const again = p.parts(p.rows()[0]);
   eq(p.rows()[0] === first, false, 'a changed item gets a new box:');
   eq(again.input.value, 'wait for the corrected invoice', 'the new box\'s field:');
-  eq(again.more.open, true, 'the new box\'s "All of it":');
+  eq(again.text.classList.contains('all'), true, 'the new box\'s text is open too:');
+  eq(again.more.textContent, 'Show less', 'and its link says so:');
   eq(p.document.activeElement === again.input, true, 'the focus in the new box\'s field:');
 });
 
-await check('shell.js: an item is headed in words, its field has a label, its first choice is marked', async () => {
-  const p = await bar([approval(11, { text: 'reason', by: 'schedule:month-end' })], () => ({ took: 'taken', said: '' }));
+await check('shell.js: an item says what it is in words, its text once, its field has a label, its first choice is marked', async () => {
+  const p = await bar([approval(11, { text: 'reason', by: 'schedule:month-end', conversation: 'work', draft: 'Dear Mr Nowak,' }), approval(12, { conversation: 'main', body: 'Run it? 12' })], () => ({ took: 'taken', said: '' }));
+  p.state.conversations = [{ name: 'work', title: 'Work' }, { name: 'main', title: 'Main' }];
+  await p.poll();
   const parts = p.parts(p.rows()[0]);
-  eq(parts.head.textContent, 'Approval · started by schedule month-end', 'head:');
+  eq(parts.meta.textContent, 'Approval · started by the schedule “month-end” · in Work', 'what it is:');
+  eq(parts.title.textContent, 'Run it? 11', 'title:');
+  eq(parts.text.querySelector('.body').textContent, 'All of it.', 'the text does not repeat the title:');
+  eq(parts.text.querySelector('.draft').textContent, 'Dear Mr Nowak,', 'the draft is in the box:');
   eq(parts.input.getAttribute('aria-label'), 'Deny, and say why', 'label:');
   eq(parts.buttons[0].className, 'first', 'first choice:');
+  const plain = p.parts(p.rows()[1]);
+  eq(plain.meta.textContent, 'Approval · started by you', 'main is not said:');
+  eq(plain.text, null, 'a body that is the title is not said twice:');
 });
 
-await check('shell.js: an item\'s buttons are off while its answer is on its way; a second press sends nothing', async () => {
+await check('shell.js: a private item is titled by its size, as the Inbox titles it', async () => {
+  const p = await bar([approval(11, { title: { bytes: 412, hmac: 'aa' }, body: { bytes: 412, hmac: 'aa' }, draft: { bytes: 96, hmac: 'bb' } }), approval(12, { title: '', body: '' })], () => ({ took: 'taken', said: '' }));
+  const parts = p.parts(p.rows()[0]);
+  eq(parts.title.textContent, 'Private, 412 bytes', 'title:');
+  eq(parts.text.querySelector('.body'), null, 'its text, the same private words, is not said twice:');
+  eq(parts.text.querySelector('.draft').textContent, 'Private, 96 bytes', 'a private draft is said by its size:');
+  eq(p.parts(p.rows()[1]).title.textContent, 'Approval', 'an item with no title is titled by its kind:');
+});
+
+await check('shell.js: while an answer is on its way the pressed button stays lit and the others go off; a second press sends nothing', async () => {
   const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
+  p.toggle().click();
+  p.later(600);
   const [a, b] = p.rows();
   p.held = true;
+  p.parts(a).buttons[0].focus();
   p.parts(a).buttons[0].click();
   eq(p.posted.length, 1, 'POSTs:');
-  eq(p.parts(a).buttons.every((x) => x.disabled), true, 'the item\'s buttons off:');
-  eq(p.parts(b).buttons.some((x) => x.disabled), false, 'the other item\'s buttons on:');
+  eq(p.parts(a).buttons.every((x) => p.off(x)), true, 'the item\'s buttons off:');
+  eq(p.parts(a).buttons.some((x) => x.disabled), false, 'by aria-disabled, so the focus can stay:');
+  eq(p.document.activeElement === p.parts(a).buttons[0], true, 'the focus stays on the pressed button:');
+  eq(p.parts(a).buttons[0].classList.contains('pressed'), true, 'the pressed one is marked:');
+  eq(p.parts(a).buttons[1].classList.contains('pressed'), false, 'the other is not:');
+  eq(p.parts(b).buttons.some((x) => p.off(x)), false, 'the other item\'s buttons on:');
   p.parts(a).buttons[0].click();
   p.parts(a).buttons[1].click();
   eq(p.posted.length, 1, 'POSTs after two more presses:');
@@ -229,20 +317,33 @@ await check('shell.js: an item\'s buttons are off while its answer is on its way
   await p.poll();
   eq(p.rows().length, 2, 'rows while the answer is out:');
   await p.release();
-  eq(p.parts(a).note.textContent, 'Answered: Allow once.', 'the row says:');
-  eq(p.parts(a).note.hidden, false, 'the line shows:');
-  eq(p.rows()[0] === a, true, 'the answered row is still there:');
-  eq(p.parts(a).buttons.every((x) => x.disabled), true, 'its buttons stay off:');
+  eq(p.parts(a).note.textContent, 'Answered: Allow once.', 'the box says:');
+  eq(p.rows()[0] === a, true, 'the answered box is still there:');
+  eq(p.parts(a).buttons.every((x) => p.off(x)), true, 'its buttons stay off:');
   await p.poll();
   eq(p.rows().length, 2, 'rows while the line is read:');
   await p.elapse();
   eq(p.rows().length, 1, 'rows after its time:');
-  eq(p.rows()[0] === b, true, 'the other row is untouched:');
+  eq(p.rows()[0] === b, true, 'the other box is untouched:');
+  eq(p.document.activeElement === b, true, 'the focus goes to the next item\'s box, not to a button:');
   // just moved up: a press in the half second after is not taken
   p.held = false;
   p.parts(b).buttons[0].click();
-  eq(p.posted.length, 1, 'POSTs after a press on a row that just moved:');
-  eq(p.el('bar').classList.contains('settling'), true, 'the bar shows it:');
+  eq(p.posted.length, 1, 'POSTs after a press on a box that just moved:');
+  eq(p.el('bar').classList.contains('settling'), true, 'the list shows it:');
+});
+
+await check('shell.js: a slow answer says it is on its way, in the line that is always there', async () => {
+  const p = await bar([approval(11)], () => ({ took: 'taken', said: '' }));
+  const parts = p.parts(p.rows()[0]);
+  eq(parts.note.textContent, '', 'the line is there, empty:');
+  eq(parts.note.getAttribute('role'), 'status', 'its role:');
+  p.held = true;
+  parts.buttons[0].click();
+  await p.elapse();
+  eq(parts.note.textContent, 'Sending…', 'after a moment:');
+  await p.release();
+  eq(parts.note.textContent, 'Answered: Allow once.', 'then what came of it:');
 });
 
 await check('shell.js: no press is taken in the half second after an item is first drawn, added or made again', async () => {
@@ -250,16 +351,16 @@ await check('shell.js: no press is taken in the half second after an item is fir
   // the first drawing: held, and not shown (nothing was there to aim at)
   p.parts(p.rows()[0]).buttons[0].click();
   eq(p.posted.length, 0, 'POSTs in the first half second:');
-  eq(p.el('bar').classList.contains('settling'), false, 'the first drawing does not dim the bar:');
+  eq(p.el('bar').classList.contains('settling'), false, 'the first drawing does not dim the list:');
   p.later(600);
-  // a second item comes: held again, and the bar shows it
+  // a second item comes: held again, and the list shows it
   p.state.items = [approval(11), approval(12)];
   await p.poll();
   eq(p.rows().length, 2, 'rows:');
   p.parts(p.rows()[1]).buttons[0].click();
   p.parts(p.rows()[0]).buttons[0].click();
   eq(p.posted.length, 0, 'POSTs right after an item was added:');
-  eq(p.el('bar').classList.contains('settling'), true, 'the bar shows the hold:');
+  eq(p.el('bar').classList.contains('settling'), true, 'the list shows the hold:');
   p.later(600);
   // an item changes and its box is made again: held again
   const was = p.rows()[0];
@@ -273,31 +374,91 @@ await check('shell.js: no press is taken in the half second after an item is fir
   eq(p.posted.length, 1, 'POSTs after the half second:');
 });
 
-await check('shell.js: a refusal\'s sentence stays in the row and the buttons work again', async () => {
+await check('shell.js: a refusal\'s sentence stays in the box, the buttons work again and the focus stays where it was', async () => {
   const p = await bar([approval(11)], () => ({ took: 'failed', said: 'It is still open.' }));
   const row = p.rows()[0], parts = p.parts(row);
+  parts.buttons[1].focus();
   parts.buttons[1].click();
   await p.settle();
-  eq(parts.note.textContent, 'It is still open.', 'the row says:');
+  eq(parts.note.textContent, 'It is still open.', 'the box says:');
   eq(parts.note.className, 'note bad', 'as a refusal:');
-  eq(parts.buttons.some((x) => x.disabled), false, 'buttons on again:');
+  eq(parts.buttons.some((x) => p.off(x)), false, 'buttons on again:');
+  eq(p.document.activeElement === parts.buttons[1], true, 'the focus is still on the pressed button:');
   await p.elapse();
   await p.poll();
-  eq(p.rows()[0] === row, true, 'the row is still there:');
+  eq(p.rows()[0] === row, true, 'the box is still there:');
   eq(parts.note.textContent, 'It is still open.', 'and still says so:');
 });
 
-await check('shell.js: an answer that does not get through is said, and what was typed stays', async () => {
+await check('shell.js: a refusal on an item that is closed stays until it is dismissed; then the focus goes to the next box', async () => {
+  const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+  const [a, b] = p.rows();
+  const answers = p.parts(a).buttons;
+  answers[0].focus();
+  answers[0].click();
+  p.state.items = [approval(12)];
+  await p.settle();
+  eq(p.parts(a).note.textContent, 'That item was answered already.', 'the box says:');
+  eq(a.classList.contains('gone'), true, 'it is marked as closed:');
+  eq(a.querySelector('.choices'), null, 'its answers are put away:');
+  eq(a.querySelector('.ended').textContent, 'That item was answered already.', 'in their place, what harness said:');
+  eq(a.querySelectorAll('.note').length, 1, 'and the way to put it away where the line under them was:');
+  const away = p.parts(a).away;
+  eq(away.textContent, 'Dismiss', 'the way to put it away:');
+  eq(p.document.activeElement === away, true, 'the focus is on it:');
+  // a key still held down does not dismiss it unread
+  away.click();
+  eq(p.rows().length, 2, 'a press in its first half second is not taken:');
+  // it stays, however long, and through every poll
+  await p.elapse();
+  await p.poll();
+  await p.poll();
+  eq(p.rows().length, 2, 'still there after its old six seconds and two polls:');
+  eq(p.rows()[0] === a, true, 'the same box:');
+  // a press already on its way to one of its answers does nothing now
+  answers[1].click();
+  eq(p.posted.length, 1, 'no second POST for a closed item:');
+  p.later(600);
+  away.click();
+  eq(p.rows().length, 1, 'gone after Dismiss:');
+  eq(p.rows()[0] === b, true, 'the other box is untouched:');
+  eq(p.document.activeElement === b, true, 'the focus goes to the next item\'s box:');
+  // the last one put away: the focus goes to the list, which says nothing is left
+  p.answer = (url, opts) => (opts.method === 'POST' ? { took: 'unknown', said: 'There is no such item.' } : { items: [] });
+  p.later(600);
+  p.parts(b).buttons[0].focus();
+  p.parts(b).buttons[0].click();
+  await p.settle();
+  p.later(600);
+  p.parts(b).away.click();
+  eq(p.rows().length, 0, 'no boxes left:');
+  eq(p.document.activeElement === p.el('bar'), true, 'the focus is on the list:');
+  eq(p.el('bar').querySelector('.empty').hidden, false, 'which says nothing needs you:');
+});
+
+await check("shell.js: an answer harness refuses with an error says harness's own sentence", async () => {
+  const p = await bar([approval(11)], () => ({ status: 500, body: { error: 'The disk is full' } }));
+  const parts = p.parts(p.rows()[0]);
+  parts.buttons[0].click();
+  await p.settle();
+  eq(parts.note.textContent, 'Not answered: The disk is full.', 'the box says:');
+});
+
+await check('shell.js: an answer that does not get through is said, what was typed stays and so does the focus', async () => {
   const p = await bar([approval(11, { text: 'answer', choices: [] })], () => { throw new Error('gone'); });
   const parts = p.parts(p.rows()[0]);
   parts.input.value = 'the blue one';
+  parts.input.focus();
   parts.input.fire('keydown', { key: 'Enter' });
   eq(p.posted.length, 1, 'Enter sends:');
   eq(p.posted[0].text, 'the blue one', 'its text:');
+  eq(parts.input.readOnly, true, 'the field is read-only meanwhile:');
+  eq(parts.input.disabled, false, 'not disabled: the focus stays in it:');
   await p.settle();
-  eq(parts.note.textContent, "The answer didn't reach harness.", 'the row says:');
+  eq(parts.note.textContent, "The answer didn't reach harness.", 'the box says:');
   eq(parts.input.value, 'the blue one', 'the field keeps:');
-  eq(parts.input.disabled, false, 'the field is on again:');
+  eq(parts.input.readOnly, false, 'the field is on again:');
+  eq(p.document.activeElement === parts.input, true, 'the focus is still in the field:');
   // nothing typed: nothing sent, the focus in the field
   parts.input.value = '  ';
   parts.buttons[0].click();
@@ -305,11 +466,11 @@ await check('shell.js: an answer that does not get through is said, and what was
   eq(p.document.activeElement === parts.input, true, 'the focus goes to the field:');
 });
 
-await check('shell.js: a read that fails leaves the items; from the second in a row the header says so, until harness answers', async () => {
+await check('shell.js: a read that fails leaves the items; from the second in a row the page says so, and takes no answer, until harness answers', async () => {
   let mode = 'ok';
   const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
   const read = p.answer;
-  p.answer = (url, opts) => { if (mode === 'down') throw new Error('gone'); if (mode === 'error') return { status: 500, body: { error: 'OutOfMemory' } }; return read(url, opts); };
+  p.answer = (url, opts) => { if (mode === 'down') throw new Error('gone'); if (mode === 'error') return { status: 500, body: { error: 'OutOfMemory' } }; if (mode === 'old') return { status: 404, body: 'This link is from an earlier start of harness. Ask for the app again.' }; return read(url, opts); };
   const lost = () => p.el('header').querySelector('.lost');
   mode = 'down';
   await p.poll();
@@ -317,37 +478,59 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   eq(lost(), null, 'nothing said after one miss:');
   await p.poll();
   eq(p.rows().length, 2, 'rows after two misses:');
-  eq(lost().textContent, "harness isn't answering.", 'the header says:');
+  eq(lost().textContent, "harness isn't answering. Trying again…", 'the page says:');
+  eq(lost().getAttribute('role'), 'status', 'as a status:');
+  eq(p.el('bar').classList.contains('off'), true, 'the answers are shown as off:');
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'a press while harness isn\'t answering sends nothing:');
   mode = 'error';
   await p.poll();
   eq(p.rows().length, 2, 'rows after an error:');
-  eq(lost().textContent, 'OutOfMemory', 'in harness\'s words:');
+  eq(lost().textContent, 'OutOfMemory. Trying again…', 'in harness\'s words, as a sentence:');
   mode = 'ok';
   await p.poll();
   eq(lost().hidden, true, 'gone when harness answers:');
+  eq(p.el('bar').classList.contains('off'), false, 'the answers are on again:');
   eq(p.rows().length, 2, 'rows:');
+  // harness started again: this page's link is an old one, and asking again would not help
+  mode = 'old';
+  await p.poll();
+  eq(lost().textContent, 'This link is from an earlier start of harness. Ask for the app again.', 'an old start\'s page says so at once, without "Trying again":');
 });
 
 // ---- the Inbox app: drawn again only when the list changed ----
 
-const item = (id, status, extra = {}) => ({ id, kind: 'approval', by: 'schedule:bills', status, conversation: 'main', created: '2026-12-20T19:34:28Z', title: 'Pay it? ' + id, body: 'Pay it? ' + id + '\nAll of it.', choices: [{ key: 'allow', label: 'Pay' }, { key: 'deny', label: 'Not yet' }], answer: null, count: 1, ...extra });
-async function inbox(items) {
-  const state = { items, down: false };
-  const p = page(INBOX, false, () => { if (state.down) throw new Error('gone'); return { items: state.items }; });
+// (the apps join a line's facts with " ·" and a no-break space: the dot stays with what follows)
+const plain = (s) => String(s).replace(/\u00a0/g, ' ');
+const item = (id, status, extra = {}) => ({ id, kind: 'approval', by: 'schedule:bills', status, conversation: 'main', created: '2026-12-20T19:34:28Z', title: 'Pay it? ' + id, body: 'Pay it? ' + id + '\nThe invoice is 184.20 PLN.', choices: [{ key: 'allow', label: 'Pay' }, { key: 'deny', label: 'Not yet' }], answer: null, count: 1, ...extra });
+async function inbox(items, more = {}) {
+  const state = { items, down: false, error: '', ...more };
+  const p = page(INBOX, false, () => {
+    if (state.down) throw new Error('gone');
+    if (state.failing) return { status: 500, body: { error: 'OutOfMemory' } };
+    if (state.error) return { status: 403, body: { error: state.error } };
+    return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset }), ...(state.conversations ? { conversations: state.conversations } : {}) };
+  });
   await p.settle();
   p.state = state;
   p.poll = async () => { p.tick(); await p.settle(); };
   return p;
 }
 
-await check('inbox/app.js: the list is drawn again only when harness\'s answer differs, and an opened "All of it" stays open', async () => {
+await check('inbox/app.js: the list is drawn again only when harness\'s answer differs, and a text opened with "Show all" stays open, with the focus', async () => {
   const p = await inbox([item(11, 'open'), item(12, 'open')]);
   const list = p.el('open').children[0];
   eq(p.el('open').children.length, 1, 'one list of open items:');
   eq(list.children.length, 2, 'rows:');
   eq(p.el('state').textContent, '2 open items', 'the count:');
-  const more = list.querySelector('details');
-  more.open = true;
+  // the text without the title's own line; "Show all" in the desk's words
+  eq(list.querySelector('pre').textContent, 'The invoice is 184.20 PLN.', 'the text says the title once:');
+  const more = list.querySelector('.more');
+  eq(more.textContent, 'Show all', 'the link:');
+  eq(more.getAttribute('aria-expanded'), 'false', 'folded:');
+  more.click();
+  more.focus();
+  eq(more.textContent, 'Show less', 'opened:');
   await p.poll();
   await p.poll();
   eq(p.el('open').children[0] === list, true, 'the same list after two reloads:');
@@ -355,38 +538,364 @@ await check('inbox/app.js: the list is drawn again only when harness\'s answer d
   await p.poll();
   eq(p.el('open').children[0] === list, false, 'a new list when an item arrived:');
   eq(p.el('open').children[0].children.length, 3, 'rows:');
-  eq(p.el('open').children[0].querySelector('details').open, true, 'the opened one is still open:');
+  const again = p.el('open').children[0].querySelector('.more');
+  eq(again.getAttribute('aria-expanded'), 'true', 'the opened one is still open:');
+  eq(again.textContent, 'Show less', 'and says so:');
+  eq(p.document.activeElement === again, true, 'the focus is on it again:');
+  // nothing waits: a sentence, with its stop
+  p.state.items = [];
+  await p.poll();
+  eq(p.el('state').textContent, 'No open items.', 'none:');
 });
 
-await check('inbox/app.js: closed items say how they ended in words, under a heading that shows only when there are some', async () => {
+await check('inbox/app.js: an item is told in words: urgent, its starter, its conversation by title, harness\'s time, where it is answered', async () => {
+  const now = new Date();
+  // (harness lists the oldest first; the urgent one is put first here, as under Needs you)
+  const p = await inbox([item(10, 'open', { title: { bytes: 412 }, body: { bytes: 900 } }), item(11, 'open', { urgent: true, conversation: 'house-search', created: now.toISOString() })], { offset: 120, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] });
+  const rows = p.el('open').children[0].children;
+  // today's time is the clock alone, in harness's zone (two hours east of UTC here)
+  const there = new Date(now.getTime() + 120 * 60000);
+  const clock = String(there.getUTCHours()).padStart(2, '0') + ':' + String(there.getUTCMinutes()).padStart(2, '0');
+  eq(plain(rows[0].querySelector('.meta').textContent), 'Urgent · Approval · started by the schedule “bills” · in House search · ' + clock, 'the urgent item\'s line:');
+  eq(rows[0].className, 'urgent', 'and its row is marked:');
+  // another day: with the day; main's conversation is not said; a private text by its size
+  eq(plain(rows[1].querySelector('.meta').textContent), 'Approval · started by the schedule “bills” · 20 Dec 21:34', 'the other item\'s line:');
+  eq(rows[1].querySelector('.title').textContent, 'Private, 412 bytes', 'a private title:');
+  eq(rows[1].querySelector('pre'), null, 'a private text is not drawn:');
+  for (const row of rows) eq(row.children[row.children.length - 1].textContent, 'Answer it under Needs you, above.', 'where it is answered:');
+});
+
+await check('inbox/app.js: closed items say how they ended in words, in a fixed order of groups, under a heading that shows only when there are some', async () => {
   const p = await inbox([item(11, 'open')]);
   eq(p.el('closedTitle').hidden, true, 'no heading over nothing:');
-  p.state.items = [item(9, 'answered', { answer: { key: 'deny', text: 'wait for the invoice', at: '2026-12-21T06:24:28Z', via: 'terminal' } }), item(10, 'void'), item(11, 'open')];
+  p.state.items = [
+    item(6, 'answered', { kind: 'question', choices: [], answer: { key: null, text: 'Family', at: '2026-12-21T06:20:00Z', via: 'telegram' } }),
+    item(7, 'answered', { answer: { key: 'deny', text: 'wait for the invoice', at: '2026-12-21T06:24:28Z', via: 'terminal' } }),
+    item(8, 'answered', { answer: { key: 'allow', text: { bytes: 64 }, at: '2026-12-21T06:25:28Z', via: 'bar' } }),
+    item(9, 'expired', { expires: '2026-12-21T07:00:00Z', answer: { key: null, text: null, at: '2026-12-21T07:00:00Z', via: 'harness' } }),
+    item(10, 'void', { answer: { key: null, text: 'harness restarted', at: '2026-12-21T08:00:00Z', via: 'harness' } }),
+    item(11, 'open'),
+  ];
+  p.state.offset = 0;
   await p.poll();
   eq(p.el('closedTitle').hidden, false, 'the heading shows:');
-  const text = p.el('closed').textContent;
-  for (const want of ['Cancelled (1)', 'Answered (1)', 'Answered: Not yet ("wait for the invoice")', 'in the terminal', 'started by schedule bills']) if (!text.includes(want)) throw new Error('the closed items lack ' + JSON.stringify(want) + ' in ' + JSON.stringify(text));
-  for (const raw of ['[9]', '2026-12-2', 'schedule:bills', 'via terminal', 'void']) if (text.includes(raw)) throw new Error('the closed items show the raw ' + JSON.stringify(raw) + ' in ' + JSON.stringify(text));
+  eq(p.el('closed').querySelectorAll('h3').map((h) => h.textContent).join(', '), 'Answered (3), Expired (1), Cancelled (1)', 'the groups, in their order:');
+  const text = plain(p.el('closed').textContent);
+  for (const want of ['Answered: “Family” · 21 Dec 06:20 · in Telegram', 'Answered: Not yet (“wait for the invoice”) · 21 Dec 06:24 · in the terminal', 'Answered: Pay · Private, 64 bytes · 21 Dec 06:25 · under Needs you', 'Expired · 21 Dec 07:00', 'Cancelled: harness restarted · 21 Dec 08:00', 'started by the schedule “bills”']) if (!text.includes(want)) throw new Error('the closed items lack ' + JSON.stringify(want) + ' in ' + JSON.stringify(text));
+  for (const raw of ['[9]', '2026-12-2', 'schedule:bills', 'via terminal', 'void', 'in main', 'in the bar', 'by harness', '"wait', 'Answer it under']) if (text.includes(raw)) throw new Error('the closed items show ' + JSON.stringify(raw) + ' in ' + JSON.stringify(text));
 });
 
-await check('inbox/app.js: a read that fails keeps the list and says so from the second miss; the line goes when harness answers', async () => {
+await check('inbox/app.js: harness gone is the header\'s to say; an answer that says no is said here from the second in a row, and goes when harness answers', async () => {
   const p = await inbox([item(11, 'open')]);
   const list = p.el('open').children[0];
+  // gone: the header of harness's page says it; this page keeps what it read and adds nothing
   p.state.down = true;
   await p.poll();
-  eq(p.el('lost').hidden, true, 'nothing said after one miss:');
+  await p.poll();
+  await p.poll();
+  eq(p.el('lost').hidden, true, 'nothing said here while harness is gone:');
+  eq(p.el('open').children[0] === list, true, 'the list stays:');
+  // harness answers that this app may not read it
+  p.state.down = false;
+  p.state.error = 'refused by the gate: deny app_read * inbox';
+  await p.poll();
+  eq(p.el('lost').hidden, true, 'nothing said after one refusal:');
   await p.poll();
   eq(p.el('lost').hidden, false, 'said after two:');
-  eq(p.el('lost').textContent, "harness isn't answering.", 'the line:');
+  eq(p.el('lost').textContent, "The Inbox couldn't be read. Refused by the gate: deny app_read * inbox. Trying again…", 'the line, one colon and its stop:');
+  eq(p.document.body.classList.contains('lost'), true, 'the page makes room at its foot:');
   eq(p.el('open').children[0] === list, true, 'the list stays:');
-  p.state.down = false;
+  p.state.error = '';
   await p.poll();
   eq(p.el('lost').hidden, true, 'gone when harness answers:');
-  // a first read that fails is said at once, and "Loading…" goes
-  const q = page(INBOX, false, () => { throw new Error('gone'); });
+  eq(p.document.body.classList.contains('lost'), false, 'and its room:');
+  // harness could not answer (a 5xx): the header reads the same list and says so; nothing is said twice here
+  p.state.failing = true;
+  await p.poll();
+  await p.poll();
+  await p.poll();
+  eq(p.el('lost').hidden, true, 'nothing said here while harness answers with an error:');
+  eq(p.el('open').children[0] === list, true, 'the list stays:');
+  p.state.failing = false;
+  await p.poll();
+  // a first read that is refused is said at once, in the count's own line (nothing is there to lie over)
+  let refuse = true;
+  const q = page(INBOX, false, () => (refuse ? { status: 403, body: { error: 'not listed in reads' } } : { items: [item(11, 'open')] }));
   await q.settle();
-  eq(q.el('lost').textContent, "harness isn't answering.", 'a first read that fails:');
-  eq(q.el('state').textContent, '', 'no "Loading…" left:');
+  eq(q.el('state').textContent, "The Inbox couldn't be read: not listed in reads. Trying again…", 'a first read that is refused:');
+  eq(q.el('state').className, 'state bad', 'as a failure:');
+  eq(q.el('lost').textContent, '', 'and not twice:');
+  refuse = false;
+  q.tick();
+  await q.settle();
+  eq(q.el('state').textContent + ' | ' + q.el('state').className, '1 open item | state', 'then the count, when harness answers:');
+  // a first read that harness could not answer: nothing here either
+  const o = page(INBOX, false, () => ({ status: 500, body: { error: 'OutOfMemory' } }));
+  await o.settle();
+  eq(o.el('lost').textContent + '|' + o.el('state').textContent, '|', 'a first read answered with an error:');
+  // a first read with harness gone: nothing here but, after the desk's 300 ms, "Loading…"
+  const g = page(INBOX, false, () => { throw new Error('gone'); });
+  await g.settle();
+  eq(g.el('lost').textContent, '', 'a first read with harness gone:');
+  eq(g.el('state').textContent, '', 'nothing in the first 300 ms:');
+  await g.elapse();
+  eq(g.el('state').textContent, 'Loading…', 'then:');
+});
+
+// ---- the Files app: what a path's answer is drawn as ----
+
+const FILES = '../src/apps/files/app.js', LOG = '../src/apps/log/app.js';
+async function files(tree) {
+  const p = page(FILES, false, (url) => {
+    const path = decodeURIComponent(String(url).split('path=')[1] || '');
+    const e = tree[path];
+    if (!e) return { status: 404, body: { error: 'no such file or folder' } };
+    if (e.gone) throw new Error('gone');
+    if (e.error) return { status: 403, body: { error: e.error } };
+    return { path, ...e };
+  });
+  await p.settle();
+  p.rows = () => p.el('entries').children.map((li) => li.children[0]);
+  p.trail = () => p.el('crumbs').children.map((pair) => pair.textContent).join(' ');
+  p.last = () => { const pairs = p.el('crumbs').children; const pair = pairs[pairs.length - 1]; return pair.children[pair.children.length - 1]; };
+  p.open = async (name) => { p.rows().find((b) => b.getAttribute('data-name') === name).click(); await p.settle(); };
+  return p;
+}
+const folder = (...entries) => ({ kind: 'folder', entries: entries.map(([name, size]) => ({ name, kind: size == null ? 'folder' : 'file', size: size || 0 })) });
+
+await check('files/app.js: a folder is rows that open, each with what it is; sizes have one decimal and never ".0"; the trail leads back', async () => {
+  const p = await files({
+    '': folder(['reports'], ['notes.md', 4812], ['data.bin', 20480], ['big.tar', 3565158], ['one.md', 1048576], ['todo.txt', 0], ['small', 812]),
+    reports: folder(['boiler']),
+    'reports/boiler': { kind: 'folder', more: true, entries: [{ name: 'a.md', kind: 'file', size: 1 }, { name: 'b.md', kind: 'file', size: 2 }] },
+  });
+  eq(p.rows().map((b) => b.tagName + ' ' + b.children.map((c) => c.textContent).join(' | ')).join('; '), 'BUTTON reports | Folder; BUTTON notes.md | 4.7 KB; BUTTON data.bin | 20 KB; BUTTON big.tar | 3.4 MB; BUTTON one.md | 1 MB; BUTTON todo.txt | 0 B; BUTTON small | 812 B', 'the rows:');
+  eq(plain(p.el('state').textContent), '1 folder · 6 files', 'the count:');
+  eq(p.trail(), 'Workspace', 'the trail at the top:');
+  eq(p.last().tagName + ' ' + p.last().getAttribute('aria-current'), 'SPAN page', 'where this is, is no button:');
+  await p.open('reports');
+  await p.open('boiler');
+  eq(p.fetched[p.fetched.length - 1], 'api/files?path=reports%2Fboiler', 'asked for:');
+  eq(p.trail(), 'Workspace /reports /boiler', 'the trail, each "/" with the part after it:');
+  // a folder with more than an answer carries says so
+  eq(plain(p.el('state').textContent), '2 files · not all are listed (the folder has more than 2)', 'a folder cut short:');
+  // up the trail
+  p.el('crumbs').children[1].querySelector('button').click();
+  await p.settle();
+  eq(p.trail(), 'Workspace /reports', 'after a press on "reports":');
+  eq(p.rows().length, 1, 'its rows:');
+});
+
+await check('files/app.js: a file, an empty one, and what is not shown, each said in one sentence with its stop', async () => {
+  const p = await files({
+    '': folder(['empty'], ['secret'], ['a.txt', 4], ['none.txt', 0], ['big.tar', 3565158], ['data.bin', 20480], ['lost.txt', 9], ['gone.txt', 9]),
+    empty: folder(),
+    secret: { error: "refused by the gate: an app's reads are not asked; a rule can allow this path" },
+    'a.txt': { kind: 'file', size: 4, text: 'a\nb\n' },
+    'none.txt': { kind: 'file', size: 0, text: '' },
+    'big.tar': { kind: 'big', size: 3565158 },
+    'data.bin': { kind: 'binary', size: 20480 },
+    'gone.txt': { gone: true },
+  });
+  const back = async () => { p.el('crumbs').children[0].querySelector('button').click(); await p.settle(); };
+  await p.open('empty');
+  eq(p.el('state').textContent, 'This folder is empty.', 'an empty folder:');
+  await back();
+  await p.open('a.txt');
+  eq(plain(p.el('state').textContent), '4 B · 2 lines', 'a file (its last line\'s own end starts no third line):');
+  eq(p.el('text').children.map((row) => row.children.map((c) => c.textContent).join(':')).join(' '), '1:a 2:b', 'its lines:');
+  await back();
+  await p.open('none.txt');
+  eq(p.el('state').textContent, 'This file is empty.', 'an empty file:');
+  eq(p.el('text').hidden, true, 'with no lone line number:');
+  await back();
+  await p.open('big.tar');
+  eq(p.el('state').textContent, 'Not shown here: over 1 MB (3.4 MB).', 'over 1 MB:');
+  eq(p.el('note').hidden + ' ' + p.el('note').textContent, 'false In the workspace folder: big.tar', 'with where it lies:');
+  await back();
+  eq(p.el('note').hidden, true, 'the note goes with it:');
+  await p.open('data.bin');
+  eq(p.el('state').textContent, 'Not shown here: not text (20 KB).', 'not text:');
+  await back();
+  // refused: harness's words have a colon of their own, so they follow as a sentence
+  await p.open('secret');
+  eq(p.el('state').textContent, "Not shown. Refused by the gate: an app's reads are not asked; a rule can allow this path.", 'refused:');
+  eq(p.el('state').className, 'state bad', 'as a failure:');
+  eq(p.rows().length, 0, 'no rows of the folder before under it:');
+  eq(p.last().tagName + ' ' + p.last().textContent, 'BUTTON secret', 'the last part asks once more:');
+  await back();
+  await p.open('lost.txt');
+  eq(p.el('state').textContent, 'Not shown: no such file or folder.', 'not there:');
+  await back();
+  await p.open('gone.txt');
+  eq(p.el('state').textContent, "Not shown: harness isn't answering.", 'harness gone:');
+});
+
+// ---- the Log app: what the filter looks at, and what waits ----
+
+const L = (seq, o) => ({ seq, time: '2026-12-20T19:34:' + String(seq % 60).padStart(2, '0') + 'Z', ...o });
+async function log(more = {}) {
+  const st = {
+    down: false, error: '', verify: { ok: true, lines: 9, broken_at: 0 },
+    runs: [
+      { rid: 19, time: '2026-12-20T19:34:19Z', label: 'Compare the quotes', by: 'trigger:mail', conversation: 'house-search', parent: null, steps: null, end: '' },
+      { rid: 1, time: '2026-12-20T19:34:01Z', label: '(private, 412 bytes)', by: 'owner', conversation: 'main', parent: null, steps: 2, end: 'answered' },
+    ],
+    lines: [
+      L(1, { kind: 'turn', rid: 1, run: 'chat', by: 'owner', conversation: 'main', agent: 'main', text: 'hello' }),
+      L(2, { kind: 'gate', rid: 1, run: 'chat', by: 'owner', tool: 'shell', decision: 'deny', why: 'never allowed', arg: 'rm -rf /' }),
+      L(3, { kind: 'send', rid: 1, run: 'chat', by: 'owner', text: { bytes: 412 } }),
+      L(4, { kind: 'turn', rid: 1, run: 'chat', answer: 'Done.', steps: 2 }),
+      L(5, { kind: 'config', event: 'desk setting', name: 'theme', arg: 'dark' }),
+      L(19, { kind: 'turn', rid: 19, run: 'task quotes', by: 'trigger:mail', conversation: 'house-search', agent: 'main', text: 'compare them' }),
+      L(20, { kind: 'tool', rid: 19, run: 'task quotes', by: 'trigger:mail', tool: 'read_file', arg: 'quotes/a.md', output: 'x'.repeat(700), is_error: false }),
+    ],
+    ...more,
+  };
+  const p = page(LOG, false, (url) => {
+    if (st.down) throw new Error('gone');
+    if (st.error) return { status: 500, body: { error: st.error } };
+    if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
+    if (url.startsWith('api/log/verify')) return st.verify;
+    if (url.startsWith('api/log/session/')) {
+      const rid = Number(url.split('/').pop());
+      const lines = st.lines.filter((l) => l.rid === rid);
+      return lines.length ? { lines, last: lines[lines.length - 1].seq, utc_offset: 0 } : { status: 404, body: { error: 'no such run in the log' } };
+    }
+    const after = Number(/after=(\d+)/.exec(url)[1]);
+    const lines = st.lines.filter((l) => l.seq > after);
+    return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0 };
+  });
+  await p.settle();
+  p.st = st;
+  p.rows = () => p.el('lines').children;
+  p.type = (v) => { p.el('filter').value = v; p.el('filter').fire('input'); };
+  p.count = () => plain(p.el('state').textContent);
+  p.runs = () => p.el('runs').querySelectorAll('button');
+  // the page asks again (its wait for a new line is over)
+  p.next = () => p.elapse();
+  return p;
+}
+
+await check('log/app.js: the filter looks at what a row says, a run\'s number finds that run alone, and the count says what matched', async () => {
+  const p = await log();
+  eq(p.rows().length, 7, 'rows:');
+  eq(p.count(), '7 lines', 'the count:');
+  eq(plain(p.rows()[6].textContent), 'hello20 Dec 19:34:01 · Turn · Run 1 · chat · started by you', 'a row: what happened, then when, its kind, its run and who started it:');
+  eq(plain(p.rows()[4].children[0].textContent), 'Private, 412 bytes', 'a private text by its size:');
+  eq(p.rows()[5].className, 'bad', 'a denied call is marked:');
+  // a long text folds behind "Show all": never cut without a sign
+  const long = p.rows()[0];
+  eq(long.children[0].textContent.length > 700, true, 'the whole text is in the row:');
+  eq(long.querySelector('.more').textContent, 'Show all', 'folded:');
+  eq(long.children.map((c) => c.className).join(' | '), 'what clamp | link more | meta', 'the link under the text:');
+  long.querySelector('.more').click();
+  eq(long.children[0].className + ' ' + long.querySelector('.more').textContent, 'what Show less', 'opened:');
+  for (const [typed, rows, count] of [['started by you', 3, '3 of 7 lines'], ['private', 1, '1 of 7 lines'], ['kind', 0, 'No line matches.'], ['false', 0, 'No line matches.'], ['run 1', 4, '4 of 7 lines'], ['RUN 19 read_file', 1, '1 of 7 lines'], ['the trigger “mail”', 2, '2 of 7 lines'], ['20 dec', 7, '7 of 7 lines'], ['', 7, '7 lines']]) {
+    p.type(typed);
+    eq(p.rows().length, rows, JSON.stringify(typed) + ' rows:');
+    eq(p.count(), count, JSON.stringify(typed) + ' count:');
+  }
+  // the runs: the label (a private one by its size), then its facts; main's conversation is not said
+  eq(p.el('runsTitle').textContent, 'Runs (2)', 'the runs\' heading:');
+  eq(p.runs().map((b) => b.children.map((c) => plain(c.textContent)).join(' | ')).join('; '), 'Compare the quotes | Run 19 · 20 Dec 19:34 · started by the trigger “mail” · in House search; Private, 412 bytes | Run 1 · 20 Dec 19:34 · started by you · 2 steps · Answered', 'the runs:');
+  eq(p.runs().map((b) => b.tabIndex).join(','), '0,-1', 'one stop for the Tab key:');
+});
+
+await check('log/app.js: a line written after the page was drawn waits behind "N new lines"; an opened run follows its own', async () => {
+  const p = await log();
+  const first = p.rows()[0];
+  eq(p.el('fresh').hidden, true, 'nothing waits at first:');
+  p.st.lines.push(L(21, { kind: 'tool', rid: 1, run: 'chat', tool: 'send_mail', output: 'sent' }));
+  await p.next();
+  eq(p.rows().length, 7, 'the rows are as they were:');
+  eq(p.rows()[0] === first, true, 'the first row is the same element:');
+  eq(p.el('fresh').hidden + ' ' + p.el('fresh').textContent, 'false 1 new line', 'the button:');
+  p.st.lines.push(L(22, { kind: 'tool', rid: 1, run: 'chat', tool: 'read_file' }));
+  await p.next();
+  eq(p.el('fresh').textContent, '2 new lines', 'and counts:');
+  p.el('fresh').click();
+  eq(p.rows().length, 9, 'taken:');
+  eq(p.el('fresh').hidden, true, 'the button goes:');
+  eq(p.document.activeElement === p.el('lines'), true, 'the focus goes to the list:');
+  eq(p.count(), '9 lines', 'the count:');
+  // a run opened: marked in the list, and its new lines (a helper's too) wait for it; another run's do not
+  p.runs()[0].click();
+  await p.settle();
+  eq(p.el('title').textContent, 'Run 19: Compare the quotes', 'the heading:');
+  eq(p.el('back').hidden, false, '"All lines" shows:');
+  eq(p.runs().map((b) => b.getAttribute('aria-current')).join(','), 'true,false', 'the open run is marked:');
+  eq(p.rows().length, 2, 'its lines:');
+  p.st.lines.push(L(23, { kind: 'tool', rid: 19, run: 'task quotes', tool: 'web_fetch' }), L(24, { kind: 'tool', rid: 1, run: 'chat', tool: 'shell' }), L(25, { kind: 'turn', rid: 25, parent: 19, run: 'task quotes/h1', by: 'trigger:mail', text: 'look it up' }));
+  await p.next();
+  eq(p.rows().length, 2, 'the rows are as they were:');
+  eq(p.el('fresh').textContent, '2 new lines', 'its own two wait:');
+  p.el('fresh').click();
+  eq(p.rows().length, 4, 'taken:');
+  eq(p.count(), '4 lines', 'the run\'s count:');
+  // "All lines": everything written meanwhile is there, the focus on the run that was open
+  p.el('back').click();
+  eq(p.rows().length, 12, 'all lines:');
+  eq(p.el('title').textContent, 'Lines, newest first', 'the heading:');
+  eq(p.document.activeElement === p.runs()[0], true, 'the focus on the run that was open:');
+  eq(p.runs().map((b) => b.getAttribute('aria-current')).join(','), 'false,false', 'no run is marked:');
+  // a run that can't be read: what is shown stays, and the line says which
+  p.st.runs = [...p.st.runs, { rid: 77, time: '2026-12-20T19:35:00Z', label: 'gone run', by: 'owner', conversation: 'main', parent: null, steps: null, end: '' }];
+  p.st.lines.push(L(26, { kind: 'config', event: 'reload' }));
+  await p.next();
+  p.el('fresh').click();
+  await p.settle();
+  p.runs()[2].click();
+  await p.settle();
+  eq(p.el('lost').textContent, "Run 77 wasn't opened: no such run in the log.", 'a run that is not there:');
+  eq(p.rows().length, 13, 'the lines stay:');
+});
+
+await check('log/app.js: the check says when it was made and what it found; harness gone is the header\'s to say', async () => {
+  const p = await log();
+  p.el('verify').click();
+  eq(p.el('verified').textContent, 'Checking…', 'while it checks:');
+  eq(p.el('verify').getAttribute('aria-disabled'), 'true', 'the button is off, and keeps the focus:');
+  p.el('verify').click();
+  eq(p.fetched.filter((u) => u.includes('verify')).length, 1, 'a second press asks nothing:');
+  await p.settle();
+  eq(/^Checked at \d\d:\d\d: all 9 lines are as harness wrote them\.$/.test(p.el('verified').textContent), true, 'intact: ' + p.el('verified').textContent);
+  eq(p.el('verify').getAttribute('aria-disabled'), 'false', 'on again:');
+  p.st.verify = { ok: false, lines: 9, broken_at: 17 };
+  p.el('verify').click();
+  await p.settle();
+  eq(/^Checked at \d\d:\d\d: line 17, or one before it, was changed, removed or reordered\.$/.test(p.el('verified').textContent), true, 'broken: ' + p.el('verified').textContent);
+  eq(p.el('verified').className, 'bad', 'as a failure:');
+  // harness gone: the check says it was not made; the lines stay and this page adds nothing
+  p.st.down = true;
+  p.el('verify').click();
+  await p.settle();
+  eq(p.el('verified').textContent, "Not checked: harness isn't answering.", 'not checked:');
+  await p.next();
+  await p.next();
+  eq(p.el('lost').hidden, true, 'nothing said here while harness is gone:');
+  eq(p.rows().length, 7, 'the lines stay:');
+  // back: the check's line is no longer true and goes
+  p.st.down = false;
+  await p.next();
+  eq(p.el('verified').textContent, '', 'gone when harness answers:');
+  // an answer that says no: said here from the second in a row, and gone when harness answers
+  p.st.error = 'OutOfMemory';
+  await p.next();
+  eq(p.el('lost').hidden, true, 'nothing after one:');
+  await p.next();
+  eq(p.el('lost').textContent, "The lines couldn't be read: OutOfMemory. Trying again…", 'after two:');
+  p.st.error = '';
+  await p.next();
+  eq(p.el('lost').hidden, true, 'gone when harness answers:');
+  // a first read that is refused: said at once, in the runs' own line and the lines' own (nothing is there to lie over)
+  const r = await log({ error: 'refused by the gate: deny app_read * log' });
+  eq(r.el('runsState').textContent + ' | ' + r.el('runsState').className, "The runs couldn't be read. Refused by the gate: deny app_read * log. Trying again… | state bad", 'the runs:');
+  eq(r.el('state').textContent + ' | ' + r.el('state').className, "The lines couldn't be read. Refused by the gate: deny app_read * log. Trying again… | state bad", 'the lines:');
+  eq(r.el('lost').hidden, true, 'and not at the foot too:');
+  r.st.error = '';
+  await r.next();
+  eq(r.count() + ' | ' + r.el('state').className + ' | ' + r.el('runsTitle').textContent, '7 lines | state | Runs (2)', 'both are read when harness answers:');
 });
 
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');

@@ -1,30 +1,68 @@
 // The action log: its runs, newest first, as `harness log runs` lists them;
 // a run's lines as `harness log session RID`; the lines as they are
-// written, with filters by run, starter, kind, tool and decision; and
-// `harness log verify`.
+// written, with a filter over what the rows say; and `harness log verify`.
+// Nothing here moves by itself: what is written after the page was drawn
+// waits behind "N new lines", so the line being read stays where it is.
 (function () {
   "use strict";
-  var state = document.getElementById("state");
-  var lost = document.getElementById("lost");
-  var runs = document.getElementById("runs");
-  var runsTitle = document.getElementById("runsTitle");
-  var runsLost = document.getElementById("runsLost");
-  var lines = document.getElementById("lines");
-  var filter = document.getElementById("filter");
-  var title = document.getElementById("title");
-  var verify = document.getElementById("verify");
-  var verified = document.getElementById("verified");
-  var back = document.getElementById("back");
-  // the lines as they are written, kept apart from an opened run's: "All
-  // lines" shows them again at once, and the place in the log is never lost
+  function $(id) {
+    return document.getElementById(id);
+  }
+  var state = $("state");
+  var lost = $("lost");
+  var runs = $("runs");
+  var runsTitle = $("runsTitle");
+  var runsState = $("runsState");
+  var runsMore = $("runsMore");
+  var lines = $("lines");
+  var filter = $("filter");
+  var title = $("title");
+  var verify = $("verify");
+  var verified = $("verified");
+  var back = $("back");
+  var fresh = $("fresh");
+  var win = typeof window === "undefined" ? null : window;
+
+  // the lines of "all lines" as drawn, and those written since (they wait)
   var live = [];
+  var late = [];
   var last = 0;
+  // the log holds lines from before the first one read here
+  var older = false;
+  // the open run: { rid, label, lines, late, members, last }
   var run = null;
+  // the newest run asked for: an answer to an earlier press is dropped
+  var asked = 0;
   var loaded = false;
   var misses = 0;
-  var runsShown = "";
+  // the runs as read, whether all of them are shown, and whether lines came since
+  var runList = [];
+  var runsRead = false;
+  var begun = false;
+  var runsAll = false;
+  var runsStale = false;
+  // harness's zone, in minutes east of UTC (null: not said, so this computer's)
+  var offset = null;
+  // the conversations' titles, by name
+  var titles = {};
+  // the lines shown whole, by seq; the rows as drawn
+  var whole = {};
+  var made = [];
+  // the count as last said (a slow run's "Loading…" gives way to it again)
+  var counted = "";
+  // why the runs, the lines or a run could not be read ("": they could)
+  var trouble = { runs: "", lines: "", run: "" };
+  // the check failed because harness was gone
+  var uncheckedGone = false;
+  // the first 300 ms are over: a first answer still out is "Loading…"
+  var waited = false;
 
+  // between the facts of a line: the dot stays with what follows it when the line wraps
+  var SEP = " ·\u00a0";
   var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  // at most this many rows are drawn, and this many lines kept
+  var ROWS = 500;
+  var KEPT = 2000;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -33,17 +71,22 @@
     return e;
   }
 
-  // harness's answer; a failure in its own words, or that it isn't answering
-  // (the browser's own words differ from one web view to the next)
+  // harness's answer; a failure in its own words, or `gone`: it isn't answering
   function get(path) {
     return fetch(path).then(
       function (r) {
-        return r.json().then(function (d) {
-          if (!r.ok) throw new Error(d.error || String(r.status));
-          return d;
-        });
+        return r
+          .json()
+          .catch(function () {
+            return {};
+          })
+          .then(function (d) {
+            if (!r.ok) throw new Error(d.error || String(r.status));
+            return d;
+          });
       },
       function () {
+        // (the browser's own words differ from one web view to the next)
         var e = new Error("harness isn't answering.");
         e.gone = true;
         throw e;
@@ -51,33 +94,63 @@
     );
   }
 
-  function failed(what, e) {
-    return e.gone ? e.message : what + " couldn't be read: " + e.message;
+  function cap(s) {
+    s = String(s || "");
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  // what failed and why, as one sentence with its stop; a reason that has a
+  // colon of its own is a sentence after it ("harness" keeps its small h)
+  function because(what, why) {
+    why = String(why || "").trim();
+    if (!why) return what + ".";
+    var stop = /[.!?…]$/.test(why) ? "" : ".";
+    if (why.indexOf(": ") < 0) return what + ": " + why + stop;
+    return what + ". " + (why.indexOf("harness") === 0 ? why : cap(why)) + stop;
   }
 
   function two(n) {
     return n < 10 ? "0" + n : String(n);
   }
 
-  // the log's time (2026-12-21T22:37:50Z) as this computer's day and clock:
-  // "21 Dec 23:37", a line's with its seconds
+  // a moment as harness's own clock has it: a Date whose UTC fields are harness's day and time
+  function local(ms) {
+    return new Date(ms + (offset == null ? -new Date(ms).getTimezoneOffset() : offset) * 60000);
+  }
+
+  function dayOf(ms) {
+    return Math.floor(local(ms).getTime() / 86400000);
+  }
+
+  function clock(ms, seconds) {
+    var d = local(ms);
+    return two(d.getUTCHours()) + ":" + two(d.getUTCMinutes()) + (seconds ? ":" + two(d.getUTCSeconds()) : "");
+  }
+
+  // the log's time (2026-12-21T22:37:50Z) as the desk writes it: "23:37"
+  // today, "21 Dec 23:37" on any other day; a line's with its seconds
   function when(iso, seconds) {
-    var d = new Date(iso);
-    if (!iso || isNaN(d.getTime())) return iso || "";
-    return d.getDate() + " " + months[d.getMonth()] + " " + two(d.getHours()) + ":" + two(d.getMinutes()) + (seconds ? ":" + two(d.getSeconds()) : "");
+    var ms = Date.parse(iso);
+    if (!iso || isNaN(ms)) return iso || "";
+    var d = local(ms);
+    return dayOf(ms) === dayOf(Date.now()) ? clock(ms, seconds) : d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + clock(ms, seconds);
   }
 
-  // what started a run, in words: "you", "schedule morning"
+  // what started a run, in words: "you", "the schedule “morning”"
   function starter(by) {
+    by = String(by);
     var colon = by.indexOf(":");
-    return by === "owner" ? "you" : colon < 0 ? by : by.slice(0, colon) + " " + by.slice(colon + 1);
+    if (by === "owner") return "you";
+    return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
   }
 
+  // a value as the log keeps it: its words, or for a private line its size
+  // alone (which the runs' list has as "(private, N bytes)")
   function text(v) {
     if (v == null) return "";
-    if (typeof v === "string") return v;
-    if (typeof v === "object" && v.bytes != null) return "private, " + v.bytes + " bytes";
-    return String(v);
+    if (typeof v === "object" && v.bytes != null) return "Private, " + v.bytes + " bytes";
+    var m = /^\(private, (\d+) bytes\)$/.exec(String(v));
+    return m ? "Private, " + m[1] + " bytes" : String(v);
   }
 
   // how a run ended is "answered", or the sentence that says why it did not
@@ -85,9 +158,10 @@
     return !!end && end !== "answered" && end !== "Stopped.";
   }
 
-  // one log line as a row: what it says, then when, its kind and its run
-  function row(l) {
-    var li = el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null);
+  // What a log line's row says: its first line (what happened) and its
+  // second (when, its kind, its run, who started it). The filter looks at
+  // these words, so whatever can be read in a row finds it.
+  function drawn(l) {
     var what = [];
     ["event", "tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
       if (l[k] != null && l[k] !== "") what.push(k === "event" || k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]));
@@ -96,93 +170,318 @@
     if (l.ended_by) what.push("ended: " + text(l.ended_by));
     else if (l.answer != null) what.push("answered" + (l.answer === "" ? "" : ": " + text(l.answer)));
     if (l.steps != null) what.push(l.steps + (l.steps === 1 ? " step" : " steps"));
-    li.append(el("div", null, (what.join(" · ") || l.kind || "").slice(0, 600)));
-    var meta = [when(l.time, true), l.kind, l.rid ? "run " + l.rid : "", l.run, l.by ? "started by " + starter(l.by) : ""];
-    li.append(el("div", "meta", meta.filter(Boolean).join(" · ")));
-    return li;
+    var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run " + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
+    var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP) };
+    d.hay = (d.what + " " + d.meta).toLowerCase();
+    return d;
   }
 
-  function matches(l, words) {
-    if (!words.length) return true;
-    var hay = JSON.stringify(l).toLowerCase();
-    return words.every(function (w) {
-      return hay.indexOf(w) !== -1;
+  // The filter's words. "run 9", two words in a row, is that run alone
+  // (not run 19 or 90); every other word must be in the row.
+  function query() {
+    var typed = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+    var q = { rids: [], words: [], any: typed.length > 0 };
+    for (var i = 0; i < typed.length; i++) {
+      if (typed[i] === "run" && /^\d+$/.test(typed[i + 1] || "")) {
+        q.rids.push(Number(typed[i + 1]));
+        i += 1;
+      } else q.words.push(typed[i]);
+    }
+    return q;
+  }
+
+  function matches(d, q) {
+    for (var i = 0; i < q.rids.length; i++) if (d.l.rid !== q.rids[i]) return false;
+    return q.words.every(function (w) {
+      return d.hay.indexOf(w) !== -1;
     });
   }
 
+  // "Show all" under a row's long text, and "Show less" once it is whole
+  function more(m) {
+    if (m.more) return;
+    var b = el("button", "link more");
+    var seq = m.d.l.seq;
+    b.type = "button";
+    function show(all) {
+      m.what.classList.toggle("clamp", !all);
+      b.textContent = all ? "Show less" : "Show all";
+      b.setAttribute("aria-expanded", String(all));
+    }
+    show(!!whole[seq]);
+    b.addEventListener("click", function () {
+      whole[seq] = !whole[seq];
+      show(whole[seq]);
+      // (folded again in a window now wide enough for all of it: no link is left that does nothing)
+      if (!whole[seq]) fit();
+    });
+    // under the text, above the row's second line
+    m.li.append(b, m.meta);
+    m.more = b;
+  }
+
+  // A row's text is never cut without a sign: it wraps, and past 4 rows it
+  // folds behind "Show all". (Measured, so it holds at any width.)
+  function fit() {
+    var cut = made.filter(function (m) {
+      if (whole[m.d.l.seq]) more(m);
+      else m.what.classList.add("clamp");
+      return !whole[m.d.l.seq];
+    });
+    cut.forEach(function (m) {
+      m.over = typeof m.what.scrollHeight === "number" ? m.what.scrollHeight > m.what.clientHeight + 1 : m.d.what.length > 600;
+    });
+    cut.forEach(function (m) {
+      // (a link that has the focus stays: the focus is never dropped)
+      if (!m.over && m.more && document.activeElement === m.more) return;
+      if (m.over) more(m);
+      else m.what.classList.remove("clamp");
+      if (m.more) m.more.hidden = !m.over;
+    });
+  }
+
+  // The lines of what is open (a run, or all), newest first, and their count.
   function draw() {
-    var words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+    var q = query();
     var all = run ? run.lines : live;
-    lines.textContent = "";
-    var shown = all.filter(function (l) {
-      return matches(l, words);
+    var hit = [];
+    all.forEach(function (l) {
+      var d = drawn(l);
+      if (matches(d, q)) hit.push(d);
     });
-    shown
-      .slice(-500)
+    lines.textContent = "";
+    made = hit
+      .slice(-ROWS)
       .reverse()
-      .forEach(function (l) {
-        lines.append(row(l));
+      .map(function (d) {
+        var l = d.l;
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: el("div", "what", d.what), meta: el("div", "meta", d.meta), more: null };
+        m.li.append(m.what, m.meta);
+        lines.append(m.li);
+        return m;
       });
-    var n = shown.length;
-    state.textContent = words.length ? (n === 0 ? "No line matches" : n === 1 ? "1 line matches" : n + " lines match") : n === 0 ? "No lines yet." : n === 1 ? "1 line" : n + " lines";
+    fit();
+    // the count: of what was read, said as that when the log holds more
+    var n = hit.length;
+    var total = all.length;
+    var part = !run && older;
+    if (!q.any) {
+      if (total === 0) counted = "No lines yet.";
+      else if (total > ROWS) counted = "The newest " + ROWS + (part ? "" : " of " + total) + " lines";
+      else counted = (part ? "The newest " : "") + total + (total === 1 ? " line" : " lines");
+    } else if (n === 0) counted = "No line matches.";
+    else counted = n + " of " + (part ? "the newest " : "") + total + (total === 1 ? " line" : " lines") + (n > ROWS ? SEP + "the newest " + ROWS + " shown" : "");
+    state.textContent = counted;
   }
 
-  // the list of runs scrolls: it fades at its foot while there is more below
-  function more() {
-    runs.classList.toggle("more", runs.scrollTop + runs.clientHeight < runs.scrollHeight - 2);
+  // a run that takes long to read is said (after the desk's 300 ms)
+  function busy(on) {
+    lines.classList.toggle("busy", on);
+    lines.setAttribute("aria-busy", on ? "true" : "false");
+    state.textContent = on ? "Loading…" : counted;
+  }
+
+  // nothing read yet: a failure is said in the place's own line, whose room is there
+  function first(line, where) {
+    if (line) {
+      where.textContent = line;
+      where.className = "state bad";
+    } else if (where.className === "state bad") {
+      // (it is still being asked for)
+      where.textContent = waited ? "Loading…" : "";
+      where.className = "state";
+    }
+  }
+
+  // What could not be read. Before the first read of the runs or the lines:
+  // in their own line. Later: over the page's foot, so nothing moves.
+  function tell() {
+    var again = " Trying again…";
+    var runsLine = trouble.runs ? because("The runs couldn't be read", trouble.runs) + again : "";
+    var linesLine = trouble.lines ? because("The lines couldn't be read", trouble.lines) + again : "";
+    var out = [];
+    if (!runsRead) first(runsLine, runsState);
+    else if (runsLine) out.push(runsLine);
+    if (!loaded) first(linesLine, state);
+    else if (linesLine) out.push(linesLine);
+    if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log couldn't be read", trouble.runs) + again];
+    if (trouble.run) out.push(trouble.run);
+    var line = out.join(" ");
+    if (lost.textContent !== line) lost.textContent = line;
+    lost.hidden = !line;
+    document.body.classList.toggle("lost", !!line);
+  }
+
+  // how many lines wait: the button's room is always there, so it moves nothing
+  function news() {
+    var n = run ? run.late.length : late.length;
+    if (n === 0 && !fresh.hidden && document.activeElement === fresh) lines.focus({ preventScroll: true });
+    fresh.textContent = n === 1 ? "1 new line" : n + " new lines";
+    fresh.hidden = n === 0;
+  }
+
+  // the lines that waited are the view's now (the reader asked, or looks at another view)
+  function take() {
+    if (late.length) {
+      if (live.length + late.length > KEPT) older = true;
+      live = live.concat(late).slice(-KEPT);
+      late = [];
+    }
+    if (run && run.late.length) {
+      run.lines = run.lines.concat(run.late);
+      run.late = [];
+    }
+    news();
+  }
+
+  // is this line of the open run: its own, or a helper's it delegated
+  function ofRun(l) {
+    if (l.rid == null || l.seq <= run.last) return false;
+    if (l.seq === l.rid && l.parent != null && run.members[l.parent]) run.members[l.rid] = true;
+    return !!run.members[l.rid];
+  }
+
+  function button(rid) {
+    var found = null;
+    Array.prototype.forEach.call(runs.querySelectorAll("button"), function (b) {
+      if (b.getAttribute("data-run") === String(rid)) found = b;
+    });
+    return found;
+  }
+
+  // The runs' list is one stop for the Tab key (the arrow keys move in it):
+  // the open run's row, else the one last used, else the first.
+  function stop(b) {
+    Array.prototype.forEach.call(runs.querySelectorAll("button"), function (x) {
+      x.tabIndex = x === b ? 0 : -1;
+    });
+  }
+
+  // the open run is marked in the list
+  function mark() {
+    var all = runs.querySelectorAll("button");
+    var open = null;
+    Array.prototype.forEach.call(all, function (b) {
+      var is = !!run && b.getAttribute("data-run") === String(run.rid);
+      b.setAttribute("aria-current", is ? "true" : "false");
+      if (is) open = b;
+    });
+    var at = document.activeElement && runs.contains(document.activeElement) ? document.activeElement : null;
+    if (all.length) stop(open || at || all[0]);
+  }
+
+  // `keep`: the list is drawn again without the reader asking for the list
+  // itself, so what is under it stays where it is in the window.
+  function drawRuns(keep) {
+    var list = runList;
+    var under = keep && win ? title.getBoundingClientRect().top : 0;
+    // the focus on a run stays on that run
+    var at = document.activeElement && runs.contains(document.activeElement) ? document.activeElement.getAttribute("data-run") : null;
+    runsTitle.textContent = list.length ? "Runs (" + list.length + ")" : "Runs";
+    runsState.textContent = list.length ? "" : "No runs yet.";
+    runsState.hidden = list.length > 0;
+    runs.textContent = "";
+    (runsAll ? list : list.slice(0, 5)).forEach(function (r) {
+      var li = el("li");
+      // the whole row is the button: the run's label, and under it its facts
+      var b = el("button", "open");
+      b.type = "button";
+      b.setAttribute("data-run", String(r.rid));
+      b.append(el("span", "name", text(r.label) || "Run " + r.rid));
+      var facts = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
+      var m = el("span", "meta");
+      m.append(document.createTextNode(facts.filter(Boolean).join(SEP)));
+      // how it ended: "Answered", or the sentence that says why it did not
+      if (r.end) m.append(document.createTextNode(SEP), el("span", endedBadly(r.end) ? "bad" : null, r.end === "answered" ? "Answered" : text(r.end)));
+      b.append(m);
+      b.addEventListener("click", function () {
+        openRun(r.rid, text(r.label));
+      });
+      li.append(b);
+      runs.append(li);
+    });
+    runsMore.hidden = list.length <= 5;
+    runsMore.textContent = runsAll ? "Show less" : "Show all";
+    runsMore.setAttribute("aria-expanded", String(runsAll));
+    mark();
+    var again = at == null ? null : button(at);
+    if (again) again.focus({ preventScroll: true });
+    if (keep && win) {
+      var moved = title.getBoundingClientRect().top - under;
+      if (moved) win.scrollBy(0, moved);
+    }
   }
 
   function showRuns() {
+    runsStale = false;
     get("api/log/runs?limit=100")
       .then(function (d) {
-        var list = d.runs || [];
-        var now = JSON.stringify(list);
-        runsLost.hidden = true;
-        if (now === runsShown) return;
-        runsShown = now;
-        // the focus on a run stays on that run
-        var at = document.activeElement && runs.contains(document.activeElement) ? document.activeElement.getAttribute("data-run") : null;
-        runsTitle.textContent = list.length ? "Runs (" + list.length + ")" : "Runs";
-        runs.textContent = "";
-        list.forEach(function (r) {
-          var li = el("li");
-          var b = el("button", "link", r.label || "Run " + r.rid);
-          b.type = "button";
-          b.setAttribute("data-run", String(r.rid));
-          b.addEventListener("click", function () {
-            openRun(r.rid, r.label);
-          });
-          li.append(b);
-          var meta = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation ? "in " + r.conversation : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
-          var m = el("div", "meta", meta.filter(Boolean).join(" · "));
-          if (r.end) m.append(document.createTextNode(" · "), el("span", endedBadly(r.end) ? "bad" : null, r.end));
-          li.append(m);
-          runs.append(li);
-          if (at === String(r.rid)) b.focus();
+        trouble.runs = "";
+        tell();
+        if (typeof d.utc_offset === "number") offset = d.utc_offset;
+        (d.conversations || []).forEach(function (c) {
+          titles[c.name] = c.title;
         });
-        if (!list.length) runs.append(el("li", "empty", "No runs yet."));
-        more();
+        runList = d.runs || [];
+        runsRead = true;
+        // (at the first answer nothing is under the list yet: the lines are asked for after it)
+        drawRuns(begun);
+        begin();
       })
       .catch(function (e) {
-        // the runs read before stay; the line goes when harness answers again
-        runsLost.textContent = failed("The runs", e);
-        runsLost.hidden = false;
+        // The runs read before stay. harness gone: the header of harness's
+        // page, above, says so; an answer that says no is said here.
+        trouble.runs = e.gone ? "" : e.message;
+        tell();
+        runsStale = true;
+        if (!runsRead) setTimeout(showRuns, 3000);
+        begin();
       });
   }
 
+  // The lines are asked for once the runs' first answer is in, so the page
+  // is drawn from its top down and nothing drawn is pushed away.
+  function begin() {
+    if (begun) return;
+    begun = true;
+    follow();
+  }
+
   function openRun(rid, label) {
+    var mine = ++asked;
+    var slow = setTimeout(function () {
+      if (mine === asked) busy(true);
+    }, 300);
+    trouble.run = "";
+    tell();
     get("api/log/session/" + rid)
       .then(function (d) {
-        run = { rid: rid, lines: d.lines || [] };
+        if (mine !== asked) return;
+        clearTimeout(slow);
+        if (typeof d.utc_offset === "number") offset = d.utc_offset;
+        var got = d.lines || [];
+        var members = {};
+        members[rid] = true;
+        got.forEach(function (l) {
+          if (l.rid != null) members[l.rid] = true;
+        });
+        // it follows while it runs: its lines written from now on wait behind "N new lines"
+        run = { rid: rid, label: label, lines: got, late: [], members: members, last: d.last || 0 };
         title.textContent = "Run " + rid + (label ? ": " + label : "");
         back.hidden = false;
-        lost.hidden = true;
+        take();
+        mark();
         draw();
+        busy(false);
+        if (runsStale) showRuns();
       })
       .catch(function (e) {
-        // what is shown stays as it is; the line says which run could not be read
-        lost.textContent = failed("Run " + rid, e);
-        lost.hidden = false;
+        if (mine !== asked) return;
+        clearTimeout(slow);
+        busy(false);
+        // what is shown stays as it is; the line says which run was not opened
+        trouble.run = because("Run " + rid + " wasn't opened", e.message);
+        tell();
       });
   }
 
@@ -190,63 +489,132 @@
   // does not wait (an empty log is said at once), nor does one after a miss
   // (harness being back shows at once).
   function follow() {
-    get("api/log?after=" + last + "&limit=500&wait=" + (loaded && !misses ? 20 : 0))
+    get("api/log?after=" + last + "&limit=" + ROWS + "&wait=" + (loaded && !misses ? 20 : 0))
       .then(function (d) {
-        var fresh = d.lines || [];
+        var got = d.lines || [];
         last = d.last || last;
         misses = 0;
-        if (!run) lost.hidden = true;
-        if (fresh.length) live = live.concat(fresh).slice(-2000);
-        if ((fresh.length || !loaded) && !run) draw();
-        // new lines may be a new run, or a run's end; a list that failed is asked for again
-        if ((fresh.length && loaded) || !runsLost.hidden) showRuns();
-        loaded = true;
+        trouble.lines = "";
+        tell();
+        if (typeof d.utc_offset === "number") offset = d.utc_offset;
+        if (uncheckedGone) {
+          // harness answers again: "Not checked: harness isn't answering." is no longer so
+          uncheckedGone = false;
+          verified.textContent = "";
+        }
+        if (!loaded) {
+          live = got;
+          older = got.length > 0 && got[0].seq > 1;
+          loaded = true;
+          if (!run) draw();
+        } else if (got.length) {
+          // written since the page was drawn: they wait; the runs' list is asked for again with them
+          late = late.concat(got);
+          if (run)
+            got.forEach(function (l) {
+              if (ofRun(l)) run.late.push(l);
+            });
+          runsStale = true;
+          news();
+        }
         setTimeout(follow, 200);
       })
       .catch(function (e) {
-        // said under the count, where the lines would be; what was read stays
+        // What was read stays. harness gone: the header of harness's page,
+        // above, says so; an answer that says no is said here, from the
+        // second in a row (at once when nothing has been read yet).
         misses += 1;
-        if (!loaded) state.textContent = "";
-        if (!loaded || misses > 1) {
-          lost.textContent = failed("The lines", e);
-          lost.hidden = false;
-        }
+        if (e.gone) trouble.lines = "";
+        else if (!loaded || misses > 1) trouble.lines = e.message;
+        tell();
         setTimeout(follow, 3000);
       });
   }
 
   back.addEventListener("click", function () {
+    var was = run ? run.rid : null;
+    asked += 1;
     run = null;
     back.hidden = true;
     title.textContent = "Lines, newest first";
-    lost.hidden = true;
+    trouble.run = "";
+    tell();
+    take();
+    mark();
     draw();
-    // the button is gone: the focus to the heading it stood beside
-    title.tabIndex = -1;
-    title.focus();
+    busy(false);
+    if (runsStale) showRuns();
+    // the button is gone: the focus to the run that was open, else to the filter
+    var b = was == null ? null : button(was);
+    if (b) stop(b);
+    (b || filter).focus();
   });
-  filter.addEventListener("input", draw);
-  runs.addEventListener("scroll", more);
-  window.addEventListener("resize", more);
-  // the button keeps its name; what the check found is said beside it
+  fresh.addEventListener("click", function () {
+    take();
+    draw();
+    if (runsStale) showRuns();
+    // to the list's top, where the newest are; the focus to the list
+    if (win) {
+      var gap = lines.getBoundingClientRect().top - fresh.parentNode.getBoundingClientRect().bottom;
+      if (gap < 0) win.scrollBy(0, gap);
+    }
+    lines.focus({ preventScroll: true });
+  });
+  filter.addEventListener("input", function () {
+    take();
+    draw();
+  });
+  runsMore.addEventListener("click", function () {
+    runsAll = !runsAll;
+    drawRuns(false);
+  });
+  runs.addEventListener("keydown", function (e) {
+    var step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[e.key];
+    if (!step) return;
+    var all = Array.prototype.slice.call(runs.querySelectorAll("button"));
+    var i = all.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    var to = all[Math.max(0, Math.min(all.length - 1, i + step))];
+    stop(to);
+    to.focus();
+  });
+  runs.addEventListener("focusin", function (e) {
+    if (e.target && e.target.getAttribute && e.target.getAttribute("data-run")) stop(e.target);
+  });
+  if (win) win.addEventListener("resize", fit);
+  // The button keeps its name and the focus while it checks; what the check
+  // found is said beside it, with when, so it is never read as the log's state now.
   verify.addEventListener("click", function () {
-    verify.disabled = true;
+    if (verify.getAttribute("aria-disabled") === "true") return;
+    verify.setAttribute("aria-disabled", "true");
     verified.className = "";
     verified.textContent = "Checking…";
+    uncheckedGone = false;
     get("api/log/verify")
       .then(function (d) {
+        var at = "Checked at " + clock(Date.now(), false) + ": ";
         verified.className = d.ok ? "" : "bad";
-        verified.textContent = d.ok ? "The chain holds: " + d.lines + (d.lines === 1 ? " line." : " lines.") : "Broken at line " + d.broken_at + ".";
+        if (!d.ok) verified.textContent = at + "line " + d.broken_at + ", or one before it, was changed, removed or reordered.";
+        else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
       })
       .catch(function (e) {
+        uncheckedGone = !!e.gone;
         verified.className = "bad";
-        verified.textContent = "Not checked: " + e.message;
+        verified.textContent = because("Not checked", e.message);
       })
       .then(function () {
-        verify.disabled = false;
+        verify.setAttribute("aria-disabled", "false");
       });
   });
 
+  // a slow first answer is said, after the desk's 300 ms
+  setTimeout(function () {
+    waited = true;
+    if (!loaded && !state.textContent) state.textContent = "Loading…";
+    if (!runsRead && !runsState.textContent) runsState.textContent = "Loading…";
+  }, 300);
+  lines.tabIndex = -1;
+  news();
   showRuns();
-  follow();
 })();

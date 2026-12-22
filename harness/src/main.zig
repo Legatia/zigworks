@@ -103,7 +103,7 @@ const usage =
     \\                             (state/people/): a line each, one in full
     \\  snapshot list FOLDER | take FOLDER [LABEL] | changes FOLDER ID | restore FOLDER ID
     \\                             a folder's snapshots, one now, what changed, put it back
-    \\  undo RUN                   take back the files run RUN changed
+    \\  undo RUN                   undo what run RUN changed in files
     \\  env list | check NAME | rm NAME | key NAME
     \\                             where commands can run (environments.ini): list them,
     \\                             try one, remove one's home; a remote's own SSH key
@@ -5144,7 +5144,7 @@ test "changes_takes_no_arguments_and_lists_the_record_newest_first" {
     try std.testing.expect(std.mem.startsWith(u8, first, "2  "));
     try std.testing.expect(std.mem.endsWith(u8, first, "  main added environment box (you allowed it)."));
     try std.testing.expect(std.mem.startsWith(u8, second, "1  "));
-    try std.testing.expect(std.mem.endsWith(u8, second, "  main added trigger btc (you allowed it). /change undo 1 takes it back."));
+    try std.testing.expect(std.mem.endsWith(u8, second, "  main added trigger btc (you allowed it). /change undo 1 undoes it."));
 }
 
 test "snapshot_arguments_are_checked" {

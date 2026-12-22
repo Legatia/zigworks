@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,8 +9,9 @@
 <body>
 <h1 class="sr">Files</h1>
 <nav id="crumbs" aria-label="Path"></nav>
-<p class="state" id="state" role="status">Loading…</p>
-<ul class="list files" id="entries"></ul>
+<p class="state" id="state" role="status"></p>
+<p class="note" id="note" hidden></p>
+<ul class="list rows files" id="entries"></ul>
 <div id="text" class="text" hidden></div>
 <img id="image" alt="" hidden>
 <script src="app.js"></script>

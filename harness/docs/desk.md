@@ -12,7 +12,7 @@ paired yet, harness's posts go to the desk once you have written there,
 without a reply's buttons (quick replies, Undo), and a post's files aren't
 delivered until you pair. The avatar takes most
 of it, the chat runs along the bottom, and the side panel holds Needs you,
-Topics and Lately. It's a small app of its own, `harness-desk`, that shows
+Conversations, Apps and Lately. It's a small app of its own, `harness-desk`, that shows
 harness's pages in the system's web view (WKWebView, WebView2, WebKitGTK);
 harness serves them on the app server's port, on 127.0.0.1 only.
 
@@ -78,21 +78,24 @@ both. The change is a short cross-fade; with reduced motion it is instant.
 **Avatar size and folding.** The button at the stage's lower right makes
 the avatar small, docked in the window's lower right corner with one line
 of status, and gives the chat the whole column; the same button brings it
-back (`[desk] avatar_size = large | small`). Topics, Apps and Lately fold
-under their headings, "Your own avatar" in Settings starts folded, and a
+back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
+under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first 12 lines with "Show all". Open items never fold.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how
 long; how many items are open ("2 open items", "1 urgent item"), or
-"Nothing needs you"; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
+"Nothing needs you."; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
 says why.
 
 **The chat** is main or a topic, the same conversations as Telegram.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
 quiet "You, on the desk: …" first, so the phone's thread reads right
-(`[desk] echo = off` turns that off). Buttons answer items as Telegram's
+(`[desk] echo = off` turns that off). Enter sends and Shift+Enter starts a
+new line; a message is in the chat at once, marked "sending…" until
+harness has it, and is back in the field with the reason if it wasn't
+taken. Buttons answer items as Telegram's
 do, and words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
@@ -109,38 +112,47 @@ its own field. With Telegram off, harness says so in main the first time it
 starts that way, not at every start (`state/said-at-start`).
 The **Deep research** switch at the chat's head shows whether the agent may
 offer a research run in that conversation, and sends `/deep on` or `/deep
-off` there when pressed (docs/research.md); each run is still asked.
+off` there when pressed (docs/research.md); each run is still asked. A
+command sent by one of the desk's own controls (this switch, Stop, a live
+session's "Stop session") is answered in the chat and not shown there as
+your message (`POST send` with `"control":true`); typed by you, it is.
 
 **The floating window** (the Windows desk app, `[desk] float`): a small
 window on top of the others with the portrait, the state and the first
 open item; see docs/desk-app.md.
 
-**Needs you** lists every open item, urgent ones first; **Topics** has a
-dot for news since you last opened a topic on the desk
+**Needs you** lists every open item, urgent ones first; **Conversations**
+has a dot for news since you last opened one on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
 **Settings** (the sliders) has six tabs:
 
-- **Appearance:** the theme, and the avatar large or small.
+- **Appearance:** the theme, and the portrait's size (large above the
+  chat, or small in the corner).
 - **Personality:** which personality answers (Alfie unless you choose
   another; [Persona](agents.md#persona)), its name, how it addresses you, its language,
   your own words, and the portrait (Avatar packs, below; your own photo is
   JPEG or PNG, up to 10 MB, with the line "This is me, someone who agreed,
   or a made-up character." ticked first, and stays in `avatars/NAME/`).
+  A one-line field is saved when you leave it or press Enter; Escape
+  drops the edit and saves nothing. Your own words are several lines, so
+  they have **Save words**, and Settings stays open over words that are
+  not saved until you save or discard them.
 - **Voice:** reading replies aloud, and whether the microphone is on.
 - **Connectors:** harness's directory of services
   ([MCP and connectors](mcp-and-connectors.md)), with your own
-  `connectors.ini` over it, and a search. Each entry says whether it is
+  `connectors.ini` over it, and a filter. Each entry says whether it is
   set up here (in mcp.ini, signed in, its token stored) and the command
   that changes that: `harness connect NAME` to turn it on, `harness
   disconnect NAME` to turn it off. None is used until you connect it,
   and the tab only shows them: connecting stays on the computer harness
   runs on. `GET /desk/api/connectors` is the list.
 - **Changes:** what the agent changed about its own setup with its
-  tools, newest first ([Self-change](self-change.md)): each line with
-  its time, what happened and how it was allowed ("8 Dec 14:02  main
-  added trigger btc (you allowed it)"). Where harness can put things
-  back exactly there is an Undo; a second click confirms, and the tab
+  tools, newest first ([Self-change](self-change.md)): each row with
+  its number and time ("Change 14 · 8 Dec 14:02") over what happened and
+  how it was allowed ("main added trigger btc (you allowed it)."). Where
+  harness can put things back exactly there is an Undo; a second click
+  confirms ("Press again to undo."; Escape lets it go), and the tab
   shows what harness said (done, or why it did nothing). What was
   written is not on the page: `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
@@ -160,7 +172,7 @@ any of `personality`, `name`, `address`, `language` and `words` and writes
 ```ini
 [desk]
 echo = on            ; a quiet echo in Telegram of what you type on the desk
-avatar = butler      ; a folder in avatars/
+avatar = butler      ; a folder in avatars/, or none
 speak = off          ; off, browser, openai, gemini, or a [provider NAME] with api = openai or gemini
 ; speak_model =      ; that provider's model and voice; unset: its kind's default
 ; speak_voice =
@@ -172,8 +184,10 @@ speak = off          ; off, browser, openai, gemini, or a [provider NAME] with a
 Replies in the conversation the desk shows are read aloud once (a long one
 its first two sentences, then "The rest is on screen."); urgent alerts are
 always read while the desk is open and not muted; in quiet hours only
-they are. "Play the message" reads the last one again. A reply that
-couldn't be read aloud says why under the chat. With no avatar chosen the
+they are. While one is read the card's button is "Stop reading", which ends
+that reply only; afterwards it is "Play the reply", which reads the last
+one again. A reply that couldn't be read aloud says why over the chat's
+foot, above the message field. With no avatar chosen the
 replies are read all the same, by the voice alone.
 
 `[desk] speak` picks the voice:
@@ -265,7 +279,7 @@ Gemini 3.8 sends WAV, passed on as it is; older Gemini models send raw
 WAV header (mono, 16-bit, the rate the type names, else 24 kHz). The
 avatar plays either and moves the mouth with it.
 
-**When it fails**, the line under the chat names the provider: its key
+**When it fails**, the line over the chat's foot names the provider: its key
 refused (401, 403), its budget used up (402), rate limited (429), the
 request refused with its message (400), or no audio in its answer (with
 Google's reason when it gave one).
@@ -388,7 +402,7 @@ from Face Cap before 2026-11-25) fits on that one: copy this one over it.
 A head fitted on this base names it (`"base": "ICT-FaceKit"` in its
 header).
 
-With no avatar chosen, or its pack not there, the desk's stage shows the
+With no portrait chosen, or its pack not there, the desk's stage shows the
 outline of a head and shoulders and Add a portrait, which opens Settings
 at the avatar part.
 

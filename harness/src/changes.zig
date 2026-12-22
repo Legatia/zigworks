@@ -345,10 +345,10 @@ fn kindWord(k: Kind) []const u8 {
 }
 
 /// What happened, as a sentence without its time: "main added trigger btc
-/// (you allowed it)", "You took back change 14 (trigger btc)".
+/// (you allowed it)", "You undid change 14 (trigger btc)".
 pub fn said(a: Allocator, c: Change) ![]const u8 {
     const who = if (std.mem.startsWith(u8, c.by, "agent:")) c.by["agent:".len..] else if (std.mem.eql(u8, c.by, "owner")) "You" else c.by;
-    if (c.action == .undo) return std.fmt.allocPrint(a, "{s} took back change {d} ({s} {s})", .{ who, c.of, kindWord(c.kind), c.name });
+    if (c.action == .undo) return std.fmt.allocPrint(a, "{s} undid change {d} ({s} {s})", .{ who, c.of, kindWord(c.kind), c.name });
     const verb = switch (c.action) {
         .add => "added",
         .change => "changed",
@@ -372,9 +372,9 @@ pub fn line(a: Allocator, c: Change, utc_offset: i32) ![]const u8 {
     var ub: [20]u8 = undefined;
     const then = stamp(&tb, c.at, utc_offset);
     const tail = if (c.undone_at != 0)
-        try std.fmt.allocPrint(a, " Taken back {s} (change {d}).", .{ stamp(&ub, c.undone_at, utc_offset), c.undone_by })
+        try std.fmt.allocPrint(a, " Undone {s} (change {d}).", .{ stamp(&ub, c.undone_at, utc_offset), c.undone_by })
     else if (c.undoable())
-        try std.fmt.allocPrint(a, " /change undo {d} takes it back.", .{c.n})
+        try std.fmt.allocPrint(a, " /change undo {d} undoes it.", .{c.n})
     else
         "";
     return std.fmt.allocPrint(a, "{d}  {s}  {s}.{s}", .{ c.n, then, try said(a, c), tail });
@@ -478,10 +478,10 @@ test "changes_undone_are_marked_by_the_undos_own_line_and_nothing_is_rewritten" 
     try t.expect(all[1].undone_at != 0);
     try t.expect(!all[1].undoable());
     try t.expect(!all[0].undoable());
-    try t.expectEqualStrings("You took back change 1 (skill deploy)", try said(a, all[0]));
+    try t.expectEqualStrings("You undid change 1 (skill deploy)", try said(a, all[0]));
     try t.expectEqualStrings("main added skill deploy (you allowed it)", try said(a, all[1]));
     const shown = try listText(a, all, 60);
-    try t.expect(std.mem.indexOf(u8, shown, "  main added skill deploy (you allowed it). Taken back ") != null);
+    try t.expect(std.mem.indexOf(u8, shown, "  main added skill deploy (you allowed it). Undone ") != null);
     try t.expect(std.mem.indexOf(u8, shown, " (change 2).\n") != null);
     try t.expect(std.mem.indexOf(u8, shown, "/change undo") == null);
 }

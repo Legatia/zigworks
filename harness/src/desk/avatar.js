@@ -206,10 +206,10 @@ function nodCurve(d) {
 async function loadPack(base) {
   // no-cache: the desk serves packs cacheable for a day, and a refit must show at once
   const r = await fetch(base + 'avatar.ini', { cache: 'no-cache' }).catch(() => null);
-  if (!r || !r.ok) throw new Error("The avatar didn't load: there's no avatar.ini at " + base);
+  if (!r || !r.ok) throw new Error("The portrait didn't load: there's no avatar.ini at " + base);
   const files = parseIni(await r.text());
-  if (!files.still) throw new Error("The avatar didn't load: its avatar.ini names no still.");
-  const { canvas: still, bytes: stillBytes } = await readImage(base + files.still).catch(() => { throw new Error("The avatar didn't load: its still " + files.still + " didn't load."); });
+  if (!files.still) throw new Error("The portrait didn't load: its avatar.ini names no still.");
+  const { canvas: still, bytes: stillBytes } = await readImage(base + files.still).catch(() => { throw new Error("The portrait didn't load: its still " + files.still + " didn't load."); });
   const pack = { files, still, head: null, eyes: null, mask: null, closed: null, problem: null };
   if (files.head && files.eyes && files.eyemask) {
     try {

@@ -176,12 +176,15 @@ window's place. An urgent item flashes the taskbar button.
 
 **The floating window.** The button beside the sound button in the desk's
 top bar opens a small window that stays on top of the others, out of the
-taskbar and Alt+Tab: the avatar's portrait, the state (resting, working,
-needs you, urgent) and its line, the first open item with its answers,
-and a new reply for 20 seconds. The portrait opens the desk; the item's
-other answers, written answers and the rest of the items are on the desk.
-Drag it by its top; it keeps its place (`desk-webview\float-frame`) and
-grows with what it shows, its lower edge staying put. Its × (or Alt+F4)
+taskbar and Alt+Tab: the portrait, the state ("Resting", "Working",
+"Needs you", "Urgent", "Quiet hours"; "Not connected" when harness isn't
+answering) and its line, the first open item (urgent ones first) whole,
+with its choices, and a new reply for 20 seconds. The item's title is
+never cut; its text, and the draft an answer would send, show eight lines
+and scroll in themselves past that. The portrait opens the desk; written
+answers and the rest of the items are on the desk. Drag it by its top; it
+keeps its place (`desk-webview\float-frame`) and grows with what it shows
+(up to 640 px, then the item scrolls), its lower edge staying put. Its × (or Alt+F4)
 closes it. The choice is `[desk] float` in config.ini, so it opens again
 at the next start. It is a web view of its own in the desk's InPrivate
 session, loads harness's `/desk/float` and nothing else, gets no

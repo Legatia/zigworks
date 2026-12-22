@@ -120,9 +120,9 @@ button: the chat reply, a task's or trigger's post, or harness's own line
 when the run ended on a limit or an error. In the terminal `/undo RUN` is
 printed under it instead (RUN is the run's number in the log). A run that
 posts nothing (a task's NOTHING, a workflow's agent step, a stopped run)
-gets no button; `/undo RUN` still takes it back.
+gets no button; `/undo RUN` still undoes it.
 
-Undo takes back that run's changes file by file, from its "before" and
+Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run
 left it gets its old content and executable bit back, one the run made is
 removed, one it removed is made again. A file changed since the run (by
@@ -132,7 +132,7 @@ changed since; left as it is"). A database file goes with its `-wal`,
 any of them changed since. Before it writes, Undo takes a snapshot of each
 folder it writes in, so `/restore FOLDER ID` takes the undo back; the
 reply names it. Files snapshots don't keep (`skip` matches, `.git`,
-symbolic links, files over 100 MiB) are not taken back, and nothing is
+symbolic links, files over 100 MiB) are not undone, and nothing is
 written through a symbolic link. Only files in the workspace are covered:
 databases reached through an MCP server or over the network keep what the
 run did to them.
@@ -143,7 +143,7 @@ Only your press counts, in a group too. The button carries the run's
 number and an HMAC of it with the log's key (`state/log-key`), so nothing
 is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
 the message is edited with the outcome; while a run is going, it says so
-and the button stays. `/undo` takes back the newest run with changes in
+and the button stays. `/undo` undoes the newest run with changes in
 the conversation you send it in, `/undo RUN` that run, and `harness undo
 RUN` does the same from the command line (refused while `harness run`
 holds the folder, like `harness snapshot restore`).

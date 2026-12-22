@@ -407,7 +407,7 @@ pub fn asApproved(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_
 /// The built-in apps' manifests (their files are in the binary).
 pub fn builtinManifest(name: []const u8) ?Manifest {
     const eql = std.mem.eql;
-    if (eql(u8, name, "inbox")) return .{ .name = "inbox", .title = "Inbox", .description = "What waits for you, by kind and starter, with what was answered.", .reads = &.{.inbox} };
+    if (eql(u8, name, "inbox")) return .{ .name = "inbox", .title = "Inbox", .description = "Needs you, by kind and starter, with what was answered.", .reads = &.{.inbox} };
     if (eql(u8, name, "log")) return .{ .name = "log", .title = "Log", .description = "The runs in the action log and each one's steps.", .reads = &.{.log} };
     if (eql(u8, name, "files")) return .{ .name = "files", .title = "Files", .description = "The workspace: folders, text and images.", .reads = &.{.files}, .files = &.{"*"} };
     return null;
