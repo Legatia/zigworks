@@ -10,6 +10,8 @@ Settled by the owner:
 - **It is about telecom first.** Everything else serves that.
 - **Hardware may be bought for it.** The Raspberry Pi 4 of those two files is
   the bench to start on, and no limit.
+- **The household comes first.** An office comes next, where a business needs
+  confidential communication.
 
 Everything below is a proposal.
 
@@ -43,8 +45,9 @@ nobody wants, rings the one who must know, and finds the person instead of
 the number. In an outage it is the last thing in the house that still gets a
 message through. Phone masts have batteries for some hours; ours is our own.
 
-**Whom it serves:** the household, and above all the people the others worry
-about. Neighbours come next, through the mesh.
+**Whom it serves:** the household first, and above all the people the others
+worry about. Then an office that needs its talk kept to itself: the same
+robot with stricter rules (below).
 
 ## The lines
 
@@ -68,6 +71,48 @@ about. Neighbours come next, through the mesh.
   program has no code to transmit. It names the operator only for some cells,
   and its author has proven it on lab cells. It is AGPL-3.0, so it would stay a program of its own beside
   our MIT code. Only its scanner is of use to us.
+
+## In an office: confidential lines
+
+Most of the robot stays the same. One thing turns round. At home a message
+should get through by any line. In an office some messages should rather wait
+than go out on a line that others can read.
+
+**The rule: a confidential message or call never moves to an open line by
+itself.** It waits, and the robot says why. Only a person can send it another
+way, one message at a time.
+
+| Line | Who else can read or hear it | Confidential? |
+|---|---|---|
+| The house exchange, encrypted | nobody outside | yes, once it is built so |
+| Between two sites, through a tunnel of one's own | the internet provider sees that the two sites talk, and when | yes |
+| Signal, through smsmcp | nobody between its two ends, and the robot is one of them | texts, yes |
+| The mesh, with a key of one's own | nobody reads the text. Anyone near hears that a message was sent and how long it is, and whoever records it can read it later if the key leaks ([Meshtastic](https://meshtastic.org/docs/about/overview/encryption/limitations/)) | short notes only |
+| The mesh with its default key | everybody: that key is published | no |
+| A phone call, an SMS | the operator | no |
+
+What that asks for, beyond the household's robot:
+
+- **Encrypted calls.** callmcp can't do them today: it speaks plain SIP and
+  RTP, and its README says that TLS and SRTP are missing. A confidential call
+  needs both, or a tunnel around them.
+- **No hosted model.** A model in the cloud reads whatever it is told. An
+  office's robot works with a model of its own (the stronger board under
+  Parts), or without one. harness's private conversations (`/private on`,
+  `[model] private_model`) are the start of that.
+- **Nothing kept by default.** No recording and no transcript, unless
+  everyone on the call knows. The log says that a call took place, and
+  nothing of what was said.
+- **An encrypted disk.** harness encrypts nothing itself
+  (`harness/docs/privacy.md`), and an office box can be carried off.
+- **A quiet screen.** No names or numbers that a visitor could read.
+- **The microphone switch matters most here.** A box that listens in a
+  meeting room is itself the risk.
+
+What it can't promise: that nobody learns who talked to whom and when; that a
+phone with spyware on it is safe; or that a lawful order can be refused. The
+word "confidential" should be on nothing we hand out before someone
+independent has tested it.
 
 ## What it looks like
 
@@ -113,7 +158,7 @@ and it must not resemble a robot from a film.
   (`harness/docs/benchmarks.md`, 2026-12-21), which takes 4G modems by USB. A
   Raspberry Pi 5 has PCIe, which most 5G boards for the Pi want.
 - **A second, stronger board**, only if it should hold a conversation with no
-  internet. A Jetson Orin Nano (8 GB) answers with a 3B model at about 43
+  internet, or in an office, where no hosted model may listen. A Jetson Orin Nano (8 GB) answers with a 3B model at about 43
   tokens a second, by
   [NVIDIA's figures](https://developer.nvidia.com/blog/nvidia-jetpack-6-2-brings-super-mode-to-nvidia-jetson-orin-nano-and-jetson-orin-nx-modules).
   It would sleep unless spoken to. Passing messages must never depend on it.
@@ -125,7 +170,8 @@ and it must not resemble a robot from a film.
 ## Order of building
 
 Steps 1 to 3 use the Pi 4 and the parts already in `lantern.json`, and show
-whether it is worth buying the rest.
+whether it is worth buying the rest. An office would start with steps 2 and 5,
+and might never need a SIM.
 
 1. **Its own number.** A modem and a SIM; text, then ring. The first test
    decides much: does a voice call work at all from this modem on a Polish
@@ -148,6 +194,7 @@ whether it is worth buying the rest.
 | A message that couldn't be sent | harness keeps it and sends it again (`harness/docs/conversations.md`) | trying the next line |
 | Urgent things reaching someone | `[butler] escalate` | nothing |
 | Who can be reached, and how | not found in the docs | **the state of the lines**, the heart of it |
+| Confidential calls | not possible: callmcp has no TLS or SRTP | encryption, and the rule that such a call never changes to an open line |
 | Mesh, radio, scanner | nothing | one adapter each, when its step comes |
 | "Are you OK?" to each member | not found in the docs | a household check-in |
 | Light and screen | the desk's state, as the floating window reads it | a small program that shows the lines' state and decides nothing |
@@ -177,17 +224,20 @@ line is only a way out, and a new one gives nobody a new permission.
 
 For the owner:
 
-1. Is it for the household first, or from the start for a street, a village
-   or a volunteer team?
-2. Does it stand still, turn, or drive?
+1. Does it stand still, turn, or drive?
 
 For the Mac session:
 
-3. Where does the state of the lines live: in harness, or in a small tool of
+2. Where does the state of the lines live: in harness, or in a small tool of
    its own that smsmcp, callmcp and the light all read?
-4. The modem: one tool that both smsmcp and callmcp use, or a carrier in
+3. The modem: one tool that both smsmcp and callmcp use, or a carrier in
    each?
-5. LoRa: a radio the Pi drives (`meshtasticd`), or a node with its own
+4. LoRa: a radio the Pi drives (`meshtasticd`), or a node with its own
    firmware on USB, which stays on the air when the Pi is off?
    `lantern.json` asks for the first, and `lantern-guide.json` was written
    for the second.
+5. Who marks a message or a conversation as confidential, and where is the
+   rule kept? It should be in code beside the gate, so that no model can
+   talk its way past it.
+6. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard) under
+   it?
