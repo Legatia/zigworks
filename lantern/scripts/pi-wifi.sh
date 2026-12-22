@@ -43,6 +43,9 @@ done
 # each rule is put in by `up` and taken out by `down`, and is marked as ours
 rules() { # -I or -D
     local op=$1 mark="-m comment --comment lantern"
+    # put in first, so that it comes last: all else on the Pi (its SSH, its
+    # own web pages) is closed to those who join
+    iptables -w "$op" INPUT -i $AP $mark -j DROP
     for port in 8080 8443 53; do iptables -w "$op" INPUT -i $AP -p tcp --dport $port $mark -j ACCEPT; done
     for port in 53 67; do iptables -w "$op" INPUT -i $AP -p udp --dport $port $mark -j ACCEPT; done
     iptables -w "$op" FORWARD -i $AP $mark -j DROP
@@ -78,6 +81,8 @@ up)
     # letters and digits that can't be taken for one another
     [ -n "$PASSWORD" ] || PASSWORD=$(tr -dc 'abcdefghkmnpqrstuvwxyz2345679' < /dev/urandom 2> /dev/null | head -c 10)
     mkdir -p $RUN; chmod 700 $RUN
+    # (handed on in files and pipes: a program's arguments can be read by all)
+    (umask 077; printf '%s\n' "$PASSWORD" > $RUN/password)
     trap 'echo "pi-wifi: failed at: $BASH_COMMAND (line $LINENO); undoing" >&2; down; exit 1' ERR INT TERM
     set -E
     f=$(freq)
@@ -100,20 +105,26 @@ up)
     nmcli con add save no type wifi con-name lantern-ap ifname $AP autoconnect no ssid "$SSID" \
         802-11-wireless.mode ap 802-11-wireless.band $band 802-11-wireless.channel "$ch" \
         802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.proto rsn 802-11-wireless-security.pairwise ccmp \
-        802-11-wireless-security.pmf 1 802-11-wireless-security.psk "$PASSWORD" \
+        802-11-wireless-security.pmf 1 \
         ipv4.method manual ipv4.addresses $NET.1/24 ipv4.never-default yes ipv6.method disabled > /dev/null
+    printf 'set 802-11-wireless-security.psk %s\nsave temporary\nquit\n' "$PASSWORD" | nmcli con edit lantern-ap > /dev/null
     nmcli con up lantern-ap > /dev/null
     rules -I; touch $RUN/rules
     # every name leads to the node; no phone is told of a way to the internet
     systemd-run --quiet --collect --unit=lantern-dns $DNSMASQ --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts \
         --interface=$AP --except-interface=lo --bind-interfaces --dhcp-range=$NET.10,$NET.250,255.255.255.0,12h --dhcp-authoritative \
         --dhcp-leasefile=$RUN/leases --address=/#/$NET.1
+    # MemoryMax needs the kernel's memory control, which Raspberry Pi OS starts
+    # without; LimitDATA holds there too (a megabyte of it is a thread's stack)
     systemd-run --quiet --collect --unit=lantern-node --description="lantern: the node" -p DynamicUser=yes -p StateDirectory=lantern -p ProtectHome=yes -p ProtectSystem=strict \
         -p PrivateTmp=yes -p NoNewPrivileges=yes -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" -p Restart=on-failure \
+        -p MemoryMax=400M -p LimitDATA=1G -p LoadCredential=wifi:$RUN/password \
         "$BIN" serve --listen $NET.1 --http 8080 --https 8443 --seen-http 80 --seen-https 443 --state /var/lib/lantern \
-        --title "$SSID" --wifi "$SSID" --password "$PASSWORD"
+        --title "$SSID" --wifi "$SSID" --password-file '${CREDENTIALS_DIRECTORY}/wifi'
     sleep 2
-    systemctl is-active --quiet lantern-node && systemctl is-active --quiet lantern-dns
+    # (each on its own line: `a && b` with a failing sets off no trap)
+    systemctl is-active --quiet lantern-node
+    systemctl is-active --quiet lantern-dns
     trap - ERR INT TERM
     echo "Wi-Fi:    $SSID (channel $ch)"
     echo "Password: $PASSWORD"

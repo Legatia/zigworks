@@ -1,3 +1,6 @@
+//! Copied from harness/src/sock.zig, without the part for public addresses
+//! (`connectPublic`) and with `peer`.
+//!
 //! A TCP connection on which opening, every read and every write has a time
 //! limit. The socket is non-blocking; each operation waits with poll, so a
 //! server that stops answering is noticed instead of waited on forever.
@@ -309,10 +312,14 @@ pub const Listener = struct {
         return .{ .handle = h, .port = std.mem.bigToNative(u16, addr.in.port) };
     }
 
-    /// Waits for the next connection. Its socket is a blocking one, and
-    /// sends each write at once, as model servers do for a stream of tokens.
+    /// Waits for the next connection. It sends each write at once, as a stream
+    /// of tokens needs.
     pub fn accept(l: Listener) !Handle {
         const h = try sys.accept(l.handle);
+        errdefer sys.close(h);
+        // a write must come back when the other side doesn't read, or its
+        // time limit never counts
+        try sys.dontBlock(h);
         sys.setOption(h, sys.IPPROTO_TCP, sys.TCP_NODELAY, 1) catch {};
         return h;
     }
@@ -350,6 +357,17 @@ pub fn connectIp(io: Io, ip: *const net.IpAddress, timeout_ms: u32, stop: ?*cons
     try connectOne(io, h, &addr, timeout_ms, stop);
     sys.setOption(h, sys.IPPROTO_TCP, sys.TCP_NODELAY, 1) catch {};
     return h;
+}
+
+/// The address at the other end of `h`, as 16 bytes; all zero when it is gone.
+pub fn peer(h: Handle) [16]u8 {
+    var out: [16]u8 = @splat(0);
+    var addr: Addr = undefined;
+    sys.peerAddress(h, &addr) catch return out;
+    if (addr.family() == sys.AF_INET6) return addr.in6.addr;
+    out[10..12].* = .{ 0xff, 0xff };
+    out[12..16].* = @bitCast(addr.in.addr);
+    return out;
 }
 
 /// Stops sending on `h`: the other side reads its end, and may still send.
@@ -511,12 +529,21 @@ const unix = struct {
         const fd: Handle = @intCast(try result(c.socket(fam, posix.SOCK.STREAM, posix.IPPROTO.TCP)));
         errdefer close(fd);
         try prepare(fd);
-        if (non_blocking) {
-            const flags = try result(c.fcntl(fd, posix.F.GETFL, @as(c_int, 0)));
-            const with: c_int = @intCast(flags | (1 << @bitOffsetOf(posix.O, "NONBLOCK")));
-            _ = try result(c.fcntl(fd, posix.F.SETFL, with));
-        }
+        if (non_blocking) try dontBlock(fd);
         return fd;
+    }
+
+    /// Reads and writes on `fd` come back with WouldBlock instead of waiting.
+    fn dontBlock(fd: Handle) Err!void {
+        const flag: u32 = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
+        if (is_linux) {
+            const flags = try result(linux.fcntl(fd, posix.F.GETFL, 0));
+            _ = try result(linux.fcntl(fd, posix.F.SETFL, flags | flag));
+            return;
+        }
+        const flags = try result(c.fcntl(fd, posix.F.GETFL, @as(c_int, 0)));
+        const with: c_int = @intCast(flags | flag);
+        _ = try result(c.fcntl(fd, posix.F.SETFL, with));
     }
 
     /// macOS has no flags for these at the time a socket is made.
@@ -685,6 +712,12 @@ const unix = struct {
         _ = try result(rc);
     }
 
+    fn peerAddress(fd: Handle, addr: *Addr) Err!void {
+        var size: posix.socklen_t = @sizeOf(Addr);
+        const rc = if (is_linux) linux.getpeername(fd, @ptrCast(addr), &size) else c.getpeername(fd, @ptrCast(addr), &size);
+        _ = try result(rc);
+    }
+
     fn accept(fd: Handle) Err!Handle {
         while (true) {
             const rc = if (is_linux) linux.accept4(fd, null, null, posix.SOCK.CLOEXEC) else c.accept(fd, null, null);
@@ -740,6 +773,7 @@ const winsock = struct {
         extern "ws2_32" fn listen(s: usize, backlog: c_int) callconv(.winapi) c_int;
         extern "ws2_32" fn accept(s: usize, addr: ?*anyopaque, addrlen: ?*c_int) callconv(.winapi) usize;
         extern "ws2_32" fn getsockname(s: usize, name: *anyopaque, namelen: *c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn getpeername(s: usize, name: *anyopaque, namelen: *c_int) callconv(.winapi) c_int;
         extern "ws2_32" fn shutdown(s: usize, how: c_int) callconv(.winapi) c_int;
     };
 
@@ -795,11 +829,14 @@ const winsock = struct {
         const s = ws.WSASocketW(@intCast(fam), SOCK_STREAM, IPPROTO_TCP, null, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
         if (s == INVALID_SOCKET) return lastError();
         errdefer close(s);
-        if (non_blocking) {
-            var on: u32 = 1;
-            try check(ioctlsocket(s, FIONBIO, &on));
-        }
+        if (non_blocking) try dontBlock(s);
         return s;
+    }
+
+    /// Reads and writes on `s` come back with WouldBlock instead of waiting.
+    fn dontBlock(s: Handle) Error!void {
+        var on: u32 = 1;
+        try check(ioctlsocket(s, FIONBIO, &on));
     }
 
     fn close(s: Handle) void {
@@ -897,6 +934,11 @@ const winsock = struct {
         try check(ws.getsockname(s, addr, &size));
     }
 
+    fn peerAddress(s: Handle, addr: *Addr) Error!void {
+        var size: c_int = @sizeOf(Addr);
+        try check(ws.getpeername(s, addr, &size));
+    }
+
     fn accept(s: Handle) Error!Handle {
         const got = ws.accept(s, null, null);
         if (got == INVALID_SOCKET) return lastError();
@@ -959,6 +1001,36 @@ test "no_socket_is_inherited_by_what_harness_starts_windows" {
     try std.testing.expect(!sys.inheritable(here));
 }
 
+test "a_side_that_never_reads_holds_its_writer_only_so_long" {
+    const l = try Listener.open(0);
+    defer l.close();
+    const there = try connect(std.testing.io, "127.0.0.1", l.port, 1000);
+    // Closed after a while, so that a writer without a limit fails the test
+    // instead of holding it.
+    const Late = struct {
+        fn run(h: Handle) void {
+            std.testing.io.sleep(.fromMilliseconds(6000), .awake) catch {};
+            closeHandle(h);
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Late.run, .{there});
+    defer th.join();
+    const here = try l.accept();
+    defer closeHandle(here);
+    var rbuf: [16]u8 = undefined;
+    var wbuf: [16]u8 = undefined;
+    var s: Socket = undefined;
+    s.init(std.testing.io, here, &rbuf, &wbuf, 300);
+    const t0 = nowNs(std.testing.io);
+    const lot = try std.testing.allocator.alloc(u8, 1 << 20);
+    defer std.testing.allocator.free(lot);
+    @memset(lot, 'x');
+    // more than any system keeps for a connection
+    for (0..64) |_| s.writer.writeAll(lot) catch break;
+    try std.testing.expect(s.timed_out);
+    try std.testing.expect(@divFloor(nowNs(std.testing.io) - t0, std.time.ns_per_ms) < 5000);
+}
+
 test "an_accepted_connection_sends_small_writes_at_once" {
     // A stream of tokens is many small writes. Held back until the other
     // side confirms the one before, each can arrive tens of ms late.
@@ -970,4 +1042,15 @@ test "an_accepted_connection_sends_small_writes_at_once" {
     defer closeHandle(here);
     try std.testing.expect(try sys.getOption(here, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
     try std.testing.expect(try sys.getOption(there, sys.IPPROTO_TCP, sys.TCP_NODELAY) != 0);
+}
+
+test "the_address_at_the_other_end_is_told" {
+    const l = try Listener.open(0);
+    defer l.close();
+    const there = try connect(std.testing.io, "127.0.0.1", l.port, 1000);
+    const here = try l.accept();
+    defer closeHandle(here);
+    const from = peer(here);
+    try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 127, 0, 0, 1 }, from[10..]);
+    closeHandle(there);
 }

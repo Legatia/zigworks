@@ -118,6 +118,42 @@ try {
   await marek.until(`C.ringing`); await marek.click("#callEnd");
   check("a declined call says so", await anna.until(`document.getElementById("callState").textContent === "They can't talk now."`));
   await anna.click("#callEnd");
+  await marek.until(`!C.id`);
+  check("after a call ended muted, the next one is not", await (async () => {
+    await anna.click("#callThem");
+    await marek.until(`C.ringing`); await marek.click("#callTake");
+    if (!(await anna.until(`C.up`, 15000))) return false;
+    await anna.click("#callMute");
+    const muted = await anna.eval(`$("callMute").textContent === "Unmute" && C.mic.getTracks().every((t) => !t.enabled)`);
+    await anna.click("#callEnd"); await marek.until(`!C.id`); await marek.eval(`$("call").close()`);
+    await anna.click("#callThem");
+    await marek.until(`C.ringing`); await marek.click("#callTake");
+    const up = await anna.until(`C.up`, 15000);
+    const open = await anna.eval(`$("callMute").textContent === "Mute" && C.mic.getTracks().every((t) => t.enabled)`);
+    await anna.click("#callEnd"); await marek.until(`!C.id`); await marek.eval(`$("call").close()`);
+    return muted && up && open;
+  })());
+  check("hung up while the browser asks for the microphone, it is let go", await anna.eval(`(async () => {
+    const d = navigator.mediaDevices, ask = d.getUserMedia.bind(d);
+    let give, got;
+    d.getUserMedia = async (w) => { got = await ask(w); await new Promise((ok) => { give = ok; }); return got; };
+    $("callThem").click();
+    while (!give) await new Promise((ok) => setTimeout(ok, 20));
+    $("callEnd").click(); give();
+    await new Promise((ok) => setTimeout(ok, 200));
+    delete d.getUserMedia;
+    return got.getTracks().every((t) => t.readyState === "ended") && !C.mic && !C.pc;
+  })()`));
+
+  const link = page + "#t=" + (await ola.eval(`S.token`));
+  const other = await phone(link);
+  check("a link that says who one is asks first", (await other.until(`!$("brought").hidden && $("broughtWhat").textContent === "Go on as Ola?"`)) && (await other.eval(`!S.token && !location.hash`)));
+  await other.shot("8-go-on-as");
+  await other.click("#broughtNo");
+  check("and no is no", (await other.until(`!$("join").hidden`)) && (await other.eval(`!S.token && !keep.get("token")`)));
+  const same = await phone(link);
+  await same.until(`!$("brought").hidden`); await same.click("#broughtYes");
+  check("yes goes on as that person", await same.until(`S.me > 0 && S.people.get(S.me).name === "Ola"`));
 
   if (!elsewhere) {
   await stop();
@@ -128,6 +164,24 @@ try {
   await start();
   check("the node back, the text goes, once", (await marek.until(`[...S.texts.values()].filter((m) => m.text === "Written while away").length === 1`, 15000)) && (await anna.until(`!document.querySelector("#texts li.waiting") && !S.lost`)));
   check("and everyone is still who they were", (await marek.eval(`S.people.get(S.me).name`)) === "Marek" && (await marek.eval(`[...S.texts.values()].some((m) => m.text === "Is everybody here?")`)));
+
+  // the node set up anew: its numbers mean other people
+  await stop();
+  await anna.until(`S.lost`, 6000);
+  await anna.say("Marek only, waiting");
+  rmSync(join(dir, "state", "kept.jsonl"));
+  await start();
+  await marek.until(`!$("join").hidden`, 15000);
+  const eve = await phone(page), zoe = await phone(page);
+  await eve.join("Eve"); await zoe.join("Zoe"); await marek.join("Marek"); // Zoe has the number Marek had
+  check("the node set up anew, one joins again", await anna.join("Anna"));
+  await sleep(1500);
+  const read = (p) => p.eval(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`);
+  check("a text waiting for one goes to nobody there unasked", (await zoe.eval(`S.me`)) === 2 && !(await read(eve)) && !(await read(zoe)) && !(await read(marek)));
+  check("and its writer is asked", await anna.until(`!$("unsent").hidden && $("unsentList").textContent.includes("to Marek") && $("unsentList").querySelector(".main").disabled`));
+  await anna.shot("9-unsent");
+  await anna.eval(`(() => { const s = $("unsentList").querySelector("select"); s.value = [...s.options].find((o) => o.text === "Marek").value; s.dispatchEvent(new Event("change")); $("unsentList").querySelector(".main").click(); })()`);
+  check("sent where the writer says", (await marek.until(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`)) && !(await read(zoe)) && (await anna.until(`$("unsent").hidden`)));
   }
 } catch (e) {
   check("the test ran to its end", false, e.stack);

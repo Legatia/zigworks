@@ -151,7 +151,7 @@ fn certificate(a: std.mem.Allocator, key: Ecdsa.KeyPair, serial: []const u8) ![]
         try der(a, 0x30, &.{ &oid_ec_public_key, &oid_prime256v1 }),
         try der(a, 0x03, &.{ &[_]u8{0}, &point }),
     });
-        const names = try der(a, 0x30, &.{try der(a, 0x82, &.{"lantern.home"})});
+    const names = try der(a, 0x30, &.{try der(a, 0x82, &.{"lantern.home"})});
     const alt_name = try der(a, 0x30, &.{ &oid_subject_alt_name, try der(a, 0x04, &.{names}) });
     const extensions = try der(a, 0xa3, &.{try der(a, 0x30, &.{alt_name})});
     const tbs = try der(a, 0x30, &.{ version, serial_number, algorithm, name, validity, name, public_key, extensions });

@@ -37,13 +37,19 @@ has 'to all' "$got" "reaches the others"
 if [ "$(echo "$got" | grep -o 'to Marek' | wc -l)" -eq 1 ]; then ok "a text sent twice is there once"; else not_ok "a text sent twice is there once"; fi
 hasnt 'to Marek' "$(news "$O")" "and one to a person is nobody else's"
 has '401' "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$B/api/news?after=0")" "who hasn't joined reads nothing"
-has '"error":"long"' "$(post say "{\"to\":0,\"text\":\"$(printf '%01100d' 0)\"}" "$A")" "a text too long is refused"
+long=$(printf '%01100d' 0)
+has '"error":"long"' "$(post say '{"to":0,"text":"'"$long"'"}' "$A")" "a text too long is refused"
+has '"error":"text"' "$(post say '{"to":0,"text":"a\u0007b"}' "$A")" "and one with control characters"
+curl -s -m 5 -I -H 'Content-Length: 0' -o /dev/null "$B/"
+curl -s -m 5 -X POST -H 'Host: app.example.com' -H 'Transfer-Encoding: chunked' --data x -o /dev/null "$B/collect"
+has '"wifi":"Demo"' "$(curl -s -m 5 "$B/api/about")" "odd requests don't end it"
 post state '{"state":"help"}' "$O" > /dev/null
 has '"state":"help"' "$(news "$A")" "a call for help is seen"
 stop
 start
 got=$(news "$M")
 has 'to Marek' "$got" "after a restart the texts are there, and the phone is known"
+has '"state":"help"' "$got" "and a call for help stands"
 hasnt "$M" "$(cat "$D/state/kept.jsonl")" "no phone's secret is on the disk"
 "$BIN" serve --nonsense x > /dev/null 2>&1; [ $? -eq 2 ] && ok "an unknown option is refused" || not_ok "an unknown option is refused"
 echo "# $N checks, $BAD failed"

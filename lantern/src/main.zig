@@ -24,6 +24,8 @@ const usage =
     \\  --title NAME         the name on the page (Lantern)
     \\  --wifi NAME          the Wi-Fi's name and password, for the sign
     \\  --password TEXT      (http://ADDRESS/sign)
+    \\  --password-file FILE the password's first line of a file instead, so
+    \\                       that it is in no list of running programs
     \\
 ;
 
@@ -49,7 +51,7 @@ pub fn main(init: std.process.Init) !u8 {
         say(io, if (eql(cmd, "help")) .stdout() else .stderr(), usage);
         return if (eql(cmd, "help")) 0 else 2;
     }
-    var o: struct { listen: []const u8 = "127.0.0.1", http: u16 = 8080, https: u16 = 8443, host: []const u8 = "", @"seen-http": u16 = 0, @"seen-https": u16 = 0, state: []const u8 = "", title: []const u8 = "Lantern", wifi: []const u8 = "", password: []const u8 = "" } = .{};
+    var o: struct { listen: []const u8 = "127.0.0.1", http: u16 = 8080, https: u16 = 8443, host: []const u8 = "", @"seen-http": u16 = 0, @"seen-https": u16 = 0, state: []const u8 = "", title: []const u8 = "Lantern", wifi: []const u8 = "", password: []const u8 = "", @"password-file": []const u8 = "" } = .{};
     var i: usize = 2;
     next: while (i + 1 < args.len) : (i += 2) {
         inline for (comptime std.meta.fieldNames(@TypeOf(o))) |name| if (eql(args[i], "--" ++ name)) {
@@ -59,6 +61,14 @@ pub fn main(init: std.process.Init) !u8 {
         return bad(io, a, args[i]);
     }
     if (i < args.len) return bad(io, a, args[i]);
+
+    if (o.@"password-file".len > 0) {
+        const text = Io.Dir.cwd().readFileAlloc(io, o.@"password-file", a, .limited(4096)) catch |e| {
+            say(io, .stderr(), try std.fmt.allocPrint(a, "lantern: {s} can't be read: {t}\n", .{ o.@"password-file", e }));
+            return 1;
+        };
+        o.password = std.mem.trimEnd(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], "\r");
+    }
 
     var n: node_mod.Node = .init(gpa, io);
     var store: ?Store = null;
@@ -109,4 +119,5 @@ test {
     _ = sock;
     _ = @import("store.zig");
     _ = @import("tls.zig");
+    _ = @import("httpguard.zig");
 }

@@ -207,7 +207,7 @@ jobs:
       matrix:
         include:
           - { group: tools, projects: "trigrep headterm headsight headsound llmcheck keygate harness blemcp deskmcp" }
-          - { group: servers, projects: "homemcp carcloud mailmcp calmcp paymcp smsmcp xmcp callmcp kvmmcp planmcp yieldmcp spendmcp shopmcp headrun" }
+          - { group: servers, projects: "homemcp carcloud mailmcp calmcp paymcp smsmcp xmcp callmcp kvmmcp planmcp yieldmcp spendmcp shopmcp headrun lantern" }
     name: test-macos (${{ matrix.group }})
     runs-on: macos-15
     steps:

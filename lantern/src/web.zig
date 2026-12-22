@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const node_mod = @import("node.zig");
 const Store = @import("store.zig").Store;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const tls = @import("tls.zig");
 
 const index_html = @embedFile("page/index.html");
@@ -14,12 +15,12 @@ const style_css = @embedFile("page/style.css");
 const app_js = @embedFile("page/app.js");
 const words_js = @embedFile("page/words.js");
 
-/// How long a phone's question for news waits for some.
-const wait_ms = 25_000;
 const idle_ms = 60_000;
 const max_body = 32 * 1024;
 /// Two a phone: its question for news, and what it posts meanwhile.
 const max_connections = 2 * node_mod.max_people + 50;
+/// From one address: a browser holds up to six to each of the two pages.
+const max_connections_one = 24;
 
 pub const Site = struct {
     title: []const u8 = "Lantern",
@@ -41,6 +42,10 @@ pub const Server = struct {
     identity: tls.Identity,
     stopping: std.atomic.Value(bool) = .init(false),
     active: std.atomic.Value(u32) = .init(0),
+    wait_ms: i64 = 25_000,
+    /// How many connections each address has open.
+    open: std.AutoHashMapUnmanaged(node_mod.From, u32) = .empty,
+    open_mutex: Io.Mutex = .init,
 
     /// Takes connections until `stopping`.
     pub fn run(s: *Server, l: sock.Listener, secure: bool) void {
@@ -49,18 +54,40 @@ pub const Server = struct {
                 s.io.sleep(.fromMilliseconds(100), .awake) catch {};
                 continue;
             }) orelse continue;
-            if (s.active.load(.acquire) >= max_connections) {
+            const from = sock.peer(h);
+            if (!s.enter(from)) {
                 sock.closeHandle(h);
                 continue;
             }
-            _ = s.active.fetchAdd(1, .acq_rel);
-            const th = std.Thread.spawn(.{ .stack_size = 1 << 20 }, connection, .{ s, h, secure }) catch {
-                _ = s.active.fetchSub(1, .acq_rel);
+            const th = std.Thread.spawn(.{ .stack_size = 1 << 20 }, connection, .{ s, h, from, secure }) catch {
                 sock.closeHandle(h);
+                s.leave(from);
                 continue;
             };
             th.detach();
         }
+    }
+
+    /// Whether there is room for one more connection from `from`.
+    fn enter(s: *Server, from: node_mod.From) bool {
+        s.open_mutex.lockUncancelable(s.io);
+        defer s.open_mutex.unlock(s.io);
+        if (s.active.load(.acquire) >= max_connections) return false;
+        const has = s.open.getOrPutValue(s.gpa, from, 0) catch return false;
+        if (has.value_ptr.* >= max_connections_one) return false;
+        has.value_ptr.* += 1;
+        _ = s.active.fetchAdd(1, .acq_rel);
+        return true;
+    }
+
+    fn leave(s: *Server, from: node_mod.From) void {
+        s.open_mutex.lockUncancelable(s.io);
+        defer s.open_mutex.unlock(s.io);
+        const has = s.open.getPtr(from).?;
+        has.* -= 1;
+        if (has.* == 0) _ = s.open.remove(from);
+        // (last: `stop` waits for it)
+        _ = s.active.fetchSub(1, .acq_rel);
     }
 
     fn ownHost(s: *const Server, host: []const u8) bool {
@@ -91,10 +118,10 @@ pub const Server = struct {
         tc: tls.Conn,
     };
 
-    fn connection(s: *Server, h: sock.Handle, secure: bool) void {
+    fn connection(s: *Server, h: sock.Handle, from: node_mod.From, secure: bool) void {
         defer {
             sock.closeHandle(h);
-            _ = s.active.fetchSub(1, .acq_rel);
+            s.leave(from);
         }
         const w = s.gpa.create(Wires) catch return;
         defer s.gpa.destroy(w);
@@ -109,12 +136,17 @@ pub const Server = struct {
             out = &w.tc.writer;
             w.sk.idle_ms = idle_ms;
         }
-        var http = std.http.Server.init(in, out);
+        s.serve(in, out, from, secure, h);
+    }
+
+    /// Answers one connection's requests. Anything at all may come in.
+    fn serve(s: *Server, in: *Io.Reader, out: *Io.Writer, from: node_mod.From, secure: bool, handle: ?sock.Handle) void {
+        var http: httpguard.Server = .init(in, out);
         while (!s.stopping.load(.acquire)) {
             var req = http.receiveHead() catch return;
             var arena: std.heap.ArenaAllocator = .init(s.gpa);
             defer arena.deinit();
-            var c: Call = .{ .s = s, .a = arena.allocator(), .req = &req, .secure = secure, .handle = h };
+            var c: Call = .{ .s = s, .a = arena.allocator(), .req = &req, .from = from, .secure = secure, .handle = handle };
             c.answer() catch return;
         }
     }
@@ -123,9 +155,12 @@ pub const Server = struct {
 const Call = struct {
     s: *Server,
     a: Allocator,
-    req: *std.http.Server.Request,
+    req: *httpguard.Request,
+    from: node_mod.From,
     secure: bool,
-    handle: sock.Handle,
+    handle: ?sock.Handle,
+    /// The request's body was read, or tried to be.
+    read: bool = false,
 
     fn answer(c: *Call) !void {
         const s = c.s;
@@ -161,7 +196,7 @@ const Call = struct {
         const now = Io.Clock.real.now(s.io).toMilliseconds();
         if (eql(what, "about")) {
             var o: std.ArrayList(u8) = .empty;
-            try o.appendSlice(c.a, "{\"title\":");
+            try o.print(c.a, "{{\"node\":\"{x:0>16}\",\"title\":", .{s.node.lasting});
             try node_mod.jsonString(&o, c.a, s.site.title);
             try o.print(c.a, ",\"secure\":{},\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"wifi\":", .{ c.secure, try s.address(c.a, false), try s.address(c.a, true), s.node.count() });
             try node_mod.jsonString(&o, c.a, s.site.wifi);
@@ -171,13 +206,17 @@ const Call = struct {
             try o.append(c.a, '}');
             return c.json(.ok, o.items);
         }
+        if (eql(what, "me")) {
+            const p = s.node.nameOf(token) orelse return c.fail(.unauthorized, "who");
+            return c.json(.ok, try c.person(&p, ""));
+        }
         if (eql(what, "news")) {
             const calls = param(query, "calls");
-            const id = s.node.who(token, now, if (calls.len > 0) eql(calls, "1") else null) orelse return c.fail(.unauthorized, "who");
+            const id = s.node.who(token, c.from, now, if (calls.len > 0) eql(calls, "1") else null) orelse return c.fail(.unauthorized, "who");
             var after = std.fmt.parseInt(u64, param(query, "after"), 10) catch 0;
             if ((std.fmt.parseInt(u32, param(query, "epoch"), 10) catch 0) != s.node.epoch) after = 0;
             var looked: u64 = std.math.maxInt(u64);
-            const end = now + wait_ms;
+            const end = now + s.wait_ms;
             while (true) {
                 const newest = s.node.newest.load(.acquire);
                 const at = Io.Clock.real.now(s.io).toMilliseconds();
@@ -187,15 +226,18 @@ const Call = struct {
                 }
                 // (a clock set right meanwhile ends the wait, no harm done)
                 if (at >= end or at < now or s.stopping.load(.acquire)) return c.send(.no_content, "application/json", "");
-                if (sock.ended(c.handle)) return error.Gone;
+                if (c.handle) |h| if (sock.ended(h)) return error.Gone;
                 try s.io.sleep(.fromMilliseconds(60), .awake);
             }
         }
         if (method != .POST) return c.fail(.method_not_allowed, "post");
-        const len = c.req.head.content_length orelse return c.fail(.length_required, "length");
-        if (len > max_body) return c.fail(.payload_too_large, "long");
+        if ((c.req.head.content_length orelse 0) > max_body) return c.fail(.payload_too_large, "long");
         var buf: [4096]u8 = undefined;
-        const body = try (try c.req.readerExpectContinue(&buf)).allocRemaining(c.a, .limited(max_body + 1));
+        c.read = true;
+        const body = httpguard.readAll(c.req, c.a, &buf, max_body) catch |e| switch (e) {
+            error.StreamTooLong => return c.fail(.payload_too_large, "long"),
+            else => return e,
+        };
         const In = struct { name: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, data: []const u8 = "" };
         const v = std.json.parseFromSliceLeaky(In, c.a, body, .{ .ignore_unknown_fields = true }) catch return c.fail(.bad_request, "json");
 
@@ -203,31 +245,50 @@ const Call = struct {
             var raw: [16]u8 = undefined;
             s.io.random(&raw);
             const secret = try std.fmt.allocPrint(c.a, "{x}", .{&raw});
-            const p = s.node.join(v.name, secret, now) catch |e| return c.refuse(e);
-            if (s.store) |st| st.person(c.a, p.id, p.name, secret) catch {};
-            var o: std.ArrayList(u8) = .empty;
-            try o.print(c.a, "{{\"id\":{d},\"token\":\"{s}\",\"name\":", .{ p.id, secret });
-            try node_mod.jsonString(&o, c.a, p.name);
-            try o.append(c.a, '}');
-            return c.json(.ok, o.items);
+            const p = p: {
+                if (s.store) |st| st.hold();
+                defer if (s.store) |st| st.release();
+                const p = s.node.join(v.name, secret, c.from, now) catch |e| break :p e;
+                if (s.store) |st| st.person(c.a, &p, secret) catch {};
+                break :p p;
+            } catch |e| return c.refuse(e);
+            return c.json(.ok, try c.person(&p, secret));
         }
-        const id = s.node.who(token, now, null) orelse return c.fail(.unauthorized, "who");
+        const id = s.node.who(token, c.from, now, null) orelse return c.fail(.unauthorized, "who");
+        var refused: ?node_mod.Error = null;
         if (eql(what, "say")) {
-            const m = s.node.say(id, v.to, v.text, v.n, now) catch |e| return if (e == error.Again) c.json(.ok, "{\"ok\":true}") else c.refuse(e);
-            if (s.store) |st| {
-                // (its text belongs to the node: written before another push it out)
-                var line = m;
-                line.text = std.mem.trim(u8, v.text, " \t\r\n");
-                st.message(c.a, line) catch {};
-            }
+            if (s.store) |st| st.hold();
+            defer if (s.store) |st| st.release();
+            // (its text is the node's: nobody pushes it out while the store is held)
+            if (s.node.say(id, v.to, v.text, v.n, now)) |m| {
+                if (s.store) |st| st.message(c.a, m) catch {};
+            } else |e| if (e != error.Again) refused = e;
         } else if (eql(what, "state")) {
-            s.node.setState(id, v.state, now) catch |e| return c.refuse(e);
+            if (s.store) |st| st.hold();
+            defer if (s.store) |st| st.release();
+            if (s.node.setState(id, v.state, now)) {
+                if (s.store) |st| st.help(c.a, id, v.state == .help, now) catch {};
+            } else |e| refused = e;
         } else if (eql(what, "ask")) {
-            s.node.askAll(id, now) catch |e| return c.refuse(e);
+            s.node.askAll(id, now) catch |e| {
+                refused = e;
+            };
         } else if (eql(what, "signal")) {
-            s.node.signal(id, v.to, v.data, now) catch |e| return c.refuse(e);
+            s.node.signal(id, v.to, v.data, now) catch |e| {
+                refused = e;
+            };
         } else return c.fail(.not_found, "what");
+        if (refused) |e| return c.refuse(e);
         return c.json(.ok, "{\"ok\":true}");
+    }
+
+    /// Who a phone is, for that phone; `secret` only when it has just joined.
+    fn person(c: *Call, p: *const node_mod.Joined, secret: []const u8) ![]const u8 {
+        var o: std.ArrayList(u8) = .empty;
+        try o.print(c.a, "{{\"node\":\"{x:0>16}\",\"id\":{d},\"token\":\"{s}\",\"name\":", .{ c.s.node.lasting, p.id, secret });
+        try node_mod.jsonString(&o, c.a, p.name());
+        try o.append(c.a, '}');
+        return o.items;
     }
 
     fn refuse(c: *Call, e: node_mod.Error) !void {
@@ -237,6 +298,7 @@ const Call = struct {
             error.Full => c.fail(.service_unavailable, "full"),
             error.NoOne => c.fail(.not_found, "no one"),
             error.BadName => c.fail(.bad_request, "name"),
+            error.BadText => c.fail(.bad_request, "text"),
             error.TooLong => c.fail(.bad_request, "long"),
             error.Empty, error.Again => c.fail(.bad_request, "empty"),
         };
@@ -251,10 +313,18 @@ const Call = struct {
     }
 
     fn redirect(c: *Call, to: []const u8) !void {
+        c.leaveBody();
         try c.req.respond("", .{ .status = .found, .extra_headers = &.{ .{ .name = "location", .value = to }, .{ .name = "cache-control", .value = "no-store" } } });
     }
 
+    /// A body nobody asked for is read off, so that the answer isn't lost.
+    fn leaveBody(c: *Call) void {
+        if (!c.read) httpguard.drain(c.req, max_body);
+        c.read = true;
+    }
+
     fn send(c: *Call, status: std.http.Status, content_type: []const u8, body: []const u8) !void {
+        c.leaveBody();
         try c.req.respond(body, .{ .status = status, .extra_headers = &.{
             .{ .name = "content-type", .value = content_type },
             .{ .name = "cache-control", .value = "no-store" },
@@ -282,4 +352,126 @@ fn param(query: []const u8, name: []const u8) []const u8 {
 fn ownHostOf(site: Site, host: []const u8) bool {
     const name = host[0 .. std.mem.lastIndexOfScalar(u8, host, ':') orelse host.len];
     return std.ascii.eqlIgnoreCase(name, site.host) or std.ascii.eqlIgnoreCase(name, "lantern.home");
+}
+
+// ---- tests ----
+
+const t = std.testing;
+
+const Fix = struct {
+    n: node_mod.Node,
+    s: Server,
+    token: [32]u8 = undefined,
+
+    fn init(f: *Fix) !void {
+        f.n = .init(t.allocator, t.io);
+        f.s = .{ .gpa = t.allocator, .io = t.io, .node = &f.n, .store = null, .site = .{ .host = "10.77.0.1" }, .identity = undefined, .wait_ms = 0 };
+        for (&f.token, 0..) |*c, i| c.* = "0123456789abcdef"[i % 16];
+        _ = try f.n.join("Anna", &f.token, @splat(1), Io.Clock.real.now(t.io).toMilliseconds());
+    }
+    fn deinit(f: *Fix) void {
+        f.n.deinit();
+        f.s.open.deinit(t.allocator);
+    }
+    /// What the node answers to these bytes on one connection.
+    fn ask(f: *Fix, bytes: []const u8, out: *Io.Writer) void {
+        var in: Io.Reader = .fixed(bytes);
+        f.s.serve(&in, out, @splat(1), false, null);
+    }
+    fn answer(f: *Fix, bytes: []const u8, buf: []u8) []const u8 {
+        var w: Io.Writer = .fixed(buf);
+        f.ask(bytes, &w);
+        return w.buffered();
+    }
+};
+
+test "requests that make no sense end their own connection and nothing else" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const host = "Host: 10.77.0.1\r\nX-Lantern: 0123456789abcdef0123456789abcdef\r\n";
+    const seeds = [_][]const u8{
+        "HEAD / HTTP/1.1\r\n" ++ host ++ "Content-Length: 0\r\n\r\n",
+        "POST /collect HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 40\r\n\r\n{\"cut\":",
+        "POST /api/say HTTP/1.1\r\n" ++ host ++ "Transfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\n{}\r\n0\r\n\r\n",
+        "POST /collect HTTP/1.1\r\nHost: app.example.com\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n{}\r\n0\r\n\r\n",
+        "GET / HTTP/1.1\r\nX: a\r\x03\r\n0\r\n\r\n",
+        "GET /app.js HTTP/1.1\r\n" ++ host ++ "\r\n",
+        "POST /api/join HTTP/1.1\r\n" ++ host ++ "Content-Length: 14\r\n\r\n{\"name\":\"Ola\"}GET /api/about HTTP/1.1\r\n" ++ host ++ "\r\n",
+        "POST /api/say HTTP/1.1\r\n" ++ host ++ "Content-Length: 24\r\n\r\n{\"to\":0,\"text\":\"h\",\"n\":1}",
+        "GET /api/news?after=0&epoch=1&calls=1 HTTP/1.1\r\n" ++ host ++ "\r\nGET /api/me HTTP/1.1\r\n" ++ host ++ "\r\n",
+        "POST /api/signal HTTP/1.1\r\n" ++ host ++ "Expect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n5;x\r\n{\"to\"\r\n8\r\n:1,\"a\":1}\r\n0\r\nT: r\r\n\r\n",
+    };
+    const bits = [_][]const u8{ "\r\n", "\n", "\r", "\n\n", "\r\n\r\n", ":", " ", "\x00", "0", "f", "ffffffffffffffff", "chunked", "Content-Length: 5\r\n", "Transfer-Encoding: chunked\r\n", "HEAD ", "\x03", "\"", "\xff" };
+    var prng: std.Random.DefaultPrng = .init(t.random_seed);
+    const rnd = prng.random();
+    var skip: [4096]u8 = undefined;
+    var off: Io.Writer.Discarding = .init(&skip);
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(t.allocator);
+    var asked: usize = 0;
+    for (seeds) |seed| {
+        f.ask(seed, &off.writer);
+        // cut off, and each kind of change, at every place
+        for (0..seed.len) |at| {
+            f.ask(seed[0..at], &off.writer);
+            for (0..bits.len + 3) |k| {
+                bytes.clearRetainingCapacity();
+                try bytes.appendSlice(t.allocator, seed);
+                switch (k) {
+                    0 => _ = bytes.orderedRemove(at),
+                    1 => bytes.items[at] = rnd.int(u8),
+                    2 => bytes.items[at] ^= @as(u8, 1) << rnd.int(u3),
+                    else => try bytes.insertSlice(t.allocator, at, bits[k - 3]),
+                }
+                f.ask(bytes.items, &off.writer);
+                asked += 1;
+            }
+        }
+    }
+    // and several at once
+    for (0..10_000) |i| {
+        bytes.clearRetainingCapacity();
+        try bytes.appendSlice(t.allocator, seeds[i % seeds.len]);
+        for (0..rnd.intRangeAtMost(usize, 2, 5)) |_| {
+            const at = rnd.uintLessThan(usize, bytes.items.len);
+            if (rnd.boolean()) bytes.items[at] = rnd.int(u8) else try bytes.insertSlice(t.allocator, at, bits[rnd.uintLessThan(usize, bits.len)]);
+        }
+        f.ask(bytes.items, &off.writer);
+    }
+    try t.expect(asked > 20_000);
+    var buf: [4096]u8 = undefined;
+    try t.expect(std.mem.indexOf(u8, f.answer("GET /api/me HTTP/1.1\r\n" ++ host ++ "\r\n", &buf), "\"name\":\"Anna\"") != null);
+}
+
+test "a request to another host is led to the page, whatever it carries" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var buf: [4096]u8 = undefined;
+    for ([_][]const u8{
+        "GET /generate_204 HTTP/1.1\r\nHost: app.example.com\r\n\r\n",
+        "POST /x HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 3\r\n\r\nabc",
+        "POST /x HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 300\r\n\r\nabc",
+        "POST /x HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 99999999\r\n\r\nabc",
+        "HEAD / HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 0\r\n\r\n",
+    }) |b| {
+        const got = f.answer(b, &buf);
+        try t.expect(std.mem.startsWith(u8, got, "HTTP/1.1 302 ") and std.mem.indexOf(u8, got, "location: http://10.77.0.1/\r\n") != null);
+    }
+}
+
+test "an address has only so many connections, and gets them back" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    for (0..max_connections_one) |_| try t.expect(f.s.enter(@splat(1)));
+    try t.expect(!f.s.enter(@splat(1)));
+    try t.expect(f.s.enter(@splat(2)));
+    f.s.leave(@splat(1));
+    try t.expect(f.s.enter(@splat(1)));
+    for (0..max_connections_one) |_| f.s.leave(@splat(1));
+    f.s.leave(@splat(2));
+    try t.expectEqual(0, f.s.open.count());
+    try t.expectEqual(0, f.s.active.load(.acquire));
 }

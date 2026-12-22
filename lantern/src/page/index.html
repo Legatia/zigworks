@@ -28,12 +28,24 @@
     <p id="joinHint" class="hint"></p>
   </section>
 
+  <section id="brought" hidden>
+    <p id="broughtWhat"></p>
+    <div class="row">
+      <button type="button" id="broughtYes" class="main"></button>
+      <button type="button" id="broughtNo" class="quiet"></button>
+    </div>
+  </section>
+
   <section id="here" hidden>
     <div class="row" id="meRow">
       <button type="button" id="imOk" class="ok"></button>
       <button type="button" id="needHelp" class="help"></button>
     </div>
     <p id="asked" class="asked" role="status"></p>
+    <div id="unsent" hidden>
+      <h2 id="unsentTitle"></h2>
+      <ul id="unsentList"></ul>
+    </div>
     <h2 id="peopleTitle"></h2>
     <ul id="people"></ul>
     <button type="button" id="askAll" class="quiet wide"></button>

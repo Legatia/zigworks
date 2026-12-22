@@ -22,10 +22,11 @@ One binary of about half a megabyte, Zig's standard library only.
 - **Join** with a name. The phone keeps a secret and is known again later.
 - **Texts** to everyone or to one person, kept for who is out of reach. A
   text written while the network is out of reach waits on the phone and goes
-  once, when it is back.
+  once, when it is back. Is it another node by then, or one set up anew, the
+  phone asks who should get it: the same number may be somebody else there.
 - **"Are you OK?"** to everyone, with "I'm OK" and "I need help" to tap. A
-  call for help comes first in everyone's list and stays until its own
-  person changes it.
+  call for help comes first in everyone's list and stays, over a restart
+  too, until its own person changes it.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
@@ -53,7 +54,8 @@ sudo /opt/lantern/pi-wifi.sh down
 them). A Pi that is on a Wi-Fi itself stays on it. Its one radio then serves
 both on one channel, and `up` says so when that channel is one it may not
 use, and what `--move-band` does about it. Nothing outlives a restart of the
-Pi but the people and texts in `/var/lib/lantern`.
+Pi but the people and texts in `/var/lib/lantern`. Those who join reach the
+node and each other: not the Pi's other services, its network or the internet.
 
 A router with one name on both bands may push the Pi off the 2.4 GHz one now
 and then (seen here once, reason 12): the Pi's own connection was then gone
@@ -86,21 +88,31 @@ Its https is a small TLS 1.3 server of ours (`src/tls.zig`) that nobody else
 has reviewed: good for a try on one's own network.
 
 Limits: 250 people (who is gone for longest makes room), 2,000 texts of up
-to 1,000 bytes, 40 posts in 10 s from one phone.
+to 1,000 bytes (the oldest go first). From one address: 8 names, 24
+connections, 40 posts in 10 s, 128 steps of calls in 45 s. An address is what
+the Wi-Fi gives a phone, so this keeps one phone from taking all the room by
+accident or by a simple trick; one that keeps changing its address still can,
+and so can one that jams the radio. The service may use 400 MB where the
+kernel counts memory, and 1 GB of data where it doesn't (Raspberry Pi OS).
 
 ## What was run
 
-- `zig build test`: the unit tests and `scripts/smoke.sh` (14 checks with
-  curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 25 checks with three
-  separate sessions of a real Chrome, a call with sound in both directions
-  among them (Chrome's test tone as the microphone), losing the node and
-  finding it again. On Windows, 2026-12-22.
-- The same against the node on a Raspberry Pi 4, through a tunnel: the call
-  set up by the Pi.
+- `zig build test`: the unit tests (more than 20,000 broken requests among
+  them) and `scripts/smoke.sh` (17 checks with curl), on Windows and Linux.
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 34 checks with separate
+  sessions of a real Chrome, calls with sound in both directions among them
+  (Chrome's test tone as the microphone), losing the node and finding it
+  again, and finding another in its place. On Windows, 2026-12-22.
+- The same against the node on a Raspberry Pi 4, through a tunnel, but for
+  losing it: the calls set up by the Pi.
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
   by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within
-  0.07 s and 95 % within 0.12 s.
+  0.06 s and 95 % within 0.12 s, the node at 25 MB.
+- On that Pi, over real connections: 33,000 broken requests in 20 s; 200
+  connections that ask for 2,000 long texts and never read (81 MB, let go
+  after a minute); one address that wants everything.
+- A first version was reviewed by someone who hadn't seen it written; what
+  they found is fixed, and has its tests.
 
 **Not run:** a real phone, iPhone or Android; a real microphone; how far it
 reaches and how many calls one Pi's Wi-Fi carries; a day on a battery.
@@ -113,6 +125,7 @@ src/web.zig       the pages and the calls the phones make
 src/store.zig     what outlives a restart
 src/tls.zig       https (a copy of keygate's tests' server, with a kept certificate)
 src/sock.zig      sockets with time limits (a copy of harness's)
+src/httpguard.zig what broken requests may not do (a copy of harness's)
 src/page/         the page: index.html, style.css, app.js, words.js (EN, PL)
 scripts/          pi-wifi.sh, smoke.sh, two-phones.mjs
 ```

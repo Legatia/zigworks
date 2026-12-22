@@ -12,7 +12,7 @@ let lang = keep.get("lang") || ((navigator.language || "").toLowerCase().startsW
 const W = (k, ...a) => { const w = WORDS[lang][k]; return typeof w === "function" ? w(...a) : w; };
 
 const S = {
-  token: keep.get("token") || "", me: 0, epoch: 0, seq: 0,
+  token: keep.get("token") || "", node: "", me: 0, epoch: 0, seq: 0,
   people: new Map(), texts: new Map(), asked: { at: 0, by: 0 }, skew: 0,
   with: null, // the open talk: 0 everyone, else a person; null: the list
   read: JSON.parse(keep.get("read") || "{}"), out: JSON.parse(keep.get("out") || "[]"),
@@ -29,13 +29,13 @@ function el(tag, cls, text) {
 
 class Refused extends Error { constructor(status, why) { super(why); this.status = status; this.why = why; } }
 
-async function call(path, body, ms = 10000) {
+async function call(path, body, ms = 10000, token = S.token) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), ms);
   try {
     const r = await fetch("/api/" + path, {
       method: body ? "POST" : "GET", signal: stop.signal, cache: "no-store",
-      headers: Object.assign({ "X-Lantern": S.token }, body ? { "Content-Type": "application/json" } : {}),
+      headers: Object.assign({ "X-Lantern": token }, body ? { "Content-Type": "application/json" } : {}),
       body: body ? JSON.stringify(body) : undefined,
     });
     if (r.status === 204) return null;
@@ -48,7 +48,7 @@ async function call(path, body, ms = 10000) {
 // ---- joining ----
 
 function show(which) {
-  for (const id of ["join", "here", "talk", "sign"]) $(id).hidden = id !== which;
+  for (const id of ["join", "brought", "here", "talk", "sign"]) $(id).hidden = id !== which;
 }
 
 $("joinForm").addEventListener("submit", async (e) => {
@@ -60,6 +60,7 @@ $("joinForm").addEventListener("submit", async (e) => {
     const j = await call("join", { name: $("name").value });
     S.token = j.token;
     keep.set("token", j.token);
+    atNode(j.node);
     keep.set("name", $("name").value);
     begin();
   } catch (err) {
@@ -68,6 +69,15 @@ $("joinForm").addEventListener("submit", async (e) => {
   $("joinButton").disabled = false;
   $("joinButton").textContent = W("join");
 });
+
+// Each node counts its people from 1: what this phone has read and what it
+// has still to send are about the people of one node.
+function atNode(node) {
+  S.node = node;
+  if (keep.get("node") === node) return;
+  keep.set("node", node);
+  S.read = {}; keep.set("read", null);
+}
 
 function begin() {
   S.people.clear(); S.texts.clear(); S.seq = 0; S.epoch = 0;
@@ -133,16 +143,17 @@ const time = (at) => new Date(at - S.skew).toLocaleTimeString(lang, { hour: "2-d
 
 $("sayForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  const text = $("say").value.trim();
+  // (what is pasted may have control characters, which the node refuses)
+  const text = $("say").value.replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, "").trim();
   if (!text || S.with == null) return;
   $("say").value = "";
-  // a number of its own, so that a text sent again is not there twice
-  const n = Math.floor(Math.random() * 2 ** 50) + 1;
-  S.out.push({ to: S.with, text, n });
+  S.out.push(addressed({ text }, S.with));
   keep.set("out", JSON.stringify(S.out));
   draw();
   sendWaiting();
 });
+// a number of its own, so that a text sent again is not there twice
+const addressed = (m, to) => ({ text: m.text, to, name: to ? nameOf(to) : "", node: S.node, n: Math.floor(Math.random() * 2 ** 50) + 1 });
 $("say").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey) return;
   e.preventDefault();
@@ -156,7 +167,7 @@ async function sendWaiting() {
   sending = true;
   try {
     for (;;) {
-      const m = S.out.find((x) => !x.bad);
+      const m = S.out.find((x) => !x.bad && x.node === S.node);
       if (!m) break;
       try {
         await call("say", { to: m.to, text: m.text, n: m.n });
@@ -208,6 +219,40 @@ function personRow(id, name, what, state) {
   return li;
 }
 
+// What the node refused, and what was written to the people of another node:
+// it goes to nobody here until the writer says to whom.
+let drawnUnsent = "";
+function drawUnsent(others) {
+  const left = S.out.filter((m) => m.bad || m.node !== S.node);
+  $("unsent").hidden = !left.length;
+  const now = JSON.stringify([lang, left.map((m) => [m.n, m.text]), others.map((p) => [p.id, p.name])]);
+  if (now === drawnUnsent) return;
+  drawnUnsent = now;
+  const list = $("unsentList");
+  list.textContent = "";
+  for (const m of left) {
+    const li = el("li");
+    const why = el("p", "hint", m.node === S.node ? W("not_sent") : W("elsewhere", m.to === 0 ? W("everyone") : m.name || "?"));
+    const pick = el("select");
+    pick.setAttribute("aria-label", W("pick"));
+    const none = new Option(W("pick"), "", true, true);
+    none.disabled = true;
+    pick.append(none, new Option(W("everyone"), "0"), ...others.map((p) => new Option(p.name, String(p.id))));
+    if ([...pick.options].some((o) => o.value === m.pick)) pick.value = m.pick;
+    const go = el("button", "main", W("send")), drop = el("button", "quiet", W("remove"));
+    go.type = drop.type = "button";
+    go.disabled = !pick.value;
+    pick.addEventListener("change", () => { m.pick = pick.value; go.disabled = false; });
+    const instead = (...by) => { S.out.splice(S.out.indexOf(m), 1, ...by); keep.set("out", JSON.stringify(S.out)); draw(); sendWaiting(); };
+    go.addEventListener("click", () => instead(addressed(m, Number(pick.value))));
+    drop.addEventListener("click", () => instead());
+    const row = el("div", "row");
+    row.append(go, drop);
+    li.append(el("p", "", m.text), why, pick, row);
+    list.append(li);
+  }
+}
+
 let drawnPeople = "";
 function draw() {
   drawLine();
@@ -220,6 +265,7 @@ function draw() {
   // help first, then who is here, then by name
   const rank = (p) => (p.state === "help" ? 0 : p.here ? 1 : 2);
   const others = [...S.people.values()].filter((p) => p.id !== S.me).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, lang));
+  drawUnsent(others);
   const now = JSON.stringify([lang, me && me.name, others, others.map((p) => unread(p.id)), unread(0)]);
   if (now !== drawnPeople) {
     // (only when something changed: a tap on its way finds its button)
@@ -242,7 +288,7 @@ function drawTalk() {
   const have = new Set();
   const want = [];
   for (const m of textsOf(id)) want.push(["m" + m.seq, m.from === S.me, m.text, (id === 0 && m.from !== S.me ? nameOf(m.from) + ", " : "") + time(m.at), ""]);
-  for (const m of S.out) if (m.to === id) want.push(["o" + m.n, true, m.text, m.bad ? W("not_sent") : W("waiting"), "waiting"]);
+  for (const m of S.out) if (m.to === id && m.node === S.node) want.push(["o" + m.n, true, m.text, m.bad ? W("not_sent") : W("waiting"), "waiting"]);
   for (const [key, mine, text, small, cls] of want) {
     have.add(key);
     let li = list.querySelector(`[data-key="${key}"]`);
@@ -312,6 +358,7 @@ function callView(state) {
   $("callTake").hidden = !C.ringing;
   $("callMute").hidden = !C.up;
   $("callMute").setAttribute("aria-pressed", String(!!C.muted));
+  $("callMute").textContent = W(C.muted ? "unmute" : "mute");
   $("callEnd").textContent = !C.id ? W("close") : C.ringing ? W("decline") : W("end");
   if (!$("call").open) $("call").showModal();
 }
@@ -332,11 +379,15 @@ function endCall(why, tell) {
   callView(why);
 }
 
+/// The microphone and the connection for the call that is on; null when it
+/// was ended while the browser asked for the microphone.
 async function line() {
-  C.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const id = C.id, to = C.with;
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  if (C.id !== id) { for (const t of mic.getTracks()) t.stop(); return null; }
+  C.mic = mic;
   const pc = new RTCPeerConnection({ iceServers: [] });
   C.pc = pc;
-  const id = C.id, to = C.with;
   for (const t of C.mic.getTracks()) pc.addTrack(t, C.mic);
   pc.onicecandidate = (e) => { if (e.candidate && C.id === id) send(to, { kind: "ice", call: id, ice: e.candidate.toJSON() }).catch(() => {}); };
   pc.ontrack = (e) => { $("callSound").srcObject = e.streams[0]; $("callSound").play().catch(() => {}); };
@@ -397,7 +448,6 @@ $("callMute").addEventListener("click", () => {
   if (!C.mic) return;
   C.muted = !C.muted;
   for (const t of C.mic.getTracks()) t.enabled = !C.muted;
-  $("callMute").textContent = W(C.muted ? "unmute" : "mute");
   callView("talking");
 });
 // Esc and the back gesture: hang up, as the button does
@@ -452,7 +502,7 @@ function words() {
   $("title").textContent = S.about.title;
   $("lang").textContent = W("other");
   $("lang").lang = lang === "pl" ? "en" : "pl";
-  for (const [id, k] of [["joinWhat", "join_what"], ["nameLabel", "name"], ["joinButton", "join"], ["imOk", "im_ok"], ["needHelp", "need_help"], ["peopleTitle", "people"], ["askAll", "ask_all"], ["back", "back"], ["callThem", "call"], ["sayLabel", "say"], ["sayButton", "send"], ["callTake", "take"], ["callMute", "mute"], ["awakeLabel", "awake"], ["secureLink", "secure_link"], ["signWhat", "sign_what"]]) $(id).textContent = W(k);
+  for (const [id, k] of [["joinWhat", "join_what"], ["nameLabel", "name"], ["joinButton", "join"], ["imOk", "im_ok"], ["needHelp", "need_help"], ["peopleTitle", "people"], ["askAll", "ask_all"], ["back", "back"], ["callThem", "call"], ["sayLabel", "say"], ["sayButton", "send"], ["callTake", "take"], ["awakeLabel", "awake"], ["unsentTitle", "unsent"], ["secureLink", "secure_link"], ["signWhat", "sign_what"]]) $(id).textContent = W(k);
   $("say").placeholder = W("say");
   const secure = window.isSecureContext;
   $("joinHint").textContent = secure || !S.about.http ? "" : W("join_hint", S.about.http);
@@ -468,16 +518,34 @@ $("lang").addEventListener("click", () => { lang = lang === "pl" ? "en" : "pl"; 
 // the secure page is another place to a browser: who one is goes along
 $("secureLink").addEventListener("click", () => { $("secureLink").href = S.about.https + "#t=" + S.token; });
 
+function isMe(name) {
+  $("broughtWhat").textContent = W("brought", name);
+  $("broughtYes").textContent = W("brought_yes");
+  $("broughtNo").textContent = W("brought_no");
+  show("brought");
+  return new Promise((ok) => {
+    $("broughtYes").onclick = () => ok(true);
+    $("broughtNo").onclick = () => ok(false);
+  });
+}
+
 (async () => {
   const brought = /^#t=([0-9a-f]{32})$/.exec(location.hash);
-  if (brought) { S.token = brought[1]; keep.set("token", S.token); history.replaceState(null, "", location.pathname); }
+  if (brought) history.replaceState(null, "", location.pathname);
   words();
-  if (S.token) { show("here"); } else { $("name").value = keep.get("name") || ""; show("join"); }
+  if (S.token && !brought) { show("here"); } else if (!brought) { $("name").value = keep.get("name") || ""; show("join"); }
   for (;;) {
     try { S.about = await call("about"); break; } catch (_) { setLost(true); await new Promise((ok) => setTimeout(ok, 1500)); }
   }
   S.lost = false;
+  atNode(S.about.node);
   words();
   if (location.pathname === "/sign") return show("sign");
+  // whoever made the link knows its secret: nobody becomes that person unasked
+  if (brought && brought[1] !== S.token) {
+    const who = await call("me", null, 10000, brought[1]).catch(() => null);
+    if (who && await isMe(who.name)) { S.token = brought[1]; keep.set("token", S.token); }
+  }
+  if (!S.token) { $("name").value = keep.get("name") || ""; show("join"); }
   if (S.token) begin(); else drawLine();
 })();

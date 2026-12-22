@@ -30,7 +30,7 @@ button, .button {
   font: inherit; font-weight: 600; min-height: 48px; min-width: 48px; padding: 10px 18px; border-radius: 10px;
   border: 1px solid transparent; cursor: pointer; text-align: center; text-decoration: none; display: inline-block;
 }
-button:focus-visible, .button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+button:focus-visible, .button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
 button:disabled { opacity: 0.55; cursor: default; }
 .main { background: var(--main); color: var(--on-main); }
 .ok { background: var(--ok); color: var(--on-ok); }
@@ -42,7 +42,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .row > button { flex: 1 1 9rem; }
 .button { display: block; margin-top: 8px; }
 label { display: block; font-weight: 600; margin-bottom: 6px; }
-input:not([type="checkbox"]), textarea {
+input:not([type="checkbox"]), textarea, select {
   width: 100%; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--soft); border-radius: 10px; padding: 11px 12px; min-height: 48px;
 }
 #joinForm button { width: 100%; margin-top: 12px; }
@@ -53,6 +53,11 @@ input:not([type="checkbox"]), textarea {
 .asked { background: var(--note); color: var(--note-text); border-radius: 10px; padding: 12px; margin: 12px 0 0; }
 .hint { color: var(--soft); margin: 16px 0 0; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+#unsentList { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+#unsentList li { background: var(--card); border: 1px dashed var(--soft); border-radius: 12px; padding: 12px; }
+#unsentList p { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#unsentList .row { margin-top: 10px; }
 
 #people { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 #people button { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; background: var(--card); color: var(--text); border-color: var(--line); min-height: 60px; }
