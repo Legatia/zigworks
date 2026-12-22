@@ -21832,13 +21832,25 @@ pub const Core = struct {
         }
     }
 
+    /// The open items, and the live session as the desk's strip has it.
+    fn barJson(c: *Core, a: std.mem.Allocator) ![]const u8 {
+        const items = try c.inboxJson(a, false);
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, items[0 .. items.len - 1]);
+        try out.appendSlice(a, ",\"live\":");
+        try c.liveJson(a, &out);
+        try out.append(a, '}');
+        return out.items;
+    }
+
     /// The bar's calls (`/s/SHELL/api/...`): `GET inbox`, every open item
-    /// oldest first; `POST answer {"id","key","text"}`, through the one
+    /// oldest first, with `live`, the desk's own word on a live session (an
+    /// app never gets it: it asks with its own token); `POST answer {"id","key","text"}`, through the one
     /// way an item is answered, via `bar`.
     fn appShellApi(ctx: *anyopaque, a: std.mem.Allocator, call: appserver.ShellCall) appserver.Answer {
         const c: *Core = @ptrCast(@alignCast(ctx));
         if (std.mem.eql(u8, call.path, "inbox") and (call.method == .GET or call.method == .HEAD)) {
-            const body = c.inboxJson(a, false) catch |e| return appErr(a, .internal_server_error, @errorName(e));
+            const body = c.barJson(a) catch |e| return appErr(a, .internal_server_error, @errorName(e));
             return .{ .body = c.masks.scrubAlloc(a, body) catch body };
         }
         if (std.mem.eql(u8, call.path, "answer") and call.method == .POST) {
@@ -30241,9 +30253,13 @@ test "a_live_session_covers_its_own_desktop_and_conversation_and_ends_when_its_s
     try t.expectEqual(std.http.Status.ok, sent.status);
     try f.rec.waitFor("Live on mine with Demo for 20 minutes");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"live\":{\"desk\":\"mine\",\"app\":\"Demo\",\"conv\":\"main\"");
+    // the bar above the apps hears of it too, an app doesn't
+    try expectHas(barCall(&f, .GET, "inbox", "").body, "\"live\":{\"desk\":\"mine\",\"app\":\"Demo\",\"conv\":\"main\"");
+    try t.expect(std.mem.indexOf(u8, try f.core.inboxJson(a, false), "\"live\"") == null);
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/live stop\"}");
     try f.rec.waitFor("The live session on mine is over.");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"live\":null");
+    try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"live\":null}");
 }
 
 test "a_live_session_started_in_the_desks_window_ends_when_the_window_is_gone" {
