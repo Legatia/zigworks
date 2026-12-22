@@ -3506,6 +3506,13 @@ Read by a fresh reviewer with your node on 127.0.0.1 (ReleaseSafe, macOS) and he
   - Not tried by anybody yet: a power cut, real phones, Firefox, Safari, x86-64. `sameid.mjs` prints only and checks nothing: please let it fail when something is wrong.
   - Push the repairs to the same branch. When its CI is green I look at A to G again and merge.
 
+## Waiting on the owner
+
+Two of the owner questions in the overview change your part: the default
+environment for unattended runs (host or sandbox) and opening apps from the
+phone before hosting. Build the rest; leave those choices behind one
+setting until the owner answers.
+
 ## Rules that stay
 
 The owner decides every push, merge, tag and release. Secrets only through
