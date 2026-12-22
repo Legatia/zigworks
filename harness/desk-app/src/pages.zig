@@ -134,15 +134,15 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
     if (view.mode == .change) try out.appendSlice(a, " class=\"two\"");
     if (view.busy) try out.appendSlice(a, " aria-busy=\"true\"");
     // where a key is made, as text (the page opens no links): behind the
-    // "i", one provider to a line. A bubble is in its row, after its "i",
+    // "i", one provider to a line, no full stop after an address. A bubble is in its row, after its "i",
     // and opens over the form.
     try out.appendSlice(a, " autocomplete=\"off\" novalidate>\n<div class=\"col\">\n<div class=\"row\"><label for=\"provider\">Provider</label>" ++
         "<button class=\"i\" id=\"i-provider\" type=\"button\" aria-label=\"About Provider\" aria-expanded=\"false\" aria-controls=\"bubble-provider\">i</button>" ++
         "<div class=\"bubble\" id=\"bubble-provider\" hidden><p>The key comes from an API account at the provider; a chat subscription is not one.</p>" ++
-        "<ul><li>Anthropic: <code>platform.claude.com/settings/keys</code>.</li><li>OpenAI: <code>platform.openai.com/api-keys</code>.</li>" ++
-        "<li>OpenRouter: <code>openrouter.ai/settings/keys</code>.</li><li>opencode (OpenCode Zen): <code>opencode.ai/console</code>.</li>" ++
-        "<li>Venice: <code>venice.ai/settings/api</code>.</li>" ++
-        "<li>omnigate and Other: the key your server takes, or none.</li></ul></div>");
+        "<ul><li>Anthropic: <code>platform.claude.com/settings/keys</code></li><li>OpenAI: <code>platform.openai.com/api-keys</code></li>" ++
+        "<li>OpenRouter: <code>openrouter.ai/settings/keys</code></li><li>opencode (OpenCode Zen): <code>opencode.ai/console</code></li>" ++
+        "<li>Venice: <code>venice.ai/settings/api</code></li>" ++
+        "<li>omnigate and Other: the key your server takes, or none</li></ul></div>");
     try out.print(a, "<select id=\"provider\"{s}>", .{off});
     for (setup.entries) |x| {
         try out.print(a, "<option value=\"{t}\"{s}>", .{ x.id, if (x.id == f.provider) " selected" else "" });
@@ -229,12 +229,12 @@ fn privateRows(a: std.mem.Allocator, out: *std.ArrayList(u8), view: View, fault:
         "no other model is sent them. A server of your own that takes no key, like Ollama at <code>http://127.0.0.1:11434/v1</code>. " ++
         "With no model here, private conversations go to the model above. A provider that takes a key is set in config.ini.</div></div>\n");
     if (!view.private_owned) {
-        try out.appendSlice(a, "<p class=\"fixed\">");
+        try out.appendSlice(a, "<p class=\"fixed\">Model: ");
         if (view.private_in_use.len > 0) {
             try out.appendSlice(a, "<code>");
             try escape(out, a, view.private_in_use);
-            try out.appendSlice(a, "</code> Set in config.ini.</p>\n");
-        } else try out.appendSlice(a, "None. Set in config.ini.</p>\n");
+            try out.appendSlice(a, "</code>, set in config.ini.</p>\n");
+        } else try out.appendSlice(a, "none, set in config.ini.</p>\n");
         try out.appendSlice(a, "</div>\n");
         return;
     }
@@ -689,12 +689,13 @@ const style =
 /// [Start harness] tells the app through the same bridge the desk uses
 /// (WebKit's here and on Linux, WebView2's on Windows). While it starts the
 /// button waits with the focus on it, and the line of the last try is out
-/// of sight; when the app has shown no other page 15 s on, that line still
-/// stands.
+/// of sight; when the app has shown no other page 15 s on, the button is
+/// back and the line says so, the last try's line after it.
 const start_script =
     \\<script>
     \\(function () {
     \\  var b = document.getElementById("start"), n = document.getElementById("note");
+    \\  var last = n ? n.textContent : "";
     \\  if (n) b.setAttribute("aria-describedby", "note");
     \\  b.addEventListener("click", function () {
     \\    if (b.getAttribute("aria-disabled") === "true") return;
@@ -707,11 +708,16 @@ const start_script =
     \\    setTimeout(function () {
     \\      b.removeAttribute("aria-disabled");
     \\      b.textContent = "Start harness";
-    \\      if (n) {
-    \\        n.classList.remove("old");
-    \\        // (written again, so a screen reader says it as it is back)
-    \\        n.textContent = n.textContent;
+    \\      if (!n) {
+    \\        n = document.createElement("p");
+    \\        n.className = "note";
+    \\        n.id = "note";
+    \\        n.setAttribute("role", "alert");
+    \\        b.parentNode.insertBefore(n, b.nextSibling);
+    \\        b.setAttribute("aria-describedby", "note");
     \\      }
+    \\      n.classList.remove("old");
+    \\      n.textContent = "Not running yet after 15 seconds." + (last ? " " + last : "");
     \\    }, 15000);
     \\  });
     \\  b.focus();
@@ -765,6 +771,8 @@ test "the_small_pages_say_what_failed_as_the_desk_does" {
     // starting: the button waits with the focus on it, the old line out of sight
     try t.expect(has(down, "b.setAttribute(\"aria-disabled\", \"true\");"));
     try t.expect(has(down, "if (n) n.classList.add(\"old\");"));
+    // 15 s on with no other page: the button is back and the line says so
+    try t.expect(has(down, "n.textContent = \"Not running yet after 15 seconds.\" + (last ? \" \" + last : \"\");"));
     // still trying is a status; the page shows a sign of life
     const conn = try html(a, .connecting, "No answer from harness yet. Trying again.", "/h", .{});
     try t.expect(has(conn, "<h1 class=\"live\">Connecting…</h1>"));
@@ -907,12 +915,12 @@ test "a_private_model_of_config_inis_own_is_shown_and_not_edited" {
     const a = arena.allocator();
     const page = try html(a, .setup, "", "/h", .{ .mode = .change, .form = .{ .model = "m" }, .private_owned = false, .private_in_use = "openrouter:x/<y>" });
     try t.expect(has(page, "<h2 id=\"private-title\">Private model"));
-    try t.expect(has(page, "<p class=\"fixed\"><code>openrouter:x/&lt;y&gt;</code> Set in config.ini.</p>"));
+    try t.expect(has(page, "<p class=\"fixed\">Model: <code>openrouter:x/&lt;y&gt;</code>, set in config.ini.</p>"));
     try t.expect(!has(page, "id=\"pmodel\""));
     try t.expect(!has(page, "id=\"purl\""));
     // none set, and [provider local] is config.ini's
     const none = try html(a, .setup, "", "/h", .{ .mode = .change, .form = .{ .model = "m" }, .private_owned = false });
-    try t.expect(has(none, "<p class=\"fixed\">None. Set in config.ini.</p>"));
+    try t.expect(has(none, "<p class=\"fixed\">Model: none, set in config.ini.</p>"));
 }
 
 test "form_values_are_escaped" {
