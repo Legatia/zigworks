@@ -56,6 +56,29 @@ under `harness-vVERSION`.
   the conversation open there. `/deep on` in main works before an owner is
   paired too (it said "Not switched" on the desk alone); main takes it at
   pairing.
+- A row of answers that has just come or moved takes no press for half a
+  second, on the desk, in the apps' list and in the floating window: a
+  press already on its way can't answer something else. After an answer
+  the focus goes to the next item, not to a button.
+- No item can be answered while harness isn't answering, and an item
+  answered elsewhere while you were writing in it stays, with your words,
+  until you dismiss it.
+- A character that hides or reorders text is marked and written as its
+  code in every item that waits for you, and in an app's draft
+  (docs/gate.md).
+- Each conversation keeps what you typed in it and didn't send; a refused
+  message goes back to its own conversation.
+- Replies show their Markdown as Telegram does: bold, italic, code, lists
+  and links. An item is never formatted.
+- A recording harness didn't take can be sent again ("Try again").
+- A live session is in the top bar, with "Stop session".
+- Settings says at each setting what wasn't saved and why; Undo under
+  Changes asks once more, and its row says what came of it. The avatar
+  can be "None".
+- The Inbox keeps the row you are at when new items come. The Log says
+  which runs are still going.
+- The desk app's own pages follow `[desk] theme`; on the Mac its window
+  fits a small screen.
 
 ### Clouds
 
