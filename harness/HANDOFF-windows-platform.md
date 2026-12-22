@@ -3436,6 +3436,8 @@ Read, built and tried on a Mac at `05a128e`, by someone who had not seen it bein
 
 **Take `httpguard.zig` as it is after this note, not from `a3daaa7`.** The one there ends the process itself, on Windows and Linux: reading off a message without a body writes to a constant of the library's (`Io.Reader.ending`), which macOS lets pass, and that is where it was tested. The red jobs of main's run at `a3daaa7` are this fault and a second one in a test: where the library ends a head with a stray carriage return depends on the processor's vectors, so `wholeHead` now refuses such a head outright. If you read off bodies anywhere without the guard, test it on Windows with a plain `GET` that has none.
 
+**Your `platform/guard-windows` (`79838ee`) and main's `0a30f4c` fix the same crash; main's came first by minutes.** Please merge main into your branch and take main's side for every file outside `paymcp/`: its guard gives any message without a body a reader of its own, so a handler that reads such a body itself is safe too, not only `drain`, and it refuses heads with a stray `\r` or `\n`, so the answer your `early` table lets pass is always an error. Your `paymcp` part is wanted as it is, with two changes: copy `harness/src/httpguard.zig` from main (yours is the older one), and in `src/http.zig`'s test every head in `early` must now be refused.
+
 **In your `paymcp`:** `src/http.zig:265,303,305` is a client with fault 1 (an answer can end the program), and `src/sock.zig` has fault 7. `httpguard.zig` has the client's half too: `wholeHead` and `bodyReader`.
 
 ## Waiting on the owner
