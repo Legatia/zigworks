@@ -1,0 +1,506 @@
+//! The server side of TLS 1.3, for the node's https page: a browser gives a
+//! page the microphone only over https. A copy of keygate's tests' server
+//! (keygate/src/tls_server.zig), with a certificate that is kept.
+//!
+//! It does the least that today's browsers need: one cipher suite
+//! (TLS_CHACHA20_POLY1305_SHA256), one key exchange (X25519) and a
+//! self-signed ECDSA P-256 certificate. No TLS 1.2, no session tickets, no
+//! client certificates, no key update, no retry of the hello. It has not
+//! been looked at by anyone but us: good for a try on one's own network,
+//! and to be replaced or reviewed before anyone relies on it.
+
+const std = @import("std");
+const Io = std.Io;
+const crypto = std.crypto;
+const tls = crypto.tls;
+const Sha256 = crypto.hash.sha2.Sha256;
+const Hkdf = crypto.kdf.hkdf.HkdfSha256;
+const Hmac = crypto.auth.hmac.sha2.HmacSha256;
+const Aead = crypto.aead.chacha_poly.ChaCha20Poly1305;
+const X25519 = crypto.dh.X25519;
+const Ecdsa = crypto.sign.ecdsa.EcdsaP256Sha256;
+
+// Record content types and handshake message types (RFC 8446).
+const ct_change_cipher_spec = 20;
+const ct_handshake = 22;
+const ct_application_data = 23;
+const hs_client_hello = 1;
+const hs_server_hello = 2;
+const hs_encrypted_extensions = 8;
+const hs_certificate = 11;
+const hs_certificate_verify = 15;
+const hs_finished = 20;
+
+const suite_chacha20_poly1305_sha256 = 0x1303;
+const group_x25519 = 0x001d;
+const ext_supported_versions = 43;
+const ext_key_share = 51;
+const scheme_ecdsa_secp256r1_sha256 = 0x0403;
+
+/// Most text put into one record: half of what TLS allows.
+const max_plain = 8 * 1024;
+
+pub const Error = error{
+    /// The client's hello cannot be answered by this server: no TLS 1.3
+    /// with X25519 and ChaCha20-Poly1305 in it.
+    TlsHandshakeFailure,
+    TlsUnexpectedMessage,
+    TlsDecodeError,
+    TlsBadRecordMac,
+    TlsRecordOverflow,
+    /// The client's Finished message is not the one the handshake gives.
+    TlsDecryptError,
+    IdentityElement,
+    NonCanonical,
+    ReadFailed,
+    WriteFailed,
+    EndOfStream,
+};
+
+/// The key and the certificate the node shows: self-signed, for the name
+/// "lantern.home", valid from 2025 to the end of 2049 (a Pi without a clock
+/// may think it is any day).
+pub const Identity = struct {
+    key: Ecdsa.KeyPair,
+    cert_buf: [512]u8 = undefined,
+    cert_len: usize = 0,
+
+    pub fn generate(io: Io) !Identity {
+        var id: Identity = .{ .key = Ecdsa.KeyPair.generate(io) };
+        var serial: [8]u8 = undefined;
+        io.random(&serial);
+        // positive, and no leading zero byte
+        serial[0] = (serial[0] & 0x3f) | 0x40;
+        var scratch: [4096]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&scratch);
+        const made = try certificate(fba.allocator(), id.key, &serial);
+        if (made.len > id.cert_buf.len) return error.OutOfMemory;
+        @memcpy(id.cert_buf[0..made.len], made);
+        id.cert_len = made.len;
+        return id;
+    }
+
+    /// As kept in a file: the secret key, then the certificate. The same
+    /// certificate at each start is one warning for a phone, not one a day.
+    pub fn save(id: *const Identity, buf: *[32 + 512]u8) []const u8 {
+        buf[0..32].* = id.key.secret_key.toBytes();
+        @memcpy(buf[32..][0..id.cert_len], id.cert());
+        return buf[0 .. 32 + id.cert_len];
+    }
+
+    pub fn load(bytes: []const u8) !Identity {
+        if (bytes.len < 32 + 64 or bytes.len > 32 + 512) return error.BadIdentity;
+        var id: Identity = .{ .key = try Ecdsa.KeyPair.fromSecretKey(try Ecdsa.SecretKey.fromBytes(bytes[0..32].*)) };
+        id.cert_len = bytes.len - 32;
+        @memcpy(id.cert_buf[0..id.cert_len], bytes[32..]);
+        return id;
+    }
+
+    /// The certificate, DER.
+    pub fn cert(id: *const Identity) []const u8 {
+        return id.cert_buf[0..id.cert_len];
+    }
+};
+
+const oid_ecdsa_with_sha256 = [_]u8{ 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02 };
+const oid_ec_public_key = [_]u8{ 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01 };
+const oid_prime256v1 = [_]u8{ 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07 };
+const oid_common_name = [_]u8{ 0x06, 0x03, 0x55, 0x04, 0x03 };
+const oid_subject_alt_name = [_]u8{ 0x06, 0x03, 0x55, 0x1d, 0x11 };
+
+/// One DER element: the tag, the length, and `parts` one after another.
+fn der(a: std.mem.Allocator, tag: u8, parts: []const []const u8) ![]u8 {
+    var len: usize = 0;
+    for (parts) |p| len += p.len;
+    var head: [4]u8 = .{ tag, 0, 0, 0 };
+    var head_len: usize = 2;
+    if (len < 0x80) {
+        head[1] = @intCast(len);
+    } else if (len < 0x100) {
+        head[1] = 0x81;
+        head[2] = @intCast(len);
+        head_len = 3;
+    } else {
+        head[1] = 0x82;
+        std.mem.writeInt(u16, head[2..4], @intCast(len), .big);
+        head_len = 4;
+    }
+    const out = try a.alloc(u8, head_len + len);
+    @memcpy(out[0..head_len], head[0..head_len]);
+    var at = head_len;
+    for (parts) |p| {
+        @memcpy(out[at..][0..p.len], p);
+        at += p.len;
+    }
+    return out;
+}
+
+/// An X.509 v3 certificate for `key`, signed with it.
+fn certificate(a: std.mem.Allocator, key: Ecdsa.KeyPair, serial: []const u8) ![]u8 {
+    const version = try der(a, 0xa0, &.{&[_]u8{ 0x02, 0x01, 0x02 }});
+    const serial_number = try der(a, 0x02, &.{serial});
+    const algorithm = try der(a, 0x30, &.{&oid_ecdsa_with_sha256});
+    const common_name = try der(a, 0x30, &.{ &oid_common_name, try der(a, 0x0c, &.{"Lantern"}) });
+    const name = try der(a, 0x30, &.{try der(a, 0x31, &.{common_name})});
+    const validity = try der(a, 0x30, &.{
+        try der(a, 0x17, &.{"250101000000Z"}),
+        try der(a, 0x17, &.{"491231235959Z"}),
+    });
+    const point = key.public_key.toUncompressedSec1();
+    const public_key = try der(a, 0x30, &.{
+        try der(a, 0x30, &.{ &oid_ec_public_key, &oid_prime256v1 }),
+        try der(a, 0x03, &.{ &[_]u8{0}, &point }),
+    });
+        const names = try der(a, 0x30, &.{try der(a, 0x82, &.{"lantern.home"})});
+    const alt_name = try der(a, 0x30, &.{ &oid_subject_alt_name, try der(a, 0x04, &.{names}) });
+    const extensions = try der(a, 0xa3, &.{try der(a, 0x30, &.{alt_name})});
+    const tbs = try der(a, 0x30, &.{ version, serial_number, algorithm, name, validity, name, public_key, extensions });
+
+    const signature = try key.sign(tbs, null);
+    var sig_buf: [Ecdsa.Signature.der_encoded_length_max]u8 = undefined;
+    const sig_der = signature.toDer(&sig_buf);
+    return der(a, 0x30, &.{ tbs, algorithm, try der(a, 0x03, &.{ &[_]u8{0}, sig_der }) });
+}
+
+/// Reads big-endian fields out of a message.
+const Cursor = struct {
+    buf: []const u8,
+    at: usize = 0,
+
+    fn rest(c: Cursor) usize {
+        return c.buf.len - c.at;
+    }
+
+    fn take(c: *Cursor, n: usize) error{TlsDecodeError}![]const u8 {
+        if (c.rest() < n) return error.TlsDecodeError;
+        defer c.at += n;
+        return c.buf[c.at..][0..n];
+    }
+
+    fn int(c: *Cursor, comptime T: type) error{TlsDecodeError}!T {
+        const bytes = try c.take(@divExact(@bitSizeOf(T), 8));
+        return std.mem.readInt(T, bytes[0..@divExact(@bitSizeOf(T), 8)], .big);
+    }
+};
+
+const Keys = struct {
+    key: [Aead.key_length]u8,
+    iv: [Aead.nonce_length]u8,
+    seq: u64 = 0,
+
+    fn from(secret: [Sha256.digest_length]u8) Keys {
+        return .{
+            .key = tls.hkdfExpandLabel(Hkdf, secret, "key", "", Aead.key_length),
+            .iv = tls.hkdfExpandLabel(Hkdf, secret, "iv", "", Aead.nonce_length),
+        };
+    }
+
+    /// The nonce of the next record; counts it.
+    fn next(k: *Keys) [Aead.nonce_length]u8 {
+        var nonce = k.iv;
+        var seq: [8]u8 = undefined;
+        std.mem.writeInt(u64, &seq, k.seq, .big);
+        for (nonce[nonce.len - 8 ..], seq) |*n, s| n.* ^= s;
+        k.seq += 1;
+        return nonce;
+    }
+};
+
+/// One accepted connection after its handshake. `reader` gives what the
+/// client sent and `writer` takes what goes to it; a write goes out at once.
+pub const Conn = struct {
+    /// The socket. `input`'s buffer holds a whole record.
+    input: *Io.Reader,
+    output: *Io.Writer,
+    reader: Io.Reader,
+    writer: Io.Writer,
+    read: Keys,
+    write: Keys,
+    /// The record last read, decrypted; what `reader` has not handed on yet
+    /// is from `plain_start` to `plain_end`.
+    plain: [tls.max_ciphertext_len]u8 = undefined,
+    plain_start: usize = 0,
+    plain_end: usize = 0,
+    ended: bool = false,
+
+    /// Does the handshake on a connection just accepted. `c` must not move
+    /// afterwards: reader and writer point into it.
+    pub fn accept(c: *Conn, io: Io, input: *Io.Reader, output: *Io.Writer, id: *const Identity, read_buf: []u8, write_buf: []u8) Error!void {
+        std.debug.assert(input.buffer.len >= tls.max_ciphertext_record_len);
+        c.* = .{
+            .input = input,
+            .output = output,
+            .reader = .{ .vtable = &.{ .stream = stream }, .buffer = read_buf, .seek = 0, .end = 0 },
+            .writer = .{ .vtable = &.{ .drain = drain }, .buffer = write_buf },
+            .read = undefined,
+            .write = undefined,
+        };
+        var transcript = Sha256.init(.{});
+
+        // The client's hello: one record with one message.
+        var session_id_buf: [32]u8 = undefined;
+        var session_id: []const u8 = undefined;
+        var client_share: ?[X25519.public_length]u8 = null;
+        {
+            const head = (try input.takeArray(tls.record_header_len)).*;
+            if (head[0] != ct_handshake) return error.TlsUnexpectedMessage;
+            const len = std.mem.readInt(u16, head[3..5], .big);
+            if (len > tls.max_ciphertext_len) return error.TlsRecordOverflow;
+            const message = try input.take(len);
+            if (message.len < 4 or message[0] != hs_client_hello or std.mem.readInt(u24, message[1..4], .big) != message.len - 4) return error.TlsUnexpectedMessage;
+            transcript.update(message);
+
+            var hello: Cursor = .{ .buf = message[4..] };
+            _ = try hello.take(2 + 32); // legacy version, random
+            const id_echo = try hello.take(try hello.int(u8));
+            if (id_echo.len > session_id_buf.len) return error.TlsDecodeError;
+            @memcpy(session_id_buf[0..id_echo.len], id_echo);
+            session_id = session_id_buf[0..id_echo.len];
+            var suites: Cursor = .{ .buf = try hello.take(try hello.int(u16)) };
+            var suite_offered = false;
+            while (suites.rest() >= 2) {
+                if (try suites.int(u16) == suite_chacha20_poly1305_sha256) suite_offered = true;
+            }
+            _ = try hello.take(try hello.int(u8)); // compression methods
+            var extensions: Cursor = .{ .buf = try hello.take(try hello.int(u16)) };
+            var tls13_offered = false;
+            while (extensions.rest() > 0) {
+                const kind = try extensions.int(u16);
+                var ext: Cursor = .{ .buf = try extensions.take(try extensions.int(u16)) };
+                if (kind == ext_supported_versions) {
+                    var versions: Cursor = .{ .buf = try ext.take(try ext.int(u8)) };
+                    while (versions.rest() >= 2) {
+                        if (try versions.int(u16) == 0x0304) tls13_offered = true;
+                    }
+                } else if (kind == ext_key_share) {
+                    var shares: Cursor = .{ .buf = try ext.take(try ext.int(u16)) };
+                    while (shares.rest() > 0) {
+                        const group = try shares.int(u16);
+                        const share = try shares.take(try shares.int(u16));
+                        if (group == group_x25519 and share.len == X25519.public_length) client_share = share[0..X25519.public_length].*;
+                    }
+                }
+            }
+            if (!suite_offered or !tls13_offered or client_share == null) return error.TlsHandshakeFailure;
+        }
+
+        // Our hello, in the clear, and the change_cipher_spec that TLS 1.3
+        // servers send for old middleboxes (std's client waits for it).
+        const key_pair = X25519.KeyPair.generate(io);
+        const shared = try X25519.scalarmult(key_pair.secret_key, client_share.?);
+        var server_random: [32]u8 = undefined;
+        io.random(&server_random);
+        {
+            var body_buf: [160]u8 = undefined;
+            var body: Io.Writer = .fixed(&body_buf);
+            try body.writeInt(u16, 0x0303, .big);
+            try body.writeAll(&server_random);
+            try body.writeByte(@intCast(session_id.len));
+            try body.writeAll(session_id);
+            try body.writeInt(u16, suite_chacha20_poly1305_sha256, .big);
+            try body.writeByte(0); // no compression
+            try body.writeInt(u16, 6 + 4 + 4 + X25519.public_length, .big);
+            try body.writeInt(u16, ext_supported_versions, .big);
+            try body.writeInt(u16, 2, .big);
+            try body.writeInt(u16, 0x0304, .big);
+            try body.writeInt(u16, ext_key_share, .big);
+            try body.writeInt(u16, 4 + X25519.public_length, .big);
+            try body.writeInt(u16, group_x25519, .big);
+            try body.writeInt(u16, X25519.public_length, .big);
+            try body.writeAll(&key_pair.public_key);
+
+            var record_buf: [200]u8 = undefined;
+            var record: Io.Writer = .fixed(&record_buf);
+            try record.writeByte(ct_handshake);
+            try record.writeInt(u16, 0x0303, .big);
+            try record.writeInt(u16, @intCast(4 + body.buffered().len), .big);
+            try handshakeMessage(&record, &transcript, hs_server_hello, body.buffered());
+            try output.writeAll(record.buffered());
+            try output.writeAll(&.{ ct_change_cipher_spec, 0x03, 0x03, 0x00, 0x01, 0x01 });
+        }
+
+        // The keys for the rest of the handshake.
+        const zeroes: [Sha256.digest_length]u8 = @splat(0);
+        const empty_hash = tls.emptyHash(Sha256);
+        const early_secret = Hkdf.extract(&[1]u8{0}, &zeroes);
+        const handshake_secret = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, early_secret, "derived", &empty_hash, Sha256.digest_length), &shared);
+        const master_secret = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, handshake_secret, "derived", &empty_hash, Sha256.digest_length), &zeroes);
+        const hello_hash = transcript.peek();
+        const client_secret = tls.hkdfExpandLabel(Hkdf, handshake_secret, "c hs traffic", &hello_hash, Sha256.digest_length);
+        const server_secret = tls.hkdfExpandLabel(Hkdf, handshake_secret, "s hs traffic", &hello_hash, Sha256.digest_length);
+        c.read = .from(client_secret);
+        c.write = .from(server_secret);
+
+        // Encrypted: no extensions, the certificate, proof of its key, and
+        // the check over everything said so far.
+        {
+            var flight_buf: [1536]u8 = undefined;
+            var flight: Io.Writer = .fixed(&flight_buf);
+            try handshakeMessage(&flight, &transcript, hs_encrypted_extensions, &.{ 0, 0 });
+
+            const cert = id.cert();
+            var cert_buf: [16 + @typeInfo(@FieldType(Identity, "cert_buf")).array.len]u8 = undefined;
+            var cert_msg: Io.Writer = .fixed(&cert_buf);
+            try cert_msg.writeByte(0); // no request context
+            try cert_msg.writeInt(u24, @intCast(3 + cert.len + 2), .big);
+            try cert_msg.writeInt(u24, @intCast(cert.len), .big);
+            try cert_msg.writeAll(cert);
+            try cert_msg.writeInt(u16, 0, .big); // no extensions
+            try handshakeMessage(&flight, &transcript, hs_certificate, cert_msg.buffered());
+
+            const pad: [64]u8 = @splat(' ');
+            var signer = try id.key.signer(null);
+            signer.update(&pad);
+            signer.update("TLS 1.3, server CertificateVerify\x00");
+            signer.update(&transcript.peek());
+            const signature = try signer.finalize();
+            var sig_buf: [Ecdsa.Signature.der_encoded_length_max]u8 = undefined;
+            const sig_der = signature.toDer(&sig_buf);
+            var verify_buf: [4 + Ecdsa.Signature.der_encoded_length_max]u8 = undefined;
+            var verify: Io.Writer = .fixed(&verify_buf);
+            try verify.writeInt(u16, scheme_ecdsa_secp256r1_sha256, .big);
+            try verify.writeInt(u16, @intCast(sig_der.len), .big);
+            try verify.writeAll(sig_der);
+            try handshakeMessage(&flight, &transcript, hs_certificate_verify, verify.buffered());
+
+            const finished_key = tls.hkdfExpandLabel(Hkdf, server_secret, "finished", "", Hmac.key_length);
+            try handshakeMessage(&flight, &transcript, hs_finished, &tls.hmac(Hmac, &transcript.peek(), finished_key));
+
+            try c.seal(ct_handshake, flight.buffered());
+            try output.flush();
+        }
+
+        // The client's Finished, under its handshake key.
+        const handshake_hash = transcript.peek();
+        if (try c.open() != ct_handshake) return error.TlsUnexpectedMessage;
+        const finished = c.plain[c.plain_start..c.plain_end];
+        const client_finished_key = tls.hkdfExpandLabel(Hkdf, client_secret, "finished", "", Hmac.key_length);
+        const expected = tls.hmac(Hmac, &handshake_hash, client_finished_key);
+        if (finished.len != 4 + expected.len or finished[0] != hs_finished or !std.mem.eql(u8, finished[4..], &expected)) return error.TlsDecryptError;
+        c.plain_start = 0;
+        c.plain_end = 0;
+
+        // From here on: the keys for what the two have to say.
+        c.read = .from(tls.hkdfExpandLabel(Hkdf, master_secret, "c ap traffic", &handshake_hash, Sha256.digest_length));
+        c.write = .from(tls.hkdfExpandLabel(Hkdf, master_secret, "s ap traffic", &handshake_hash, Sha256.digest_length));
+    }
+
+    /// Encrypts `plain` (at most `max_plain` bytes) as one record of the
+    /// kind `content_type` and hands it to the socket's writer.
+    fn seal(c: *Conn, content_type: u8, plain: []const u8) Io.Writer.Error!void {
+        std.debug.assert(plain.len <= max_plain);
+        var inner: [max_plain + 1]u8 = undefined;
+        @memcpy(inner[0..plain.len], plain);
+        inner[plain.len] = content_type;
+        const n = plain.len + 1;
+        var head: [tls.record_header_len]u8 = .{ ct_application_data, 0x03, 0x03, 0, 0 };
+        std.mem.writeInt(u16, head[3..5], @intCast(n + Aead.tag_length), .big);
+        var sealed: [max_plain + 1]u8 = undefined;
+        var tag: [Aead.tag_length]u8 = undefined;
+        Aead.encrypt(sealed[0..n], &tag, inner[0..n], &head, c.write.next(), c.write.key);
+        try c.output.writeAll(&head);
+        try c.output.writeAll(sealed[0..n]);
+        try c.output.writeAll(&tag);
+    }
+
+    /// Reads and decrypts the next record into `plain` and returns the kind
+    /// of its content.
+    fn open(c: *Conn) Error!u8 {
+        while (true) {
+            const head = (try c.input.takeArray(tls.record_header_len)).*;
+            const len = std.mem.readInt(u16, head[3..5], .big);
+            if (len > tls.max_ciphertext_len) return error.TlsRecordOverflow;
+            const record = try c.input.take(len);
+            // sent in the clear by clients, for old middleboxes
+            if (head[0] == ct_change_cipher_spec) continue;
+            if (head[0] != ct_application_data or len < Aead.tag_length + 1) return error.TlsUnexpectedMessage;
+            const n = len - Aead.tag_length;
+            Aead.decrypt(c.plain[0..n], record[0..n], record[n..][0..Aead.tag_length].*, &head, c.read.next(), c.read.key) catch return error.TlsBadRecordMac;
+            // after the content comes its kind, then padding of zeroes
+            var end: usize = n;
+            while (end > 0 and c.plain[end - 1] == 0) end -= 1;
+            if (end == 0) return error.TlsDecodeError;
+            c.plain_start = 0;
+            c.plain_end = end - 1;
+            return c.plain[end - 1];
+        }
+    }
+
+    fn stream(io_r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+        const c: *Conn = @alignCast(@fieldParentPtr("reader", io_r));
+        const dest = limit.slice(try w.writableSliceGreedy(1));
+        if (dest.len == 0) return 0;
+        while (c.plain_start == c.plain_end) {
+            if (c.ended) return error.EndOfStream;
+            const content_type = c.open() catch |e| switch (e) {
+                error.EndOfStream => return error.EndOfStream,
+                else => return error.ReadFailed,
+            };
+            if (content_type != ct_application_data) {
+                // An alert: the client is closing, or gave up.
+                c.ended = true;
+                c.plain_end = c.plain_start;
+                return error.EndOfStream;
+            }
+        }
+        const n = @min(dest.len, c.plain_end - c.plain_start);
+        @memcpy(dest[0..n], c.plain[c.plain_start..][0..n]);
+        c.plain_start += n;
+        w.advance(n);
+        return n;
+    }
+
+    fn sendAll(c: *Conn, bytes: []const u8) Io.Writer.Error!void {
+        var rest = bytes;
+        while (rest.len > 0) {
+            const n = @min(rest.len, max_plain);
+            try c.seal(ct_application_data, rest[0..n]);
+            rest = rest[n..];
+        }
+    }
+
+    fn drain(io_w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+        const c: *Conn = @alignCast(@fieldParentPtr("writer", io_w));
+        try c.sendAll(io_w.buffered());
+        io_w.end = 0;
+        for (data[0 .. data.len - 1]) |d| try c.sendAll(d);
+        for (0..splat) |_| try c.sendAll(data[data.len - 1]);
+        try c.output.flush();
+        return Io.Writer.countSplat(data, splat);
+    }
+};
+
+/// Writes one handshake message (kind, length, body) and adds it to the
+/// transcript.
+fn handshakeMessage(out: *Io.Writer, transcript: *Sha256, kind: u8, body: []const u8) Io.Writer.Error!void {
+    var head: [4]u8 = .{ kind, 0, 0, 0 };
+    std.mem.writeInt(u24, head[1..4], @intCast(body.len), .big);
+    transcript.update(&head);
+    transcript.update(body);
+    try out.writeAll(&head);
+    try out.writeAll(body);
+}
+
+// ---- tests ----
+
+const testing = std.testing;
+
+test "the_certificate_is_one_the_standard_library_reads_and_finds_signed_by_its_own_key" {
+    const id = try Identity.generate(testing.io);
+    const cert: crypto.Certificate = .{ .buffer = id.cert(), .index = 0 };
+    const parsed = try cert.parse();
+    try testing.expectEqualStrings("Lantern", parsed.commonName());
+    try parsed.verifyHostName("lantern.home");
+    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("127.0.0.1"));
+    try testing.expectError(error.CertificateHostMismatch, parsed.verifyHostName("example.com"));
+    try testing.expectEqualSlices(u8, &id.key.public_key.toUncompressedSec1(), parsed.pubKey());
+    // self-signed: its own key vouches for it, on a day inside its validity
+    const day_in_2026: i64 = 1_780_000_000;
+    try parsed.verify(parsed, day_in_2026);
+    // kept and read back it is the same one
+    var buf: [32 + 512]u8 = undefined;
+    const back = try Identity.load(id.save(&buf));
+    try testing.expectEqualSlices(u8, id.cert(), back.cert());
+    try testing.expectEqualSlices(u8, &id.key.secret_key.toBytes(), &back.key.secret_key.toBytes());
+    try testing.expectError(error.BadIdentity, Identity.load("short"));
+}

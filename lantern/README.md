@@ -1,0 +1,118 @@
+# lantern
+
+A local network's node: phones that join its Wi-Fi open its page, and text
+and call each other through it, with no internet, no SIM and nothing to
+install. The first step of the
+[telecom robot](https://github.com/Legatia/zigworks/blob/telecom-robot-proposal/docs/superpowers/specs/2026-12-22-telecom-robot-proposal.md).
+
+```
+phone ──Wi-Fi──┐                          texts, who is here, who is OK
+phone ──Wi-Fi──┼── lantern (a Raspberry Pi)
+phone ──Wi-Fi──┘
+   └───────────── calls go from phone to phone, over the same Wi-Fi
+```
+
+One binary of about half a megabyte, Zig's standard library only.
+
+**State: 0.1.0-dev, an experiment.** What was run is under
+[What was run](#what-was-run). No real phone has joined it yet.
+
+## What it does
+
+- **Join** with a name. The phone keeps a secret and is known again later.
+- **Texts** to everyone or to one person, kept for who is out of reach. A
+  text written while the network is out of reach waits on the phone and goes
+  once, when it is back.
+- **"Are you OK?"** to everyone, with "I'm OK" and "I need help" to tap. A
+  call for help comes first in everyone's list and stays until its own
+  person changes it.
+- **Calls** between two phones whose page is open. The sound goes straight
+  from phone to phone; the node only carries the first steps.
+- In English and Polish, bright and dark.
+
+## On a Raspberry Pi
+
+Raspberry Pi OS 12 or later. From a computer with Zig 0.17.1:
+
+```
+zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSafe -Dstrip=true --prefix zig-out/pi
+scp zig-out/pi/bin/lantern scripts/pi-wifi.sh PI:
+```
+
+On the Pi, from a folder that isn't under `/home` (its service can't read
+there):
+
+```
+sudo install -d /opt/lantern && sudo install -m 755 lantern pi-wifi.sh /opt/lantern/
+sudo /opt/lantern/pi-wifi.sh up        # its own Wi-Fi, the page, the firewall's rules
+sudo /opt/lantern/pi-wifi.sh status
+sudo /opt/lantern/pi-wifi.sh down
+```
+
+`up` prints the Wi-Fi's name and password (`--ssid`, `--password` choose
+them). A Pi that is on a Wi-Fi itself stays on it. Its one radio then serves
+both on one channel, and `up` says so when that channel is one it may not
+use, and what `--move-band` does about it. Nothing outlives a restart of the
+Pi but the people and texts in `/var/lib/lantern`.
+
+A router with one name on both bands may push the Pi off the 2.4 GHz one now
+and then (seen here once, reason 12): the Pi's own connection was then gone
+for 45 s. The node's Wi-Fi stays up meanwhile, and a Pi that is on no other
+Wi-Fi has none of this.
+
+Then on a phone: join the Wi-Fi, open `http://10.77.0.1`, give a name.
+`http://10.77.0.1/sign` is a page to print and hang up.
+
+**For calls, `https://10.77.0.1`.** A browser gives a page the microphone
+only over https, and this certificate is one the node made itself, so the
+phone warns once. On one's own network, with one's own robot, that can be
+passed (Advanced or Details, then continue). It is no habit to teach anyone:
+before strangers use it, each node needs a real certificate for a name of
+its own, fetched while the internet is up.
+
+## What it doesn't do
+
+- **Ring a phone that is asleep.** The page has to be open. "Keep the screen
+  on" is there for that, and costs battery.
+- **Reach far.** It is Wi-Fi: a house, a floor, a yard.
+- **Encrypt texts on the plain page.** They are as safe as the Wi-Fi's
+  password. On the https page they are encrypted up to the node, and the node
+  can read them. Calls are encrypted between the two phones (WebRTC).
+- **Prove who is who.** A name is what somebody typed.
+- **Keep the node from its owner.** Who has the Pi has the texts.
+- **112.** It is no way to an emergency service.
+
+Its https is a small TLS 1.3 server of ours (`src/tls.zig`) that nobody else
+has reviewed: good for a try on one's own network.
+
+Limits: 250 people (who is gone for longest makes room), 2,000 texts of up
+to 1,000 bytes, 40 posts in 10 s from one phone.
+
+## What was run
+
+- `zig build test`: the unit tests and `scripts/smoke.sh` (14 checks with
+  curl), on Windows and Linux.
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 25 checks with three
+  separate sessions of a real Chrome, a call with sound in both directions
+  among them (Chrome's test tone as the microphone), losing the node and
+  finding it again. On Windows, 2026-12-22.
+- The same against the node on a Raspberry Pi 4, through a tunnel: the call
+  set up by the Pi.
+- On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
+  by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within
+  0.07 s and 95 % within 0.12 s.
+
+**Not run:** a real phone, iPhone or Android; a real microphone; how far it
+reaches and how many calls one Pi's Wi-Fi carries; a day on a battery.
+
+## Layout
+
+```
+src/node.zig      people, texts, "are you OK", a call's first steps; no network
+src/web.zig       the pages and the calls the phones make
+src/store.zig     what outlives a restart
+src/tls.zig       https (a copy of keygate's tests' server, with a kept certificate)
+src/sock.zig      sockets with time limits (a copy of harness's)
+src/page/         the page: index.html, style.css, app.js, words.js (EN, PL)
+scripts/          pi-wifi.sh, smoke.sh, two-phones.mjs
+```

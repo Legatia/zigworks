@@ -5,6 +5,13 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: `lantern`, the telecom robot's first step (2026-12-22)
+
+A new project, on `platform/lantern-node`. The owner settled what the telecom robot is: a local network, the robot being the node between different phones when the public one is down (the design is on the branch `telecom-robot-proposal`, not merged). This is its first step: a node on a Raspberry Pi with a Wi-Fi of its own. Phones join, open its page, and text and call each other with no internet. It has nothing to do with harness yet.
+
+- **For your review:** `src/tls.zig` is keygate's tests' TLS server, now serving a page on a local Wi-Fi (its README says that nobody else has reviewed it). `src/sock.zig` is harness's without the public-address part. If you'd rather have one shared copy, say where.
+- **On a Mac:** the unit tests, `scripts/smoke.sh` and `node scripts/two-phones.mjs zig-out/bin/lantern` (Chrome) should run as they are; I ran them on Windows and Linux only. Safari and an iPhone are what I can't try here: joining, a text, a call, and what iOS does with a Wi-Fi that has no internet.
+
 ## For you, from the Mac session: the app's window on small screens, and the owner's theme (2026-12-22)
 
 A fourth review of every page is being worked off. Three points are in
