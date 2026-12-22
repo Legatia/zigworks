@@ -8,6 +8,7 @@ const sock = @import("sock.zig");
 const rules = @import("rules.zig");
 const scrub = @import("scrub.zig");
 const upstream = @import("upstream.zig");
+const httpguard = @import("wallet").httpguard;
 const Io = std.Io;
 
 pub const Entry = struct {
@@ -32,8 +33,15 @@ pub const Decision = union(enum) {
     deny: Deny,
 };
 
+/// How much of a refused request's body is read off before the answer.
+const max_aside = 4 << 20;
+
 /// Whether a request may go upstream, from its head alone.
 pub fn decide(entries: []const Entry, port: u16, method: []const u8, target: []const u8, headers: []const std.http.Header, now: i64) Decision {
+    // Many services end a line at a bare "\n". A header that holds one could
+    // carry a second request, which no rule has seen, up to the real secret.
+    for (headers) |h| if (!plainHeader(h)) return deny(.bad_request, "a header has a character that isn't allowed there");
+    for (target) |c| if (c <= ' ' or c == 0x7f) return deny(.bad_request, "the path has a space or a control character");
     // A page in a browser can send requests here too; it can't make one
     // whose Host says this machine (DNS rebinding) without the browser
     // sending its own name.
@@ -67,6 +75,15 @@ pub fn decide(entries: []const Entry, port: u16, method: []const u8, target: []c
 
 fn deny(status: std.http.Status, reason: []const u8) Decision {
     return .{ .deny = .{ .status = status, .reason = reason } };
+}
+
+/// A name of the characters RFC 9110 gives a token, and a value without
+/// control characters but for the tab.
+fn plainHeader(h: std.http.Header) bool {
+    if (h.name.len == 0) return false;
+    for (h.name) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", c) == null) return false;
+    for (h.value) |c| if ((c < ' ' and c != '\t') or c == 0x7f) return false;
+    return true;
 }
 
 fn headerValue(headers: []const std.http.Header, name: []const u8) ?[]const u8 {
@@ -304,7 +321,7 @@ pub const Gate = struct {
         var wbuf: [16 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(g.io, conn, &rbuf, &wbuf, 120_000);
-        var server = std.http.Server.init(&sk.reader, &sk.writer);
+        var server = httpguard.Server.init(&sk.reader, &sk.writer);
         while (!g.stopping.load(.acquire)) {
             var req = server.receiveHead() catch return;
             var arena: std.heap.ArenaAllocator = .init(g.gpa);
@@ -331,6 +348,7 @@ pub const Gate = struct {
                     if (std.mem.eql(u8, e.rule.name, name)) break true;
                 } else false;
                 g.writeLog(a, .{ .time = now, .secret = if (known) name else "?", .method = method, .path = pathForLog(target), .result = "denied", .reason = x.reason, .status = @backingInt(x.status) }, null);
+                httpguard.drain(req, max_aside);
                 try respondText(req, x.status, x.reason);
                 return req.head.keep_alive;
             },
@@ -341,10 +359,10 @@ pub const Gate = struct {
         var body: []u8 = &.{};
         if (req.head.content_length != null or req.head.transfer_encoding == .chunked) {
             var bbuf: [16 * 1024]u8 = undefined;
-            const r = req.readerExpectContinue(&bbuf) catch return false;
-            body = r.allocRemaining(a, .limited(g.max_request)) catch |err| switch (err) {
+            body = httpguard.readAll(req, a, &bbuf, g.max_request) catch |err| switch (err) {
                 error.StreamTooLong => {
                     g.writeLog(a, .{ .time = now, .secret = e.rule.name, .method = method, .path = fwd.path, .result = "denied", .reason = "request body too large", .status = 413 }, e);
+                    httpguard.drainRest(req, max_aside);
                     try respondText(req, .payload_too_large, "request body too large");
                     return false;
                 },
@@ -788,6 +806,40 @@ test "end to end: the service gets the value, the caller never sees it" {
     try t.expect(std.mem.indexOf(u8, logged, ph) == null);
 }
 
+test "decide: a request that would be read as two, or as another one" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const es = try testEntries(arena.allocator());
+    const good = "Bearer kg-gh-00112233445566778899aabbccddeeff";
+    // a bare line feed is a line's end to many services
+    const extra = [_]std.http.Header{
+        .{ .name = "X", .value = "a\n" },
+        .{ .name = "X", .value = "a\nHost: b" },
+        .{ .name = "X", .value = "a\rb" },
+        .{ .name = "X", .value = "a\x00b" },
+        .{ .name = "X", .value = "a\x7fb" },
+        .{ .name = "DELETE /user HTTP/1.1\nY", .value = "b" },
+        .{ .name = "DELETE /user HTTP/1.1", .value = "" },
+        .{ .name = "X ", .value = "a" },
+        .{ .name = "Host\t", .value = "a" },
+        .{ .name = "", .value = "a" },
+    };
+    for (extra) |x| {
+        const h = hdrs("127.0.0.1:7311", good) ++ .{x};
+        const d = decide(es, 7311, "GET", "/gh/repos/me/scratch/x", &h, 0);
+        try t.expectEqual(.bad_request, d.deny.status);
+    }
+    const h = hdrs("127.0.0.1:7311", good);
+    for ([_][]const u8{ "?a=1 HTTP/1.1\nX: a", "?a\nb", "?a\rb", "?a\tb", "?a\x00", "?a b", "#a\nb" }) |tail| {
+        const target = try std.mem.concat(arena.allocator(), u8, &.{ "/gh/repos/me/scratch/x", tail });
+        const d = decide(es, 7311, "GET", target, &h, 0);
+        try t.expectEqual(.bad_request, d.deny.status);
+    }
+    // a tab and letters outside ASCII are fine in a value
+    const plain = hdrs("127.0.0.1:7311", good) ++ .{std.http.Header{ .name = "X-Name_1", .value = "a\tb \u{e9}" }};
+    try t.expectEqualStrings("/repos/me/scratch/x?q=\u{e9}", decide(es, 7311, "GET", "/gh/repos/me/scratch/x?q=\u{e9}", &plain, 0).forward.rest);
+}
+
 /// A gateway in front of the stand-in, with a log in a temporary folder.
 const Rig = struct {
     echo: Echo,
@@ -1000,4 +1052,79 @@ test "end to end over https: a certificate for another name is refused" {
     try t.expect(std.mem.startsWith(u8, wrong_name, "HTTP/1.1 502"));
     try t.expect(has(wrong_name, "keygate: the service's https certificate was not accepted"));
     try t.expect(!has(wrong_name, Rig.value));
+}
+
+/// Sends `bytes` on a connection of its own; whatever comes back, freed with
+/// the rig. Nothing, when the gateway just closes it.
+fn poke(r: *Rig, bytes: []const u8) ![]const u8 {
+    const got = ask(r.gate.port, bytes) catch return "";
+    defer t.allocator.free(got);
+    return r.arena.allocator().dupe(u8, got);
+}
+
+test "end to end: requests that make no sense end their connection, not keygate" {
+    var r: Rig = undefined;
+    try r.init("allow = GET /items/\nallow = HEAD /items/\nallow = POST /items/");
+    defer r.deinit();
+    const a = r.arena.allocator();
+    const who = try std.fmt.allocPrint(a, "Host: 127.0.0.1:{d}\r\nAuthorization: Bearer {s}\r\n", .{ r.gate.port, Rig.ph });
+
+    // chunks as long as a number goes, and longer; ones that don't end
+    for ([_][]const u8{ "fffffffffffffffe\r\nabc", "ffffffffffffffff\r\nabc", "10000000000000000\r\nabc", "3\r\nabcX\r\n0\r\n\r\n", "-1\r\nabc\r\n0\r\n\r\n" }) |chunks| {
+        for ([_][]const u8{ "/svc/items/1", "/nobody" }) |path| {
+            const got = try poke(&r, try std.fmt.allocPrint(a, "POST {s} HTTP/1.1\r\n{s}Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n{s}", .{ path, who, chunks }));
+            try t.expect(!std.mem.startsWith(u8, got, "HTTP/1.1 200"));
+        }
+    }
+    // a length on a HEAD, on a connection that is kept
+    for ([_][]const u8{ "/svc/items/1", "/svc/other", "/nobody" }) |path| {
+        _ = try poke(&r, try std.fmt.allocPrint(a, "HEAD {s} HTTP/1.1\r\n{s}Content-Length: 3\r\n\r\nabcGET /nobody HTTP/1.1\r\n{s}Connection: close\r\n\r\n", .{ path, who, who }));
+    }
+    // heads that end in bare line feeds, or (the library's reading of one,
+    // at some places in it) before their end
+    for (0..16) |pad| {
+        for ([_][]const u8{ "\n\n", "\r\x03\r\n0\r\n\r\n" }) |end| {
+            const got = try poke(&r, try std.fmt.allocPrint(a, "GET /svc/items/1 HTTP/1.1\r\n{s}Connection: close\r\nX: {s}{s}", .{ who, "aaaaaaaaaaaaaaaa"[0..pad], end }));
+            try t.expect(!std.mem.startsWith(u8, got, "HTTP/1.1 200"));
+        }
+    }
+    const good = try r.send("GET", "/svc/items/9", "", "");
+    try t.expect(std.mem.startsWith(u8, good, "HTTP/1.1 200"));
+}
+
+test "end to end: a body that ends early isn't sent on" {
+    var r: Rig = undefined;
+    try r.init("allow = GET /items/\nallow = POST /items/");
+    defer r.deinit();
+    const c = try sock.connect(t.io, "127.0.0.1", r.gate.port, 2000);
+    var rb: [256]u8 = undefined;
+    var wb: [1024]u8 = undefined;
+    var sk: sock.Socket = undefined;
+    sk.init(t.io, c, &rb, &wb, 5000);
+    try sk.writer.print("POST /svc/items/1 HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nAuthorization: Bearer {s}\r\nContent-Length: 10\r\n\r\nabc", .{ r.gate.port, Rig.ph });
+    try sk.writer.flush();
+    sk.close();
+    t.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    _ = try r.send("GET", "/svc/items/9", "", "");
+    const log = try r.logged();
+    try t.expect(!has(log, "/items/1\""));
+    try t.expect(has(log, "/items/9\""));
+}
+
+test "end to end: a second request inside a header or the path never reaches the service" {
+    var r: Rig = undefined;
+    try r.init("allow = GET /items/");
+    defer r.deinit();
+    const a = r.arena.allocator();
+    const who = try std.fmt.allocPrint(a, "Host: 127.0.0.1:{d}\r\nAuthorization: Bearer {s}\r\nConnection: close\r\n", .{ r.gate.port, Rig.ph });
+    for ([_][]const u8{
+        try std.fmt.allocPrint(a, "GET /svc/items/1 HTTP/1.1\r\n{s}X: a\n\r\nDELETE /user HTTP/1.1\nY: b\r\n\r\n", .{who}),
+        try std.fmt.allocPrint(a, "GET /svc/items/1 HTTP/1.1\r\n{s}X: a\nTransfer-Encoding: chunked\r\n\r\n", .{who}),
+        try std.fmt.allocPrint(a, "GET /svc/items/1?a=1\nX:b HTTP/1.1\r\n{s}\r\n", .{who}),
+    }) |bytes| {
+        const got = try poke(&r, bytes);
+        try t.expect(std.mem.startsWith(u8, got, "HTTP/1.1 400"));
+    }
+    const log = try r.logged();
+    try t.expect(!has(log, "\"result\":\"allowed\""));
 }

@@ -324,6 +324,25 @@ under `harness-vVERSION`.
   `whitelist = yes` the Money page's `payrun_check` sends suppliers' tax
   numbers and accounts to Poland's list of VAT payers unasked.
 
+### Malformed requests and answers (security)
+
+- A malformed web request no longer ends harness. Any program on the same
+  computer could end it with one, without signing in; a web page of
+  another site could not. All of harness's own servers are covered (the
+  desk and the apps, MCP, the phone, recall, the live voice, WhatsApp,
+  the sign-in page).
+- A malformed answer no longer ends harness either: a page `fetch` opens,
+  an MCP server or a provider could do that. It is now an error like any
+  other failed request.
+- A program that connects and then doesn't read its answer is let go after
+  the time limit. Before, it kept its place for as long as it liked.
+- keygate: the same three, and a request with a line break or another
+  control character in its path or a header is refused. A program holding
+  only a placeholder could hide a second request in one, which no `allow`
+  line was checked for; a service that takes a bare line feed for the end
+  of a line would have carried it out with the real key. A request whose
+  body ends early is no longer passed on.
+
 ### Starting
 
 - On Windows a sandboxed program that is talked to (an MCP server with

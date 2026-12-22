@@ -18,6 +18,7 @@
 const std = @import("std");
 const Io = std.Io;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const log_mod = @import("log.zig");
 const config = @import("config.zig");
 const ws = @import("ws.zig");
@@ -276,7 +277,7 @@ pub const Server = struct {
         var sk: sock.Socket = undefined;
         sk.init(s.io, conn, &rbuf, &wbuf, s.o.head_ms);
         sk.setLimits(s.o.head_ms, s.o.head_ms, &s.stopping);
-        var http_server = std.http.Server.init(&sk.reader, &sk.writer);
+        var http_server = httpguard.Server.init(&sk.reader, &sk.writer);
         var req = http_server.receiveHead() catch return;
         const target = req.head.target;
         const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
@@ -346,15 +347,13 @@ pub const Server = struct {
             .POST => {
                 var body_buf: [1024]u8 = undefined;
                 if (req.head.content_length) |n| if (n > Page.max_post) {
-                    // read off first: closed with its body unread, Windows
-                    // resets the connection and the answer is lost
-                    if (n <= 1 << 20) if (req.readerExpectContinue(&body_buf)) |r| {
-                        _ = r.discardRemaining() catch {};
-                    } else |_| {};
+                    httpguard.drain(req, 1 << 20);
                     return refuse(req, .payload_too_large);
                 };
-                const r = req.readerExpectContinue(&body_buf) catch return;
-                post = r.allocRemaining(a, .limited(Page.max_post)) catch return refuse(req, .payload_too_large);
+                post = httpguard.readAll(req, a, &body_buf, Page.max_post) catch |e| switch (e) {
+                    error.StreamTooLong => return refuse(req, .payload_too_large),
+                    else => return,
+                };
             },
             else => return refuse(req, .method_not_allowed),
         }

@@ -4899,6 +4899,7 @@ test {
     _ = @import("core.zig");
     _ = @import("progress.zig");
     _ = @import("http.zig");
+    _ = @import("httpguard.zig");
     _ = @import("jv.zig");
     _ = @import("who.zig");
     _ = @import("conversations.zig");

@@ -134,6 +134,9 @@ Refused, with a line in the log, when:
   program on the machine, or a browser);
 - its path has `..`, `//`, a backslash, or an encoded `/`, `.`, `\` or `%`
   (paths that could mean a different path upstream than the rule saw);
+- a header or the path has a line break or another control character (a
+  service could read a second request in it, one no `allow` line covers),
+  or the body ends before its announced length;
 - no `allow` line covers the method and path, or the rule has expired;
 - it asks for an upgrade (WebSocket) or `CONNECT`.
 

@@ -21,6 +21,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const http = @import("http.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
@@ -478,7 +479,7 @@ pub const Hook = struct {
         var wbuf: [4 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(h.io, conn, &rbuf, &wbuf, h.head_ms);
-        var server = std.http.Server.init(&sk.reader, &sk.writer);
+        var server = httpguard.Server.init(&sk.reader, &sk.writer);
         var first = true;
         // stopping, a request already here is still answered (a post: 503,
         // for Meta to send again); waiting for one ends within 100 ms (the
@@ -519,15 +520,10 @@ pub const Hook = struct {
         const signed = signatureOf(req, &sig);
         var body_buf: [8192]u8 = undefined;
         if (req.head.content_length) |n| if (n > max_post) {
-            // read off first (up to 4 MiB): closed with its body unread,
-            // Windows resets the connection and the answer is lost
-            if (n <= 4 << 20) if (req.readerExpectContinue(&body_buf)) |r| {
-                _ = r.discardRemaining() catch {};
-            } else |_| {};
+            httpguard.drain(req, 4 << 20);
             return h.refuse(req, .size, .payload_too_large);
         };
-        const r = req.readerExpectContinue(&body_buf) catch return false;
-        const body = r.allocRemaining(a, .limited(max_post)) catch |e| switch (e) {
+        const body = httpguard.readAll(req, a, &body_buf, max_post) catch |e| switch (e) {
             error.StreamTooLong => return h.refuse(req, .size, .payload_too_large),
             else => return false,
         };

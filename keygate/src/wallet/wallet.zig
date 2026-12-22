@@ -7,6 +7,8 @@ pub const solana = @import("solana.zig");
 pub const verify = @import("verify.zig");
 pub const rpc = @import("rpc.zig");
 pub const http = @import("http.zig");
+/// What the servers and clients here read HTTP through.
+pub const httpguard = @import("httpguard.zig");
 pub const jv = @import("jv.zig");
 pub const sock = @import("sock.zig");
 pub const txcheck = @import("txcheck.zig");
@@ -20,6 +22,7 @@ test {
     _ = verify;
     _ = rpc;
     _ = http;
+    _ = httpguard;
     _ = jv;
     _ = sock;
     _ = txcheck;

@@ -27,6 +27,7 @@ const url_mod = @import("url.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const store_mod = @import("store.zig");
 const masks_mod = @import("masks.zig");
 const scrub = @import("scrub.zig");
@@ -682,7 +683,7 @@ const Login = struct {
             var sk: sock.Socket = undefined;
             sk.init(s.io, conn, &rbuf, &wbuf, 5000);
             sk.setLimits(@intCast(@min(left, 5000)), @intCast(@min(left, 10_000)), s.o.stop);
-            var server = std.http.Server.init(&sk.reader, &sk.writer);
+            var server = httpguard.Server.init(&sk.reader, &sk.writer);
             var req = server.receiveHead() catch continue;
             const target = req.head.target;
             const qmark = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
