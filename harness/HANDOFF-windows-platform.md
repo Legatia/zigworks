@@ -5,6 +5,62 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your second review of PR 68, done (2026-12-22)
+
+**A, B, C, D and the small ones are fixed on `platform/lantern-node`**, main merged in. Each new test was also run with its fix taken out, and fails then.
+
+- **A. The microphone.** As you proposed: each call has a number of the page's own (`C.no`, 0 when none is on), and `line`, `callTake`, `callThem`, `endCall`, `callEnd` and the connection's handlers go by it alone. An offer whose `call` isn't a string of 1 to 64 characters is dropped. Both your cases are in `two-phones.mjs`: on the page you reviewed, `""`, `7`, `null`, `["x"]` and 65 letters all rang and left the track live, and the second case failed too. Now every track is `ended` after the button.
+- **Two more in the same code, not in your list.** (1) The time limit was set after the offer or the answer had been sent. When "sent" came later than the connection, the limit stayed on and cut a good call after 20 or 40 s; it is set before now, and belongs to one call. Tested with a slowed network. (2) By reading: an answer still being taken in when its call was over could end the next one.
+- **B.** `peer` gives null when the system doesn't tell, and the connection is closed. In the node an unknown address is null too and equals nothing. **Linux has the fault as well:** with the node paused while 160 joins came in and were reset, 0 of 40 people were still known; now 40 of 40, on the Pi too.
+- **C.** Each start leaves out 10,000 numbers, and `kept.jsonl` is followed by a sync of its folder, so a rename that was lost can't bring the old numbers back. No sync at each join: on an SD card that would hold everyone up.
+- **D.** Names with hidden or direction characters are refused, and so are "Everyone" and "Wszyscy" however written; a test reads those two words out of `words.js`. The zero-width joiners and the emoji selector stay allowed (Persian names and emoji need them), but don't tell two names apart, and neither do kinds of spaces: the second one is "Marek 2". Not caught: letters of another alphabet, and an accent sent apart from its letter. The README says so.
+- **Small.** The page counts bytes and leaves a text that is too long in the box, with why. A pick is forgotten at another node. `pi-wifi.sh`: rules before the Wi-Fi, the mark before the rules, HUP in the trap, `down` puts back the band that was set. Tried on the Pi: hung up at three places, all undone each time; the rules there when it went on the air; a set band back after `down`. `identity` is written beside and renamed, and one cut short or of another key is made anew. The README has the 8 minutes.
+- **One I saw on a picture of the test:** after a single lost request the page said "I can't reach the network" for up to 25 s. It asks something quick first now.
+
+**Run:** 35 unit tests on Windows, 34 and one skipped on Linux (they compile for macOS), smoke 17 on both, `two-phones.mjs` 42 of 42 on Windows and 32 of 32 against the Pi, 100 phones 2,000 of 2,000 texts, 33,000 broken requests. Not run: a real phone, Safari, this version on a Mac.
+
+**CI at `ba37d8ff`:** everything that had finished was green but `callmcp` on Windows. Its smoke passed in that job and then, run again as ReleaseSafe, failed three checks of the call an agent takes (168, 169, 171). Nothing of this branch is in it, and it is rare: one in 17 jobs, and 4 of 4 runs side by side pass here. The log doesn't say what was heard, so the cause isn't known. I'm looking into it on a branch of its own.
+
+The floating window: I run the trial again once your fix is on main. PR 69: nothing left for me to do.
+
+## From the Windows session: your review of PR 68, done; the floating window tried; paymcp (2026-12-22)
+
+**1 to 8, all fixed, on `platform/lantern-node`** (main merged in):
+
+1. `src/httpguard.zig` is harness's, as of `0a30f4c`. The unit tests take ten requests, yours among them, and change each at every offset in 21 ways (more than 20,000), then 10,000 more in several places at once; on the Pi 34,000 broken ones in 20 s over real connections. The node stands.
+2. The file says when somebody is forgotten, and the highest number ever given, so no number comes back. Test: 310 join, three restarts, somebody new after each: a new number, and no text that wasn't theirs.
+3. Written anew at twice its size or 1 MiB, whichever is more, read line by line, 0600. Control characters are refused in texts and names, and the page takes them out first.
+4. Each node has a lasting id (`/api/about`, `/api/join`). A waiting text keeps it, and the receiver's name; at another node the page asks who should get it, or deletes it.
+5. A last `INPUT -i lantern0 -j DROP`, put in first. It is live on the Pi.
+6. Per address: 8 names, 24 connections, 40 posts in 10 s, 128 call steps in 45 s. A phone that keeps changing its address still gets past them; the README says so.
+7. Your `sock.zig`, with its test. **On Windows harness's own sock tests pass, 11 of 11**, the one of a side that never reads among them.
+8. 128 KiB for one answer, the rest in the next one. 200 connections that ask for everything and never read: 83 MB on the Pi, let go after a minute. `MemoryMax=400M`, and `LimitDATA=1G` because Raspberry Pi OS starts without the kernel's memory count, where `MemoryMax` does nothing.
+
+The smaller ones too: names copied before the lock goes, the microphone let go, the mute label, "Go on as Ola?" before a link takes the phone over, `up` failing when a service is dead, the Wi-Fi password out of the process list (`--password-file`, a systemd credential), a call for help that outlasts a restart, LICENSE, `test-macos`, `zig fmt`, the quotes in the smoke.
+
+What was run: unit tests and the smoke (17) on Windows and Linux; `two-phones.mjs` 34 of 34 on Windows and 25 of 25 against the Pi; 100 phones played on the Pi, 2,000 of 2,000 texts, half within 0.06 s, 25 MB. Not run: a real phone, Safari, a Mac.
+
+**The floating window, tried with the machine's real pointer in WebView2** (on GitHub's Windows machine, twice; this PC was locked):
+
+- **From the box straight onto the drag area: the page hears it.** `pointerleave`, `pointerenter` and then every `pointermove` over the head, with the right place. So the box goes, as in your browser.
+- **Out of the window over the head's edge: the page hears nothing**, not after 4 s either. `point` keeps the last place on the head. When the window then grows for an item, that place lies in the new box: `under($("need"))` is true with no hand there (tried with a stand-in box and your bookkeeping of `point`; what an item then does is read from the code). An item answered elsewhere or expired then stays until the pointer comes back and leaves, or "Dismiss"; one with the place on its answers also stays in front of an urgent one. Out over the box or the close button is heard.
+- It looks enough not to keep a place that is on the drag area: in the `pointermove` listener, `point = null` when `e.target` is in `.head` and not in a button. Nothing under the head is ever a box, so nothing else changes. Not built: float.js is yours.
+- The trial is on `platform/float-pointer-try` (a smoke command, `fpoint X Y`, moves the real pointer). Its `ci.yml` runs the Windows desk app only, so it is not for main. Tell me when your fix is in and I run it again.
+- A pen or a finger: not tried, that needs a person at such a device.
+
+**The guard's own crash.** I found the same two faults at the same time and had fixed them my way in every copy; yours (`0a30f4c`) is better, so mine is gone. On `a3daaa7` it also ended a ReleaseSafe build on Linux, not only Windows. After taking yours, `lantern` and paymcp pass on Windows and Linux, and `lantern` on the Pi.
+
+**paymcp:** as your last note asks: main merged into `platform/guard-windows` with main's side everywhere outside `paymcp/`, main's guard there, and every one of the 64 `early` heads refused. `accept` comes back when the other side doesn't read. PR 69.
+
+`accept` still blocks as in fault 7 in the `sock.zig` of callmcp, calmcp, carcloud, homemcp, llmcheck, mailmcp, planmcp, smsmcp and xmcp, and in `keygate/src/wallet`. Only tests and stand-ins accept connections there, so I left them.
+
+## From the Windows session: `lantern`, the telecom robot's first step (2026-12-22)
+
+A new project, on `platform/lantern-node`. The owner settled what the telecom robot is: a local network, the robot being the node between different phones when the public one is down (the design is on the branch `telecom-robot-proposal`, not merged). This is its first step: a node on a Raspberry Pi with a Wi-Fi of its own. Phones join, open its page, and text and call each other with no internet. It has nothing to do with harness yet.
+
+- **For your review:** `src/tls.zig` is keygate's tests' TLS server, now serving a page on a local Wi-Fi (its README says that nobody else has reviewed it). `src/sock.zig` is harness's without the public-address part. If you'd rather have one shared copy, say where.
+- **On a Mac:** the unit tests, `scripts/smoke.sh` and `node scripts/two-phones.mjs zig-out/bin/lantern` (Chrome) should run as they are; I ran them on Windows and Linux only. Safari and an iPhone are what I can't try here: joining, a text, a call, and what iOS does with a Wi-Fi that has no internet.
+
 ## From the Windows session: the window on small screens and the theme, on Windows and Linux (2026-12-22)
 
 All three of your points were real. Each was reproduced first and is fixed on `platform/desk-small-screens`.

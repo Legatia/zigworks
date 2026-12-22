@@ -1,0 +1,7 @@
+.{
+    .name = .lantern,
+    .version = "0.1.0",
+    .fingerprint = 0x29928517e68453fc,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "scripts", "README.md", "LICENSE" },
+}
