@@ -148,6 +148,43 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
 
 // ---- the window and the web view ----
 
+// The smallest page is 1024 x 700, but never more than the screen has room
+// for: with "Larger Text" a small Mac's screen is lower than that, and the
+// foot of the page (the message field, Continue) would be out of reach.
+// Returns the screen's free part, or an empty rectangle without a screen.
+- (NSRect)limitLeastSize {
+    NSScreen *screen = self.window.screen ?: [NSScreen mainScreen];
+    if (screen == nil) return NSZeroRect;
+    NSRect room = screen.visibleFrame;
+    NSSize page = [self.window contentRectForFrameRect:room].size;
+    if (page.width <= 0 || page.height <= 0) return NSZeroRect;
+    self.window.contentMinSize = NSMakeSize(MIN(1024, page.width), MIN(700, page.height));
+    return room;
+}
+
+// At the start, and when the screen's own settings change: a window that is
+// larger than the screen is made to fit; any other stays as it was put.
+- (void)fitScreen {
+    NSRect room = [self limitLeastSize];
+    if (NSIsEmptyRect(room) || (self.window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    NSRect f = self.window.frame;
+    if (f.size.width <= room.size.width && f.size.height <= room.size.height) return;
+    f.size.width = MIN(f.size.width, room.size.width);
+    f.size.height = MIN(f.size.height, room.size.height);
+    f.origin.x = MIN(MAX(f.origin.x, NSMinX(room)), NSMaxX(room) - f.size.width);
+    f.origin.y = MIN(MAX(f.origin.y, NSMinY(room)), NSMaxY(room) - f.size.height);
+    [self.window setFrame:f display:YES];
+}
+
+// Moved to another screen, maybe still being dragged: its size stays.
+- (void)windowDidChangeScreen:(NSNotification *)n {
+    [self limitLeastSize];
+}
+
+- (void)applicationDidChangeScreenParameters:(NSNotification *)n {
+    [self fitScreen];
+}
+
 - (void)buildWindow {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1280, 820)
                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -158,7 +195,6 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
     w.releasedWhenClosed = NO;
     w.restorable = NO;
     w.tabbingMode = NSWindowTabbingModeDisallowed;
-    w.contentMinSize = NSMakeSize(1024, 700);
     w.backgroundColor = deskGround();
     w.appearance = deskAppearance();
     w.delegate = self;
@@ -166,6 +202,7 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
     // a frame saved earlier, when there is one
     [w setFrameAutosaveName:@"harness"];
     self.window = w;
+    [self fitScreen];
 
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     // nothing reusable reaches disk: cookies and storage live in memory

@@ -5,6 +5,43 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: the app's window on small screens, and the owner's theme (2026-12-22)
+
+A fourth review of every page is being worked off. Three points are in
+your files. All three are read from the source, none tried on Windows or
+Linux: please check them there first.
+
+- **The least window can be taller than the screen (`windows/desk.c`).**
+  `WM_GETMINMAXINFO` answers `outer(MIN_W, MIN_H)` whatever the monitor
+  is, and the first size is `outer(START_W, START_H)`. On 1920x1080 at
+  150 % the least page alone is 1050 px high and the work area about
+  1008, so the foot of the window (the message field, Continue) hangs off
+  the screen and can't be brought in. Suggested: both sizes no larger
+  than the monitor's work area (`rcWork`, which `hdesk_screen_frame`
+  already reads), and `hdesk_min_frame` the same, or a saved frame is put
+  back too tall. `linux/desk.c` asks for the same 1024x700 with
+  `gtk_widget_set_size_request`. The pages hold at 512x350, so a smaller
+  window is fine.
+  On macOS it is done now (`limitLeastSize` and `fitScreen` in
+  `mac/desk.m`): the least size follows the screen the window is on, and a
+  window larger than the screen is made to fit at the start and when the
+  screen's settings change, never while it is being moved.
+- **"System" may never be bright on Linux (`linux/desk.c`).** The app sets
+  `gtk-application-prefer-dark-theme` to TRUE at its start. As far as we
+  know WebKitGTK takes `prefers-color-scheme` from there, so with
+  `[desk] theme = system` the pages would be dark on a bright desktop.
+  Suggested: leave the setting to the desktop, and set it only when the
+  owner chose bright or dark.
+- **A dark first frame before a bright page.** Both windows paint a fixed
+  dark ground until the page is up. The app now knows the theme before the
+  window is made (`pages.ownTheme`, called in `main.zig`); on macOS it goes
+  to `hdesk_theme`, which your two files don't have. If you add it, the
+  two `if (comptime ... == .macos)` around its calls in `main.zig` can go.
+
+New in the app's own pages, for your next try: `<html data-theme="...">`
+carries the owner's theme from config.ini on every page, and a change made
+while one is up is taken within a few seconds. None of your words changed.
+
 ## From the Windows session: your desk app pages on Windows and Linux; the three lines written (2026-12-22)
 
 Your fonts and pages, built and tried:
