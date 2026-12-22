@@ -251,10 +251,14 @@ pub const Listener = struct {
         return .{ .handle = h, .port = std.mem.bigToNative(u16, addr.in.port) };
     }
 
-    /// Waits for the next connection. Its socket is a blocking one, and
-    /// sends each write at once, as model servers do for a stream of tokens.
+    /// Waits for the next connection. It sends each write at once, as a stream
+    /// of tokens needs.
     pub fn accept(l: Listener) !Handle {
         const h = try sys.accept(l.handle);
+        errdefer sys.close(h);
+        // a write must come back when the other side doesn't read, or its
+        // time limit never counts
+        try sys.dontBlock(h);
         sys.setOption(h, sys.IPPROTO_TCP, sys.TCP_NODELAY, 1) catch {};
         return h;
     }
@@ -343,12 +347,21 @@ const unix = struct {
         const fd: Handle = @intCast(try result(c.socket(fam, posix.SOCK.STREAM, posix.IPPROTO.TCP)));
         errdefer close(fd);
         try prepare(fd);
-        if (non_blocking) {
-            const flags = try result(c.fcntl(fd, posix.F.GETFL, @as(c_int, 0)));
-            const with: c_int = @intCast(flags | (1 << @bitOffsetOf(posix.O, "NONBLOCK")));
-            _ = try result(c.fcntl(fd, posix.F.SETFL, with));
-        }
+        if (non_blocking) try dontBlock(fd);
         return fd;
+    }
+
+    /// Reads and writes on `fd` come back with WouldBlock instead of waiting.
+    fn dontBlock(fd: Handle) Err!void {
+        const flag: u32 = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
+        if (is_linux) {
+            const flags = try result(linux.fcntl(fd, posix.F.GETFL, 0));
+            _ = try result(linux.fcntl(fd, posix.F.SETFL, flags | flag));
+            return;
+        }
+        const flags = try result(c.fcntl(fd, posix.F.GETFL, @as(c_int, 0)));
+        const with: c_int = @intCast(flags | flag);
+        _ = try result(c.fcntl(fd, posix.F.SETFL, with));
     }
 
     /// macOS has no flags for these at the time a socket is made.
@@ -562,11 +575,14 @@ const winsock = struct {
         const s = ws.socket(@intCast(fam), SOCK_STREAM, IPPROTO_TCP);
         if (s == INVALID_SOCKET) return lastError();
         errdefer close(s);
-        if (non_blocking) {
-            var on: u32 = 1;
-            try check(ioctlsocket(s, FIONBIO, &on));
-        }
+        if (non_blocking) try dontBlock(s);
         return s;
+    }
+
+    /// Reads and writes on `s` come back with WouldBlock instead of waiting.
+    fn dontBlock(s: Handle) Error!void {
+        var on: u32 = 1;
+        try check(ioctlsocket(s, FIONBIO, &on));
     }
 
     fn close(s: Handle) void {
@@ -645,6 +661,36 @@ const winsock = struct {
         return got;
     }
 };
+
+test "a_side_that_never_reads_holds_its_writer_only_so_long" {
+    const l = try Listener.open(0);
+    defer l.close();
+    const there = try connect(std.testing.io, "127.0.0.1", l.port, 1000);
+    // Closed after a while, so that a writer without a limit fails the test
+    // instead of holding it.
+    const Late = struct {
+        fn run(h: Handle) void {
+            std.testing.io.sleep(.fromMilliseconds(6000), .awake) catch {};
+            closeHandle(h);
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Late.run, .{there});
+    defer th.join();
+    const here = try l.accept();
+    defer closeHandle(here);
+    var rbuf: [16]u8 = undefined;
+    var wbuf: [16]u8 = undefined;
+    var s: Socket = undefined;
+    s.init(std.testing.io, here, &rbuf, &wbuf, 300);
+    const t0 = nowNs(std.testing.io);
+    const lot = try std.testing.allocator.alloc(u8, 1 << 20);
+    defer std.testing.allocator.free(lot);
+    @memset(lot, 'x');
+    // more than any system keeps for a connection
+    for (0..64) |_| s.writer.writeAll(lot) catch break;
+    try std.testing.expect(s.timed_out);
+    try std.testing.expect(@divFloor(nowNs(std.testing.io) - t0, std.time.ns_per_ms) < 5000);
+}
 
 test "an_accepted_connection_sends_small_writes_at_once" {
     // A stream of tokens is many small writes. Held back until the other
