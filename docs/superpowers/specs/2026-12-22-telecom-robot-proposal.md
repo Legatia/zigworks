@@ -1,9 +1,13 @@
 # The telecom robot (proposal)
 
-2026-12-22, from the Windows session, for the Mac session to read. Nothing
-here is built. In the repo so far there is only the parts side:
-`shopmcp/examples/lantern.json` (what a first prototype needs) and
-`lantern-guide.json` (putting it together).
+2026-12-22, from the Windows session, for the Mac session to read. Of all this
+only the node's program exists: `lantern/`, in
+[pull request 68](https://github.com/Legatia/zigworks/pull/68) and, with
+post-quantum keys and the fixes of a security review,
+[71](https://github.com/Legatia/zigworks/pull/71). It was tried on a
+Raspberry Pi 4 with Chrome and Firefox in place of phones, and with no real
+phone yet. The parts side is in the repo: `shopmcp/examples/lantern.json`
+(what a first prototype needs) and `lantern-guide.json` (putting it together).
 
 Settled by the owner:
 
@@ -54,7 +58,7 @@ robot with stricter rules (below).
 | **Wi-Fi and a page** | joins the robot's Wi-Fi, opens its page, gives a name | texts, pictures, a group for all; calls | the page has to be open: it can't ring a phone that is asleep |
 | An app put on before | nothing: it signs in when the robot is near | calls that ring, texts | somebody has to have installed it in time. An ordinary SIP app would do |
 | A SIM of ours, over Wi-Fi Calling | nothing: the phone's own dialler | calls and texts | only phones we gave a SIM; an experiment |
-| A mobile cell of our own | nothing | calls, texts, data, further than Wi-Fi | only with a licence, and only phones with our SIM. For an office site, if ever |
+| A mobile cell of our own | nothing | calls, texts, data, further than Wi-Fi | only with a licence, and only phones with our SIM. For an office site, if ever. One chip can be such a cell since this month ([ChipCell](https://github.com/whstudio123/ChipCell)), for one phone with a test SIM, with data only, in a shielded lab |
 
 **The first way is the one to build first**: it works with every phone and
 with strangers. Two things have to be right in it:
@@ -95,8 +99,15 @@ The node works with none of these. Each one that is up adds something.
 - **The scanner.** [NoModem](https://github.com/jonathanmuller/NoModem) lists
   the LTE cells an ESP32-S3 board can hear, with band and strength, and that
   program has no code to transmit. It names the operator only for some cells,
-  and its author has proven it on lab cells. It is AGPL-3.0, so it would stay a program of its own beside
-  our MIT code. Only its scanner is of use to us.
+  and its author has proven it on lab cells. It is AGPL-3.0, so it would stay
+  a program of its own beside our MIT code. Only its scanner is of use to us.
+
+  **Finding nothing proves nothing.** It hears only parts of the bands from
+  1840 to 2690 MHz. The masts that reach furthest send on 700 to 900 MHz,
+  which its radio can't tune to, and a full scan takes about 7 minutes. So
+  "a mast is on the air" can be shown, and "the network is down" can't. The
+  modem of step 4 can list the networks in reach too, on the low bands as
+  well, so the scanner is worth adding only if that proves too little.
 
 ## In an office: confidential lines
 
@@ -140,6 +151,47 @@ phone with spyware on it is safe; or that a lawful order can be refused. The
 word "confidential" should be on nothing we hand out before someone
 independent has tested it.
 
+## Recorded today, read later
+
+Radio can be recorded by anyone near, and kept. A quantum computer that breaks
+today's key exchanges (X25519 and its kind) doesn't exist yet. When one does,
+it opens recordings made now. So the key exchange is what has to change early,
+and only where something confidential goes over the air. Ciphers with a shared
+key (AES-256, ChaCha20) are not broken by it.
+
+| Line | Post-quantum today? |
+|---|---|
+| The node's https page: names, texts, how a call is set up | Built, in lantern (pull request 71): X25519 and ML-KEM together ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)). Phones with [iOS 26](https://support.apple.com/en-us/122756), Chrome 131 or Firefox 145 and later [offer it](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/) by themselves. Older ones get in with X25519 alone |
+| The node's plain page | No. It has no encryption of its own, only the Wi-Fi's, and everyone who has joined knows that password |
+| A call between two phones | The browsers decide, not we. Chrome with Chrome: yes, seen in the packets (version 159). Safari: [switched on in its source on 2026-12-16](https://github.com/WebKit/WebKit/commit/d748f10dcc253b7a695e8b2c12b5e6ad0acf5e8b), so in no released iPhone yet. Firefox (162) takes it when it is offered and doesn't offer it itself, by its source |
+| Signal, through smsmcp | Yes: the first keys since [PQXDH](https://signal.org/blog/pqxdh/), the later ones with [SPQR](https://signal.org/blog/spqr/) |
+| Between two sites | WireGuard's own key exchange isn't. A [pre-shared key](https://www.wireguard.com/protocol/), put on both ends by hand, makes up for it |
+| The mesh | A channel with a 32-byte key of one's own: yes, there is no key exchange in it. [Direct messages](https://meshtastic.org/docs/overview/encryption/) go by X25519: no. So private notes go by a channel of one's own |
+| harness and the tools, out to the internet | Yes where the service can: Zig's TLS offers X25519 with ML-KEM first (tried against Cloudflare) |
+
+**This is against who listens.** Who gets in between the phone and the node can
+do that today, without any such machine: the node's certificate is one it made
+itself, and no phone can check it. For a household that is a risk to know of.
+An office needs a real certificate, for a name of its own, before anything on
+the https page counts as confidential. It also needs the plain page switched
+off for its people: a text to everyone goes over the air in the clear as soon
+as one of its readers is there.
+
+**For an office, one rule more:** a call counts as confidential for years only
+when both browsers have made post-quantum keys. What Chrome tells a page about
+its call leaves out which keys it has. So until iPhones do it too, such a call
+needs the robot's own app or a second lock on the sound. That second lock is
+possible in today's browsers, with a key sent through the https page. It isn't
+built: it can't be tried here on an iPhone, and a mistake in it would be a
+call without sound.
+
+**Signatures can wait.** Nobody can use a forged signature before the machine
+exists, so nothing recorded today is lost. What we sign now is harness's
+receipts and case records, and what guests answer (Ed25519). They should move
+to ML-DSA, which Zig's library has, before the machine comes; NIST means to
+have the old ones [out of use after 2035](https://csrc.nist.gov/pubs/ir/8547/ipd). A Solana wallet's signatures
+are the chain's to change.
+
 ## What it looks like
 
 A lantern: a signal lamp. In an outage people have to see from afar where the
@@ -180,6 +232,17 @@ and a droid's character, and it must not resemble a robot from a film.
 
 **The radios are chosen first, and the computer after them.**
 
+- **A router in place of a Pi.** The
+  [OpenWrt One](https://docs.banana-pi.org/en/OpenWRT-One/BananaPi_OpenWRT-One) is a candidate for the
+  node, and for a second one first of all. It has what the Pi lacks: Wi-Fi 6
+  on both bands with three antenna plugs, where the Pi has one small radio for
+  everything. It has 1 GB of memory, two Cortex-A53 cores, USB 2.0 for a
+  modem, an M.2 slot, a mikroBUS slot for small boards, and takes its power by
+  USB-C or, with an extra part, over the network cable. lantern is one static
+  file for the same kind of processor and should run on it as it is. That,
+  the number of phones it carries and what it draws from a battery have to be
+  tried. harness would stay on the Pi or a stronger board beside it.
+
 - **Computer.** harness runs comfortably on a Raspberry Pi 4 with 2 GB
   (`harness/docs/benchmarks.md`, 2026-12-21), which takes 4G modems by USB. A
   Raspberry Pi 5 has PCIe, which most 5G boards for the Pi want.
@@ -200,8 +263,10 @@ Step 1 needs nothing bought: the Pi 4 has Wi-Fi of its own.
 1. **The node.** The Pi makes its own Wi-Fi with no internet behind it. Two
    phones of different makes join, open the page, text each other, and call.
    Then five phones. Then through walls, with the distance written down.
+   (The program is there, `lantern/`. Real phones are what is missing.)
 2. **The battery**, and the same with the house's power off. How many hours.
-3. **Two nodes** that link up; then LoRa for texts between houses.
+3. **Two nodes** that link up, the second an OpenWrt One if one is bought;
+   then LoRa for texts between houses.
 4. **A public line, when there is one:** a modem and a SIM, given out as
    Wi-Fi. First test: does a phone in airplane mode call its family over it,
    with Wi-Fi Calling?
@@ -221,7 +286,7 @@ An office would start with steps 1 to 3 and might never need a SIM.
 | Calls | callmcp: SIP, or a stand-in; it has never placed a real call | a modem as a carrier |
 | A message that couldn't be sent | harness keeps it and sends it again (`harness/docs/conversations.md`) | trying the next line |
 | Urgent things reaching someone | `[butler] escalate` | nothing |
-| **The node:** Wi-Fi of its own, the page, texts, calls, who is there | nothing | **the heart of it**, a small program of its own that works with no internet and no model |
+| **The node:** Wi-Fi of its own, the page, texts, calls, who is there | `lantern/`, pull requests 68 and 71 | real phones; several nodes; a real certificate |
 | Who can be reached outside, and how | not found in the docs | the state of the lines |
 | Confidential calls | not possible: callmcp has no TLS or SRTP | encryption, and the rule that such a call never changes to an open line |
 | Mesh, radio, scanner | nothing | one adapter each, when its step comes |
@@ -275,8 +340,5 @@ For the Mac session:
 6. Who marks a message or a conversation as confidential, and where is the
    rule kept? It should be in code beside the gate, so that no model can
    talk its way past it.
-7. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard) under
-   it?
-8. The node's program: a new folder in this repo, in Zig, with a page and
-   WebRTC between the browsers? Calls between two phones would then go past
-   the robot's processor, straight through its Wi-Fi.
+7. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard, with a
+   pre-shared key as well) under it?
