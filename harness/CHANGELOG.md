@@ -66,6 +66,9 @@ under `harness-vVERSION`.
   second, on the desk, in the apps' list and in the floating window: a
   press already on its way can't answer something else. After an answer
   the focus goes to the next item, not to a button.
+- In the chat, an answer that allows something takes no press while part of
+  the item's text is out of view under its title: "Show all" brings it into
+  view. "Deny" can always be pressed.
 - No item can be answered while harness isn't answering. An item answered
   elsewhere stays, its answers off: with what you were writing in it until
   you dismiss it, or under the pointer until the pointer has left it.
