@@ -384,6 +384,18 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .msg.urgent .who { color: var(--alert); }
 .msg.urgent .text { padding: 8px 12px; background: var(--urgent-bg); border-left-color: var(--alert); }
 .msg .item { margin-top: 2px; }
+/* An open item's answers are never in view without its title: that stays at
+   the log's top (under the fade) while the rest scrolls beneath it, and what
+   came of an answer stays at its foot. --stay, --over: logTitles. */
+.log .item:not(.gone) > .title { position: sticky; top: var(--stay, 2px); z-index: 2; background: var(--ground); scroll-margin-top: 10px; }
+.log .item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }
+.log.below .item > .said:not(:empty) { bottom: 13px; }
+/* (in the fade beside them no answer takes a press either: a part of them lies over it) */
+.log .item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: ""; position: absolute; left: 0; right: 0; height: 13px; background: var(--ground); }
+.log .item > .title::before { bottom: 100%; }
+.log .item > .said::after { top: 100%; }
+.log .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: var(--over, 0px) 0 8px; }
+.log .item:not(.gone):has(> .said:not(:empty)) :is(button, a, input, [tabindex]) { scroll-margin-bottom: 28px; }
 .log .empty { color: var(--muted); font-size: 14px; }
 /* a conversation that didn't load: said in the log, with the way to ask again */
 .log .empty.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; color: var(--bad); }

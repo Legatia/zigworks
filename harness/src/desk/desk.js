@@ -1064,7 +1064,11 @@ function itemText(text, key, draft) {
       steady(flip);
       if (sideOff) sideSet(0);
       more.scrollIntoView({ block: "nearest" });
-      d.closest(".item").firstElementChild.scrollIntoView({ block: "nearest" });
+      // (in the chat's log the title stays in view by itself: its own place counts)
+      const title = d.closest(".item").firstElementChild;
+      title.style.position = "static";
+      title.scrollIntoView({ block: "nearest" });
+      title.style.position = "";
     };
     // the answers under it moved: no press is taken on them for a moment
     heldRows(change, true);
@@ -1683,14 +1687,45 @@ let logAtEnd = true;
 let unread = 0;
 // the newest message drawn (null: none yet of this conversation)
 let newest = null;
-const logFar = () => $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight;
+/**
+ * Where the log stands while nobody has scrolled it away: at its end, or at
+ * the title of its newest entry when that is an item too tall to be seen
+ * whole, so nobody is shown the answers without what they answer. (Not one
+ * the owner has opened with "Show all" and reads.)
+ */
+function logPlace() {
+  const log = $("log");
+  const end = log.scrollHeight - log.clientHeight;
+  const box = log.lastElementChild && log.lastElementChild.querySelector(".item");
+  if (!box || box.querySelector(".whole")) return end;
+  // (the box's own edge lies in the fade: its title is clear of it)
+  return Math.min(end, Math.max(0, box.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - 2));
+}
+// how far above that place it stands
+const logFar = () => logPlace() - $("log").scrollTop;
+
+/**
+ * The title of an open item in the log stays at the log's top while the rest
+ * of its box scrolls under it (desk.css). A title so long that no answer
+ * would have room below it stays by its last lines only (`--stay`); what the
+ * focus goes to in the box is scrolled clear of it (`--over`).
+ */
+function logTitles() {
+  const log = $("log");
+  const room = log.clientHeight - (parseFloat(log.style.paddingBottom) || 0) - 14;
+  for (const box of log.querySelectorAll(".item:not(.gone)")) {
+    const high = box.firstElementChild.offsetHeight;
+    const stay = Math.min(2, room - high - 60);
+    box.style.setProperty("--stay", stay + "px");
+    box.style.setProperty("--over", stay + high + 6 + "px");
+  }
+}
 
 /** The log's foot: it fades while more is below, and the button for new messages is there while there are any. */
 function logFoot() {
-  const far = logFar();
-  logAtEnd = far < 40;
+  logAtEnd = logFar() < 40;
   if (logAtEnd) unread = 0;
-  $("log").classList.toggle("below", far > 1);
+  $("log").classList.toggle("below", $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight > 1);
   // the box of the lines over it, the same way: it scrolls where it is too long for a low window
   const lines = $("logLines");
   lines.classList.toggle("below", lines.scrollHeight - lines.scrollTop - lines.clientHeight > 1);
@@ -1708,12 +1743,13 @@ function logFoot() {
   $("logLines").addEventListener("scroll", logFoot);
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
-      if (logAtEnd && logFar() > 0) log.scrollTop = log.scrollHeight;
+      if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();
+      logTitles();
       logFoot();
     }).observe(log);
   }
   $("newBtn").addEventListener("click", () => {
-    log.scrollTo({ top: log.scrollHeight, behavior: keyed || reducedMotion ? "auto" : "smooth" });
+    log.scrollTo({ top: logPlace(), behavior: keyed || reducedMotion ? "auto" : "smooth" });
     unread = 0;
     // (the button goes: the focus to the message field)
     hide($("newBtn"), true);
@@ -1737,7 +1773,9 @@ function logDrawn(change, stick) {
     lines.hidden = $("recNote").hidden && $("composeNote").hidden;
     log.style.height = held || !lines.hidden ? h + "px" : "";
     log.style.paddingBottom = lines.hidden ? "" : lines.offsetHeight + 8 + "px";
-    if (stick()) log.scrollTop = log.scrollHeight;
+    logTitles();
+    // (never up: what the owner has scrolled on to stays)
+    if (stick() && logFar() > 0) log.scrollTop = logPlace();
     clearTimeout(logTimer);
     if (held) logTimer = setTimeout(renderChat, 400);
   };
@@ -3363,7 +3401,7 @@ function showAvatarSize(size) {
     const atEnd = logAtEnd;
     root.dataset.avatar = size;
     renderStageBtn();
-    if (atEnd) $("log").scrollTop = $("log").scrollHeight;
+    if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
     fitStage();
   };
   // at once when the change came from the keyboard, or with reduced motion

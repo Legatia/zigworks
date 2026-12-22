@@ -84,7 +84,10 @@ under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
 large one, 4 in a low window) with "Show all" (the focus on a link under
 the fold opens it too); so does an open item's text, which also scrolls in
-its place. Open items never fold.
+its place. Open items never fold. In the chat an open item's answers are
+never in sight without its title: a new item too tall for the chat is shown
+from its title on, and the title stays in view while the rest of the item
+scrolls beneath it.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run

@@ -2520,7 +2520,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // ("Show less" is the owner's own press: the item is brought into view, the panel isn't set down for it)
     try expectHas(js, "      steady(flip);");
     try expectHas(js, "      if (sideOff) sideSet(0);");
-    try expectHas(js, "d.closest(\".item\").firstElementChild.scrollIntoView({ block: \"nearest\" });");
+    try expectHas(js, "const title = d.closest(\".item\").firstElementChild;");
+    try expectHas(js, "title.scrollIntoView({ block: \"nearest\" });");
     try expectHas(js, "if (next) next.tabIndex = -1;");
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
     // "Dismiss" on a closed item's refusal takes no press in its first half
@@ -2675,6 +2676,24 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(css, "  :root { --log-least: 96px; }");
     try expectHas(css, "min-height: 34px; max-height: calc(100% - 100px); overflow-y: auto;");
     try expectHas(css, "  .log-lines { max-height: max(min(79px, calc(100% - 64px)), calc(100% - 100px)); }");
+    // an open item in the log never shows its answers without its title: the
+    // log stands at the title of a newest item too tall for it, wherever it is
+    // sent to, and the title stays as the rest scrolls beneath it
+    try expectHas(js, "if (!box || box.querySelector(\".whole\")) return end;");
+    try expectHas(js, "const logFar = () => logPlace() - $(\"log\").scrollTop;");
+    try expectHas(js, "if (stick() && logFar() > 0) log.scrollTop = logPlace();");
+    try expectHas(js, "if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();");
+    try expectHas(js, "log.scrollTo({ top: logPlace(), behavior:");
+    try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
+    // ("Show less" goes to the title's own place, not to where it stays)
+    try expectHas(js, "title.style.position = \"static\";");
+    try expectHas(css, ".log .item:not(.gone) > .title { position: sticky; top: var(--stay, 2px); z-index: 2; background: var(--ground);");
+    // (one too long for a low window leaves room for an answer below it)
+    try expectHas(js, "const stay = Math.min(2, room - high - 60);");
+    // (nor can one be pressed in the fade above it, where it isn't seen)
+    try expectHas(css, ".log .item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
+    // and what came of an answer is in sight at the log's foot
+    try expectHas(css, ".log .item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }");
     // a folded reply can't be scrolled in itself: the focus under its fold opens it
     try expectHas(css, "line-clamp: 12; overflow: hidden; overflow: clip; }");
     try expectHas(js, "text.addEventListener(\"focusin\", (e) => {");
