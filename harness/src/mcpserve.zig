@@ -1149,6 +1149,11 @@ test "a_request_that_makes_no_sense_ends_only_its_connection" {
     const a = f.arena.allocator();
     for ([_][]const u8{ "", "Authorization: Bearer " ++ tok_a ++ "\r\n" }) |auth| {
         for ([_][]const u8{
+            // nothing at all behind the head, as most clients ask
+            "GET /mcp HTTP/1.1\r\n{s}\r\n",
+            "DELETE /mcp HTTP/1.1\r\n{s}\r\n",
+            "GET /favicon.ico HTTP/1.1\r\n{s}\r\n",
+            "HEAD /mcp HTTP/1.1\r\n{s}\r\n",
             "HEAD /mcp HTTP/1.1\r\n{s}Content-Length: 0\r\n\r\n",
             "HEAD /mcp HTTP/1.1\r\n{s}Content-Length: 9\r\n\r\n",
             "POST /mcp HTTP/1.1\r\n{s}Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx",

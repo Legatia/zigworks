@@ -489,7 +489,7 @@ const nonsense = [_][]const u8{
     chunked_head ++ "3\r\nabcX\r\n0\r\n\r\n",
     chunked_head ++ "3\r\nabc\r\n",
     // heads that end in bare line feeds, or (the library's reading of one,
-    // at this place in it) before their end
+    // which depends on the processor) before their end
     "HTTP/1.1 200 OK\r\nA: b\n\n",
     "HTTP/1.1 200 OK\n\n",
     "HTTP/1.1 200 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
