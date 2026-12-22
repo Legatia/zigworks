@@ -60,6 +60,7 @@ $("joinForm").addEventListener("submit", async (e) => {
     const j = await call("join", { name: $("name").value });
     S.token = j.token;
     keep.set("token", j.token);
+    keep.set("moved", null);
     atNode(j.node);
     keep.set("name", $("name").value);
     begin();
@@ -76,6 +77,7 @@ function atNode(node) {
   S.node = node;
   if (keep.get("node") === node) return;
   keep.set("node", node);
+  keep.set("moved", null);
   S.read = {}; keep.set("read", null);
   for (const m of S.out) delete m.pick;
   keep.set("out", JSON.stringify(S.out));
@@ -96,7 +98,22 @@ function leave() {
   S.token = ""; keep.set("token", null);
   S.running = false;
   $("name").value = keep.get("name") || "";
+  words();
   show("join");
+}
+
+// The secret that came along went over the plain page, where it can be
+// overheard: one that never does takes its place. "": nobody has it.
+async function renewed(old) {
+  const token = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  for (;;) {
+    try { await call("renew", { token }, 10000, old); return token; }
+    catch (err) {
+      if (!(err instanceof Refused)) setLost(true);
+      else if (err.status !== 429) return "";
+      await new Promise((ok) => setTimeout(ok, 1500));
+    }
+  }
 }
 
 // ---- news ----
@@ -383,7 +400,29 @@ function callView(state) {
   if (!$("call").open) $("call").showModal();
 }
 
+// A call that is over doesn't ring once more when the page is opened anew:
+// the node still has its first step for a while. (200: more than one address
+// can have waiting there, or they would push the others out.)
+const isOver = (id) => JSON.parse(keep.get("over") || "[]").includes(id);
+function over(id) { if (id && !isOver(id)) keep.set("over", JSON.stringify([id, ...JSON.parse(keep.get("over") || "[]")].slice(0, 200))); }
+
+// One caller rings here five times a minute at most, and one who was declined
+// not for a minute: the window of a call lies over "I need help". They hear
+// that it's no use, once in 5 s, for the last time they rang: each answer
+// takes from the steps this phone may send.
+const max_rings = 5, rang = new Map(), told = new Map();
+const ringsOf = (id) => (rang.get(id) || []).filter((at) => at > Date.now() - 60000);
+function notNow(to, kind, id) {
+  over(id);
+  const waits = told.has(to);
+  told.set(to, id);
+  if (waits) return;
+  send(to, { kind, call: id }).catch(() => {});
+  setTimeout(() => { const last = told.get(to); told.delete(to); if (last !== id) notNow(to, kind, last); }, 5000);
+}
+
 function clearCall() {
+  over(C.id);
   clearInterval(ring); clearTimeout(C.timer);
   if (C.pc) { C.pc.onicecandidate = C.pc.ontrack = C.pc.onconnectionstatechange = null; C.pc.close(); }
   if (C.mic) for (const t of C.mic.getTracks()) t.stop();
@@ -421,6 +460,7 @@ async function line() {
 
 $("callThem").addEventListener("click", async () => {
   if (C.no || !S.with) return;
+  rang.delete(S.with);
   Object.assign(C, { no: ++calls, id: Math.random().toString(36).slice(2), with: S.with, mine: true });
   const { no, id, with: to } = C;
   $("callError").textContent = "";
@@ -464,6 +504,7 @@ function noCall(no, err, tell) {
 
 $("callEnd").addEventListener("click", () => {
   if (!C.no) return $("call").close();
+  if (C.ringing) rang.set(C.with, Array(max_rings).fill(Date.now()));
   endCall("ended", C.ringing ? "no" : "bye");
   $("call").close();
 });
@@ -480,10 +521,13 @@ async function onSignal(from, m) {
   // (anything at all may come from another phone)
   if (!m || typeof m.call !== "string" || !m.call || m.call.length > 64) return;
   if (m.kind === "offer") {
-    if (!canCall() || typeof m.sdp !== "string") return;
+    if (!canCall() || typeof m.sdp !== "string" || isOver(m.call)) return;
     // both called at the same moment: the call of the one who joined first stands
     if (C.no && C.mine && C.with === from && !C.up) { if (S.me < from) return; clearCall(); }
-    if (C.no) return void send(from, { kind: "busy", call: m.call }).catch(() => {});
+    if (C.no) return notNow(from, "busy", m.call);
+    const rings = ringsOf(from);
+    if (rings.length >= max_rings) return notNow(from, "no", m.call);
+    rang.set(from, [...rings, Date.now()]);
     Object.assign(C, { no: ++calls, id: m.call, with: from, offer: m.sdp, ringing: true, ice: [] });
     $("callError").textContent = "";
     callView("");
@@ -509,7 +553,7 @@ async function onSignal(from, m) {
   else if (m.kind === "no") endCall("declined");
   else if (m.kind === "bye") endCall("ended");
 }
-window.addEventListener("pagehide", () => { if (C.no) navigator.sendBeacon && send(C.with, { kind: "bye", call: C.id }).catch(() => {}); });
+window.addEventListener("pagehide", () => { over(C.id); if (C.no) navigator.sendBeacon && send(C.with, { kind: "bye", call: C.id }).catch(() => {}); });
 
 // ---- the screen kept on ----
 
@@ -528,12 +572,15 @@ function words() {
   $("title").textContent = S.about.title;
   $("lang").textContent = W("other");
   $("lang").lang = lang === "pl" ? "en" : "pl";
-  for (const [id, k] of [["joinWhat", "join_what"], ["nameLabel", "name"], ["joinButton", "join"], ["imOk", "im_ok"], ["needHelp", "need_help"], ["peopleTitle", "people"], ["askAll", "ask_all"], ["back", "back"], ["callThem", "call"], ["sayLabel", "say"], ["sayButton", "send"], ["callTake", "take"], ["awakeLabel", "awake"], ["unsentTitle", "unsent"], ["secureLink", "secure_link"], ["signWhat", "sign_what"]]) $(id).textContent = W(k);
+  for (const [id, k] of [["joinWhat", "join_what"], ["nameLabel", "name"], ["joinButton", "join"], ["imOk", "im_ok"], ["needHelp", "need_help"], ["peopleTitle", "people"], ["askAll", "ask_all"], ["back", "back"], ["callThem", "call"], ["sayLabel", "say"], ["sayButton", "send"], ["callTake", "take"], ["awakeLabel", "awake"], ["unsentTitle", "unsent"], ["secureLink", "secure_link"], ["joinMovedWhat", "moved"], ["joinMovedLink", "moved_link"], ["signWhat", "sign_what"]]) $(id).textContent = W(k);
   $("say").placeholder = W("say");
   const secure = window.isSecureContext;
   $("joinHint").textContent = secure || !S.about.http ? "" : W("join_hint", S.about.http);
   $("secureHint").textContent = canCall() ? "" : secure ? W("no_mic") : W("secure_hint");
   $("secureLink").hidden = secure || !S.about.https;
+  // (this page's secret is no good any more once the other one is in use)
+  $("joinMoved").hidden = location.protocol === "https:" || !S.about.https || !keep.get("moved");
+  $("joinMovedLink").href = S.about.https;
   $("awakeRow").hidden = !("wakeLock" in navigator);
   const steps = $("signSteps");
   steps.textContent = "";
@@ -542,7 +589,7 @@ function words() {
 }
 $("lang").addEventListener("click", () => { lang = lang === "pl" ? "en" : "pl"; keep.set("lang", lang); words(); draw(); });
 // the secure page is another place to a browser: who one is goes along
-$("secureLink").addEventListener("click", () => { $("secureLink").href = S.about.https + "#t=" + S.token; });
+$("secureLink").addEventListener("click", () => { keep.set("moved", "1"); $("secureLink").href = S.about.https + "#t=" + S.token; });
 
 function isMe(name) {
   $("broughtWhat").textContent = W("brought", name);
@@ -570,7 +617,8 @@ function isMe(name) {
   // whoever made the link knows its secret: nobody becomes that person unasked
   if (brought && brought[1] !== S.token) {
     const who = await call("me", null, 10000, brought[1]).catch(() => null);
-    if (who && await isMe(who.name)) { S.token = brought[1]; keep.set("token", S.token); }
+    const token = who && await isMe(who.name) && await renewed(brought[1]);
+    if (token) { S.token = token; keep.set("token", token); }
   }
   if (!S.token) { $("name").value = keep.get("name") || ""; show("join"); }
   if (S.token) begin(); else drawLine();

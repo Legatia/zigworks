@@ -51,6 +51,7 @@ start
 got=$(news "$M")
 has 'to Marek' "$got" "after a restart the texts are there, and the phone is known"
 has '"state":"help"' "$got" "and a call for help stands"
+has '"error":"plain"' "$(post renew '{"token":"00000000000000000000000000000000"}' "$M")" "a phone's secret isn't changed over the plain page"
 hasnt "$M" "$(cat "$D/state/kept.jsonl")" "no phone's secret is on the disk"
 "$BIN" serve --nonsense x > /dev/null 2>&1; [ $? -eq 2 ] && ok "an unknown option is refused" || not_ok "an unknown option is refused"
 echo "# $N checks, $BAD failed"

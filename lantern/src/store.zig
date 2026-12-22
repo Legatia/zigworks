@@ -267,6 +267,9 @@ test "people and texts are there after a restart, and a half line is left out" {
     const a = f.arena.allocator();
     const z = try f.join("Żaneta \"Z\"", "secret", 1, 5);
     try f.say(z, 0, "line\none", 6);
+    // (the secret changed, and the later one is what counts)
+    const renewed = try f.n.renew("secret", "newer", 6);
+    try f.s.person(a, &renewed, "newer");
     try f.n.setState(z, .help, 7);
     try f.s.help(a, z, true, 7);
     const cert = try a.dupe(u8, (try f.s.identity()).cert());
@@ -276,7 +279,8 @@ test "people and texts are there after a restart, and a half line is left out" {
     try f.start();
     try t.expectEqual(1, f.n.people.items.len);
     try t.expectEqualStrings("Żaneta \"Z\"", f.n.people.items[0].name);
-    try t.expectEqual(1, f.n.who("secret", @splat(1), 10, null).?);
+    try t.expectEqual(1, f.n.who("newer", @splat(1), 10, null).?);
+    try t.expect(f.n.who("secret", @splat(1), 10, null) == null);
     try t.expectEqual(.help, f.n.people.items[0].state);
     try t.expectEqual(1, f.n.messages.items.len);
     try t.expectEqualStrings("line\none", f.n.messages.items[0].text);
@@ -297,7 +301,7 @@ test "people and texts are there after a restart, and a half line is left out" {
         try t.expectEqual(0o600, st.permissions.toMode() & 0o777);
     }
     const text = try f.s.dir.readFileAlloc(t.io, "kept.jsonl", a, .limited(4096));
-    try t.expect(std.mem.indexOf(u8, text, "secret") == null and std.mem.indexOf(u8, text, "\"te\n") == null);
+    try t.expect(std.mem.indexOf(u8, text, "secret") == null and std.mem.indexOf(u8, text, "newer") == null and std.mem.indexOf(u8, text, "\"te\n") == null);
 }
 
 test "a number is given out once, whoever was forgotten and however often it starts" {

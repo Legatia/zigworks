@@ -243,7 +243,7 @@ const Call = struct {
             error.StreamTooLong => return c.fail(.payload_too_large, "long"),
             else => return e,
         };
-        const In = struct { name: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, data: []const u8 = "" };
+        const In = struct { name: []const u8 = "", token: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, data: []const u8 = "" };
         const v = std.json.parseFromSliceLeaky(In, c.a, body, .{ .ignore_unknown_fields = true }) catch return c.fail(.bad_request, "json");
 
         if (eql(what, "join")) {
@@ -258,6 +258,17 @@ const Call = struct {
                 break :p p;
             } catch |e| return c.refuse(e);
             return c.json(.ok, try c.person(&p, secret));
+        }
+        // a phone that goes on from the plain page brings a secret that went
+        // over the air: it makes another one, which never does
+        if (eql(what, "renew")) {
+            if (c.secure == null) return c.fail(.forbidden, "plain");
+            if (!isSecret(v.token)) return c.fail(.bad_request, "token");
+            if (s.store) |st| st.hold();
+            defer if (s.store) |st| st.release();
+            const p = s.node.renew(token, v.token, now) catch |e| return if (e == error.NoOne) c.fail(.unauthorized, "who") else c.refuse(e);
+            if (s.store) |st| st.person(c.a, &p, v.token) catch {};
+            return c.json(.ok, try c.person(&p, ""));
         }
         const id = s.node.who(token, c.from, now, null) orelse return c.fail(.unauthorized, "who");
         var refused: ?node_mod.Error = null;
@@ -342,6 +353,16 @@ const Call = struct {
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
+}
+
+/// 16 bytes in hex, as `join` gives them.
+fn isSecret(token: []const u8) bool {
+    if (token.len != 32) return false;
+    for (token) |ch| switch (ch) {
+        '0'...'9', 'a'...'f' => {},
+        else => return false,
+    };
+    return true;
 }
 
 /// A query's value, taken as it is (numbers only are ever asked for).
@@ -478,6 +499,40 @@ test "a request to another host is led to the page, whatever it carries" {
         const got = f.answer(b, &buf);
         try t.expect(std.mem.startsWith(u8, got, "HTTP/1.1 302 ") and std.mem.indexOf(u8, got, "location: http://10.77.0.1/\r\n") != null);
     }
+}
+
+test "a secret from the plain page is changed on https, and only there" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const Asked = struct {
+        fn renew(fix: *Fix, secure: ?tls.Group, old: []const u8, new: []const u8, buf: []u8) ![]const u8 {
+            var bytes: [512]u8 = undefined;
+            var in: Io.Reader = .fixed(try std.fmt.bufPrint(&bytes, "POST /api/renew HTTP/1.1\r\nHost: 10.77.0.1\r\nX-Lantern: {s}\r\nContent-Length: {d}\r\n\r\n{{\"token\":\"{s}\"}}", .{ old, new.len + 12, new }));
+            var w: Io.Writer = .fixed(buf);
+            fix.s.serve(&in, &w, @splat(1), secure, null);
+            return w.buffered();
+        }
+    };
+    var buf: [4096]u8 = undefined;
+    const new = "ffffffffffffffffffffffffffffffff";
+    const status = struct {
+        fn of(got: []const u8) []const u8 {
+            return got[0..@min(got.len, 12)];
+        }
+    }.of;
+    try t.expectEqualStrings("HTTP/1.1 403", status(try Asked.renew(&f, null, &f.token, new, &buf)));
+    for ([_][]const u8{ "", "f", new ++ "f", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "fffffffffffffffg" ++ "fffffffffffffff" }) |bad|
+        try t.expectEqualStrings("HTTP/1.1 400", status(try Asked.renew(&f, .X25519, &f.token, bad, &buf)));
+    try t.expect(f.n.nameOf(&f.token) != null);
+    // (and once more, as after an answer that got lost)
+    for (0..2) |_| {
+        const got = try Asked.renew(&f, .X25519MLKEM768, &f.token, new, &buf);
+        try t.expectEqualStrings("HTTP/1.1 200", status(got));
+        try t.expect(std.mem.indexOf(u8, got, "\"name\":\"Anna\"") != null);
+    }
+    try t.expect(f.n.nameOf(&f.token) == null and f.n.nameOf(new) != null);
+    try t.expectEqualStrings("HTTP/1.1 401", status(try Asked.renew(&f, .X25519, &f.token, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", &buf)));
 }
 
 test "an address has only so many connections, and gets them back" {

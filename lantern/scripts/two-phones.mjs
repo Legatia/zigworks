@@ -53,6 +53,7 @@ async function phone(url, language = "en-GB") {
   const p = {
     eval: async (js) => { const r = await cdp("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true, userGesture: true }, s); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; },
     until: async (js, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await p.eval(js)) return true; } catch {} await sleep(100); } return false; },
+    go: (to) => cdp("Page.navigate", { url: to }, s),
     click: (sel) => p.eval(`document.querySelector(${JSON.stringify(sel)}).click()`),
     text: (sel) => p.eval(`document.querySelector(${JSON.stringify(sel)}).textContent`),
     join: async (name) => { await p.until(`!document.getElementById("join").hidden`); await p.eval(`document.getElementById("name").value = ${JSON.stringify(name)}; document.getElementById("joinForm").requestSubmit()`); return p.until(`!document.getElementById("here").hidden && S.me > 0`); },
@@ -126,6 +127,22 @@ try {
   check("a declined call says so", await anna.until(`document.getElementById("callState").textContent === "They can't talk now."`));
   await anna.click("#callEnd");
   await marek.until(`!C.id`);
+  await anna.click("#callThem");
+  check("called again at once it doesn't ring, and the caller hears why", (await anna.until(`document.getElementById("callState").textContent === "They can't talk now."`)) && (await marek.eval(`!$("call").open && !C.no`)));
+  await anna.click("#callEnd");
+  check("who rings and hangs up a hundred times is heard five times, and gets one answer", (await marek.eval(`(async () => {
+    const f = window.fetch, before = calls, from = 4000000000;
+    let steps = 0;
+    window.fetch = (u, o) => { steps += String(u).endsWith("/signal"); return f(u, o); };
+    for (let i = 0; i < 100; i++) { onSignal(from, { kind: "offer", call: "c" + i, sdp: "v=0" }); onSignal(from, { kind: "bye", call: "c" + i }); }
+    await new Promise((ok) => setTimeout(ok, 500));
+    window.fetch = f;
+    $("call").close();
+    return (calls - before) + " " + steps;
+  })()`)) === "5 1");
+  await marek.eval(`(window.before = true, location.reload())`);
+  await marek.until(`!window.before && S.me > 0 && S.seq > 0`); await sleep(700);
+  check("the page opened anew, a declined call doesn't ring once more", await marek.eval(`!$("call").open && !C.no && !rang.size`));
   check("after a call ended muted, the next one is not", await (async () => {
     await anna.click("#callThem");
     await marek.until(`C.ringing`); await marek.click("#callTake");
@@ -181,6 +198,7 @@ try {
   await offer("again");
   await marek.until(`!$("callTake").hidden`); await marek.click("#callTake");
   await marek.until(`given.length > 0 && live() > 0`); await shut(marek);
+  await marek.eval(`keep.set("over", null)`); // (or it wouldn't ring at all)
   await offer("again");
   await marek.until(`!$("callTake").hidden`);
   await marek.eval(`go()`);
@@ -222,9 +240,19 @@ try {
   await other.shot("8-go-on-as");
   await other.click("#broughtNo");
   check("and no is no", (await other.until(`!$("join").hidden`)) && (await other.eval(`!S.token && !keep.get("token")`)));
-  const same = await phone(link);
+  // Ola's own phone goes on from the plain page (a node elsewhere has none here)
+  const same = elsewhere ? await phone(link) : ola, old = await ola.eval(`S.token`), plain = await ola.eval(`location.origin + "/"`);
+  if (!elsewhere) await ola.click("#secureLink");
   await same.until(`!$("brought").hidden`); await same.click("#broughtYes");
   check("yes goes on as that person", await same.until(`S.me > 0 && S.people.get(S.me).name === "Ola"`));
+  check("with a new secret: the one from the plain page opens nothing any more", (await same.eval(`S.token.length === 32 && keep.get("token") === S.token && S.token !== ${JSON.stringify(old)}`)) && (await same.eval(`fetch("/api/news?after=0", { headers: { "X-Lantern": ${JSON.stringify(old)} } }).then((r) => r.status)`)) === 401);
+  if (!elsewhere) {
+    await ola.go(plain);
+    check("back on the plain page, it says where to go on", await ola.until(`!$("join").hidden && !$("joinMoved").hidden && $("joinMovedLink").href.startsWith("https:") && !S.token`));
+    await ola.shot("11-moved");
+    await ola.click("#joinMovedLink");
+    check("and there one is still who one was, unasked", await ola.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Ola"`));
+  }
 
   if (!elsewhere) {
   await stop();

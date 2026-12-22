@@ -10,13 +10,17 @@
 //! offers it, X25519 alone with the others. What goes over the air can be
 //! recorded today and kept until a quantum computer breaks X25519; ML-KEM is
 //! made to withstand that, and the two together are no weaker than X25519.
-//! The certificate is not post-quantum: forging it helps only someone who
-//! has such a computer while the phone connects.
 //!
-//! No TLS 1.2, no session tickets, no
-//! client certificates, no key update, no retry of the hello. It has not
-//! been looked at by anyone but us: good for a try on one's own network,
-//! and to be replaced or reviewed before anyone relies on it.
+//! All this is against who listens. The certificate is self-signed and no
+//! phone can check it: who gets in between, on the same Wi-Fi, can show one
+//! of their own today, with no such computer.
+//!
+//! No TLS 1.2, no session tickets, no client certificates, no key update.
+//! A hello has to be in one record and to bring a share this server takes
+//! (it never asks for another one), and a connection that is refused is
+//! closed without an alert that says why. It has not been looked at by
+//! anyone but us: good for a try on one's own network, and to be replaced or
+//! reviewed before anyone relies on it.
 
 const std = @import("std");
 const Io = std.Io;
@@ -57,6 +61,8 @@ const scheme_ecdsa_secp256r1_sha256 = 0x0403;
 
 /// Most text put into one record: half of what TLS allows.
 const max_plain = 8 * 1024;
+/// What a record may hold, its kind and padding included (RFC 8446, 5.4).
+const max_inner = (1 << 14) + 1;
 
 pub const Error = error{
     /// The client's hello cannot be answered by this server: no TLS 1.3
@@ -488,6 +494,7 @@ pub const Conn = struct {
             if (head[0] == ct_change_cipher_spec) continue;
             if (head[0] != ct_application_data or len < Aead.tag_length + 1) return error.TlsUnexpectedMessage;
             const n = len - Aead.tag_length;
+            if (n > max_inner) return error.TlsRecordOverflow;
             Aead.decrypt(c.plain[0..n], record[0..n], record[n..][0..Aead.tag_length].*, &head, c.read.next(), c.read.key) catch return error.TlsBadRecordMac;
             // after the content comes its kind, then padding of zeroes
             var end: usize = n;
@@ -677,6 +684,29 @@ const TestSide = struct {
         c.writer.flush() catch return;
     }
 };
+
+test "a_record_holds_as_much_as_tls_allows_and_no_more" {
+    const secret: [32]u8 = @splat(7);
+    for ([_]usize{ 1, max_inner, max_inner + 1 }) |n| {
+        var inner: [max_inner + 1]u8 = @splat('x');
+        inner[n - 1] = ct_application_data;
+        var record: [tls.max_ciphertext_record_len]u8 = undefined;
+        record[0..3].* = .{ ct_application_data, 3, 3 };
+        std.mem.writeInt(u16, record[3..5], @intCast(n + Aead.tag_length), .big);
+        var keys: Keys = .from(secret);
+        Aead.encrypt(record[5..][0..n], record[5 + n ..][0..Aead.tag_length], inner[0..n], record[0..5], keys.next(), keys.key);
+        var in: Io.Reader = .fixed(record[0 .. 5 + n + Aead.tag_length]);
+        var c: Conn = undefined;
+        c.input = &in;
+        c.read = .from(secret);
+        if (n > max_inner) {
+            try testing.expectError(error.TlsRecordOverflow, c.open());
+        } else {
+            try testing.expectEqual(ct_application_data, try c.open());
+            try testing.expectEqual(n - 1, c.plain_end - c.plain_start);
+        }
+    }
+}
 
 test "the_standard_library_and_the_node_talk_over_post_quantum_keys" {
     const io = testing.io;
