@@ -2696,8 +2696,8 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     // one not signed in or without a token is not counted as connected
     try expectHas(js, "const on = all.filter((c) => c.state !== \"off\").length - todo;");
     // with the session gone the pane says so, it is never an empty frame
-    try expectHas(js, "loadFailed($(\"connFailed\"), failed);");
-    try expectHas(js, "loadFailed($(\"chgFailed\"), failed);");
+    try expectHas(js, "loadFailed($(\"connFailed\"), failed && \"The connectors didn't load: \" + ended(failed));");
+    try expectHas(js, "loadFailed($(\"chgFailed\"), failed && \"The changes didn't load: \" + ended(failed));");
     try t.expectEqual(2, std.mem.count(u8, js, "failed = refusal(e, \"\");"));
 }
 
