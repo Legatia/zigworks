@@ -549,6 +549,32 @@ elif [ "$(grep "^frame " "$TP/log" | head -1)" = "frame $target" ]; then
 else
     not_ok "the window's frame is remembered ($(grep "^frame " "$TP/log" | head -1), not $target)"
 fi
+cmd "quit"
+wait_gone
+# a small screen, pretended (a laptop at 150 %): the window kept from a
+# larger one is made to fit, and the least size follows
+HDESK_TEST_WORK="0 0 1000 600"
+export HDESK_TEST_WORK
+launch
+unset HDESK_TEST_WORK
+expect_log "screen 0 0 1000 600 min " "the app starts on a small screen" "$START_S"
+# (on Linux the frame is without its title bar, which has room left for it)
+title=0
+[ $OS = linux ] && title=48
+if awk -v t=$title '$1 == "frame" { exit !($2 >= 0 && $3 >= 0 && $2 + $4 <= 1000 && $3 + $5 + t <= 600) }' "$TP/log"; then
+    ok "the window fits on it"
+else
+    not_ok "the window fits on it ($(grep "^frame " "$TP/log" | head -1))"
+fi
+if awk '$1 == "screen" { exit !($7 <= 1000 && $8 <= 600) }' "$TP/log"; then
+    ok "and can be made as small as it is"
+else
+    not_ok "and can be made as small as it is ($(grep "^screen " "$TP/log" | head -1))"
+fi
+cmd "quit"
+wait_gone
+launch
+expect_log "ready" "the app starts on the whole screen again" "$START_S"
 # a second start is the same window, not another
 "$BIN" --home "$H" --test-dir "$(native "$D/second")" >> "$D/app.out" 2>&1 &
 SECOND=$!

@@ -33,6 +33,12 @@ under `harness-vVERSION`.
 
 ### The desk
 
+- The desk app's window on Windows and Linux fits a small screen: it
+  opens no larger than the screen's work area and can be made as small.
+  Before, its foot could hang off a laptop's screen at 150 %.
+- On Linux `[desk] theme = system` follows a bright desktop; its pages
+  were always dark. On Windows and Linux the window has the page's
+  colour from the first frame.
 - An open, resting desk window takes about 3 % of one core and 0.5 % of
   the GPU, from 13 to 20 % and 7 %: the outline's and the portrait's
   breath step about four times a second, and the working state's scan
