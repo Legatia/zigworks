@@ -404,7 +404,7 @@ header).
 
 With no portrait chosen, or its pack not there, the desk's stage shows the
 outline of a head and shoulders and Add a portrait, which opens Settings
-at the avatar part.
+at Your own portrait.
 
 ### What the desk's page needs
 

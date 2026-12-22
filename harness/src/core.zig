@@ -1177,6 +1177,8 @@ pub const Core = struct {
     desk_mutex: Io.Mutex,
     desk_runs: std.ArrayList(DeskRun),
     desk_next_run: u64,
+    /// The turns going now by their run ids in the log, helpers' too.
+    desk_going: std.ArrayList(u64),
     desk_seen: std.ArrayList(DeskSeen),
     /// The desk pages' long-polls that are waiting now, and when a desk
     /// page last asked for anything: how harness knows one is open.
@@ -1633,6 +1635,7 @@ pub const Core = struct {
         c.desk_mutex = .init;
         c.desk_runs = .empty;
         c.desk_next_run = 1;
+        c.desk_going = .empty;
         c.desk_seen = .empty;
         c.desk_polls = .init(0);
         c.desk_last = .init(0);
@@ -8181,7 +8184,7 @@ pub const Core = struct {
             .envs = .{ .list = c.env_list, .root = c.paths.env_dir, .data_home = c.paths.home, .owner_home = c.home_var },
             .copy_keeper = .{ .ctx = c, .keep = copyKeep },
             .copy_skip = c.copy_skip,
-            .live = .{ .ctx = c, .begin = deskBegin, .end = deskEnd, .helpers = deskHelpers },
+            .live = .{ .ctx = c, .begin = deskBegin, .end = deskEnd, .helpers = deskHelpers, .going = deskGoing },
         };
     }
 
@@ -21253,7 +21256,7 @@ pub const Core = struct {
                 if (r.steps) |x| try out.print(a, "{d}", .{x}) else try out.appendSlice(a, "null");
                 try out.appendSlice(a, ",\"end\":");
                 try util.jsonString(&out, a, r.end);
-                try out.append(a, '}');
+                try out.print(a, ",\"running\":{}}}", .{r.end.len == 0 and c.logGoing(r.rid)});
                 try convs.append(a, r.conversation);
             }
             try out.append(a, ']');
@@ -21903,6 +21906,24 @@ pub const Core = struct {
         c.deskPushRuns();
     }
 
+    /// A turn has its id in the log (`on`), or ended.
+    fn deskGoing(ctx: *anyopaque, rid: u64, on: bool) void {
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        c.desk_mutex.lockUncancelable(c.io);
+        defer c.desk_mutex.unlock(c.io);
+        if (on) return c.desk_going.append(c.gpa, rid) catch {};
+        for (c.desk_going.items, 0..) |x, i| if (x == rid) {
+            _ = c.desk_going.swapRemove(i);
+            return;
+        };
+    }
+
+    fn logGoing(c: *Core, rid: u64) bool {
+        c.desk_mutex.lockUncancelable(c.io);
+        defer c.desk_mutex.unlock(c.io);
+        return std.mem.indexOfScalar(u64, c.desk_going.items, rid) != null;
+    }
+
     fn freeDeskRun(gpa: std.mem.Allocator, r: DeskRun) void {
         gpa.free(r.label);
         gpa.free(r.by);
@@ -21941,6 +21962,7 @@ pub const Core = struct {
     fn deskFree(c: *Core) void {
         for (c.desk_runs.items) |r| freeDeskRun(c.gpa, r);
         c.desk_runs.deinit(c.gpa);
+        c.desk_going.deinit(c.gpa);
         for (c.desk_seen.items) |x| c.gpa.free(x.name);
         c.desk_seen.deinit(c.gpa);
         c.desk_history.deinit();
@@ -51559,6 +51581,9 @@ test "the_run_view_has_label_helpers_and_start" {
     const st = try waitDesk(&f, "state", "", "\"helpers\":2");
     try expectHas(st, "\"runs\":[{\"label\":\"Find me a two-bedroom near Kazimierz\",\"by\":\"owner\",\"conv\":\"main\",\"started\":1795356180,\"helpers\":2}]");
     try expectHas(st, "\"state\":\"needs\"");
+    // the log's runs say which are going: the run and its two helpers
+    const going = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, going, "\"end\":\"\",\"running\":true}"));
     const first = f.rec.buttonsWith("Allow this? [1]").?;
     const second = f.rec.buttonsWith("Allow this? [2]").?;
     f.core.handleCallback(42, second.msg, second.get("deny").?);
@@ -51566,6 +51591,9 @@ test "the_run_view_has_label_helpers_and_start" {
     try f.rec.waitFor("Both answered.");
     const after = try waitDesk(&f, "state", "", "\"runs\":[]");
     try expectHas(after, "\"state\":\"resting\"");
+    const done = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(done, "\"end\":\"answered\",\"running\":false}");
+    try t.expectEqual(@as(usize, 0), std.mem.count(u8, done, "\"running\":true"));
 }
 
 test "private_desk_history_stays_in_memory" {

@@ -55,7 +55,7 @@ secrets masked):
 | `GET api/memory` | every memory: id, in_prompt, created, touched, body |
 | `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset` and `conversations` |
 | `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N, with `utc_offset`; `wait` holds up to 25 s for a new line |
-| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the runs with `utc_offset` and `conversations`, a session's lines with `utc_offset` |
+| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the runs with `utc_offset`, `conversations` and which are `running` now, a session's lines with `utc_offset` |
 | `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more), a text file up to 1 MiB, or an image |
 | `GET api/data`, `GET\|PUT\|DELETE api/data/KEY` | its own data: 1000 keys of 256 KiB, in `apps/NAME/data/` |
 | `POST api/act {"tool","input"}`, `GET api/act/ID?wait=S` | one tool call; `running`, `asked`, `done` or `refused`, with its output |

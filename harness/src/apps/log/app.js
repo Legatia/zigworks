@@ -391,7 +391,9 @@
       var facts = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
       var m = el("span", "meta");
       m.append(document.createTextNode(facts.filter(Boolean).join(SEP)));
-      // how it ended: "Answered", or the sentence that says why it did not
+      // how it ended: "Answered", or the sentence that says why it did not;
+      // a run still going says so
+      if (r.running) m.append(document.createTextNode(SEP), el("span", null, "Running"));
       if (r.end) m.append(document.createTextNode(SEP), el("span", endedBadly(r.end) ? "bad" : null, r.end === "answered" ? "Answered" : text(r.end)));
       b.append(m);
       b.addEventListener("click", function () {

@@ -738,7 +738,7 @@ async function log(more = {}) {
   const st = {
     down: false, error: '', verify: { ok: true, lines: 9, broken_at: 0 },
     runs: [
-      { rid: 19, time: '2026-12-20T19:34:19Z', label: 'Compare the quotes', by: 'trigger:mail', conversation: 'house-search', parent: null, steps: null, end: '' },
+      { rid: 19, time: '2026-12-20T19:34:19Z', label: 'Compare the quotes', by: 'trigger:mail', conversation: 'house-search', parent: null, steps: null, end: '', running: true },
       { rid: 1, time: '2026-12-20T19:34:01Z', label: '(private, 412 bytes)', by: 'owner', conversation: 'main', parent: null, steps: 2, end: 'answered' },
     ],
     lines: [
@@ -798,7 +798,7 @@ await check('log/app.js: the filter looks at what a row says, a run\'s number fi
   }
   // the runs: the label (a private one by its size), then its facts; main's conversation is not said
   eq(p.el('runsTitle').textContent, 'Runs (2)', 'the runs\' heading:');
-  eq(p.runs().map((b) => b.children.map((c) => plain(c.textContent)).join(' | ')).join('; '), 'Compare the quotes | Run 19 · 20 Dec 19:34 · started by the trigger “mail” · in House search; Private, 412 bytes | Run 1 · 20 Dec 19:34 · started by you · 2 steps · Answered', 'the runs:');
+  eq(p.runs().map((b) => b.children.map((c) => plain(c.textContent)).join(' | ')).join('; '), 'Compare the quotes | Run 19 · 20 Dec 19:34 · started by the trigger “mail” · in House search · Running; Private, 412 bytes | Run 1 · 20 Dec 19:34 · started by you · 2 steps · Answered', 'the runs:');
   eq(p.runs().map((b) => b.tabIndex).join(','), '0,-1', 'one stop for the Tab key:');
 });
 

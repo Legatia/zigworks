@@ -3765,6 +3765,8 @@ pub const Live = struct {
     begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8) u64,
     end: *const fn (ctx: *anyopaque, id: u64, outcome: Outcome) void,
     helpers: *const fn (ctx: *anyopaque, id: u64, delta: i32) void,
+    /// A turn, a helper's too, has its run id in the log (`on`), or ended.
+    going: *const fn (ctx: *anyopaque, rid: u64, on: bool) void,
 
     /// How a run ended: with a reply, in an error (or cut short), or
     /// quietly (stopped, nothing said).
@@ -4115,6 +4117,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // changes the model from the next turn)
     const private_now = r.isPrivate();
     try r.logRun(.turn, private_now, .{ .text = user_text });
+    const rid = r.rid;
+    if (r.live) |l| l.going(l.ctx, rid, true);
+    defer if (r.live) |l| l.going(l.ctx, rid, false);
     // a private turn is asked of the model of private conversations, when
     // one is set: this call, its helpers' (they are copies of this run) and
     // its summary's. No other model is asked if that one fails.
