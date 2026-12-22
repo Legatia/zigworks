@@ -2438,6 +2438,18 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
     try expectHas(float, "if (fresh() || answering || hold) return;");
+    // answers that moved on the screen or came on again are new ones; an
+    // urgent item waits while the hand is on the answers of the one shown;
+    // an answered item's box waits for a read made after the answer
+    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();");
+    try expectHas(float, "if (offBefore && !off) settle();");
+    try expectHas(float, "waits = at > 0 && handOn();");
+    try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
+    // a reply stands over the item, and the page on the window's lower edge,
+    // the one the app holds still: its coming and going moves no answer
+    const small = deskFile("float.html").?;
+    try t.expect(std.mem.indexOf(u8, small, "id=\"said\"").? < std.mem.indexOf(u8, small, "id=\"need\"").?);
+    try expectHas(deskFile("float.css").?, "justify-content: flex-end; height: 100%; }");
 }
 
 test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing" {

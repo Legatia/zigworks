@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const API = "/desk/api/";
 // out: the session is gone (401); lost: harness doesn't answer, or answers
 // with an error (the sentence that says which); loaded: its state was read
-const S = { seq: 0, items: [], runs: [], alerts: 0, quiet: { now: false }, convs: [], name: "", avatar: null, saidTimer: 0, lastHeight: 0, out: false, lost: "", loaded: false };
+const S = { seq: 0, items: [], runs: [], live: null, offset: 0, alerts: 0, quiet: { now: false }, convs: [], name: "", avatar: null, saidTimer: 0, lastHeight: 0, out: false, lost: "", loaded: false };
 
 function bridge(msg) {
   try {
@@ -49,28 +49,41 @@ const who = () => S.name || "Gweyn Harness";
 
 // ---- the state, from harness's facts (as the desk's card says it) ----
 
+const urgents = () => S.items.filter((it) => it.urgent).length;
+// how long the live session (harness clicks and types in an app) still goes on
+const liveLeft = () => (S.live ? S.live.until * 1000 - Date.now() : 0);
+
 function stateNow() {
   if (S.out || S.lost) return "lost";
-  if (S.items.some((it) => it.urgent) || S.alerts > 0) return "urgent";
+  if (urgents() > 0 || S.alerts > 0) return "urgent";
   if (S.items.length > 0) return "needs";
+  if (liveLeft() > 0) return "live";
   if (S.runs.length > 0) return "working";
   if (S.quiet.now) return "quiet";
   return "resting";
 }
 
 // (the desk's own words for each)
-const labels = { urgent: "Urgent", needs: "Needs you", working: "Working", quiet: "Quiet hours", resting: "Resting" };
+const labels = { urgent: "Urgent", needs: "Needs you", live: "Live session", working: "Working", quiet: "Quiet hours", resting: "Resting" };
+
+/** A time of harness's clock, as the desk writes it. */
+function clock(at) {
+  const d = new Date((at + S.offset * 60) * 1000);
+  return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+}
 
 // A sentence ends with a full stop; a count or a label does not.
 function lineNow(st) {
   if (S.out) return "Open the desk.";
   if (S.lost) return S.lost + " Trying again…";
   if (st === "urgent") {
-    const n = S.items.filter((it) => it.urgent).length;
+    const n = urgents();
+    if (behind()) return "Urgent: " + n + " more";
     if (n > 0) return n === 1 ? "1 urgent item" : n + " urgent items";
-    return S.alerts === 1 ? "Urgent alert open" : S.alerts + " urgent alerts open";
+    return S.alerts === 1 ? "1 urgent alert open" : S.alerts + " urgent alerts open";
   }
   if (st === "needs") return S.items.length === 1 ? "1 open item" : S.items.length + " open items";
+  if (st === "live") return S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
   if (st === "working") {
     // how many first: the line is cut after two rows, and the count must not be what goes
     const r = S.runs[0];
@@ -89,7 +102,11 @@ function lineNow(st) {
 // Nothing is said before the first facts: the page comes with its name,
 // state and line empty, and this fills them once harness has answered (or
 // has failed to).
+let offBefore = false;
+let liveTimer = 0;
 function render() {
+  // (the box first: the line says what waits behind it)
+  renderNeed();
   const st = stateNow();
   document.body.dataset.state = st;
   const name = $("name");
@@ -99,16 +116,37 @@ function render() {
   $("state").textContent = S.out ? "Signed out" : S.lost ? "Not connected" : labels[st];
   const text = lineNow(st);
   const line = $("line");
-  line.textContent = text;
+  sayLine(line, text, st === "live");
   line.hidden = !text;
+  line.classList.toggle("urg", st === "urgent" && behind());
   // (harness isn't answering: in the error's colour, and whole)
   line.classList.toggle("bad", !S.out && !!S.lost);
   // (a run's label is cut after two rows: whole on hover then)
   line.title = text && line.scrollHeight > line.clientHeight + 1 ? text : "";
-  renderNeed();
+  // (the session's end: the line goes by itself)
+  clearTimeout(liveTimer);
+  if (st === "live") liveTimer = setTimeout(render, liveLeft() + 50);
   // harness isn't answering: a press could only fail, so the choices are off
   if (!answering && !hold) for (const b of $("need").querySelectorAll(".choices button")) down(b, S.out || !!S.lost);
+  // (on again, they are as good as new)
+  const off = S.out || !!S.lost;
+  if (offBefore && !off) settle();
+  offBefore = off;
   fitHeight();
+}
+
+/** The line's words. A live session's are pressed to open the desk, where it is stopped. */
+function sayLine(line, text, live) {
+  const b = line.querySelector("button");
+  if (live && b) {
+    if (b.textContent !== text) b.firstChild.textContent = text;
+    return;
+  }
+  const had = !!b && b === document.activeElement;
+  line.textContent = live ? "" : text;
+  line.classList.toggle("live", live);
+  if (live) line.append(link("live", "", text, () => bridge({ open: true })));
+  if (had) $("face").focus();
 }
 
 /** A choice off or on, by aria-disabled: the focus stays on it. */
@@ -117,26 +155,40 @@ function down(b, off) {
   else b.removeAttribute("aria-disabled");
 }
 
-// A press in the first half second after an item took the box is ignored
-// (nothing can put a button under a press already on its way), and the
-// buttons are dimmed meanwhile, so the wait shows.
+// A press in the first half second after an item took the box, or after its
+// answers moved or came on again, is ignored (nothing can put a button under
+// a press already on its way), and the buttons are dimmed meanwhile, so the
+// wait shows.
 let drawnAt = 0;
 let settleTimer = 0;
 const fresh = () => Date.now() - drawnAt < 500;
+function settle() {
+  drawnAt = Date.now();
+  $("need").classList.add("settling");
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => $("need").classList.remove("settling"), 500);
+}
 
 // What the box shows now (the item, how many more, what its last answer
 // came to): drawn again only when that changes, so the focus stays.
 let shown = "";
 let shownId = null;
-// What the last answer came to, in its item's box: { id, text, bad }, and
-// `unreached` when it only says the answer never got to harness. `gone`:
-// the item is closed (answered elsewhere, or no longer there); its box
-// stays, with `item`'s words and without its answers, until "Dismiss".
-let outcome = null;
-// an answer on its way, then a timer while the answered item's box stays
-// to be read: nothing takes its place meanwhile
+let shownUrgent = false;
+// What the last answers came to, by item, each said in its item's box until
+// the next try: { text, bad, at }. `unreached`: it only says the answer
+// never got to harness. `gone`: the item is closed (answered elsewhere, or
+// no longer there); its box stays, with `item`'s words and without its
+// answers (they were `rowH` tall), until "Dismiss".
+const outcomes = new Map();
+// An answer on its way; then, taken at `at`, the answered item's box stays
+// to be read, and until harness's state, asked for after it, has come: is
+// the item in it still, its answers are new ones. Nothing takes its place
+// meanwhile.
 let answering = false;
-let hold = 0;
+let hold = null;
+let holdTimer = 0;
+/** Urgent items wait behind the one the box shows. */
+const behind = () => shownId !== null && !shownUrgent && urgents() > 0;
 // the press came with the focus in the box: the focus stays in it
 let refocus = "";
 
@@ -175,44 +227,78 @@ function fade(d) {
 }
 
 // The box's texts and its "Show all", as last drawn. What scrolls is judged
-// where it is drawn: after a drawing, and when the window's size changes
-// (a zoom, a font). A text that scrolls gets "Show all", which opens the
-// desk: there is the room for the whole of it. A box taller than the
-// window can be scrolls in itself.
+// where it is drawn: after a drawing, and when a size changes (the window's,
+// a zoom, a font). A text that scrolls gets "Show all", which opens the
+// desk: there is the room for the whole of it. In a box taller than the
+// window can be, what is over the answers scrolls (`part`), and the box
+// itself where the answers alone are too tall.
 let texts = [];
+let part = null;
 let showAll = null;
 function judge() {
   let cut = false;
   for (const d of texts) if (fade(d)) cut = true;
   if (showAll) showAll.hidden = !cut;
-  if (!$("need").hidden) fade($("need"));
+  if ($("need").hidden) return;
+  if (part) fade(part);
+  if (!$("need").classList.contains("gone")) fade($("need"));
+}
+
+// Where the pointer is: from the window's left and from its foot, the edge
+// the app holds still on the screen while the window grows.
+let point = null;
+const under = (box) => {
+  const at = point && document.elementFromPoint(point.x, innerHeight - point.up);
+  return !!at && !!box && box.contains(at);
+};
+/** The pointer or the keyboard's focus is on one of the item's answers. */
+function handOn() {
+  const row = $("need").querySelector(".choices");
+  return !!row && ((document.hasFocus() && row.contains(document.activeElement)) || under(row));
+}
+
+/** The open items, urgent ones first; but the one whose answers are under the hand stays first until the hand leaves. */
+let waits = false;
+function inOrder() {
+  const list = S.items.slice().sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0));
+  const at = list.findIndex((it) => it.id === shownId);
+  waits = at > 0 && handOn();
+  if (waits) list.unshift(...list.splice(at, 1));
+  return list;
+}
+const left = () => { if (waits && !handOn()) render(); };
+
+/** What started an item's run, in words: "you", "the schedule “month-end”". */
+function starter(by) {
+  if (by === "owner") return "you";
+  const colon = by.indexOf(":");
+  return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
 }
 
 function renderNeed() {
   if (answering || hold) return;
   const box = $("need");
-  const list = S.items.slice().sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0));
+  const list = inOrder();
   // a refusal on an item that is closed keeps the box until it is dismissed; the rest wait behind it
-  const closed = outcome && outcome.gone;
-  const it = closed ? outcome.item : list[0];
+  const closed = [...outcomes.values()].find((o) => o.gone);
+  const it = closed ? closed.item : list[0];
   const rest = closed ? list.filter((x) => x.id !== it.id).length : list.length - 1;
-  if (outcome && (!it || it.id !== outcome.id)) outcome = null;
+  const outcome = closed || (it && outcomes.get(it.id));
   const conv = it && S.convs.find((c) => c.name === it.conversation);
   const where = it && it.conversation && it.conversation !== "main" ? "in " + (conv ? conv.title : it.conversation) : "";
-  const now = it ? JSON.stringify([it, rest, outcome, where]) : "";
+  const now = it ? JSON.stringify([it, rest, outcome && [outcome.text, outcome.bad, !!closed], where]) : "";
   if (now === shown) return;
-  let had = box.contains(document.activeElement) ? document.activeElement.dataset.k || "box" : refocus;
+  let had = box.contains(document.activeElement) ? document.activeElement.dataset.k || "box" : document.activeElement === document.body ? refocus : "";
   // (the answers of an item that is closed are put away: the focus goes to its "Dismiss")
   if (closed && /^c\d/.test(had)) had = "away";
   const same = it && shownId === it.id;
   // (the same item drawn again: its texts stay scrolled where they were)
   const tops = {};
-  if (same) for (const d of box.querySelectorAll(".body, .draft")) tops[d.dataset.k] = d.scrollTop;
-  // (what took the choices' place keeps their height, so nothing under it moves)
-  if (closed && !outcome.rowH) outcome.rowH = (box.querySelector(".choices") || {}).offsetHeight || 0;
+  if (same) for (const d of box.querySelectorAll(".scroll, .body, .draft")) tops[d.dataset.k] = d.scrollTop;
   refocus = "";
   shown = now;
   shownId = it ? it.id : null;
+  shownUrgent = !!it && !!it.urgent;
   box.textContent = "";
   box.hidden = !it;
   if (!it) {
@@ -220,38 +306,38 @@ function renderNeed() {
     if (had) $("face").focus();
     return;
   }
-  box.className = "need" + (it.urgent ? " urgent" : "") + (closed ? " gone" : "");
+  box.className = "need" + (it.urgent ? " urgent" : "") + (closed ? " gone" : "") + (fresh() ? " settling" : "");
   // the title whole; then its text and the draft an answer would send, each whole within reach
-  box.append(el("div", "title", it.title || ""));
+  part = scroller("scroll", "scroll");
+  box.append(part);
+  part.append(el("div", "title", it.title || ""));
   const body = it.title && (it.body || "").startsWith(it.title + "\n") ? it.body.slice(it.title.length + 1) : it.body;
   texts = [];
   if (body && body !== it.title) texts.push(scroller("body", "body", body));
   if (it.draft) texts.push(scroller("draft", "draft", it.draft));
-  box.append(...texts);
+  part.append(...texts);
   showAll = texts.length ? link("all", "all", "Show all", () => bridge({ open: true })) : null;
-  if (showAll) box.append(showAll);
-  // what the desk says of it: "Urgent" in words, and the conversation it is in
-  if (it.urgent || where) {
-    const meta = el("div", "meta");
-    if (it.urgent) meta.append(el("span", "urg", "Urgent"));
-    if (it.urgent && where) meta.append(" ·\u00a0");
-    if (where) meta.append(where);
-    box.append(meta);
-  }
+  if (showAll) part.append(showAll);
+  // what it is, in one line, as the desk says it: "Urgent · Approval · started by you · in Work"
+  const kind = String(it.kind || "");
+  const facts = [it.urgent ? "Urgent" : "", kind.charAt(0).toUpperCase() + kind.slice(1), it.by ? "started by " + starter(it.by) : "", where].filter(Boolean);
+  const meta = el("div", "meta");
+  if (it.urgent) meta.append(el("span", "urg", facts.shift()), facts.length ? " ·\u00a0" : "");
+  meta.append(facts.join(" ·\u00a0"));
+  part.append(meta);
   if (closed) {
     // the item is closed: where its choices were, what harness said; on
     // the line under them, the way to put it away
     const drawn = Date.now();
     const gone = el("div", "ended");
-    if (outcome.rowH) gone.style.minHeight = outcome.rowH + "px";
+    if (closed.rowH) gone.style.minHeight = closed.rowH + "px";
     gone.append(said(outcome.text, true));
     box.append(gone, link("away", "away", "Dismiss", () => {
       // (no press in its first half second: a key held down on the answer must not put the line away unread)
       if (Date.now() - drawn < 500) return;
-      outcome = null;
+      outcomes.delete(it.id);
       refocus = "box";
-      renderNeed();
-      fitHeight();
+      render();
     }));
   } else {
     const row = el("div", "choices");
@@ -273,20 +359,14 @@ function renderNeed() {
   judge();
   // the same item drawn again (what its answer came to): the focus where it was, no wait
   if (same) {
-    const again = had === "box" ? box : had ? box.querySelector('[data-k="' + had + '"]') : null;
-    if (again && again.hidden) return focusBox(box);
-    if (again) {
-      if (again === box) return focusBox(box);
-      again.focus();
-    } else if (had) focusBox(box);
+    const again = had && had !== "box" ? box.querySelector('[data-k="' + had + '"]') : null;
+    if (again && !again.hidden) again.focus();
+    if (had && document.activeElement !== again) focusBox(box);
     return;
   }
   // another item: the focus on its box, never on a button a key on its way could press
   if (had) focusBox(box);
-  drawnAt = Date.now();
-  box.classList.add("settling");
-  clearTimeout(settleTimer);
-  settleTimer = setTimeout(() => box.classList.remove("settling"), 500);
+  settle();
 }
 
 function focusBox(box) {
@@ -295,13 +375,13 @@ function focusBox(box) {
 }
 
 // An answer: the pressed button stays lit and the others go off while it
-// is on its way. Taken, the box says so for a moment before the next item
-// takes its place; a refusal's sentence (harness's own) stays in the box:
-// while the item is open, until it is answered again; when the item is
-// closed, until it is dismissed.
+// is on its way. Taken, the box says so until harness's state has been read
+// again, a moment later; then the next item takes its place. A refusal's
+// sentence (harness's own) stays in the box: while the item is open, until
+// it is answered again; when the item is closed, until it is dismissed.
 async function answer(box, it, c, pressed) {
   if (fresh() || answering || hold) return;
-  if (S.out || S.lost || (outcome && outcome.gone)) return;
+  if (S.out || S.lost) return;
   answering = true;
   refocus = box.contains(document.activeElement) ? document.activeElement.dataset.k || "box" : "";
   for (const b of box.querySelectorAll(".choices button")) {
@@ -310,9 +390,11 @@ async function answer(box, it, c, pressed) {
   }
   box.setAttribute("aria-busy", "true");
   const line = box.querySelector(".said");
+  // (its room stays while it is empty: the answers over it don't move)
+  line.style.minHeight = line.offsetHeight + "px";
   line.textContent = "";
   line.className = "said";
-  outcome = null;
+  outcomes.delete(it.id);
   // a slow answer says it is on its way
   const slow = setTimeout(() => { line.textContent = "Sending…"; }, 300);
   let text = "", bad = true, gone = false, taken = false, unreached = false;
@@ -320,13 +402,13 @@ async function answer(box, it, c, pressed) {
     const d = await post("answer", { id: it.id, key: c.key, text: null });
     taken = d.took ? d.took === "taken" : !d.said;
     gone = d.took === "closed" || d.took === "unknown";
-    text = taken ? "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : ".") : d.said || "It is still open.";
+    text = taken ? "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : ".") : d.said || (gone ? "It is closed." : "It is still open.");
     bad = !taken;
   } catch (e) {
     // harness answered, with an error: its own sentence, as the desk says it
     text = e instanceof SignedOut ? "Signed out. Open the desk." : e instanceof NoAnswer ? "The answer didn't reach harness." : "Not answered: " + e.message + (/[.!?…]$/.test(e.message) ? "" : ".");
     if (e instanceof SignedOut) S.out = true;
-    unreached = true;
+    unreached = e instanceof SignedOut || e instanceof NoAnswer;
   }
   clearTimeout(slow);
   answering = false;
@@ -334,15 +416,15 @@ async function answer(box, it, c, pressed) {
   if (taken) {
     // the item is answered: its box stays, its buttons off, while the line is read
     line.textContent = text;
-    // (then drawn again whatever the state says: an item harness still has gets its buttons back)
-    hold = setTimeout(() => { hold = 0; shown = ""; loadState(); }, 1600);
+    hold = { at: performance.now(), over: false };
+    setTimeout(() => { hold.over = true; loadState(); }, 1600);
+    fitHeight();
     return;
   }
   // still open: the line stays in its box and the buttons work again;
   // closed: the box stays without them until it is dismissed
-  outcome = { id: it.id, text, bad, unreached, gone, item: gone ? it : null };
-  renderNeed();
-  fitHeight();
+  outcomes.set(it.id, { text, bad, unreached, gone, at: performance.now(), item: it, rowH: gone ? box.querySelector(".choices").offsetHeight : 0 });
+  render();
   // (harness's list is read again: the item that is closed leaves it)
   if (gone) soon();
 }
@@ -359,8 +441,17 @@ function showSaid(m) {
   $("sr").textContent = "";
   setTimeout(() => { $("sr").textContent = who() + " said: " + text; }, 60);
   clearTimeout(S.saidTimer);
-  S.saidTimer = setTimeout(() => { $("said").hidden = true; fitHeight(); }, 20000);
+  S.saidTimer = setTimeout(endSaid, 20000);
   fitHeight();
+}
+
+function endSaid() {
+  // (not from under the pointer: the window's head would come down there)
+  if (under($("said"))) S.saidTimer = setTimeout(endSaid, 1000);
+  else {
+    $("said").hidden = true;
+    fitHeight();
+  }
 }
 
 // ---- the portrait: the chosen avatar's still and eyes-closed photos ----
@@ -410,8 +501,23 @@ async function showAvatar(name) {
 
 // ---- the window's height: the app keeps its lower edge where it is ----
 
+// So a reply, over the item, comes and goes without moving its answers on
+// the screen. What does move them against that edge (a refusal of two rows
+// under them) makes them new: no press for half a second.
+let rowWas = { id: null, up: 0 };
 function fitHeight() {
-  const h = Math.ceil(document.body.getBoundingClientRect().height);
+  judge();
+  const c = $("need").querySelector(".choices");
+  const up = c ? document.body.getBoundingClientRect().bottom - c.getBoundingClientRect().top : 0;
+  if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();
+  rowWas = { id: c ? shownId : null, up };
+  // (in whole pixels, the odd part of one under the head: its top edge is
+  // the window's, the answers stand on the window's foot)
+  const head = document.querySelector(".head");
+  head.style.marginBottom = "";
+  const full = document.body.getBoundingClientRect().height;
+  const h = Math.ceil(full);
+  head.style.marginBottom = h - full + "px";
   if (h === S.lastHeight) return;
   S.lastHeight = h;
   bridge({ height: h });
@@ -419,9 +525,11 @@ function fitHeight() {
 
 // ---- loading and the long-poll ----
 
-function take(d) {
+function take(d, asked) {
   S.items = d.items || [];
   S.runs = d.runs || [];
+  S.live = d.live || null;
+  S.offset = d.utc_offset || 0;
   S.alerts = d.alerts || 0;
   S.quiet = d.quiet || { now: false };
   S.convs = d.conversations || [];
@@ -433,8 +541,22 @@ function take(d) {
   S.lost = "";
   S.loaded = true;
   misses = 0;
-  // harness answers again: a line that only said an answer never reached it has nothing left to say
-  if (outcome && outcome.unreached) outcome = null;
+  for (const [id, o] of outcomes) {
+    if (!o.gone && !S.items.some((it) => it.id === id)) outcomes.delete(id);
+    // harness answers again: a line that only said an answer never reached
+    // it has nothing left to say, once there was time to read it
+    else if (o.unreached && asked > o.at) {
+      o.unreached = false;
+      setTimeout(() => { if (outcomes.get(id) === o) { outcomes.delete(id); render(); } }, Math.max(0, o.at + 4000 - performance.now()));
+    }
+  }
+  // the answered item's box has been read, and this was asked for after the
+  // answer: whatever is drawn now is new, that item too if harness still has it
+  if (hold && hold.over && asked > hold.at) {
+    hold = null;
+    shown = "";
+    shownId = null;
+  }
 }
 
 // A read of harness's state or its feed failed. One miss may be the
@@ -452,15 +574,23 @@ function miss(e) {
   if (misses > 1 || !S.loaded) S.lost = /[.!?…]$/.test(why) ? why : why + ".";
 }
 
+let readAt = 0;
 async function loadState() {
+  const asked = performance.now();
   try {
     const d = await api("state");
-    take(d);
+    // (overtaken by a later read: old news)
+    if (asked < readAt) return;
+    readAt = asked;
+    take(d, asked);
     if (!S.seq) S.seq = d.seq;
   } catch (e) {
     miss(e);
   }
   render();
+  // (an answered item's box waits for a read that succeeds)
+  clearTimeout(holdTimer);
+  if (hold && hold.over) holdTimer = setTimeout(loadState, S.out ? 15000 : 4000);
 }
 
 let stateTimer = 0;
@@ -512,11 +642,22 @@ $("saidBtn").addEventListener("click", () => bridge({ open: true }));
 $("close").addEventListener("click", () => bridge({ float: false }));
 // the window's size changed: what scrolls and what is cut are judged again
 window.addEventListener("resize", () => {
-  judge();
   const name = $("name"), line = $("line");
   name.title = name.scrollWidth > name.clientWidth ? name.textContent : "";
   line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? line.textContent : "";
   fitHeight();
 });
+
+// the hand on an answer: what waits for it to leave is drawn when it has
+for (const on of ["pointermove", "pointerdown"]) window.addEventListener(on, (e) => {
+  point = { x: e.clientX, up: innerHeight - e.clientY };
+  left();
+});
+const away = () => { point = null; left(); };
+document.documentElement.addEventListener("pointerleave", away);
+// (a finger that is lifted is nowhere)
+for (const on of ["pointerup", "pointercancel"]) window.addEventListener(on, (e) => { if (e.pointerType !== "mouse") setTimeout(away, 0); });
+document.addEventListener("focusout", () => setTimeout(left, 0));
+window.addEventListener("blur", left);
 
 loadState().then(poll);
