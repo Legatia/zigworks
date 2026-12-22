@@ -83,6 +83,9 @@ pub fn drain(req: *Request, max: u64) void {
         req.head.expect = null;
         return;
     }
+    // (a request without one gets the library's empty reader, which is
+    // read-only memory: reading it off would end the process)
+    if (!hasBody(req)) return;
     if ((req.head.content_length orelse 0) > max) return;
     var buf: [8192]u8 = undefined;
     const r = body(req, &buf) catch return;
