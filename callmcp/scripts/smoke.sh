@@ -27,6 +27,38 @@ check() {
 }
 call() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2"; }
 nap() { python3 -c "import time; time.sleep($1)"; }
+# waits up to $3 quarter seconds (80 when not given) for a line matching $1 in file $2
+await() {
+	i=0
+	while [ "$i" -lt "${3:-80}" ]; do
+		grep -q "$1" "$2" 2>/dev/null && return 0
+		nap 0.25
+		i=$((i + 1))
+	done
+	return 1
+}
+# callmcp's input, held open: what is appended to the file $1 goes to its
+# stdin, and the input ends once $1.end is there. Not a fifo: under Git for
+# Windows a program built for Windows reads one as ended at once. It also
+# ends when $1 is gone (the script ended early and its folder was removed)
+# or after 15 minutes, so a failed run can't leave it holding the build's
+# output open.
+feed() {
+	python3 -c '
+import os, sys, time
+f = open(sys.argv[1], "rb")
+until = time.monotonic() + 900
+while True:
+    d = f.read()
+    if d:
+        sys.stdout.buffer.write(d)
+        sys.stdout.buffer.flush()
+    elif os.path.exists(sys.argv[1] + ".end") or not os.path.exists(sys.argv[1]) or time.monotonic() > until:
+        break
+    else:
+        time.sleep(0.05)
+' "$1"
+}
 # a stand-in that printed no port: what it did print, for the CI log
 said() { [ -n "$1" ] || { echo "# $2 printed:"; sed 's/^/#   /' "$2" | head -20; }; }
 # the line after the first one matching $1 in file $3 is exactly $2
@@ -276,27 +308,25 @@ check "rule 7: asked during a call, the tool says goodbye and ends it" 'grep -q 
 
 # Two callmcp on one state folder: the second may not start a call while the
 # first has one open (k7 cousin).
-{
-	call call_start '{"contact":"cousin","purpose":"Say hello"}'
-	nap 2
-	call call_end '{}'
-} | "$B" "$T/calls.ini" >"$T/outa" 2>&1 &
+call call_start '{"contact":"cousin","purpose":"Say hello"}' >"$T/holda"
+feed "$T/holda" | "$B" "$T/calls.ini" >"$T/outa" 2>&1 &
 A=$!
-nap 1
+await "The call to cousin is open" "$T/outa"
 call call_start '{"contact":"restaurant","purpose":"Ask when they close"}' | "$B" "$T/calls.ini" >"$T/outb" 2>&1
+call call_end '{}' >>"$T/holda"
+: >"$T/holda.end"
 wait "$A"
 check "rule 6: one call at a time across two servers on one state folder" 'grep -q "The call to cousin is open" "$T/outa" && grep -q "another callmcp has a call open; one call at a time" "$T/outb" && then_comes "SAID k7 $BYE" "END k7" "$T/carrier"'
 check "the second server did not disturb the open call" '! grep -q "^SAID k7 $CANT" "$T/carrier"'
 
 # A callmcp that is killed with a call open (k8 cousin): the next one to
 # start says so in that call, ends it and counts it.
-{
-	call call_start '{"contact":"cousin","purpose":"Say hello"}'
-	nap 4
-} | "$B" "$T/calls.ini" >"$T/outd" 2>&1 &
+call call_start '{"contact":"cousin","purpose":"Say hello"}' >"$T/holdd"
+feed "$T/holdd" | "$B" "$T/calls.ini" >"$T/outd" 2>&1 &
 D=$!
-nap 1.5
+await "The call to cousin is open" "$T/outd"
 kill -9 "$D" 2>/dev/null
+: >"$T/holdd.end"
 wait "$D" 2>/dev/null
 check "a killed server leaves its call written down" 'grep -q "^CALL k8 +12025550143$" "$T/carrier" && grep -q "\"id\":\"k8\"" "$T/state/open.json" && ! grep -q "^END k8" "$T/carrier"'
 call call_contacts '{}' | "$B" "$T/calls.ini" >"$T/oute" 2>&1
@@ -489,17 +519,13 @@ check "none of the three was counted" 'grep -q "cousin: may be called; a person 
 
 # A callmcp that is killed while the opening is being spoken (k8 restaurant):
 # the next one to start ends the call at the provider.
-{
-	call call_start '{"contact":"restaurant","purpose":"Ask when they close"}'
-	nap 6
-} | "$B" "$T/sip.ini" >"$T/sout6" 2>&1 &
+call call_start '{"contact":"restaurant","purpose":"Ask when they close"}' >"$T/holdk"
+feed "$T/holdk" | "$B" "$T/sip.ini" >"$T/sout6" 2>&1 &
 K=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
-	grep -q "^ACK k8" "$T/sipd" && break
-	nap 0.25
-done
+await "^ACK k8" "$T/sipd"
 nap 1
 kill -9 "$K" 2>/dev/null
+: >"$T/holdk.end"
 wait "$K" 2>/dev/null
 check "a server killed in a call leaves the dialog written down, without the password" 'grep -q "^ACK k8 routed$" "$T/sipd" && grep -q "\"call_id\":" "$T/sipstate/sip.json" && ! grep -q "stand-in-pass" "$T/sipstate/sip.json" && ! grep -q "^BYE k8" "$T/sipd"'
 call call_contacts '{}' | "$B" "$T/sip.ini" >"$T/sout7" 2>&1
@@ -511,38 +537,6 @@ check "rule 6 over SIP: and it counted" 'grep -q "\"contact\":\"restaurant\",\"r
 check "with [answer] off nothing is signed in: not one REGISTER was sent in all the calls above" '! grep -q "REGISTER" "$T/sipd" "$T/sipstate/sip-trace.txt" && grep -q "^CALL k1 " "$T/sipd"'
 check "with [answer] off the server offers no resources and the log has no calls that came in" '! grep -q "\"resources\"\|call_take\|call_messages" "$T/sout1" && ! grep -q "incoming\|registered" "$T/sipstate/calls.log"'
 
-# waits up to $3 quarter seconds (80 when not given) for a line matching $1 in file $2
-await() {
-	i=0
-	while [ "$i" -lt "${3:-80}" ]; do
-		grep -q "$1" "$2" 2>/dev/null && return 0
-		nap 0.25
-		i=$((i + 1))
-	done
-	return 1
-}
-# callmcp's input, held open: what is appended to the file $1 goes to its
-# stdin, and the input ends once $1.end is there. Not a fifo: under Git for
-# Windows a program built for Windows reads one as ended at once. It also
-# ends when $1 is gone (the script ended early and its folder was removed)
-# or after 15 minutes, so a failed run can't leave it holding the build's
-# output open.
-feed() {
-	python3 -c '
-import os, sys, time
-f = open(sys.argv[1], "rb")
-until = time.monotonic() + 900
-while True:
-    d = f.read()
-    if d:
-        sys.stdout.buffer.write(d)
-        sys.stdout.buffer.flush()
-    elif os.path.exists(sys.argv[1] + ".end") or not os.path.exists(sys.argv[1]) or time.monotonic() > until:
-        break
-    else:
-        time.sleep(0.05)
-' "$1"
-}
 # waits for the background process $1 to end, at most $2 seconds; then it
 # is killed and the status is 124, so a callmcp that does not end makes a
 # check fail instead of holding the run forever
@@ -571,7 +565,7 @@ calls_only() { grep -v "REGISTER" "$T/sipd2" >"$T/sipd2c"; }
 # c9 calls outside the hours.
 cat >"$T/caller.txt" <<'SCRIPT'
 (interrupt) Hello?
-This is the bistro. Your table on Thursday is confirmed.
+(late) This is the bistro. Your table on Thursday is confirmed.
 (silence)
 (next call)
 (next call)
@@ -647,6 +641,7 @@ check "the fixed opening is the first thing said: an AI assistant is answering, 
 check "the opening is said whole though the caller talks over it" 'then_comes "HEARD c1 \"Hello?\"" "SAID c1 $INOPEN" "$T/sipd2c"'
 check "message taken with no agent: the tool asks, listens, says goodbye and hangs up" 'grep -q "^SAID c1 $ASK$" "$T/sipd2c" && grep -q "^SAID c1 $TAKEN$" "$T/sipd2c" && grep -q "^BYE c1 routed$" "$T/sipd2c" && grep -q "^RTP c1 ok [0-9][0-9][0-9]" "$T/sipd2c"'
 check "message taken with no agent: not one request was made, and nothing was written to the client" '[ ! -s "$T/iout1" ] && [ ! -s "$T/ierr1" ]'
+check "sound that stops for 300 ms and then comes all at once is heard as the one sentence it is" 'grep -q "^LATE c1$" "$T/sipd2" && grep -q "\"text\":\"This is the bistro. Your table on Thursday is confirmed.\"" "$L"'
 check "the message is in the log as what the caller said, with the call it came in" 'grep -q "\"event\":\"incoming\",\"from\":\"+38610000101\",\"contact\":\"restaurant\",\"result\":\"answered\"" "$L" && grep -q "\"contact\":\"restaurant\",\"result\":\"message taken\",\"by\":\"script\".*\"notes\":\"kept\".*\"who\":\"caller\",\"text\":\"This is the bistro. Your table on Thursday is confirmed.\"" "$L"'
 check "what was said over the opening is heard and written down too" 'grep -q "\"who\":\"caller\",\"text\":\"Hello?\"" "$L"'
 check "a blocked number is refused: 480, not a word, and the log says why" 'grep -q "^REFUSED c2 480$" "$T/sipd2c" && ! grep -q "^SAID c2\|^RINGING c2\|^ANSWERED c2" "$T/sipd2c" && grep -q "\"from\":\"+38610000555\",\"contact\":\"\",\"result\":\"refused\",\"why\":\"blocked\"" "$L"'
@@ -737,6 +732,11 @@ if [ $fail -ne 0 ]; then
 	# for whoever reads a failed run: what callmcp wrote to stderr above
 	for f in "$T"/*err*; do
 		[ -s "$f" ] && sed "s|^|# $(basename "$f"): |" "$f" | head -n 40
+	done
+	# and the calls as both sides had them: who said and heard what, what the
+	# agent was given, what was written down (all of it made up here)
+	for f in "$T/sipd" "$T/sipd2" "$T/aout" "$T"/*state/calls.log; do
+		[ -s "$f" ] && grep -v "REGISTER\|\"id\":[09]," "$f" | cut -c1-600 | sed "s|^|# ${f#"$T"/}: |" | tail -n 60
 	done
 fi
 echo "# $n checks"

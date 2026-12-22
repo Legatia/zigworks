@@ -479,6 +479,7 @@ const Call = struct {
         const ssrc = std.mem.readInt(u32, rnd[6..10], .big);
         var their_ssrc: ?u32 = null;
         var their_seq: u16 = 0;
+        var late: turns.Wait = .{};
         var carry: [turns.frame_len]i16 = undefined;
         var carried: usize = 0;
         const quiet: [turns.frame_len]i16 = @splat(0);
@@ -508,7 +509,7 @@ const Call = struct {
                 seq +%= 1;
                 stamp +%= rtp.frame_len;
                 // nothing arrives: time still passes for a turn that was under way
-                if (now - last_heard > 3 * frame_ns) c.feed(&cutter, &quiet);
+                if (now - last_heard > 3 * frame_ns) for (0..late.tick(&cutter)) |_| c.feed(&cutter, &quiet);
             }
             // in
             now = sock.nowNs(io);
@@ -520,16 +521,16 @@ const Call = struct {
                 const p = rtp.parse(buf[0..n]) orelse continue;
                 // telephone-event and anything else that is not µ-law is dropped
                 if (p.h.payload_type != rtp.pcmu) continue;
+                var lost: u16 = 0;
                 if (their_ssrc == null or their_ssrc.? != p.h.ssrc) {
                     their_ssrc = p.h.ssrc;
+                    late = .{};
                 } else if (!rtp.after(p.h.seq, their_seq)) {
-                    continue; // late, or twice
-                } else {
-                    // what was lost on the way is quiet
-                    var lost: u16 = @min(p.h.seq -% their_seq -% 1, 10);
-                    while (lost > 0) : (lost -= 1) c.feed(&cutter, &quiet);
-                }
+                    continue; // out of order, or twice
+                } else lost = p.h.seq -% their_seq -% 1;
                 their_seq = p.h.seq;
+                // what was lost on the way, or not sent, is quiet
+                for (0..late.packet(&cutter, p.h.timestamp, p.payload.len, lost)) |_| c.feed(&cutter, &quiet);
                 last_heard = sock.nowNs(io);
                 for (p.payload) |b| {
                     carry[carried] = ulaw.decode(b);
