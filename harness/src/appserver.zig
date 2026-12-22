@@ -1576,6 +1576,7 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     }
     try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
     try expectHas(shell_js, "f.text.append(mark(el(\"div\", x[0]), x[1]));");
+    try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
     try expectHas(shell_js, "var btn = mark(el(\"button\", i === 0 ? \"first\" : null), c.label);");
     try expectHas(shell_css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
     try expectHas(shell_css, "#bar .choices button .spelled { color: inherit; }");
@@ -2617,6 +2618,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
     try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
     try expectHas(float, "const same = it && shownId === it.id && sameItem(it, shownItem);");
+    // an answer names the item it was given to, not its number alone
+    try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
     // a reply stands over the item, and the page on the window's lower edge,
     // the one the app holds still: its coming and going moves no answer

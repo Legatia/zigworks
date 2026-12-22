@@ -632,6 +632,8 @@ await check("shell.js: an item closed elsewhere stays, its answers off, while th
     s.later(100);
     s.parts(other).buttons[0].click();
     eq(s.posted.length, 1, on + ': and then:');
+    // harness refuses an answer whose item is not the one the page showed
+    eq(s.posted[0].id + ' ' + s.posted[0].created, '11 2026-12-21T08:00:00Z', on + ': the answer names the item and when it was made:');
   }
   // no reply came to the owner's answer: whether it was that one that closed it isn't known
   const u = await bar([approval(11), approval(12)], () => { throw new TypeError('no connection'); });

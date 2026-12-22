@@ -6435,6 +6435,15 @@ pub const Core = struct {
         failed,
     };
 
+    /// Whether item `id` is the one made at `made` (its `created`, as the
+    /// pages get it). Neither ever changes for an item in the box.
+    fn itemMadeAt(c: *Core, id: u64, made: []const u8) bool {
+        c.inbox.mutex.lockUncancelable(c.io);
+        defer c.inbox.mutex.unlock(c.io);
+        const it = c.inbox.find(id) orelse return false;
+        return util.parseIso(made) == it.created;
+    }
+
     /// The one way an item is answered, from Telegram, the terminal or
     /// gap 8's bar: `key` one of its choices, or `text` (with `key` empty
     /// or its text key) for an item that takes text: an approval's reason
@@ -21854,12 +21863,17 @@ pub const Core = struct {
             return .{ .body = c.masks.scrubAlloc(a, body) catch body };
         }
         if (std.mem.eql(u8, call.path, "answer") and call.method == .POST) {
-            const v = jv.parse(a, call.body) orelse return appErr(a, .bad_request, "the answer is JSON: {\"id\":N,\"key\":...,\"text\":...}");
+            const v = jv.parse(a, call.body) orelse return appErr(a, .bad_request, "the answer is JSON: {\"id\":N,\"created\":...,\"key\":...,\"text\":...}");
             const id = jv.int(jv.get(v, "id")) orelse return appErr(a, .bad_request, "the answer names its item");
             if (id < 0) return appErr(a, .bad_request, "the answer names its item");
             const key = jv.str(jv.get(v, "key")) orelse "";
             const text = jv.str(jv.get(v, "text"));
-            const took = c.answerItem(@intCast(id), key, text, .bar);
+            // the item the page showed, not another one that has its number
+            // now (harness started on an empty folder while the page was open)
+            const made = jv.get(v, "created");
+            if (made != null and jv.str(made) == null) return appErr(a, .bad_request, "the item's `created` is the one it came with");
+            const same = if (jv.str(made)) |m| c.itemMadeAt(@intCast(id), m) else true;
+            const took: Took = if (same) c.answerItem(@intCast(id), key, text, .bar) else .unknown;
             const said: []const u8 = switch (took) {
                 .taken => "",
                 .unknown => "There is no such item.",
@@ -39089,9 +39103,15 @@ test "bar_shows_every_open_item_and_answers_each_once" {
     try t.expectEqualStrings("{\"took\":\"closed\",\"said\":\"That item was answered already.\"}", again.body);
     try expectHas(barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"maybe\"}}", .{ids[0]})).body, "\"took\":\"not_offered\"");
     try expectHas(barCall(&f, .POST, "answer", "{\"id\":999,\"key\":\"approve\"}").body, "\"took\":\"unknown\"");
+    // the page says which item it showed: with that number given to another
+    // item meanwhile (its `created` is another), nothing is answered
+    const other = barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":\"2020-01-02T03:04:05Z\",\"key\":\"approve\"}}", .{ids[0]}));
+    try t.expectEqualStrings("{\"took\":\"unknown\",\"said\":\"There is no such item.\"}", other.body);
+    try t.expectEqual(.bad_request, barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":7,\"key\":\"approve\"}}", .{ids[0]})).status);
     try t.expectEqual(.bad_request, barCall(&f, .POST, "answer", "{}").status);
     try t.expectEqual(2, jv.arr(jv.get(jv.parse(a, barCall(&f, .GET, "inbox", "").body), "items")).?.len);
-    try expectHas(barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"deny\"}}", .{ids[2]})).body, "taken");
+    const made = jv.str(jv.get(items[2], "created")).?;
+    try expectHas(barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":\"{s}\",\"key\":\"deny\"}}", .{ ids[2], made })).body, "taken");
     // written with how it was answered; Telegram's buttons are edited
     const inbox = try inboxFile(&f);
     try expectHas(inbox, "\"answer\":{\"key\":\"approve\"");

@@ -454,7 +454,7 @@ async function answer(box, it, c, pressed) {
   const slow = setTimeout(() => { line.textContent = "Sending…"; }, 300);
   let text = "", bad = true, gone = false, taken = false, unreached = false;
   try {
-    const d = await post("answer", { id: it.id, key: c.key, text: null });
+    const d = await post("answer", { id: it.id, created: it.created, key: c.key, text: null });
     taken = d.took ? d.took === "taken" : !d.said;
     gone = d.took === "closed" || d.took === "unknown";
     text = taken ? "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : ".") : d.said || (gone ? "It is closed." : "It is still open.");

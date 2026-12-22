@@ -572,7 +572,7 @@
     fetch(api + "answer", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: b.id, key: key, text: text }),
+      body: JSON.stringify({ id: b.id, created: b.created, key: key, text: text }),
     })
       .then(read)
       .then(function (d) {
@@ -613,7 +613,7 @@
   }
 
   function make(it) {
-    var b = { id: it.id, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
