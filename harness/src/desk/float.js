@@ -432,7 +432,9 @@ async function answer(box, it, c, pressed) {
 // ---- a new reply, for a while ----
 
 function showSaid(m) {
-  const text = m.text.length > 400 ? m.text.slice(0, 400) + "…" : m.text;
+  // (one line of plain text: a reply with marks is shown without them)
+  const words = m.words || m.text;
+  const text = words.length > 400 ? words.slice(0, 400) + "…" : words;
   $("saidWho").textContent = who();
   $("saidText").textContent = text;
   // (its name says what a press does)

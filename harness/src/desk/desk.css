@@ -130,7 +130,7 @@ button { cursor: pointer; }
 [hidden] { display: none !important; }
 
 .cut-s { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
-.mono { font-family: var(--mono); }
+.mono { font-family: var(--mono); font-variant-ligatures: none; }
 
 /* ==== Shared by the whole page, the Settings dialog included: the keyboard's
    ring, a cut button's edge, the press, what is off, placeholders. Rules
@@ -367,7 +367,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    words round it, also from ones that turn the writing's direction: its
    host is read from left to right, whatever is before it */
 .msg .text strong { font-weight: 700; }
-.msg .text code, .msg .text pre { font: 14px/1.55 var(--mono); background: var(--raised); }
+.msg .text code, .msg .text pre { font: 14px/1.55 var(--mono); font-variant-ligatures: none; background: var(--raised); }
 .msg .text code { padding: 1px 4px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .msg .text pre { margin: 4px 0; padding: 8px 10px; white-space: pre-wrap; border: 1px solid var(--line); }
 .msg .text a { unicode-bidi: isolate; }
@@ -444,7 +444,7 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* (whole pixels: the list is scrolled by a new item's height, and a scroll lands on whole ones) */
 .item .title { font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
 /* an item's text: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
-.item .body { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden; }
+.item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden; }
 .item .body.scrolls { overflow-y: auto; }
 .item .body.whole { max-height: none; }
 .item .link.more { align-self: flex-start; margin: -12px 0 -10px; }

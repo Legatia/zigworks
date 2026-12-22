@@ -350,6 +350,10 @@ pub const Place = struct {
     quiet: bool = false,
     /// An inbox item's text: shown exactly as it is, on the desk too.
     item: bool = false,
+    /// The agent's post as it wrote it, its little Markdown still in it:
+    /// the desk keeps this in place of the text, which may have its marks
+    /// taken out for the channel. "": nothing, a later part brings it whole.
+    written: ?[]const u8 = null,
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -638,16 +642,21 @@ const DeskTee = struct {
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.send(d.inner.ctx, place, text) catch |e| return d.unpaired(e, place, text);
-        d.core.deskNoteAs(place.name, text, 0, false, d.chanOf(sent.first), &.{}, d.plain(place));
+        d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
         return sent;
     }
 
-    /// Whether the desk shows a post to `place` as typed, without reading
-    /// the agent's little Markdown in it: an item's text (the owner
-    /// approves exactly the characters shown), and what comes here with
-    /// its marks already taken out for the channel's entities.
-    fn plain(d: *DeskTee, place: Place) bool {
-        return place.item or d.inner.rich != null;
+    /// A post that got through, into the desk's history: the agent's own as
+    /// it wrote it, and the page reads its little Markdown. As typed: an
+    /// item's text (the owner approves exactly the characters shown), and
+    /// what comes here with its marks already taken out for the channel's
+    /// entities.
+    fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
+        if (!place.item) if (place.written) |w| {
+            if (w.len > 0) d.core.deskNoteAs(place.name, w, item, urgent, chan, bs, false);
+            return;
+        };
+        d.core.deskNoteAs(place.name, text, item, urgent, chan, bs, place.item or d.inner.rich != null);
     }
 
     /// A post Telegram has nobody to send to yet (error.NotPaired): once
@@ -655,7 +664,7 @@ const DeskTee = struct {
     /// shows is delivered there. Anything else stays the error it was.
     fn unpaired(d: *DeskTee, e: anyerror, place: Place, text: []const u8) anyerror!Sent {
         if (e != error.NotPaired or !d.core.desk_written.load(.acquire) or !d.core.deskShows(place.name)) return e;
-        d.core.deskNoteAs(place.name, text, 0, false, 0, &.{}, d.plain(place));
+        d.keep(place, text, 0, false, 0, &.{});
         return .{ .count = 1 };
     }
 
@@ -668,7 +677,7 @@ const DeskTee = struct {
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.rich.?(d.inner.ctx, place, text, entities) catch |e| return d.unpaired(e, place, text);
-        d.core.deskNoteAs(place.name, text, 0, false, d.chanOf(sent.first), &.{}, d.plain(place));
+        d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
         return sent;
     }
 
@@ -692,7 +701,7 @@ const DeskTee = struct {
     fn noted(d: *DeskTee, place: Place, text: []const u8, bs: []const [2][]const u8, id: i64) void {
         const m = marks(bs);
         const own: []const [2][]const u8 = if (d.core.alone and m.item == 0) bs else &.{};
-        d.core.deskNoteAs(place.name, text, m.item, m.urgent, d.chanOf(id), own, d.plain(place));
+        d.keep(place, text, m.item, m.urgent, d.chanOf(id), own);
     }
 
     fn document(ctx: *anyopaque, place: Place, name: []const u8, data: []const u8) anyerror!i64 {
@@ -2804,7 +2813,7 @@ pub const Core = struct {
 
     /// `sendText`, without a sound when `quiet`.
     fn sendTextAs(c: *Core, conv: []const u8, text: []const u8, quiet: bool) !Sent {
-        return c.sendTextOpts(conv, text, quiet);
+        return c.sendTextOpts(conv, text, null, quiet);
     }
 
     /// A line of harness's own, or a routine's `say`, posted in `conv`: a
@@ -2820,7 +2829,7 @@ pub const Core = struct {
     }
 
     /// `sendTextAs`, nothing noted for a card.
-    fn sendTextOpts(c: *Core, conv: []const u8, text: []const u8, quiet: bool) !Sent {
+    fn sendTextOpts(c: *Core, conv: []const u8, text: []const u8, written: ?[]const u8, quiet: bool) !Sent {
         // the butler's address: by mail, in the thread
         if (mail_mod.isEmail(conv)) return c.mailSay(text, quiet);
         const ch = c.chan orelse return error.NoChannel;
@@ -2830,9 +2839,10 @@ pub const Core = struct {
         var r = try c.placeOf(a, conv);
         var again = false;
         while (true) {
-            const msg = c.fillLinks(a, if (r.prefix) |p| try std.fmt.allocPrint(a, "[{s}] {s}", .{ p, text }) else text);
+            const msg = try c.asSent(a, r.prefix, text);
             var place = r.place;
             place.quiet = quiet;
+            if (written) |w| place.written = try c.asSent(a, r.prefix, w);
             if (ch.send(ch.ctx, place, msg)) |sent| return sent else |e| {
                 if (e == error.TopicRefused and !again) {
                     again = true;
@@ -2844,6 +2854,12 @@ pub const Core = struct {
                 return e;
             }
         }
+    }
+
+    /// `text` as it goes out: the name in front of it that its place calls
+    /// for, and the apps' links filled in.
+    fn asSent(c: *Core, a: std.mem.Allocator, prefix: ?[]const u8, text: []const u8) ![]const u8 {
+        return c.fillLinks(a, if (prefix) |p| try std.fmt.allocPrint(a, "[{s}] {s}", .{ p, text }) else text);
     }
 
     /// Telegram refused `conv`'s topic: its posts go to main with its name
@@ -2942,13 +2958,14 @@ pub const Core = struct {
 
     /// Sends a line harness built with its topic links (`Linked`).
     pub fn sendLinked(c: *Core, conv: []const u8, l: Linked, quiet: bool) !Sent {
-        return c.sendTextRich(conv, l.buf.items, l.ents.items, quiet);
+        return c.sendTextRich(conv, l.buf.items, l.ents.items, null, quiet);
     }
 
     /// `sendTextAs` with message entities of `text` (byte offsets); the
     /// name put in front of a refused topic's post moves them along.
-    fn sendTextRich(c: *Core, conv: []const u8, text: []const u8, ents: []const topics_mod.Entity, quiet: bool) !Sent {
-        if (ents.len == 0) return c.sendTextOpts(conv, text, quiet);
+    /// `written`: an agent's post as it wrote it (Place.written).
+    fn sendTextRich(c: *Core, conv: []const u8, text: []const u8, ents: []const topics_mod.Entity, written: ?[]const u8, quiet: bool) !Sent {
+        if (ents.len == 0) return c.sendTextOpts(conv, text, written, quiet);
         if (mail_mod.isEmail(conv)) return c.mailSay(text, quiet);
         const ch = c.chan orelse return error.NoChannel;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -2963,6 +2980,7 @@ pub const Core = struct {
             const msg = try std.fmt.allocPrint(a, "{s}{s}", .{ pre, text });
             var place = r.place;
             place.quiet = quiet;
+            if (written) |w| place.written = try c.asSent(a, r.prefix, w);
             const sending = if (ch.rich) |f| f(ch.ctx, place, msg, shifted) else ch.send(ch.ctx, place, msg);
             if (sending) |sent| return sent else |e| {
                 if (e == error.TopicRefused and !again) {
@@ -5495,7 +5513,7 @@ pub const Core = struct {
                 continue;
             }
             const undo: ?[2][]const u8 = if (h.undo.len > 0) .{ undo_mod.label, h.undo } else null;
-            const sending = if (h.buttons.len > 0 or undo != null) c.sendWithButtons(a, h.conv, h.agent, h.text, h.buttons, undo, hush) else c.sendTextAs(h.conv, h.text, hush);
+            const sending = if (h.buttons.len > 0 or undo != null) c.sendWithButtons(a, h.conv, h.agent, h.text, h.text, h.buttons, undo, hush) else c.sendTextAs(h.conv, h.text, hush);
             if (sending) |sent| {
                 c.touch(h.conv);
                 c.log.write(.chat, false, .{ .event = "held before, sent", .conversation = h.conv, .message = sent.first }) catch {};
@@ -5666,23 +5684,32 @@ pub const Core = struct {
 
     /// Sends a post with quick replies (and `extra`, a run's Undo) to
     /// `conv`: the text in messages of 4096 bytes, the buttons on the last;
-    /// the post is noted so a press of a quick reply counts.
-    fn sendWithButtons(c: *Core, a: std.mem.Allocator, conv: []const u8, agent_name: []const u8, text_in: []const u8, labels: []const []const u8, extra: ?[2][]const u8, quiet: bool) !Sent {
+    /// the post is noted so a press of a quick reply counts. `written`: an
+    /// agent's post as it wrote it (Place.written), which the desk keeps
+    /// whole, with the last message.
+    fn sendWithButtons(c: *Core, a: std.mem.Allocator, conv: []const u8, agent_name: []const u8, text_in: []const u8, written: ?[]const u8, labels: []const []const u8, extra: ?[2][]const u8, quiet: bool) !Sent {
         const ch = c.chan orelse return error.NoChannel;
         var r = try c.placeOf(a, conv);
         r.place.quiet = quiet;
-        const text = c.fillLinks(a, if (r.prefix) |p| try std.fmt.allocPrint(a, "[{s}] {s}", .{ p, text_in }) else text_in);
+        const text = try c.asSent(a, r.prefix, text_in);
         const n = if (labels.len > 0) try c.quickPost(conv, agent_name, labels, text_in) else 0;
         const bs = try a.alloc([2][]const u8, labels.len + @intFromBool(extra != null));
         for (labels, bs[0..labels.len], 1..) |l, *b, i| b.* = .{ l, try std.fmt.allocPrint(a, "r{d}-{s}:{d}", .{ n, &c.approval_nonce, i }) };
         if (extra) |e| bs[labels.len] = e;
         const parts = try questionParts(a, text);
+        // (past what one message of the desk keeps: in its parts there too)
+        const whole: ?[]const u8 = if (written) |w| blk: {
+            const x = try c.asSent(a, r.prefix, w);
+            break :blk if (x.len <= deskwin.History.max_text) x else null;
+        } else null;
+        if (whole != null) r.place.written = "";
         var sent: Sent = .{};
         for (parts[0 .. parts.len - 1]) |part| {
             const s = try ch.send(ch.ctx, r.place, part);
             if (sent.count == 0) sent.first = s.first;
             sent.count += s.count;
         }
+        r.place.written = whole;
         const id = ch.buttons(ch.ctx, r.place, parts[parts.len - 1], bs) orelse blk: {
             // nobody paired yet and the owner on the desk: the words go
             // there without their buttons (DeskTee.unpaired)
@@ -5731,7 +5758,7 @@ pub const Core = struct {
         }
         const u = try c.undoParts(a, text, &run.changed);
         if (u.button) |b| {
-            _ = try c.sendWithButtons(a, conv, "", u.text, &.{}, b, hush);
+            _ = try c.sendWithButtons(a, conv, "", u.text, null, &.{}, b, hush);
         } else _ = try c.sendTextAs(conv, u.text, hush);
     }
 
@@ -9623,11 +9650,14 @@ pub const Core = struct {
         } else &[_]topics_mod.Entity{};
         // the agent's little Markdown: entities where the channel shows
         // them (Telegram); with buttons the words without their marks;
-        // where nothing shows them (the terminal, the desk alone), as typed
-        const md: ?markdown.Rich = if (links.len == 0 and markdown.hasMarks(text) and c.chan != null and c.chan.?.rich != null) markdown.toEntities(a, text) catch null else null;
-        const sending = if (p.buttons.len > 0 or extra != null)
-            c.sendWithButtons(a, p.to, o.agent, if (md) |m| m.text else text, p.buttons, extra, hush)
-        else if (md) |m| c.sendTextRich(p.to, m.text, m.ents, hush) else c.sendTextRich(p.to, text, links, hush);
+        // where nothing shows them (the terminal), as typed. The desk gets
+        // the post as it is written, and its page reads the marks. (The
+        // apps' links go in first: they would move the entities)
+        const buttoned = p.buttons.len > 0 or extra != null;
+        const md: ?markdown.Rich = if (links.len == 0 and markdown.hasMarks(text) and c.chan != null and c.chan.?.rich != null) markdown.toEntities(a, if (buttoned) text else c.fillLinks(a, text)) catch null else null;
+        const sending = if (buttoned)
+            c.sendWithButtons(a, p.to, o.agent, if (md) |m| m.text else text, text, p.buttons, extra, hush)
+        else if (md) |m| c.sendTextRich(p.to, m.text, m.ents, text, hush) else c.sendTextRich(p.to, text, links, text, hush);
         const sent = sending catch |e| {
             // kept as an item, to be sent again as it is: nothing runs again for it
             const r = o.run;
@@ -21801,13 +21831,9 @@ pub const Core = struct {
     }
 
     /// Harness's post `text` in `conv` got through: into the desk's
-    /// history, and its feed.
-    fn deskNote(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool) void {
-        c.deskNoteAs(conv, text, item, urgent, 0, &.{}, false);
-    }
-
-    /// `deskNote`, with the channel's id of the message, the buttons the
-    /// desk alone shows under it, and whether it is shown as typed.
+    /// history, and its feed, with the channel's id of the message, the
+    /// buttons the desk alone shows under it, and whether it is shown as
+    /// typed.
     fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool) void {
         if (!c.deskShows(conv)) return;
         // the desk alone: a post past what one message keeps goes in several
@@ -26453,6 +26479,72 @@ test "the_agents_markdown_reaches_telegram_as_entities" {
     try t.expectEqualStrings("bold 0+3; code 15+8", f.rec.entitiesOf("Two flats").?);
     // the model is told it may write it
     try t.expect(std.mem.indexOf(u8, try f.e.request(1), "a little Markdown") != null);
+}
+
+test "with_telegram_the_desk_gets_a_reply_as_it_was_written" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "list", "[app]\nname = list\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    // marks, and an app's link beside them: Telegram gets the words with the
+    // link filled in and the entities, the desk the text with its marks
+    try f.e.script(1, model.textReply("**Ready** in {app:list}, see `x_y`."));
+    f.core.chatTurn("the list?");
+    const s = f.core.app_server.?;
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/s/{s}/list", .{ s.port, &s.shell_token });
+    try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "Ready in {s}, see x_y.", .{url})));
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "bold 0+5; code {d}+3", .{"Ready in , see ".len + url.len}), f.rec.entitiesOf("Ready in").?);
+    try expectHas(try deskHistory(&f, "main"), try std.fmt.allocPrint(a, "\"text\":\"**Ready** in {s}, see `x_y`.\"", .{url}));
+    // a list has no marks to take out, and the desk reads it all the same
+    try f.e.script(2, model.textReply("Two:\\n- one\\n- two"));
+    f.core.chatTurn("which?");
+    const list = try deskHistory(&f, "main");
+    try expectHas(list, "\"text\":\"Two:\\n- one\\n- two\"");
+    try t.expect(std.mem.indexOf(u8, list, "\"plain\":true") == null);
+    // harness's own words, and an item's, are shown as typed
+    f.core.say("Kept in a_b_c.");
+    try expectHas(try deskHistory(&f, "main"), "\"text\":\"Kept in a_b_c.\",\"at\":");
+    try t.expect(std.mem.endsWith(u8, try deskLast(&f, "main"), "\"plain\":true}"));
+    _ = try f.core.addItem(.{ .kind = "question", .by = "owner", .conversation = "main", .waiter = "harness", .title = "Which?", .body = "rm *.log or *.txt" });
+    try f.rec.waitFor("rm *.log or *.txt");
+    try expectHas(try deskLast(&f, "main"), "rm *.log or *.txt");
+    try t.expect(std.mem.endsWith(u8, try deskLast(&f, "main"), "\"plain\":true}"));
+}
+
+test "a_long_reply_with_buttons_is_one_message_on_the_desk" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const word: [3000]u8 = comptime @splat('w');
+    const long = "**First** " ++ word ++ "\\n\\nThen " ++ word ++ " end";
+    try f.e.script(1, model.toolReply("tu_1", "send", "{\"text\":\"" ++ long ++ "\",\"buttons\":[\"Go on\"],\"final\":true}"));
+    f.core.chatTurn("tell me");
+    // two messages in Telegram, without the marks
+    try t.expectEqual(0, f.rec.count("**First**"));
+    try t.expectEqual(1, f.rec.count("First www"));
+    // one on the desk, with them
+    const h = try deskHistory(&f, "main");
+    try t.expectEqual(1, std.mem.count(u8, h, "\"from\":\"harness\""));
+    try expectHas(h, try std.fmt.allocPrint(a, "\"text\":\"{s}\",", .{long}));
+    try t.expect(std.mem.indexOf(u8, h, "\"plain\":true") == null);
+}
+
+/// What the desk's history of `conv` answers.
+fn deskHistory(f: *Fix, conv: []const u8) ![]const u8 {
+    const got = deskCall(f, .GET, "history", try std.fmt.allocPrint(f.e.arena.allocator(), "conv={s}", .{conv}), "");
+    try t.expectEqual(std.http.Status.ok, got.status);
+    return got.body;
+}
+
+/// The last message in it, as the page reads it.
+fn deskLast(f: *Fix, conv: []const u8) ![]const u8 {
+    const h = try deskHistory(f, conv);
+    const at = std.mem.lastIndexOf(u8, h, "{\"id\":") orelse return error.TestUnexpectedResult;
+    const end = std.mem.indexOfPos(u8, h, at, "}]") orelse return error.TestUnexpectedResult;
+    return h[at .. end + 1];
 }
 
 test "a_conversation_goes_on_after_its_context_was_dropped_from_memory" {
@@ -48576,7 +48668,7 @@ const Helpers = struct {
         const tk = undo_mod.token(key, id + helper_ids);
         const op = if (sv.kind == .made) "remove" else "undo";
         const button: [2][]const u8 = .{ if (sv.kind == .made) "Remove" else undo_mod.label, std.fmt.allocPrint(a, "h{d}-{s}:{s}", .{ id, &tk, op }) catch return };
-        _ = c.sendWithButtons(a, c.subjectConv(a, "work"), "", text, &.{}, button, true) catch |e| {
+        _ = c.sendWithButtons(a, c.subjectConv(a, "work"), "", text, null, &.{}, button, true) catch |e| {
             c.log.write(.agent, false, .{ .event = "not told", .name = sv.name, .why = whyUndelivered(e) }) catch {};
         };
     }
