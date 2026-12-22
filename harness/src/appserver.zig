@@ -1778,6 +1778,16 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     // no press is taken in the half second after a box is made or moved
     try expectHas(js.body, "if (b.busy || b.hold || Date.now() - moved < 500) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
+    // nor after a change the list made by itself, when it moved an answer,
+    // nor as harness comes back and the answers come on again
+    try expectHas(js.body, "if (went) settle();");
+    try expectHas(js.body, "if (was) settle();");
+    // while a field holds text no answer but "Send" is taken, and a box with
+    // typed words or the focus is not taken away when its item is closed
+    try expectHas(js.body, "if (typed(b) && pressed !== b.send) return say(b, WORDED, false);");
+    try expectHas(js.body, "if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(");
+    // what the owner is on keeps its place when the list changes by itself
+    try expectHas(js.body, "steady(function () {");
     // the bar's calls, with the shell token
     const inbox = try get(a, f.s.port, try f.shellPath("api/inbox"), f.host);
     try t.expectEqualStrings("{\"shell\":\"inbox\",\"method\":\"GET\",\"body\":0}", inbox.body);

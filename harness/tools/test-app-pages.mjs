@@ -26,6 +26,7 @@ function node(doc, tag) {
   const e = {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
+    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -77,6 +78,7 @@ function page(file, hidden = false, answer = () => ({ items: [] })) {
   };
   document.body = node(document, 'body');
   document.body.setAttribute('data-api', '/shell/api/');
+  document.getElementById('under').append(document.getElementById('bar'));
   p.document = document;
   p.el = (id) => document.getElementById(id);
   const respond = (url, opts) => {
@@ -191,7 +193,7 @@ await check('shell.js: the list is closed until its control is pressed; the cont
   eq(t.getAttribute('aria-expanded'), 'false', 'aria-expanded:');
   eq(t.textContent, 'UrgentNeeds you2', 'the control reads:');
   eq(t.querySelector('.urg').hidden, false, '"Urgent" in words:');
-  eq(t.getAttribute('aria-label'), 'Needs you: 2 open items, 1 urgent', 'its name:');
+  eq(t.getAttribute('aria-label'), 'Urgent Needs you: 2 open items, 1 urgent', 'its name, which starts with the words on it:');
   eq(p.rows().length, 2, 'the boxes are kept while it is closed:');
   // a new item never opens it
   p.state.items = [...p.state.items, approval(13)];
@@ -277,7 +279,9 @@ await check('shell.js: an item says what it is in words, its text once, its fiel
   eq(parts.meta.textContent, 'Approval · started by the schedule “month-end” · in Work', 'what it is:');
   eq(parts.title.textContent, 'Run it? 11', 'title:');
   eq(parts.text.querySelector('.body').textContent, 'All of it.', 'the text does not repeat the title:');
-  eq(parts.text.querySelector('.draft').textContent, 'Dear Mr Nowak,', 'the draft is in the box:');
+  const texts = p.rows()[0].querySelectorAll('.text');
+  eq(texts.length, 2, 'the text and the draft fold each on its own:');
+  eq(texts[1].querySelector('.draft').textContent, 'Dear Mr Nowak,', 'the draft is in the box:');
   eq(parts.input.getAttribute('aria-label'), 'Deny, and say why', 'label:');
   eq(parts.buttons[0].className, 'first', 'first choice:');
   const plain = p.parts(p.rows()[1]);
@@ -466,6 +470,71 @@ await check('shell.js: an answer that does not get through is said, what was typ
   eq(p.document.activeElement === parts.input, true, 'the focus goes to the field:');
 });
 
+await check('shell.js: while the field holds text only "Send" answers; an empty field turns the others on again', async () => {
+  const p = await bar([approval(11, { text: 'draft' })], () => ({ took: 'taken', said: '' }));
+  const row = p.rows()[0], parts = p.parts(row);
+  const [yes, no, send] = parts.buttons;
+  eq(send.textContent, 'Send', 'the third button:');
+  parts.input.value = 'My own words';
+  parts.input.fire('input');
+  eq(row.classList.contains('worded'), true, 'the box shows it:');
+  eq(p.off(yes) && p.off(no), true, 'the other answers off:');
+  eq(p.off(send), false, '"Send" on:');
+  yes.click();
+  no.click();
+  eq(p.posted.length, 0, 'POSTs after a press on each of them:');
+  eq(parts.note.textContent, 'Send your words, or clear the field to use the other answers.', 'the box says why:');
+  parts.input.value = '';
+  parts.input.fire('input');
+  eq(p.off(yes) || p.off(no), false, 'the field cleared, they are on:');
+  eq(parts.note.textContent, '', 'and the sentence is gone:');
+  parts.input.value = 'My own words';
+  parts.input.fire('input');
+  send.click();
+  eq(p.posted.length, 1, 'POSTs after "Send":');
+  eq(p.posted[0].key, '', 'its key:');
+  eq(p.posted[0].text, 'My own words', 'its text:');
+});
+
+await check('shell.js: a box with typed words, or the focus, stays when its item is closed elsewhere, until it is dismissed', async () => {
+  const p = await bar([approval(11, { text: 'reason' }), approval(12, { expires: '2020-01-01T00:00:00Z' }), approval(13)], () => ({ took: 'taken', said: '' }));
+  const [a, b] = p.rows();
+  p.parts(a).input.value = 'wait for the invoice';
+  p.parts(b).buttons[0].focus();
+  p.state.items = [];
+  await p.poll();
+  eq(p.rows().length, 2, 'the box nobody is in goes, the two others stay:');
+  eq(p.parts(a).input.value, 'wait for the invoice', 'the words:');
+  eq(p.parts(a).input.readOnly, true, 'to read and copy:');
+  eq(p.parts(a).buttons.every((x) => p.off(x)), true, 'its answers off:');
+  eq(p.parts(a).note.textContent, 'Answered elsewhere.Dismiss', 'it says:');
+  eq(p.parts(b).note.textContent, 'Expired.Dismiss', 'and one past its time:');
+  eq(p.document.activeElement === p.parts(b).buttons[0], true, 'the focus is where it was:');
+  eq(p.toggle().querySelector('.count').textContent, '', 'they count as open no more:');
+  p.later(600);
+  p.parts(a).buttons[0].click();
+  eq(p.posted.length, 0, 'a press on an answer sends nothing:');
+  await p.poll();
+  eq(p.rows()[0] === a, true, 'it stays through every poll:');
+  p.parts(a).away.click();
+  eq(p.rows().length, 1, 'gone after Dismiss:');
+});
+
+await check('shell.js: an item whose field goes keeps what was typed; a new item is said to a screen reader', async () => {
+  const p = await bar([approval(11, { text: 'reason' })], () => ({ took: 'taken', said: '' }));
+  const said = () => p.document.getElementById('under').querySelector('.sr').textContent;
+  eq(said(), '', 'nothing is said of the first drawing:');
+  p.parts(p.rows()[0]).input.value = 'wait for the invoice';
+  p.state.items = [approval(11)];
+  await p.poll();
+  eq(p.parts(p.rows()[0]).input.value, 'wait for the invoice', 'the words are still there:');
+  eq(p.parts(p.rows()[0]).input.readOnly, true, 'to read and copy:');
+  eq(p.parts(p.rows()[0]).buttons.some((x) => p.off(x)), false, 'its answers are on:');
+  p.state.items = [approval(11), approval(12, { urgent: true })];
+  await p.poll();
+  eq(said(), 'Needs you: 2 open items, 1 urgent', 'a new item:');
+});
+
 await check('shell.js: a read that fails leaves the items; from the second in a row the page says so, and takes no answer, until harness answers', async () => {
   let mode = 'ok';
   const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
@@ -483,6 +552,8 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   eq(p.el('bar').classList.contains('off'), true, 'the answers are shown as off:');
   p.parts(p.rows()[0]).buttons[0].click();
   eq(p.posted.length, 0, 'a press while harness isn\'t answering sends nothing:');
+  eq(p.parts(p.rows()[0]).buttons.every((x) => p.off(x)), true, 'they read as off:');
+  eq(p.parts(p.rows()[0]).note.textContent, "harness isn't answering.", 'and a press says why in the box:');
   mode = 'error';
   await p.poll();
   eq(p.rows().length, 2, 'rows after an error:');
@@ -491,6 +562,11 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   await p.poll();
   eq(lost().hidden, true, 'gone when harness answers:');
   eq(p.el('bar').classList.contains('off'), false, 'the answers are on again:');
+  eq(p.parts(p.rows()[0]).buttons.some((x) => p.off(x)), false, 'each of them:');
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'a press in the half second after they came on is not taken:');
+  await p.elapse();
+  eq(p.parts(p.rows()[0]).note.textContent, '', 'what the box said of it is over:');
   eq(p.rows().length, 2, 'rows:');
   // harness started again: this page's link is an old one, and asking again would not help
   mode = 'old';

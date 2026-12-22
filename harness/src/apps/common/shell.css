@@ -64,11 +64,12 @@ a { color: var(--accent); }
 /* ---- the header: as tall as the desk's top bar and one row at every
    width, so nothing in it moves what is under it: the mark, the way back,
    the page's name, and "Needs you" at its end ---- */
-header { flex: none; display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header { flex: none; display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
 header .mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font: 700 15px/1.3 var(--display); letter-spacing: 0.16em; white-space: nowrap; }
 header .mark span { font-weight: 500; color: var(--muted); }
-/* (the link's box reaches 8 px past its word on each side: 44 px to press) */
-header a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; font: 500 13px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; }
+/* (the link's box reaches 8 px past its word on each side: 44 px to press;
+   the 1 px under it sets the word on the page's name's own baseline) */
+header a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px 1px; font: 500 13px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; }
 header h1 { flex: 0 1 auto; min-width: 0; margin: 0; font: 600 15px/1.3 var(--display); letter-spacing: 0.06em; overflow-wrap: anywhere; }
 header a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); font-weight: 500; }
 /* "Needs you" and how many: the desk's own heading and count, as a
@@ -85,17 +86,20 @@ header .needs[aria-expanded="true"] { background: var(--raised); }
 header .needs[aria-expanded="true"] .chev { transform: rotate(180deg); }
 header .needs:active { transform: scale(0.97); }
 
+/* the line that says harness isn't answering, where its coming moves
+   nothing: a strip laid over the page's foot, and in a wide window (.in, by
+   shell.js) in the header, in the room between the page's name and "Needs you" */
+header .lost { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; margin: 0; padding: 6px 20px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
+header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; line-height: 1.3; text-align: right; }
+
 /* ---- under the header: the page (an app's frame, the list of apps, a
-   review), and laid over its top, pushing nothing: the line that says
-   harness isn't answering, and the "Needs you" list when it is open ---- */
+   review), and laid over its top, pushing nothing: the "Needs you" list
+   when it is open ---- */
 .under { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .over { position: absolute; z-index: 2; inset: 0; pointer-events: none; }
 .over > * { pointer-events: auto; }
-/* the line: across the page's top, and beside the list while that is open
-   (in a narrow window, where the list takes the whole width, across the
-   page's foot), so its coming moves neither the page nor a box of the list */
-.over .lost { position: absolute; top: 0; left: 0; right: 0; margin: 0; padding: 6px 20px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
-.over.open .lost { right: min(460px, 100%); }
+/* said, not shown: an item that arrives */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
 
 /* ---- "Needs you": every open item, urgent ones first, each whole in a
    box of its own as on the desk; the list scrolls in itself and fades at
@@ -105,6 +109,8 @@ header .needs:active { transform: scale(0.97); }
    would show the page under the list through it; a control the keyboard
    reaches is scrolled clear of it: scroll-padding) */
 #bar.more::after { content: ""; flex: none; position: sticky; bottom: -12px; height: 40px; margin: -50px -12px -12px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
+/* (the list's last box stays in reach above the strip at the page's foot) */
+#bar.off { padding-bottom: 72px; }
 /* opened with the pointer, it grows out of its control */
 @keyframes bar-pop { from { opacity: 0; transform: scale(0.96); } }
 #bar.pop { animation: bar-pop 160ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -115,8 +121,8 @@ header .needs:active { transform: scale(0.97); }
 #bar .item.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
 #bar .title { font: 600 16px/1.35 var(--display); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* its text, and the draft an answer would send (ruled at its left): eight
-   lines in sight; past that "Show all" opens it in place */
-#bar .text { display: flex; flex-direction: column; gap: 6px; max-height: 168px; overflow: hidden; font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+   lines of each in sight; past that "Show all" opens it in place */
+#bar .text { max-height: 168px; overflow: hidden; font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 #bar .text.all { max-height: none; }
 #bar .text.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 #bar .draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
@@ -126,20 +132,24 @@ header .needs:active { transform: scale(0.97); }
 #bar .answer { flex: 1 1 100%; min-width: 0; display: flex; gap: 6px; }
 #bar input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; border: 1px solid var(--field-line); background: var(--field); color: var(--fg); font: 14px var(--body); }
 #bar input:read-only { opacity: 0.5; }
+/* (the words of an item that is closed, or takes none any more: to read and copy) */
+#bar .item.gone input, #bar input.kept { position: relative; opacity: 1; }
 /* what an answer came to, in its item's box: the line's room is always
    there, so its coming moves nothing */
 #bar .note { margin: 0; min-height: 21px; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
 #bar .note.bad { color: var(--bad); }
 /* a row was added, made again, or went and those under it moved, or the
-   list has just opened: no press is taken for half a second, and the
-   buttons show it. The same while harness isn't answering. */
-#bar.settling .choices, #bar.off .choices { opacity: 0.55; }
+   list has just opened, or harness answers again: no press is taken for
+   half a second, and the buttons show it. */
+#bar.settling .choices { opacity: 0.55; }
 /* an item that is closed keeps its words: where its answers were (and as
    tall as they were), what harness said; where the line under them was,
    the way to put it away. No box under it moves. */
 #bar .ended { display: flex; align-items: center; min-height: 44px; margin-top: 6px; }
 #bar .ended .note { min-height: 0; }
 #bar .link.away { margin: -11.5px 0; }
+/* (with typed words its answers stay, all off: the line under them says it, and Dismiss) */
+#bar .item.gone > .note { display: flex; flex-wrap: wrap; gap: 0 12px; }
 
 /* An answer's button, as the desk's: 44 px, cut corners. A cut corner clips
    a border and an outline alike, so its edge is one drawn frame that
@@ -160,6 +170,13 @@ header .needs:active { transform: scale(0.97); }
   #bar .choices button:focus-visible { outline: none; --focus-edge: var(--accent); --focus-w: 2px; }
   #bar .choices button.first:focus-visible { --focus-edge: var(--on-accent); --focus-in: 2px; }
 }
+/* While its field holds text "Send" is the lit answer, the others are off
+   (worded, shell.js): by colour alone, so no button changes its width. */
+#bar .item.worded .answer button { --edge: transparent; border-color: transparent; background: var(--need); color: var(--on-accent); }
+#bar .item.worded .choices > button.first { --edge: var(--field-line); background: transparent; color: var(--fg); }
+#bar .item.urgent.worded .answer button { background: var(--alert); }
+#bar .item.worded .answer button:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
+#bar .item.worded .answer button:focus-visible, #bar .item.worded .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* an answer on its way: the pressed button keeps its strength and gets a
    frame, the rest of the row is off (by aria-disabled: the focus stays) */
 #bar .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
@@ -188,6 +205,8 @@ main li a { display: grid; grid-template-columns: minmax(0, 320px) auto; justify
 main li a span { min-width: 0; }
 main small { color: var(--muted); font: 400 13px var(--body); letter-spacing: 0; }
 iframe { flex: 1; width: 100%; border: 0; }
+/* (the app has the focus from the start: no ring round all of it) */
+.under > iframe:focus-visible { outline: none; }
 main.review { display: flex; flex-direction: column; }
 main.review > * { flex: none; width: 100%; max-width: 1100px; }
 main.review p { margin: 0 0 4px; color: var(--soft); overflow-wrap: anywhere; }
@@ -199,16 +218,13 @@ main.review pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); 
 main.review iframe { min-height: 480px; border: 1px solid var(--line); }
 
 /* a narrow window: the mark gives its room to the page's name, and the
-   word "Urgent" in the header to the count (the list says it in words) */
+   words "Needs you" to "Urgent" while an item is */
 @media (max-width: 720px) {
   header .mark { display: none; }
-  .over .lost, .over.open .lost { z-index: 1; top: auto; bottom: 0; right: 0; border-bottom: 0; border-top: 1px solid var(--line); }
-  /* (the list's last box stays in reach above the line) */
-  #bar.off { padding-bottom: 72px; }
 }
 @media (max-width: 480px) {
   header .needs { min-width: 0; }
-  header .needs .urg { display: none; }
+  header .needs.urgent .lbl { display: none; }
 }
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on ---- */
@@ -217,10 +233,25 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
   main li a:hover { background: var(--hover); color: var(--fg); }
   header .needs:hover { background: var(--raised); }
   header .needs[aria-expanded="true"]:hover { background: var(--hover); }
+  /* (on that fill the bright theme's alert red is too light for words) */
+  header .needs[aria-expanded="true"]:hover .urg { color: var(--bad); }
   #bar .choices button:not(.first):not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (a filled one: an edge of its own text's colour, which shows on any fill) */
-  #bar .choices button.first:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  #bar .choices button.first:not([aria-disabled="true"]):hover, #bar .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   #bar input:not(:read-only):hover { border-color: var(--muted); }
+}
+
+/* ---- the system's contrast theme draws its own colours: no cut corners
+   (its border would go with them), the filled answer in its highlight, and
+   an answer that is off in its grey ---- */
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  #bar .choices button, #bar .choices button.first { clip-path: none; border: 1px solid ButtonText; }
+  #bar .choices button::after { content: none; }
+  #bar .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
+  #bar .choices button[aria-disabled="true"], #bar .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  #bar .item:not(.worded) .choices button.first:not([aria-disabled="true"]), #bar .item.worded .answer button:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  #bar .item:not(.worded) .choices button.first:focus-visible, #bar .item.worded .answer button:focus-visible { outline-color: HighlightText; }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */
