@@ -86,6 +86,9 @@ const App = struct {
     pending_key: ?[]u8 = null,
     /// Whether the main frame holds a built-in page.
     doc: policy.Doc = .{},
+    /// The owner's theme, as last known: the window's and the built-in
+    /// pages'.
+    theme: bridge.Theme = .system,
 };
 
 var app: App = undefined;
@@ -132,22 +135,29 @@ pub fn main(init: std.process.Init) u8 {
         app.hooks = testhooks.Hooks.open(init.io, gpa, dir) catch null;
     };
     // the window in the owner's theme before harness answers
-    if (std.fs.path.join(gpa, &.{ home, "config.ini" })) |p| {
-        defer gpa.free(p);
-        if (std.Io.Dir.cwd().readFileAlloc(init.io, p, gpa, .limited(1 << 20))) |text| {
-            defer gpa.free(text);
-            // nothing logged: a second start ends in hdesk_run, having done nothing
-            if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(bridge.themeOfConfig(text)));
-        } else |_| {}
-    } else |_| {}
+    if (pages.ownTheme(init.io, app.turn.allocator(), home)) |th| {
+        app.theme = th;
+        // nothing logged: a second start ends in hdesk_run, having done nothing
+        if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(th));
+    }
+    _ = app.turn.reset(.free_all);
     return @intCast(sys.hdesk_run("harness-desk/" ++ build_options.version));
 }
 
 /// The window's appearance; where the native layer has none yet, the page
-/// alone carries the theme.
+/// alone carries the theme (the desk's own, and pages.html's).
 fn setTheme(th: bridge.Theme) void {
+    app.theme = th;
     log("theme {t}", .{th});
     if (comptime @import("builtin").os.tag == .macos) sys.hdesk_theme(@intFromEnum(th));
+}
+
+/// Takes the theme config.ini has now; whether that is another one.
+fn freshTheme(a: std.mem.Allocator) bool {
+    const th = pages.ownTheme(app.io, a, app.home) orelse return false;
+    if (th == app.theme) return false;
+    setTheme(th);
+    return true;
 }
 
 // ---- events in, effects out ----
@@ -183,7 +193,10 @@ fn perform(fx: Effect, a: std.mem.Allocator) void {
             // a page of the app's own: no page holds the talk key
             talkKey(null);
             log("show {t}", .{s.screen});
-            const html = pages.html(a, s.screen, s.note, app.home, s.view) catch return;
+            _ = freshTheme(a);
+            var view = s.view;
+            view.theme = app.theme;
+            const html = pages.html(a, s.screen, s.note, app.home, view) catch return;
             app.doc.showing();
             sys.hdesk_show_html(z(a, html));
         },
@@ -397,6 +410,9 @@ const CheckJob = struct {
     }
 
     fn deliver(j: *CheckJob) void {
+        // the owner set another theme while a built-in page is up: the page
+        // takes it as it stands (the desk's page sees to its own)
+        if (app.ctl.showingBuiltin() and app.doc.builtin and freshTheme(j.arena.allocator())) sys.hdesk_eval_js(pages.retheme(app.theme));
         dispatch(.{ .checked = .{ .gen = j.gen, .result = j.result } });
     }
 };
