@@ -17,6 +17,7 @@ const sock = @import("sock.zig");
 const apps = @import("apps.zig");
 const log_mod = @import("log.zig");
 const deskwin = @import("deskwin.zig");
+const askshow = @import("askshow.zig");
 const config = @import("config.zig");
 
 /// The desk loop's pause between two looks (tests make it long).
@@ -773,7 +774,7 @@ pub const Server = struct {
             const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
             break :blk apps.parse(a, ini) catch return null;
         };
-        return .{ .name = name, .title = if (m.title.len > 0) m.title else name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
+        return .{ .name = name, .title = if (m.title.len > 0) try askshow.visible(a, m.title) else name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
     }
 
     /// The approved apps, by name.
@@ -837,16 +838,16 @@ pub const Server = struct {
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
         try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
-        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try escape(a, ini)});
+        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, ini)});
         for (f.files) |file| {
             // its size as the Files app writes one; the hash on a row of its own, in the code font
-            try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try escape(a, file.rel), try sizeText(a, file.size), &file.sha });
+            try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try spelled(a, file.rel), try sizeText(a, file.size), &file.sha });
             if (!isText(file.rel)) {
                 try out.appendSlice(a, "<p>Not text (an image or a font); the draft below shows it.</p>");
                 continue;
             }
             const text = (try readFileIn(s.io, a, dir, file.rel)) orelse "";
-            try out.print(a, "<pre>{s}</pre>", .{try escape(a, text)});
+            try out.print(a, "<pre>{s}</pre>", .{try spelled(a, text)});
         }
         try out.appendSlice(a, "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>");
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=review\" title=\"The draft\"></iframe></main>", .{&s.appToken(id, "draft")});
@@ -1180,6 +1181,16 @@ fn escape(a: std.mem.Allocator, s: []const u8) ![]const u8 {
     return out.items;
 }
 
+/// `s` as a page shows a file in full: HTML's own characters written out,
+/// and each one that would hide or reorder the text as its code, in an
+/// element of its own, so that it can be told from the same letters typed
+/// in the file.
+fn spelled(a: std.mem.Allocator, s: []const u8) ![]const u8 {
+    const html = try escape(a, try askshow.visibleBetween(a, s, "\x01", "\x02"));
+    const opened = try std.mem.replaceOwned(u8, a, html, "\x01", "<span class=\"spelled\">");
+    return std.mem.replaceOwned(u8, a, opened, "\x02", "</span>");
+}
+
 /// `rel` in the folder `dir`: each part a folder or, the last, a file,
 /// never a link.
 fn readFileIn(io: Io, a: std.mem.Allocator, dir: []const u8, rel: []const u8) !?[]const u8 {
@@ -1506,6 +1517,42 @@ test "builtin_apps_from_the_binary" {
     }
 }
 
+// What must not come undone in the built-in apps' pages. (How it comes out,
+// which rule wins and what a page draws, is checked by tools/test-app-pages.mjs.)
+test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its_code" {
+    for (builtins) |b| {
+        const css = b.file("style.css").?;
+        // a changed log, or a check that was not made, is not in the grey of one that is as it was
+        try expectHas(css, "#verified.bad { color: var(--bad); }");
+        try expectHas(css, "ul.lines li.bad > .what { color: var(--bad); }");
+        // a character that hides or reorders text looks as on the review page; code has no ligatures
+        try expectHas(css, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
+        try expectHas(css, "code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }");
+        const js = b.file("app.js").?;
+        if (std.mem.eql(u8, b.name, "files")) {
+            // names, the trail and the text go through it; the path that is asked for does not
+            try expectHas(js, "put(el(\"span\", \"name\"), e.name)");
+            try expectHas(js, "put(el(\"span\", \"here\"), label)");
+            try expectHas(js, "put(el(\"span\"), line)");
+            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path))");
+            try expectHas(js, "c.setAttribute(\"data-is\", hidden);");
+            try expectHas(js, "(e.gone ? \" Trying again…\" : \"\")");
+        } else if (std.mem.eql(u8, b.name, "log")) {
+            try expectHas(js, "\"The newest \" + RUNS + \" runs\"");
+            try expectHas(js, "\", no match\"");
+            try expectHas(js, "because(\"The lines didn't load\", trouble.lines)");
+            try expectHas(b.file("index.html").?, "id=\"going\" hidden>Running</span>");
+        } else if (std.mem.eql(u8, b.name, "inbox")) {
+            try expectHas(js, "\" isn't in the Inbox.\"");
+            try expectHas(js, "because(\"The Inbox didn't load\"");
+            // a row that says the same is kept, with a selection in it
+            try expectHas(js, "return was && was.said === said ? was : fresh(it, said);");
+            // what waits says first what it asks
+            try expectHas(js, "if (!waiting) li.append(m);");
+        }
+    }
+}
+
 test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {
     var f: Fix = undefined;
     try f.init();
@@ -1778,6 +1825,16 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     // no press is taken in the half second after a box is made or moved
     try expectHas(js.body, "if (b.busy || b.hold || Date.now() - moved < 500) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
+    // nor after a change the list made by itself, when it moved an answer,
+    // nor as harness comes back and the answers come on again
+    try expectHas(js.body, "if (went) settle();");
+    try expectHas(js.body, "if (was) settle();");
+    // while a field holds text no answer but "Send" is taken, and a box with
+    // typed words or the focus is not taken away when its item is closed
+    try expectHas(js.body, "if (typed(b) && pressed !== b.send) return say(b, WORDED, false);");
+    try expectHas(js.body, "if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(");
+    // what the owner is on keeps its place when the list changes by itself
+    try expectHas(js.body, "steady(function () {");
     // the bar's calls, with the shell token
     const inbox = try get(a, f.s.port, try f.shellPath("api/inbox"), f.host);
     try t.expectEqualStrings("{\"shell\":\"inbox\",\"method\":\"GET\",\"body\":0}", inbox.body);
@@ -1838,6 +1895,41 @@ test "the_review_page_shows_a_save_in_full_and_its_draft_reads_nothing" {
     try expectHas(gone.head, note_csp);
     try t.expectEqual(404, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/", .{&token}), try f.frame())).status);
     for ([_][]const u8{ "review/../../x", "review/zz", "review/" }) |bad| try t.expectEqual(404, (try get(a, f.s.port, try f.shellPath(bad), f.host)).status);
+}
+
+test "the_review_page_spells_out_characters_that_hide_or_reorder_code" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withHost(&f, &fh);
+    try f.tmp.dir.createDirPath(t.io, "ws/draft");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\ndescription = a\u{200B}b\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/index.html", .data = "<!doctype html><p>draft</p>" });
+    // an override that turns the line round, a zero-width space in a name,
+    // the same code typed out as text, an emoji with its selector, a tab, a
+    // Windows line end, a control character and a byte that is no UTF-8
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/app.js", .data = "if (a) { /*\u{202E}*/ }\r\nlet a\u{200B}b = '\\u{202E}';\t// \u{2764}\u{FE0F}\x01\xff<b>" });
+    const root = try f.tmp.dir.realPathFileAlloc(t.io, ".", a);
+    _ = try apps.stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try std.fs.path.join(a, &.{ root, "ws", "draft" }) }, "00000000000000d2");
+    const page = try get(a, f.s.port, try f.shellPath("review/00000000000000d2"), f.host);
+    try t.expectEqual(200, page.status);
+    // each in an element of its own, so that it can be told from the same
+    // letters typed in the file
+    try expectHas(page.body, "if (a) { /*<span class=\"spelled\">\\u{202E}</span>*/ }\r\nlet a<span class=\"spelled\">\\u{200B}</span>b = &#39;\\u{202E}&#39;;\t// \u{2764}\u{FE0F}<span class=\"spelled\">\\u{0001}</span><span class=\"spelled\">\\x{FF}</span>&lt;b&gt;</pre>");
+    try expectHas(page.body, "title = No<span class=\"spelled\">\\u{202E}</span>tes\ndescription = a<span class=\"spelled\">\\u{200B}</span>b\n");
+    // the page holds none of them as they came
+    for ([_][]const u8{ "\u{202E}", "\u{200B}", "\x01", "\x02", "\xff" }) |raw| try t.expect(std.mem.indexOf(u8, page.body, raw) == null);
+    // an approved app's title in the page of apps, in its own page's
+    // heading and the frame's name
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\n" });
+    for ([_][]const u8{ "", "notes" }) |path| {
+        const p = try get(a, f.s.port, try f.shellPath(path), f.host);
+        try t.expectEqual(200, p.status);
+        try expectHas(p.body, "No\\u{202E}tes");
+        try t.expect(std.mem.indexOf(u8, p.body, "\u{202E}") == null);
+    }
 }
 
 // ---- the desk ----
@@ -2418,8 +2510,13 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // focus goes to the next item's box, never to one of its buttons.
     const js = deskFile("desk.js").?;
     try expectHas(js, "return !!r && Date.now() - (r.settledAt || 0) < 500;");
-    try expectHas(js, "if (box.classList.contains(\"sent\") || unsettled(pressed)) return;");
-    try expectHas(js, "if (li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    // every row a change made or moved is held, one that comes on again with
+    // the link and one an opened text pushed down too
+    try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
+    try expectHas(js, "if (to === \"ok\") hold(r, true);");
+    try expectHas(js, "if (whole) heldRows(change, true);");
     try expectHas(js, "if (next) next.tabIndex = -1;");
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
     // "Dismiss" on a closed item's refusal takes no press in its first half
@@ -2428,6 +2525,57 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
     try expectHas(float, "if (fresh() || answering || hold) return;");
+    // answers that moved on the screen or came on again are new ones; an
+    // urgent item waits while the hand is on the answers of the one shown;
+    // an answered item's box waits for a read made after the answer
+    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();");
+    try expectHas(float, "if (offBefore && !off) settle();");
+    try expectHas(float, "waits = at > 0 && handOn();");
+    try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
+    // a reply stands over the item, and the page on the window's lower edge,
+    // the one the app holds still: its coming and going moves no answer
+    const small = deskFile("float.html").?;
+    try t.expect(std.mem.indexOf(u8, small, "id=\"said\"").? < std.mem.indexOf(u8, small, "id=\"need\"").?);
+    try expectHas(deskFile("float.css").?, "justify-content: flex-end; height: 100%; }");
+}
+
+test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
+    const js = deskFile("desk.js").?;
+    // answered here: it says so until a read of harness's facts that started
+    // after the answer, so a link lost in between never offers it again
+    try expectHas(js, "if (asked <= a.at || performance.now() < a.at + 1600) continue;");
+    try expectHas(js, "for (const t of twins(box)) tookIt(t, said);");
+    // no answer can be given while harness isn't answering
+    try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
+    // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
+    try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
+    try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
+    // closed elsewhere while it was in use here: the box and its words stay
+    try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
+    // "Nothing needs you." comes and goes in the same change as the list
+    try expectHas(js, "$(\"needsEmpty\").hidden = list.childElementCount > 0;");
+    try expectHas(deskFile("desk.css").?, "body[data-link=\"lost\"] #needsEmpty, body[data-link=\"out\"] #needsEmpty { visibility: hidden; }");
+}
+
+test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
+    const html = deskFile("index.html").?;
+    const css = deskFile("desk.css").?;
+    // its words and "Stop session" are in the top bar, which is as tall without them
+    const top = std.mem.indexOf(u8, html, "<header class=\"top\"").?;
+    const top_end = std.mem.indexOfPos(u8, html, top, "</header>").?;
+    try expectHas(html[top..top_end], "id=\"liveStrip\"");
+    try expectHas(html[top..top_end], "id=\"liveStop\"");
+    try t.expect(std.mem.indexOf(u8, css, ".live.over") == null);
+    // the count beside "Needs you" doesn't push the lists down
+    try expectHas(css, "#needsH { min-height: 20px; }");
+    // the portrait's frame can't be scrolled under its own button
+    try expectHas(css, "border: 1px solid #24263A; overflow: hidden; overflow: clip;");
+    // the card is read out by its state and first line, not by its minutes
+    try expectHas(html, "<p class=\"sr\" id=\"cardSaid\" role=\"status\"></p>");
+    try expectHas(html, "<div class=\"card\" id=\"card\" hidden>");
+    // a contrast theme of the system's: buttons keep an edge, what is on is marked
+    try expectHas(css, "@media (forced-colors: active) {");
+    try expectHas(css, "button.cut-s, .send.cut-s, .icon.cut-s, .item .choices button.first { clip-path: none; border: 1px solid ButtonText; }");
 }
 
 test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing" {
@@ -2545,6 +2693,12 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     // each row says how to change it, as a sentence with its command
     try expectHas(js, "off: [\"Not connected\", (c) => [\"\", \"harness connect \" + c.name, \" turns it on.\"]],");
     try t.expect(std.mem.indexOf(u8, js, "post(\"connectors\"") == null);
+    // one not signed in or without a token is not counted as connected
+    try expectHas(js, "const on = all.filter((c) => c.state !== \"off\").length - todo;");
+    // with the session gone the pane says so, it is never an empty frame
+    try expectHas(js, "loadFailed($(\"connFailed\"), failed && \"The connectors didn't load: \" + ended(failed));");
+    try expectHas(js, "loadFailed($(\"chgFailed\"), failed && \"The changes didn't load: \" + ended(failed));");
+    try t.expectEqual(2, std.mem.count(u8, js, "failed = refusal(e, \"\");"));
 }
 
 test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_click" {
@@ -2557,15 +2711,21 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     const at = std.mem.indexOf(u8, html, tab).?;
     try t.expect(std.mem.indexOf(u8, html, "id=\"tabConn\"").? < at);
     try t.expect(at < std.mem.indexOf(u8, html, "id=\"tabSystem\"").?);
-    // asked for when its tab opens, and after an Undo; nowhere else
+    // asked for when its tab opens and nowhere else: an Undo changes only its
+    // own row, so no other row moves and no other question is lost
     try expectHas(js, "if (tab.id === \"tabChanges\") loadChanges();");
     try t.expectEqual(1, std.mem.count(u8, js, "api(\"changes\")"));
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
-    try t.expectEqual(1, std.mem.count(u8, js, "loadChanges(outcome);"));
+    try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
+    try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
-    try expectHas(js, "if (!armed) {");
-    try expectHas(js, "return ask(true);");
+    try expectHas(js, "if (!armed) return ask(true);");
+    // a double click, or Enter held down, is no second press
+    const ask = std.mem.indexOf(u8, js, "if (!armed) return ask(true);").?;
+    const held = std.mem.indexOfPos(u8, js, ask, "if (performance.now() - askedAt < 500) return;").?;
+    try t.expect(held < std.mem.indexOfPos(u8, js, ask, "post(\"change-undo\"").?);
+    try expectHas(js, "if (e.repeat && e.key === \"Enter\") e.preventDefault();");
     try expectHas(js, "put(tag, on ? \"Press again to undo.\" : going ? \"Undoing…\" : \"\");");
     try t.expect(std.mem.indexOf(u8, js, "Confirm undo") == null);
     // Escape lets an Undo that asked go before it closes Settings
@@ -2602,9 +2762,70 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "$(\"settingsClose\").addEventListener(\"click\", closeSettings);");
     try t.expectEqual(1, std.mem.count(u8, js, "$(\"settings\").close()"));
     try expectHas(js, "\"Not saved. Save or discard first.\"");
+    // asked to close while the words are on their way: closed once they are taken
+    try expectHas(js, "if (wordsLeave) closeSettings();");
+    // what the owner typed last wins until harness has answered that value: a
+    // state load leaves a field that has a save on its way, and only the
+    // latest save's answer says or marks anything
+    try expectHas(js, "if (!leftAlone(field) && (wordsPut === null || field.value === wordsPut)) {");
+    try expectHas(js, "return () => turns.get(at) === mine;");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
+}
+
+test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
+    const html = deskFile("index.html").?;
+    const js = deskFile("desk.js").?;
+    // a draft for each conversation, in memory only: it is private text
+    try expectHas(js, "const drafts = new Map();");
+    try expectHas(js, "if (was !== name) swapDraft(was);");
+    // (what the page stores is Mute and which lists are folded, nothing else)
+    try t.expectEqual(2, std.mem.count(u8, js, "Storage.setItem("));
+    // a refused message goes back to the conversation it was written in:
+    // the field only while that one is open, else its draft, or under the
+    // chat when it is gone
+    try expectHas(js, "unsent(mine.conv, text, out ? \"\" : err.message);");
+    try expectHas(js, "if (conv === S.conv) {");
+    try expectHas(js, "return showLost(conv, text);");
+    try expectHas(html, "<div class=\"stray\" id=\"stray\" role=\"group\" aria-label=\"Not sent\"");
+    // a key held down from a button that has just gone sends nothing
+    try expectHas(js, "if (!e.repeat) sendMessage();");
+    // five whole lines, in the script as in the stylesheet
+    try expectHas(js, "const FIELD_MAX = 130;");
+    try expectHas(deskFile("desk.css").?, "height: 44px; max-height: 130px;");
+    // rows left out at the top are said to be
+    try expectHas(js, "\"Earlier messages aren't shown.\"");
+}
+
+test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
+    const js = deskFile("desk.js").?;
+    // a model writes these texts, maybe from a hostile page: elements are
+    // made one by one and filled with text, no markup is ever parsed
+    for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
+        try t.expect(std.mem.indexOf(u8, js, way) == null);
+    // the owner approves exactly the characters shown: an item's text and
+    // the owner's own words are never formatted
+    try expectHas(js, "const formed = (m) => m.from === \"harness\" && !m.item && !m.plain;");
+    // links: http and https only, no way back to this page, and the host
+    // the address really has wherever the words don't show it
+    try expectHas(js, "return /^https?:$/.test(u.protocol) && u.host ? u : null;");
+    try expectHas(js, "a.target = \"_blank\";");
+    try expectHas(js, "a.rel = \"noopener noreferrer\";");
+    try expectHas(js, "el(\"span\", \"host\", \" (\" + url.host + \")\")");
+    // no lookbehind: the whole script would not run in an older WebKit
+    try t.expect(std.mem.indexOf(u8, js, "(?<!") == null);
+    try t.expect(std.mem.indexOf(u8, js, "(?<=") == null);
+}
+
+test "the_desk_page_reads_nothing_aloud_into_an_open_microphone_and_keeps_a_refused_recording" {
+    const js = deskFile("desk.js").?;
+    try expectHas(js, "if (S.speaking || opening || recorder) return;");
+    try expectHas(js, "if (S.speaking) stopReading();");
+    // the recording's own line, which no other sentence clears
+    try expectHas(deskFile("index.html").?, "<p class=\"compose-note\" id=\"recNote\" role=\"status\" hidden></p>");
+    try expectHas(js, "recKept = { conv, blob, type, full, why: \"\" };");
+    try expectHas(js, "[\"Try again\", () => sendRecording(r)]");
 }
 
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {

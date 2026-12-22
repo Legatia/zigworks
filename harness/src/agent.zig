@@ -3814,9 +3814,9 @@ const gate_line =
 ;
 
 /// Harness's own line on how an answer is shown: a little Markdown, which
-/// Telegram shows as formatting (markdown.zig), speech drops, and the
-/// terminal and the desk show as typed. Tables and headings are not
-/// asked for: no way out shows them well.
+/// Telegram shows as formatting (markdown.zig), the desk too (desk.js reads
+/// it by the same rules), speech drops, and the terminal shows as typed.
+/// Tables and headings are not asked for: no way out shows them well.
 pub const plain_line =
     \\Your answers may use a little Markdown: **bold**, *italic*, `code`, code blocks in ```, lines starting with - for a list, and [text](https://link). No tables and no headings.
     \\

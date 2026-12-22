@@ -249,7 +249,7 @@ mail/mail_send". The rest shows what will be sent or run, not a summary:
 Stored secrets are masked in it as in all output. A character that can
 hide or reorder text is shown as its code (`\u{202E}`): a control
 character (C0 but the line break and the tab, DEL, C1), a carriage return
-(also one before a line break), a line or paragraph separator (U+2028,
+with no line break after it, a line or paragraph separator (U+2028,
 U+2029), a direction mark, embedding, override or isolate, a zero-width
 or invisible character (U+200B–U+200F, U+2060–U+2064, U+FEFF, the soft
 hyphen, U+034F, U+180E), a Hangul filler (U+115F, U+1160, U+3164,
@@ -257,7 +257,11 @@ U+FFA0), the blank Braille pattern (U+2800), a variation selector
 (U+180B–U+180F, U+FE00–U+FE0F, U+E0100–U+E01EF; U+FE0E and U+FE0F
 right after an emoji or symbol stay as they are, so "❤️" reads as itself)
 and a tag character (U+E0000–U+E007F). A key that holds any of them, or a quote, is shown in
-quotes. You
+quotes. A question, a draft and any other item that waits for you is
+shown the same way, on the pages and in chats, except that a joiner
+between two emoji ("👩‍💻") or between two letters of an Arabic or Indian
+script, and a keycap ("1️⃣"), stay as they are; what is sent once you
+allow it is the text as it came. You
 may instead answer in words: reply to the question with text, or, while
 it is the one approval waiting in that conversation, just send a message
 there (a message of your own that is no reply; one you forward, a reply

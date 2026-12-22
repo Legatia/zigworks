@@ -67,6 +67,8 @@ p.state.bad, .bad { color: var(--bad); }
 /* what could not be read, laid over the page's foot: it moves nothing */
 p.lost { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2; margin: 0; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--panel); color: var(--bad); overflow-wrap: anywhere; }
 body.lost { padding-bottom: 84px; }
+/* a character that hides or reorders text, as its code: the look the review page has for it */
+.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 /* still being read: what is shown is the place before */
 .busy { opacity: 0.55; }
 
@@ -83,7 +85,7 @@ ul.list li.urgent { box-shadow: inset 2px 0 0 var(--alert); padding-left: 12px; 
 /* an item's text, and its draft with a rule at its left, as everywhere */
 pre.body, pre.draft { margin: 6px 0 0; color: var(--soft); font: 14px/1.5 var(--body); }
 pre.draft { border-left: 2px solid var(--line-hi); padding-left: 12px; }
-/* an item's last line: where it is answered, or how it ended */
+/* an item's last lines: an open one's facts, and where it is answered; how a closed one ended */
 .end { margin-top: 6px; }
 #closedTitle { color: var(--fg); }
 
@@ -137,10 +139,11 @@ input[type="search"] { flex: 1 1 300px; min-width: 0; max-width: 560px; height: 
 /* ---- Files: the way here, then a folder's rows or a file ---- */
 /* (A "/" stays with the part after it when the trail wraps. The room
    between the parts is each part's own, 8 px at each side of its words: a
-   one-letter name is still 24 px to press.) */
-#crumbs { display: flex; flex-wrap: wrap; align-items: center; margin: 0 -8px 4px; }
-#crumbs .part { display: flex; align-items: center; min-width: 0; max-width: 100%; }
-#crumbs .sep { flex: none; color: var(--muted); }
+   one-letter name is still 24 px to press. The "/" stands on the first row
+   of a name that takes several.) */
+#crumbs { display: flex; flex-wrap: wrap; align-items: flex-start; margin: 0 -8px 4px; }
+#crumbs .part { display: flex; align-items: flex-start; min-width: 0; max-width: 100%; }
+#crumbs .sep { flex: none; padding: 13px 0; color: var(--muted); font: 600 13px/18px var(--display); }
 #crumbs button.link { --pad: 8px; padding-left: 8px; padding-right: 8px; }
 #crumbs .here { display: inline-block; min-width: 0; padding: 13px 8px; font: 600 13px/18px var(--display); overflow-wrap: anywhere; }
 /* a row: the name, and what it is (a folder, or a file's size) in a column at the right */
@@ -149,6 +152,8 @@ ul.files .meta { flex: none; min-width: 72px; text-align: right; font-variant-nu
 p.note { margin: 0 0 12px; color: var(--soft); overflow-wrap: anywhere; }
 p.note code { user-select: all; -webkit-user-select: all; }
 .text { font: 13px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* a name as it is: two spaces or a line break in it are drawn as they are */
+ul.files .name, #crumbs button.link, #crumbs .here, p.note code { white-space: pre-wrap; }
 .text .line { display: flex; gap: 12px; }
 .text .no { color: var(--muted); min-width: 3em; text-align: right; user-select: none; -webkit-user-select: none; flex: none; }
 img { max-width: 100%; }
@@ -160,14 +165,24 @@ ul.runs button.open { flex-direction: column; align-items: stretch; gap: 2px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 44px; margin-bottom: 8px; }
 .row h2 { margin: 0; }
 p.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 4px; }
-/* what the check found, beside its button: its room is kept while it is
-   empty, so the button stays where it is when the words come */
-#verified { flex: 1 1 160px; min-width: 0; color: var(--soft); overflow-wrap: anywhere; }
+/* What the check found, beside its button, or under it where the window is
+   too narrow for its two rows there: their room is kept while it is empty,
+   so nothing moves when the words come. A changed log, or a check that was
+   not made, is in the colour of what failed. */
+#verified { display: flex; align-items: center; flex: 1 1 290px; min-width: 0; min-height: 42px; color: var(--soft); overflow-wrap: anywhere; }
+#verified.bad { color: var(--bad); }
 /* the count, and the lines written since: it stays at the window's top
-   while the lines are read, and is as tall with the button as without */
-.count { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; min-height: 45px; border-bottom: 1px solid var(--line); background: var(--bg); }
-.count p.state { margin: 0; }
+   while the lines are read, and is as tall with the button as without (in
+   a narrow window the count takes two rows, never the bar). "Running" is
+   its last word: nothing is moved when it goes. */
+.count { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 0 16px; min-height: 45px; border-bottom: 1px solid var(--line); background: var(--bg); }
+/* (2 px under the count: its words stand on one line with those beside it) */
+.count p.state { margin: 0; padding-bottom: 2px; min-width: 0; }
+.count button.link, .count .meta { flex: none; }
 ul.lines li.bad > .what { color: var(--bad); }
+
+/* what is code, or was written by a program: each character as it is, never two joined into one sign */
+code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on ---- */
 @media (hover: hover) and (pointer: fine) {

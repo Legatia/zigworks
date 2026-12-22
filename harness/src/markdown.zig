@@ -5,7 +5,8 @@
 //! entities over the plain text (no parse_mode: nothing the model writes
 //! can make other markup, and nothing needs escaping); for speech the
 //! marks are dropped. Anything that does not read as one of these is
-//! left as it was typed.
+//! left as it was typed. The desk's page reads the same forms by the same
+//! rules (readForms in desk/desk.js): what changes here changes there.
 const std = @import("std");
 const telegram = @import("telegram.zig");
 

@@ -1,6 +1,7 @@
 //! The app's own pages, shown while there's no desk to show.
 const std = @import("std");
 
+const bridge = @import("bridge.zig");
 const setup = @import("setup.zig");
 
 /// The desk's display face (harness/src/desk/fonts), in the two weights
@@ -25,14 +26,35 @@ pub const View = struct {
     /// (`[model] private_model` as config.ini has it) is shown as it is.
     private_owned: bool = true,
     private_in_use: []const u8 = "",
+    /// The owner's theme (`[desk] theme`), on every screen.
+    theme: bridge.Theme = .system,
 };
 
+/// The owner's theme as HOME/config.ini has it now; the system's when the
+/// file or the line isn't there. Null when the file can't be read: what is
+/// known already stays.
+pub fn ownTheme(io: std.Io, a: std.mem.Allocator, home: []const u8) ?bridge.Theme {
+    const p = std.fs.path.join(a, &.{ home, "config.ini" }) catch return null;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(1 << 20)) catch |e|
+        return if (e == error.FileNotFound) .system else null;
+    return bridge.themeOfConfig(text);
+}
+
+/// The script that gives the page on screen another theme, with nothing
+/// else on it touched.
+pub fn retheme(theme: bridge.Theme) [:0]const u8 {
+    return switch (theme) {
+        inline else => |th| "document.documentElement.setAttribute(\"data-theme\", \"" ++ @tagName(th) ++ "\");",
+    };
+}
+
 /// The page for `screen`, with `note` under it; the setup page shows
-/// `view`'s form and the data folder. Text is escaped. Nothing is loaded
-/// from anywhere.
+/// `view`'s form and the data folder. Each is in `view`'s theme from its
+/// first frame. Text is escaped. Nothing is loaded from anywhere.
 pub fn html(a: std.mem.Allocator, screen: Screen, note: []const u8, home: []const u8, view: View) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
+    try out.print(a, "<!doctype html>\n<html lang=\"en\" data-theme=\"{t}\">\n", .{view.theme});
     try out.appendSlice(a, head);
     try fontFace(&out, a, "600", chakra_600);
     try fontFace(&out, a, "700", chakra_700);
@@ -175,7 +197,8 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
     // a risk to see before Continue: on the page, not behind the "i".
     // "Provider and key" says it under the group's fields, "Set up" beside
     // Continue. Its room is kept while it isn't shown: its coming moves
-    // nothing.
+    // nothing. (On a "Set up" that comes back with a line and no warning,
+    // that room is under the line, which is right under Continue then.)
     const warning = "<p class=\"warn\" id=\"warn-address\" role=\"status\"{s}>" ++
         "http:// is not encrypted: what goes to this address, the key included, can be read on the network.</p>\n";
     const warned: []const u8 = if (plain) "" else " hidden";
@@ -185,10 +208,12 @@ fn setupPage(a: std.mem.Allocator, out: *std.ArrayList(u8), note: []const u8, ho
         try out.appendSlice(a, "</div>\n");
         try privateRows(a, out, view, fault);
     }
+    const beside = view.mode == .first and (plain or note.len == 0);
+    if (view.mode == .first and !beside) try out.print(a, warning, .{warned});
     try out.appendSlice(a, "<p class=\"note\" id=\"note\" role=\"alert\">");
     try escape(out, a, note);
     try out.appendSlice(a, "</p>\n<div class=\"buttons\">");
-    if (view.mode == .first) try out.print(a, warning, .{warned});
+    if (beside) try out.print(a, warning, .{warned});
     if (view.mode == .change) try out.print(a, "<button id=\"cancel\" class=\"plain\" type=\"button\"{s}>Cancel</button>", .{off});
     // waiting, Continue is off by aria-disabled: the focus stays on it and
     // it says so. A step's own line is read with it.
@@ -389,13 +414,17 @@ const setup_script =
     \\      var again = shown && shown.i === i;
     \\      shut(false);
     \\      if (again) return;
-    \\      // a pointer's press grows it from the "i"; the keyboard shows it at once
-    \\      b.classList[ev.detail > 0 ? "add" : "remove"]("pop");
+    \\      var y = window.scrollY;
+    \\      b.classList.remove("pop");
     \\      b.hidden = false;
     \\      b.style.transformOrigin = (i.offsetLeft + i.offsetWidth / 2 - b.offsetLeft) + "px 0";
     \\      i.setAttribute("aria-expanded", "true");
     \\      shown = {i: i, b: b};
     \\      i.focus();
+    \\      // in a short window it can open under the fold. A pointer's press grows it from the "i"; the keyboard shows it at
+    \\      // once, and so does a page that had to scroll for it (grown, it would be longer than the page was then)
+    \\      b.scrollIntoView({block: "nearest"});
+    \\      if (ev.detail > 0 && window.scrollY === y) b.classList.add("pop");
     \\    });
     \\  }
     \\  info("provider");
@@ -446,7 +475,7 @@ const setup_script =
     \\    if (busy) return;
     \\    // a warning that has only just come is shown by this press; the next one goes on
     \\    var a = warn.fresh(), b = pwarn ? pwarn.fresh() : false;
-    \\    if (a || b) { (a ? url : purl).focus(); return; }
+    \\    if (a || b) { (a ? url : purl).focus(); $(a ? "warn-address" : "warn-private").scrollIntoView({block: "nearest"}); return; }
     \\    post({setup: {provider: provider.value, model: model.value, url: url.value, api: api.value, replace: !!(replace && replace.checked),
     \\      private_model: pmodel ? pmodel.value : "", private_url: purl ? purl.value : "", private_api: papi ? papi.value : "openai"}});
     \\    // its steps run: nothing on the form is changed meanwhile, the app takes no Cancel, and Continue says so
@@ -460,7 +489,7 @@ const setup_script =
     \\    fields.forEach(function (f) { f.disabled = true; });
     \\    go.focus();
     \\  });
-    \\  // the page opens at its top. The focus starts on the field the failing line is about, on an empty
+    \\  // with no failing line the page opens at its top. The focus starts on the field the failing line is about, on an empty
     \\  // Model, else on Continue, which says so while the steps run
     \\  var bad = form.querySelector("[aria-invalid]");
     \\  if (bad) {
@@ -468,6 +497,8 @@ const setup_script =
     \\    bad.addEventListener("input", function () { bad.removeAttribute("aria-invalid"); describe(bad, "note", false); });
     \\  } else if (!busy && !model.value) model.focus();
     \\  else go.focus({preventScroll: true});
+    \\  // why the page came back is in sight, in a window of any height
+    \\  if ($("note").textContent) $("note").scrollIntoView({block: "nearest"});
     \\  if (busy) setTimeout(function () { $("state").textContent = go.textContent; }, 100);
     \\})();
     \\
@@ -484,11 +515,9 @@ fn escape(out: *std.ArrayList(u8), a: std.mem.Allocator, text: []const u8) !void
     };
 }
 
-/// The page up to its style sheet's first rules: the two font faces come
-/// between this and `style`.
+/// The page from its <head> to its style sheet's first rules: the two font
+/// faces come between this and `style`.
 const head =
-    \\<!doctype html>
-    \\<html lang="en">
     \\<head>
     \\<meta charset="utf-8">
     \\<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -498,11 +527,15 @@ const head =
 ;
 
 const style =
-    \\/* the desk's own colours, sizes and type (harness/src/desk/desk.css), dark and bright by the system's setting */
-    \\:root { color-scheme: light dark; --bg: #07070D; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --field: #0E0F1A; --raised: #14152A;
+    \\/* the desk's own colours, sizes and type (harness/src/desk/desk.css), dark or bright as the owner set it; left to the system,
+    \\   by its setting: the bright ones stand here twice, the same */
+    \\:root { color-scheme: dark; --bg: #07070D; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --field: #0E0F1A; --raised: #14152A;
     \\  --line: #24263A; --line-hi: #3A3D5C; --field-line: #62668F; --accent: #22E5FF; --accent-hi: #9AF3FF; --on-accent: #07070D;
     \\  --alert: #FF4D3D; --bad: #FF8A7D; --display: "Chakra Petch", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; }
-    \\@media (prefers-color-scheme: light) { :root { --bg: #EEF0F6; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --field: #FFFFFF; --raised: #E3E6F0;
+    \\:root[data-theme="bright"] { color-scheme: light; --bg: #EEF0F6; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --field: #FFFFFF; --raised: #E3E6F0;
+    \\  --line: #CDD1DF; --line-hi: #A4A9C0; --field-line: #7A7F9A; --accent: #006C8A; --accent-hi: #004E66; --on-accent: #FFFFFF;
+    \\  --alert: #C4261A; --bad: #B3261A; }
+    \\@media (prefers-color-scheme: light) { :root[data-theme="system"] { color-scheme: light; --bg: #EEF0F6; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --field: #FFFFFF; --raised: #E3E6F0;
     \\  --line: #CDD1DF; --line-hi: #A4A9C0; --field-line: #7A7F9A; --accent: #006C8A; --accent-hi: #004E66; --on-accent: #FFFFFF;
     \\  --alert: #C4261A; --bad: #B3261A; } }
     \\html { scrollbar-gutter: stable both-edges; scroll-padding-block: 16px; }
@@ -527,13 +560,13 @@ const style =
     \\   known, every focus shows it */
     \\:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
     \\:focus:not(:focus-visible) { outline: none; }
-    \\button { position: relative; box-sizing: border-box; min-height: 44px; min-width: 124px; margin: 0; padding: 0 20px; font-size: 13px; font-weight: 600;
+    \\button { position: relative; box-sizing: border-box; min-height: 44px; min-width: 124px; margin: 0; padding: 0 20px; font-size: 13px; font-weight: 700;
     \\  letter-spacing: 0.02em; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 0; cursor: pointer;
     \\  -webkit-appearance: none; appearance: none; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
     \\button:not(:disabled):not([aria-disabled="true"]):active { transform: scale(0.97); }
     \\button:disabled, button[aria-disabled="true"] { cursor: default; }
     \\#start { min-width: 160px; }
-    \\button.plain { color: var(--fg); background: transparent; border: 1px solid var(--field-line); }
+    \\button.plain { font-weight: 600; color: var(--fg); background: transparent; border: 1px solid var(--field-line); }
     \\button.plain:disabled { color: var(--muted); border-color: var(--line-hi); }
     \\/* waiting (off by aria-disabled, so the focus stays on it): the desk's Send while it is off, with an edge that keeps its shape */
     \\button[aria-disabled="true"] { color: var(--muted); background: var(--raised); }
@@ -624,7 +657,7 @@ const style =
     \\@keyframes pop { from { opacity: 0; transform: scale(0.96); } }
     \\.bubble.pop { animation: pop 160ms cubic-bezier(0.23, 1, 0.32, 1); }
     \\/* Continue and Cancel stay where they are: the step's line comes under them, and at the first setup the address's warning
-    \\   beside Continue, from its top down */
+    \\   beside Continue, from its top down (under the step's line, when that was there first) */
     \\.buttons { order: 1; display: flex; justify-content: flex-end; align-items: flex-start; gap: 10px; }
     \\.buttons > .warn { flex: 1 1 0; margin: 0 6px 0 0; }
     \\#address-row[hidden] ~ .buttons > .warn { display: none; }
@@ -632,15 +665,17 @@ const style =
     \\form .note { order: 2; margin-top: -12px; max-width: none; color: var(--bad); }
     \\.col > .buttons { margin-top: 12px; }
     \\.col > .note { margin-top: 0; }
+    \\form:not(.two) > .col > .warn { order: 3; margin-left: 0; }
     \\.home { width: 100%; margin-top: -8px; font-size: 13px; text-align: left; }
     \\/* "Provider and key" in a window as wide as the app's: its two groups side by side with a rule between, so the whole form is
-    \\   in sight in the smallest window; the tick box at the foot of its column, level with the buttons */
+    \\   in sight in the smallest window. The first row is the groups' own, as high as the taller one, and the rule runs its
+    \\   height; the tick box is at the foot of its column, level with the buttons, both 24 px under that row */
     \\@media (min-width: 1000px) {
-    \\  form.two { max-width: 920px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px 40px; }
+    \\  form.two { max-width: 920px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 1fr auto; gap: 24px 40px; }
     \\  form.two::before { content: ""; grid-column: 1 / -1; grid-row: 1; justify-self: center; width: 1px; background: var(--line); }
     \\  form.two > .col { grid-column: 1; grid-row: 1 / span 2; }
     \\  form.two > .col + .col { grid-column: 2; grid-row: 1; padding-top: 0; border-top: 0; }
-    \\  form.two > .col > .check { margin-top: auto; }
+    \\  form.two > .col > .check { margin-top: auto; padding-top: 12px; }
     \\  form.two > .buttons { grid-column: 2; grid-row: 2; align-self: end; }
     \\  form.two > .note { grid-column: 1 / -1; grid-row: 3; }
     \\  form.two ~ .home { max-width: 920px; }
@@ -760,6 +795,50 @@ fn has(page: []const u8, text: []const u8) bool {
     return std.mem.indexOf(u8, page, text) != null;
 }
 
+test "every_page_is_in_the_owners_theme" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // in the page itself, so from its first frame, as desk, float and apps have it
+    for ([_]Screen{ .setup, .down, .connecting }) |screen| {
+        try t.expect(has(try html(a, screen, "", "/h", .{}), "<html lang=\"en\" data-theme=\"system\">"));
+        try t.expect(has(try html(a, screen, "", "/h", .{ .theme = .bright }), "<html lang=\"en\" data-theme=\"bright\">"));
+        try t.expect(has(try html(a, screen, "", "/h", .{ .theme = .dark }), "<html lang=\"en\" data-theme=\"dark\">"));
+    }
+    // the bright colours twice, the same: the owner's choice, and the system's when it is left to it
+    const own = ":root[data-theme=\"bright\"] {";
+    const sys = ":root[data-theme=\"system\"] {";
+    const i = (std.mem.indexOf(u8, style, own) orelse return error.TestExpectedEqual) + own.len;
+    const j = (std.mem.indexOf(u8, style, sys) orelse return error.TestExpectedEqual) + sys.len;
+    try t.expect(std.mem.lastIndexOf(u8, style[0..j], "@media (prefers-color-scheme: light)") != null);
+    try t.expectEqualStrings(style[i .. i + std.mem.indexOfScalar(u8, style[i..], '}').?], style[j .. j + std.mem.indexOfScalar(u8, style[j..], '}').?]);
+    try t.expect(has(style, ":root { color-scheme: dark; --bg: #07070D;"));
+    try t.expect(!has(style, "color-scheme: light dark"));
+    // changed while a page is on screen: its attribute, and nothing but the theme's own name
+    try t.expectEqualStrings("document.documentElement.setAttribute(\"data-theme\", \"dark\");", retheme(.dark));
+    try t.expectEqualStrings("document.documentElement.setAttribute(\"data-theme\", \"system\");", retheme(.system));
+}
+
+test "the_owners_theme_is_config_inis" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    // no config.ini, no data folder, no theme in it: the system's
+    try t.expectEqual(bridge.Theme.system, ownTheme(t.io, a, home).?);
+    try t.expectEqual(bridge.Theme.system, ownTheme(t.io, a, try std.fs.path.join(a, &.{ home, "none" })).?);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.ini", .data = "[model]\nprovider = openai\n" });
+    try t.expectEqual(bridge.Theme.system, ownTheme(t.io, a, home).?);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.ini", .data = "[desk]\ntheme = bright\n" });
+    try t.expectEqual(bridge.Theme.bright, ownTheme(t.io, a, home).?);
+    // one that can't be read says nothing about the theme: what is known stays
+    try tmp.dir.deleteFile(t.io, "config.ini");
+    try tmp.dir.createDirPath(t.io, "config.ini");
+    try t.expect(ownTheme(t.io, a, home) == null);
+}
+
 test "the_small_pages_say_what_failed_as_the_desk_does" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -806,7 +885,7 @@ test "a_plain_address_elsewhere_is_said_on_the_page" {
     try t.expect(has(far, "if (!mayBeLocal(f.value)) timer = setTimeout(function () { if (due()) show(true); }, 400);"));
     try t.expect(has(far, ".warn[hidden] { display: block; visibility: hidden; }"));
     // a warning that has only just come is seen before Continue goes on
-    try t.expect(has(far, "if (a || b) { (a ? url : purl).focus(); return; }"));
+    try t.expect(has(far, "if (a || b) { (a ? url : purl).focus(); $(a ? \"warn-address\" : \"warn-private\").scrollIntoView({block: \"nearest\"}); return; }"));
 }
 
 test "setup_page_has_the_fields_and_labels" {
@@ -923,6 +1002,16 @@ test "a_private_model_of_config_inis_own_is_shown_and_not_edited" {
     try t.expect(has(none, "<p class=\"fixed\">Model: none, set in config.ini.</p>"));
 }
 
+test "the_two_groups_end_at_one_place" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // the rule between them runs to the taller one's end, whichever it is, and the buttons keep their 24 px under it
+    const page = try html(a, .setup, "", "/h", .{ .mode = .change, .form = .{ .model = "m" }, .private_owned = false });
+    try t.expect(has(page, "grid-template-rows: 1fr auto;"));
+    try t.expect(has(page, "form.two > .col > .check { margin-top: auto; padding-top: 12px; }"));
+}
+
 test "form_values_are_escaped" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -989,6 +1078,34 @@ test "a_failing_line_marks_the_field_it_is_about" {
     try t.expect(!has(other, " aria-invalid=\"true\""));
 }
 
+test "the_reason_is_right_under_the_buttons_and_in_sight" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const warn = "id=\"warn-address\"";
+    const buttons = "<div class=\"buttons\">";
+    const note = "id=\"note\"";
+    // the room kept for a warning that isn't shown is under the reason, not between it and Continue
+    const step = try html(a, .setup, "harness config set failed.", "/h", .{ .form = .{ .provider = .omnigate, .model = "m", .url = "https://a.example" } });
+    try t.expect(std.mem.indexOf(u8, step, warn).? < std.mem.indexOf(u8, step, note).?);
+    try t.expect(has(step, "form:not(.two) > .col > .warn { order: 3; margin-left: 0; }"));
+    // with no reason, or shown already, it is beside Continue
+    const quiet = try html(a, .setup, "", "/h", .{ .form = .{ .provider = .omnigate, .model = "m", .url = "https://a.example" } });
+    try t.expect(std.mem.indexOf(u8, quiet, warn).? > std.mem.indexOf(u8, quiet, buttons).?);
+    const risk = try html(a, .setup, "harness config set failed.", "/h", .{ .form = .{ .provider = .omnigate, .model = "m", .url = "http://a.example" } });
+    try t.expect(std.mem.indexOf(u8, risk, warn).? > std.mem.indexOf(u8, risk, buttons).?);
+    // once on each page
+    for ([_][]const u8{ step, quiet, risk }) |page| try t.expectEqual(1, std.mem.count(u8, page, warn));
+    // a page that comes back with a reason shows it, wherever the focus is
+    try t.expect(has(step, "if ($(\"note\").textContent) $(\"note\").scrollIntoView({block: \"nearest\"});"));
+}
+
+test "the_main_button_is_the_desks" {
+    // (its Send is 700, its other buttons 600)
+    try t.expect(has(style, "padding: 0 20px; font-size: 13px; font-weight: 700;"));
+    try t.expect(has(style, "button.plain { font-weight: 600; color: var(--fg);"));
+}
+
 test "the_i_button_opens_a_bubble" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -1004,6 +1121,9 @@ test "the_i_button_opens_a_bubble" {
     // picking an address out of it does not close it, and a double press leaves it open
     try t.expect(has(page, "if (ev.type === \"click\" && pressedIn) return;"));
     try t.expect(has(page, "if (ev.detail > 1) return;"));
+    // in a short window what was asked for is brought into sight, all of it: at its full size from the start, as the
+    // page is as long as the bubble it holds
+    try t.expect(has(page, "b.scrollIntoView({block: \"nearest\"});\n      if (ev.detail > 0 && window.scrollY === y) b.classList.add(\"pop\");"));
 }
 
 test "escape_is_cancel_and_loses_nothing_typed" {

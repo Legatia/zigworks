@@ -26,6 +26,11 @@
   var movedTimer = 0;
   // the list has been drawn once
   var drawn = false;
+  // said in an item's box: harness wasn't there to take a press, and why
+  // the other answers are off while its field holds text
+  var AWAY = "harness isn't answering.";
+  var UNREACHED = "The answer didn't reach harness.";
+  var WORDED = "Send your words, or clear the field to use the other answers.";
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -103,19 +108,35 @@
   var list = el("div", "list");
   bar.append(empty, list);
   bar.hidden = true;
+  // an item that arrives is said to a screen reader, the list closed or open
+  var heard = el("p", "sr");
+  heard.setAttribute("aria-live", "polite");
+  if (bar.parentNode) bar.parentNode.insertBefore(heard, bar);
 
-  // How many are open, on the control: the count, and "Urgent" in words
-  // while an urgent one is.
-  function tally(items) {
-    var n = items.length;
-    var urgent = items.filter(function (it) {
-      return it.urgent;
-    }).length;
+  function every(fn) {
+    Object.keys(boxes).forEach(function (key) {
+      fn(boxes[key]);
+    });
+  }
+
+  // How many are open, on the control: as many as have a box in the list
+  // (one that is closed and waits for its Dismiss is not), and "Urgent" in
+  // words while an urgent one is. Returns the sentence.
+  function tally() {
+    var n = 0;
+    var urgent = 0;
+    every(function (b) {
+      if (b.gone) return;
+      n += 1;
+      if (b.urgent) urgent += 1;
+    });
     var cls = "needs" + (urgent ? " some urgent" : n ? " some" : "");
     if (toggle.className !== cls) toggle.className = cls;
     setHidden(urgentWord, !urgent);
     setText(count, n ? String(n) : "");
-    setAttr(toggle, "aria-label", "Needs you: " + (n ? (n === 1 ? "1 open item" : n + " open items") + (urgent ? ", " + urgent + " urgent" : "") : "no open items"));
+    var said = "Needs you: " + (n ? (n === 1 ? "1 open item" : n + " open items") + (urgent ? ", " + urgent + " urgent" : "") : "no open items");
+    setAttr(toggle, "aria-label", (urgent ? "Urgent " : "") + said);
+    return said;
   }
 
   // The list scrolls in itself when it is taller than the page: it fades
@@ -124,23 +145,23 @@
     bar.classList.toggle("more", bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
   }
 
-  // An item's text past eight lines is folded, its foot faded: "Show all"
-  // opens it in place and "Show less" folds it again. (Measured where it
-  // is drawn: a list that is closed measures nothing.)
-  function fold(b) {
-    if (!b.text) return;
-    b.text.classList.toggle("all", b.all);
-    var over = b.all || b.text.scrollHeight - b.text.clientHeight > 1;
-    setHidden(b.more, !over);
-    setText(b.moreWords, b.all ? "Show less" : "Show all");
-    setAttr(b.more, "aria-expanded", b.all ? "true" : "false");
-    b.text.classList.toggle("more", over && !b.all);
+  // An item's text, and its draft, each past eight lines is folded, its
+  // foot faded: "Show all" opens it in place and "Show less" folds it
+  // again. (Measured where it is drawn: a list that is closed measures
+  // nothing.)
+  function fold(f) {
+    f.text.classList.toggle("all", f.all);
+    var over = f.all || f.text.scrollHeight - f.text.clientHeight > 1;
+    setHidden(f.more, !over);
+    setText(f.words, f.all ? "Show less" : "Show all");
+    setAttr(f.more, "aria-expanded", f.all ? "true" : "false");
+    f.text.classList.toggle("more", over && !f.all);
   }
 
   function refit() {
     if (bar.hidden) return;
-    Object.keys(boxes).forEach(function (key) {
-      fold(boxes[key]);
+    every(function (b) {
+      b.folds.forEach(fold);
     });
     fade();
   }
@@ -160,14 +181,129 @@
     }, 500);
   }
 
+  // ---- nothing the list does by itself moves what the owner is on (as on the desk) ----
+
+  function topOf(e) {
+    return e.getBoundingClientRect().top;
+  }
+
+  // where the mouse is (a finger leaves no pointer behind)
+  var pointerAt = null;
+  function track(e) {
+    pointerAt = e.pointerType === "mouse" ? [e.clientX, e.clientY] : null;
+  }
+  document.addEventListener("pointermove", track, true);
+  document.addEventListener("pointerover", track, true);
+  if (document.documentElement) {
+    document.documentElement.addEventListener("pointerleave", function () {
+      pointerAt = null;
+    });
+  }
+
+  // the controls of the list that keep their place through a change it
+  // makes by itself: the one the focus is on, and the one under the pointer
+  function anchors() {
+    var out = [];
+    var a = document.activeElement;
+    if (a && list.contains(a)) out.push(a);
+    var hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
+    var on = hit && hit.closest("button, input");
+    if (on && on !== a && list.contains(on)) out.push(on);
+    return out;
+  }
+
+  // The room the list was given to keep a control in its place: above its
+  // boxes and under them, in px, and how tall it may be.
+  var lead = 0;
+  var tail = 0;
+  var roomTimer = 0;
+  function room(above, under, tall) {
+    lead = above;
+    tail = under;
+    list.style.marginTop = above ? above + "px" : "";
+    list.style.marginBottom = under ? under + "px" : "";
+    bar.style.maxHeight = tall ? "min(100%, " + tall + "px)" : "";
+  }
+
+  // `e` back to where it was: the list is scrolled by as much as it was
+  // moved. Where it has nothing to scroll by: moved down, the list stays
+  // `tall`, so that it scrolls; moved up, its boxes are set off by it.
+  function back(e, was, tall) {
+    var d = topOf(e) - was;
+    if (Math.abs(d) < 0.5) return;
+    if (d > 0 && lead) list.style.marginTop = (lead = Math.max(0, lead - d)) + "px";
+    bar.scrollTop += topOf(e) - was;
+    d = topOf(e) - was;
+    if (d <= -0.5) list.style.marginTop = (lead -= d) + "px";
+    if (d < 0.5) return;
+    bar.style.maxHeight = "min(100%, " + tall + "px)";
+    bar.scrollTop += d;
+    d = topOf(e) - was;
+    if (d < 0.5) return;
+    list.style.marginBottom = (tail += d) + "px";
+    bar.scrollTop += d;
+  }
+
+  // Runs `change`: something the list does by itself (an item that comes or
+  // goes, a line of two rows). What the owner is on stays where it is on
+  // screen, put back before anything is drawn. The room that took goes once
+  // that moves nothing the owner is on (tried again shortly).
+  function steady(change) {
+    var held = [];
+    var on = anchors();
+    every(function (b) {
+      on.forEach(function (e) {
+        if (b.box.contains(e)) held.push({ e: e, was: topOf(e), key: b.key, at: b.controls.indexOf(e), words: !!b.input && e === b.input, box: topOf(b.box) });
+      });
+    });
+    var tall = bar.offsetHeight;
+    change();
+    held.forEach(function (h) {
+      if (list.contains(h.e)) return back(h.e, h.was, tall);
+      // its box was made anew: the same control in the new one
+      var b = boxes[h.key];
+      var same = b && (h.words ? b.input || b.kept : b.controls[h.at]);
+      if (same) back(same, h.was, tall);
+      else if (b) back(b.box, h.box, tall);
+    });
+    clearTimeout(roomTimer);
+    if (lead || tail || bar.style.maxHeight) {
+      roomTimer = setTimeout(function () {
+        settled(function () {
+          room(0, 0, 0);
+        });
+      }, 400);
+    }
+    fade();
+  }
+
+  // Runs `change`, and holds the answers when it put one of them at another place.
+  function watched(change) {
+    var rows = [];
+    every(function (b) {
+      rows.push([b.row, topOf(b.row)]);
+    });
+    change();
+    var went = rows.some(function (x) {
+      return list.contains(x[0]) && Math.abs(topOf(x[0]) - x[1]) >= 2;
+    });
+    if (went) settle();
+  }
+  function settled(change) {
+    watched(function () {
+      steady(change);
+    });
+  }
+
   // The list opened or closed. It opens only from its control: never by
   // itself, so nothing appears under a press aimed at the app.
   function show(yes, pointer) {
     bar.hidden = !yes;
     toggle.setAttribute("aria-expanded", yes ? "true" : "false");
-    // (the line that says harness isn't answering keeps clear of the open list)
-    if (bar.parentNode && bar.parentNode.classList) bar.parentNode.classList.toggle("open", yes);
     bar.classList.toggle("pop", yes && !!pointer);
+    // (the room it was given is of the drawing that is over)
+    clearTimeout(roomTimer);
+    room(0, 0, 0);
     if (!yes) return;
     settle();
     refit();
@@ -176,6 +312,8 @@
   toggle.addEventListener("click", function (e) {
     // (a click from the keyboard carries no count of presses: no motion then)
     show(bar.hidden, e && e.detail > 0);
+    // (a web view that gives a pressed button no focus: Escape is heard here all the same)
+    toggle.focus();
   });
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape" || bar.hidden) return;
@@ -183,6 +321,17 @@
     show(false);
     if (inside) toggle.focus();
   });
+  // A press in the app closes the list: the focus is in its frame then (and
+  // its Escape is the app's own). Not while a field in the list holds text.
+  function pressedApp() {
+    var a = document.activeElement;
+    if (bar.hidden || !a || a.tagName !== "IFRAME") return;
+    var words = false;
+    every(function (b) {
+      if (typed(b) || b.kept) words = true;
+    });
+    if (!words) show(false);
+  }
 
   // harness's answer as JSON. One that isn't (an error, or the plain line a
   // link from an earlier start gets) is thrown in harness's own words;
@@ -196,29 +345,68 @@
       var json = d && typeof d === "object";
       if (r.ok && json) return d;
       var said = json ? d.error : typeof d === "string" ? d : t && t.length < 200 ? t : "";
-      var e = new Error(said || "harness isn't answering.");
+      var e = new Error(said || AWAY);
       e.said = said;
       e.final = !json && r.status === 404;
       throw e;
     });
   }
 
-  // What an answer came to, in its item's box: the line is always there,
-  // so its words move nothing.
-  function say(b, text, bad) {
+  function put(b, text, bad) {
     b.note.textContent = text;
     b.note.className = bad ? "note bad" : "note";
   }
 
-  // An item's answers off while one is on its way, `pressed` staying lit,
-  // or on again. Off by aria-disabled (and a field by read-only), not by
-  // the attribute: the focus stays where it is.
-  function off(b, yes, pressed) {
+  // What an answer came to, in its item's box: the line is always there,
+  // so its words move nothing (a sentence of two rows is a change like any
+  // other).
+  function say(b, text, bad) {
+    settled(function () {
+      put(b, text, bad);
+    });
+    b.awayAt = text === AWAY || text === UNREACHED ? Date.now() : 0;
+  }
+
+  // harness answered a read asked for at `asked`: what a box says of its
+  // being away before that is over, once there was time to read it. (Its
+  // refusals stay.)
+  function awayOver(asked) {
+    every(function (b) {
+      if (!b.awayAt || b.awayAt > asked) return;
+      var left = b.awayAt + 4000 - Date.now();
+      var text = b.note.textContent;
+      b.awayAt = 0;
+      setTimeout(function () {
+        var now = boxes[b.key];
+        if (now && !now.awayAt && !now.gone && now.note.textContent === text) say(now, "", false);
+      }, Math.max(0, left));
+    });
+  }
+
+  // whether harness is known not to answer
+  function away() {
+    return !!lost && !lost.hidden;
+  }
+
+  // whether there are words in its field
+  function typed(b) {
+    return !!b.input && !!b.input.value.trim();
+  }
+
+  // An item's answers as they stand. Off, every one, while one is on its
+  // way (the pressed one stays lit), once it is answered or closed, and
+  // while harness isn't answering; while its field holds text all but
+  // "Send", which is the lit one then. Off by aria-disabled (and the field
+  // by read-only), not by the attribute: the focus stays where it is.
+  function offs(b) {
+    var sent = b.busy || !!b.hold || b.gone;
+    var words = typed(b);
+    b.box.classList.toggle("worded", words);
     b.controls.forEach(function (c) {
-      if (c.tagName === "INPUT") c.readOnly = yes;
-      else if (yes) c.setAttribute("aria-disabled", "true");
+      if (c === b.input) c.readOnly = sent;
+      else if (sent || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
       else c.removeAttribute("aria-disabled");
-      c.classList.toggle("pressed", yes && c === pressed);
+      c.classList.toggle("pressed", sent && c === b.pressed);
     });
   }
 
@@ -233,38 +421,72 @@
       next.tabIndex = -1;
       next.focus();
     }
+    tally();
     settle();
     fade();
   }
 
-  // The item is closed (answered elsewhere, or no longer there): its box
-  // stays until it is put away. Where its answers were, and as tall as
-  // they were, what harness said; where the line under them was, Dismiss:
-  // nothing under it moves. Dismiss takes no press in its first half
+  // "Dismiss" of a closed item's box. It takes no press in its first half
   // second either: a key held down on the answer must not put the line
   // away unread.
-  function gone(b, text) {
-    b.gone = true;
-    b.goneAt = Date.now();
-    b.box.classList.add("gone");
-    var closed = el("div", "ended");
-    var h = b.row.offsetHeight;
-    if (h && closed.style) closed.style.minHeight = h + "px";
-    var line = el("p", "note bad", text);
-    line.setAttribute("role", "status");
+  function dismiss(b) {
     var away = el("button", "link away");
     away.type = "button";
     away.append(el("span", null, "Dismiss"));
     away.addEventListener("click", function () {
       if (Date.now() - b.goneAt < 500) return;
       b.focus = b.box.contains(document.activeElement);
-      drop(b);
+      steady(function () {
+        drop(b);
+      });
     });
-    closed.append(line);
+    return away;
+  }
+
+  function close(b) {
+    b.gone = true;
+    b.goneAt = Date.now();
+    b.awayAt = 0;
+    b.pressed = null;
+    b.box.classList.add("gone");
+    offs(b);
+    tally();
+  }
+
+  // The item is closed while its box holds typed text or the focus: the box
+  // does not go by itself. It stays as it is, its answers off, the text
+  // still there to select; its line says why, with Dismiss.
+  function keep(b, text, bad) {
+    close(b);
+    put(b, text, bad);
+    b.note.append(dismiss(b));
+  }
+
+  // The item turned out closed when it was answered here (answered
+  // elsewhere, or no longer there): its box stays until it is put away.
+  // Where its answers were, and as tall as they were, what harness said;
+  // where the line under them was, Dismiss: nothing under it moves. With
+  // words in its field they stay (keep).
+  function gone(b, text) {
     var had = b.box.contains(document.activeElement);
+    if (typed(b)) {
+      settled(function () {
+        keep(b, text, true);
+      });
+      if (had) b.note.querySelector(".away").focus();
+      return;
+    }
+    close(b);
+    var closed = el("div", "ended");
+    var h = b.row.offsetHeight;
+    if (h && closed.style) closed.style.minHeight = h + "px";
+    var line = el("p", "note bad", text);
+    line.setAttribute("role", "status");
+    var way = dismiss(b);
+    closed.append(line);
     b.row.replaceWith(closed);
-    b.note.replaceWith(away);
-    if (had) away.focus();
+    b.note.replaceWith(way);
+    if (had) way.focus();
     fade();
   }
 
@@ -274,12 +496,15 @@
   // item is open, until it is answered again; when the item is closed,
   // until it is dismissed.
   function answer(b, key, text, done, pressed) {
-    if (lost && !lost.hidden) return;
     if (b.gone) return;
     if (b.busy || b.hold || Date.now() - moved < 500) return;
+    if (away()) return say(b, AWAY, true);
+    // the field holds text: only "Send" answers
+    if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
     b.busy = true;
+    b.pressed = pressed;
     say(b, "", false);
-    off(b, true, pressed);
+    offs(b);
     // a slow answer says it is on its way
     var slow = setTimeout(function () {
       if (b.busy) say(b, "Sending…", false);
@@ -301,23 +526,25 @@
           b.hold = setTimeout(function () {
             b.hold = 0;
             b.focus = b.box.contains(document.activeElement);
-            drop(b);
+            steady(function () {
+              drop(b);
+            });
           }, 1600);
           return;
         }
-        off(b, false);
+        offs(b);
       })
       .catch(function (e) {
         clearTimeout(slow);
         b.busy = false;
         // harness answered, with an error: its own sentence, as the desk says it
-        say(b, e && e.said ? "Not answered: " + e.said + (/[.!?…]$/.test(e.said) ? "" : ".") : "The answer didn't reach harness.", true);
-        off(b, false);
+        say(b, e && e.said ? "Not answered: " + e.said + (/[.!?…]$/.test(e.said) ? "" : ".") : UNREACHED, true);
+        offs(b);
       });
   }
 
   function make(it) {
-    var b = { id: it.id, key: "i" + it.id, busy: false, hold: 0, gone: false, goneAt: 0, focus: false, all: false, controls: [], input: null, text: null, more: null, moreWords: null, row: null };
+    var b = { id: it.id, key: "i" + it.id, busy: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -329,22 +556,24 @@
     // (a private text that is not the title's own is said by its size too)
     if (it.body && typeof it.body !== "string" && !(it.title && it.title.hmac && it.title.hmac === it.body.hmac)) body = words(it.body);
     var draft = words(it.draft);
-    if (body || draft) {
-      b.text = el("div", "text");
-      if (body) b.text.append(el("div", "body", body));
-      if (draft) b.text.append(el("div", "draft", draft));
-      b.more = el("button", "link");
-      b.more.type = "button";
-      b.more.hidden = true;
-      b.moreWords = el("span", null, "Show all");
-      b.more.append(b.moreWords);
-      b.more.addEventListener("click", function () {
-        b.all = !b.all;
-        fold(b);
+    [["body", body], ["draft", draft]].forEach(function (x) {
+      if (!x[1]) return;
+      var f = { of: x[0], all: false, text: el("div", "text"), more: el("button", "link"), words: el("span", null, "Show all") };
+      f.text.append(el("div", x[0], x[1]));
+      f.more.type = "button";
+      f.more.hidden = true;
+      f.more.append(f.words);
+      f.more.addEventListener("click", function () {
+        f.all = !f.all;
+        // (the answers under it move: no second press may land on one)
+        watched(function () {
+          fold(f);
+        });
         fade();
       });
-      box.append(b.text, b.more);
-    }
+      box.append(f.text, f.more);
+      b.folds.push(f);
+    });
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = el("div", "meta");
@@ -377,11 +606,17 @@
       input.addEventListener("keydown", function (e) {
         if (e.key === "Enter" && !e.isComposing) sendText();
       });
+      input.addEventListener("input", function () {
+        offs(b);
+        // (the sentence goes with what it was said of)
+        if (!typed(b) && b.note.textContent === WORDED) say(b, "", false);
+      });
       var field = el("div", "answer");
       field.append(input, send);
       row.append(field);
       b.controls.push(input, send);
       b.input = input;
+      b.send = send;
     }
     b.note = el("p", "note");
     b.note.setAttribute("role", "status");
@@ -406,13 +641,27 @@
     });
   }
 
+  // the words typed for an item that takes none any more: to read and copy
+  function keepWords(b, from) {
+    b.kept = el("input", "kept");
+    b.kept.type = "text";
+    b.kept.value = from.value;
+    b.kept.readOnly = true;
+    b.kept.setAttribute("aria-label", from.getAttribute("aria-label"));
+    var field = el("div", "answer");
+    field.append(b.kept);
+    b.row.append(field);
+  }
+
   // The list brought in line with harness's: an item that is as it was
   // keeps its box untouched, a new one gets a box at its place, one that
-  // is gone loses its box. An item that changed gets a new box in the same
-  // place, with what was typed, opened and focused in the old one.
+  // is gone loses its box (not one that is typed in, or has the focus:
+  // keep). An item that changed gets a new box in the same place, with what
+  // was typed, opened and focused in the old one. (Run in steady: see load.)
   function sync(items) {
     var seen = {};
     var made = false;
+    var arrived = false;
     var order = [];
     items = items.slice().sort(function (x, y) {
       return (y.urgent ? 1 : 0) - (x.urgent ? 1 : 0) || x.id - y.id;
@@ -428,76 +677,106 @@
       b.sig = sig;
       boxes[key] = b;
       order.push(b);
-      if (!old) return;
-      var at = old.controls.indexOf(document.activeElement);
-      var inBox = old.box.contains(document.activeElement);
-      if (old.input && b.input) b.input.value = old.input.value;
-      b.all = old.all && !!b.text;
-      if (old.note.textContent) say(b, old.note.textContent, old.note.className !== "note");
+      if (!old) {
+        arrived = true;
+        return offs(b);
+      }
+      var on = document.activeElement;
+      var inBox = old.box.contains(on);
+      var words = old.input || old.kept;
+      if (words && b.input) b.input.value = words.value;
+      else if (words && words.value.trim()) keepWords(b, words);
+      b.folds.forEach(function (f) {
+        f.all = old.folds.some(function (was) {
+          return was.of === f.of && was.all;
+        });
+      });
+      put(b, old.note.textContent, old.note.className !== "note");
+      b.awayAt = old.awayAt;
+      offs(b);
       old.box.replaceWith(b.box);
-      if (at >= 0 && b.controls[at]) {
-        b.controls[at].focus();
-        // the caret where it was, not at the end
-        if (b.controls[at] === b.input && old.input && typeof b.input.setSelectionRange === "function") {
-          try {
-            b.input.setSelectionRange(old.input.selectionStart, old.input.selectionEnd);
-          } catch (_) {}
-        }
-      } else if (inBox) {
-        b.box.tabIndex = -1;
-        b.box.focus();
+      if (!inBox) return;
+      var to = on === words ? b.input || b.kept : b.controls[old.controls.indexOf(on)];
+      if (!to) b.box.tabIndex = -1;
+      (to || b.box).focus({ preventScroll: true });
+      // the caret where it was, not at the end
+      if (to && on === words && typeof to.setSelectionRange === "function") {
+        try {
+          to.setSelectionRange(on.selectionStart, on.selectionEnd);
+        } catch (_) {}
       }
     });
-    Object.keys(boxes).forEach(function (key) {
-      var b = boxes[key];
-      if (seen[key] || b.busy || b.hold || b.gone) return;
-      b.focus = b.box.contains(document.activeElement);
+    every(function (b) {
+      if (seen[b.key] || b.busy || b.hold || b.gone) return;
+      if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(b, Date.now() >= b.expires ? "Expired." : "Answered elsewhere.", false);
+      b.focus = false;
       drop(b);
     });
     place(order);
     if (made) settle(!drawn);
+    var said = tally();
+    // (the same words again are heard only when they differ)
+    if (arrived && drawn) setText(heard, heard.textContent === said ? said + "\u00a0" : said);
     drawn = true;
-    tally(items);
     setHidden(empty, list.children.length > 0);
     refit();
   }
 
-  // harness isn't answering: said in a line under the header, laid over
-  // the page so it moves nothing, from the second miss in a row (one may
-  // be the computer waking), in harness's own words where it answered with
-  // an error; gone when it answers again. The items stay, their answers
-  // off meanwhile.
+  // harness isn't answering: said in the header, between the page's name
+  // and "Needs you", or in a strip at the page's foot (fitLost): it moves
+  // nothing. From the second miss in a row (one may be the computer
+  // waking), in harness's own words where it answered with an error; gone
+  // when it answers again. The items stay, their answers off meanwhile.
   function link(why, final) {
+    var was = away();
     if (!lost) {
-      if (!why) return;
+      if (!why || !header) return;
       lost = el("p", "lost");
       lost.setAttribute("role", "status");
-      if (bar.parentNode) bar.parentNode.insertBefore(lost, bar);
-      else if (header) header.append(lost);
+      header.insertBefore(lost, toggle);
     }
     if (why && !/[.!?…]$/.test(why)) why += ".";
     setText(lost, why ? (final ? why : why + " Trying again…") : "");
     setHidden(lost, !why);
-    bar.classList.toggle("off", !!why);
+    fitLost();
+    if (was === away()) return;
+    every(offs);
+    // the answers come on again: to a press already on its way they are new
+    if (was) settle();
+  }
+
+  // The line stands in the header from 700 px up, where it has the room
+  // there; else it is a strip at the page's foot, clear of the header (the
+  // list leaves room under its last box: "off").
+  function fitLost() {
+    if (!lost) return;
+    var wide = away() && typeof window !== "undefined" && window.innerWidth >= 700;
+    lost.classList.toggle("in", wide);
+    if (wide && lost.offsetHeight > 44) lost.classList.remove("in");
+    bar.classList.toggle("off", away() && !lost.classList.contains("in"));
   }
 
   function load() {
+    var asked = Date.now();
     fetch(api + "inbox")
       .then(read, function () {
-        throw new Error("harness isn't answering.");
+        throw new Error(AWAY);
       })
       .then(function (d) {
         misses = 0;
         link("");
+        awayOver(asked);
         titles = {};
         (Array.isArray(d.conversations) ? d.conversations : []).forEach(function (c) {
           if (c && c.name) titles[c.name] = c.title || c.name;
         });
-        sync(Array.isArray(d.items) ? d.items : []);
+        steady(function () {
+          sync(Array.isArray(d.items) ? d.items : []);
+        });
       })
       .catch(function (e) {
         misses += 1;
-        if (misses > 1 || e.final) link(e.message || "harness isn't answering.", e.final);
+        if (misses > 1 || e.final) link(e.message || AWAY, e.final);
       });
   }
 
@@ -507,7 +786,31 @@
   }
 
   bar.addEventListener("scroll", fade);
-  if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("resize", refit);
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("resize", function () {
+      fitLost();
+      refit();
+    });
+    window.addEventListener("blur", function () {
+      setTimeout(pressedApp, 0);
+    });
+  }
+  // The keys go to the app from the start (Page Down, the arrows), when
+  // nothing else has the focus.
+  var frame = document.querySelector("body > .under > iframe");
+  if (frame) {
+    var enter = function () {
+      if (bar.hidden && (!document.activeElement || document.activeElement === document.body)) frame.focus();
+    };
+    frame.addEventListener("load", enter);
+    enter();
+  }
+  // the review of a save scrolls in itself: the keyboard can reach it
+  var review = document.querySelector("main.review");
+  if (review) {
+    review.tabIndex = 0;
+    review.setAttribute("aria-label", header.querySelector("h1").textContent);
+  }
   poll();
   setInterval(poll, 2000);
   document.addEventListener("visibilitychange", poll);

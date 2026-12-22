@@ -80,7 +80,9 @@ the avatar small, docked in the window's lower right corner with one line
 of status, and gives the chat the whole column; the same button brings it
 back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
-long reply shows its first 12 lines with "Show all". Open items never fold.
+long reply shows its first lines (12 with the small avatar, 5 with the
+large one, 4 in a low window) with "Show all"; so does an open item's
+text, which also scrolls in its place. Open items never fold.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -95,17 +97,40 @@ quiet "You, on the desk: …" first, so the phone's thread reads right
 (`[desk] echo = off` turns that off). Enter sends and Shift+Enter starts a
 new line; a message is in the chat at once, marked "sending…" until
 harness has it, and is back in the field with the reason if it wasn't
-taken. Buttons answer items as Telegram's
-do, and words typed while one approval waits in that conversation answer
+taken. What is typed and not sent belongs to its conversation: opening
+another one keeps it, in the page's memory only, and a message refused
+meanwhile goes back to its own conversation ("Not sent to NAME: …", and
+"Not sent" in its row), never into another's field. If that conversation
+is gone, the text stands under the chat, to copy.
+A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
+blocks, `- ` lists, a heading as bold, and links, by the rules of
+`src/markdown.zig`. Only http and https addresses are links, they open
+outside the desk, and one whose words don't show the host it goes to has
+the host after it: "the school's page (example.org)". An item is never
+formatted, in the chat or under Needs you: you approve exactly the
+characters shown. Your own messages stay as typed too.
+Buttons answer items as Telegram's
+do; while an item's own field holds words, only "Send" answers it. An item
+answered elsewhere while you were writing in it stays, with your words,
+until you dismiss it. No item can be answered while harness isn't
+answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
-after a restart its history starts empty and the desk says so. The
+after a restart its history starts empty and the desk says so. An open
+page keeps up to 200 while you read further up; where older ones are left
+out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say
-is transcribed, shown in quotes, and taken as typed. Under it the desk
-names where recordings go: the `[voice]` provider and its host.
+is transcribed, shown in quotes, and taken as typed, in the conversation
+the recording was started in. Under it the desk
+names where recordings go: the `[voice]` provider and its host. Nothing is
+read aloud while the microphone is open; the replies that came meanwhile
+are read after it. A recording harness didn't take is kept in the page's
+memory, with "Try again", until it is taken, dismissed, or another starts.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
-every run, background ones too, and a live session. A new reply is read
+every run, background ones too, and a live session. A live session shows in
+the top bar: the app and desktop it is on, until when, its last action, and
+**Stop session**. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
 its own field. With Telegram off, harness says so in main the first time it
@@ -137,7 +162,9 @@ has a dot for news since you last opened one on the desk
   A one-line field is saved when you leave it or press Enter; Escape
   drops the edit and saves nothing. Your own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
-  not saved until you save or discard them.
+  not saved until you save or discard them; closed while they are being
+  saved, it closes once harness has taken them. A change harness refused
+  is said at its setting, or under the chat when Settings is closed.
 - **Voice:** reading replies aloud, and whether the microphone is on.
 - **Connectors:** harness's directory of services
   ([MCP and connectors](mcp-and-connectors.md)), with your own
@@ -152,8 +179,9 @@ has a dot for news since you last opened one on the desk
   its number and time ("Change 14 · 8 Dec 14:02") over what happened and
   how it was allowed ("main added trigger btc (you allowed it)."). Where
   harness can put things back exactly there is an Undo; a second click
-  confirms ("Press again to undo."; Escape lets it go), and the tab
-  shows what harness said (done, or why it did nothing). What was
+  confirms, from half a second after the question ("Press again to
+  undo."; Escape lets it go), and the row says what came of it (when it
+  was undone, or why harness did nothing). What was
   written is not on the page: `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.

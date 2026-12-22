@@ -14,6 +14,14 @@
       <h1 class="mark">GWEYN <span class="mark-2">HARNESS</span></h1>
     </div>
     <p class="link-note" id="linkNote" role="status" hidden></p>
+    <p class="sr" id="liveHeard" role="status"></p>
+    <div class="live" id="liveStrip" hidden>
+      <div class="live-words" id="liveWords">
+        <div class="live-what" id="liveWhat"><span class="live-lead">Live session:&nbsp;</span><span class="live-app" id="liveApp"></span><span class="live-until" id="liveUntil"></span></div>
+        <div class="live-last" id="liveLast"></div>
+      </div>
+      <button type="button" id="liveStop" class="btn cut-s">Stop session</button>
+    </div>
     <div class="facts">
       <span id="quietFact" hidden></span>
       <span id="speakFact" hidden></span>
@@ -31,12 +39,6 @@
       </button>
     </div>
   </header>
-
-  <div class="live" id="liveStrip" hidden>
-    <span class="live-what" id="liveWhat"></span>
-    <span class="live-last" id="liveLast" role="status"></span>
-    <button type="button" id="liveStop" class="btn cut-s">Stop session</button>
-  </div>
 
   <div class="cols">
     <main class="main">
@@ -56,7 +58,8 @@
           <div class="sweep" aria-hidden="true"></div>
           <div class="readouts" id="readouts" aria-hidden="true"></div>
           <div class="caption" id="caption" aria-hidden="true" hidden><span id="captionText"></span></div>
-          <div class="card" id="card" role="status" aria-live="polite" hidden>
+          <p class="sr" id="cardSaid" role="status"></p>
+          <div class="card" id="card" hidden>
             <div class="state"><span class="dot" aria-hidden="true"></span><span class="who-name" id="whoShown" hidden></span><span id="stateLabel"></span></div>
             <div class="line1" id="line1"></div>
             <div class="line2" id="line2"></div>
@@ -83,9 +86,10 @@
           <div class="bubble" id="deepInfo" role="note" hidden><p>Lets the agent offer a deep research run in this conversation; it asks you before each one.</p></div>
         </div>
         <div class="log-box">
-          <ol class="log" id="log"></ol>
+          <ol class="log" id="log" aria-label="Messages"></ol>
           <div class="log-foot">
             <button type="button" id="newBtn" class="btn cut-s" hidden></button>
+            <p class="compose-note" id="recNote" role="status" hidden></p>
             <p class="compose-note" id="composeNote" role="status" hidden></p>
           </div>
         </div>
@@ -98,6 +102,7 @@
           </button>
           <button type="submit" id="sendBtn" class="send cut-s" disabled>Send</button>
         </form>
+        <div class="stray" id="stray" role="group" aria-label="Not sent" aria-live="polite" hidden></div>
         <p class="sr" id="said" aria-live="polite"></p>
         <p class="compose-note" id="micWhere" hidden></p>
       </section>
@@ -200,7 +205,7 @@
         <label for="whoAddress">Addresses you as</label>
         <div class="setting"><input type="text" id="whoAddress" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title" aria-describedby="whoAddressOutcome whoAddressHint"><p class="outcome" id="whoAddressOutcome" role="status" hidden></p><p class="hint" id="whoAddressHint" hidden>Up to 40 characters.</p></div>
         <label for="whoLanguage">Language</label>
-        <div class="setting"><input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="The one you write in" aria-describedby="whoLanguageOutcome whoLanguageHint"><p class="outcome" id="whoLanguageOutcome" role="status" hidden></p><p class="hint" id="whoLanguageHint">A code, like en or pl.</p></div>
+        <div class="setting hinted"><input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="The one you write in" aria-describedby="whoLanguageOutcome whoLanguageHint"><p class="outcome" id="whoLanguageOutcome" role="status" hidden></p><p class="hint" id="whoLanguageHint">A code, like en or pl.</p></div>
       </div>
       <label class="block" for="whoWords">Your own words</label>
       <textarea id="whoWords" rows="4" maxlength="4096" placeholder="None" aria-describedby="whoWordsHint whoWordsOutcome"></textarea>
@@ -250,7 +255,7 @@
       <fieldset class="bare" id="upControls">
       <div class="form">
         <label for="upName">Name</label>
-        <div class="setting"><input type="text" id="upName" maxlength="32" autocomplete="off" spellcheck="false" aria-describedby="upNameHint"><p class="hint" id="upNameHint">a-z, 0-9 and -.</p></div>
+        <div class="setting hinted"><input type="text" id="upName" maxlength="32" autocomplete="off" spellcheck="false" aria-describedby="upNameHint"><p class="hint" id="upNameHint">a-z, 0-9 and -.</p></div>
         <span class="lab">Photo</span>
         <div class="chooser">
           <div class="row pick">
@@ -395,9 +400,9 @@
         <label for="sysModelIn">Model</label>
         <div class="setting"><input type="text" id="sysModelIn" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysOutcome"><p class="outcome" id="sysOutcome" role="status" hidden></p></div>
         <label for="sysWorker">Helpers' model</label>
-        <div class="setting"><input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysWorkerOutcome"><p class="outcome" id="sysWorkerOutcome" role="status" hidden></p></div>
+        <div class="setting"><input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false" placeholder="None set" aria-describedby="sysWorkerOutcome"><p class="outcome" id="sysWorkerOutcome" role="status" hidden></p></div>
         <label for="sysMemory">Memory's model</label>
-        <div class="setting"><input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysMemoryOutcome"><p class="outcome" id="sysMemoryOutcome" role="status" hidden></p></div>
+        <div class="setting"><input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false" placeholder="None set" aria-describedby="sysMemoryOutcome"><p class="outcome" id="sysMemoryOutcome" role="status" hidden></p></div>
       </div>
       <p class="disclose">Your messages, and what is read to answer them, are sent to the provider chosen. A change applies at once.</p>
     </fieldset>

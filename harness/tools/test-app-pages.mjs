@@ -26,6 +26,7 @@ function node(doc, tag) {
   const e = {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
+    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -59,7 +60,8 @@ function node(doc, tag) {
 // `hidden`: out of view from before the script runs. `answer(url, opts)`
 // says what harness answers: a body, or { status, body }, or it throws (the
 // connection is gone). With `held` set, a POST waits until release().
-function page(file, hidden = false, answer = () => ({ items: [] })) {
+// `search`: the page's address after its "?".
+function page(file, hidden = false, answer = () => ({ items: [] }), search = '') {
   const p = { fetched: [], posted: [], timers: [], timeouts: [], listeners: {}, hidden, answer, held: false, waiting: [] };
   // the page's clock: the real one, put forward by later()
   p.ahead = 0;
@@ -77,6 +79,7 @@ function page(file, hidden = false, answer = () => ({ items: [] })) {
   };
   document.body = node(document, 'body');
   document.body.setAttribute('data-api', '/shell/api/');
+  document.getElementById('under').append(document.getElementById('bar'));
   p.document = document;
   p.el = (id) => document.getElementById(id);
   const respond = (url, opts) => {
@@ -88,7 +91,7 @@ function page(file, hidden = false, answer = () => ({ items: [] })) {
   };
   const ctx = {
     document,
-    location: { search: '' },
+    location: { search },
     URLSearchParams,
     Date: Clock,
     JSON,
@@ -121,6 +124,7 @@ function page(file, hidden = false, answer = () => ({ items: [] })) {
 }
 
 const SHELL = '../src/apps/common/shell.js', INBOX = '../src/apps/inbox/app.js';
+const STYLE = readFileSync(here('../src/apps/common/style.css'), 'utf8');
 
 for (const file of [SHELL, INBOX]) {
   const name = file.split('/').slice(-2).join('/');
@@ -191,7 +195,7 @@ await check('shell.js: the list is closed until its control is pressed; the cont
   eq(t.getAttribute('aria-expanded'), 'false', 'aria-expanded:');
   eq(t.textContent, 'UrgentNeeds you2', 'the control reads:');
   eq(t.querySelector('.urg').hidden, false, '"Urgent" in words:');
-  eq(t.getAttribute('aria-label'), 'Needs you: 2 open items, 1 urgent', 'its name:');
+  eq(t.getAttribute('aria-label'), 'Urgent Needs you: 2 open items, 1 urgent', 'its name, which starts with the words on it:');
   eq(p.rows().length, 2, 'the boxes are kept while it is closed:');
   // a new item never opens it
   p.state.items = [...p.state.items, approval(13)];
@@ -277,7 +281,9 @@ await check('shell.js: an item says what it is in words, its text once, its fiel
   eq(parts.meta.textContent, 'Approval · started by the schedule “month-end” · in Work', 'what it is:');
   eq(parts.title.textContent, 'Run it? 11', 'title:');
   eq(parts.text.querySelector('.body').textContent, 'All of it.', 'the text does not repeat the title:');
-  eq(parts.text.querySelector('.draft').textContent, 'Dear Mr Nowak,', 'the draft is in the box:');
+  const texts = p.rows()[0].querySelectorAll('.text');
+  eq(texts.length, 2, 'the text and the draft fold each on its own:');
+  eq(texts[1].querySelector('.draft').textContent, 'Dear Mr Nowak,', 'the draft is in the box:');
   eq(parts.input.getAttribute('aria-label'), 'Deny, and say why', 'label:');
   eq(parts.buttons[0].className, 'first', 'first choice:');
   const plain = p.parts(p.rows()[1]);
@@ -466,6 +472,71 @@ await check('shell.js: an answer that does not get through is said, what was typ
   eq(p.document.activeElement === parts.input, true, 'the focus goes to the field:');
 });
 
+await check('shell.js: while the field holds text only "Send" answers; an empty field turns the others on again', async () => {
+  const p = await bar([approval(11, { text: 'draft' })], () => ({ took: 'taken', said: '' }));
+  const row = p.rows()[0], parts = p.parts(row);
+  const [yes, no, send] = parts.buttons;
+  eq(send.textContent, 'Send', 'the third button:');
+  parts.input.value = 'My own words';
+  parts.input.fire('input');
+  eq(row.classList.contains('worded'), true, 'the box shows it:');
+  eq(p.off(yes) && p.off(no), true, 'the other answers off:');
+  eq(p.off(send), false, '"Send" on:');
+  yes.click();
+  no.click();
+  eq(p.posted.length, 0, 'POSTs after a press on each of them:');
+  eq(parts.note.textContent, 'Send your words, or clear the field to use the other answers.', 'the box says why:');
+  parts.input.value = '';
+  parts.input.fire('input');
+  eq(p.off(yes) || p.off(no), false, 'the field cleared, they are on:');
+  eq(parts.note.textContent, '', 'and the sentence is gone:');
+  parts.input.value = 'My own words';
+  parts.input.fire('input');
+  send.click();
+  eq(p.posted.length, 1, 'POSTs after "Send":');
+  eq(p.posted[0].key, '', 'its key:');
+  eq(p.posted[0].text, 'My own words', 'its text:');
+});
+
+await check('shell.js: a box with typed words, or the focus, stays when its item is closed elsewhere, until it is dismissed', async () => {
+  const p = await bar([approval(11, { text: 'reason' }), approval(12, { expires: '2020-01-01T00:00:00Z' }), approval(13)], () => ({ took: 'taken', said: '' }));
+  const [a, b] = p.rows();
+  p.parts(a).input.value = 'wait for the invoice';
+  p.parts(b).buttons[0].focus();
+  p.state.items = [];
+  await p.poll();
+  eq(p.rows().length, 2, 'the box nobody is in goes, the two others stay:');
+  eq(p.parts(a).input.value, 'wait for the invoice', 'the words:');
+  eq(p.parts(a).input.readOnly, true, 'to read and copy:');
+  eq(p.parts(a).buttons.every((x) => p.off(x)), true, 'its answers off:');
+  eq(p.parts(a).note.textContent, 'Answered elsewhere.Dismiss', 'it says:');
+  eq(p.parts(b).note.textContent, 'Expired.Dismiss', 'and one past its time:');
+  eq(p.document.activeElement === p.parts(b).buttons[0], true, 'the focus is where it was:');
+  eq(p.toggle().querySelector('.count').textContent, '', 'they count as open no more:');
+  p.later(600);
+  p.parts(a).buttons[0].click();
+  eq(p.posted.length, 0, 'a press on an answer sends nothing:');
+  await p.poll();
+  eq(p.rows()[0] === a, true, 'it stays through every poll:');
+  p.parts(a).away.click();
+  eq(p.rows().length, 1, 'gone after Dismiss:');
+});
+
+await check('shell.js: an item whose field goes keeps what was typed; a new item is said to a screen reader', async () => {
+  const p = await bar([approval(11, { text: 'reason' })], () => ({ took: 'taken', said: '' }));
+  const said = () => p.document.getElementById('under').querySelector('.sr').textContent;
+  eq(said(), '', 'nothing is said of the first drawing:');
+  p.parts(p.rows()[0]).input.value = 'wait for the invoice';
+  p.state.items = [approval(11)];
+  await p.poll();
+  eq(p.parts(p.rows()[0]).input.value, 'wait for the invoice', 'the words are still there:');
+  eq(p.parts(p.rows()[0]).input.readOnly, true, 'to read and copy:');
+  eq(p.parts(p.rows()[0]).buttons.some((x) => p.off(x)), false, 'its answers are on:');
+  p.state.items = [approval(11), approval(12, { urgent: true })];
+  await p.poll();
+  eq(said(), 'Needs you: 2 open items, 1 urgent', 'a new item:');
+});
+
 await check('shell.js: a read that fails leaves the items; from the second in a row the page says so, and takes no answer, until harness answers', async () => {
   let mode = 'ok';
   const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
@@ -483,6 +554,8 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   eq(p.el('bar').classList.contains('off'), true, 'the answers are shown as off:');
   p.parts(p.rows()[0]).buttons[0].click();
   eq(p.posted.length, 0, 'a press while harness isn\'t answering sends nothing:');
+  eq(p.parts(p.rows()[0]).buttons.every((x) => p.off(x)), true, 'they read as off:');
+  eq(p.parts(p.rows()[0]).note.textContent, "harness isn't answering.", 'and a press says why in the box:');
   mode = 'error';
   await p.poll();
   eq(p.rows().length, 2, 'rows after an error:');
@@ -491,6 +564,11 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   await p.poll();
   eq(lost().hidden, true, 'gone when harness answers:');
   eq(p.el('bar').classList.contains('off'), false, 'the answers are on again:');
+  eq(p.parts(p.rows()[0]).buttons.some((x) => p.off(x)), false, 'each of them:');
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'a press in the half second after they came on is not taken:');
+  await p.elapse();
+  eq(p.parts(p.rows()[0]).note.textContent, '', 'what the box said of it is over:');
   eq(p.rows().length, 2, 'rows:');
   // harness started again: this page's link is an old one, and asking again would not help
   mode = 'old';
@@ -503,14 +581,14 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
 // (the apps join a line's facts with " ·" and a no-break space: the dot stays with what follows)
 const plain = (s) => String(s).replace(/\u00a0/g, ' ');
 const item = (id, status, extra = {}) => ({ id, kind: 'approval', by: 'schedule:bills', status, conversation: 'main', created: '2026-12-20T19:34:28Z', title: 'Pay it? ' + id, body: 'Pay it? ' + id + '\nThe invoice is 184.20 PLN.', choices: [{ key: 'allow', label: 'Pay' }, { key: 'deny', label: 'Not yet' }], answer: null, count: 1, ...extra });
-async function inbox(items, more = {}) {
+async function inbox(items, more = {}, search = '') {
   const state = { items, down: false, error: '', ...more };
   const p = page(INBOX, false, () => {
     if (state.down) throw new Error('gone');
     if (state.failing) return { status: 500, body: { error: 'OutOfMemory' } };
     if (state.error) return { status: 403, body: { error: state.error } };
     return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset }), ...(state.conversations ? { conversations: state.conversations } : {}) };
-  });
+  }, search);
   await p.settle();
   p.state = state;
   p.poll = async () => { p.tick(); await p.settle(); };
@@ -536,12 +614,22 @@ await check('inbox/app.js: the list is drawn again only when harness\'s answer d
   eq(p.el('open').children[0] === list, true, 'the same list after two reloads:');
   p.state.items = [item(11, 'open'), item(12, 'open'), item(13, 'open')];
   await p.poll();
-  eq(p.el('open').children[0] === list, false, 'a new list when an item arrived:');
-  eq(p.el('open').children[0].children.length, 3, 'rows:');
-  const again = p.el('open').children[0].querySelector('.more');
-  eq(again.getAttribute('aria-expanded'), 'true', 'the opened one is still open:');
-  eq(again.textContent, 'Show less', 'and says so:');
+  eq(list.children.length, 3, 'rows when an item arrived:');
+  eq(list.children[0].querySelector('.more') === more, true, 'a row that says the same is the same element, so a selection in it stays:');
+  eq(more.getAttribute('aria-expanded'), 'true', 'the opened one is still open:');
+  eq(p.document.activeElement === more, true, 'the focus is still on it:');
+  // the item itself changes: its row is drawn anew, open as it was, the focus on its link
+  p.state.items = [item(11, 'open', { count: 2 }), item(12, 'open'), item(13, 'open')];
+  const second = list.children[1];
+  await p.poll();
+  const again = list.children[0].querySelector('.more');
+  eq(again === more, false, 'a changed item gets a new row:');
+  eq(again.getAttribute('aria-expanded') + ' ' + again.textContent, 'true Show less', 'open too:');
   eq(p.document.activeElement === again, true, 'the focus is on it again:');
+  // one leaves the list: the others are the same rows
+  p.state.items = [item(11, 'answered', { answer: { key: 'allow', text: null, at: '2026-12-21T06:20:00Z', via: 'bar' } }), item(12, 'open'), item(13, 'open')];
+  await p.poll();
+  eq(list.children.length + ' ' + (list.children[0] === second), '2 true', 'the rows left:');
   // nothing waits: a sentence, with its stop
   p.state.items = [];
   await p.poll();
@@ -563,6 +651,23 @@ await check('inbox/app.js: an item is told in words: urgent, its starter, its co
   eq(rows[1].querySelector('.title').textContent, 'Private, 412 bytes', 'a private title:');
   eq(rows[1].querySelector('pre'), null, 'a private text is not drawn:');
   for (const row of rows) eq(row.children[row.children.length - 1].textContent, 'Answer it under Needs you, above.', 'where it is answered:');
+  // what is asked comes first, its facts after its texts; a closed item has them under its title
+  const q = await inbox([item(11, 'answered', { answer: { key: 'allow', text: null, at: '2026-12-21T06:20:00Z', via: 'bar' } }), item(12, 'open', { draft: 'Dear Mr Nowak,' })], { offset: 0 });
+  const parts = (li) => li.children.map((c) => c.className).join(' | ');
+  eq(parts(q.el('open').children[0].children[0]), 'title | body clamp | link more | draft clamp | link more | meta end | meta', 'an open item, from the top:');
+  eq(parts(q.el('closed').querySelector('li')), 'title | meta | body clamp | link more | meta end', 'a closed one:');
+});
+
+await check('inbox/app.js: the item a link asks for is said when it is not there; 8 rows are as many here as in the style sheet', async () => {
+  const p = await inbox([item(11, 'open')], {}, '?view=item-999');
+  eq(p.el('missing').hidden + ' ' + p.el('missing').textContent, "false Item 999 isn't in the Inbox.", 'not there:');
+  p.state.items = [item(11, 'open'), item(999, 'open')];
+  await p.poll();
+  eq(p.el('missing').hidden + ' ' + p.el('missing').textContent, 'true ', 'there now:');
+  const q = await inbox([item(11, 'open')], {}, '?view=item-11');
+  eq(q.el('missing').hidden, true, 'one that is there:');
+  const eight = /var EIGHT = (\d+);/.exec(readFileSync(here(INBOX), 'utf8'))[1];
+  eq(eight, /\.clamp \{[^}]*max-height: (\d+)px/.exec(STYLE)[1], 'the height of 8 rows:');
 });
 
 await check('inbox/app.js: closed items say how they ended in words, in a fixed order of groups, under a heading that shows only when there are some', async () => {
@@ -602,7 +707,7 @@ await check('inbox/app.js: harness gone is the header\'s to say; an answer that 
   eq(p.el('lost').hidden, true, 'nothing said after one refusal:');
   await p.poll();
   eq(p.el('lost').hidden, false, 'said after two:');
-  eq(p.el('lost').textContent, "The Inbox couldn't be read. Refused by the gate: deny app_read * inbox. Trying again…", 'the line, one colon and its stop:');
+  eq(p.el('lost').textContent, "The Inbox didn't load. Refused by the gate: deny app_read * inbox. Trying again…", 'the line, one colon and its stop:');
   eq(p.document.body.classList.contains('lost'), true, 'the page makes room at its foot:');
   eq(p.el('open').children[0] === list, true, 'the list stays:');
   p.state.error = '';
@@ -622,7 +727,7 @@ await check('inbox/app.js: harness gone is the header\'s to say; an answer that 
   let refuse = true;
   const q = page(INBOX, false, () => (refuse ? { status: 403, body: { error: 'not listed in reads' } } : { items: [item(11, 'open')] }));
   await q.settle();
-  eq(q.el('state').textContent, "The Inbox couldn't be read: not listed in reads. Trying again…", 'a first read that is refused:');
+  eq(q.el('state').textContent, "The Inbox didn't load: not listed in reads. Trying again…", 'a first read that is refused:');
   eq(q.el('state').className, 'state bad', 'as a failure:');
   eq(q.el('lost').textContent, '', 'and not twice:');
   refuse = false;
@@ -655,6 +760,7 @@ async function files(tree) {
     return { path, ...e };
   });
   await p.settle();
+  p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
   p.trail = () => p.el('crumbs').children.map((pair) => pair.textContent).join(' ');
   p.last = () => { const pairs = p.el('crumbs').children; const pair = pairs[pairs.length - 1]; return pair.children[pair.children.length - 1]; };
@@ -728,7 +834,97 @@ await check('files/app.js: a file, an empty one, and what is not shown, each sai
   eq(p.el('state').textContent, 'Not shown: no such file or folder.', 'not there:');
   await back();
   await p.open('gone.txt');
-  eq(p.el('state').textContent, "Not shown: harness isn't answering.", 'harness gone:');
+  const gone = "Not shown: harness isn't answering. Trying again…";
+  eq(p.el('state').textContent, gone, 'harness gone:');
+  // it asks again by itself; a miss changes nothing, an answer is drawn
+  const last = p.last(), asks = p.fetched.length;
+  await p.elapse();
+  eq(p.fetched.length, asks + 1, 'asked again:');
+  eq(p.el('state').textContent + ' ' + (p.last() === last), gone + ' true', 'still gone, and the page as it was:');
+  p.tree['gone.txt'] = { kind: 'file', size: 9, text: 'here now\n' };
+  await p.elapse();
+  eq(plain(p.el('state').textContent) + ' ' + p.last().tagName, '9 B · 1 line SPAN', 'back:');
+  // the reader went elsewhere meanwhile: the path that was asked for does not come over it
+  p.tree['gone.txt'] = { gone: true };
+  await back();
+  await p.open('gone.txt');
+  await back();
+  const n = p.fetched.length;
+  await p.elapse();
+  eq(p.fetched.length, n, 'no more asks for a path that was left:');
+  eq(p.trail(), 'Workspace', 'the folder stays:');
+});
+
+// What harness writes as a code (`visible` in askshow.zig), from the ranges in
+// its own two functions: the page's set is checked against them, not against a copy.
+const ZIG = readFileSync(here('../src/askshow.zig'), 'utf8');
+function ranges(fn) {
+  const at = ZIG.indexOf('fn ' + fn + '(cp: u21) bool {');
+  if (at < 0) throw new Error('askshow.zig has no ' + fn);
+  const body = ZIG.slice(at, ZIG.indexOf('\n}', at)).replace(/\/\/.*/g, '');
+  const out = [];
+  for (const [, arm] of body.matchAll(/([^{};>]*)=> true,/g)) for (const [, lo, hi] of arm.matchAll(/(0x[0-9a-f]+|\b\d+)(?:\.\.\.(0x[0-9a-f]+))?/gi)) out.push([Number(lo), Number(hi || lo)]);
+  if (out.length < 5) throw new Error('could not read ' + fn);
+  return (cp) => out.some(([lo, hi]) => cp >= lo && cp <= hi);
+}
+const spelled = (cp) => '\\u{' + cp.toString(16).toUpperCase().padStart(4, '0') + '}';
+const hides = ranges('hides'), takes = ranges('takesSelector');
+function visible(s) {
+  const all = [...s].map((c) => c.codePointAt(0));
+  return all.map((cp, i) => (hides(cp) && !(cp === 13 && all[i + 1] === 10) && !((cp === 0xfe0e || cp === 0xfe0f) && i > 0 && takes(all[i - 1])) ? spelled(cp) : String.fromCodePoint(cp))).join('');
+}
+
+await check('files/app.js: every character that hides or reorders text is shown as its code, the same ones as in what harness asks', async () => {
+  // (a picture's own words are its path as shown: any text can be put through it whole)
+  const p = await files({ '': folder(['a', 1]), a: { kind: 'image', mime: 'image/png', data: '', size: 1 } });
+  const shown = async (s) => { p.tree.a = { ...p.tree.a, path: s }; await p.open('a'); const got = p.el('image').alt; p.el('crumbs').children[0].querySelector('button').click(); await p.settle(); return got; };
+  const same = async (s, what) => { const got = await shown(s), want = visible(s); if (got !== want) { let i = 0; while (got[i] === want[i]) i++; throw new Error(what + ': at ' + i + ' expected ' + JSON.stringify(want.slice(i, i + 20)) + ', got ' + JSON.stringify(got.slice(i, i + 20))); } };
+  // each character there is, alone, then with an emoji's selector after it
+  let alone = '', emoji = '', words = '';
+  for (let cp = 0; cp <= 0x10ffff; cp++) if (cp < 0xd800 || cp > 0xdfff) { const c = String.fromCodePoint(cp); alone += 'x' + c; if (cp < 0x20000) { emoji += c + '\ufe0f'; words += c + '\ufe0e'; } }
+  await same(alone, 'alone');
+  await same(emoji, 'before U+FE0F');
+  await same(words, 'before U+FE0E');
+  // the cases of askshow.zig's own tests, as written there
+  const as = async (s, want) => { eq(visible(s), want, 'askshow.zig:'); eq(await shown(s), want, 'Files:'); };
+  for (const s of ['shell: echo hi\n\tand Krak\u00f3w\r\n', 'Krak\u00f3w \u6771\u4eac a\u00a0b \u00fc', 'love \u2764\ufe0f', '\u263a\ufe0e ok', 'sun \u2600\ufe0f, \u{1f44d}\ufe0f', 'text: \u00a9\ufe0e']) await as(s, s);
+  await as('to: eve\u202emoc.elpmaxe@nna', 'to: eve\\u{202E}moc.elpmaxe@nna');
+  await as('a\u200bb\rc\x1b[2Jd\u{e0041}', 'a\\u{200B}b\\u{000D}c\\u{001B}[2Jd\\u{E0041}');
+  for (const cp of [0x7f, 0x85, 0x9f, 0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180c, 0x180d, 0x180e, 0x180f, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x2800, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0x1d173, 0x1d17a, 0xe0000, 0xe0041, 0xe007f, 0xe0100, 0xe01ef]) await as('a' + String.fromCodePoint(cp) + 'b', 'a' + spelled(cp) + 'b');
+  for (const [s, want] of [['\ufe0fx', '\\u{FE0F}x'], ['a\ufe0f1\ufe0e', 'a\\u{FE0F}1\\u{FE0E}'], ['\u00e9\ufe0f', '\u00e9\\u{FE0F}'], ['\u2764\ufe0f\ufe0f', '\u2764\ufe0f\\u{FE0F}'], ['\u200b\ufe0f', '\\u{200B}\\u{FE0F}'], ['to: \ufe0feve', 'to: \\u{FE0F}eve'], ['\u2764\ufe00', '\u2764\\u{FE00}'], ['a\rb', 'a\\u{000D}b'], ['a\r\r\nb', 'a\\u{000D}\r\nb']]) await as(s, want);
+});
+
+await check('files/app.js: a code is an element of its own, in a row, the trail and the text; a path is asked for by its real name', async () => {
+  const evil = 'invoice\u202efdp.exe', dir = 'di\u200br';
+  const p = await files({
+    '': folder([dir], [evil, 9], ['plain.txt', 9], ['\u200b.iso', 4e9]),
+    [dir]: folder(['in.txt', 2]),
+    [evil]: { kind: 'file', size: 9, text: 'if admin\u202e then\u200b\ttab\r\nlove \u2764\ufe0f and typed \\u{202E}\nlone \r return\nlast\u00ad\u{e0041}\r\r\n' },
+    '\u200b.iso': { kind: 'big', size: 4e9 },
+  });
+  const codes = (e) => e.querySelectorAll('.spelled').map((c) => c.textContent + '=' + c.getAttribute('data-is').codePointAt(0).toString(16)).join(' ');
+  const names = p.rows().map((b) => b.children[0]);
+  eq(names.map((e) => e.textContent).join(' | '), 'di\\u{200B}r | invoice\\u{202E}fdp.exe | plain.txt | \\u{200B}.iso', 'the rows:');
+  eq(names.map(codes).join(' | '), '\\u{200B}=200b | \\u{202E}=202e |  | \\u{200B}=200b', 'their codes:');
+  await p.open(evil);
+  eq(p.fetched[p.fetched.length - 1], 'api/files?path=' + encodeURIComponent(evil), 'asked for:');
+  eq(p.last().textContent + ' ' + codes(p.last()), 'invoice\\u{202E}fdp.exe \\u{202E}=202e', 'the heading:');
+  const lines = p.el('text').children.map((row) => row.children[1]);
+  eq(lines.map((l) => l.textContent).join('\n'), 'if admin\\u{202E} then\\u{200B}\ttab\nlove \u2764\ufe0f and typed \\u{202E}\nlone \\u{000D} return\nlast\\u{00AD}\\u{E0041}\\u{000D}', 'the lines:');
+  // (the letters typed in line 2 are no code)
+  eq(lines.map(codes).join(' | '), '\\u{202E}=202e \\u{200B}=200b |  | \\u{000D}=d | \\u{00AD}=ad \\u{E0041}=e0041 \\u{000D}=d', 'their codes:');
+  p.el('crumbs').children[0].querySelector('button').click();
+  await p.settle();
+  await p.open(dir);
+  await p.open('in.txt');
+  eq(p.fetched[p.fetched.length - 1], 'api/files?path=' + encodeURIComponent(dir + '/in.txt'), 'in a folder with one:');
+  p.el('crumbs').children[1].querySelector('button').click();
+  await p.settle();
+  eq(p.fetched[p.fetched.length - 1], 'api/files?path=' + encodeURIComponent(dir), 'up the trail:');
+  p.el('crumbs').children[0].querySelector('button').click();
+  await p.settle();
+  await p.open('\u200b.iso');
+  eq(p.el('note').textContent + ' ' + codes(p.el('note')), 'In the workspace folder: \\u{200B}.iso \\u{200B}=200b', 'where it lies:');
 });
 
 // ---- the Log app: what the filter looks at, and what waits ----
@@ -800,6 +996,53 @@ await check('log/app.js: the filter looks at what a row says, a run\'s number fi
   eq(p.el('runsTitle').textContent, 'Runs (2)', 'the runs\' heading:');
   eq(p.runs().map((b) => b.children.map((c) => plain(c.textContent)).join(' | ')).join('; '), 'Compare the quotes | Run 19 · 20 Dec 19:34 · started by the trigger “mail” · in House search · Running; Private, 412 bytes | Run 1 · 20 Dec 19:34 · started by you · 2 steps · Answered', 'the runs:');
   eq(p.runs().map((b) => b.tabIndex).join(','), '0,-1', 'one stop for the Tab key:');
+  // as many runs as one read carries: there may be more
+  const many = await log({ runs: Array.from({ length: 100 }, (_, i) => ({ rid: 200 - i, time: '2026-12-20T19:34:01Z', label: 'r', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' })) });
+  eq(many.el('runsTitle').textContent, 'The newest 100 runs', 'the heading over a full list:');
+});
+
+await check('log/app.js: with a filter set, the lines that wait are counted by it; a run opens without it and "All lines" has it again', async () => {
+  const p = await log();
+  p.type('read_file');
+  eq(p.rows().length, 1, 'rows:');
+  p.st.lines.push(L(21, { kind: 'tool', rid: 1, run: 'chat', tool: 'shell' }));
+  await p.next();
+  eq(p.el('fresh').textContent, '1 new line, no match', 'one that the filter hides:');
+  p.st.lines.push(L(22, { kind: 'tool', rid: 1, run: 'chat', tool: 'shell' }));
+  await p.next();
+  eq(p.el('fresh').textContent, '2 new lines, none match', 'two:');
+  p.st.lines.push(L(23, { kind: 'tool', rid: 1, run: 'chat', tool: 'read_file' }));
+  await p.next();
+  eq(p.el('fresh').textContent, '1 new line', 'one of the three matches:');
+  // (a filter typed anew looks at everything written so far)
+  p.type('read_fil');
+  eq(p.el('fresh').hidden + ' ' + p.count(), 'true 2 of 10 lines', 'typed anew:');
+  p.runs()[1].click();
+  await p.settle();
+  eq(JSON.stringify(p.el('filter').value) + ' ' + p.count(), '"" 7 lines', 'a run opens with all of its lines:');
+  p.type('hello');
+  p.el('back').click();
+  eq(p.el('filter').value + ' ' + p.count(), 'read_fil 2 of 10 lines', 'all lines, as filtered before:');
+});
+
+await check('log/app.js: a run that ended says so in its row and in the bar over its lines, by itself', async () => {
+  const p = await log();
+  eq(p.el('going').hidden, true, 'no "Running" over all lines:');
+  const row = p.runs()[0];
+  row.click();
+  await p.settle();
+  eq(p.el('going').hidden, false, '"Running" over a run that runs:');
+  // (one that has an end is over, whatever else is said of it)
+  p.st.runs = [{ ...p.st.runs[0], end: 'answered', steps: 3 }, p.st.runs[1]];
+  p.st.lines.push(L(21, { kind: 'turn', rid: 19, run: 'task quotes', answer: 'Done.', steps: 3 }));
+  await p.next();
+  eq(p.runs()[0] === row, true, 'the same row:');
+  eq(plain(row.children[1].textContent), 'Run 19 · 20 Dec 19:34 · started by the trigger “mail” · in House search · 3 steps · Answered', 'which says:');
+  eq(p.el('going').hidden, true, 'no "Running" now:');
+  eq(p.rows().length + ' ' + p.el('fresh').textContent, '2 1 new line', 'its last line waits:');
+  p.runs()[1].click();
+  await p.settle();
+  eq(p.el('going').hidden, true, 'nor over one that ended before:');
 });
 
 await check('log/app.js: a line written after the page was drawn waits behind "N new lines"; an opened run follows its own', async () => {
@@ -847,7 +1090,7 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   await p.settle();
   p.runs()[2].click();
   await p.settle();
-  eq(p.el('lost').textContent, "Run 77 wasn't opened: no such run in the log.", 'a run that is not there:');
+  eq(p.el('lost').textContent, 'Not opened: no such run in the log.', 'a run that is not there:');
   eq(p.rows().length, 13, 'the lines stay:');
 });
 
@@ -875,27 +1118,90 @@ await check('log/app.js: the check says when it was made and what it found; harn
   await p.next();
   eq(p.el('lost').hidden, true, 'nothing said here while harness is gone:');
   eq(p.rows().length, 7, 'the lines stay:');
+  // a run asked for now is not opened; that line goes with the first good read too
+  p.runs()[1].click();
+  await p.settle();
+  eq(p.el('lost').textContent, "Not opened: harness isn't answering.", 'a run asked for with harness gone:');
   // back: the check's line is no longer true and goes
   p.st.down = false;
   await p.next();
-  eq(p.el('verified').textContent, '', 'gone when harness answers:');
+  eq(p.el('verified').textContent + '|' + p.el('verified').className, '|', 'gone when harness answers:');
+  eq(p.el('lost').hidden, true, 'and so is the other:');
   // an answer that says no: said here from the second in a row, and gone when harness answers
   p.st.error = 'OutOfMemory';
   await p.next();
   eq(p.el('lost').hidden, true, 'nothing after one:');
   await p.next();
-  eq(p.el('lost').textContent, "The lines couldn't be read: OutOfMemory. Trying again…", 'after two:');
+  eq(p.el('lost').textContent, "The lines didn't load: OutOfMemory. Trying again…", 'after two:');
   p.st.error = '';
   await p.next();
   eq(p.el('lost').hidden, true, 'gone when harness answers:');
   // a first read that is refused: said at once, in the runs' own line and the lines' own (nothing is there to lie over)
   const r = await log({ error: 'refused by the gate: deny app_read * log' });
-  eq(r.el('runsState').textContent + ' | ' + r.el('runsState').className, "The runs couldn't be read. Refused by the gate: deny app_read * log. Trying again… | state bad", 'the runs:');
-  eq(r.el('state').textContent + ' | ' + r.el('state').className, "The lines couldn't be read. Refused by the gate: deny app_read * log. Trying again… | state bad", 'the lines:');
+  eq(r.el('runsState').textContent + ' | ' + r.el('runsState').className, "The runs didn't load. Refused by the gate: deny app_read * log. Trying again… | state bad", 'the runs:');
+  eq(r.el('state').textContent + ' | ' + r.el('state').className, "The lines didn't load. Refused by the gate: deny app_read * log. Trying again… | state bad", 'the lines:');
   eq(r.el('lost').hidden, true, 'and not at the foot too:');
   r.st.error = '';
   await r.next();
   eq(r.count() + ' | ' + r.el('state').className + ' | ' + r.el('runsTitle').textContent, '7 lines | state | Runs (2)', 'both are read when harness answers:');
+});
+
+// ---- the style sheet: which rule wins ----
+
+// The rules outside "@media", in their order: { sel, decls }. One selector each.
+const rules = [];
+{
+  let css = STYLE.replace(/\/\*[^]*?\*\//g, ''), at;
+  while ((at = css.indexOf('@media')) >= 0) {
+    let i = css.indexOf('{', at) + 1;
+    for (let open = 1; open; i++) open += css[i] === '{' ? 1 : css[i] === '}' ? -1 : 0;
+    css = css.slice(0, at) + css.slice(i);
+  }
+  for (const [, sels, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const decls = body.split(';').map((d) => /^\s*([\w-]+)\s*:\s*([^]*?)\s*$/.exec(d)).filter(Boolean).map((d) => [d[1], d[2]]);
+    for (const sel of sels.split(',')) rules.push({ sel: sel.trim(), decls });
+  }
+}
+// The value the sheet gives an element for `prop`, or null. The element is told
+// as its path: "ul.list.lines > li.bad > div.what". (A selector with a state or
+// an attribute is no part of this; "font" sets the ligatures back to normal.)
+function won(path, prop) {
+  const el = path.split(' > ').map((x) => ({ tag: /^\w*/.exec(x)[0], id: (/#([\w-]+)/.exec(x) || [])[1], cls: [...x.matchAll(/\.([\w-]+)/g)].map((m) => m[1]) }));
+  const is = (e, one) => [...one.matchAll(/([#.]?)([\w-]+)/g)].every(([, k, name]) => (k === '#' ? e.id === name : k === '.' ? e.cls.includes(name) : e.tag === name));
+  const fits = (parts, i) => {
+    if (!is(el[i], parts[parts.length - 1])) return false;
+    if (parts.length === 1) return true;
+    const child = parts[parts.length - 2] === '>', up = parts.slice(0, child ? -2 : -1);
+    for (let j = i - 1; j >= 0; j--) { if (fits(up, j)) return true; if (child) break; }
+    return false;
+  };
+  let best = null;
+  rules.forEach(({ sel, decls }) => {
+    if (/[:[*]/.test(sel) || !fits(sel.split(/\s+/), el.length - 1)) return;
+    const weight = (sel.match(/#/g) || []).length * 10000 + (sel.match(/\./g) || []).length * 100 + (sel.match(/(^|[\s>])\w/g) || []).length;
+    for (const [k, v] of decls) {
+      const value = k === prop ? v : prop === 'font-variant-ligatures' && k === 'font' ? 'normal' : null;
+      if (value !== null && (!best || weight >= best.weight)) best = { weight, value, sel };
+    }
+  });
+  return best;
+}
+
+await check("common/style.css: what failed is in its own colour wherever it is said, whatever an id's rule or a later one gives there", () => {
+  for (const e of ['p#state.state.bad', 'p#runsState.state.bad', 'p#missing.state.bad', 'p#lost.lost', 'p.tools > span#verified.bad', 'div.count > p#state.state.bad', 'ul#runs.list.runs > li > button.open > span.meta > span.bad', 'ul#lines.list.lines > li.bad > div.what', 'ul#lines.list.lines > li.bad > div.what.clamp', 'div#text.text > div.line > span > span.spelled', 'span.part > span.here > span.spelled', 'span.part > button.link > span.spelled', 'ul#entries.list.files > li > button.open > span.name > span.spelled', 'p#note.note > code > span.spelled']) {
+    const got = won(e, 'color');
+    eq(got && got.value, 'var(--bad)', e + ', by ' + (got && got.sel) + ':');
+  }
+  // and what did not fail is not
+  for (const e of ['p#state.state', 'p.tools > span#verified', 'ul#lines.list.lines > li > div.what', 'ul#lines.list.lines > li.bad > div.meta']) { const got = won(e, 'color'); if (got && got.value === 'var(--bad)') throw new Error(e + ' is in the colour of what failed, by ' + got.sel); }
+});
+
+await check('common/style.css: no ligatures in code, a file or a log line, whatever a "font" says after it', () => {
+  for (const e of ['pre.body', 'pre.body.clamp', 'pre.draft', 'pre.draft.clamp', 'p#note.note > code', 'div#text.text', 'ul#lines.list.lines > li > div.what', 'ul#lines.list.lines > li > div.what.clamp']) {
+    const got = won(e, 'font-variant-ligatures');
+    eq(got && got.value, 'none', e + ', by ' + (got && got.sel) + ':');
+  }
+  for (const e of ['div#text.text > div.line', 'div#text.text > div.line > span', 'p#note.note > code > span.spelled']) { const got = won(e, 'font-variant-ligatures'); if (got) throw new Error(e + ' no longer has its parent\'s, by ' + got.sel); }
 });
 
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');

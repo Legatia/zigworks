@@ -240,6 +240,26 @@ pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
 /// presentation selector (U+FE0E, U+FE0F) right after an emoji or symbol
 /// that takes one stays ("❤️"). The same text when there is none.
 pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
+    return spell(a, text, "", "", false);
+}
+
+/// `visible` for text people write to each other (a draft, a question, a
+/// notice), where some of these characters are part of the writing: a
+/// joiner between two emoji ("👩‍💻") or between two letters of a script
+/// that is written with them (Arabic's, India's), and a keycap's selector
+/// ("1️⃣") stay. Everything else is written as its code.
+pub fn visibleProse(a: Allocator, text: []const u8) ![]const u8 {
+    return spell(a, text, "", "", true);
+}
+
+/// `visible`, with `open` before and `close` after each code it writes. A
+/// control character in either is none of the text's own: those are all
+/// written as codes.
+pub fn visibleBetween(a: Allocator, text: []const u8, open: []const u8, close: []const u8) ![]const u8 {
+    return spell(a, text, open, close, false);
+}
+
+fn spell(a: Allocator, text: []const u8, open: []const u8, close: []const u8, prose: bool) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     var from: usize = 0;
@@ -249,7 +269,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
     while (i < text.len) {
         const n = std.unicode.utf8ByteSequenceLength(text[i]) catch {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
+            try out.print(a, "{s}\\x{{{X:0>2}}}{s}", .{ open, text[i], close });
             i += 1;
             from = i;
             prev = null;
@@ -257,7 +277,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
         };
         if (i + n > text.len) {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
+            try out.print(a, "{s}\\x{{{X:0>2}}}{s}", .{ open, text[i], close });
             i += 1;
             from = i;
             prev = null;
@@ -265,7 +285,7 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
         }
         const cp = std.unicode.utf8Decode(text[i .. i + n]) catch {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\x{{{X:0>2}}}", .{text[i]});
+            try out.print(a, "{s}\\x{{{X:0>2}}}{s}", .{ open, text[i], close });
             i += 1;
             from = i;
             prev = null;
@@ -275,9 +295,9 @@ pub fn visible(a: Allocator, text: []const u8) ![]const u8 {
         const crlf = cp == '\r' and i + 1 < text.len and text[i + 1] == '\n';
         // an emoji's or symbol's presentation selector is part of it
         const presents = (cp == 0xfe0e or cp == 0xfe0f) and if (prev) |p| takesSelector(p) else false;
-        if (hides(cp) and !crlf and !presents) {
+        if (hides(cp) and !crlf and !presents and !(prose and written(prev, cp, after(text[i + n ..])))) {
             try out.appendSlice(a, text[from..i]);
-            try out.print(a, "\\u{{{X:0>4}}}", .{cp});
+            try out.print(a, "{s}\\u{{{X:0>4}}}{s}", .{ open, cp, close });
             from = i + n;
         }
         prev = cp;
@@ -296,6 +316,38 @@ fn takesSelector(cp: u21) bool {
         0x00a9, 0x00ae, 0x203c, 0x2049, 0x2122, 0x2139, 0x2194...0x21aa, 0x231a...0x23ff, 0x24c2 => true,
         0x25aa...0x27bf, 0x2934, 0x2935, 0x2b05...0x2b55, 0x3030, 0x303d, 0x3297, 0x3299 => true,
         0x1f000...0x1faff => true,
+        else => false,
+    };
+}
+
+/// The first character of `text`; null: none, or no UTF-8.
+fn after(text: []const u8) ?u21 {
+    if (text.len == 0) return null;
+    const n = std.unicode.utf8ByteSequenceLength(text[0]) catch return null;
+    if (n > text.len) return null;
+    return std.unicode.utf8Decode(text[0..n]) catch null;
+}
+
+/// Whether `cp`, between `before` and `next`, is part of ordinary writing.
+fn written(before: ?u21, cp: u21, next: ?u21) bool {
+    const p = before orelse return false;
+    const x = next orelse return false;
+    return switch (cp) {
+        0x200d => ((takesSelector(p) or p == 0xfe0f) and takesSelector(x)) or (joins(p) and joins(x)),
+        0x200c => joins(p) and joins(x),
+        0xfe0f => switch (p) {
+            '0'...'9', '#', '*' => x == 0x20e3,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+/// A visible character of a script written with joiners: Arabic, Syriac
+/// and their supplements, and India's scripts to Sinhala.
+fn joins(cp: u21) bool {
+    return switch (cp) {
+        0x0620...0x06ff, 0x0710...0x077f, 0x08a0...0x08ff, 0x0900...0x0dff => !hides(cp),
         else => false,
     };
 }
@@ -477,4 +529,26 @@ test "owner_words_go_to_the_agent_as_its_instruction" {
     defer arena.deinit();
     const said = try ownerWords(arena.allocator(), "use staging", 41);
     try t.expect(std.mem.startsWith(u8, said, "denied by the owner (item 41). The owner did not allow this call and said: use staging\n"));
+}
+
+test "writing_keeps_its_joiners_and_nothing_else_that_hides" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const eq = std.testing.expectEqualStrings;
+    for ([_][]const u8{
+        "\u{1F469}\u{200D}\u{1F4BB} and \u{1F937}\u{1F3FD}\u{200D}\u{2642}\u{FE0F}", // emoji
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}", // Persian
+        "\u{0915}\u{094D}\u{200D}\u{0937}", // Hindi
+        "1\u{FE0F}\u{20E3} first",
+    }) |same| {
+        try eq(same, try visibleProse(a, same));
+        // what is asked about a call shows them all the same
+        try std.testing.expect(std.mem.indexOf(u8, try visible(a, same), "\\u{") != null);
+    }
+    try eq("a\\u{200D}b \\u{200C}", try visibleProse(a, "a\u{200D}b \u{200C}"));
+    try eq("1\\u{FE0F}2", try visibleProse(a, "1\u{FE0F}2"));
+    // a second joiner after the first is none of the writing's
+    try eq("\u{0645}\\u{200C}\\u{200C}\u{062E}", try visibleProse(a, "\u{0645}\u{200C}\u{200C}\u{062E}"));
+    try eq("pay \\u{202E}001\\u{202C} \\x{FF}\u{1F469}\\u{200D}", try visibleProse(a, "pay \u{202E}001\u{202C} \xff\u{1F469}\u{200D}"));
 }
