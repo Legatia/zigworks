@@ -14,6 +14,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const apps = @import("apps.zig");
 const log_mod = @import("log.zig");
 const deskwin = @import("deskwin.zig");
@@ -437,7 +438,7 @@ pub const Server = struct {
         sk.init(s.io, conn, &rbuf, &wbuf, idle_ms);
         // a stop ends a connection's wait for its next request at once
         sk.stop = &s.stopping;
-        var http_server = std.http.Server.init(&sk.reader, &sk.writer);
+        var http_server = httpguard.Server.init(&sk.reader, &sk.writer);
         while (!s.stopping.load(.acquire)) {
             var req = http_server.receiveHead() catch return;
             var arena_state = std.heap.ArenaAllocator.init(s.gpa);
@@ -489,33 +490,18 @@ pub const Server = struct {
         if (desk_api and (method == .POST or method == .PUT)) {
             const signed_in = if (deskwin.cookieOf(cookie, deskwin.cookie_name)) |tok| s.sessions.valid(s.io, tok) else false;
             if (!signed_in) {
-                if (req.head.expect != null) {
-                    req.head.expect = null;
-                } else if (req.head.content_length) |n| if (n > 0 and n <= max_desk_body + (1 << 20)) {
-                    // already on its way: read off (closed with it unread,
-                    // Windows resets the connection and the answer is lost)
-                    var drain_buf: [8192]u8 = undefined;
-                    _ = req.readerExpectNone(&drain_buf).discardRemaining() catch {};
-                };
+                httpguard.drain(req, max_desk_body + (1 << 20));
                 return s.respond(req, .unauthorized, "{\"error\":\"signed out\"}", "application/json", own_origin, .plain, null);
             }
         }
         if (method == .POST or method == .PUT) {
             const too_big = if (limit == max_body) "A call carries at most 1 MiB." else "A call carries at most 10 MB.";
             if (req.head.content_length) |n| if (n > limit) {
-                // read off first (up to 4 MiB): closed with its body unread,
-                // Windows resets the connection and the answer is lost
-                if (n <= @max(4 << 20, limit + (1 << 20))) {
-                    var drain_buf: [8192]u8 = undefined;
-                    if (req.readerExpectContinue(&drain_buf)) |r| {
-                        _ = r.discardRemaining() catch {};
-                    } else |_| {}
-                }
+                httpguard.drain(req, @max(4 << 20, limit + (1 << 20)));
                 return s.plain(req, .payload_too_large, too_big, own_origin, null);
             };
             var body_buf: [8192]u8 = undefined;
-            const r = req.readerExpectContinue(&body_buf) catch return false;
-            body = r.allocRemaining(a, .limited(limit)) catch |e| switch (e) {
+            body = httpguard.readAll(req, a, &body_buf, limit) catch |e| switch (e) {
                 error.StreamTooLong => return s.plain(req, .payload_too_large, too_big, own_origin, null),
                 else => return false,
             };
@@ -2343,6 +2329,77 @@ test "a_signed_out_desk_call_is_refused_before_its_body_is_read" {
     @memset(two, 'x');
     try t.expectEqual(401, (try sendBig(a, f.s.port, "POST", "/desk/api/upload?avatar=mine&part=still&consent=yes", f.host, two)).status);
     try t.expectEqual(0, fh.desk_calls);
+}
+
+/// Sends `bytes` on a connection of its own, ends the sending side, and
+/// returns whatever comes back until the server closes it.
+fn sendRaw(a: std.mem.Allocator, port: u16, bytes: []const u8) ![]const u8 {
+    const h = try sock.connect(t.io, "127.0.0.1", port, 2000);
+    var rbuf: [16 * 1024]u8 = undefined;
+    var wbuf: [4096]u8 = undefined;
+    var sk: sock.Socket = undefined;
+    sk.init(t.io, h, &rbuf, &wbuf, 5000);
+    defer sk.close();
+    sk.writer.writeAll(bytes) catch {};
+    sk.writer.flush() catch {};
+    sock.shutdownSend(h);
+    // (closed with something of it unread: the answer may be lost)
+    return sk.reader.allocRemaining(a, .limited(4 << 20)) catch "";
+}
+
+test "a_request_that_makes_no_sense_ends_only_its_connection" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const inbox = try std.fmt.allocPrint(a, "/s/{s}/api/inbox", .{&f.s.shell_token});
+    const nobody = "/s/0000000000000000000000/api/inbox";
+    for ([_][]const u8{ "", e.cookie }) |cookie| {
+        const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, cookie });
+        for ([_][]const u8{ "/desk", "/desk/api/send", "/enter", "/alive", "/", inbox, nobody }) |path| {
+            // a HEAD that says it has a body, on a connection that is kept
+            for ([_][]const u8{ "Content-Length: 0\r\n\r\n", "Content-Length: 9\r\n\r\n", "Content-Length: 9\r\n\r\n123456789", "Transfer-Encoding: chunked\r\n\r\n" }) |rest|
+                _ = try sendRaw(a, f.s.port, try std.fmt.allocPrint(a, "HEAD {s} HTTP/1.1\r\n{s}{s}", .{ path, with, rest }));
+            for ([_][]const u8{ "POST", "PUT", "GET", "DELETE" }) |method| {
+                for ([_][]const u8{
+                    // chunks as long as a number can say, and no chunk at all
+                    "Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx",
+                    "Transfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nx",
+                    "Transfer-Encoding: chunked\r\n\r\n\r\n",
+                    // a body cut off
+                    "Content-Length: 100\r\n\r\n{}",
+                    "Transfer-Encoding: chunked\r\n\r\n64\r\n{}",
+                    // a head that ends in bare line feeds
+                    "A: b\n\n",
+                }) |rest|
+                    _ = try sendRaw(a, f.s.port, try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\n{s}{s}", .{ method, path, with, rest }));
+            }
+        }
+        // each ended its own connection at most: harness still answers
+        try t.expectEqual(200, (try get(a, f.s.port, "/alive", f.host)).status);
+    }
+    try t.expectEqual(200, (try get(a, f.s.port, "/desk", try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie }))).status);
+}
+
+test "a_body_left_unread_is_not_taken_for_a_request" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const inner = try std.fmt.allocPrint(a, "GET /alive HTTP/1.1\r\n{s}\r\n", .{f.host});
+    for ([_][]const u8{ "HEAD", "GET" }) |method| {
+        const all = try sendRaw(a, f.s.port, try std.fmt.allocPrint(a, "{s} /desk HTTP/1.1\r\n{s}{s}Content-Length: {d}\r\n\r\n{s}", .{ method, f.host, e.cookie, inner.len, inner }));
+        try t.expect(std.mem.count(u8, all, "HTTP/1.1 ") <= 1);
+    }
+    // two requests on one connection, the first with a body, are both answered
+    const both = try sendRaw(a, f.s.port, try std.fmt.allocPrint(a, "POST /desk/api/send HTTP/1.1\r\n{0s}{1s}Transfer-Encoding: chunked\r\n\r\n2\r\n{{}}\r\n0\r\n\r\n{2s}", .{ f.host, e.cookie, inner }));
+    try t.expectEqual(2, std.mem.count(u8, both, "HTTP/1.1 200"));
 }
 
 /// `send` for bodies larger than the socket's buffers.

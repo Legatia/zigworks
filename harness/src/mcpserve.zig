@@ -9,6 +9,7 @@
 const std = @import("std");
 const Io = std.Io;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const log_mod = @import("log.zig");
 const config = @import("config.zig");
 const mcp_http = @import("mcp_http.zig");
@@ -354,7 +355,7 @@ pub const Server = struct {
         var wbuf: [16 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(s.io, conn, &rbuf, &wbuf, s.head_ms);
-        var http_server = std.http.Server.init(&sk.reader, &sk.writer);
+        var http_server = httpguard.Server.init(&sk.reader, &sk.writer);
         var first = true;
         while (!s.stopping.load(.acquire)) {
             // a head within its time; a kept connection waits a while first
@@ -400,12 +401,10 @@ pub const Server = struct {
         if (req.head.method != .POST) return s.refuse(req, .method, .method_not_allowed, "MCP here is POST /mcp: one message a request, answered as JSON");
         if (req.head.content_length) |n| if (n > s.max_body) return s.refuse(req, .size, .payload_too_large, "the message is over the proxy's limit");
         var body_buf: [8192]u8 = undefined;
-        const r = req.readerExpectContinue(&body_buf) catch return false;
-        const body = r.allocRemaining(a, .limited(s.max_body)) catch |e| switch (e) {
+        const body = httpguard.readAll(req, a, &body_buf, s.max_body) catch |e| switch (e) {
             error.StreamTooLong => {
                 // a body with no length (chunked): the rest is read off
-                // through the reader already open, a second one can't be
-                _ = r.discardShort(4 << 20) catch {};
+                httpguard.drainRest(req, 4 << 20);
                 return s.turnAway(req, .size, .payload_too_large, "the message is over the proxy's limit");
             },
             else => return false,
@@ -524,27 +523,21 @@ pub const Server = struct {
     /// One line a minute for each kind of refusal, without what came in.
     fn noteRefusal(s: *Server, why: Refusal, status: std.http.Status) void {
         const now = Io.Clock.awake.now(s.io).toMilliseconds();
-        const i = @intFromEnum(why);
+        const i = @backingInt(why);
         {
             s.mutex.lockUncancelable(s.io);
             defer s.mutex.unlock(s.io);
             if (now - s.last_refusal_ms[i] < 60 * 1000) return;
             s.last_refusal_ms[i] = @intCast(now);
         }
-        if (s.log) |l| l.write(.config, false, .{ .event = "proxy refused", .why = @tagName(why), .status = @intFromEnum(status) }) catch {};
+        if (s.log) |l| l.write(.config, false, .{ .event = "proxy refused", .why = @tagName(why), .status = @backingInt(status) }) catch {};
     }
 
     /// A request turned away at the door; the connection ends with it.
     fn refuse(s: *Server, req: *std.http.Server.Request, why: Refusal, status: std.http.Status, comptime message_text: []const u8) !bool {
         // what it sent is read off first, unkept (up to 4 MiB, within the
-        // head's time): closed with its body unread, the connection is
-        // reset and the answer lost
-        if (req.head.expect == null and (req.head.content_length orelse 0) <= 4 << 20) {
-            var drain_buf: [8192]u8 = undefined;
-            if (req.readerExpectContinue(&drain_buf)) |r| {
-                _ = r.discardRemaining() catch {};
-            } else |_| {}
-        }
+        // head's time)
+        httpguard.drain(req, 4 << 20);
         return s.turnAway(req, why, status, message_text);
     }
 
@@ -1147,6 +1140,38 @@ test "a_chunked_body_over_the_limit_is_refused" {
     try t.expectEqual([2]u32{ 0, 0 }, f.rec.counts());
     // and the proxy still answers
     try t.expectEqual(200, (try f.rpc(tok_a, call_body)).status);
+}
+
+test "a_request_that_makes_no_sense_ends_only_its_connection" {
+    var f: Fix = undefined;
+    try f.init(plain);
+    defer f.deinit();
+    const a = f.arena.allocator();
+    for ([_][]const u8{ "", "Authorization: Bearer " ++ tok_a ++ "\r\n" }) |auth| {
+        for ([_][]const u8{
+            "HEAD /mcp HTTP/1.1\r\n{s}Content-Length: 0\r\n\r\n",
+            "HEAD /mcp HTTP/1.1\r\n{s}Content-Length: 9\r\n\r\n",
+            "POST /mcp HTTP/1.1\r\n{s}Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx",
+            "POST /mcp HTTP/1.1\r\n{s}Transfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nx",
+            "GET /mcp HTTP/1.1\r\n{s}Transfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nx",
+            "POST /mcp HTTP/1.1\r\n{s}Content-Length: 100\r\n\r\n",
+            "POST /mcp HTTP/1.1\r\n{s}A: b\n\n",
+        }) |form| {
+            const h = try sock.connect(t.io, "127.0.0.1", f.s.port, 2000);
+            var rbuf: [4096]u8 = undefined;
+            var wbuf: [4096]u8 = undefined;
+            var sk: sock.Socket = undefined;
+            sk.init(t.io, h, &rbuf, &wbuf, 5000);
+            defer sk.close();
+            sk.writer.writeAll(try std.mem.replaceOwned(u8, a, form, "{s}", auth)) catch {};
+            sk.writer.flush() catch {};
+            sock.shutdownSend(h);
+            _ = sk.reader.allocRemaining(a, .limited(1 << 20)) catch {};
+        }
+        try t.expectEqual(200, (try f.rpc(tok_a, list_body)).status);
+    }
+    // the two lists asked for above, and nothing else
+    try t.expectEqual([2]u32{ 2, 0 }, f.rec.counts());
 }
 
 test "a_fifth_call_of_one_client_is_answered_at_once" {

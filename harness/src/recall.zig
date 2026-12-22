@@ -1101,6 +1101,7 @@ pub fn render(a: std.mem.Allocator, s: *memory.Store, max_bytes: usize) ![]const
 
 const t = std.testing;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const day: i64 = 86400;
 const now: i64 = 1796083200; // 2026-12-01
 
@@ -1489,15 +1490,14 @@ pub const Stand = struct {
         var wbuf: [16 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(s.io, conn, &rbuf, &wbuf, 5000);
-        var hs = std.http.Server.init(&sk.reader, &sk.writer);
+        var hs = httpguard.Server.init(&sk.reader, &sk.writer);
         while (true) {
             var req = hs.receiveHead() catch return;
             var arena: std.heap.ArenaAllocator = .init(t.allocator);
             defer arena.deinit();
             const a = arena.allocator();
             var body_buf: [8192]u8 = undefined;
-            const r = req.readerExpectContinue(&body_buf) catch return;
-            const body = r.allocRemaining(a, .limited(16 << 20)) catch return;
+            const body = httpguard.readAll(&req, a, &body_buf, 16 << 20) catch return;
             _ = s.calls.fetchAdd(1, .acq_rel);
             while (s.hang.load(.acquire) and !s.stopping.load(.acquire)) s.io.sleep(.fromMilliseconds(5), .awake) catch {};
             if (s.fail.load(.acquire)) {

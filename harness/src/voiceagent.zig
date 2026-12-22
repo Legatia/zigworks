@@ -10,6 +10,7 @@
 const std = @import("std");
 const Io = std.Io;
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const log_mod = @import("log.zig");
 const speech = @import("speech.zig");
 
@@ -187,7 +188,7 @@ pub const Server = struct {
         var wbuf: [16 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(s.io, conn, &rbuf, &wbuf, s.head_ms);
-        var http_server = std.http.Server.init(&sk.reader, &sk.writer);
+        var http_server = httpguard.Server.init(&sk.reader, &sk.writer);
         var first = true;
         while (!s.stopping.load(.acquire)) {
             // a head within its time; a kept connection waits a while first
@@ -216,19 +217,11 @@ pub const Server = struct {
         if (!s.authorized(req)) return s.refuse(req, .token, .unauthorized, "invalid_api_key", "the API key is not the one stored as harness's [voice_agent] token");
         if (models) return s.respond(req, .ok, models_json, "application/json");
         if (req.head.content_length) |n| if (n > s.max_body) {
-            // read off first (up to 4 MiB): closed with its body unread,
-            // Windows resets the connection and the answer is lost
-            if (n <= 4 << 20) {
-                var drain_buf: [8192]u8 = undefined;
-                if (req.readerExpectContinue(&drain_buf)) |r| {
-                    _ = r.discardRemaining() catch {};
-                } else |_| {}
-            }
+            httpguard.drain(req, 4 << 20);
             return s.refuse(req, .size, .payload_too_large, "request_too_large", "the request is over 256 KB: switch off Home Assistant's AI tools for this agent");
         };
         var body_buf: [8192]u8 = undefined;
-        const r = req.readerExpectContinue(&body_buf) catch return false;
-        const body = r.allocRemaining(a, .limited(s.max_body)) catch |e| switch (e) {
+        const body = httpguard.readAll(req, a, &body_buf, s.max_body) catch |e| switch (e) {
             error.StreamTooLong => return s.refuse(req, .size, .payload_too_large, "request_too_large", "the request is over 256 KB: switch off Home Assistant's AI tools for this agent"),
             else => return false,
         };

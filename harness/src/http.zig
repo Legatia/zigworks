@@ -3,6 +3,7 @@
 //! on everything, https, and one kept-open connection per client.
 const std = @import("std");
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const Io = std.Io;
 const tls = std.crypto.tls;
 
@@ -327,6 +328,7 @@ pub const Client = struct {
                 error.ReadFailed => return c.failure(conn, error.ConnectionClosed),
                 error.HttpHeadersOversize => return error.BadResponse,
             };
+            if (!httpguard.wholeHead(head_bytes)) return error.BadResponse;
             head = std.http.Client.Response.Head.parse(head_bytes) catch |e| {
                 c.detail = e;
                 return error.BadResponse;
@@ -374,9 +376,9 @@ pub const Client = struct {
         const buf = try c.gpa.alloc(u8, body_buf_len);
         resp.body_buf = buf;
         resp.body = if (no_body or head.status == .no_content or head.status == .not_modified)
-            conn.reader.bodyReader(buf, .none, 0)
+            httpguard.bodyReader(&conn.reader, buf, .none, 0)
         else
-            conn.reader.bodyReader(buf, head.transfer_encoding, head.content_length);
+            httpguard.bodyReader(&conn.reader, buf, head.transfer_encoding, head.content_length);
         if (head.transfer_encoding == .none) resp.content_length = head.content_length;
         return resp;
     }
@@ -517,4 +519,79 @@ test "addresses_that_are_not_servers_are_refused" {
     try testing.expectError(error.BadUrl, Target.parse("http://host:notaport"));
     try testing.expectError(error.BadUrl, Target.parse("http://user@host:80"));
     try testing.expectError(error.BadUrl, Target.parse("http://host/path?x=1"));
+}
+
+/// A server that answers each connection with the next of `answers`, as
+/// it is, and closes it.
+const Raw = struct {
+    l: sock.Listener,
+    answers: []const []const u8,
+    thread: std.Thread = undefined,
+
+    fn start(r: *Raw, answers: []const []const u8) !void {
+        r.* = .{ .l = try sock.Listener.openExclusive(0), .answers = answers };
+        r.thread = try std.Thread.spawn(.{}, run, .{r});
+    }
+
+    fn run(r: *Raw) void {
+        for (r.answers) |answer| {
+            const h = (r.l.acceptWithin(testing.io, 10_000, null) catch return) orelse return;
+            defer sock.closeHandle(h);
+            var rbuf: [4096]u8 = undefined;
+            var wbuf: [256]u8 = undefined;
+            var sk: sock.Socket = undefined;
+            sk.init(testing.io, h, &rbuf, &wbuf, 5000);
+            while (std.mem.indexOf(u8, sk.reader.buffered(), "\r\n\r\n") == null) sk.reader.fillMore() catch break;
+            sk.writer.writeAll(answer) catch continue;
+            sk.writer.flush() catch continue;
+        }
+    }
+
+    fn stop(r: *Raw) void {
+        r.thread.join();
+        r.l.close();
+    }
+};
+
+test "an_answer_that_makes_no_sense_is_an_error" {
+    const chunked = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const answers = [_][]const u8{
+        // chunks as long as a number goes, and longer
+        chunked ++ "fffffffffffffffe\r\nabc\r\n0\r\n\r\n",
+        chunked ++ "ffffffffffffffff\r\nabc\r\n0\r\n\r\n",
+        chunked ++ "10000000000000000\r\nabc\r\n0\r\n\r\n",
+        chunked ++ "3\r\nabcX\r\n0\r\n\r\n",
+        chunked ++ "3\r\nabc\r\n",
+        // heads that end in bare line feeds, or (the library's reading of
+        // one, at this place in it) before their end
+        "HTTP/1.1 200 OK\r\nA: b\n\n",
+        "HTTP/1.1 200 OK\n\n",
+        "HTTP/1.1 200 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
+        "\x00\r\n\r\n",
+    };
+    var srv: Raw = undefined;
+    try srv.start(&(answers ++ [_][]const u8{
+        chunked ++ "3;a=b\r\nabc\r\n2\r\nde\r\n0\r\nX: y\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\nabc",
+    }));
+    defer srv.stop();
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}", .{srv.l.port});
+    for (answers, 0..) |_, i| {
+        errdefer std.debug.print("answer {d}\n", .{i});
+        var c = Client.init(testing.allocator, testing.io, try Target.parse(url));
+        defer c.deinit();
+        if (fetch(&c, testing.allocator, .{ .path = "/" })) |got| {
+            testing.allocator.free(got.body);
+            return error.TakenForAnAnswer;
+        } else |_| {}
+    }
+    // one in chunks is read whole, and of one shorter than it says, what came
+    for ([_][]const u8{ "abcde", "abc" }) |want| {
+        var c = Client.init(testing.allocator, testing.io, try Target.parse(url));
+        defer c.deinit();
+        const got = try fetch(&c, testing.allocator, .{ .path = "/" });
+        defer testing.allocator.free(got.body);
+        try testing.expectEqualStrings(want, got.body);
+    }
 }
