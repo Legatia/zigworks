@@ -164,9 +164,11 @@
       if (b.urgent) urgent += 1;
     });
     var cls = "needs" + (urgent ? " some urgent" : n ? " some" : "");
+    var same = toggle.className === cls && count.textContent === (n ? String(n) : "");
     if (toggle.className !== cls) toggle.className = cls;
     setHidden(urgentWord, !urgent);
     setText(count, n ? String(n) : "");
+    if (live && !same) fitLive();
     var said = "Needs you: " + (n ? (n === 1 ? "1 open item" : n + " open items") + (urgent ? ", " + urgent + " urgent" : "") : "no open items");
     setAttr(toggle, "aria-label", (urgent ? "Urgent " : "") + said);
     return said;
@@ -220,17 +222,25 @@
     return e.getBoundingClientRect().top;
   }
 
-  // where the mouse is (a finger leaves no pointer behind)
+  // where the mouse or the pen is (a finger leaves no pointer behind)
   var pointerAt = null;
   function track(e) {
-    pointerAt = e.pointerType === "mouse" ? [e.clientX, e.clientY] : null;
+    pointerAt = e.pointerType === "mouse" || e.pointerType === "pen" ? [e.clientX, e.clientY] : null;
+    if (pointerAt) leave();
   }
   document.addEventListener("pointermove", track, true);
   document.addEventListener("pointerover", track, true);
   if (document.documentElement) {
     document.documentElement.addEventListener("pointerleave", function () {
+      if (!pointerAt) return;
       pointerAt = null;
+      leave();
     });
+  }
+
+  // what is under the pointer
+  function under() {
+    return pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
   }
 
   // the controls of the list that keep their place through a change it
@@ -239,7 +249,7 @@
     var out = [];
     var a = document.activeElement;
     if (a && list.contains(a)) out.push(a);
-    var hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
+    var hit = under();
     var on = hit && hit.closest("button, input");
     if (on && on !== a && list.contains(on)) out.push(on);
     return out;
@@ -495,6 +505,22 @@
     b.note.append(mark(el("span"), text), dismiss(b));
   }
 
+  // The item that closed while the pointer was on its answers: its box
+  // stays as in keep, so nothing else comes under the pointer, and goes
+  // when the pointer has left it (the focus in it by then: on "Dismiss").
+  // What takes its place is held for the full half second (drop).
+  var rested = null;
+  function leave() {
+    var b = rested;
+    if (!b || b.box.contains(under())) return;
+    rested = null;
+    if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;
+    b.focus = false;
+    steady(function () {
+      drop(b);
+    });
+  }
+
   // The item turned out closed when it was answered here (answered
   // elsewhere, or no longer there): its box stays until it is put away.
   // Where its answers were, and as tall as they were, what harness said;
@@ -535,6 +561,7 @@
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
     b.busy = true;
+    b.unsure = false;
     b.pressed = pressed;
     say(b, "", false);
     offs(b);
@@ -571,14 +598,22 @@
       .catch(function (e) {
         clearTimeout(slow);
         b.busy = false;
+        b.unsure = !(e && e.said);
         // harness answered, with an error: its own sentence, as the desk says it
         say(b, e && e.said ? "Not answered: " + e.said + (/[.!?…]$/.test(e.said) ? "" : ".") : UNREACHED, true);
         offs(b);
       });
   }
 
+  // An item's box is found by its number and the time it was made: a number
+  // may come again for something else (harness started on an empty folder),
+  // and that is a new item, not the one that was here.
+  function keyOf(it) {
+    return "i" + it.id + (it.created ? " " + it.created : "");
+  }
+
   function make(it) {
-    var b = { id: it.id, key: "i" + it.id, busy: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { id: it.id, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -689,9 +724,10 @@
 
   // The list brought in line with harness's: an item that is as it was
   // keeps its box untouched, a new one gets a box at its place, one that
-  // is gone loses its box (not one that is typed in, or has the focus:
-  // keep). An item that changed gets a new box in the same place, with what
-  // was typed, opened and focused in the old one. (Run in steady: see load.)
+  // is gone loses its box (not one that is typed in, or has the focus or
+  // the pointer: keep, leave). An item that changed gets a new box in the
+  // same place, with what was typed, opened and focused in the old one.
+  // (Run in steady: see load.)
   function sync(items) {
     var seen = {};
     var made = false;
@@ -701,7 +737,7 @@
       return (y.urgent ? 1 : 0) - (x.urgent ? 1 : 0) || x.id - y.id;
     });
     items.forEach(function (it) {
-      var key = "i" + it.id;
+      var key = keyOf(it);
       var sig = JSON.stringify([it, where(it)]);
       var old = boxes[key];
       seen[key] = true;
@@ -727,6 +763,7 @@
       });
       put(b, old.note.textContent, old.note.className !== "note");
       b.awayAt = old.awayAt;
+      b.unsure = old.unsure;
       offs(b);
       old.box.replaceWith(b.box);
       if (!inBox) return;
@@ -742,7 +779,10 @@
     });
     every(function (b) {
       if (seen[b.key] || b.busy || b.hold || b.gone) return;
-      if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(b, Date.now() >= b.expires ? "Expired." : "Answered elsewhere.", false);
+      var held = typed(b) || b.kept || b.box.contains(document.activeElement);
+      if (!held && b.row.contains(under())) rested = b;
+      // (no reply came to the owner's own answer: it may be the one that closed it)
+      if (held || rested === b) return keep(b, b.unsure ? "It is closed." : Date.now() >= b.expires ? "Expired." : "Answered elsewhere.", false);
       b.focus = false;
       drop(b);
     });
@@ -767,7 +807,7 @@
       if (!why || !header) return;
       lost = el("p", "lost");
       lost.setAttribute("role", "status");
-      header.insertBefore(lost, toggle);
+      header.insertBefore(lost, live || toggle);
     }
     if (why && !/[.!?…]$/.test(why)) why += ".";
     var line = why ? (final ? why : why + " Trying again…") : "";
@@ -791,6 +831,67 @@
     bar.classList.toggle("off", away() && !lost.classList.contains("in"));
   }
 
+  // A live session (harness clicks and types in an app of a desktop): said
+  // before "Needs you" in the small window's words, "Live session: Safari
+  // until 14:02", and a way to the desk, where "Stop session" is. It goes
+  // when harness says so, or when its time is over.
+  var live = null;
+  var liveTimer = 0;
+  function session(s, offset) {
+    clearTimeout(liveTimer);
+    var left = s && s.until ? s.until * 1000 - Date.now() : 0;
+    if (!(left > 0)) {
+      if (!live) return;
+      var had = document.activeElement === live;
+      live.remove();
+      live = null;
+      if (had) toggle.focus();
+      return fitLive();
+    }
+    liveTimer = setTimeout(function () {
+      session(null, 0);
+    }, left + 50);
+    var app = plain(s.app || "");
+    var end = new Date((s.until + offset * 60) * 1000).toISOString().slice(11, 16);
+    var until = " until " + end + (s.paused ? ", paused" : "") + (s.dry ? ", dry run" : "");
+    var said = "Live session: " + app + until;
+    if (live && live.title === said) return;
+    if (!live) {
+      live = el("a", "live");
+      live.setAttribute("href", "/desk");
+      header.insertBefore(live, toggle);
+    }
+    live.title = said;
+    live.setAttribute("aria-label", said);
+    var more = el("span", "more", ": ");
+    more.append(mark(el("span", "app"), app), document.createTextNode(until));
+    live.textContent = "";
+    live.append(el("span", "what", "Live session"), more);
+    fitLive();
+  }
+
+  // It takes the room the header has left and moves nothing there: all of
+  // its words, or "Live session" alone, or that in two rows. Where the
+  // page's name has all the room, the name gives way within its own rows.
+  function fitLive() {
+    var name = header.querySelector("h1");
+    if (!name || typeof window === "undefined") return;
+    name.classList.remove("cut");
+    name.style.webkitLineClamp = "";
+    name.title = "";
+    if (!live) return;
+    live.className = "live out";
+    var was = name.getBoundingClientRect();
+    var fits = ["live", "live brief", "live brief two"].some(function (as) {
+      live.className = as;
+      return name.getBoundingClientRect().width > was.width - 0.5;
+    });
+    if (fits) return;
+    name.style.webkitLineClamp = String(Math.round(was.height / parseFloat(getComputedStyle(name).lineHeight)) || 1);
+    name.classList.add("cut");
+    name.title = name.textContent;
+  }
+
   function load() {
     var asked = Date.now();
     fetch(api + "inbox")
@@ -805,6 +906,8 @@
         (Array.isArray(d.conversations) ? d.conversations : []).forEach(function (c) {
           if (c && c.name) titles[c.name] = c.title || c.name;
         });
+        session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
+        leave();
         steady(function () {
           sync(Array.isArray(d.items) ? d.items : []);
         });
@@ -820,9 +923,15 @@
     if (!document.hidden) load();
   }
 
-  bar.addEventListener("scroll", fade);
+  bar.addEventListener("scroll", function () {
+    fade();
+    leave();
+  });
+  // (the header's words are as wide as their font)
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitLive);
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("resize", function () {
+      fitLive();
       fitLost();
       refit();
     });

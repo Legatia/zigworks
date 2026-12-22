@@ -428,8 +428,10 @@
 
   // What could not be read ("" takes it away). Nothing read yet: in the
   // count's own line, whose room is always there. Later: over the page's
-  // foot, so the list stays where it is.
+  // foot, so the list stays where it is. (The same words again are not
+  // written again: a screen reader would say them each time.)
   function say(line) {
+    if (line && (shown === null ? state : lost).textContent === line) return;
     if (shown === null) {
       if (line) {
         mark(state, line);
@@ -489,8 +491,9 @@
       .catch(function (e) {
         // harness is gone, or could not answer: the header of harness's page,
         // above, says so and tries again; what was read stays, and this page
-        // says nothing twice
-        if (e.gone) {
+        // says nothing twice. But while nothing has been read yet, an error
+        // is said here too: there is nothing else to see
+        if (e.gone && (shown !== null || !e.message)) {
           misses = 0;
           say("");
           return;
@@ -499,7 +502,7 @@
         // second time in a row, at once when nothing has been read yet
         misses += 1;
         if (shown !== null && misses < 2) return;
-        say(because("The Inbox didn't load", plain(e.message)) + " Trying again…");
+        say(because("The items didn't load", plain(e.message)) + " Trying again…");
       });
   }
 

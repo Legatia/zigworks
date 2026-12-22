@@ -86,6 +86,19 @@ header .needs[aria-expanded="true"] { background: var(--raised); }
 header .needs[aria-expanded="true"] .chev { transform: rotate(180deg); }
 header .needs:active { transform: scale(0.97); }
 
+/* A live session: before "Needs you", at the end of the room the header
+   has left, on one line or, alone, in two rows (shell.js: fitLive). Out of
+   the row while the room is measured. */
+header .live { flex: none; margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
+header .live + .needs { margin-left: 0; }
+header .live.out { position: absolute; }
+header .live .more { display: flex; font-weight: 500; }
+header .live .app { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
+header .live.brief .more { display: none; }
+header .live.two { width: min-content; line-height: 1.25; text-align: center; white-space: normal; }
+/* (the page's name in the rows it had, its end cut: its title has it whole) */
+header h1.cut { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+
 /* the line that says harness isn't answering, where its coming moves
    nothing: a strip laid over the page's foot, and in a wide window (.in, by
    shell.js) in the header, in the room between the page's name and "Needs you" */
@@ -229,6 +242,12 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
 @media (max-width: 480px) {
   header .needs { min-width: 0; }
   header .needs.urgent .lbl { display: none; }
+}
+/* (at 320 px a built-in app's name and a live session still stand whole side by side) */
+@media (max-width: 360px) {
+  header { gap: 0 8px; }
+  header a + h1::before { margin-right: 8px; }
+  header .needs { gap: 6px; }
 }
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on ---- */

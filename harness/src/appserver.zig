@@ -1547,7 +1547,7 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
             try expectHas(b.file("index.html").?, "id=\"going\" hidden>Running</span>");
         } else if (std.mem.eql(u8, b.name, "inbox")) {
             try expectHas(js, "\" isn't in the Inbox.\"");
-            try expectHas(js, "because(\"The Inbox didn't load\"");
+            try expectHas(js, "because(\"The items didn't load\"");
             // a row that says the same is kept, with a selection in it
             try expectHas(js, "return was && was.said === said ? was : fresh(it, said);");
             // what waits says first what it asks
@@ -1584,6 +1584,50 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // the item a link asks for: one taller than the window from its start
     try expectHas(inbox_js, "li.scrollIntoView({ block: li.offsetHeight > win.innerHeight ? \"start\" : \"center\" });");
     for (builtins) |b| try expectHas(b.file("style.css").?, "scroll-margin: 12px 0; }");
+}
+
+test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_systems_contrast_theme" {
+    const files_js: []const u8 = @embedFile("apps/files/app.js");
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    // an error of harness's own is asked again, as no answer is; the first opening names the folder
+    try expectHas(files_js, "e.gone = r.status >= 500;");
+    try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
+    // while nothing has been read yet the Inbox says what went wrong itself
+    try expectHas(inbox_js, "if (e.gone && (shown !== null || !e.message)) {");
+    for (builtins) |b| {
+        const css = b.file("style.css").?;
+        const contrast = std.mem.indexOf(u8, css, "@media (forced-colors: active) {").?;
+        const last = std.mem.lastIndexOf(u8, css, "@media").?;
+        try t.expect(contrast < last);
+        try t.expect(std.mem.startsWith(u8, css[last..], "@media (prefers-reduced-motion: reduce) {"));
+        // the open run, an item the link asked for, an urgent one, the line between rows, a button's edge and ring
+        try expectHas(css[contrast..last], "button.open[aria-current=\"true\"] { border-left: 4px solid Highlight;");
+        try expectHas(css[contrast..last], "ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight;");
+        try expectHas(css[contrast..last], "ul.rows li + li::before { height: 0; border-top: 1px solid; }");
+        try expectHas(css[contrast..last], "button.btn { clip-path: none; border: 1px solid ButtonText; }");
+        try expectHas(css[contrast..last], "button.btn:focus-visible { outline: 2px solid Highlight;");
+    }
+}
+
+test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_session" {
+    // an item that closes while the mouse or the pen rests on its answers
+    // stays, its answers off, until the pointer has left it
+    try expectHas(shell_js, "pointerAt = e.pointerType === \"mouse\" || e.pointerType === \"pen\" ? [e.clientX, e.clientY] : null;");
+    try expectHas(shell_js, "if (!held && b.row.contains(under())) rested = b;");
+    try expectHas(shell_js, "if (held || rested === b) return keep(");
+    // the same item is the same number and the same time: another one under it is new, and held as any new one
+    try expectHas(shell_js, "return \"i\" + it.id + (it.created ? \" \" + it.created : \"\");");
+    // it says why; after an answer without a reply only that it is closed
+    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : \"Answered elsewhere.\"");
+    // what takes its place is held for the half second, as after any box that goes
+    try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
+    try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
+    // the words come with the shell's own inbox answer and lead to the desk
+    try expectHas(shell_js, "session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
+    try expectHas(shell_js, "live.setAttribute(\"href\", \"/desk\");");
+    try expectHas(shell_js, "var said = \"Live session: \" + app + until;");
+    try expectHas(shell_js, "[\"live\", \"live brief\", \"live brief two\"]");
+    try expectHas(shell_css, "header .live.brief .more { display: none; }");
 }
 
 test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {
@@ -1865,7 +1909,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     // while a field holds text no answer but "Send" is taken, and a box with
     // typed words or the focus is not taken away when its item is closed
     try expectHas(js.body, "if (typed(b) && pressed !== b.send) return say(b, WORDED, false);");
-    try expectHas(js.body, "if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(");
+    try expectHas(js.body, "var held = typed(b) || b.kept || b.box.contains(document.activeElement);");
     // what the owner is on keeps its place when the list changes by itself
     try expectHas(js.body, "steady(function () {");
     // the bar's calls, with the shell token
