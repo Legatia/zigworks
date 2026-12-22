@@ -2,7 +2,8 @@
 // a run's lines as `harness log session RID`; the lines as they are
 // written, with a filter over what the rows say; and `harness log verify`.
 // Nothing here moves by itself: what is written after the page was drawn
-// waits behind "N new lines", so the line being read stays where it is.
+// waits behind "N new lines", so the line being read stays where it is. The
+// open run is in the frame's own address (#run-9), so Back leads out of it.
 (function () {
   "use strict";
   function $(id) {
@@ -21,6 +22,7 @@
   var verified = $("verified");
   var back = $("back");
   var fresh = $("fresh");
+  var going = $("going");
   var win = typeof window === "undefined" ? null : window;
 
   // the lines of "all lines" as drawn, and those written since (they wait)
@@ -50,9 +52,14 @@
   var made = [];
   // the count as last said (a slow run's "Loading…" gives way to it again)
   var counted = "";
+  // a run in the list ended since it was read: the list does not say so yet
+  var ended = false;
+  // the filter over all lines, while a run is open (which has its own)
+  var typed = "";
   // why the runs, the lines or a run could not be read ("": they could)
   var trouble = { runs: "", lines: "", run: "" };
-  // the check failed because harness was gone
+  // a run was not opened, the check was not made, because harness was gone
+  var unopenedGone = false;
   var uncheckedGone = false;
   // the first 300 ms are over: a first answer still out is "Loading…"
   var waited = false;
@@ -60,7 +67,8 @@
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
   var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  // at most this many rows are drawn, and this many lines kept
+  // at most this many runs are read, this many rows drawn, and this many lines kept
+  var RUNS = 100;
   var ROWS = 500;
   var KEPT = 2000;
 
@@ -297,14 +305,14 @@
   // in their own line. Later: over the page's foot, so nothing moves.
   function tell() {
     var again = " Trying again…";
-    var runsLine = trouble.runs ? because("The runs couldn't be read", trouble.runs) + again : "";
-    var linesLine = trouble.lines ? because("The lines couldn't be read", trouble.lines) + again : "";
+    var runsLine = trouble.runs ? because("The runs didn't load", trouble.runs) + again : "";
+    var linesLine = trouble.lines ? because("The lines didn't load", trouble.lines) + again : "";
     var out = [];
     if (!runsRead) first(runsLine, runsState);
     else if (runsLine) out.push(runsLine);
     if (!loaded) first(linesLine, state);
     else if (linesLine) out.push(linesLine);
-    if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log couldn't be read", trouble.runs) + again];
+    if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log didn't load", trouble.runs) + again];
     if (trouble.run) out.push(trouble.run);
     var line = out.join(" ");
     if (lost.textContent !== line) lost.textContent = line;
@@ -312,11 +320,19 @@
     document.body.classList.toggle("lost", !!line);
   }
 
-  // how many lines wait: the button's room is always there, so it moves nothing
+  // how many lines wait, of those the filter lets through: the button's room
+  // is always there, so it moves nothing
   function news() {
-    var n = run ? run.late.length : late.length;
+    var wait = run ? run.late : late;
+    var q = query();
+    var hit = q.any
+      ? wait.filter(function (l) {
+          return matches(drawn(l), q);
+        })
+      : wait;
+    var n = hit.length || wait.length;
     if (n === 0 && !fresh.hidden && document.activeElement === fresh) lines.focus({ preventScroll: true });
-    fresh.textContent = n === 1 ? "1 new line" : n + " new lines";
+    fresh.textContent = (n === 1 ? "1 new line" : n + " new lines") + (hit.length || n === 0 ? "" : n === 1 ? ", no match" : ", none match");
     fresh.hidden = n === 0;
   }
 
@@ -357,7 +373,14 @@
     });
   }
 
-  // the open run is marked in the list
+  // the run in the list, as read
+  function listed(rid) {
+    return runList.filter(function (r) {
+      return r.rid === rid;
+    })[0];
+  }
+
+  // the open run is marked in the list; the bar over its lines says it is still going
   function mark() {
     var all = runs.querySelectorAll("button");
     var open = null;
@@ -368,6 +391,46 @@
     });
     var at = document.activeElement && runs.contains(document.activeElement) ? document.activeElement : null;
     if (all.length) stop(open || at || all[0]);
+    var r = run && listed(run.rid);
+    going.hidden = !r || !r.running || !!r.end;
+  }
+
+  // a run's facts, its row's second line
+  function facts(r) {
+    var said = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
+    var m = el("span", "meta");
+    m.append(document.createTextNode(said.filter(Boolean).join(SEP)));
+    // how it ended: "Answered", or the sentence that says why it did not;
+    // a run still going says so
+    if (r.running && !r.end) m.append(document.createTextNode(SEP), el("span", null, "Running"));
+    if (r.end) m.append(document.createTextNode(SEP), el("span", endedBadly(r.end) ? "bad" : null, r.end === "answered" ? "Answered" : text(r.end)));
+    return m;
+  }
+
+  // A run in the list that ended says so by itself, in its own row; the runs
+  // that started since wait, as the lines do. The row being read stays where
+  // it is should another grow by a line.
+  function endings() {
+    get("api/log/runs?limit=" + RUNS)
+      .then(function (d) {
+        ended = false;
+        var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
+        var top = at ? at.getBoundingClientRect().top : 0;
+        (d.runs || []).forEach(function (now) {
+          var r = listed(now.rid);
+          if (!r || r.end || !now.end) return;
+          r.end = now.end;
+          r.steps = now.steps;
+          r.running = now.running;
+          var b = button(r.rid);
+          if (b) b.querySelector(".meta").replaceWith(facts(r));
+        });
+        mark();
+        if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+      })
+      .catch(function () {
+        // (asked again with the next lines)
+      });
   }
 
   // `keep`: the list is drawn again without the reader asking for the list
@@ -377,7 +440,7 @@
     var under = keep && win ? title.getBoundingClientRect().top : 0;
     // the focus on a run stays on that run
     var at = document.activeElement && runs.contains(document.activeElement) ? document.activeElement.getAttribute("data-run") : null;
-    runsTitle.textContent = list.length ? "Runs (" + list.length + ")" : "Runs";
+    runsTitle.textContent = list.length >= RUNS ? "The newest " + RUNS + " runs" : list.length ? "Runs (" + list.length + ")" : "Runs";
     runsState.textContent = list.length ? "" : "No runs yet.";
     runsState.hidden = list.length > 0;
     runs.textContent = "";
@@ -388,16 +451,9 @@
       b.type = "button";
       b.setAttribute("data-run", String(r.rid));
       b.append(el("span", "name", text(r.label) || "Run " + r.rid));
-      var facts = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
-      var m = el("span", "meta");
-      m.append(document.createTextNode(facts.filter(Boolean).join(SEP)));
-      // how it ended: "Answered", or the sentence that says why it did not;
-      // a run still going says so
-      if (r.running) m.append(document.createTextNode(SEP), el("span", null, "Running"));
-      if (r.end) m.append(document.createTextNode(SEP), el("span", endedBadly(r.end) ? "bad" : null, r.end === "answered" ? "Answered" : text(r.end)));
-      b.append(m);
+      b.append(facts(r));
       b.addEventListener("click", function () {
-        openRun(r.rid, text(r.label));
+        openRun(r.rid, "press");
       });
       li.append(b);
       runs.append(li);
@@ -416,7 +472,7 @@
 
   function showRuns() {
     runsStale = false;
-    get("api/log/runs?limit=100")
+    get("api/log/runs?limit=" + RUNS)
       .then(function (d) {
         trouble.runs = "";
         tell();
@@ -424,11 +480,13 @@
         (d.conversations || []).forEach(function (c) {
           titles[c.name] = c.title;
         });
+        var opens = runsRead ? 0 : asksFor();
         runList = d.runs || [];
         runsRead = true;
         // (at the first answer nothing is under the list yet: the lines are asked for after it)
         drawRuns(begun);
         begin();
+        if (opens) openRun(opens, "load");
       })
       .catch(function (e) {
         // The runs read before stay. harness gone: the header of harness's
@@ -449,7 +507,33 @@
     follow();
   }
 
-  function openRun(rid, label) {
+  // the run in the frame's address (0: none, all lines)
+  function asksFor() {
+    var m = /^#run-(\d+)$/.exec(location.hash || "");
+    return m ? Number(m[1]) : 0;
+  }
+
+  // a press is a step of the frame's history
+  function step(hash) {
+    if (!win || (location.hash || "") === hash) return;
+    try {
+      win.history.pushState(null, "", hash || "#");
+    } catch (_) {
+      // (a web view that keeps no history for a frame: "All lines" still leads back)
+    }
+  }
+
+  // A run opened from further down the list than the window is high: its
+  // title and lines come into view, and the focus with them.
+  function reveal() {
+    if (!win) return;
+    if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
+    win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
+    if (document.hasFocus()) title.focus({ preventScroll: true });
+  }
+
+  // `how`: "press" (a row), "back" (Back or Forward), "load" (the page's first)
+  function openRun(rid, how) {
     var mine = ++asked;
     var slow = setTimeout(function () {
       if (mine === asked) busy(true);
@@ -467,22 +551,30 @@
         got.forEach(function (l) {
           if (l.rid != null) members[l.rid] = true;
         });
+        // the filter over all lines waits for them: a run opens with all of its own
+        if (!run) typed = filter.value;
+        filter.value = "";
         // it follows while it runs: its lines written from now on wait behind "N new lines"
-        run = { rid: rid, label: label, lines: got, late: [], members: members, last: d.last || 0 };
+        run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
+        // (a run older than the list has its label from its first line)
+        var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
         title.textContent = "Run " + rid + (label ? ": " + label : "");
         back.hidden = false;
+        if (how === "press") step("#run-" + rid);
         take();
         mark();
         draw();
         busy(false);
+        reveal();
         if (runsStale) showRuns();
       })
       .catch(function (e) {
         if (mine !== asked) return;
         clearTimeout(slow);
         busy(false);
-        // what is shown stays as it is; the line says which run was not opened
-        trouble.run = because("Run " + rid + " wasn't opened", e.message);
+        // what is shown stays as it is
+        unopenedGone = !!e.gone;
+        trouble.run = because("Not opened", e.message);
         tell();
       });
   }
@@ -497,11 +589,14 @@
         last = d.last || last;
         misses = 0;
         trouble.lines = "";
+        // harness answers again: what only said that it did not is no longer so
+        if (unopenedGone) trouble.run = "";
+        unopenedGone = false;
         tell();
         if (typeof d.utc_offset === "number") offset = d.utc_offset;
         if (uncheckedGone) {
-          // harness answers again: "Not checked: harness isn't answering." is no longer so
           uncheckedGone = false;
+          verified.className = "";
           verified.textContent = "";
         }
         if (!loaded) {
@@ -518,7 +613,12 @@
             });
           runsStale = true;
           news();
+          got.forEach(function (l) {
+            // (a run's last line has its steps)
+            if (l.steps != null && listed(l.rid) && !listed(l.rid).end) ended = true;
+          });
         }
+        if (ended) endings();
         setTimeout(follow, 200);
       })
       .catch(function (e) {
@@ -533,9 +633,11 @@
       });
   }
 
-  back.addEventListener("click", function () {
+  // all lines again, by "All lines" or by Back
+  function close() {
     var was = run ? run.rid : null;
     asked += 1;
+    if (run) filter.value = typed;
     run = null;
     back.hidden = true;
     title.textContent = "Lines, newest first";
@@ -550,6 +652,10 @@
     var b = was == null ? null : button(was);
     if (b) stop(b);
     (b || filter).focus();
+  }
+  back.addEventListener("click", function () {
+    step("");
+    close();
   });
   fresh.addEventListener("click", function () {
     take();
@@ -585,6 +691,12 @@
     if (e.target && e.target.getAttribute && e.target.getAttribute("data-run")) stop(e.target);
   });
   if (win) win.addEventListener("resize", fit);
+  if (win)
+    win.addEventListener("popstate", function () {
+      var rid = asksFor();
+      if (rid && !(run && run.rid === rid)) openRun(rid, "back");
+      else if (!rid && run) close();
+    });
   // The button keeps its name and the focus while it checks; what the check
   // found is said beside it, with when, so it is never read as the log's state now.
   verify.addEventListener("click", function () {
@@ -617,6 +729,7 @@
     if (!runsRead && !runsState.textContent) runsState.textContent = "Loading…";
   }, 300);
   lines.tabIndex = -1;
+  title.tabIndex = -1;
   news();
   showRuns();
 })();

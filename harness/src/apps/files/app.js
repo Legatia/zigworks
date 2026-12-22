@@ -15,6 +15,10 @@
   // the path shown (null: none yet), and where the reader was in each one
   var here = null;
   var places = {};
+  // harness gave no answer for that path: its place in the page is not the reader's
+  var unread = false;
+  // the picture drawn last
+  var drawn = null;
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
@@ -24,6 +28,45 @@
     if (cls) e.className = cls;
     if (t != null) e.textContent = t;
     return e;
+  }
+
+  // The characters that hide or reorder text: the same ones as in what
+  // harness asks (`hides` and `takesSelector` in askshow.zig). A line end of
+  // Windows and an emoji's selector after it stay as they are.
+  var HIDDEN = /\r\n|[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}][\ufe0e\ufe0f]|([\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}])/gu;
+
+  // such a character's code, as harness writes it: "\u{202E}"
+  function code(c) {
+    var hex = c.codePointAt(0).toString(16).toUpperCase();
+    while (hex.length < 4) hex = "0" + hex;
+    return "\\u{" + hex + "}";
+  }
+
+  // `s` written into `e`, each such character as its code. A code is in an
+  // element of its own, so it can be told from the same letters typed in the
+  // text; the element keeps the character it stands for.
+  function put(e, s) {
+    s = String(s);
+    var at = 0;
+    s.replace(HIDDEN, function (all, hidden, i) {
+      if (!hidden) return all;
+      if (i > at) e.append(document.createTextNode(s.slice(at, i)));
+      var c = el("span", "spelled", code(hidden));
+      c.setAttribute("data-is", hidden);
+      e.append(c);
+      at = i + all.length;
+      return all;
+    });
+    if (at === 0) e.textContent = s;
+    else if (at < s.length) e.append(document.createTextNode(s.slice(at)));
+    return e;
+  }
+
+  // the same where there is only text
+  function plain(s) {
+    return String(s).replace(HIDDEN, function (all, hidden) {
+      return hidden ? code(hidden) : all;
+    });
   }
 
   // "0 B", "812 B", "4.7 KB", "20 KB", "3.4 MB": one decimal, never ".0"
@@ -80,7 +123,7 @@
   // opening a path is an action of this page, not an address: a button, in
   // the desk's link form
   function link(label, path) {
-    var b = el("button", "link", label);
+    var b = put(el("button", "link"), label);
     b.type = "button";
     b.addEventListener("click", function () {
       open(path, "press");
@@ -108,7 +151,7 @@
       }
       if (i < parts.length || again) last = link(label, at);
       else {
-        last = el("span", "here", label);
+        last = put(el("span", "here"), label);
         last.setAttribute("aria-current", "page");
         last.tabIndex = -1;
       }
@@ -116,6 +159,14 @@
       crumbs.append(pair);
     });
     return last;
+  }
+
+  // not shown here: said with where it lies, so it can be opened outside
+  function outside(why, data, bad) {
+    say(why + " (" + size(data.size) + ").", bad);
+    note.textContent = "";
+    note.append(document.createTextNode("In the workspace folder: "), put(el("code"), data.path || ""));
+    note.hidden = false;
   }
 
   // What harness answered for a path, drawn. Returns what takes the focus.
@@ -134,7 +185,7 @@
         var b = el("button", "open");
         b.type = "button";
         b.setAttribute("data-name", e.name);
-        b.append(el("span", "name", e.name), el("span", "meta", folder ? "Folder" : size(e.size)));
+        b.append(put(el("span", "name"), e.name), el("span", "meta", folder ? "Folder" : size(e.size)));
         b.addEventListener("click", function () {
           open((path ? path + "/" : "") + e.name, "press");
         });
@@ -150,28 +201,31 @@
         say("This file is empty.", false);
         return mark;
       }
-      // (a last line's own end starts no line after it)
-      var lines = (body.charAt(body.length - 1) === "\n" ? body.slice(0, -1) : body).split("\n");
+      // (a line ends with "\n" or "\r\n"; the last one's own end starts no line after it)
+      var lines = body.replace(/\r?\n$/, "").split(/\r?\n/);
       lines.forEach(function (line, i) {
         var row = el("div", "line");
-        row.append(el("span", "no", String(i + 1)), el("span", null, line));
+        row.append(el("span", "no", String(i + 1)), put(el("span"), line));
         text.append(row);
       });
       text.hidden = false;
       say(size(data.size) + SEP + count(lines.length, "line", "lines"), false);
     } else if (data.kind === "image") {
+      drawn = data;
       image.src = "data:" + data.mime + ";base64," + data.data;
-      image.alt = path;
+      image.alt = plain(path);
       image.hidden = false;
       say(size(data.size), false);
     } else {
-      // not shown here: said with where it lies, so it can be opened outside
-      say("Not shown here: " + (data.kind === "big" ? "over 1 MB" : "not text") + " (" + size(data.size) + ").", false);
-      note.textContent = "";
-      note.append(document.createTextNode("In the workspace folder: "), el("code", null, path));
-      note.hidden = false;
+      outside("Not shown here: " + (data.kind === "big" ? "over 1 MB" : "not text"), data, false);
     }
     return mark;
+  }
+
+  // The reader is still in the trail, where a press left the focus: only then
+  // may a page that came by itself take it.
+  function inTrail() {
+    return !!win && document.hasFocus() && crumbs.contains(document.activeElement);
   }
 
   // the path in the frame's address
@@ -185,8 +239,9 @@
 
   // After a path is drawn: the address, the place in the page, the focus.
   // `how`: "load" (the page's first), "press" (a row or the trail), "back"
-  // (Back or Forward). `mark`: the trail's last part.
-  function arrive(from, how, mark) {
+  // (Back or Forward). `mark`: the trail's last part. `still`: the focus stays
+  // where it is.
+  function arrive(from, how, mark, still) {
     if (!win) return;
     if (how === "press" && pathOf() !== here) {
       try {
@@ -199,7 +254,7 @@
     var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
     var known = (how === "back" || up) && places[here] != null;
     win.scrollTo(0, known ? places[here] : 0);
-    if (how === "load") return;
+    if (how === "load" || still) return;
     // The focus: on the folder the reader came out of, else on where this
     // is in the trail; never left on the page's body.
     var target = mark;
@@ -213,12 +268,19 @@
   }
 
   function open(path, how) {
-    var mine = ++asked;
     var from = here;
-    if (from !== null && win) places[from] = win.scrollY;
-    var slow = setTimeout(function () {
-      if (mine === asked) busy(true);
-    }, 300);
+    if (from !== null && win && !unread) places[from] = win.scrollY;
+    ask(path, how, from, ++asked, false);
+  }
+
+  // `again`: harness gave no answer, and the page asks once more by itself.
+  // Until there is one the page stays as it is.
+  function ask(path, how, from, mine, again) {
+    var slow = again
+      ? 0
+      : setTimeout(function () {
+          if (mine === asked) busy(true);
+        }, 300);
     fetch("api/files?path=" + encodeURIComponent(path))
       .then(
         function (r) {
@@ -234,27 +296,38 @@
         },
         function () {
           // (the browser's own words differ from one web view to the next)
-          throw new Error("harness isn't answering.");
+          var e = new Error("harness isn't answering.");
+          e.gone = true;
+          throw e;
         },
       )
       .then(function (data) {
         if (mine !== asked) return;
         clearTimeout(slow);
         busy(false);
+        unread = false;
         here = data.path || "";
-        arrive(from, how, show(data));
+        var still = again && !inTrail();
+        arrive(from, how, show(data), still);
       })
       .catch(function (e) {
         if (mine !== asked) return;
         clearTimeout(slow);
+        if (e.gone)
+          setTimeout(function () {
+            if (mine === asked) ask(path, how, from, mine, true);
+          }, 3000);
+        if (e.gone && again) return;
         busy(false);
         // what was listed before is not this path's: gone, with the way back
         // in the trail and its last part asking once more
         here = path;
-        var again = trail(path, true);
+        unread = true;
+        var still = again && !inTrail();
+        var last = trail(path, true);
         clear();
-        say(because("Not shown", e.message), true);
-        arrive(from, how, again);
+        say(because("Not shown", e.message) + (e.gone ? " Trying again…" : ""), true);
+        arrive(from, how, last, still);
       });
   }
 
@@ -262,7 +335,21 @@
   image.addEventListener("error", function () {
     if (image.hidden) return;
     image.hidden = true;
-    say("Not shown: the image can't be drawn.", true);
+    outside("Not shown: the image can't be drawn", drawn, true);
+  });
+  // a path is copied as it is, not as it is shown
+  document.addEventListener("copy", function (e) {
+    var sel = win && win.getSelection();
+    if (!sel || !sel.rangeCount || !e.clipboardData) return;
+    var part = sel.getRangeAt(0).cloneContents();
+    var codes = part.querySelectorAll(".spelled");
+    // (more than a path: the page's own words, as they are shown)
+    if (!codes.length || part.querySelector("li, .line, p.state")) return;
+    Array.prototype.forEach.call(codes, function (c) {
+      c.textContent = c.getAttribute("data-is");
+    });
+    e.clipboardData.setData("text/plain", part.textContent);
+    e.preventDefault();
   });
   if (win)
     win.addEventListener("popstate", function () {
