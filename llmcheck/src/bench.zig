@@ -204,8 +204,12 @@ const Worker = struct {
             if (s.opts.rate) |rate| {
                 due = @intFromFloat(@as(f64, @floatFromInt(i)) / rate * std.time.ns_per_s);
                 if (s.duration_ns) |d| if (due.? >= d) return;
-                const t = s.now();
-                if (t < due.?) s.io.sleep(.fromNanoseconds(due.? - t), .awake) catch {};
+                // again if need be: Windows can end a sleep a little before this clock says so
+                while (true) {
+                    const t = s.now();
+                    if (t >= due.?) break;
+                    s.io.sleep(.fromNanoseconds(due.? - t), .awake) catch break;
+                }
             } else if (s.duration_ns) |d| {
                 if (s.now() >= d) return;
             }
@@ -389,7 +393,8 @@ test "requests_at_a_fixed_rate_start_when_they_are_due" {
     const res = try r.run(.{ .concurrency = 4, .requests = 10, .rate = 50, .max_tokens = 4, .warmup = 0 });
     try testing.expectEqual(@as(usize, 10), res.requests);
     try testing.expectEqual(@as(usize, 0), res.errors);
-    try testing.expect(res.seconds >= 0.18 and res.seconds < 5); // the tenth is due after 180 ms
+    try testing.expect(res.seconds >= 0.18); // the tenth is due after 180 ms
+    try testing.expect(res.seconds < 5);
 }
 
 test "a_server_that_falls_behind_a_rate_shows_in_the_times" {
