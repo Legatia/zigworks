@@ -65,10 +65,10 @@ const max_plain = 8 * 1024;
 const max_inner = (1 << 14) + 1;
 
 pub const Error = error{
-    /// The client's hello cannot be answered by this server: no TLS 1.3
-    /// with X25519 and ChaCha20-Poly1305 in it.
+    /// The client's hello cannot be answered by this server: no TLS 1.3,
+    /// no ChaCha20-Poly1305, or no share of one of the two groups in it.
     TlsHandshakeFailure,
-    /// A key share that is none.
+    /// A key share that is none, or that is there twice.
     TlsIllegalParameter,
     TlsUnexpectedMessage,
     TlsDecodeError,
@@ -243,12 +243,17 @@ const Secrets = struct {
     server: [Sha256.digest_length]u8,
     master: [Sha256.digest_length]u8,
 
+    fn forget(s: *Secrets) void {
+        crypto.secureZero(u8, std.mem.asBytes(s));
+    }
+
     /// From what the key exchange gave and the hash of the two hellos.
     fn from(shared: []const u8, hellos: [Sha256.digest_length]u8) Secrets {
         const zeroes: [Sha256.digest_length]u8 = @splat(0);
         const empty_hash = tls.emptyHash(Sha256);
         const early = Hkdf.extract(&[1]u8{0}, &zeroes);
-        const handshake = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, early, "derived", &empty_hash, Sha256.digest_length), shared);
+        var handshake = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, early, "derived", &empty_hash, Sha256.digest_length), shared);
+        defer crypto.secureZero(u8, &handshake);
         return .{
             .client = tls.hkdfExpandLabel(Hkdf, handshake, "c hs traffic", &hellos, Sha256.digest_length),
             .server = tls.hkdfExpandLabel(Hkdf, handshake, "s hs traffic", &hellos, Sha256.digest_length),
@@ -317,6 +322,7 @@ pub const Conn = struct {
             _ = try hello.take(try hello.int(u8)); // compression methods
             var extensions: Cursor = .{ .buf = try hello.take(try hello.int(u16)) };
             var tls13_offered = false;
+            var shares_seen = false;
             while (extensions.rest() > 0) {
                 const kind = try extensions.int(u16);
                 var ext: Cursor = .{ .buf = try extensions.take(try extensions.int(u16)) };
@@ -326,17 +332,19 @@ pub const Conn = struct {
                         if (try versions.int(u16) == 0x0304) tls13_offered = true;
                     }
                 } else if (kind == ext_key_share) {
+                    if (shares_seen) return error.TlsIllegalParameter;
+                    shares_seen = true;
                     var shares: Cursor = .{ .buf = try ext.take(try ext.int(u16)) };
                     while (shares.rest() > 0) {
                         const group = try shares.int(u16);
                         const share = try shares.take(try shares.int(u16));
                         switch (group) {
                             @backingInt(Group.X25519) => {
-                                if (share.len != X25519.public_length) return error.TlsIllegalParameter;
+                                if (share.len != X25519.public_length or client_share != null) return error.TlsIllegalParameter;
                                 client_share = share[0..X25519.public_length].*;
                             },
                             @backingInt(Group.X25519MLKEM768) => {
-                                if (share.len != hybrid_client_len) return error.TlsIllegalParameter;
+                                if (share.len != hybrid_client_len or hybrid_share != null) return error.TlsIllegalParameter;
                                 hybrid_share = share[0..hybrid_client_len].*;
                             },
                             else => {},
@@ -406,7 +414,8 @@ pub const Conn = struct {
         }
 
         // The keys for the rest of the handshake.
-        const secrets: Secrets = .from(shared, transcript.peek());
+        var secrets: Secrets = .from(shared, transcript.peek());
+        defer secrets.forget();
         c.read = .from(secrets.client);
         c.write = .from(secrets.server);
 
@@ -442,7 +451,8 @@ pub const Conn = struct {
             try verify.writeAll(sig_der);
             try handshakeMessage(&flight, &transcript, hs_certificate_verify, verify.buffered());
 
-            const finished_key = tls.hkdfExpandLabel(Hkdf, secrets.server, "finished", "", Hmac.key_length);
+            var finished_key = tls.hkdfExpandLabel(Hkdf, secrets.server, "finished", "", Hmac.key_length);
+            defer crypto.secureZero(u8, &finished_key);
             try handshakeMessage(&flight, &transcript, hs_finished, &tls.hmac(Hmac, &transcript.peek(), finished_key));
 
             try c.seal(ct_handshake, flight.buffered());
@@ -453,15 +463,24 @@ pub const Conn = struct {
         const handshake_hash = transcript.peek();
         if (try c.open() != ct_handshake) return error.TlsUnexpectedMessage;
         const finished = c.plain[c.plain_start..c.plain_end];
-        const client_finished_key = tls.hkdfExpandLabel(Hkdf, secrets.client, "finished", "", Hmac.key_length);
+        var client_finished_key = tls.hkdfExpandLabel(Hkdf, secrets.client, "finished", "", Hmac.key_length);
+        defer crypto.secureZero(u8, &client_finished_key);
         const expected = tls.hmac(Hmac, &handshake_hash, client_finished_key);
         if (finished.len != 4 + expected.len or finished[0] != hs_finished or !crypto.timing_safe.eql([expected.len]u8, finished[4..][0..expected.len].*, expected)) return error.TlsDecryptError;
         c.plain_start = 0;
         c.plain_end = 0;
 
         // From here on: the keys for what the two have to say.
-        c.read = .from(tls.hkdfExpandLabel(Hkdf, secrets.master, "c ap traffic", &handshake_hash, Sha256.digest_length));
-        c.write = .from(tls.hkdfExpandLabel(Hkdf, secrets.master, "s ap traffic", &handshake_hash, Sha256.digest_length));
+        secrets.client = tls.hkdfExpandLabel(Hkdf, secrets.master, "c ap traffic", &handshake_hash, Sha256.digest_length);
+        secrets.server = tls.hkdfExpandLabel(Hkdf, secrets.master, "s ap traffic", &handshake_hash, Sha256.digest_length);
+        c.read = .from(secrets.client);
+        c.write = .from(secrets.server);
+    }
+
+    /// The connection is over: its keys open nothing that was recorded.
+    pub fn forget(c: *Conn) void {
+        crypto.secureZero(u8, std.mem.asBytes(&c.read));
+        crypto.secureZero(u8, std.mem.asBytes(&c.write));
     }
 
     /// Encrypts `plain` (at most `max_plain` bytes) as one record of the
@@ -630,6 +649,8 @@ test "the_keys_are_post_quantum_with_whoever_offers_it_and_a_broken_offer_ends_t
         .{ .shares = &.{ .{ pq, &too_big }, .{ x, &old.public_key } }, .err = error.TlsIllegalParameter },
         .{ .shares = &.{ .{ pq, &no_point }, .{ x, &old.public_key } }, .err = error.IdentityElement },
         .{ .shares = &.{.{ x, old.public_key[1..] }}, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{ .{ x, &old.public_key }, .{ x, &old.public_key } }, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{ .{ pq, &both }, .{ x, &old.public_key }, .{ pq, &both } }, .err = error.TlsIllegalParameter },
         .{ .shares = &.{.{ 0x0017, &@as([65]u8, @splat(4)) }}, .err = error.TlsHandshakeFailure },
         .{ .shares = &.{}, .err = error.TlsHandshakeFailure },
     }) |case| {

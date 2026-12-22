@@ -184,24 +184,43 @@ pub const Node = struct {
     /// Room for someone new: the person gone for longest is forgotten (of
     /// those at one address, or of all). Their texts stay, and their phone
     /// gives its name again. One who called for help goes only when nobody
-    /// else can and more than half of the room is such calls: or a few false
-    /// ones would keep everybody out for good. Null: all are here.
+    /// else can and more than half of the room is such calls (see `lastCall`):
+    /// or a few false ones would keep everybody out for good. Null: all are
+    /// here.
     fn dropLongestGone(n: *Node, of: ?From) ?u32 {
-        var others: ?usize = null;
-        var calls: ?usize = null;
-        var count_calls: usize = 0;
+        var at: ?usize = null;
+        var calls: usize = 0;
         for (n.people.items, 0..) |*p, i| {
             if (p.was_here) continue;
             if (of) |f| if (!p.isAt(f)) continue;
-            count_calls += @intFromBool(p.state == .help);
-            const at = if (p.state == .help) &calls else &others;
-            if (at.* == null or p.seen_ms < n.people.items[at.*.?].seen_ms) at.* = i;
+            if (p.state == .help) calls += 1 else if (at == null or p.seen_ms < n.people.items[at.?].seen_ms) at = i;
         }
         const most: usize = if (of == null) max_people / 2 else max_people_one / 2;
-        const at = others orelse if (count_calls > most) calls.? else return null;
-        const gone = n.people.orderedRemove(at);
+        if (at == null and calls > most) at = n.lastCall(of);
+        const gone = n.people.orderedRemove(at orelse return null);
         n.gpa.free(gone.name);
         return gone.id;
+    }
+
+    /// Of the calls for help by people who are gone, the one to go first: at
+    /// the address with the most of them, the last one made. So nobody whose
+    /// battery ran out is pushed out by names that call after them.
+    fn lastCall(n: *Node, of: ?From) ?usize {
+        var last: ?usize = null;
+        var most: usize = 0;
+        for (n.people.items, 0..) |*p, i| {
+            if (p.was_here or p.state != .help) continue;
+            if (of) |f| if (!p.isAt(f)) continue;
+            var same: usize = 1;
+            if (p.from) |f| for (n.people.items) |*o| {
+                same += @intFromBool(o != p and !o.was_here and o.state == .help and o.isAt(f));
+            };
+            if (same < most) continue;
+            // (the later ones have the higher numbers)
+            if (same > most or p.state_ms >= n.people.items[last.?].state_ms) last = i;
+            most = same;
+        }
+        return last;
     }
 
     fn taken(n: *Node, name: []const u8) bool {
@@ -235,26 +254,33 @@ pub const Node = struct {
     }
 
     /// Another secret for the person who has `old`: for a phone whose first
-    /// one went over the plain page. Asked once more, because the answer got
-    /// lost, it is done already.
+    /// one went over the plain page.
     pub fn renew(n: *Node, old: []const u8, new: []const u8, now: i64) Error!Joined {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
-        const p = n.byToken(new) orelse n.byToken(old) orelse return error.NoOne;
+        const p = n.byToken(old) orelse return error.NoOne;
         // (each one is a line for the store, as a post is)
         try n.mayPost(p, now);
         Sha256.hash(new, &p.token, .{});
         return .of(p);
     }
 
+    /// The old secret again: the new one couldn't be kept.
+    pub fn putBack(n: *Node, id: u32, old: []const u8) void {
+        n.mutex.lockUncancelable(n.io);
+        defer n.mutex.unlock(n.io);
+        if (n.byId(id)) |p| Sha256.hash(old, &p.token, .{});
+    }
+
     fn mayPost(n: *Node, p: *Person, now: i64) Error!void {
         // each post takes its share of the time, and all names at one address
-        // are in one line (never longer than the clock, set back, allows)
+        // are in one line (one that ends later than it can is from before the
+        // clock was set back)
         const each = rate_ms / rate_posts;
         var until = now;
         for (n.people.items) |*o| {
             const same = o == p or if (p.from) |f| o.isAt(f) else false;
-            if (same) until = @max(until, @min(o.posts_until_ms, now + rate_ms));
+            if (same and o.posts_until_ms <= now + rate_ms) until = @max(until, o.posts_until_ms);
         }
         if (until + each > now + rate_ms) return error.TooFast;
         p.posts_until_ms = until + each;
@@ -283,12 +309,14 @@ pub const Node = struct {
         return m;
     }
 
-    /// "I'm OK" or "I need help", for all to see.
+    /// "I'm OK" or "I need help", for all to see. A call for help is never too
+    /// many: another name at the same address may be writing without a pause.
+    /// (Each needs the state changed back before, which counts.)
     pub fn setState(n: *Node, id: u32, state: State, now: i64) Error!void {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         const p = n.byId(id) orelse return error.NoOne;
-        try n.mayPost(p, now);
+        if (state != .help or p.state == .help) try n.mayPost(p, now);
         p.state = state;
         p.state_ms = now;
         p.seq = n.bump();
@@ -340,6 +368,8 @@ pub const Node = struct {
     fn dropOldSignals(n: *Node, now: i64) void {
         var i: usize = 0;
         while (i < n.signals.items.len) {
+            // (the clock was set back: it counts from here)
+            n.signals.items[i].at_ms = @min(n.signals.items[i].at_ms, now);
             if (now - n.signals.items[i].at_ms > signal_ms) n.gpa.free(n.signals.orderedRemove(i).data) else i += 1;
         }
     }
@@ -349,11 +379,13 @@ pub const Node = struct {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         n.dropOldSignals(now);
-        for (n.people.items) |*p| if (p.was_here and now - p.seen_ms > here_ms) {
+        for (n.people.items) |*p| {
+            p.seen_ms = @min(p.seen_ms, now);
+            if (!p.was_here or now - p.seen_ms <= here_ms) continue;
             p.was_here = false;
             p.calls = false;
             p.seq = n.bump();
-        };
+        }
     }
 
     /// How far one answer to `id` goes: to the end, or as far as `max_answer`
@@ -807,8 +839,73 @@ test "calls for help by people who are gone don't keep everybody out" {
         const j = try f.n.join("p", try std.fmt.bufPrint(&secret, "p{d}", .{i}), place(300 + i), now);
         try t.expect(j.forgot != 0 and j.forgot != real);
     }
-    // half of the room stays theirs, as long as everybody else is here
+    // half of the room stays theirs, as long as everybody else is here: at
+    // each address those who called first
     try t.expectError(error.Full, f.n.join("Late", "late", place(299), now));
+    for (0..(max_people - 1) / max_people_one + 1) |k| try t.expect(f.n.byId(@intCast(@max(2, 1 + k * max_people_one))) != null);
+}
+
+test "a call for help isn't pushed out by names that call after it" {
+    var f = Fix.init();
+    defer f.deinit();
+    var secret: [16]u8 = undefined;
+    // Ola's battery runs out. The next phone with her address is full of
+    // names, and so is the room
+    const ola = (try f.n.join("Ola", "ola", place(0), 1)).id;
+    try f.n.setState(ola, .help, 1);
+    var now: i64 = 1;
+    for (0..3 * max_people) |i| {
+        now += here_ms + 1;
+        f.n.sweep(now);
+        const from = place(if (i < 2 * max_people_one) 0 else i / max_people_one);
+        const j = f.n.join("Eve", try std.fmt.bufPrint(&secret, "e{d}", .{i}), from, now) catch |e| {
+            try t.expectEqual(error.Full, e);
+            continue;
+        };
+        try t.expect(j.forgot != ola);
+        try f.n.setState(j.id, .help, now);
+    }
+    try t.expectEqual(max_people, f.n.people.items.len);
+    try t.expect(f.n.nameOf("ola") != null);
+}
+
+test "a call for help goes out while the same address writes without a pause" {
+    var f = Fix.init();
+    defer f.deinit();
+    const eve = (try f.n.join("Eve", "e", nowhere, 1)).id;
+    const ola = (try f.n.join("Ola", "o", nowhere, 1)).id;
+    while (f.n.say(eve, everyone, "x", 0, 1)) |_| {} else |e| try t.expectEqual(error.TooFast, e);
+    try t.expectError(error.TooFast, f.n.setState(ola, .ok, 1));
+    try f.n.setState(ola, .help, 1);
+    try t.expect(has(try f.news(eve, 0, 1), "\"state\":\"help\""));
+    // but not again and again: each is a line for the store
+    try t.expectError(error.TooFast, f.n.setState(ola, .help, 1));
+    try t.expectError(error.TooFast, f.n.setState(ola, .none, 1));
+}
+
+test "the clock set back stops nobody, and nobody stays who is gone" {
+    var f = Fix.init();
+    defer f.deinit();
+    const late: i64 = 100 * 60_000;
+    const a = (try f.n.join("Anna", "a", nowhere, late)).id;
+    const b = (try f.n.join("Marek", "b", nowhere, late)).id;
+    for (0..rate_posts) |_| _ = try f.n.say(a, everyone, "x", 0, late);
+    try f.n.signal(a, b, "{\"kind\":\"offer\"}", late);
+    // by an hour, then by a second more: as many posts as ever, and no more
+    var now = late - 60 * 60_000;
+    for (0..2) |_| {
+        for (0..rate_posts) |i| _ = try f.n.say(if (i % 2 == 0) a else b, everyone, "x", 0, now);
+        try t.expectError(error.TooFast, f.n.say(b, everyone, "x", 0, now));
+        now -= rate_ms / 10;
+        // (what is owed from a second ago still counts)
+        try t.expectError(error.TooFast, f.n.say(a, everyone, "x", 0, now + rate_ms / 10));
+        now -= rate_ms;
+    }
+    f.n.sweep(now);
+    f.n.sweep(now + here_ms + 1);
+    try t.expectEqual(0, f.n.count());
+    f.n.sweep(now + signal_ms + 1);
+    try t.expectEqual(0, f.n.signals.items.len);
 }
 
 test "calls for help from one address don't close it to the next phone that gets it" {
@@ -849,11 +946,12 @@ test "a phone's new secret takes the place of the one others may have heard" {
     const a = (try f.n.join("Anna", "heard", nowhere, 1)).id;
     try t.expectError(error.NoOne, f.n.renew("nobody's", "new", 1));
     try t.expectEqual(a, (try f.n.renew("heard", "new", 1)).id);
-    try t.expectEqual(a, (try f.n.renew("heard", "new", 1)).id);
     try t.expectError(error.NoOne, f.n.renew("heard", "another", 1));
     try t.expect(f.n.who("heard", nowhere, 2, null) == null and f.n.who("new", nowhere, 2, null) == a);
-    for (2..rate_posts) |_| _ = try f.n.renew("new", "new", 2);
+    for (1..rate_posts) |_| _ = try f.n.renew("new", "new", 2);
     try t.expectError(error.TooFast, f.n.renew("new", "newer", 2));
+    f.n.putBack(a, "heard");
+    try t.expect(f.n.nameOf("heard") != null and f.n.nameOf("new") == null);
 }
 
 test "an address takes only its own places, posts and steps" {

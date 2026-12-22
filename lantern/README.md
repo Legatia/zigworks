@@ -26,7 +26,9 @@ One binary of about half a megabyte, Zig's standard library only.
   phone asks who should get it: the same number may be somebody else there.
 - **"Are you OK?"** to everyone, with "I'm OK" and "I need help" to tap. A
   call for help comes first in everyone's list and stays, over a restart
-  too, until its own person changes it.
+  too, until its own person changes it (one exception is under the limits).
+  Tapped while the network is out of reach, it goes out when that is back, and
+  the page says so meanwhile.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
@@ -101,7 +103,8 @@ the node: its texts, the names and how a call is set up. The plain page has
 none of it, and who starts there has a secret that went over the air, so the
 https page changes it for a new one, and the old one opens nothing any more
 (but who overheard it could read along until then, or be the first to change
-it). The sound of a call has the keys the two browsers make: post-quantum
+it). When the node can't write the new one down, its disk full, the old one
+stays in use, and the page says so. The sound of a call has the keys the two browsers make: post-quantum
 between two Chromes (seen in the packets, 159), not yet on a released iPhone
 or from Firefox.
 
@@ -113,9 +116,12 @@ to 1,000 bytes (the oldest go first). So one guest who writes without a pause
 has pushed out all the others' kept texts after about 8 minutes; a phone whose
 page stays open still shows those it had. Someone who called for help and is
 gone makes room only when nobody else can and more than half of the room is
-such calls. From one address: 8 names, 24 connections at a time, 40 posts at
-once and then 4 a second, 128 steps of calls in 45 s. One caller rings a phone
-five times a minute at most, and not for a minute after being declined.
+such calls. Then the one who called last goes first, at the address with the
+most such calls: so a call is lost only by those who called after others had.
+From one address: 8 names, 24 connections at a time, 40 posts at once and then
+4 a second (a call for help goes out all the same), 128 steps of calls in 45 s.
+One name rings a phone five times a minute at most, and not for a minute after
+being declined.
 "Are you OK?" takes back the answers that were given, and asked again within a
 minute it is the same question still. An address is what the Wi-Fi gives a
 phone, so this keeps one phone from taking all the room by accident or by a
@@ -129,16 +135,16 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (19 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 50 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 58 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
-  again, and finding another in its place. On Windows, 2026-12-22.
+  again, and finding another in its place. On Windows, 2026-12-23.
 - Firefox 162 with Firefox, on Windows: joining, a text, a call with sound in
   both directions, and post-quantum keys for the page. 2026-12-22, by hand.
 - The same as in Chrome against the node on a Raspberry Pi 4, through a tunnel, but for
   losing it: the calls set up by the Pi.
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
-  by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within
+  by a program on the Pi itself, so not over the air, 20 texts to all: 2,000 of 2,000 seen, half of them within
   0.06 s and 95 % within 0.12 s, the node at 25 MB.
 - On that Pi, over real connections: 33,000 broken requests in 20 s; 200
   connections that ask for 2,000 long texts and never read (83 MB, let go
@@ -146,7 +152,7 @@ Pi OS).
 - The firewall's rules, on that Pi in a network of their own: a guest reaches
   the node's page and its names and no other service of the Pi by any of its
   addresses, and the network the Pi is on doesn't reach the node.
-- Reviewed three times by someone who hadn't seen it written, on a Mac too;
+- Reviewed four times by someone who hadn't seen it written, on a Mac too;
   what they found is fixed, with a test where one can show it, or is said
   above.
 

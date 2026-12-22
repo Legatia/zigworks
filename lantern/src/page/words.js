@@ -20,6 +20,8 @@ const WORDS = {
     take: "Answer", end: "Hang up", decline: "Decline", close: "Close", mute: "Mute", unmute: "Unmute",
     sign_what: "No internet needed. Texts and calls between all who join.", sign: (w, p, u) => [w ? `Wi-Fi: ${w}` : "Join this Wi-Fi", p ? `Password: ${p}` : "", `In the browser, open ${u}`, "Give your name."],
     slow: "Too many messages at once. Wait a moment.",
+    help_waits: "Your call for help hasn't gone out yet. Stay on this page: I keep trying.", ok_waits: "Your answer hasn't gone out yet. I keep trying.",
+    heard: "The network has no room to store a new key for this phone. Somebody who listened on the first page could still read your messages. Open this page again later to try once more.",
   },
   pl: {
     other: "English", join_what: "To sieć lokalna. Działa bez internetu. Podaj imię, a będziesz pisać i rozmawiać z innymi, którzy tu są.",
@@ -41,5 +43,7 @@ const WORDS = {
     take: "Odbierz", end: "Rozłącz", decline: "Odrzuć", close: "Zamknij", mute: "Wycisz", unmute: "Włącz mikrofon",
     sign_what: "Internet nie jest potrzebny. Wiadomości i rozmowy między wszystkimi, którzy dołączą.", sign: (w, p, u) => [w ? `Wi-Fi: ${w}` : "Połącz się z tym Wi-Fi", p ? `Hasło: ${p}` : "", `W przeglądarce otwórz ${u}`, "Podaj imię."],
     slow: "Za dużo wiadomości naraz. Poczekaj chwilę.",
+    help_waits: "Twoja prośba o pomoc jeszcze nie wyszła. Zostań na tej stronie: próbuję dalej.", ok_waits: "Twoja odpowiedź jeszcze nie wyszła. Próbuję dalej.",
+    heard: "Sieć nie ma miejsca, żeby zapisać nowy klucz tego telefonu. Kto podsłuchiwał pierwszą stronę, może nadal czytać twoje wiadomości. Otwórz tę stronę ponownie później, żeby spróbować jeszcze raz.",
   },
 };

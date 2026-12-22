@@ -17,6 +17,8 @@
 <main>
   <noscript>This page needs JavaScript. / Ta strona potrzebuje JavaScriptu.</noscript>
 
+  <p id="stateError" class="error" role="alert"></p>
+
   <section id="join" hidden>
     <div id="joinMoved" hidden>
       <p id="joinMovedWhat"></p>
@@ -46,6 +48,7 @@
       <button type="button" id="needHelp" class="help"></button>
     </div>
     <p id="asked" class="asked" role="status"></p>
+    <p id="heard" class="asked" role="status"></p>
     <div id="unsent" hidden>
       <h2 id="unsentTitle"></h2>
       <ul id="unsentList"></ul>
@@ -53,6 +56,7 @@
     <h2 id="peopleTitle"></h2>
     <ul id="people"></ul>
     <button type="button" id="askAll" class="quiet wide"></button>
+    <p id="askError" class="error" role="alert"></p>
     <p id="secureHint" class="hint"></p>
     <a id="secureLink" class="button" hidden></a>
     <label class="check" id="awakeRow" hidden><input type="checkbox" id="awake"><span id="awakeLabel"></span></label>

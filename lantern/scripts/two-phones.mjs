@@ -41,8 +41,9 @@ ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id &
 const cdp = (method, params = {}, sessionId) => new Promise((ok, no) => { const n = ++id; waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result))); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
 
 // each phone is a browser of its own: nothing shared
-async function phone(url, language = "en-GB") {
-  const { browserContextId } = await cdp("Target.createBrowserContext");
+// (with `beside`: another tab of that one)
+async function phone(url, language = "en-GB", beside = null) {
+  const { browserContextId } = beside || (await cdp("Target.createBrowserContext"));
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId: s } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   await cdp("Page.enable", {}, s);
@@ -51,6 +52,7 @@ async function phone(url, language = "en-GB") {
   await cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Linux; Android 16) Chrome/140 Mobile", acceptLanguage: language }, s);
   await cdp("Page.navigate", { url }, s);
   const p = {
+    browserContextId,
     eval: async (js) => { const r = await cdp("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true, userGesture: true }, s); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; },
     until: async (js, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await p.eval(js)) return true; } catch {} await sleep(100); } return false; },
     go: (to) => cdp("Page.navigate", { url: to }, s),
@@ -101,6 +103,12 @@ try {
   check("everyone is asked whether they are OK", await marek.until(`document.getElementById("asked").textContent.startsWith("Ola pyta")`));
   await marek.click("#imOk");
   check("and the answer is seen", await ola.until(`document.querySelector("#people .state.ok")`));
+  await anna.eval(`(() => { const f = window.fetch; let no = 2; window.fetch = (u, o) => { if (!String(u).endsWith("/state")) return f(u, o); if (!no--) window.fetch = f; return no < 0 ? f(u, o) : Promise.resolve(new Response('{"error":"slow"}', { status: 429 })); }; })()`);
+  await anna.click("#needHelp");
+  check("a call for help that is refused says so", await anna.until(`$("stateError").textContent.startsWith("Your call for help hasn't gone out yet") && $("stateError").checkVisibility()`));
+  await anna.shot("12-help-waits");
+  check("and goes out all the same", (await marek.until(`[...S.people.values()].find((p) => p.name === "Anna").state === "help"`)) && (await anna.until(`!$("stateError").textContent && $("needHelp").getAttribute("aria-pressed") === "true"`)));
+  await anna.click("#imOk"); await marek.until(`[...S.people.values()].find((p) => p.name === "Anna").state === "ok"`);
   await marek.dark(); await marek.shot("3-people-dark"); await ola.shot("4-plain-page");
   if (!elsewhere) check("the plain page can't call and says how", (await ola.eval(`!canCall() || window.isSecureContext`)) && (await ola.eval(`!document.getElementById("secureHint").hidden`)));
 
@@ -243,8 +251,20 @@ try {
   // Ola's own phone goes on from the plain page (a node elsewhere has none here)
   const same = elsewhere ? await phone(link) : ola, old = await ola.eval(`S.token`), plain = await ola.eval(`location.origin + "/"`);
   if (!elsewhere) await ola.click("#secureLink");
-  await same.until(`!$("brought").hidden`); await same.click("#broughtYes");
-  check("yes goes on as that person", await same.until(`S.me > 0 && S.people.get(S.me).name === "Ola"`));
+  await same.until(`!$("brought").hidden`);
+  // a second tab with the same link, asked at the same time
+  const tab = await phone(link, "en-GB", same);
+  await tab.until(`!$("brought").hidden`);
+  // the node takes the new secret, and the page is closed before it hears so
+  await same.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => { const r = f(u, o); if (!String(u).endsWith("/renew")) return r; return r.then(() => { window.taken = true; return new Promise(() => {}); }); }; })()`);
+  await same.click("#broughtYes");
+  const taken = await same.until(`window.taken`);
+  await same.eval(`location.reload()`);
+  check("yes goes on as that person, over a page closed too early too", taken && (await same.until(`!window.taken && S.me > 0 && S.people.get(S.me).name === "Ola" && !keep.get("changing")`)));
+  await tab.click("#broughtYes");
+  check("and so does the second tab", (await tab.until(`S.me > 0 && S.people.get(S.me).name === "Ola"`)) && (await tab.eval(`S.token`)) === (await same.eval(`S.token`)));
+  const late = await phone(link, "en-GB", same);
+  check("a tab opened with that link later is who one is, and isn't asked to join", await late.until(`S.me > 0 && S.people.get(S.me).name === "Ola" && $("join").hidden`));
   check("with a new secret: the one from the plain page opens nothing any more", (await same.eval(`S.token.length === 32 && keep.get("token") === S.token && S.token !== ${JSON.stringify(old)}`)) && (await same.eval(`fetch("/api/news?after=0", { headers: { "X-Lantern": ${JSON.stringify(old)} } }).then((r) => r.status)`)) === 401);
   if (!elsewhere) {
     await ola.go(plain);
@@ -253,6 +273,17 @@ try {
     await ola.click("#joinMovedLink");
     check("and there one is still who one was, unasked", await ola.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Ola"`));
   }
+  // a node whose disk is full
+  const jan = await phone(page);
+  await jan.join("Jan");
+  const was = await jan.eval(`S.token`), jan2 = await phone(page + "#t=" + was);
+  await jan2.until(`!$("brought").hidden`);
+  await jan2.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u).endsWith("/renew") ? Promise.resolve(new Response('{"error":"kept"}', { status: 503 })) : f(u, o); })()`);
+  await jan2.click("#broughtYes");
+  check("a new secret the node couldn't write down: one goes on with the old one, and reads so", await jan2.until(`S.me > 0 && S.token === ${JSON.stringify(was)} && $("heard").textContent.startsWith("The network has no room")`));
+  await jan2.shot("13-heard");
+  await jan2.eval(`location.reload()`);
+  check("opened again, it is changed", await jan2.until(`S.me > 0 && S.token !== ${JSON.stringify(was)} && !$("heard").textContent && !keep.get("changing")`));
 
   if (!elsewhere) {
   await stop();
@@ -260,8 +291,11 @@ try {
   await anna.say("Written while away");
   check("a text waits", await anna.until(`document.querySelector("#texts li.waiting")`));
   await anna.shot("7-lost");
+  await marek.click("#needHelp");
+  check("a call for help waits too, and the page says so", await marek.until(`$("stateError").textContent.startsWith("Twoja prośba o pomoc jeszcze nie wyszła")`, 12000));
   await start();
   check("the node back, the text goes, once", (await marek.until(`[...S.texts.values()].filter((m) => m.text === "Written while away").length === 1`, 15000)) && (await anna.until(`!document.querySelector("#texts li.waiting") && !S.lost`)));
+  check("and so does the call for help", await anna.until(`[...S.people.values()].find((p) => p.name === "Marek").state === "help"`, 8000));
   check("and everyone is still who they were", (await marek.eval(`S.people.get(S.me).name`)) === "Marek" && (await marek.eval(`[...S.texts.values()].some((m) => m.text === "Is everybody here?")`)));
 
   // the node set up anew: its numbers mean other people

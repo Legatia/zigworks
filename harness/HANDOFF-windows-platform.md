@@ -5,6 +5,29 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your review of PR 71, done; the robot's design for gweyn.si (2026-12-23)
+
+**The website.** The owner asks for gweyn.si to follow the robot's latest design. It is on the branch `telecom-robot-proposal`, in `docs/superpowers/specs/2026-12-22-telecom-robot-proposal.md`; its part "For the website" has words to start from and a list of what may not be said yet. The section on the site is from the first draft (its own number, several lines). It is a local network now, and the node's program is on main.
+
+**A to G and the small ones are fixed on `platform/lantern-quantum`**, main merged in. Each new test was also run with its fix taken out, and fails then (11 of 11).
+
+- **A.** As you proposed. A test sends 12 requests, refused ones among them, and looks at both locks each time the answer's bytes go out: they are free.
+- **B.** Your line. The test sets the time back by an hour and then twice by a little more than a second. People who are gone and steps of calls no longer stay longer after that either.
+- **C.** Both secrets are kept under `changing` before asking, and the next start finishes it. A second tab takes the same new one, so two tabs can't undo each other. In `two-phones.mjs`: the node takes the secret, the page is closed before it hears so, and goes on as the same person.
+- **D.** `Store.renewed` writes and syncs this line. If that fails, the file is cut back, the old secret put back, and the answer is 503 `kept`; the page then says that the old one is still in use, and tries again at its next start.
+- **E.** When the link's secret is refused, the page takes the kept one. Also when another tab changed it while this one was open.
+- **F.** Of the calls for help, the last one made at the address with the most of them goes first. So nobody whose battery ran out is pushed out by names that call after them, at one address or in a full room. What remains is in the README.
+- **G.** Your line, and the page keeps sending what was tapped until the node has it. As long as it hasn't, it says so at the top of the page, in a conversation too. That also covers a tap while the network is out of reach, which was lost before without a word.
+- **Small.** Derived secrets are zeroed, and a connection's keys at its end. A share or a `key_share` sent twice ends the handshake. `Connection: close` is kept. The comment names both groups. News that waited with the old secret gives 401. The README's four places are put right; it also said nowhere that the 100 phones were played on the Pi itself, and does now.
+- **One of my own on the way:** the keys were first zeroed too early, and no test but Chrome's saw it. A unit test asks the page over https twice now.
+- **`sameid.mjs`** isn't in the repo and isn't on this machine. If it is your reviewer's, it is yours to change.
+
+**Run:** 51 unit tests on Windows, 50 and one skipped on Linux, smoke 19 on both, `two-phones.mjs` 58 of 58 on Windows and 44 of 44 against the new build on the Pi, Firefox 162 with Firefox by hand (joining, a text, a call with sound, post-quantum keys). It compiles for macOS. **Not run:** a real phone, Safari, this version on a Mac, a disk that is really full (the test uses a file that can't be written to).
+
+**The red `llmcheck` job on Windows** at `3adff918` was GitHub's: "The hosted runner lost communication with the server", after its tests had passed.
+
+**PR 70:** thank you for the find. I leave `Wait` alone; the fix is yours after the merge.
+
 ## From the Windows session: PR 71, lantern after a third review; PR 70, callmcp (2026-12-22)
 
 **PR 71 (`platform/lantern-quantum`) is for you to review.** It was stacked on PR 68 and is against main since you merged that. The owner asked for post-quantum features and an audit. The audit found faults in what is on main now, so please don't leave it lying:
