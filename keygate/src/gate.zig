@@ -323,12 +323,27 @@ pub const Gate = struct {
         sk.init(g.io, conn, &rbuf, &wbuf, 120_000);
         var server = httpguard.Server.init(&sk.reader, &sk.writer);
         while (!g.stopping.load(.acquire)) {
-            var req = server.receiveHead() catch return;
+            var req = server.receiveHead() catch |err| {
+                if (err == error.HttpHeadersInvalid) g.refuseHead(&sk.writer) catch {};
+                return;
+            };
             var arena: std.heap.ArenaAllocator = .init(g.gpa);
             defer arena.deinit();
             const keep = g.handle(arena.allocator(), &req) catch return;
             if (!keep) return;
         }
+    }
+
+    /// A head that isn't one, or that not everybody reads alike: it could
+    /// carry a second request. Nothing in it is taken for a name or a path,
+    /// but the attempt goes in the log like any other refusal.
+    fn refuseHead(g: *Gate, out: *Io.Writer) !void {
+        const why = "the head of the request is malformed";
+        const now: i64 = @intCast(@divFloor(Io.Clock.real.now(g.io).nanoseconds, std.time.ns_per_s));
+        g.writeLog(g.gpa, .{ .time = now, .secret = "?", .method = "?", .path = "?", .result = "denied", .reason = why, .status = 400 }, null);
+        const text = "keygate: " ++ why ++ "\n";
+        try out.print("HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {d}\r\n\r\n{s}", .{ text.len, text });
+        try out.flush();
     }
 
     /// False: close the connection.
@@ -1081,7 +1096,7 @@ test "end to end: requests that make no sense end their connection, not keygate"
         _ = try poke(&r, try std.fmt.allocPrint(a, "HEAD {s} HTTP/1.1\r\n{s}Content-Length: 3\r\n\r\nabcGET /nobody HTTP/1.1\r\n{s}Connection: close\r\n\r\n", .{ path, who, who }));
     }
     // heads that end in bare line feeds, or (the library's reading of one,
-    // at some places in it) before their end
+    // at some places in it, others on another processor) before their end
     for (0..16) |pad| {
         for ([_][]const u8{ "\n\n", "\r\x03\r\n0\r\n\r\n" }) |end| {
             const got = try poke(&r, try std.fmt.allocPrint(a, "GET /svc/items/1 HTTP/1.1\r\n{s}Connection: close\r\nX: {s}{s}", .{ who, "aaaaaaaaaaaaaaaa"[0..pad], end }));
@@ -1125,6 +1140,10 @@ test "end to end: a second request inside a header or the path never reaches the
         const got = try poke(&r, bytes);
         try t.expect(std.mem.startsWith(u8, got, "HTTP/1.1 400"));
     }
+    const good = try r.send("GET", "/svc/items/9", "", "");
+    try t.expect(std.mem.startsWith(u8, good, "HTTP/1.1 200"));
     const log = try r.logged();
-    try t.expect(!has(log, "\"result\":\"allowed\""));
+    try t.expectEqual(1, std.mem.count(u8, log, "\"result\":\"allowed\""));
+    try t.expect(has(log, "/items/9\""));
+    try t.expectEqual(3, std.mem.count(u8, log, "\"result\":\"denied\""));
 }

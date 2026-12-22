@@ -331,6 +331,9 @@ under `harness-vVERSION`.
   another site could not. All of harness's own servers are covered (the
   desk and the apps, MCP, the phone, recall, the live voice, WhatsApp,
   the sign-in page).
+- A plain `GET` without a body no longer ends harness on Linux and Windows
+  while it serves MCP to other programs. 0.5.0 has this; no token was
+  needed for it.
 - A malformed answer no longer ends harness either: a page `fetch` opens,
   an MCP server or a provider could do that. It is now an error like any
   other failed request.

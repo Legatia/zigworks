@@ -1173,17 +1173,6 @@ const Raw = struct {
     }
 };
 
-/// Heads that the library takes to end before their end, at one place in them
-/// or another: which one depends on the processor. An error or an answer, and
-/// nothing worse.
-const early = early: {
-    @setEvalBranchQuota(10_000);
-    const as: [64]u8 = @splat('a');
-    var out: [as.len][]const u8 = undefined;
-    for (&out, 0..) |*o, n| o.* = "HTTP/1.1 200 OK\r\nX: " ++ as[0..n] ++ "\r\x03\r\n0\r\n\r\n";
-    break :early out;
-};
-
 test "an_answer_that_makes_no_sense_fails_the_send_and_nothing_else" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
@@ -1193,14 +1182,15 @@ test "an_answer_that_makes_no_sense_fails_the_send_and_nothing_else" {
         chunked ++ "ffffffffffffffff\r\nabc\r\n0\r\n\r\n",
         chunked ++ "10000000000000000\r\nabc\r\n0\r\n\r\n",
         chunked ++ "3\r\nabc\r\n",
-        // heads that end in bare line feeds
+        // heads that end in bare line feeds, or before their end
         "HTTP/1.1 200 OK\r\nA: b\n\n",
         "HTTP/1.1 200 OK\n\n",
+        "HTTP/1.1 200 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
         "\x00\r\n\r\n",
     };
     var env = try testEnv(t.allocator, "k");
     defer env.deinit();
-    for (nonsense ++ early, 0..) |answer, i| {
+    for (nonsense) |answer| {
         errdefer std.debug.print("answer: {s}\n", .{answer});
         var arena: std.heap.ArenaAllocator = .init(t.allocator);
         defer arena.deinit();
@@ -1211,8 +1201,7 @@ test "an_answer_that_makes_no_sense_fails_the_send_and_nothing_else" {
         var url_buf: [64]u8 = undefined;
         var counter: Counter = .{};
         var h = quickHttp(srv.url(&url_buf), &env, &counter);
-        const got = h.client().send(arena.allocator(), simpleRequest());
-        if (i < nonsense.len) try t.expectError(error.Unavailable, got) else if (got) |_| return error.TakenForAReply else |_| {}
+        try t.expectError(error.Unavailable, h.client().send(arena.allocator(), simpleRequest()));
     }
 }
 
