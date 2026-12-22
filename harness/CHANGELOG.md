@@ -78,7 +78,8 @@ under `harness-vVERSION`.
 - Settings change while harness works: the portrait and the voice at once,
   the provider and the models by themselves when the run ends (before:
   refused, or "send /reload").
-- The bar above the apps says that a live session is running and leads to the desk, where it is stopped.
+- The bar above the apps says that a live session is running and leads to
+  the desk, where it is stopped.
 - The Inbox keeps the row you are at when new items come. The Log says
   which runs are still going.
 - The desk app's own pages follow `[desk] theme`; on the Mac its window

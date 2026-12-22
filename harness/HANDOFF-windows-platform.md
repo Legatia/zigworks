@@ -3343,6 +3343,14 @@ The owner asked for the desk's UI to be gone over until nothing can be picked at
 - Left for you, since they are words: what the "harness isn't running" page says when "Starting…" gives up after 15 s (the old line comes back, nothing says what happened); a full stop after the addresses in the Provider bubble; a label for the config.ini value on the "Provider and key" page.
 - Untried: all of it in WebView2 and WebKitGTK (the drawn select arrow and tick box, the fonts, `round()` in CSS), and with a screen reader.
 
+## For you: two things to try in the floating window (2026-12-22)
+
+The review went on (round 5), and it changed `src/desk/float.js` and `float.css`. Nothing in `src/windows/` is touched.
+
+- **An item that is answered elsewhere or expires** while the pointer or the focus is on its box no longer gives way to the next one: the box stays, at the same height, its answers off, with "Answered elsewhere." or "Expired.". It goes when the pointer has left it; with the focus in it there is a "Dismiss". Whatever comes after it takes no press for half a second.
+- **To try in the real window (WebView2):** does the page hear that the pointer left when it goes from the box straight onto the part the window is dragged by? If it doesn't, the box stays until the pointer comes back and leaves, or "Dismiss". Tried only in a browser so far. If it stays, tell us here: the fix is ours, in float.js.
+- **A pen or a finger** on the same box: neither has been tried on a real device.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
