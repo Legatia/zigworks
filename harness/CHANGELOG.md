@@ -60,14 +60,18 @@ under `harness-vVERSION`.
   second, on the desk, in the apps' list and in the floating window: a
   press already on its way can't answer something else. After an answer
   the focus goes to the next item, not to a button.
-- No item can be answered while harness isn't answering, and an item
-  answered elsewhere while you were writing in it stays, with your words,
-  until you dismiss it.
+- No item can be answered while harness isn't answering. An item answered
+  elsewhere stays, its answers off: with what you were writing in it until
+  you dismiss it, or under the pointer until the pointer has left it.
+- An answer from the desk, the bar or the floating window names the item it
+  was given to, not its number alone: it can't land on another item that
+  has the number by now.
 - A character that hides or reorders text is marked and written as its
   code in every item that waits for you, and in an app's draft
   (docs/gate.md).
-- Each conversation keeps what you typed in it and didn't send; a refused
-  message goes back to its own conversation.
+- Each conversation keeps what you typed in it and didn't send, also while
+  an app is open or the page is loaded again; a refused message goes back
+  to its own conversation.
 - Replies show their Markdown as Telegram does: bold, italic, code, lists
   and links. An item is never formatted.
 - A recording harness didn't take can be sent again ("Try again").
@@ -83,7 +87,8 @@ under `harness-vVERSION`.
 - The Inbox keeps the row you are at when new items come. The Log says
   which runs are still going.
 - The desk app's own pages follow `[desk] theme`; on the Mac its window
-  fits a small screen.
+  fits a small screen. A warning there must be in view before Continue
+  goes on.
 
 ### Clouds
 

@@ -41,7 +41,9 @@ is closed elsewhere meanwhile, or expires, stays with its answers off:
 with what was typed in it, or the focus, until "Dismiss"; with the mouse
 or the pen on its answers, until the pointer has left it. An answer there
 goes the same way as Telegram's buttons and the terminal's keys (the log
-says `via bar`); the first answer wins and the other places are updated.
+says `via bar`); the first answer wins and the other places are updated. It
+names the item by its number and by when it was made, so it can't land on
+another item that has the number by now (docs/desk.md).
 Apps can't reach the list or press its buttons: only the owner answers.
 
 **A live session.** While one runs the same header says so before "Needs

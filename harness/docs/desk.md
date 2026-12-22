@@ -344,6 +344,11 @@ For the desk apps (harness's side, on the app server's port):
   `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
   `GET connectors`, `GET changes`, `POST change-undo`, `POST system`. A
   lost session answers 401 `{"error":"signed out"}`.
+- `POST answer` names the item by its number and its `created`. Another
+  item can have the number when harness was started on an empty or restored
+  folder while a page stayed open: such an answer is for no item
+  (`"took":"unknown"`) and does nothing. Without `created` the number
+  alone counts.
 - `POST settings` (the portrait, the voice, its model): written and in use
   at once, whatever harness is doing. `POST system` (the provider, the
   models, quiet hours): `{"ok":true}`, and `{"ok":true,"waits":true}` when
