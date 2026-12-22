@@ -228,7 +228,8 @@ itself, and no phone can check it. For a household that is a risk to know of.
 An office needs a real certificate, for a name of its own, before anything on
 the https page counts as confidential. It also needs the plain page switched
 off for its people: a text to everyone goes over the air in the clear as soon
-as one of its readers is there.
+as one of its readers is there. lantern has a switch for that, off unless asked
+for, in [pull request 72](https://github.com/Legatia/zigworks/pull/72).
 
 **For an office, one rule more:** a call counts as confidential for years only
 when both browsers have made post-quantum keys. What Chrome tells a page about
