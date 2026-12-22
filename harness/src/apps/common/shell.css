@@ -98,6 +98,10 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 .under { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .over { position: absolute; z-index: 2; inset: 0; pointer-events: none; }
 .over > * { pointer-events: auto; }
+/* a character that hides or reorders text, written as its code: not the
+   text's own letters. On an answer's button in the button's own colour. */
+.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
+#bar .choices button .spelled { color: inherit; }
 /* said, not shown: an item that arrives */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
 
@@ -215,9 +219,6 @@ main.review h2 { margin: 18px 0 6px; font: 600 15px/1.4 var(--display); letter-s
 main.review p.fact { margin: -4px 0 6px; font-size: 13px; color: var(--muted); }
 main.review .hash { font-family: var(--mono); overflow-wrap: anywhere; }
 main.review pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 var(--mono); font-variant-ligatures: none; }
-/* a character that hides or reorders text, written as its code: not the
-   file's own letters */
-main.review .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 main.review iframe { min-height: 480px; border: 1px solid var(--line); }
 
 /* a narrow window: the mark gives its room to the page's name, and the
@@ -249,6 +250,7 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
    an answer that is off in its grey ---- */
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
+  .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
   #bar .choices button, #bar .choices button.first { clip-path: none; border: 1px solid ButtonText; }
   #bar .choices button::after { content: none; }
   #bar .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }

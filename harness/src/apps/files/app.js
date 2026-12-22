@@ -48,6 +48,7 @@
   function put(e, s) {
     s = String(s);
     var at = 0;
+    e.textContent = "";
     s.replace(HIDDEN, function (all, hidden, i) {
       if (!hidden) return all;
       if (i > at) e.append(document.createTextNode(s.slice(at, i)));
@@ -98,7 +99,7 @@
   }
 
   function say(words, bad) {
-    state.textContent = words;
+    put(state, words);
     state.className = bad ? "state bad" : "state";
   }
 

@@ -358,12 +358,13 @@ const setup_script =
     \\  // address is typed, and not while what is typed may still become this computer's; it goes at once.
     \\  // Its room is kept on the page, so its coming moves nothing.
     \\  function watch(w, f, due) {
-    \\    var timer = 0, since = 0;
+    \\    var timer = 0, since = 0, seen = false;
     \\    function show(yes) {
     \\      clearTimeout(timer);
     \\      if (w.hidden !== yes) return;
     \\      w.hidden = !yes;
     \\      since = Date.now();
+    \\      seen = false;
     \\      f.classList[yes ? "add" : "remove"]("risk");
     \\      describe(f, w.id, yes);
     \\      // (written again, so a screen reader says it as it comes)
@@ -376,11 +377,18 @@ const setup_script =
     \\      clearTimeout(timer);
     \\      if (!mayBeLocal(f.value)) timer = setTimeout(function () { if (due()) show(true); }, 400);
     \\    }
-    \\    // Continue waits for a warning that has only just come: it is to be seen first
+    \\    // Continue waits for a warning that has only just come, and for one that is not wholly in the window (its coming
+    \\    // scrolls nothing): it is to be seen first. A press brings it into sight once; the next one goes on
     \\    look.fresh = function () {
     \\      if (!due()) { show(false); return false; }
     \\      show(true);
-    \\      return Date.now() - since < 1000;
+    \\      var r = w.getBoundingClientRect();
+    \\      return Date.now() - since < 1000 || !(seen || (r.top >= 0 && r.bottom <= window.innerHeight));
+    \\    };
+    \\    look.bring = function () {
+    \\      seen = true;
+    \\      f.focus();
+    \\      w.scrollIntoView({block: "nearest"});
     \\    };
     \\    return look;
     \\  }
@@ -473,9 +481,9 @@ const setup_script =
     \\  form.addEventListener("submit", function (ev) {
     \\    ev.preventDefault();
     \\    if (busy) return;
-    \\    // a warning that has only just come is shown by this press; the next one goes on
+    \\    // a warning that was not seen yet is shown by this press; the next one goes on
     \\    var a = warn.fresh(), b = pwarn ? pwarn.fresh() : false;
-    \\    if (a || b) { (a ? url : purl).focus(); $(a ? "warn-address" : "warn-private").scrollIntoView({block: "nearest"}); return; }
+    \\    if (a || b) return (a ? warn : pwarn).bring();
     \\    post({setup: {provider: provider.value, model: model.value, url: url.value, api: api.value, replace: !!(replace && replace.checked),
     \\      private_model: pmodel ? pmodel.value : "", private_url: purl ? purl.value : "", private_api: papi ? papi.value : "openai"}});
     \\    // its steps run: nothing on the form is changed meanwhile, the app takes no Cancel, and Continue says so
@@ -494,7 +502,8 @@ const setup_script =
     \\  var bad = form.querySelector("[aria-invalid]");
     \\  if (bad) {
     \\    bad.focus();
-    \\    bad.addEventListener("input", function () { bad.removeAttribute("aria-invalid"); describe(bad, "note", false); });
+    \\    // a change there takes the reason away with the field's mark; its room stays, so nothing moves
+    \\    bad.addEventListener("input", function () { bad.removeAttribute("aria-invalid"); describe(bad, "note", false); $("note").classList.add("old"); });
     \\  } else if (!busy && !model.value) model.focus();
     \\  else go.focus({preventScroll: true});
     \\  // why the page came back is in sight, in a window of any height
@@ -884,8 +893,9 @@ test "a_plain_address_elsewhere_is_said_on_the_page" {
     // not while what is typed may still become this computer's, and its room is kept so its coming moves nothing
     try t.expect(has(far, "if (!mayBeLocal(f.value)) timer = setTimeout(function () { if (due()) show(true); }, 400);"));
     try t.expect(has(far, ".warn[hidden] { display: block; visibility: hidden; }"));
-    // a warning that has only just come is seen before Continue goes on
-    try t.expect(has(far, "if (a || b) { (a ? url : purl).focus(); $(a ? \"warn-address\" : \"warn-private\").scrollIntoView({block: \"nearest\"}); return; }"));
+    // a warning that has only just come, or is not wholly in the window, is seen before Continue goes on
+    try t.expect(has(far, "return Date.now() - since < 1000 || !(seen || (r.top >= 0 && r.bottom <= window.innerHeight));"));
+    try t.expect(has(far, "if (a || b) return (a ? warn : pwarn).bring();"));
 }
 
 test "setup_page_has_the_fields_and_labels" {
@@ -1060,6 +1070,9 @@ test "a_failing_line_marks_the_field_it_is_about" {
     // the form's own problem: its field is marked, described by the line, and takes the focus
     const model = try html(a, .setup, "Model is empty.", "/h", .{ .form = .{} });
     try t.expect(has(model, "id=\"model\" value=\"\" spellcheck=\"false\" required aria-invalid=\"true\" aria-describedby=\"note\">"));
+    // a change there takes the line away with the mark, and its room stays
+    try t.expect(has(model, "describe(bad, \"note\", false); $(\"note\").classList.add(\"old\"); });"));
+    try t.expect(has(model, ".note.old { visibility: hidden; }"));
     try t.expect(has(model, "var bad = form.querySelector(\"[aria-invalid]\");"));
     const address = try html(a, .setup, "Address must start with http:// or https://.", "/h", .{ .form = .{ .provider = .omnigate, .model = "claude-sonnet", .url = "og.example.com" } });
     try t.expect(has(address, "id=\"url\" value=\"og.example.com\" spellcheck=\"false\" inputmode=\"url\" aria-invalid=\"true\" aria-describedby=\"note\">"));

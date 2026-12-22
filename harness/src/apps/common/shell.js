@@ -39,6 +39,39 @@
     return e;
   }
 
+  // The characters that hide or reorder text: the same ones as in what
+  // harness asks (`hides` and `takesSelector` in askshow.zig). A line end of
+  // Windows and an emoji's selector after it stay as they are.
+  var HIDDEN = /\r\n|[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}][\ufe0e\ufe0f]|([\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}])/gu;
+
+  // such a character's code, as harness writes it: "\u{202E}"
+  function code(c) {
+    var hex = c.codePointAt(0).toString(16).toUpperCase();
+    while (hex.length < 4) hex = "0" + hex;
+    return "\\u{" + hex + "}";
+  }
+
+  // `s` with each such character as its code
+  function plain(s) {
+    return String(s).replace(HIDDEN, function (all, hidden) {
+      return hidden ? code(hidden) : all;
+    });
+  }
+
+  // `s` written into `e`, each code in it in an element of its own. An
+  // item's words come from harness with such characters as their codes, so
+  // every code in them is marked, typed or not; what comes as it was typed
+  // elsewhere (a name, an answer, harness's reasons) goes through `plain`.
+  function mark(e, s) {
+    e.textContent = "";
+    String(s)
+      .split(/(\\[ux]\{[0-9A-Fa-f]+\})/)
+      .forEach(function (t, i) {
+        if (t) e.append(i % 2 ? el("span", "spelled", t) : document.createTextNode(t));
+      });
+    return e;
+  }
+
   // An element's words, shown-or-not and attributes are set only when they
   // change: a poll that brings nothing new touches nothing on the page.
   function setText(e, text) {
@@ -344,7 +377,7 @@
       } catch (_) {}
       var json = d && typeof d === "object";
       if (r.ok && json) return d;
-      var said = json ? d.error : typeof d === "string" ? d : t && t.length < 200 ? t : "";
+      var said = plain((json ? d.error : typeof d === "string" ? d : t && t.length < 200 ? t : "") || "");
       var e = new Error(said || AWAY);
       e.said = said;
       e.final = !json && r.status === 404;
@@ -353,7 +386,7 @@
   }
 
   function put(b, text, bad) {
-    b.note.textContent = text;
+    mark(b.note, text);
     b.note.className = bad ? "note bad" : "note";
   }
 
@@ -458,8 +491,8 @@
   // still there to select; its line says why, with Dismiss.
   function keep(b, text, bad) {
     close(b);
-    put(b, text, bad);
-    b.note.append(dismiss(b));
+    put(b, "", bad);
+    b.note.append(mark(el("span"), text), dismiss(b));
   }
 
   // The item turned out closed when it was answered here (answered
@@ -480,7 +513,7 @@
     var closed = el("div", "ended");
     var h = b.row.offsetHeight;
     if (h && closed.style) closed.style.minHeight = h + "px";
-    var line = el("p", "note bad", text);
+    var line = mark(el("p", "note bad"), text);
     line.setAttribute("role", "status");
     var way = dismiss(b);
     closed.append(line);
@@ -517,10 +550,11 @@
       .then(read)
       .then(function (d) {
         var taken = d.took ? d.took === "taken" : !d.said;
+        var said = plain(d.said || "");
         clearTimeout(slow);
         b.busy = false;
-        if (!taken && (d.took === "closed" || d.took === "unknown")) return gone(b, d.said || "It is closed.");
-        say(b, taken ? done : d.said || "It is still open.", !taken);
+        if (!taken && (d.took === "closed" || d.took === "unknown")) return gone(b, said || "It is closed.");
+        say(b, taken ? done : said || "It is still open.", !taken);
         if (taken) {
           // its box stays, its answers off, while the line is read
           b.hold = setTimeout(function () {
@@ -548,10 +582,11 @@
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
-    box.append(el("div", "title", words(it.title) || kind));
-    // (a body that starts with the title's own line says it once)
+    box.append(mark(el("div", "title"), words(it.title) || kind));
+    // (a body that starts with the title's own line says it once, and starts
+    // right under it: no blank line between)
     var body = typeof it.body === "string" ? it.body : "";
-    if (typeof it.title === "string" && it.title && body.indexOf(it.title + "\n") === 0) body = body.slice(it.title.length + 1);
+    if (typeof it.title === "string" && it.title && body.indexOf(it.title + "\n") === 0) body = body.slice(it.title.length + 1).replace(/^\n+/, "");
     if (body === it.title) body = "";
     // (a private text that is not the title's own is said by its size too)
     if (it.body && typeof it.body !== "string" && !(it.title && it.title.hmac && it.title.hmac === it.body.hmac)) body = words(it.body);
@@ -559,7 +594,7 @@
     [["body", body], ["draft", draft]].forEach(function (x) {
       if (!x[1]) return;
       var f = { of: x[0], all: false, text: el("div", "text"), more: el("button", "link"), words: el("span", null, "Show all") };
-      f.text.append(el("div", x[0], x[1]));
+      f.text.append(mark(el("div", x[0]), x[1]));
       f.more.type = "button";
       f.more.hidden = true;
       f.more.append(f.words);
@@ -576,13 +611,12 @@
     });
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
-    var meta = el("div", "meta");
-    if (it.urgent) meta.append(el("span", "urg", "Urgent"), document.createTextNode(" · "));
-    meta.append(document.createTextNode([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
+    var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
+    if (it.urgent) meta.prepend(el("span", "urg", "Urgent"), document.createTextNode(" · "));
     meta.title = "Item " + it.id;
     var row = el("div", "choices");
     (it.choices || []).forEach(function (c, i) {
-      var btn = el("button", i === 0 ? "first" : null, c.label);
+      var btn = mark(el("button", i === 0 ? "first" : null), c.label);
       btn.type = "button";
       btn.addEventListener("click", function () {
         answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."), btn);
@@ -736,7 +770,8 @@
       header.insertBefore(lost, toggle);
     }
     if (why && !/[.!?…]$/.test(why)) why += ".";
-    setText(lost, why ? (final ? why : why + " Trying again…") : "");
+    var line = why ? (final ? why : why + " Trying again…") : "";
+    if (lost.textContent !== line) mark(lost, line);
     setHidden(lost, !why);
     fitLost();
     if (was === away()) return;

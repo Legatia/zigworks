@@ -39,6 +39,7 @@ function node(doc, tag) {
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     append(...kids) { for (const k of kids) { if (k.parentNode) k.remove(); k.parentNode = this; this.children.push(k); } },
     remove() { const p = this.parentNode; if (p) p.children.splice(p.children.indexOf(this), 1); this.parentNode = null; if (doc.activeElement && this.contains(doc.activeElement)) doc.activeElement = null; },
+    prepend(...kids) { const at = this.children[0] || null; for (const k of kids) this.insertBefore(k, at); },
     insertBefore(k, ref) { if (k.parentNode) k.remove(); k.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(k); else this.children.splice(i, 0, k); },
     removeAttribute(k) { delete this.attrs[k]; },
     replaceWith(other) { const p = this.parentNode; if (other.parentNode) other.remove(); p.children[p.children.indexOf(this)] = other; other.parentNode = p; this.parentNode = null; },
@@ -289,6 +290,29 @@ await check('shell.js: an item says what it is in words, its text once, its fiel
   const plain = p.parts(p.rows()[1]);
   eq(plain.meta.textContent, 'Approval · started by you', 'main is not said:');
   eq(plain.text, null, 'a body that is the title is not said twice:');
+});
+
+// the codes marked in an element, in order
+const marks = (e) => e.querySelectorAll('.spelled').map((c) => c.textContent).join(' ');
+
+await check("shell.js: a code in an item's words is marked, typed or not; a name and harness's reasons are spelled out; read whole, the words are the same", async () => {
+  const words = { title: 'Pay \\u{202E}001?', body: 'Pay \\u{202E}001?\n\n\nIt says \\x{FF}<b>\\u{E0041}</b>, \\u{} and u{41}.', draft: 'Dear\\u{200B} Anna', choices: [{ key: 'y', label: 'Pay\\u{202E}' }, { key: 'n', label: 'No' }] };
+  const p = await bar([approval(11, { ...words, by: 'trigger:se\u202ensor', conversation: 'wo' })], () => ({ took: 'refused', said: 'Not for \u202eanna.' }));
+  p.state.conversations = [{ name: 'wo', title: 'Wo\u200brk' }];
+  await p.poll();
+  p.later(600);
+  const row = p.rows()[0], parts = p.parts(row);
+  eq(parts.title.textContent + ' = ' + marks(parts.title), 'Pay \\u{202E}001? = \\u{202E}', 'title:');
+  // (the title's own line goes, and the blank lines after it)
+  const body = parts.text.querySelector('.body');
+  eq(body.textContent + ' = ' + marks(body), 'It says \\x{FF}<b>\\u{E0041}</b>, \\u{} and u{41}. = \\x{FF} \\u{E0041}', 'text:');
+  const draft = row.querySelector('.draft');
+  eq(draft.textContent + ' = ' + marks(draft), 'Dear\\u{200B} Anna = \\u{200B}', 'draft:');
+  eq(parts.buttons.map((b) => b.textContent + '=' + marks(b)).join(' | '), 'Pay\\u{202E}=\\u{202E} | No=', 'answers:');
+  eq(parts.meta.textContent.replace(/\u00a0/g, ' ') + ' = ' + marks(parts.meta), 'Approval · started by the trigger “se\\u{202E}nsor” · in Wo\\u{200B}rk = \\u{202E} \\u{200B}', 'what it is:');
+  parts.buttons[0].click();
+  await p.settle();
+  eq(parts.note.textContent + ' = ' + marks(parts.note), 'Not for \\u{202E}anna. = \\u{202E}', 'a refusal:');
 });
 
 await check('shell.js: a private item is titled by its size, as the Inbox titles it', async () => {
@@ -670,6 +694,14 @@ await check('inbox/app.js: the item a link asks for is said when it is not there
   eq(eight, /\.clamp \{[^}]*max-height: (\d+)px/.exec(STYLE)[1], 'the height of 8 rows:');
 });
 
+await check("inbox/app.js: a code in an item's words is marked, typed or not; a name and the owner's own answer are spelled out", async () => {
+  const p = await inbox([item(12, 'open', { title: 'Pay \\u{202E}?', body: 'It says \\x{FF}', draft: 'a\\u{200B}b', by: 'trigger:se\u202ensor' }), item(13, 'answered', { answer: { key: null, text: 'Fri\u200bday', at: '2026-12-21T06:20:00Z', via: 'terminal' } })]);
+  const li = p.el('open').children[0].children[0], done = p.el('closed').querySelector('.end');
+  eq(['.title', '.body', '.draft', '.meta'].map((c) => marks(li.querySelector(c))).join(' | '), '\\u{202E} | \\x{FF} | \\u{200B} | \\u{202E}', 'their marks:');
+  eq(['.title', '.body', '.draft'].map((c) => li.querySelector(c).textContent).join(' | '), 'Pay \\u{202E}? | It says \\x{FF} | a\\u{200B}b', 'read whole:');
+  eq(marks(done) + ' ' + done.textContent.includes('“Fri\\u{200B}day”'), '\\u{200B} true', "the owner's answer:");
+});
+
 await check('inbox/app.js: closed items say how they ended in words, in a fixed order of groups, under a heading that shows only when there are some', async () => {
   const p = await inbox([item(11, 'open')]);
   eq(p.el('closedTitle').hidden, true, 'no heading over nothing:');
@@ -927,6 +959,18 @@ await check('files/app.js: a code is an element of its own, in a row, the trail 
   eq(p.el('note').textContent + ' ' + codes(p.el('note')), 'In the workspace folder: \\u{200B}.iso \\u{200B}=200b', 'where it lies:');
 });
 
+await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {
+  const of = (file, from, to) => { const s = readFileSync(here(file), 'utf8'), i = s.indexOf(from), j = s.indexOf(to, i); if (i < 0 || j < 0) throw new Error(file + ' has no ' + from); return s.slice(i, j); };
+  const plainly = (file) => of(file, '  function plain(s) {', '\n  }\n');
+  for (const file of [LOG, INBOX, SHELL]) {
+    eq(of(file, '  var HIDDEN = ', '\n'), of(FILES, '  var HIDDEN = ', '\n'), file + ', the characters:');
+    eq(of(file, '  function code(c) {', '\n  }\n'), of(FILES, '  function code(c) {', '\n  }\n'), file + ', a code:');
+    eq(plainly(file), plainly(FILES), file + ', a text:');
+  }
+  eq(of(LOG, '  function put(e, s) {', '\n  }\n'), of(FILES, '  function put(e, s) {', '\n  }\n'), 'the Log, its marks:');
+  eq(of(INBOX, '  function mark(e, s) {', '\n  }\n'), of(SHELL, '  function mark(e, s) {', '\n  }\n'), "the Inbox's marks, and the list's:");
+});
+
 // ---- the Log app: what the filter looks at, and what waits ----
 
 const L = (seq, o) => ({ seq, time: '2026-12-20T19:34:' + String(seq % 60).padStart(2, '0') + 'Z', ...o });
@@ -999,6 +1043,30 @@ await check('log/app.js: the filter looks at what a row says, a run\'s number fi
   // as many runs as one read carries: there may be more
   const many = await log({ runs: Array.from({ length: 100 }, (_, i) => ({ rid: 200 - i, time: '2026-12-20T19:34:01Z', label: 'r', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' })) });
   eq(many.el('runsTitle').textContent, 'The newest 100 runs', 'the heading over a full list:');
+});
+
+await check("log/app.js: a value, a run's name and harness's reasons are spelled out and marked; the filter finds them as they are and as they are read", async () => {
+  const p = await log({ runs: [
+    { rid: 19, time: '2026-12-20T19:34:19Z', label: 'Sort \u202eliam', by: 'trigger:se\u200bnsor', conversation: 'main', parent: null, steps: null, end: '', running: true },
+    { rid: 1, time: '2026-12-20T19:34:01Z', label: 'chat', by: 'owner', conversation: 'main', parent: null, steps: 2, end: 'the model said \u202eon' },
+  ] });
+  p.st.lines.push(L(21, { kind: 'tool', rid: 19, run: 'Sort \u202eliam', by: 'owner', tool: 'read_file', arg: 'invoice\u202efdp.exe', output: 'typed \\u{202E}, love \u2764\ufe0f' }));
+  await p.next();
+  p.type(' ');
+  p.type('');
+  const row = p.rows()[0];
+  eq(plain(row.children[0].textContent) + ' = ' + marks(row.children[0]), 'read_file · arg: invoice\\u{202E}fdp.exe · output: typed \\u{202E}, love \u2764\ufe0f = \\u{202E}', 'a line, the letters typed in it unmarked:');
+  eq(marks(row.children[row.children.length - 1]), '\\u{202E}', 'its second row:');
+  eq(p.runs().map((b) => b.children.map((c) => marks(c)).join(' ')).join(' | '), '\\u{202E} \\u{200B} |  \\u{202E}', 'the runs:');
+  for (const typed of ['invoice\u202efdp', 'INVOICE\\u{202e}fdp']) { p.type(typed); eq(p.count(), '1 of 8 lines', JSON.stringify(typed) + ':'); }
+  p.runs()[0].click();
+  await p.settle();
+  eq(p.el('title').textContent + ' = ' + marks(p.el('title')), 'Run 19: Sort \\u{202E}liam = \\u{202E}', 'the heading over its lines:');
+  p.st.error = 'can\'t read \u202elog';
+  await p.next();
+  await p.next();
+  await p.next();
+  eq(marks(p.el('lost')).startsWith('\\u{202E}') && !p.el('lost').textContent.includes('\u202e'), true, "harness's reason: " + p.el('lost').textContent);
 });
 
 await check('log/app.js: with a filter set, the lines that wait are counted by it; a run opens without it and "All lines" has it again', async () => {
@@ -1188,7 +1256,7 @@ function won(path, prop) {
 }
 
 await check("common/style.css: what failed is in its own colour wherever it is said, whatever an id's rule or a later one gives there", () => {
-  for (const e of ['p#state.state.bad', 'p#runsState.state.bad', 'p#missing.state.bad', 'p#lost.lost', 'p.tools > span#verified.bad', 'div.count > p#state.state.bad', 'ul#runs.list.runs > li > button.open > span.meta > span.bad', 'ul#lines.list.lines > li.bad > div.what', 'ul#lines.list.lines > li.bad > div.what.clamp', 'div#text.text > div.line > span > span.spelled', 'span.part > span.here > span.spelled', 'span.part > button.link > span.spelled', 'ul#entries.list.files > li > button.open > span.name > span.spelled', 'p#note.note > code > span.spelled']) {
+  for (const e of ['p#state.state.bad', 'p#runsState.state.bad', 'p#missing.state.bad', 'p#lost.lost', 'p.tools > span#verified.bad', 'div.count > p#state.state.bad', 'ul#runs.list.runs > li > button.open > span.meta > span.bad', 'ul#lines.list.lines > li.bad > div.what', 'ul#lines.list.lines > li.bad > div.what.clamp', 'div#text.text > div.line > span > span.spelled', 'span.part > span.here > span.spelled', 'span.part > button.link > span.spelled', 'ul#lines.list.lines > li > div.what > span.spelled', 'ul#lines.list.lines > li > div.meta > span.spelled', 'ul#runs.list.runs > li > button.open > span.name > span.spelled', 'ul.list > li > div.title > span.spelled', 'ul.list > li > pre.draft > span.spelled', 'ul#entries.list.files > li > button.open > span.name > span.spelled', 'p#note.note > code > span.spelled']) {
     const got = won(e, 'color');
     eq(got && got.value, 'var(--bad)', e + ', by ' + (got && got.sel) + ':');
   }

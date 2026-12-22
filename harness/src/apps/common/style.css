@@ -79,7 +79,7 @@ ul.list li:first-child { border-top: 0; }
 .meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .title { font: 600 16px/1.35 var(--display); overflow-wrap: anywhere; }
 /* an item the link asked for, and an urgent one: a rule at its left (urgent is said in words too) */
-ul.list li.wanted { box-shadow: inset 2px 0 0 var(--need); padding-left: 12px; }
+ul.list li.wanted { box-shadow: inset 2px 0 0 var(--need); padding-left: 12px; scroll-margin: 12px 0; }
 ul.list li.urgent { box-shadow: inset 2px 0 0 var(--alert); padding-left: 12px; }
 .meta .urgent { color: var(--alert); }
 /* an item's text, and its draft with a rule at its left, as everywhere */

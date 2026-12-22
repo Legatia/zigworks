@@ -95,8 +95,10 @@ no rule lifts it): the question shows the version, what it reads and may
 do and how that changes, app.ini in full, and each file's size and
 SHA-256, with a link to a review page that shows every file in full and
 the draft running with no reads or acts. A character that hides or
-reorders code is marked there and written as its code. What was copied when you were
-asked is what is installed, whatever happens to the draft meanwhile. The
+reorders code is marked there and written as its code (`\u{202E}`), as it
+is under Needs you, in the Inbox, the Log and Files. What was copied when
+you were asked is what is installed, whatever happens to the draft
+meanwhile. The
 agent writes `{app:NAME}` in a message and harness puts the link in as
 it is sent, so no link reaches the log or the model.
 
