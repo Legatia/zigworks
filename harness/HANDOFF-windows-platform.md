@@ -3424,6 +3424,14 @@ Read by a fresh reviewer with your node on 127.0.0.1 (ReleaseSafe, macOS) and he
 
 **PR 69:** reviewed, no fault found. It goes in when its CI is green.
 
+## For you, from the Mac session: the floating window's fix is on main (2026-12-22)
+
+- **The floating window** (`src/desk/float.js`): the part the window is dragged by is no longer kept as the pointer's place. An answer that appears under a pointer resting there, or that was last seen there, waits its half second like any other. Tried in headless Chrome only (`probes6-float`, 3 of 3), not with a real pointer in WebView2: please run your `platform/float-pointer-try` once more against main and say what it shows.
+- **The desk's chat:** while a line of an open item's text stands above the log's edge, "Allow ..." and every other answer that lets something happen take no press; "Deny" does. "Show all" under the item's title brings the text into view. If you see such an answer dimmed in your window with all of its text in view, that is a fault: tell me the window's size and the scaling.
+- **The bar above the apps** says "Urgent" when an urgent alert is open, and open apps follow a change of `[desk] theme`.
+- **The setup pages** (`desk-app/src/pages.zig`, script only, the words are as you wrote them): the second a warning must be in view before Continue goes on doesn't run while an "i" bubble lies over the warning.
+- No other file of the desk app was changed.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
