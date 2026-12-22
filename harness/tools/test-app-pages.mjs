@@ -53,8 +53,10 @@ function node(doc, tag) {
     // descendants by tag name or by one class (all the scripts ask for)
     querySelectorAll(sel) { const out = []; const walk = (x) => { for (const c of x.children) { if (sel[0] === '.' ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c); walk(c); } }; walk(this); return out; },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-    // itself or the first around it with one of the tag names
-    closest(sel) { for (let x = this; x; x = x.parentNode) if (sel.toUpperCase().split(', ').includes(x.tagName)) return x; return null; },
+    // one of the tag names, or all of the classes of ".a.b"; the focus shows once a key was used (doc.keyboard)
+    matches(sel) { return sel.split(', ').some((one) => one === ':focus-visible' ? doc.activeElement === this && !!doc.keyboard : one[0] === '.' ? one.slice(1).split('.').every((c) => this.classList.contains(c)) : one.toUpperCase() === this.tagName); },
+    // itself or the first around it that matches
+    closest(sel) { for (let x = this; x; x = x.parentNode) if (x.matches(sel)) return x; return null; },
   };
   return e;
 }
@@ -366,6 +368,53 @@ await check('shell.js: while an answer is on its way the pressed button stays li
   p.parts(b).buttons[0].click();
   eq(p.posted.length, 1, 'POSTs after a press on a box that just moved:');
   eq(p.el('bar').classList.contains('settling'), true, 'the list shows it:');
+});
+
+await check('shell.js: the room that kept an answer under the pointer goes with the pointer; only a focus that shows keeps it', async () => {
+  for (const seen of [false, true]) {
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
+    const list = p.el('bar').querySelector('.list');
+    const [a, b] = p.rows();
+    // each box 100 px, the first under the room above them
+    const top = () => list.children.indexOf(b) * 100 + (parseFloat(list.style.marginTop) || 0);
+    for (const e of [b, ...p.parts(b).buttons]) e.getBoundingClientRect = () => ({ top: top(), bottom: top() + 100, left: 0, right: 0 });
+    p.document.keyboard = seen;
+    p.parts(a).buttons[0].focus();
+    p.parts(a).buttons[0].click();
+    await p.settle();
+    p.point(p.parts(b).buttons[1]);
+    await p.elapse();
+    eq(p.rows().length, 1, 'rows after its time:');
+    eq(p.document.activeElement === b, true, 'the focus is on the next box:');
+    eq(top(), 100, 'the answer under the pointer is where it was:');
+    p.point(p.el('header'));
+    await p.elapse();
+    await p.elapse();
+    eq(top(), seen ? 100 : 0, 'the pointer gone, the box is at (the focus ' + (seen ? 'shows' : 'does not show') + '):');
+  }
+});
+
+await check('shell.js: an item closed under the pointer stays there when the one above it goes too', async () => {
+  const p = await bar([approval(11), approval(12), approval(13)], () => ({ took: 'taken', said: '' }));
+  const list = p.el('bar').querySelector('.list');
+  const [, b, c] = p.rows();
+  const top = () => list.children.indexOf(b) * 100 + (parseFloat(list.style.marginTop) || 0);
+  for (const e of [b, ...p.parts(b).buttons]) e.getBoundingClientRect = () => ({ top: top(), bottom: top() + 100, left: 0, right: 0 });
+  p.point(p.parts(b).buttons[1]);
+  p.state.items = [approval(11), approval(13)];
+  await p.poll();
+  eq(b.classList.contains('gone'), true, 'it is closed and still there:');
+  // where its answers were is its line now: the pointer is on the box
+  p.point(b);
+  p.state.items = [approval(13)];
+  await p.poll();
+  eq(p.rows().length, 2, 'rows after the one above went:');
+  eq(top(), 100, 'it is where it was:');
+  p.point(p.el('header'));
+  await p.elapse();
+  await p.elapse();
+  eq(p.rows().length === 1 && p.rows()[0] === c, true, 'the pointer gone, only the open one is left:');
+  eq(list.style.marginTop || '', '', 'the room above it:');
 });
 
 await check('shell.js: a slow answer says it is on its way, in the line that is always there', async () => {
