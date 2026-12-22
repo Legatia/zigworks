@@ -3273,6 +3273,19 @@ Untried on the Mac: the switch in WKWebView and with VoiceOver.
 - `/deep QUESTION` starts a run in the background (progress lines and then the report's path come into the conversation; `/stop` ends it and the report of what was kept is still written). The `research` tool is asked every time, and `allow research` does not lift that: the desk's ask for it should show the question and the limits, and offer no "Allow 24 h".
 - `harness research "QUESTION"` is the same run in a terminal. Nothing in the desk app is needed for it.
 
+## For you: the desk app's pages after a UI review (2026-12-22)
+
+The owner asked for the desk's UI to be gone over until nothing can be picked at. Every screen is rendered headless with made-up data, reviewed, fixed and reviewed again. It reached `src/pages.zig`: styles, layout and the page's script only. No sentence of yours was changed, added or removed, and no id either smoke reads was renamed.
+
+- **Build:** `desk-app/build.zig` has `addFonts`: Chakra Petch 600 and 700 from `../src/desk/fonts` go into every module that has `pages.zig` (test, Mac, Windows, Linux), and each page carries them as `data:` fonts. The app therefore builds only inside the repo. Not built here for Windows or Linux: if `b.path("../src/desk/fonts/…")` or a `data:` font under `NavigateToString` / `webkit_web_view_load_html` gives trouble, say so and I change the way.
+- **Continue while waiting** is `aria-disabled="true"`, no longer `disabled` (it keeps the focus). On a busy page ("Working…", "Starting…") every field and Cancel are `disabled`.
+- **An http:// warning that has just come** holds the next press of Continue for one second, so Enter cannot outrun it. Neither smoke continues with a remote http:// address; if yours ever does, wait a second or blur the field first.
+- **"Provider and key"** is two groups side by side from 1000 px wide (the windows are never under 1024) and opens at its top. New markup: `.col`, `form.two`, `h1.live`, `#state`, `role="status"` on the warnings. The "i" sits between a label and its field; a bubble lies over the form and moves nothing; one is open at a time; Escape or a press outside closes it.
+- **Switching Provider** no longer throws away a typed Model: each provider keeps what was typed for it.
+- **`src/mac/desk.m`** sets `tabFocusesLinks`, so Tab reaches buttons and links in WKWebView whatever "Keyboard navigation" is set to. WebView2 and WebKitGTK do that already.
+- Left for you, since they are words: what the "harness isn't running" page says when "Starting…" gives up after 15 s (the old line comes back, nothing says what happened); a full stop after the addresses in the Provider bubble; a label for the config.ini value on the "Provider and key" page.
+- Untried: all of it in WebView2 and WebKitGTK (the drawn select arrow and tick box, the fonts, `round()` in CSS), and with a screen reader.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default

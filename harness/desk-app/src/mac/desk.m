@@ -173,6 +173,9 @@ static NSMenuItem *item(NSMenu *m, NSString *title, SEL action, NSString *key, i
     // media and speech without a click
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.applicationNameForUserAgent = self.userAgent;
+    // Tab reaches every control (buttons, links, checkboxes), not only the
+    // text fields, whatever "Keyboard navigation" is set to in System Settings
+    cfg.preferences.tabFocusesLinks = YES;
     [cfg.userContentController addScriptMessageHandler:self name:@"harness"];
 
     WKWebView *web = [[WKWebView alloc] initWithFrame:w.contentView.bounds configuration:cfg];

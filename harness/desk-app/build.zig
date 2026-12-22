@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    addFonts(b, unit_mod);
     const filters: []const []const u8 = if (b.option([]const u8, "test-filter", "Run only the tests whose names hold this")) |f| &.{f} else &.{};
     const unit = b.addTest(.{ .root_module = unit_mod, .filters = filters });
     const run_unit = b.addRunArtifact(unit);
@@ -124,6 +125,7 @@ fn addWindows(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         // (the smoke's build can fill the key window with its fake key)
         mod.addCSourceFile(.{ .file = b.path("src/windows/desk.c"), .flags = if (v[1]) &.{ "-Wall", "-Wextra", "-Werror", "-DHDESK_TEST_HOOKS=1" } else &.{ "-Wall", "-Wextra", "-Werror" } });
         mod.addWin32ResourceFile(.{ .file = b.path("src/windows/desk.rc"), .include_paths = &.{ico.dirname()} });
+        addFonts(b, mod);
         for ([_][]const u8{ "user32", "gdi32", "shell32", "ole32" }) |lib| mod.linkSystemLibrary(lib, .{});
         const options = b.addOptions();
         options.addOption([]const u8, "version", version);
@@ -180,6 +182,7 @@ fn addLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
         // (the smoke's build can fill the key dialog with its fake key)
         mod.addCSourceFile(.{ .file = b.path("src/linux/desk.c"), .flags = if (v[1]) &.{ "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-DHDESK_TEST_HOOKS=1" } else &.{ "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations" } });
         mod.addAnonymousImport("icon_png", .{ .root_source_file = icon_png });
+        addFonts(b, mod);
         mod.linkSystemLibrary("gtk+-3.0", .{});
         mod.linkSystemLibrary("webkit2gtk-4.1", .{});
         const options = b.addOptions();
@@ -199,6 +202,15 @@ fn addLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
             b.getInstallStep().dependOn(v[2]);
         }
     }
+}
+
+/// The desk's display face inside the program, for the app's own pages
+/// (src/pages.zig): the two weights they use, from harness's own font files
+/// (harness/src/desk/fonts, with their licence beside them). The pages load
+/// nothing, so the face is carried in each page.
+fn addFonts(b: *std.Build, mod: *std.Build.Module) void {
+    mod.addAnonymousImport("chakra_petch_600", .{ .root_source_file = b.path("../src/desk/fonts/chakra-petch-latin-600-normal.woff2") });
+    mod.addAnonymousImport("chakra_petch_700", .{ .root_source_file = b.path("../src/desk/fonts/chakra-petch-latin-700-normal.woff2") });
 }
 
 const AppOptions = struct {
@@ -233,6 +245,7 @@ fn addApp(b: *std.Build, o: AppOptions) *std.Build.Step {
     // the test hooks' fake key is compiled into the smoke's app only
     const flags: []const []const u8 = if (o.test_hooks) &.{ "-fobjc-arc", "-Wall", "-Werror", "-DHDESK_TEST_HOOKS=1" } else &.{ "-fobjc-arc", "-Wall", "-Werror" };
     mod.addCSourceFile(.{ .file = b.path("src/mac/desk.m"), .flags = flags });
+    addFonts(b, mod);
     for ([_][]const u8{ "Foundation", "AppKit", "WebKit", "Carbon" }) |f| mod.linkFramework(f, .{});
     mod.linkSystemLibrary("objc", .{});
     const options = b.addOptions();
