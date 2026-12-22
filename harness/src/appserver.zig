@@ -1506,6 +1506,42 @@ test "builtin_apps_from_the_binary" {
     }
 }
 
+// What must not come undone in the built-in apps' pages. (How it comes out,
+// which rule wins and what a page draws, is checked by tools/test-app-pages.mjs.)
+test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its_code" {
+    for (builtins) |b| {
+        const css = b.file("style.css").?;
+        // a changed log, or a check that was not made, is not in the grey of one that is as it was
+        try expectHas(css, "#verified.bad { color: var(--bad); }");
+        try expectHas(css, "ul.lines li.bad > .what { color: var(--bad); }");
+        // a character that hides or reorders text looks as on the review page; code has no ligatures
+        try expectHas(css, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; }");
+        try expectHas(css, "code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }");
+        const js = b.file("app.js").?;
+        if (std.mem.eql(u8, b.name, "files")) {
+            // names, the trail and the text go through it; the path that is asked for does not
+            try expectHas(js, "put(el(\"span\", \"name\"), e.name)");
+            try expectHas(js, "put(el(\"span\", \"here\"), label)");
+            try expectHas(js, "put(el(\"span\"), line)");
+            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path))");
+            try expectHas(js, "c.setAttribute(\"data-is\", hidden);");
+            try expectHas(js, "(e.gone ? \" Trying again…\" : \"\")");
+        } else if (std.mem.eql(u8, b.name, "log")) {
+            try expectHas(js, "\"The newest \" + RUNS + \" runs\"");
+            try expectHas(js, "\", no match\"");
+            try expectHas(js, "because(\"The lines didn't load\", trouble.lines)");
+            try expectHas(b.file("index.html").?, "id=\"going\" hidden>Running</span>");
+        } else if (std.mem.eql(u8, b.name, "inbox")) {
+            try expectHas(js, "\" isn't in the Inbox.\"");
+            try expectHas(js, "because(\"The Inbox didn't load\"");
+            // a row that says the same is kept, with a selection in it
+            try expectHas(js, "return was && was.said === said ? was : fresh(it, said);");
+            // what waits says first what it asks
+            try expectHas(js, "if (!waiting) li.append(m);");
+        }
+    }
+}
+
 test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {
     var f: Fix = undefined;
     try f.init();

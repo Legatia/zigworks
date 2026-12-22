@@ -4,10 +4,12 @@
 (function () {
   "use strict";
   var state = document.getElementById("state");
+  var missing = document.getElementById("missing");
   var lost = document.getElementById("lost");
   var open = document.getElementById("open");
   var closed = document.getElementById("closed");
   var closedTitle = document.getElementById("closedTitle");
+  var win = typeof window === "undefined" ? null : window;
   var view = new URLSearchParams(location.search).get("view") || "";
   var wanted = view.indexOf("item-") === 0 ? Number(view.slice(5)) : 0;
   // harness's answer as drawn: drawn again only when it differs
@@ -19,11 +21,19 @@
   var titles = {};
   // the texts shown whole ("11 body", "11 draft"): they stay so when the list is drawn again
   var whole = {};
-  // the texts as drawn now, each with its "Show all"
-  var folds = [];
-  var links = {};
-  // the row the pointer is over
+  // the rows as drawn, by item: { said, li, folds }. `said` is all that is in
+  // the row, `folds` its texts, each with its "Show all". A row that says the
+  // same is kept as it is, so a selection in it stays.
+  var made = {};
+  // the lists as drawn, by status, each with its heading
+  var lists = {};
+  // the row the pointer is over, and where the pointer was last
   var over = null;
+  var spot = "";
+  // the row that has the room of one that left above it, over it
+  var gap = null;
+  // 8 rows of an item's text: .clamp in style.css
+  var EIGHT = 168;
   // the first 300 ms are over: a first answer still out is "Loading…"
   var waited = false;
 
@@ -102,7 +112,7 @@
 
   // One of an item's texts: at most 8 rows of it, the rest one press away
   // ("Show all", as on the desk). `first`: shown whole until the reader folds it.
-  function text(li, key, cls, value, first) {
+  function text(m, key, cls, value, first) {
     var pre = el("pre", cls, value);
     var more = el("button", "link more");
     more.type = "button";
@@ -120,24 +130,25 @@
       // (folded again in a window now wide enough for all of it: no link is left that does nothing)
       if (!whole[key]) fit();
     });
-    li.append(pre, more);
-    folds.push({ key: key, pre: pre, more: more });
-    links[key] = more;
+    m.li.append(pre, more);
+    m.folds.push({ key: key, pre: pre, more: more });
   }
 
-  // A text that fits in its 8 rows has no "Show all". (Measured, so it holds
-  // at any width; where nothing can be measured the button stays.)
+  // A text that fits in its 8 rows has no "Show all", and no "Show less".
+  // (Measured, so it holds at any width; where nothing can be measured the
+  // button stays.)
   function fit() {
-    var cut = [];
-    folds.forEach(function (f) {
-      if (whole[f.key]) return;
-      f.pre.classList.add("clamp");
-      cut.push(f);
+    var all = [];
+    Object.keys(made).forEach(function (id) {
+      all = all.concat(made[id].folds);
     });
-    cut.forEach(function (f) {
-      f.fits = typeof f.pre.scrollHeight === "number" && f.pre.scrollHeight <= f.pre.clientHeight + 1;
+    all.forEach(function (f) {
+      if (!whole[f.key]) f.pre.classList.add("clamp");
     });
-    cut.forEach(function (f) {
+    all.forEach(function (f) {
+      f.fits = typeof f.pre.scrollHeight === "number" && f.pre.scrollHeight <= (whole[f.key] ? EIGHT : f.pre.clientHeight) + 1;
+    });
+    all.forEach(function (f) {
       // (a link that has the focus stays: the focus is never dropped)
       if (f.fits && document.activeElement === f.more) return;
       f.more.hidden = f.fits;
@@ -145,10 +156,18 @@
     });
   }
 
+  // an item's row: the one drawn before when it says the same
   function row(it) {
+    var said = JSON.stringify([it, offset, titles[it.conversation], dayOf(Date.now())]);
+    var was = made[it.id];
+    return was && was.said === said ? was : fresh(it, said);
+  }
+
+  function fresh(it, said) {
     var waiting = it.status === "open";
     var urgent = waiting && !!it.urgent;
     var li = el("li", [it.id === wanted ? "wanted" : "", urgent ? "urgent" : ""].filter(Boolean).join(" ") || null);
+    var drawn = { said: said, li: li, folds: [] };
     li.setAttribute("data-item", String(it.id));
     li.append(el("div", "title", words(it.title) || cap(it.kind)));
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
@@ -158,13 +177,15 @@
     if (urgent) m.append(el("span", "urgent", "Urgent"), document.createTextNode(SEP));
     m.append(document.createTextNode(facts.filter(Boolean).join(SEP)));
     m.title = "Item " + it.id;
-    li.append(m);
+    // (what waits says first what it asks, as everywhere: its facts are under its texts)
+    if (!waiting) li.append(m);
     var body = typeof it.body === "string" ? rest(it.body, it.title) : "";
-    if (body) text(li, it.id + " body", "body", body, it.id === wanted);
-    if (typeof it.draft === "string" && it.draft) text(li, it.id + " draft", "draft", it.draft, it.id === wanted);
+    if (body) text(drawn, it.id + " body", "body", body, it.id === wanted);
+    if (typeof it.draft === "string" && it.draft) text(drawn, it.id + " draft", "draft", it.draft, it.id === wanted);
     if (waiting) {
-      li.append(el("div", "meta end", "Answer it under Needs you, above."));
-      return li;
+      m.className = "meta end";
+      li.append(m, el("div", "meta", "Answer it under Needs you, above."));
+      return drawn;
     }
     // how it ended: the choice by its label, the words given, when and where
     var a = it.answer || {};
@@ -185,35 +206,106 @@
     end.push(when(a.at || (it.status === "expired" ? it.expires : "")));
     if (own) end.push(places[a.via] || (a.via ? "via " + a.via : ""));
     li.append(el("div", "meta end", end.filter(Boolean).join(SEP)));
-    return li;
+    return drawn;
   }
 
-  function list(items) {
-    var ul = el("ul", "list");
-    items.forEach(function (it) {
-      ul.append(row(it));
+  // `parent` has `nodes` in it, in this order. What stays is not taken out
+  // and put back: a selection in it, and the focus, stay too.
+  function fill(parent, nodes) {
+    Array.prototype.slice.call(parent.children).forEach(function (c) {
+      if (nodes.indexOf(c) < 0) c.remove();
     });
-    return ul;
+    nodes.forEach(function (n, i) {
+      if (parent.children[i] !== n) parent.insertBefore(n, parent.children[i] || null);
+    });
   }
 
-  // The row the reader is at (under the pointer, else the first in view) and
-  // where it is in the window, so a list drawn again leaves it there.
+  // the list of the items with that status, drawn: its heading (the open ones' is the count) and its rows
+  function list(status, items) {
+    var l = (lists[status] = lists[status] || { title: el("h3"), ul: el("ul", "list") });
+    l.title.textContent = (ends[status] || cap(status)) + " (" + items.length + ")";
+    fill(
+      l.ul,
+      items.map(function (it) {
+        return made[it.id].li;
+      }),
+    );
+    return l;
+  }
+
+  function topOf(li) {
+    return li.getBoundingClientRect().top;
+  }
+
+  // The rows whose place in the window is held when the list is drawn again.
+  // First the one the reader is at: it has the focus, else it is under the
+  // pointer, else it is the first in view. Should it leave its list, the next
+  // one after it there; then those before it.
   function place() {
-    if (typeof window === "undefined") return null;
-    var li = over && over.isConnected ? over : null;
-    if (!li && window.scrollY > 0) {
-      var rows = document.querySelectorAll("li[data-item]");
-      for (var i = 0; i < rows.length && !li; i++) if (rows[i].getBoundingClientRect().bottom > 0) li = rows[i];
+    if (!win) return [];
+    var rows = Array.prototype.slice.call(document.querySelectorAll("li[data-item]"));
+    var has = rows.filter(function (li) {
+      var box = li.getBoundingClientRect();
+      return li.contains(document.activeElement) && box.bottom > 0 && box.top < win.innerHeight;
+    })[0];
+    var first = rows.filter(function (li) {
+      return win.scrollY > 0 && li.getBoundingClientRect().bottom > 0;
+    })[0];
+    var li = has || (over && over.isConnected ? over : first);
+    if (!li) return [];
+    var near = Array.prototype.slice.call(li.parentNode.children);
+    var i = near.indexOf(li);
+    return near
+      .slice(i)
+      .concat(near.slice(0, i).reverse())
+      .map(function (n) {
+        return { id: n.getAttribute("data-item"), ul: n.parentNode, top: topOf(n) };
+      });
+  }
+
+  // The first of them that is still in its list, where it was. A page at its
+  // top can't go further up: then the room of what left above the row is
+  // kept, until the reader moves.
+  function hold(at) {
+    at = at.filter(function (a) {
+      return made[a.id] && made[a.id].li.parentNode === a.ul;
+    });
+    if (!at.length) return;
+    var li = made[at[0].id].li;
+    var off = topOf(li) - at[0].top;
+    if (off) win.scrollBy(0, off);
+    if (at[0].top - topOf(li) < 1) return;
+    // over the first row that moved up, so those between stay too
+    var up = at
+      .filter(function (a) {
+        return a.top - topOf(made[a.id].li) >= 1;
+      })
+      .sort(function (a, b) {
+        return a.top - b.top;
+      })[0];
+    if (gap) gap.style.marginTop = "";
+    gap = made[up.id].li;
+    // (twice: a margin may have been part of the one above it)
+    for (var n = 0, room = 0; n < 2; n++) {
+      room += at[0].top - topOf(li);
+      gap.style.marginTop = room + "px";
     }
-    return li ? { id: li.getAttribute("data-item"), top: li.getBoundingClientRect().top, pointer: li === over } : null;
+  }
+
+  // the reader moved: the kept room goes, and nothing moves where the page can make up for it
+  function close() {
+    var li = gap;
+    if (!li) return;
+    gap = null;
+    var top = topOf(li);
+    li.style.marginTop = "";
+    win.scrollBy(0, topOf(li) - top);
   }
 
   function draw(items, first) {
     var at = place();
     // the focus on a "Show all" stays on it
     var had = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute("data-more") : null;
-    folds = [];
-    links = {};
     // what waits: the urgent ones first, then the oldest, as under Needs you
     var waiting = items.filter(function (it) {
       return it.status === "open" && it.urgent;
@@ -228,16 +320,23 @@
         return it.status !== "open";
       })
       .reverse();
+    var now = {};
+    items.forEach(function (it) {
+      now[it.id] = row(it);
+    });
+    made = now;
+    // the item the link asked for is not among them
+    missing.hidden = !wanted || !!made[wanted];
+    missing.textContent = missing.hidden ? "" : "Item " + wanted + " isn't in the Inbox.";
     state.textContent = waiting.length === 0 ? "No open items." : waiting.length + (waiting.length === 1 ? " open item" : " open items");
-    open.textContent = "";
-    if (waiting.length) open.append(list(waiting));
+    fill(open, waiting.length ? [list("open", waiting).ul] : []);
     // the closed ones under how they ended, each group newest first
-    closed.textContent = "";
     closedTitle.hidden = done.length === 0;
     var groups = {};
     done.forEach(function (it) {
       (groups[it.status] = groups[it.status] || []).push(it);
     });
+    var under = [];
     order
       .concat(
         Object.keys(groups).filter(function (k) {
@@ -245,19 +344,30 @@
         }),
       )
       .forEach(function (k) {
-        if (groups[k]) closed.append(el("h3", null, (ends[k] || cap(k)) + " (" + groups[k].length + ")"), list(groups[k]));
+        if (!groups[k]) return;
+        var l = list(k, groups[k]);
+        under.push(l.title, l.ul);
       });
+    fill(closed, under);
     fit();
-    if (had && links[had] && !links[had].hidden) links[had].focus();
-    if (at) {
-      var li = document.querySelector('li[data-item="' + at.id + '"]');
-      if (li) window.scrollBy(0, li.getBoundingClientRect().top - at.top);
-      over = at.pointer ? li : null;
-    } else if (first && wanted && typeof window !== "undefined") {
+    // (its row was drawn anew: the focus went with the old one)
+    if (had && document.activeElement !== links(had) && links(had) && !links(had).hidden) links(had).focus({ preventScroll: true });
+    if (win) hold(at);
+    if (first && wanted && win && made[wanted]) {
       // the item the link asked for, in view
-      var asked = document.querySelector("li.wanted");
-      if (asked) asked.scrollIntoView({ block: "center" });
+      made[wanted].li.scrollIntoView({ block: "center" });
     }
+  }
+
+  // a text's "Show all", by its key
+  function links(key) {
+    var m = made[key.split(" ")[0]];
+    var f =
+      m &&
+      m.folds.filter(function (x) {
+        return x.key === key;
+      })[0];
+    return f ? f.more : null;
   }
 
   // What could not be read ("" takes it away). Nothing read yet: in the
@@ -333,7 +443,7 @@
         // second time in a row, at once when nothing has been read yet
         misses += 1;
         if (shown !== null && misses < 2) return;
-        say(because("The Inbox couldn't be read", e.message) + " Trying again…");
+        say(because("The Inbox didn't load", e.message) + " Trying again…");
       });
   }
 
@@ -353,7 +463,20 @@
   document.addEventListener("pointerout", function (e) {
     if (!e.relatedTarget) over = null;
   });
-  if (typeof window !== "undefined") window.addEventListener("resize", fit);
+  // (a list drawn again under a pointer that rests is no move of it)
+  document.addEventListener("pointermove", function (e) {
+    var now = e.screenX + " " + e.screenY;
+    if (spot && spot !== now) close();
+    spot = now;
+  });
+  document.addEventListener("keydown", close);
+  if (win) {
+    win.addEventListener("resize", fit);
+    // (scrolled past it, its going moves nothing)
+    win.addEventListener("scroll", function () {
+      if (gap && win.scrollY >= parseFloat(gap.style.marginTop)) close();
+    });
+  }
   poll();
   setInterval(poll, 3000);
   document.addEventListener("visibilitychange", poll);
