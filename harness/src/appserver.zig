@@ -2513,10 +2513,14 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
-    // the link and one an opened text pushed down too
+    // the link and one an opened or folded text moved too
     try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
-    try expectHas(js, "if (whole) heldRows(change, true);");
+    try expectHas(js, "    heldRows(change, true);");
+    // ("Show less" is the owner's own press: the item is brought into view, the panel isn't set down for it)
+    try expectHas(js, "      steady(flip);");
+    try expectHas(js, "      if (sideOff) sideSet(0);");
+    try expectHas(js, "d.closest(\".item\").firstElementChild.scrollIntoView({ block: \"nearest\" });");
     try expectHas(js, "if (next) next.tabIndex = -1;");
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
     // "Dismiss" on a closed item's refusal takes no press in its first half
@@ -2545,6 +2549,9 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     // after the answer, so a link lost in between never offers it again
     try expectHas(js, "if (asked <= a.at || performance.now() < a.at + 1600) continue;");
     try expectHas(js, "for (const t of twins(box)) tookIt(t, said);");
+    // a closed box that is still there is not one of them: its number may be
+    // another item's by now, which its answers and words must not reach
+    try expectHas(js, "box.dataset.item + '\"]:not(.gone)')].filter((x) => x !== box);");
     // no answer can be given while harness isn't answering
     try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
     // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
@@ -2552,6 +2559,12 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
     // closed elsewhere while it was in use here: the box and its words stay
     try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
+    // words stay with their item: the number alone is not enough, it may be
+    // another item's by now, and that one gets none of them
+    try expectHas(js, "[\"id\", \"created\", \"title\", \"body\", \"draft\", \"text\", \"choices\", \"conversation\"].every(");
+    try expectHas(js, "if (old && (!its(old) || !its(made) || sameItem(its(old), its(made)))) {");
+    try expectHas(js, "keepUsed(list, (box) => S.items.some((it) => sameItem(it, box.it)));");
+    try expectHas(js, "!b.classList.contains(\"gone\") && sameItem(b.it, w.it));");
     // "Nothing needs you." comes and goes in the same change as the list
     try expectHas(js, "$(\"needsEmpty\").hidden = list.childElementCount > 0;");
     try expectHas(deskFile("desk.css").?, "body[data-link=\"lost\"] #needsEmpty, body[data-link=\"out\"] #needsEmpty { visibility: hidden; }");
@@ -2621,6 +2634,22 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(css, ".stage { position: relative; flex: 1 1 auto; min-height: 240px;");
     // in a short window the conversation gives way, never the stage or the field
     try expectHas(css, ".chat { flex: 0 1 auto; min-height: 0;");
+    // what is said about the message field stands in one box over the log's
+    // foot, which leaves three lines of the conversation free
+    const lines = std.mem.indexOf(u8, html, "<div class=\"log-lines\" id=\"logLines\"").?;
+    const lines_end = std.mem.indexOfPos(u8, html, lines, "</div>").?;
+    try expectHas(html[lines..lines_end], "id=\"recNote\"");
+    try expectHas(html[lines..lines_end], "id=\"composeNote\"");
+    try expectHas(css[log..log_end], "min-height: var(--log-least);");
+    // (in the lowest windows the message field comes first: it stays inside them)
+    try expectHas(css, "  :root { --log-least: 96px; }");
+    try expectHas(css, "min-height: 34px; max-height: calc(100% - 100px); overflow-y: auto;");
+    try expectHas(css, "  .log-lines { max-height: max(min(79px, calc(100% - 64px)), calc(100% - 100px)); }");
+    // a folded reply can't be scrolled in itself: the focus under its fold opens it
+    try expectHas(css, "line-clamp: 12; overflow: hidden; overflow: clip; }");
+    try expectHas(js, "text.addEventListener(\"focusin\", (e) => {");
+    // a narrow window's bar is one row, with harness there or lost
+    try expectHas(css, "  .top { flex-wrap: nowrap; }");
 }
 
 test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
@@ -2777,11 +2806,20 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
 test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const html = deskFile("index.html").?;
     const js = deskFile("desk.js").?;
-    // a draft for each conversation, in memory only: it is private text
+    // a draft for each conversation, in memory: it is private text
     try expectHas(js, "const drafts = new Map();");
     try expectHas(js, "if (was !== name) swapDraft(was);");
-    // (what the page stores is Mute and which lists are folded, nothing else)
-    try t.expectEqual(2, std.mem.count(u8, js, "Storage.setItem("));
+    // (what the page stores is Mute, which lists are folded, and, as it is
+    // left, what is typed and not sent: that goes with the tab alone, under
+    // one key, which the next desk removes as it takes it)
+    try t.expectEqual(3, std.mem.count(u8, js, "Storage.setItem("));
+    try t.expectEqual(1, std.mem.count(u8, js, "sessionStorage.setItem("));
+    try expectHas(js, "sessionStorage.setItem(LEFT, text);");
+    try t.expectEqual(1, std.mem.count(u8, js, "addEventListener(\"pagehide\", leaving);"));
+    try t.expectEqual(1, std.mem.count(u8, js, " leaving("));
+    const take = std.mem.indexOf(u8, js, "const text = sessionStorage.getItem(LEFT);").?;
+    const gone = std.mem.indexOfPos(u8, js, take, "sessionStorage.removeItem(LEFT);").?;
+    try t.expect(gone < std.mem.indexOfPos(u8, js, take, "JSON.parse(text)").?);
     // a refused message goes back to the conversation it was written in:
     // the field only while that one is open, else its draft, or under the
     // chat when it is gone
@@ -2807,6 +2845,15 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     // the owner approves exactly the characters shown: an item's text and
     // the owner's own words are never formatted
     try expectHas(js, "const formed = (m) => m.from === \"harness\" && !m.item && !m.plain;");
+    // a hidden character's code stands in a marked box in an item's title,
+    // text, draft and answers, made of text and spans; the letters stay
+    try expectHas(js, "if (t) e.append(i % 2 ? el(\"span\", \"spelled\", t) : t); });");
+    try expectHas(js, "const d = spell(el(\"div\", draft ? \"body draft\" : \"body\"), text);");
+    try expectHas(js, "box.append(spell(el(\"div\", \"title\"),");
+    try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (i === 0 ? \" first\" : \"\")), c.label || \"\");");
+    try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
+    // a title its text says again is said once, without the blank lines after it
+    try expectHas(js, "it.body.slice(it.title.length + 1).replace(/^\\n+/, \"\") : it.body;");
     // links: http and https only, no way back to this page, and the host
     // the address really has wherever the words don't show it
     try expectHas(js, "return /^https?:$/.test(u.protocol) && u.host ? u : null;");
@@ -2826,6 +2873,11 @@ test "the_desk_page_reads_nothing_aloud_into_an_open_microphone_and_keeps_a_refu
     try expectHas(deskFile("index.html").?, "<p class=\"compose-note\" id=\"recNote\" role=\"status\" hidden></p>");
     try expectHas(js, "recKept = { conv, blob, type, full, why: \"\" };");
     try expectHas(js, "[\"Try again\", () => sendRecording(r)]");
+    // it is told from a text that wasn't sent
+    try expectHas(js, "r.why ? \"Recording not sent\" + (other && \" to \" + other) + \": \"");
+    // refused and small enough it goes with the tab; else the browser asks, and only then
+    try expectHas(js, "const REC_MOST = 2 * 1024 * 1024;");
+    try expectHas(js, "if (!recNow && !(recKept && recKept.why && !recKept.data)) return;");
 }
 
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {

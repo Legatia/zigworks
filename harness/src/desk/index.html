@@ -89,8 +89,10 @@
           <ol class="log" id="log" aria-label="Messages"></ol>
           <div class="log-foot">
             <button type="button" id="newBtn" class="btn cut-s" hidden></button>
-            <p class="compose-note" id="recNote" role="status" hidden></p>
-            <p class="compose-note" id="composeNote" role="status" hidden></p>
+            <div class="log-lines" id="logLines" role="group" aria-label="Status" hidden>
+              <p class="compose-note" id="recNote" role="status" hidden></p>
+              <p class="compose-note" id="composeNote" role="status" hidden></p>
+            </div>
           </div>
         </div>
         <form class="compose" id="compose">

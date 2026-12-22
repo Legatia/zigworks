@@ -81,8 +81,9 @@ of status, and gives the chat the whole column; the same button brings it
 back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
-large one, 4 in a low window) with "Show all"; so does an open item's
-text, which also scrolls in its place. Open items never fold.
+large one, 4 in a low window) with "Show all" (the focus on a link under
+the fold opens it too); so does an open item's text, which also scrolls in
+its place. Open items never fold.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -98,17 +99,22 @@ quiet "You, on the desk: …" first, so the phone's thread reads right
 new line; a message is in the chat at once, marked "sending…" until
 harness has it, and is back in the field with the reason if it wasn't
 taken. What is typed and not sent belongs to its conversation: opening
-another one keeps it, in the page's memory only, and a message refused
+another one keeps it, and a message refused
 meanwhile goes back to its own conversation ("Not sent to NAME: …", and
 "Not sent" in its row), never into another's field. If that conversation
-is gone, the text stands under the chat, to copy.
+is gone, the text stands under the chat, to copy. What is typed and not
+sent, in an item's field too, goes with the tab: the page puts it in the
+tab's own storage (`sessionStorage`) only as it is left, and the next desk
+in that tab takes it back and removes it there. An item's words go back
+only into the same item.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
 blocks, `- ` lists, a heading as bold, and links, by the rules of
 `src/markdown.zig`. Only http and https addresses are links, they open
 outside the desk, and one whose words don't show the host it goes to has
 the host after it: "the school's page (example.org)". An item is never
 formatted, in the chat or under Needs you: you approve exactly the
-characters shown. Your own messages stay as typed too.
+characters shown. One that hides or reorders text comes as its code
+(`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it. An item
 answered elsewhere while you were writing in it stays, with your words,
@@ -125,8 +131,10 @@ is transcribed, shown in quotes, and taken as typed, in the conversation
 the recording was started in. Under it the desk
 names where recordings go: the `[voice]` provider and its host. Nothing is
 read aloud while the microphone is open; the replies that came meanwhile
-are read after it. A recording harness didn't take is kept in the page's
-memory, with "Try again", until it is taken, dismissed, or another starts.
+are read after it. A recording harness didn't take is kept ("Recording not
+sent: …"), with "Try again", until it is taken, dismissed, or another
+starts. It goes with the tab like a text, up to 2 MB; with a bigger one, or
+while one is being recorded, the browser asks before the page is left.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
 every run, background ones too, and a live session. A live session shows in
 the top bar: the app and desktop it is on, until when, its last action, and
