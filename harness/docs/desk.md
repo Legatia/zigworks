@@ -157,7 +157,9 @@ has a dot for news since you last opened one on the desk
   A one-line field is saved when you leave it or press Enter; Escape
   drops the edit and saves nothing. Your own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
-  not saved until you save or discard them.
+  not saved until you save or discard them; closed while they are being
+  saved, it closes once harness has taken them. A change harness refused
+  is said at its setting, or under the chat when Settings is closed.
 - **Voice:** reading replies aloud, and whether the microphone is on.
 - **Connectors:** harness's directory of services
   ([MCP and connectors](mcp-and-connectors.md)), with your own
@@ -172,8 +174,9 @@ has a dot for news since you last opened one on the desk
   its number and time ("Change 14 · 8 Dec 14:02") over what happened and
   how it was allowed ("main added trigger btc (you allowed it)."). Where
   harness can put things back exactly there is an Undo; a second click
-  confirms ("Press again to undo."; Escape lets it go), and the tab
-  shows what harness said (done, or why it did nothing). What was
+  confirms, from half a second after the question ("Press again to
+  undo."; Escape lets it go), and the row says what came of it (when it
+  was undone, or why harness did nothing). What was
   written is not on the page: `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.

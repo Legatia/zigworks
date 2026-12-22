@@ -321,7 +321,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* (the "i" ends on the same edge as the bubbles and Send) */
 .chat-head .info { flex: none; margin: 0 4px 0 -4px; }
 /* the bubble of that "i": over the log, under the head's row */
-.chat-head .bubble { left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 4px; }
+.chat-head .bubble { --band: var(--bg); left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 4px; }
 .chat-head .bubble p { margin: 0; }
 .switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--field-line); background: var(--field); }
 .switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -581,7 +581,7 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .disclose { margin: 8px 0 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
 /* where replies go is said right under the choice; the provider's own fields come last, so their coming and going moves nothing */
 .setting + .disclose { margin-top: 0; }
-.disclose + .form { margin-top: 14px; }
+.disclose + .form { margin-top: 24px; }
 /* A setting, and under it the room for one line (two in a narrow window):
    a hint, or harness's sentence when it refused a change, which stays until
    the next attempt. The line lies in that room and never makes any, so
@@ -592,6 +592,8 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .setting { position: relative; min-width: 0; padding-bottom: var(--said); }
 /* (a row of options ends in 13 px of its own that nothing is drawn in: the line takes them) */
 .setting.pick { padding-bottom: calc(var(--said) - 12px); }
+/* (a hint that is always there fills that room: a label under it stands off from it; in a narrow window the room is two lines and does that) */
+.setting.hinted { margin-bottom: 16px; }
 .outcome { margin: 10px 0 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
 .setting > .outcome, .setting > .hint { position: absolute; left: 0; right: 0; top: calc(100% - var(--said) - 1px); max-height: calc(var(--said) + 2px); margin: 0; padding: 3px 0; font-size: 13px; line-height: 18px; overflow: hidden; pointer-events: none; }
 .setting > .outcome.bad, .setting > .hint.bad { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); line-clamp: var(--lines); }
@@ -613,6 +615,8 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .setting.pick > .outcome.ok { right: auto; padding: 0; background: none; }
 
 .dlg fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
+/* what an upload or its fit may say, from the press on: nothing under the line moves when it is said */
+#upOutcome.room, #fitOutcome.room { min-height: 84px; }
 /* without the fit files the upload is off: its controls are dimmed, the lines to be read are not */
 .dlg fieldset.bare:disabled input { opacity: 0.6; cursor: default; }
 .dlg fieldset.bare:disabled .consent { cursor: default; }
@@ -641,7 +645,7 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .who-choices .kind { display: block; font-size: 13px; color: var(--muted); }
 .dlg details.fold.plain { border: 0; padding: 0; margin-top: -8px; }
 /* (its chevron is at the row's right end, where every fold's is) */
-.dlg details.fold.plain > summary { margin: 0; padding: 0; font: 500 13px var(--body); color: var(--muted); }
+.dlg details.fold.plain > summary { margin: 0 -6px; padding: 0 6px; font: 500 13px var(--body); color: var(--muted); }
 .dlg details.fold.plain[open] > summary { margin-bottom: 4px; }
 .quote { margin: 0; padding-left: 12px; border-left: 2px solid var(--line-hi); font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* labels in one column of one width, so the values of every box start at the same place */
@@ -692,17 +696,31 @@ label.block { display: block; margin: 2px 0 6px; }
 .conn-how { margin: 6px 0 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
 /* A change's row: its number and time over what happened, Undo at its right.
    It is as tall with Undo as without. What Undo asks is a tag on the row's
-   corner, over the button, so nothing moves; what came of it is a line
-   under the change. */
+   corner, over the button; what came of it is said in the facts line, and
+   harness's sentence when it refused stands in the change's place, cut at
+   the row's height with "Show all": no row moves. */
 #chgList li { position: relative; }
+/* (its height is held from there on: see undoSaid) */
+#chgList li.refused:not(.whole) { display: flex; flex-direction: column; justify-content: center; padding-block: 0; }
+#chgList li.refused:not(.whole) .chg-what { display: none; }
+#chgList li.undone button { visibility: hidden; }
+#chgList li.undone .chg-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #chgList .conn-head { flex-wrap: nowrap; align-items: center; min-height: 44px; }
-#chgList .outcome { margin-top: 4px; }
+#chgList .outcome { margin: 0; font-size: 13px; line-height: 18px; overflow: hidden; }
+#chgList .outcome.cut { padding-right: 70px; }
+#chgList .refused.whole .outcome { padding-right: 0; }
+#chgList .more { position: absolute; right: 0; bottom: -3px; height: 24px; min-height: 24px; padding: 0; }
+#chgList .whole .more { position: static; align-self: flex-start; }
+#chgList .came { color: var(--soft); }
+#chgList .refused .came { color: var(--bad); }
 #chgFail, #connNote { margin: 0 0 10px; }
-.chg-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chg-text { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .chg-meta { font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .chg-what { font-size: 14px; overflow-wrap: anywhere; }
 #chgList .ask { position: absolute; top: -9px; right: 8px; margin: 0; padding: 0 6px; background: var(--panel); font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--magenta); pointer-events: none; }
 #chgList button.armed { --edge: var(--magenta); border-color: var(--magenta); }
+/* (its second press counts from half a second on) */
+#chgList button.settling { opacity: 0.55; }
 /* (a list of facts: a label longer than the column widens it, it is not broken) */
 .facts-list { grid-template-columns: minmax(132px, max-content) minmax(0, 1fr); gap: 8px 14px; margin: 0; font-size: 14px; }
 .facts-list dt { color: var(--muted); }
@@ -722,6 +740,8 @@ label.block { display: block; margin: 2px 0 6px; }
 @media (max-width: 520px) {
   /* a narrow line holds less: the room under a setting is two lines */
   .dlg { --said: 40px; --lines: 2; }
+  .setting.hinted { margin-bottom: 0; }
+  #upOutcome.room, #fitOutcome.room { min-height: 126px; }
   .form, .facts-list { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .form > label, .form > .lab { min-height: 0; }
   .facts-list dd { margin-bottom: 8px; }
@@ -741,13 +761,15 @@ label.block { display: block; margin: 2px 0 6px; }
 }
 
 /* the "i" and its bubble: the bubble lies over its part of the dialog, under
-   the line its "i" is on (desk.js puts it above when there is no room under) */
+   the line its "i" is on (desk.js puts it above when there is no room under).
+   A band of the ground it lies on goes round it: what it covers part of ends
+   clear of its edge. */
 .info { display: inline-flex; }
 /* a 26 px circle in a 44 px target */
 .info > button { width: 44px; height: 44px; margin: -9px; border: 0; padding: 0; border-radius: 50%; background: radial-gradient(circle, var(--panel-2) 0 12px, var(--line-hi) 12px 13px, transparent 13.5px); color: var(--muted); font: 500 13px/1 var(--mono); }
 .info > button[aria-expanded="true"] { color: var(--cyan); }
 .dlg details.fold { position: relative; }
-.bubble { --pad: 12px; --side: 14px; position: absolute; z-index: 3; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: var(--pad) var(--side); background: var(--raised); border: 1px solid var(--line-hi); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
+.bubble { --band: var(--panel); --pad: 12px; --side: 14px; position: absolute; z-index: 3; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: var(--pad) var(--side); background: var(--raised); border: 1px solid var(--field-line); box-shadow: 0 0 0 6px var(--band), 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
 .dlg legend + .bubble { margin-top: -8px; }
 .dlg h3 + .bubble { margin-top: 0; }
 .bubble ul { margin: 0; padding-left: 18px; }
