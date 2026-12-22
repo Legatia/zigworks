@@ -1470,6 +1470,9 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try t.expectEqual(200, js.status);
     try expectHas(js.head, "content-type: text/javascript");
     try expectHas(js.body, "api + \"answer\"");
+    // no press is taken in the half second after a box is made or moved
+    try expectHas(js.body, "if (b.busy || b.hold || Date.now() - moved < 500) return;");
+    try expectHas(js.body, "if (made) settle(!drawn);");
     // the bar's calls, with the shell token
     const inbox = try get(a, f.s.port, try f.shellPath("api/inbox"), f.host);
     try t.expectEqualStrings("{\"shell\":\"inbox\",\"method\":\"GET\",\"body\":0}", inbox.body);
@@ -2085,6 +2088,22 @@ test "desk_assets_never_leave_their_places" {
     @memset(big, 0);
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "app/Contents/MacOS/desk-assets/big.bin", .data = big });
     try t.expectEqual(413, (try get(a, f.s.port, "/desk/assets/big.bin", with)).status);
+}
+
+test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
+    // A press already on its way (a second click, a key held down) must not
+    // land on an answer that has just appeared or moved, whatever sent it:
+    // each page holds such a row for half a second, and after an answer the
+    // focus goes to the next item's box, never to one of its buttons.
+    const js = deskFile("desk.js").?;
+    try expectHas(js, "return !!r && Date.now() - (r.settledAt || 0) < 500;");
+    try expectHas(js, "if (box.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (next) next.tabIndex = -1;");
+    try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
+    const float = deskFile("float.js").?;
+    try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
+    try expectHas(float, "if (fresh() || answering || hold) return;");
 }
 
 test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing" {

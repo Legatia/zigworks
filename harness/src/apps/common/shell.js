@@ -16,6 +16,8 @@
   // when a box last went and those under it moved up
   var moved = 0;
   var movedTimer = 0;
+  // the bar has been drawn once
+  var drawn = false;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -66,11 +68,14 @@
     bar.classList.toggle("more", bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
   }
 
-  // The boxes under one that went have moved up: for half a second no press
-  // is taken (nothing can put a button under a press already on its way),
-  // and the bar shows it.
-  function settle() {
+  // A box is new, was made again, or went and those under it moved up: for
+  // half a second no press is taken, from the mouse, a finger or the
+  // keyboard alike (nothing can put a button under a press already on its
+  // way), and the bar shows it. `quiet`: the same hold, not shown (the
+  // page's first drawing, when nothing was there to aim at).
+  function settle(quiet) {
     moved = Date.now();
+    if (quiet) return;
     bar.classList.add("settling");
     clearTimeout(movedTimer);
     movedTimer = setTimeout(function () {
@@ -195,6 +200,7 @@
   // place, with what was typed, opened and focused in the old one.
   function sync(items) {
     var seen = {};
+    var made = false;
     items.forEach(function (it) {
       var key = "i" + it.id;
       var sig = JSON.stringify(it);
@@ -202,6 +208,7 @@
       seen[key] = true;
       if (old && (old.sig === sig || old.busy || old.hold)) return;
       var b = make(it);
+      made = true;
       b.sig = sig;
       boxes[key] = b;
       if (!old) return bar.append(b.box);
@@ -218,6 +225,8 @@
       b.focus = b.box.contains(document.activeElement);
       drop(b);
     });
+    if (made) settle(!drawn);
+    drawn = true;
     fade();
   }
 

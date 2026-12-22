@@ -59,6 +59,10 @@ function node(doc, tag) {
 // connection is gone). With `held` set, a POST waits until release().
 function page(file, hidden = false, answer = () => ({ items: [] })) {
   const p = { fetched: [], posted: [], timers: [], timeouts: [], listeners: {}, hidden, answer, held: false, waiting: [] };
+  // the page's clock: the real one, put forward by later()
+  p.ahead = 0;
+  p.later = (ms) => { p.ahead += ms; };
+  class Clock extends Date { static now() { return Date.now() + p.ahead; } }
   const byId = {};
   const document = {
     activeElement: null,
@@ -84,7 +88,7 @@ function page(file, hidden = false, answer = () => ({ items: [] })) {
     document,
     location: { search: '' },
     URLSearchParams,
-    Date,
+    Date: Clock,
     JSON,
     fetch(url, opts) {
       p.fetched.push(String(url));
@@ -163,10 +167,12 @@ for (const file of [SHELL, INBOX]) {
 
 const approval = (id, extra = {}) => ({ id, kind: 'approval', by: 'owner', status: 'open', title: 'Run it? ' + id, body: 'Run it? ' + id + '\nAll of it.', choices: [{ key: 'once', label: 'Allow once' }, { key: 'deny', label: 'Deny' }], text: 'none', ...extra });
 // the bar with `items`, and its rows' parts
-async function bar(items, answer) {
+async function bar(items, answer, fresh = false) {
   const state = { items };
   const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items }));
   await p.settle();
+  // past the half second after the first drawing, in which no press is taken (`fresh`: still in it)
+  if (!fresh) p.later(600);
   p.state = state;
   p.rows = () => p.el('bar').children;
   p.parts = (row) => ({ buttons: row.querySelectorAll('button'), input: row.querySelector('input'), note: row.querySelector('.note'), more: row.querySelector('details'), head: row.querySelector('.head') });
@@ -237,6 +243,34 @@ await check('shell.js: an item\'s buttons are off while its answer is on its way
   p.parts(b).buttons[0].click();
   eq(p.posted.length, 1, 'POSTs after a press on a row that just moved:');
   eq(p.el('bar').classList.contains('settling'), true, 'the bar shows it:');
+});
+
+await check('shell.js: no press is taken in the half second after an item is first drawn, added or made again', async () => {
+  const p = await bar([approval(11)], () => ({ took: 'failed', said: 'It is still open.' }), true);
+  // the first drawing: held, and not shown (nothing was there to aim at)
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'POSTs in the first half second:');
+  eq(p.el('bar').classList.contains('settling'), false, 'the first drawing does not dim the bar:');
+  p.later(600);
+  // a second item comes: held again, and the bar shows it
+  p.state.items = [approval(11), approval(12)];
+  await p.poll();
+  eq(p.rows().length, 2, 'rows:');
+  p.parts(p.rows()[1]).buttons[0].click();
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'POSTs right after an item was added:');
+  eq(p.el('bar').classList.contains('settling'), true, 'the bar shows the hold:');
+  p.later(600);
+  // an item changes and its box is made again: held again
+  const was = p.rows()[0];
+  p.state.items = [approval(11, { count: 2 }), approval(12)];
+  await p.poll();
+  eq(p.rows()[0] === was, false, 'the changed item has a new box:');
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 0, 'POSTs right after an item was made again:');
+  p.later(600);
+  p.parts(p.rows()[0]).buttons[0].click();
+  eq(p.posted.length, 1, 'POSTs after the half second:');
 });
 
 await check('shell.js: a refusal\'s sentence stays in the row and the buttons work again', async () => {

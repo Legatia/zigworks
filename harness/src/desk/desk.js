@@ -198,35 +198,41 @@ function sync(list, rows) {
   }
 }
 
-// Where the mouse is, in the window (-1: not over the page, or never moved).
-const mouse = window.matchMedia("(hover: hover) and (pointer: fine)");
-let mouseX = -1;
-let mouseY = -1;
-addEventListener("pointermove", (e) => { mouseX = e.clientX; mouseY = e.clientY; }, { capture: true, passive: true });
-document.documentElement.addEventListener("pointerleave", () => { mouseX = mouseY = -1; });
+/**
+ * The row of answers `r` takes no press for half a second (unsettled), from
+ * the mouse, a finger or the keyboard alike. `shown`: its buttons are dimmed
+ * meanwhile (.choices.settling), so the wait shows.
+ */
+function hold(r, shown) {
+  r.settledAt = Date.now();
+  if (!shown) return;
+  r.classList.add("settling");
+  clearTimeout(r.settleTimer);
+  r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
+}
+
+/** Whether the row of answers the button `b` is in was made or moved less than half a second ago. */
+function unsettled(b) {
+  const r = b && b.closest(".choices");
+  return !!r && Date.now() - (r.settledAt || 0) < 500;
+}
 
 /**
- * Runs `change` (a drawing of the items or the chat). A row of answers that
- * is new after it, or at another place, takes no pointer for half a second
- * and its buttons are dimmed meanwhile (.choices.settling): a click already
- * on its way can't land on another answer than the one it was meant for,
- * and the wait shows. With a mouse that is the row the pointer is now over,
- * and no other; a finger can come down anywhere, so there it is every such
- * row. Not at the page's first drawing, when nothing was there to press.
+ * Runs `change` (a drawing of the items or the chat). Every row of answers
+ * that is new after it, or at another place, is held for half a second: a
+ * press already on its way can't land on another answer than the one it was
+ * meant for. At the page's first drawing the hold is the same but is not
+ * shown: nothing was there to aim at.
  */
 function settled(change) {
-  if (!S.drawn) return change();
+  const first = !S.drawn;
   const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
   const was = new Map();
   for (const r of rows()) was.set(r, r.getBoundingClientRect().top);
   change();
   for (const r of rows()) {
-    const at = r.getBoundingClientRect();
-    if (was.has(r) && Math.abs(was.get(r) - at.top) < 2) continue;
-    if (mouse.matches && !(mouseX >= at.left && mouseX <= at.right && mouseY >= at.top && mouseY <= at.bottom)) continue;
-    r.classList.add("settling");
-    clearTimeout(r.settleTimer);
-    r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
+    if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;
+    hold(r, !first);
   }
 }
 
@@ -461,9 +467,10 @@ const twins = (box) => [...document.querySelectorAll('.item[data-item="' + box.d
 
 /**
  * The box's row let go and the lists drawn again: an answered item's box
- * goes. Had it the focus, the focus goes to the answers of the item that
- * took its place, to the "Needs you" heading when none is left, or, from
- * the chat, to the message field.
+ * goes. Had it the focus, the focus goes to the box of the item that took
+ * its place (never to one of its answers: a key already on its way presses
+ * nothing), to the "Needs you" heading when none is left, or, from the
+ * chat, to the message field.
  */
 function letGo(box) {
   const row = rowOf(box);
@@ -480,8 +487,8 @@ function letGo(box) {
   renderChat();
   if (!had || row.isConnected) return;
   const next = list === $("needs") ? list.children[at] || list.children[at - 1] : null;
-  const to = next && next.querySelector(".choices button, .choices input");
-  (to || (list === $("needs") ? $("needsH") : $("msg"))).focus();
+  if (next) next.tabIndex = -1;
+  (next || (list === $("needs") ? $("needsH") : $("msg"))).focus();
 }
 
 /**
@@ -492,7 +499,7 @@ function letGo(box) {
  * is answered again.
  */
 async function answer(box, it, key, text, pressed) {
-  if (box.classList.contains("sent")) return;
+  if (box.classList.contains("sent") || unsettled(pressed)) return;
   const row = rowOf(box);
   still(box, true, pressed);
   for (const t of twins(box)) still(t, true);
@@ -592,8 +599,12 @@ function itemBox(it, inChat) {
     to.addEventListener("click", () => {
       const at = $("needs").querySelector('[data-item="' + it.id + '"]');
       if (!at) return;
+      // the list moves under the pointer, and the focus goes to the item's box,
+      // never to one of its answers: a second press on its way answers nothing
+      for (const r of $("needs").querySelectorAll(".choices")) hold(r, true);
       at.scrollIntoView({ block: "center", behavior: keyed || reducedMotion ? "auto" : "smooth" });
-      (at.querySelector(".choices button, .choices input") || $("needsH")).focus({ preventScroll: true });
+      at.tabIndex = -1;
+      at.focus({ preventScroll: true });
     });
     box.append(to);
   }
@@ -756,7 +767,7 @@ function msgEl(m) {
  * when the press didn't get there the row is on again.
  */
 async function press(li, id, n, pressed) {
-  if (li.classList.contains("sent")) return;
+  if (li.classList.contains("sent") || unsettled(pressed)) return;
   still(li, true, pressed);
   say(li, "");
   try {
