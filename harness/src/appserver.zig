@@ -1662,7 +1662,9 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
-    try expectHas(log_js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
+    for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
+    try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
+    try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");

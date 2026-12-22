@@ -68,6 +68,8 @@ own can, and should take it from `window.parent` alone.
 **Rows that open.** In Log and Files the second press of a double click
 opens nothing, nor does a press in the first half second of a list that
 was just drawn, and Enter held down opens one row, not one after another.
+The folders in the trail of Files stay where they are and take a press at
+once, unless the page was scrolled with the new list.
 A run opened in Log leaves its list of runs as it is; those that started
 since wait behind "1 new run".
 

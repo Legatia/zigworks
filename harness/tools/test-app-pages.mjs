@@ -1132,7 +1132,7 @@ await check('inbox/app.js: while an urgent alert is open "No open items." is not
 // ---- the Files app: what a path's answer is drawn as ----
 
 const FILES = '../src/apps/files/app.js', LOG = '../src/apps/log/app.js';
-async function files(tree) {
+async function files(tree, win) {
   const p = page(FILES, false, (url) => {
     const path = decodeURIComponent(String(url).split('path=')[1] || '');
     const e = tree[path];
@@ -1141,7 +1141,7 @@ async function files(tree) {
     if (e.failing) return { status: 500, body: { error: 'harness could not answer (OutOfMemory).' } };
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
-  });
+  }, '', win ? { window: win } : {});
   await p.settle();
   p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
@@ -1358,7 +1358,7 @@ await check('files/app.js: the second press of a double press opens nothing, nor
   p.rows()[0].fire('click', { detail: 1 });
   p.later(400);
   p.rows()[0].fire('click', { detail: 1 });
-  p.el('crumbs').children[0].querySelector('button').fire('click', { detail: 1 });
+  p.el('crumbs').children[0].querySelector('button').fire('click', { detail: 2 });
   await p.settle();
   eq(where(), 'Workspace a', 'the next ones are dropped:');
   let stopped = 0;
@@ -1377,6 +1377,36 @@ await check('files/app.js: the second press of a double press opens nothing, nor
   eq(where(), 'Workspace a x', 'a press of its own opens:');
   p.listeners.keydown.forEach((fn) => { fn(ev({ key: 'Enter', repeat: true })); fn(ev({ key: 'Enter', repeat: false })); fn(ev({ key: 'ArrowDown', repeat: true })); });
   eq(stopped, 2, 'Enter held down, and that alone:');
+});
+
+await check('files/app.js: the trail takes a press at once, but waits where the page was moved with the new list', async () => {
+  const win = {
+    scrollY: 0,
+    scrollTo(x, y) { this.scrollY = y; },
+    addEventListener() {},
+    location: { hash: '' },
+    history: { pushState(state, title, url) { win.location.hash = url; } },
+  };
+  win.parent = win;
+  const p = await files({ '': folder(['a']), a: folder(['x']) }, win);
+  const where = () => p.trail().replace(/[^A-Za-z0-9]+/g, ' ').trim();
+  const up = async (detail) => { p.el('crumbs').children[0].querySelector('button').fire('click', { detail }); await p.settle(); };
+  await p.open('a');
+  eq(where(), 'Workspace a', 'the folder opens:');
+  await up(2);
+  eq(where(), 'Workspace a', 'the second of two:');
+  await up(1);
+  eq(where(), 'Workspace', 'a press of its own, at once:');
+  p.later(600);
+  win.scrollY = 300;
+  await p.open('a');
+  eq(win.scrollY, 0, 'a folder opens at its top:');
+  await up(1);
+  eq(where(), 'Workspace a', 'the page was moved:');
+  p.later(600);
+  await up(1);
+  eq(where(), 'Workspace', 'and half a second later:');
+  eq(win.scrollY, 300, 'back where the reader was:');
 });
 
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {
