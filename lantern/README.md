@@ -83,7 +83,9 @@ its own, fetched while the internet is up.
   password. On the https page they are encrypted up to the node, and the node
   can read them. It sends them on to each reader's page as that page is: a
   text to everyone goes over the air in the clear as soon as one of them is on
-  the plain page. Calls are encrypted between the two phones (WebRTC).
+  the plain page. Where that must not be, `serve --plain link` (on the Pi:
+  `pi-wifi.sh up --secure-only`) leaves the plain page nothing but the way to
+  the https one. Every phone then meets the warning, to text as well. Calls are encrypted between the two phones (WebRTC).
 - **Prove that it is the node.** No phone can check a certificate the node
   made itself. So https protects from who listens, not from a guest who gets
   in between and shows one of their own.
@@ -119,23 +121,23 @@ gone makes room only when nobody else can and more than half of the room is
 such calls. Then the one who called last goes first, at the address with the
 most such calls: so a call is lost only by those who called after others had.
 From one address: 8 names, 24 connections at a time, 40 posts at once and then
-4 a second (a call for help goes out all the same), 128 steps of calls in 45 s.
+4 a second (a call for help goes out all the same), 128 steps of calls in 45 s,
+60 https connections at once and then 4 a second.
 One name rings a phone five times a minute at most, and not for a minute after
 being declined.
 "Are you OK?" takes back the answers that were given, and asked again within a
 minute it is the same question still. An address is what the Wi-Fi gives a
 phone, so this keeps one phone from taking all the room by accident or by a
 simple trick; one that keeps changing its address still can, and so can one
-that jams the radio. How often an address may connect has no limit: one that
-does nothing else makes the others wait longer. The service may use 400 MB
+that jams the radio. The service may use 400 MB
 where the kernel counts memory, and 1 GB of data where it doesn't (Raspberry
 Pi OS).
 
 ## What was run
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
-  them) and `scripts/smoke.sh` (19 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 58 checks with separate
+  them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 60 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-23.
@@ -149,6 +151,10 @@ Pi OS).
 - On that Pi, over real connections: 33,000 broken requests in 20 s; 200
   connections that ask for 2,000 long texts and never read (83 MB, let go
   after a minute); one address that wants everything.
+- On that Pi, one address that opens https connections as fast as it can for
+  11 s: without the limit 640 a second, which kept 1.7 of the Pi's 4 cores
+  busy; with it 9 a second, and 0.08 of a core. The others waited no longer
+  either way.
 - The firewall's rules, on that Pi in a network of their own: a guest reaches
   the node's page and its names and no other service of the Pi by any of its
   addresses, and the network the Pi is on doesn't reach the node.

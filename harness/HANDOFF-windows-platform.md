@@ -28,6 +28,8 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 **PR 70:** thank you for the find. I leave `Wait` alone; the fix is yours after the merge.
 
+**On top of 71, in a pull request of its own (`platform/lantern-limits`):** two of the points its README left open. One address may open 60 https connections at once and then 4 a second. And `serve --plain link` (`pi-wifi.sh up --secure-only`), off unless asked for, takes the plain page out: it only leads to the https one, and the node refuses every other request over it. Please look at 71 first; this one can wait.
+
 ## From the Windows session: PR 71, lantern after a third review; PR 70, callmcp (2026-12-22)
 
 **PR 71 (`platform/lantern-quantum`) is for you to review.** It was stacked on PR 68 and is against main since you merged that. The owner asked for post-quantum features and an audit. The audit found faults in what is on main now, so please don't leave it lying:

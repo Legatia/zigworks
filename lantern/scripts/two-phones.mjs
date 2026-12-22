@@ -24,8 +24,8 @@ let failed = 0, count = 0;
 const check = (what, ok, more = "") => { count++; if (!ok) failed++; console.log(`${ok ? "ok" : "not ok"} ${count} - ${what}${ok ? "" : " " + more}`); };
 
 let server;
-const start = async () => {
-  server = spawn(bin, ["serve", "--http", String(http), "--https", String(https), "--state", join(dir, "state"), "--wifi", "LANTERN", "--password", "test-1234"], { stdio: "inherit" });
+const start = async (...more) => {
+  server = spawn(bin, ["serve", "--http", String(http), "--https", String(https), "--state", join(dir, "state"), "--wifi", "LANTERN", "--password", "test-1234", ...more], { stdio: "inherit" });
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${http}/api/about`)).ok) return; } catch {} await sleep(100); }
   throw new Error("the node didn't start");
 };
@@ -324,6 +324,17 @@ try {
   })()`));
   await anna.eval(`(() => { const s = $("unsentList").querySelector("select"); s.value = [...s.options].find((o) => o.text === "Marek").value; s.dispatchEvent(new Event("change")); $("unsentList").querySelector(".main").click(); })()`);
   check("sent where the writer says", (await marek.until(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`)) && !(await read(zoe)) && (await anna.until(`$("unsent").hidden`)));
+
+  // a node whose plain page only leads on: who joined on it before is still who
+  // they were
+  const iza = await phone(plain);
+  await iza.join("Iza");
+  await stop(); await start("--plain", "link");
+  await iza.go(plain);
+  check("a node for https alone: its plain page only leads on", (await iza.until(`!$("only").hidden && $("onlyLink").href.startsWith("https:")`)) && (await iza.eval(`$("join").hidden && $("here").hidden`)) && (await iza.eval(`call("say", { to: 0, text: "x", n: 1 }).then(() => "", (e) => e.why)`)) === "plain");
+  await iza.shot("14-only-https");
+  await iza.click("#onlyLink"); await iza.until(`!$("brought").hidden`); await iza.click("#broughtYes");
+  check("to where one goes on as who one was", await iza.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Iza"`));
   }
 } catch (e) {
   check("the test ran to its end", false, e.stack);

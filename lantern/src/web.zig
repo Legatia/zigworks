@@ -21,6 +21,14 @@ const max_body = 32 * 1024;
 const max_connections = 2 * node_mod.max_people + 50;
 /// From one address: a browser holds up to six to each of the two pages.
 const max_connections_one = 24;
+/// From one address: this many https connections at once, and then one every
+/// `hello_ms`. Each costs the node a handshake, and one phone that did nothing
+/// else would make all the others wait.
+const max_hellos = 60;
+const hello_ms = 250;
+/// What an address has: connections open, and when all its handshakes are paid
+/// for (by the clock that nobody sets).
+const Has = struct { open: u32 = 0, until_ms: i64 = 0 };
 
 pub const Site = struct {
     title: []const u8 = "Lantern",
@@ -31,6 +39,9 @@ pub const Site = struct {
     /// The Wi-Fi's name and password, for the sign; "": not said.
     wifi: []const u8 = "",
     password: []const u8 = "",
+    /// The plain page only leads to the https one, and nothing is read or
+    /// written over it.
+    only_https: bool = false,
 };
 
 pub const Server = struct {
@@ -43,8 +54,7 @@ pub const Server = struct {
     stopping: std.atomic.Value(bool) = .init(false),
     active: std.atomic.Value(u32) = .init(0),
     wait_ms: i64 = 25_000,
-    /// How many connections each address has open.
-    open: std.AutoHashMapUnmanaged(node_mod.From, u32) = .empty,
+    open: std.AutoHashMapUnmanaged(node_mod.From, Has) = .empty,
     open_mutex: Io.Mutex = .init,
 
     /// Takes connections until `stopping`.
@@ -59,7 +69,7 @@ pub const Server = struct {
                 sock.closeHandle(h);
                 continue;
             };
-            if (!s.enter(from)) {
+            if (!s.enter(from, secure, s.awake())) {
                 sock.closeHandle(h);
                 continue;
             }
@@ -72,14 +82,27 @@ pub const Server = struct {
         }
     }
 
+    fn awake(s: *Server) i64 {
+        return Io.Clock.awake.now(s.io).toMilliseconds();
+    }
+
     /// Whether there is room for one more connection from `from`.
-    fn enter(s: *Server, from: node_mod.From) bool {
+    fn enter(s: *Server, from: node_mod.From, secure: bool, now: i64) bool {
         s.open_mutex.lockUncancelable(s.io);
         defer s.open_mutex.unlock(s.io);
         if (s.active.load(.acquire) >= max_connections) return false;
-        const has = s.open.getOrPutValue(s.gpa, from, 0) catch return false;
-        if (has.value_ptr.* >= max_connections_one) return false;
-        has.value_ptr.* += 1;
+        if (s.open.count() >= max_connections) {
+            var it = s.open.iterator();
+            while (it.next()) |e| if (e.value_ptr.open == 0 and e.value_ptr.until_ms <= now) s.open.removeByPtr(e.key_ptr);
+        }
+        const has = (s.open.getOrPutValue(s.gpa, from, .{}) catch return false).value_ptr;
+        if (has.open >= max_connections_one) return false;
+        if (secure) {
+            const until = @max(has.until_ms, now) + hello_ms;
+            if (until > now + max_hellos * hello_ms) return false;
+            has.until_ms = until;
+        }
+        has.open += 1;
         _ = s.active.fetchAdd(1, .acq_rel);
         return true;
     }
@@ -88,8 +111,8 @@ pub const Server = struct {
         s.open_mutex.lockUncancelable(s.io);
         defer s.open_mutex.unlock(s.io);
         const has = s.open.getPtr(from).?;
-        has.* -= 1;
-        if (has.* == 0) _ = s.open.remove(from);
+        has.open -= 1;
+        if (has.open == 0 and has.until_ms <= s.awake()) _ = s.open.remove(from);
         // (last: `stop` waits for it)
         _ = s.active.fetchSub(1, .acq_rel);
     }
@@ -206,7 +229,7 @@ const Call = struct {
             var o: std.ArrayList(u8) = .empty;
             try o.print(c.a, "{{\"node\":\"{x:0>16}\",\"title\":", .{s.node.lasting});
             try node_mod.jsonString(&o, c.a, s.site.title);
-            try o.print(c.a, ",\"secure\":{},\"keys\":\"{s}\",\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"wifi\":", .{ c.secure != null, if (c.secure) |g| @tagName(g) else "", try s.address(c.a, false), try s.address(c.a, true), s.node.count() });
+            try o.print(c.a, ",\"secure\":{},\"keys\":\"{s}\",\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"only_https\":{},\"wifi\":", .{ c.secure != null, if (c.secure) |g| @tagName(g) else "", try s.address(c.a, false), try s.address(c.a, true), s.node.count(), s.site.only_https });
             try node_mod.jsonString(&o, c.a, s.site.wifi);
             // the password only to who is on the Wi-Fi already, for the sign
             try o.appendSlice(c.a, ",\"password\":");
@@ -214,6 +237,7 @@ const Call = struct {
             try o.append(c.a, '}');
             return c.json(.ok, o.items);
         }
+        if (s.site.only_https and c.secure == null) return c.fail(.forbidden, "plain");
         if (eql(what, "me")) {
             const p = s.node.nameOf(token) orelse return c.fail(.unauthorized, "who");
             return c.json(.ok, try c.person(&p, ""));
@@ -746,13 +770,67 @@ test "an address has only so many connections, and gets them back" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
-    for (0..max_connections_one) |_| try t.expect(f.s.enter(@splat(1)));
-    try t.expect(!f.s.enter(@splat(1)));
-    try t.expect(f.s.enter(@splat(2)));
+    for (0..max_connections_one) |_| try t.expect(f.s.enter(@splat(1), false, 1));
+    try t.expect(!f.s.enter(@splat(1), false, 1));
+    try t.expect(f.s.enter(@splat(2), false, 1));
     f.s.leave(@splat(1));
-    try t.expect(f.s.enter(@splat(1)));
+    try t.expect(f.s.enter(@splat(1), false, 1));
     for (0..max_connections_one) |_| f.s.leave(@splat(1));
     f.s.leave(@splat(2));
     try t.expectEqual(0, f.s.open.count());
     try t.expectEqual(0, f.s.active.load(.acquire));
+}
+
+test "an address has only so many handshakes, and the others don't wait for it" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const now = f.s.awake();
+    for (0..max_hellos) |_| {
+        try t.expect(f.s.enter(@splat(1), true, now));
+        f.s.leave(@splat(1));
+    }
+    // closed again, they are still counted
+    try t.expect(!f.s.enter(@splat(1), true, now));
+    try t.expect(f.s.enter(@splat(1), false, now));
+    f.s.leave(@splat(1));
+    try t.expect(f.s.enter(@splat(2), true, now));
+    f.s.leave(@splat(2));
+    try t.expect(f.s.enter(@splat(1), true, now + hello_ms));
+    f.s.leave(@splat(1));
+    try t.expect(!f.s.enter(@splat(1), true, now + hello_ms));
+    // and forgotten when they are paid for
+    const later = now + (max_hellos + 1) * hello_ms;
+    for (0..2 * max_connections) |i| {
+        var from: node_mod.From = @splat(9);
+        std.mem.writeInt(u32, from[0..4], @intCast(i), .big);
+        try t.expect(f.s.enter(from, true, later));
+        f.s.leave(from);
+        if (i == max_connections) try t.expect(f.s.open.get(@splat(1)) == null);
+    }
+}
+
+test "a node for https alone reads and writes nothing over the plain page" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    f.s.site.only_https = true;
+    var bytes: [512]u8 = undefined;
+    var buf: [16 * 1024]u8 = undefined;
+    for ([_][]const u8{ "join", "say", "state", "ask", "signal", "renew" }) |what| {
+        const asked = post(&bytes, what, &f.token, "{\"name\":\"Ola\",\"to\":0,\"text\":\"x\",\"state\":\"ok\"}");
+        try t.expect(std.mem.startsWith(u8, f.answer(asked, &buf), "HTTP/1.1 403"));
+    }
+    var one: [256]u8 = undefined;
+    for ([_][]const u8{ "news?after=0", "me" }) |what| {
+        const asked = try std.fmt.bufPrint(&one, "GET /api/{s} HTTP/1.1\r\nHost: 10.77.0.1\r\nX-Lantern: {s}\r\n\r\n", .{ what, &f.token });
+        try t.expect(std.mem.startsWith(u8, f.answer(asked, &buf), "HTTP/1.1 403"));
+        try t.expect(!std.mem.startsWith(u8, f.answerOn(.X25519, asked, &buf), "HTTP/1.1 403"));
+    }
+    try t.expectEqual(1, f.n.people.items.len);
+    try t.expectEqual(0, f.n.messages.items.len);
+    // but it says so, and the page and its way on are there
+    try t.expect(std.mem.indexOf(u8, f.answer("GET /api/about HTTP/1.1\r\nHost: 10.77.0.1\r\n\r\n", &buf), "\"only_https\":true") != null);
+    var page: [64 * 1024]u8 = undefined;
+    try t.expect(std.mem.startsWith(u8, f.answer("GET / HTTP/1.1\r\nHost: 10.77.0.1\r\n\r\n", &page), "HTTP/1.1 200"));
 }

@@ -50,7 +50,7 @@ async function call(path, body, ms = 10000, token = S.token) {
 // ---- joining ----
 
 function show(which) {
-  for (const id of ["join", "brought", "here", "talk", "sign"]) $(id).hidden = id !== which;
+  for (const id of ["join", "only", "brought", "here", "talk", "sign"]) $(id).hidden = id !== which;
 }
 
 $("joinForm").addEventListener("submit", async (e) => {
@@ -618,7 +618,7 @@ function words() {
   $("title").textContent = S.about.title;
   $("lang").textContent = W("other");
   $("lang").lang = lang === "pl" ? "en" : "pl";
-  for (const [id, k] of [["joinWhat", "join_what"], ["nameLabel", "name"], ["joinButton", "join"], ["imOk", "im_ok"], ["needHelp", "need_help"], ["peopleTitle", "people"], ["askAll", "ask_all"], ["back", "back"], ["callThem", "call"], ["sayLabel", "say"], ["sayButton", "send"], ["callTake", "take"], ["awakeLabel", "awake"], ["unsentTitle", "unsent"], ["secureLink", "secure_link"], ["joinMovedWhat", "moved"], ["joinMovedLink", "moved_link"], ["signWhat", "sign_what"]]) $(id).textContent = W(k);
+  for (const [id, k] of [["joinWhat", "join_what"], ["nameLabel", "name"], ["joinButton", "join"], ["imOk", "im_ok"], ["needHelp", "need_help"], ["peopleTitle", "people"], ["askAll", "ask_all"], ["back", "back"], ["callThem", "call"], ["sayLabel", "say"], ["sayButton", "send"], ["callTake", "take"], ["awakeLabel", "awake"], ["unsentTitle", "unsent"], ["secureLink", "secure_link"], ["joinMovedWhat", "moved"], ["joinMovedLink", "moved_link"], ["signWhat", "sign_what"], ["onlyWhat", "only"], ["onlyLink", "moved_link"]]) $(id).textContent = W(k);
   $("say").placeholder = W("say");
   const secure = window.isSecureContext;
   $("joinHint").textContent = secure || !S.about.http ? "" : W("join_hint", S.about.http);
@@ -630,6 +630,7 @@ function words() {
   // (this page's secret is no good any more once the other one is in use)
   $("joinMoved").hidden = location.protocol === "https:" || !S.about.https || !keep.get("moved");
   $("joinMovedLink").href = S.about.https;
+  $("onlyLink").href = S.about.https + (S.token ? "#t=" + S.token : "");
   $("awakeRow").hidden = !("wakeLock" in navigator);
   const steps = $("signSteps");
   steps.textContent = "";
@@ -663,6 +664,7 @@ function isMe(name) {
   atNode(S.about.node);
   words();
   if (location.pathname === "/sign") return show("sign");
+  if (S.about.only_https && location.protocol !== "https:") return show("only");
   const old = brought && brought[1] !== S.token ? brought[1] : "", begun = changing();
   if (begun && (!old || old === begun.old)) await change(begun.old);
   else if (old) {
