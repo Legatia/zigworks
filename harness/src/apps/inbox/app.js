@@ -54,6 +54,39 @@
     return e;
   }
 
+  // The characters that hide or reorder text: the same ones as in what
+  // harness asks (`hides` and `takesSelector` in askshow.zig). A line end of
+  // Windows and an emoji's selector after it stay as they are.
+  var HIDDEN = /\r\n|[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}][\ufe0e\ufe0f]|([\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}])/gu;
+
+  // such a character's code, as harness writes it: "\u{202E}"
+  function code(c) {
+    var hex = c.codePointAt(0).toString(16).toUpperCase();
+    while (hex.length < 4) hex = "0" + hex;
+    return "\\u{" + hex + "}";
+  }
+
+  // `s` with each such character as its code
+  function plain(s) {
+    return String(s).replace(HIDDEN, function (all, hidden) {
+      return hidden ? code(hidden) : all;
+    });
+  }
+
+  // `s` written into `e`, each code in it in an element of its own. An
+  // item's words come from harness with such characters as their codes, so
+  // every code in them is marked, typed or not; what comes as it was typed
+  // elsewhere (a name, an answer, harness's reasons) goes through `plain`.
+  function mark(e, s) {
+    e.textContent = "";
+    String(s)
+      .split(/(\\[ux]\{[0-9A-Fa-f]+\})/)
+      .forEach(function (t, i) {
+        if (t) e.append(i % 2 ? el("span", "spelled", t) : document.createTextNode(t));
+      });
+    return e;
+  }
+
   function two(n) {
     return n < 10 ? "0" + n : String(n);
   }
@@ -115,7 +148,7 @@
   // One of an item's texts: at most 8 rows of it, the rest one press away
   // ("Show all", as on the desk). `first`: shown whole until the reader folds it.
   function text(m, key, cls, value, first) {
-    var pre = el("pre", cls, value);
+    var pre = mark(el("pre", cls), value);
     var more = el("button", "link more");
     more.type = "button";
     more.setAttribute("data-more", key);
@@ -171,13 +204,12 @@
     var li = el("li", [it.id === wanted ? "wanted" : "", urgent ? "urgent" : ""].filter(Boolean).join(" ") || null);
     var drawn = { said: said, li: li, folds: [] };
     li.setAttribute("data-item", String(it.id));
-    li.append(el("div", "title", words(it.title) || cap(it.kind)));
+    li.append(mark(el("div", "title"), words(it.title) || cap(it.kind)));
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
     var facts = [cap(it.kind), "started by " + starter(it.by), it.conversation && it.conversation !== "main" ? "in " + (titles[it.conversation] || it.conversation) : "", when(it.created)];
     if (it.count > 1) facts.push("asked " + it.count + " times");
-    var m = el("div", "meta");
-    if (urgent) m.append(el("span", "urgent", "Urgent"), document.createTextNode(SEP));
-    m.append(document.createTextNode(facts.filter(Boolean).join(SEP)));
+    var m = mark(el("div", "meta"), plain(facts.filter(Boolean).join(SEP)));
+    if (urgent) m.prepend(el("span", "urgent", "Urgent"), document.createTextNode(SEP));
     m.title = "Item " + it.id;
     // (what waits says first what it asks, as everywhere: its facts are under its texts)
     if (!waiting) li.append(m);
@@ -198,16 +230,17 @@
     var own = it.status === "answered" || it.status === "done";
     // (a key that is no choice of the item's is harness's own: only an answer's is said)
     if (choice) how += ": " + choice.label;
-    else if (a.key && it.status === "answered") how += ": " + a.key;
+    else if (a.key && it.status === "answered") how += ": " + plain(a.key);
     var end = [how];
     if (typeof a.text === "string" && a.text) {
       // the owner's words in quotation marks (after the choice, when there is one); harness's reason for closing it after a colon
-      if (!own) end[0] += ": " + a.text;
-      else end[0] += how.indexOf(": ") < 0 ? ": “" + a.text + "”" : " (“" + a.text + "”)";
+      var given = plain(a.text);
+      if (!own) end[0] += ": " + given;
+      else end[0] += how.indexOf(": ") < 0 ? ": “" + given + "”" : " (“" + given + "”)";
     } else if (words(a.text)) end.push(words(a.text));
     end.push(when(a.at || (it.status === "expired" ? it.expires : "")));
-    if (own) end.push(places[a.via] || (a.via ? "via " + a.via : ""));
-    li.append(el("div", "meta end", end.filter(Boolean).join(SEP)));
+    if (own) end.push(places[a.via] || (a.via ? "via " + plain(a.via) : ""));
+    li.append(mark(el("div", "meta end"), end.filter(Boolean).join(SEP)));
     return drawn;
   }
 
@@ -375,8 +408,10 @@
     if (had && document.activeElement !== links(had) && links(had) && !links(had).hidden) links(had).focus({ preventScroll: true });
     if (win) hold(at);
     if (first && wanted && win && made[wanted]) {
-      // the item the link asked for, in view
-      made[wanted].li.scrollIntoView({ block: "center" });
+      // the item the link asked for, in view: in the middle, or where it is
+      // taller than the window from its start
+      var li = made[wanted].li;
+      li.scrollIntoView({ block: li.offsetHeight > win.innerHeight ? "start" : "center" });
     }
   }
 
@@ -393,11 +428,13 @@
 
   // What could not be read ("" takes it away). Nothing read yet: in the
   // count's own line, whose room is always there. Later: over the page's
-  // foot, so the list stays where it is.
+  // foot, so the list stays where it is. (The same words again are not
+  // written again: a screen reader would say them each time.)
   function say(line) {
+    if (line && (shown === null ? state : lost).textContent === line) return;
     if (shown === null) {
       if (line) {
-        state.textContent = line;
+        mark(state, line);
         state.className = "state bad";
       } else if (state.className === "state bad") {
         // (it is still being asked for)
@@ -406,7 +443,7 @@
       }
       return;
     }
-    lost.textContent = line;
+    mark(lost, line);
     lost.hidden = !line;
     document.body.classList.toggle("lost", !!line);
   }
@@ -454,8 +491,9 @@
       .catch(function (e) {
         // harness is gone, or could not answer: the header of harness's page,
         // above, says so and tries again; what was read stays, and this page
-        // says nothing twice
-        if (e.gone) {
+        // says nothing twice. But while nothing has been read yet, an error
+        // is said here too: there is nothing else to see
+        if (e.gone && (shown !== null || !e.message)) {
           misses = 0;
           say("");
           return;
@@ -464,7 +502,7 @@
         // second time in a row, at once when nothing has been read yet
         misses += 1;
         if (shown !== null && misses < 2) return;
-        say(because("The Inbox didn't load", e.message) + " Trying again…");
+        say(because("The items didn't load", plain(e.message)) + " Trying again…");
       });
   }
 

@@ -79,7 +79,7 @@ ul.list li:first-child { border-top: 0; }
 .meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .title { font: 600 16px/1.35 var(--display); overflow-wrap: anywhere; }
 /* an item the link asked for, and an urgent one: a rule at its left (urgent is said in words too) */
-ul.list li.wanted { box-shadow: inset 2px 0 0 var(--need); padding-left: 12px; }
+ul.list li.wanted { box-shadow: inset 2px 0 0 var(--need); padding-left: 12px; scroll-margin: 12px 0; }
 ul.list li.urgent { box-shadow: inset 2px 0 0 var(--alert); padding-left: 12px; }
 .meta .urgent { color: var(--alert); }
 /* an item's text, and its draft with a rule at its left, as everywhere */
@@ -190,6 +190,23 @@ code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
   button.open:not([aria-current="true"]):hover { background: var(--hover); }
   button.btn:not(:disabled):not([aria-disabled="true"]):hover { --edge: var(--muted); }
   input[type="search"]:hover { border-color: var(--muted); }
+}
+
+/* ---- the system's contrast theme draws its own colours, and no fill or
+   shadow: no cut corners (a border would go with them), and what a fill or
+   a shadow marks (the open run, an item the link asked for, an urgent one,
+   a line between rows) is an edge ---- */
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
+  ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight; padding-left: 8px; }
+  button.link:focus-visible::after { border-color: Highlight; }
+  ul.rows li + li::before { height: 0; border-top: 1px solid; }
+  button.open[aria-current="true"] { border-left: 4px solid Highlight; padding-left: 6px; }
+  button.btn { clip-path: none; border: 1px solid ButtonText; }
+  button.btn::after { content: none; }
+  button.btn:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
+  button.btn:disabled, button.btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */

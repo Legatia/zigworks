@@ -638,7 +638,7 @@ pub const Server = struct {
         const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
-        try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{try escape(a, found.title)}));
+        try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{found.heading}));
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, viewOf(rq.query), try escape(a, found.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, rq.own_origin);
@@ -691,7 +691,7 @@ pub const Server = struct {
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
-        try s.pageHead(&out, a, app_.title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, app_.title) }));
+        try s.pageHead(&out, a, app_.title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, app_.heading }));
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, view, try escape(a, app_.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, own_origin);
@@ -762,11 +762,13 @@ pub const Server = struct {
         try out.print(a, "</div><script src=\"/s/{s}/shell.js\"></script></body></html>", .{&s.shell_token});
     }
 
-    const Found = struct { name: []const u8, title: []const u8, version: []const u8, builtin: ?Builtin = null, draft: bool = false };
+    /// `title` as text (a page's title, a frame's name); `heading` the same
+    /// as HTML, a character that hides or reorders text marked in it.
+    const Found = struct { name: []const u8, title: []const u8, heading: []const u8 = "", version: []const u8, builtin: ?Builtin = null, draft: bool = false };
 
     /// An app by name: a built-in, or one approved and unchanged since.
     fn findApp(s: *Server, a: std.mem.Allocator, name: []const u8) !?Found {
-        for (builtins) |b| if (std.mem.eql(u8, b.name, name)) return .{ .name = b.name, .title = b.title, .version = s.version, .builtin = b };
+        for (builtins) |b| if (std.mem.eql(u8, b.name, name)) return .{ .name = b.name, .title = b.title, .heading = b.title, .version = s.version, .builtin = b };
         if (!apps.validName(name)) return null;
         const ap = (try apps.readApproved(s.io, a, s.state_dir, name)) orelse return null;
         const dir = try std.fs.path.join(a, &.{ s.apps_dir, name });
@@ -774,7 +776,8 @@ pub const Server = struct {
             const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
             break :blk apps.parse(a, ini) catch return null;
         };
-        return .{ .name = name, .title = if (m.title.len > 0) try askshow.visible(a, m.title) else name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
+        const title = if (m.title.len > 0) m.title else name;
+        return .{ .name = name, .title = try askshow.visible(a, title), .heading = try spelled(a, title), .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
     }
 
     /// The approved apps, by name.
@@ -818,7 +821,7 @@ pub const Server = struct {
         for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in</small></a></li>", .{ b.name, b.title });
         for (try s.approvedNames(a)) |name| {
             const f = (try s.findApp(a, name)) orelse continue;
-            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, try escape(a, f.title), f.version });
+            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, f.heading, f.version });
         }
         try out.appendSlice(a, "</ul></main>");
         try s.pageTail(&out, a);
@@ -1544,13 +1547,87 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
             try expectHas(b.file("index.html").?, "id=\"going\" hidden>Running</span>");
         } else if (std.mem.eql(u8, b.name, "inbox")) {
             try expectHas(js, "\" isn't in the Inbox.\"");
-            try expectHas(js, "because(\"The Inbox didn't load\"");
+            try expectHas(js, "because(\"The items didn't load\"");
             // a row that says the same is kept, with a selection in it
             try expectHas(js, "return was && was.said === said ? was : fresh(it, said);");
             // what waits says first what it asks
             try expectHas(js, "if (!waiting) li.append(m);");
         }
     }
+}
+
+test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you" {
+    // one set of characters: the Files app's line, as it stands there
+    const files_js: []const u8 = @embedFile("apps/files/app.js");
+    const from = std.mem.indexOf(u8, files_js, "  var HIDDEN = ").?;
+    const hidden = files_js[from..std.mem.indexOfScalarPos(u8, files_js, from, '\n').?];
+    const log_js = @embedFile("apps/log/app.js");
+    const inbox_js = @embedFile("apps/inbox/app.js");
+    for ([_][]const u8{ log_js, inbox_js, shell_js }) |js| try expectHas(js, hidden);
+    // the Log: what a line says, its second row, a run's name in the list and over its lines
+    try expectHas(log_js, "put(el(\"div\", \"what\"), d.what)");
+    try expectHas(log_js, "put(el(\"div\", \"meta\"), d.meta)");
+    try expectHas(log_js, "put(el(\"span\", \"name\"), text(r.label) || \"Run \" + r.rid)");
+    try expectHas(log_js, "put(title, \"Run \" + rid + (label ? \": \" + label : \"\"));");
+    // an item's words carry the codes already: every one of them is marked
+    for ([_][]const u8{ inbox_js, shell_js }) |js| {
+        try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
+        try expectHas(js, "mark(el(\"div\", \"title\"), words(it.title) ||");
+    }
+    try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
+    try expectHas(shell_js, "f.text.append(mark(el(\"div\", x[0]), x[1]));");
+    try expectHas(shell_js, "var btn = mark(el(\"button\", i === 0 ? \"first\" : null), c.label);");
+    try expectHas(shell_css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
+    try expectHas(shell_css, "#bar .choices button .spelled { color: inherit; }");
+    // a text that starts with its title starts right under it
+    try expectHas(shell_js, "body.slice(it.title.length + 1).replace(/^\\n+/, \"\");");
+    // the item a link asks for: one taller than the window from its start
+    try expectHas(inbox_js, "li.scrollIntoView({ block: li.offsetHeight > win.innerHeight ? \"start\" : \"center\" });");
+    for (builtins) |b| try expectHas(b.file("style.css").?, "scroll-margin: 12px 0; }");
+}
+
+test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_systems_contrast_theme" {
+    const files_js: []const u8 = @embedFile("apps/files/app.js");
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    // an error of harness's own is asked again, as no answer is; the first opening names the folder
+    try expectHas(files_js, "e.gone = r.status >= 500;");
+    try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
+    // while nothing has been read yet the Inbox says what went wrong itself
+    try expectHas(inbox_js, "if (e.gone && (shown !== null || !e.message)) {");
+    for (builtins) |b| {
+        const css = b.file("style.css").?;
+        const contrast = std.mem.indexOf(u8, css, "@media (forced-colors: active) {").?;
+        const last = std.mem.lastIndexOf(u8, css, "@media").?;
+        try t.expect(contrast < last);
+        try t.expect(std.mem.startsWith(u8, css[last..], "@media (prefers-reduced-motion: reduce) {"));
+        // the open run, an item the link asked for, an urgent one, the line between rows, a button's edge and ring
+        try expectHas(css[contrast..last], "button.open[aria-current=\"true\"] { border-left: 4px solid Highlight;");
+        try expectHas(css[contrast..last], "ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight;");
+        try expectHas(css[contrast..last], "ul.rows li + li::before { height: 0; border-top: 1px solid; }");
+        try expectHas(css[contrast..last], "button.btn { clip-path: none; border: 1px solid ButtonText; }");
+        try expectHas(css[contrast..last], "button.btn:focus-visible { outline: 2px solid Highlight;");
+    }
+}
+
+test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_session" {
+    // an item that closes while the mouse or the pen rests on its answers
+    // stays, its answers off, until the pointer has left it
+    try expectHas(shell_js, "pointerAt = e.pointerType === \"mouse\" || e.pointerType === \"pen\" ? [e.clientX, e.clientY] : null;");
+    try expectHas(shell_js, "if (!held && b.row.contains(under())) rested = b;");
+    try expectHas(shell_js, "if (held || rested === b) return keep(");
+    // the same item is the same number and the same time: another one under it is new, and held as any new one
+    try expectHas(shell_js, "return \"i\" + it.id + (it.created ? \" \" + it.created : \"\");");
+    // it says why; after an answer without a reply only that it is closed
+    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : \"Answered elsewhere.\"");
+    // what takes its place is held for the half second, as after any box that goes
+    try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
+    try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
+    // the words come with the shell's own inbox answer and lead to the desk
+    try expectHas(shell_js, "session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
+    try expectHas(shell_js, "live.setAttribute(\"href\", \"/desk\");");
+    try expectHas(shell_js, "var said = \"Live session: \" + app + until;");
+    try expectHas(shell_js, "[\"live\", \"live brief\", \"live brief two\"]");
+    try expectHas(shell_css, "header .live.brief .more { display: none; }");
 }
 
 test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {
@@ -1832,7 +1909,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     // while a field holds text no answer but "Send" is taken, and a box with
     // typed words or the focus is not taken away when its item is closed
     try expectHas(js.body, "if (typed(b) && pressed !== b.send) return say(b, WORDED, false);");
-    try expectHas(js.body, "if (typed(b) || b.kept || b.box.contains(document.activeElement)) return keep(");
+    try expectHas(js.body, "var held = typed(b) || b.kept || b.box.contains(document.activeElement);");
     // what the owner is on keeps its place when the list changes by itself
     try expectHas(js.body, "steady(function () {");
     // the bar's calls, with the shell token
@@ -1921,13 +1998,15 @@ test "the_review_page_spells_out_characters_that_hide_or_reorder_code" {
     try expectHas(page.body, "title = No<span class=\"spelled\">\\u{202E}</span>tes\ndescription = a<span class=\"spelled\">\\u{200B}</span>b\n");
     // the page holds none of them as they came
     for ([_][]const u8{ "\u{202E}", "\u{200B}", "\x01", "\x02", "\xff" }) |raw| try t.expect(std.mem.indexOf(u8, page.body, raw) == null);
-    // an approved app's title in the page of apps, in its own page's
-    // heading and the frame's name
+    // an approved app's title in the page of apps and in its own page's
+    // heading; as text in that page's title and the frame's name
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\n" });
     for ([_][]const u8{ "", "notes" }) |path| {
         const p = try get(a, f.s.port, try f.shellPath(path), f.host);
         try t.expectEqual(200, p.status);
-        try expectHas(p.body, "No\\u{202E}tes");
+        try expectHas(p.body, ">No<span class=\"spelled\">\\u{202E}</span>tes</");
+        if (path.len > 0) try expectHas(p.body, "<title>No\\u{202E}tes · Gweyn Harness</title>");
+        if (path.len > 0) try expectHas(p.body, " title=\"No\\u{202E}tes\"></iframe>");
         try t.expect(std.mem.indexOf(u8, p.body, "\u{202E}") == null);
     }
 }

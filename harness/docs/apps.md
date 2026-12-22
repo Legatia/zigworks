@@ -31,16 +31,24 @@ scripts go in files of their own.
 **Needs you.** The header of harness's page, above every app, says how
 many inbox items are open ("Needs you 3", and "Urgent" while an urgent
 one is). A press on it lays the list over the page: every open item,
-urgent ones first, then the oldest, each whole (its text, and the draft
-an answer would send) with its choices and a text box where the item
-takes text. The list never opens by itself and pushes nothing, so the app
-keeps its place; Escape or a press in the app closes it, unless a field
-in it holds text. While a field holds text only its "Send" answers, and
-an item that is closed elsewhere meanwhile stays, with what was typed,
-until "Dismiss". An answer there goes the same way as Telegram's buttons
-and the terminal's keys (the log says `via bar`); the first answer wins
-and the other places are updated. Apps can't reach the list or press its
-buttons: only the owner answers.
+urgent ones first, then the oldest, each whole, long ones folded at eight
+lines ("Show all"): its text, and the draft an answer would send, with its
+choices and a text box where the item takes text. The list never opens by
+itself and pushes nothing, so the app keeps its place. Escape closes it
+and keeps the words; a press in the app doesn't close it while a field
+holds text. While a field holds text only its "Send" answers. An item that
+is closed elsewhere meanwhile, or expires, stays with its answers off:
+with what was typed in it, or the focus, until "Dismiss"; with the mouse
+or the pen on its answers, until the pointer has left it. An answer there
+goes the same way as Telegram's buttons and the terminal's keys (the log
+says `via bar`); the first answer wins and the other places are updated.
+Apps can't reach the list or press its buttons: only the owner answers.
+
+**A live session.** While one runs the same header says so before "Needs
+you", in the words of the desk's floating window: "Live session: Safari
+until 14:02", with "paused" and "dry run" where they are so. Where the
+header is narrow it says only "Live session". It leads to the desk, where
+"Stop session" is, and goes when the session ends.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
@@ -95,8 +103,10 @@ no rule lifts it): the question shows the version, what it reads and may
 do and how that changes, app.ini in full, and each file's size and
 SHA-256, with a link to a review page that shows every file in full and
 the draft running with no reads or acts. A character that hides or
-reorders code is marked there and written as its code. What was copied when you were
-asked is what is installed, whatever happens to the draft meanwhile. The
+reorders code is marked there and written as its code (`\u{202E}`), as it
+is under Needs you, in the Inbox, the Log and Files. What was copied when
+you were asked is what is installed, whatever happens to the draft
+meanwhile. The
 agent writes `{app:NAME}` in a message and harness puts the link in as
 it is sent, so no link reaches the log or the model.
 

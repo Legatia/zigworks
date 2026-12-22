@@ -48,6 +48,7 @@
   function put(e, s) {
     s = String(s);
     var at = 0;
+    e.textContent = "";
     s.replace(HIDDEN, function (all, hidden, i) {
       if (!hidden) return all;
       if (i > at) e.append(document.createTextNode(s.slice(at, i)));
@@ -98,7 +99,7 @@
   }
 
   function say(words, bad) {
-    state.textContent = words;
+    put(state, words);
     state.className = bad ? "state bad" : "state";
   }
 
@@ -274,7 +275,7 @@
   }
 
   // `again`: harness gave no answer, and the page asks once more by itself.
-  // Until there is one the page stays as it is.
+  // Until there is one the page stays as it is, but for what it says.
   function ask(path, how, from, mine, again) {
     var slow = again
       ? 0
@@ -290,8 +291,12 @@
               return {};
             })
             .then(function (d) {
-              if (!r.ok) throw new Error(d.error || String(r.status));
-              return d;
+              if (r.ok) return d;
+              var e = new Error(d.error || String(r.status));
+              // (harness could not answer, a 5xx: the same as no answer; a
+              // refusal, a 4xx, is one)
+              e.gone = r.status >= 500;
+              throw e;
             });
         },
         function () {
@@ -317,7 +322,12 @@
           setTimeout(function () {
             if (mine === asked) ask(path, how, from, mine, true);
           }, 3000);
-        if (e.gone && again) return;
+        // (the first opening: a folder that didn't load; later, what a press asked for)
+        var line = because(from === null && !path ? "The folder didn't load" : "Not shown", e.message) + (e.gone ? " Trying again…" : "");
+        if (e.gone && again) {
+          if (state.textContent !== plain(line)) say(line, true);
+          return;
+        }
         busy(false);
         // what was listed before is not this path's: gone, with the way back
         // in the trail and its last part asking once more
@@ -326,7 +336,7 @@
         var still = again && !inTrail();
         var last = trail(path, true);
         clear();
-        say(because("Not shown", e.message) + (e.gone ? " Trying again…" : ""), true);
+        say(line, true);
         arrive(from, how, last, still);
       });
   }
