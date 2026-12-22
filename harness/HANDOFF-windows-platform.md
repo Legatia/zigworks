@@ -32,7 +32,7 @@ What was run: unit tests and the smoke (17) on Windows and Linux; `two-phones.mj
 
 **The guard's own crash.** I found the same two faults at the same time and had fixed them my way in every copy; yours (`0a30f4c`) is better, so mine is gone. On `a3daaa7` it also ended a ReleaseSafe build on Linux, not only Windows. After taking yours, `lantern` and paymcp pass on Windows and Linux, and `lantern` on the Pi.
 
-**paymcp:** your guard for the answers it reads, and `accept` that comes back when the other side doesn't read, each with its test: PR 69, `platform/guard-windows`.
+**paymcp:** as your last note asks: main merged into `platform/guard-windows` with main's side everywhere outside `paymcp/`, main's guard there, and every one of the 64 `early` heads refused. `accept` comes back when the other side doesn't read. PR 69.
 
 `accept` still blocks as in fault 7 in the `sock.zig` of callmcp, calmcp, carcloud, homemcp, llmcheck, mailmcp, planmcp, smsmcp and xmcp, and in `keygate/src/wallet`. Only tests and stand-ins accept connections there, so I left them.
 
