@@ -332,7 +332,9 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    button, a sentence about the message field), so neither takes a line of
    its own and nothing moves when they come and go */
 .log-box { position: relative; flex: 0 1 auto; min-height: 72px; display: flex; flex-direction: column; max-width: 900px; width: 100%; margin: 0 auto; }
-.log { list-style: none; margin: 0; padding: 0 4px 0 0; width: 100%; max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
+.log { list-style: none; margin: 0 -6px 0 0; padding: 0 10px 0 0; width: calc(100% + 6px); max-height: 26vh; min-height: 72px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
+/* (10 px at its right, an overlay scrollbar's own strip, 6 of them over
+   the edge: the messages still end where Send does) */
 /* more below: the foot fades as the top does */
 .log.below { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); }
 .log-foot { position: absolute; left: 0; right: 4px; bottom: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
@@ -341,6 +343,15 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
 .msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .msg .text { padding: 8px 12px; font-size: 16px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* the forms in a reply (desk.js, drawForms). A link stands apart from the
+   words round it, also from ones that turn the writing's direction: its
+   host is read from left to right, whatever is before it */
+.msg .text strong { font-weight: 700; }
+.msg .text code, .msg .text pre { font: 14px/1.55 var(--mono); background: var(--raised); }
+.msg .text code { padding: 1px 4px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.msg .text pre { margin: 4px 0; padding: 8px 10px; white-space: pre-wrap; border: 1px solid var(--line); }
+.msg .text a { unicode-bidi: isolate; }
+.msg .text .host { direction: ltr; unicode-bidi: isolate; color: var(--soft); }
 .msg.you { align-self: flex-end; align-items: flex-end; max-width: min(72ch, 78%); }
 .msg.you .text { background: var(--raised); border: 1px solid var(--line); }
 /* on its way to harness: the same row, marked, until harness has it */
@@ -360,8 +371,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .compose:focus-within { border-color: var(--cyan); }
 .compose:has(.field textarea:focus) { box-shadow: inset 0 0 0 1px var(--cyan); }
 .field { flex: 1; min-width: 0; display: flex; padding: 0 12px; }
-/* one line is 44 px; it grows with its lines to five, then scrolls (desk.js sets its height) */
-.field textarea { flex: 1; min-width: 0; height: 44px; max-height: 140px; margin: 0; padding: 10px 0; border: 0; background: transparent; color: inherit; font: 16px/24px var(--body); resize: none; outline: none; overflow-y: auto; }
+/* one line is 44 px; it grows with its lines to five, then scrolls, and the line at the edge is whole (desk.js sets its height: FIELD_MAX) */
+.field textarea { flex: 1; min-width: 0; height: 44px; max-height: 130px; margin: 0; padding: 10px 0; border: 0; background: transparent; color: inherit; font: 16px/24px var(--body); resize: none; outline: none; overflow-y: auto; }
 /* (the placeholder is one line: desk.js leaves the name out of it where it would not fit) */
 .field textarea::placeholder { white-space: nowrap; }
 .compose .stop, .compose .icon, .send { flex: none; }
@@ -377,6 +388,16 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* a sentence about the message field (a refused send, a recording): over the log's foot, on its own ground */
 .log-foot .compose-note { align-self: stretch; width: auto; max-width: none; margin: 0; padding: 6px 12px; background: var(--panel-2); border: 1px solid var(--line-hi); color: var(--soft); font-variant-numeric: tabular-nums; }
 .log-foot .compose-note.bad { color: var(--bad); }
+/* the recording's line: with two buttons when it was refused, no taller for them */
+#recNote.bad { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; }
+#recNote .actions { display: inline-flex; gap: 18px; margin: -13px 0; }
+/* what was typed to a conversation that is gone: under the chat, to read and to copy */
+.stray { flex: none; max-width: 900px; width: 100%; max-height: 200px; margin: 0 auto; overflow-y: auto; border: 1px solid var(--line-hi); background: var(--panel-2); font-size: 13px; }
+.stray > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 14px; padding: 0 12px 8px; }
+.stray > div + div { border-top: 1px solid var(--line); }
+.stray p { margin: 0; color: var(--bad); overflow-wrap: anywhere; }
+.stray .actions { grid-area: 1 / 2; }
+.stray .words { grid-column: 1 / -1; max-height: 72px; overflow-y: auto; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 
 /* ---- the side panel ---- */
 .side h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); display: flex; align-items: center; gap: 10px; }
@@ -482,6 +503,9 @@ details.fold[open] > summary { margin-bottom: 0; }
 .dlg details.fold > summary { margin: -12px -14px; padding: 0 14px; font: 600 14px var(--display); color: var(--text); }
 .dlg details.fold[open] > summary { margin-bottom: 10px; }
 .msg .text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; overflow: hidden; }
+/* with the avatar in its place the log is lower: a folded reply fits it with its head and "Show all" */
+:root:not([data-avatar="small"]) .msg .text.clamp { -webkit-line-clamp: 5; line-clamp: 5; }
+@media (max-height: 820px) { :root:not([data-avatar="small"]) .msg .text.clamp { -webkit-line-clamp: 4; line-clamp: 4; } }
 /* one left edge in a reply: its words, "Show all" and its own buttons */
 .msg .more { align-self: flex-start; margin: -6px 0 -6px 14px; }
 .msg.harness > .choices { margin-left: 14px; }

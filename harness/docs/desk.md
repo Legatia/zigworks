@@ -80,7 +80,8 @@ the avatar small, docked in the window's lower right corner with one line
 of status, and gives the chat the whole column; the same button brings it
 back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
-long reply shows its first 12 lines with "Show all". Open items never fold.
+long reply shows its first lines (12 with the small avatar, 5 with the
+large one, 4 in a low window) with "Show all". Open items never fold.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -95,15 +96,34 @@ quiet "You, on the desk: …" first, so the phone's thread reads right
 (`[desk] echo = off` turns that off). Enter sends and Shift+Enter starts a
 new line; a message is in the chat at once, marked "sending…" until
 harness has it, and is back in the field with the reason if it wasn't
-taken. Buttons answer items as Telegram's
+taken. What is typed and not sent belongs to its conversation: opening
+another one keeps it, in the page's memory only, and a message refused
+meanwhile goes back to its own conversation ("Not sent to NAME: …", and
+"Not sent" in its row), never into another's field. If that conversation
+is gone, the text stands under the chat, to copy.
+A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
+blocks, `- ` lists, a heading as bold, and links, by the rules of
+`src/markdown.zig`. Only http and https addresses are links, they open
+outside the desk, and one whose words don't show the host it goes to has
+the host after it: "the school's page (example.org)". An item is never
+formatted, in the chat or under Needs you: you approve exactly the
+characters shown. Your own messages stay as typed too. With Telegram
+connected a reply reaches the desk with its marks already taken out.
+Buttons answer items as Telegram's
 do, and words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
-after a restart its history starts empty and the desk says so. The
+after a restart its history starts empty and the desk says so. An open
+page keeps up to 200 while you read further up; where older ones are left
+out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say
-is transcribed, shown in quotes, and taken as typed. Under it the desk
-names where recordings go: the `[voice]` provider and its host.
+is transcribed, shown in quotes, and taken as typed, in the conversation
+the recording was started in. Under it the desk
+names where recordings go: the `[voice]` provider and its host. Nothing is
+read aloud while the microphone is open; the replies that came meanwhile
+are read after it. A recording harness didn't take is kept in the page's
+memory, with "Try again", until it is taken, dismissed, or another starts.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
 every run, background ones too, and a live session. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message

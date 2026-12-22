@@ -2689,6 +2689,60 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
 }
 
+test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
+    const html = deskFile("index.html").?;
+    const js = deskFile("desk.js").?;
+    // a draft for each conversation, in memory only: it is private text
+    try expectHas(js, "const drafts = new Map();");
+    try expectHas(js, "if (was !== name) swapDraft(was);");
+    // (what the page stores is Mute and which lists are folded, nothing else)
+    try t.expectEqual(2, std.mem.count(u8, js, "Storage.setItem("));
+    // a refused message goes back to the conversation it was written in:
+    // the field only while that one is open, else its draft, or under the
+    // chat when it is gone
+    try expectHas(js, "unsent(mine.conv, text, out ? \"\" : err.message);");
+    try expectHas(js, "if (conv === S.conv) {");
+    try expectHas(js, "return showLost(conv, text);");
+    try expectHas(html, "<div class=\"stray\" id=\"stray\" role=\"group\" aria-label=\"Not sent\"");
+    // a key held down from a button that has just gone sends nothing
+    try expectHas(js, "if (!e.repeat) sendMessage();");
+    // five whole lines, in the script as in the stylesheet
+    try expectHas(js, "const FIELD_MAX = 130;");
+    try expectHas(deskFile("desk.css").?, "height: 44px; max-height: 130px;");
+    // rows left out at the top are said to be
+    try expectHas(js, "\"Earlier messages aren't shown.\"");
+}
+
+test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
+    const js = deskFile("desk.js").?;
+    // a model writes these texts, maybe from a hostile page: elements are
+    // made one by one and filled with text, no markup is ever parsed
+    for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
+        try t.expect(std.mem.indexOf(u8, js, way) == null);
+    // the owner approves exactly the characters shown: an item's text and
+    // the owner's own words are never formatted
+    try expectHas(js, "const formed = (m) => m.from === \"harness\" && !m.item && !m.plain;");
+    // links: http and https only, no way back to this page, and the host
+    // the address really has wherever the words don't show it
+    try expectHas(js, "return /^https?:$/.test(u.protocol) && u.host ? u : null;");
+    try expectHas(js, "a.target = \"_blank\";");
+    try expectHas(js, "a.rel = \"noopener noreferrer\";");
+    try expectHas(js, "el(\"span\", \"host\", \" (\" + url.host + \")\")");
+    // no lookbehind: the whole script would not run in an older WebKit
+    try t.expect(std.mem.indexOf(u8, js, "(?<!") == null);
+    try t.expect(std.mem.indexOf(u8, js, "(?<=") == null);
+}
+
+test "the_desk_page_reads_nothing_aloud_into_an_open_microphone_and_keeps_a_refused_recording" {
+    const js = deskFile("desk.js").?;
+    try expectHas(js, "if (S.speaking || opening || recorder) return;");
+    try expectHas(js, "if (S.speaking) stopReading();");
+    // the recording's own line, which no other sentence clears
+    try expectHas(deskFile("index.html").?, "<p class=\"compose-note\" id=\"recNote\" role=\"status\" hidden></p>");
+    try expectHas(js, "recKept = { conv, blob, type, full, why: \"\" };");
+    try expectHas(js, "[\"Try again\", () => sendRecording(r)]");
+}
+
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     const js = deskFile("desk.js").?;
     // while speaking the card says so, never the reply's words
