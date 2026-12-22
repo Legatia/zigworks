@@ -2462,6 +2462,8 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(html[top..top_end], "id=\"liveStrip\"");
     try expectHas(html[top..top_end], "id=\"liveStop\"");
     try t.expect(std.mem.indexOf(u8, css, ".live.over") == null);
+    // the count beside "Needs you" doesn't push the lists down
+    try expectHas(css, "#needsH { min-height: 20px; }");
     // the portrait's frame can't be scrolled under its own button
     try expectHas(css, "border: 1px solid #24263A; overflow: hidden; overflow: clip;");
     // the card is read out by its state and first line, not by its minutes

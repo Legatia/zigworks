@@ -403,6 +403,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .side section { display: flex; flex-direction: column; gap: 12px; }
 /* nothing has loaded and harness isn't there: the lists and the switch, of which nothing can be said, are not shown */
 body.blank .side details.fold, body.blank #deepBtn, body.blank #deepAbout { display: none; }
+/* the heading is as tall without its count as with it: what is under it stays put */
+#needsH { min-height: 20px; }
 /* the colour of what waits, only while something does */
 #needsH.on { color: var(--magenta); }
 #needsH:focus-visible { outline-offset: 4px; }
