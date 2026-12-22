@@ -252,10 +252,17 @@ function unsettled(b) {
 
 // ---- nothing the page does by itself moves what the owner is on ----
 
-// where the mouse is (a finger leaves no pointer behind)
+// where the pointer is, a mouse's or a pen's (a finger leaves none behind);
+// what comes under one at rest tells it too (pointerover)
 let pointerAt = null;
-addEventListener("pointermove", (e) => { pointerAt = e.pointerType === "mouse" ? [e.clientX, e.clientY] : null; }, true);
-document.documentElement.addEventListener("pointerleave", () => { pointerAt = null; });
+for (const on of ["pointermove", "pointerover"]) addEventListener(on, (e) => { pointerTo(e.pointerType === "touch" ? null : [e.clientX, e.clientY]); }, true);
+document.documentElement.addEventListener("pointerleave", () => pointerTo(null));
+function pointerTo(at) {
+  pointerAt = at;
+  pointerLeft();
+}
+/** Whether the pointer is over `e`. */
+const under = (e) => !!pointerAt && e.contains(document.elementFromPoint(pointerAt[0], pointerAt[1]));
 
 /** What keeps its place through a change the page makes by itself: the control the focus is on, and the one under the pointer. */
 function anchors() {
@@ -333,7 +340,8 @@ function steady(change, otherwise, first) {
   }
   // put back once that moves nothing the owner is on (tried again shortly)
   clearTimeout(sideTimer);
-  if (sideOff) sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);
+  // (the rows of answers it moves are held for it, as for any other move)
+  if (sideOff) sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);
   return off;
 }
 
@@ -415,17 +423,21 @@ function noteNow(id, text, bad) {
 
 // ---- the state, from harness's facts ----
 
-/** The spec's table: urgent, speaking (the page's), needs you, working, quiet, resting. */
+/** Whether harness clicks and types in an app now (it is over here too once its time is up). */
+const liveOn = () => !!S.live && S.live.until * 1000 > Date.now();
+
+/** The spec's table: urgent, speaking (the page's), needs you, live session, working, quiet, resting. */
 function stateNow() {
   if (S.items.some((it) => it.urgent) || S.alerts > 0) return "urgent";
   if (S.speaking) return "speaking";
   if (S.items.length > 0) return "needs";
+  if (liveOn()) return "live";
   if (S.runs.length > 0) return "working";
   if (S.quiet.now) return "quiet";
   return "resting";
 }
 
-const labels = { urgent: "Urgent", speaking: "Speaking", needs: "Needs you", working: "Working", quiet: "Quiet hours", resting: "Resting" };
+const labels = { urgent: "Urgent", speaking: "Speaking", needs: "Needs you", live: "Live session", working: "Working", quiet: "Quiet hours", resting: "Resting" };
 
 // ---- the link to harness: "ok", "lost" (it isn't answering, or answers
 // with an error) or "out" (the session is gone). While it isn't ok, one line
@@ -517,7 +529,8 @@ let actionsShown = null;
 function renderCard() {
   const st = link === "ok" ? stateNow() : "resting";
   document.body.dataset.state = st;
-  if (S.avatar) S.avatar.setState(st);
+  // (the portrait has no look of its own for a live session: harness is at work)
+  if (S.avatar) S.avatar.setState(st === "live" ? "working" : st);
   put($("stateLabel"), link === "ok" ? labels[st] : link === "out" ? "Signed out" : "Not connected");
   put($("whoShown"), S.who.name || "");
   // (a long name is cut short in the card: whole in its tip)
@@ -538,6 +551,9 @@ function renderCard() {
     two = c ? "In " + c.title : "";
   } else if (st === "needs") {
     one = S.items.length === 1 ? "1 open item" : S.items.length + " open items";
+  } else if (st === "live") {
+    // (as the floating window says it; the strip in the top bar has the rest, and Stop)
+    one = S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
   } else if (st === "working") {
     const r = S.runs[0];
     const label = r.by === "owner" ? "“" + r.label + "”" : r.label;
@@ -556,7 +572,8 @@ function renderCard() {
   $("line1").hidden = !one;
   put($("line2"), two);
   // Read out when the state or this line changes; not the minutes under it, nor the words of the buttons.
-  put($("cardSaid"), [$("stateLabel").textContent, one].filter(Boolean).join(". "));
+  // (a live session is read out by its strip: liveHeard)
+  put($("cardSaid"), st === "live" ? "" : [$("stateLabel").textContent, one].filter(Boolean).join(". "));
   $("line2").hidden = !two;
   // off in the page as served: shown once there is something to say
   $("card").hidden = false;
@@ -568,7 +585,7 @@ function renderCard() {
   hide($("replayBtn"), !(S.settings.speak !== "off" && (S.speaking || S.lastSpoken)));
   hide($("stopBtn"), S.runs.length === 0);
   const work = S.convs.find((c) => c.subject === "work");
-  hide($("workBtn"), !(st === "working" && work));
+  hide($("workBtn"), !((st === "working" || (st === "live" && S.runs.length > 0)) && work));
   const actions = $("replayBtn").parentNode;
   actions.hidden = $("replayBtn").hidden && $("workBtn").hidden;
   // a button that came, went or changed its word: no press is taken on the row for a moment
@@ -668,8 +685,7 @@ const inMacApp = () => !!(window.webkit && window.webkit.messageHandlers && wind
 function renderLive() {
   const l = S.live;
   clearTimeout(liveTimer);
-  const left = l ? l.until * 1000 - Date.now() : 0;
-  const on = !!l && left > 0;
+  const on = liveOn();
   talkKey();
   if (!on) liveSaid = "";
   else {
@@ -693,7 +709,7 @@ function renderLive() {
   top.classList.toggle("live-on", on);
   top.classList.toggle("refused", !!liveSaid);
   hide($("liveStrip"), !on);
-  if (on) liveTimer = setTimeout(renderLive, Math.min(left + 500, 60000));
+  if (on) liveTimer = setTimeout(() => { renderLive(); renderCard(); }, Math.min(l.until * 1000 - Date.now() + 500, 60000));
 }
 
 // a press on the Deep research switch, its answer not back yet
@@ -915,15 +931,20 @@ function answersOver(asked) {
 /**
  * Closed, but not by a press on this box (answered in Telegram, in the
  * terminal, in the bar; or run out): a box with typed text or the focus in
- * it does not go by itself. It stays as it is, its answers off, the text
- * still there to select, and its line says so, with "Dismiss". Every other
- * one goes with its item. `stays`: whether the box is still in its list.
+ * it, or with the pointer on its answers, does not go by itself: another
+ * item's answers would come under the hand without a word. It stays as it
+ * is, its answers off, the text still there to select, and its line says
+ * so, with "Dismiss"; one that only the pointer held (.hovered) goes when
+ * that has left it (pointerLeft). Every other one goes with its item.
+ * `stays`: whether the box is still in its list.
  */
 function keepUsed(list, stays) {
   for (const box of list.querySelectorAll(".item:not(.gone):not(.sent)")) {
     if (stays(box)) continue;
     const had = box.contains(document.activeElement);
-    if (!had && !typed(box)) continue;
+    const used = had || typed(box);
+    const row = box.querySelector(".choices");
+    if (!used && !(row && under(row))) continue;
     const line = [...box.children].find((x) => x.classList.contains("said"));
     // (the chat's copy that only points to Needs you has nothing to keep: the focus goes to the message field)
     if (!line || !line.getClientRects().length) {
@@ -931,7 +952,16 @@ function keepUsed(list, stays) {
       continue;
     }
     rowOf(box).dataset.hold = "1";
-    closeBox(box);
+    box.classList.toggle("hovered", !used);
+    // (an answer from here that got no reply may have been the one)
+    closeBox(box, box.unsure ? "It is closed." : "");
+  }
+}
+
+/** A closed box that only the pointer held goes once that has left it, unless the focus has come into it since. What comes after it is held as every new row is. */
+function pointerLeft() {
+  for (const box of document.querySelectorAll(".item.hovered")) {
+    if (!under(box) && !box.contains(document.activeElement)) letGo(box);
   }
 }
 
@@ -965,12 +995,14 @@ async function answer(box, it, key, text, pressed) {
   const slow = setTimeout(() => say(box, "Sending…"), 300);
   let d = null;
   let why = UNREACHED;
+  box.unsure = false;
   try {
     d = await post("answer", { id: it.id, key, text });
   } catch (e) {
-    if (e instanceof SignedOut) setLink("out");
+    if (e instanceof SignedOut) why = refusal(e, "Not answered. ");
+    else if (e instanceof NoAnswer) box.unsure = true;
     // harness answered, with an error: its own sentence
-    else if (!(e instanceof NoAnswer)) why = "Not answered: " + ended(e.message);
+    else why = "Not answered: " + ended(e.message);
   }
   clearTimeout(slow);
   if (d && (d.took ? d.took === "taken" : !d.said)) {
@@ -995,6 +1027,12 @@ async function answer(box, it, key, text, pressed) {
     still(box, false);
   }
   for (const t of twins(box)) still(t, false);
+  // (unless harness has closed it meanwhile: its number may be another
+  // item's by now, which these answers must not reach)
+  if (!S.items.some((x) => sameItem(x, it))) {
+    renderNeeds();
+    renderChat();
+  }
   soon();
 }
 
@@ -1062,7 +1100,9 @@ function itemBox(it, inChat) {
   box.it = it;
   box.dataset.item = String(it.id);
   if (it.expires) box.dataset.expires = String(Date.parse(it.expires));
-  box.append(spell(el("div", "title"), it.title || ""));
+  // (one with no title is titled by its kind, as in the bar and the Inbox)
+  const kind = capital(String(it.kind || "item"));
+  box.append(spell(el("div", "title"), it.title || kind));
   // (a body that starts with the title's own line says it once, as in the Inbox)
   const body = it.title && (it.body || "").startsWith(it.title + "\n") ? it.body.slice(it.title.length + 1).replace(/^\n+/, "") : it.body;
   const at = (inChat ? "chat " : "needs ") + it.id;
@@ -1072,8 +1112,7 @@ function itemBox(it, inChat) {
   const conv = S.convs.find((c) => c.name === it.conversation);
   const where = it.conversation && it.conversation !== "main" ? "in " + (conv ? conv.title : it.conversation) : "";
   // what it is, in one line, as the apps' list and the Inbox say it: "Urgent · Approval · started by you · in Work"
-  const kind = String(it.kind || "");
-  const facts = [kind.charAt(0).toUpperCase() + kind.slice(1), it.by ? "started by " + starter(it.by) : "", where].filter(Boolean).join(" · ");
+  const facts = [kind, it.by ? "started by " + starter(it.by) : "", where].filter(Boolean).join(" · ");
   const meta = el("div", "meta");
   if (it.urgent) meta.append(el("span", "urg", "Urgent"), facts ? " · " : "");
   meta.append(facts);
@@ -1627,8 +1666,7 @@ async function press(li, id, n, pressed) {
     // (taken: the row stays off until harness changes the message)
     if (!said) return;
   } catch (e) {
-    if (e instanceof SignedOut) setLink("out");
-    said = e instanceof NoAnswer || e instanceof SignedOut ? UNPRESSED : "Not pressed: " + ended(e.message);
+    said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
   } finally {
     clearTimeout(slow);
     say(li, said, true);

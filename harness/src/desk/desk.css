@@ -118,7 +118,7 @@
 html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--body); -webkit-font-smoothing: antialiased; }
 h2, h3, legend, button, .mark, .title, .name, .line1 { font-family: var(--display); }
-body[data-state="working"], body[data-state="speaking"], body[data-state="working"] .frame, body[data-state="speaking"] .frame { --ring: var(--cyan); }
+body[data-state="working"], body[data-state="live"], body[data-state="speaking"], body[data-state="working"] .frame, body[data-state="live"] .frame, body[data-state="speaking"] .frame { --ring: var(--cyan); }
 body[data-state="needs"], body[data-state="needs"] .frame { --ring: var(--magenta); }
 body[data-state="urgent"], body[data-state="urgent"] .frame { --ring: var(--alert); }
 
@@ -265,7 +265,7 @@ body[data-state="urgent"] .glow { opacity: 1; }
 @keyframes sweep { 0% { transform: translateY(0); } 100% { transform: translateY(100%); } }
 .sweep { position: absolute; inset: 0; animation: sweep 4.5s linear infinite; display: none; pointer-events: none; will-change: transform; }
 .sweep::before { content: ""; position: absolute; left: 0; right: 0; top: -2px; height: 2px; background: rgba(34, 229, 255, 0.35); box-shadow: 0 0 12px rgba(34, 229, 255, 0.6); }
-body[data-state="working"] .sweep { display: block; }
+body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: block; }
 @keyframes blink { 50% { opacity: 0.35; } }
 
 /* no avatar: a head and shoulders drawn in the page, and the way to add one */
@@ -972,7 +972,7 @@ label.block { display: block; margin: 2px 0 6px; }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */
 @media (prefers-reduced-motion: reduce) {
-  .sweep, body[data-state="working"] .sweep { display: none; animation: none; }
+  .sweep, body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: none; animation: none; }
   .card .dot { animation: none; }
   .glow { transition: none; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }

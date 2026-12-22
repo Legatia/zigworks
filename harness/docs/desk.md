@@ -63,6 +63,7 @@ from what the model wrote:
 | urgent | an urgent item or alert is open | red |
 | speaking | the desk is reading a reply aloud | cyan |
 | needs you | an inbox item is open | magenta |
+| live session | harness clicks and types in an app | cyan, with a sweep |
 | working | a run is going | cyan, with a sweep |
 | quiet | quiet hours | dimmed |
 | resting | none of these | grey |
@@ -88,7 +89,8 @@ its place. Open items never fold.
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how
-long; how many items are open ("2 open items", "1 urgent item"), or
+long; the app a live session is in and until when ("Safari until
+14:02"); how many items are open ("2 open items", "1 urgent item"), or
 "Nothing needs you."; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
 says why.
 
@@ -117,8 +119,11 @@ characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it. An item
-answered elsewhere while you were writing in it stays, with your words,
-until you dismiss it. No item can be answered while harness isn't
+that is answered elsewhere or runs out while its field holds your words, or
+while the focus is in it, stays until you dismiss it; with only the pointer
+(a mouse's or a pen's) on its answers, until that has left it. What comes
+after it is held for half a second, as every new item is. One without a
+title is titled by its kind. No item can be answered while harness isn't
 answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
@@ -201,7 +206,8 @@ has a dot for news since you last opened one on the desk
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 The personality's name stands on the avatar's card and on its replies in
-the chat (`harness` when it has none). `POST /desk/api/personality` takes
+the chat (without one the card shows none, and the replies say "Gweyn
+Harness"). `POST /desk/api/personality` takes
 any of `personality`, `name`, `address`, `language` and `words` and writes
 `persona.md`.
 

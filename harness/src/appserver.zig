@@ -2559,6 +2559,29 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
     // closed elsewhere while it was in use here: the box and its words stay
     try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
+    // the pointer on its answers is the hand too, a mouse's or a pen's: the
+    // box stays under it and goes once it has left, and what comes after it
+    // is held as every new row is (renderNeeds draws through settled)
+    try expectHas(js, "if (!used && !(row && under(row))) continue;");
+    try expectHas(js, "if (!under(box) && !box.contains(document.activeElement)) letGo(box);");
+    try expectHas(js, "pointerTo(e.pointerType === \"touch\" ? null : [e.clientX, e.clientY]);");
+    // an answer from here that got no reply may have been the one that closed it
+    try expectHas(js, "closeBox(box, box.unsure ? \"It is closed.\" : \"\");");
+    // a press harness refused as the session had ended says so: it did get there
+    try expectHas(js, "if (e instanceof SignedOut) why = refusal(e, \"Not answered. \");");
+    try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof NoAnswer ? UNPRESSED");
+    // an item without a title is titled by its kind
+    try expectHas(js, "it.title || kind));");
+    // another item under the same number is a new row, and so is one drawn
+    // again after its "Dismiss": both are made anew, and held for it
+    try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
+    try expectHas(js, "if (old && (old.dataset.hold || old.dataset.sig === r.sig)) {");
+    try expectHas(js, "filter((x) => !x.dataset.hold)]) r.dataset.sig = \"\";");
+    try expectHas(js, "if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;");
+    // a refused answer brings its box back on only while the item is the same
+    try expectHas(js, "if (!S.items.some((x) => sameItem(x, it))) {");
+    // the rows that move as the side panel's content goes back to its place are held too
+    try expectHas(js, "sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);");
     // words stay with their item: the number alone is not enough, it may be
     // another item's by now, and that one gets none of them
     try expectHas(js, "[\"id\", \"created\", \"title\", \"body\", \"draft\", \"text\", \"choices\", \"conversation\"].every(");
@@ -2585,6 +2608,13 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(css, "border: 1px solid #24263A; overflow: hidden; overflow: clip;");
     // the card is read out by its state and first line, not by its minutes
     try expectHas(html, "<p class=\"sr\" id=\"cardSaid\" role=\"status\"></p>");
+    // and it says a live session as the floating window does, after the items
+    const js = deskFile("desk.js").?;
+    const state = std.mem.indexOf(u8, js, "if (S.items.length > 0) return \"needs\";").?;
+    const live = std.mem.indexOfPos(u8, js, state, "if (liveOn()) return \"live\";").?;
+    try t.expect(live < std.mem.indexOfPos(u8, js, state, "if (S.runs.length > 0) return \"working\";").?);
+    try expectHas(js, "live: \"Live session\"");
+    try expectHas(css, "body[data-state=\"live\"] .sweep { display: block; }");
     try expectHas(html, "<div class=\"card\" id=\"card\" hidden>");
     // a contrast theme of the system's: buttons keep an edge, what is on is marked
     try expectHas(css, "@media (forced-colors: active) {");
