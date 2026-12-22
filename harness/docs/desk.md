@@ -63,6 +63,7 @@ from what the model wrote:
 | urgent | an urgent item or alert is open | red |
 | speaking | the desk is reading a reply aloud | cyan |
 | needs you | an inbox item is open | magenta |
+| live session | harness clicks and types in an app | cyan, with a sweep |
 | working | a run is going | cyan, with a sweep |
 | quiet | quiet hours | dimmed |
 | resting | none of these | grey |
@@ -81,13 +82,18 @@ of status, and gives the chat the whole column; the same button brings it
 back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
-large one, 4 in a low window) with "Show all"; so does an open item's
-text, which also scrolls in its place. Open items never fold.
+large one, 4 in a low window) with "Show all" (the focus on a link under
+the fold opens it too); so does an open item's text, which also scrolls in
+its place. Open items never fold. In the chat an open item's answers are
+never in sight without its title: a new item too tall for the chat is shown
+from its title on, and the title stays in view while the rest of the item
+scrolls beneath it.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how
-long; how many items are open ("2 open items", "1 urgent item"), or
+long; the app a live session is in and until when ("Safari until
+14:02"); how many items are open ("2 open items", "1 urgent item"), or
 "Nothing needs you."; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
 says why.
 
@@ -98,21 +104,29 @@ quiet "You, on the desk: …" first, so the phone's thread reads right
 new line; a message is in the chat at once, marked "sending…" until
 harness has it, and is back in the field with the reason if it wasn't
 taken. What is typed and not sent belongs to its conversation: opening
-another one keeps it, in the page's memory only, and a message refused
+another one keeps it, and a message refused
 meanwhile goes back to its own conversation ("Not sent to NAME: …", and
 "Not sent" in its row), never into another's field. If that conversation
-is gone, the text stands under the chat, to copy.
+is gone, the text stands under the chat, to copy. What is typed and not
+sent, in an item's field too, goes with the tab: the page puts it in the
+tab's own storage (`sessionStorage`) only as it is left, and the next desk
+in that tab takes it back and removes it there. An item's words go back
+only into the same item.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
 blocks, `- ` lists, a heading as bold, and links, by the rules of
 `src/markdown.zig`. Only http and https addresses are links, they open
 outside the desk, and one whose words don't show the host it goes to has
 the host after it: "the school's page (example.org)". An item is never
 formatted, in the chat or under Needs you: you approve exactly the
-characters shown. Your own messages stay as typed too.
+characters shown. One that hides or reorders text comes as its code
+(`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it. An item
-answered elsewhere while you were writing in it stays, with your words,
-until you dismiss it. No item can be answered while harness isn't
+that is answered elsewhere or runs out while its field holds your words, or
+while the focus is in it, stays until you dismiss it; with only the pointer
+(a mouse's or a pen's) on its answers, until that has left it. What comes
+after it is held for half a second, as every new item is. One without a
+title is titled by its kind. No item can be answered while harness isn't
 answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
@@ -125,8 +139,10 @@ is transcribed, shown in quotes, and taken as typed, in the conversation
 the recording was started in. Under it the desk
 names where recordings go: the `[voice]` provider and its host. Nothing is
 read aloud while the microphone is open; the replies that came meanwhile
-are read after it. A recording harness didn't take is kept in the page's
-memory, with "Try again", until it is taken, dismissed, or another starts.
+are read after it. A recording harness didn't take is kept ("Recording not
+sent: …"), with "Try again", until it is taken, dismissed, or another
+starts. It goes with the tab like a text, up to 2 MB; with a bigger one, or
+while one is being recorded, the browser asks before the page is left.
 While anything runs, **Stop** beside Send does what `/stop` does: it stops
 every run, background ones too, and a live session. A live session shows in
 the top bar: the app and desktop it is on, until when, its last action, and
@@ -164,7 +180,9 @@ has a dot for news since you last opened one on the desk
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. A change harness refused
-  is said at its setting, or under the chat when Settings is closed.
+  is said at its setting, or under the chat when Settings is closed. A
+  personality's portrait is a change of its own: refused, that is said
+  under Portrait, and the personality stays chosen.
 - **Voice:** reading replies aloud, and whether the microphone is on.
 - **Connectors:** harness's directory of services
   ([MCP and connectors](mcp-and-connectors.md)), with your own
@@ -187,13 +205,26 @@ has a dot for news since you last opened one on the desk
   with `{"n":N}` is `/change undo N`.
 - **System:** the provider and the three models (the agent's, the
   helpers', memory's), written to `[model]` in `config.ini` and in use at
-  once (when a run is under way: after `/reload`); quiet hours, as `/quiet`
-  sets them (empty is off); the version and the data folder. A provider
+  once; while something runs, harness applies them by itself when it ends.
+  Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
+Choosing a provider in System brings its models with it, in the same
+change: the ones last used with it on this page, else its usual ones. A
+helpers' or memory's model that isn't set stays so, and one that names its
+provider itself (`omnigate:claude-haiku`) stays. Where harness knows no
+usual model the one before stays, and the line under it says whose it is
+("This model was set for Anthropic.") until it is changed; the page
+remembers that only while it is open. A change that waits for a run to end
+says so there: "Saved. It applies when the work under way ends."
+
+Until harness's facts have loaded once, Personality, Voice and System say
+"Loading…", or why they didn't load, with "Try again".
+
 The personality's name stands on the avatar's card and on its replies in
-the chat (`harness` when it has none). `POST /desk/api/personality` takes
+the chat (without one the card shows none, and the replies say "Gweyn
+Harness"). `POST /desk/api/personality` takes
 any of `personality`, `name`, `address`, `language` and `words` and writes
 `persona.md`.
 
@@ -328,8 +359,20 @@ For the desk apps (harness's side, on the app server's port):
   `GET history?conv=`, `GET events?after=N&wait=25`, `POST send`,
   `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
   `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
-  `GET connectors`, `GET changes`, `POST change-undo`. A lost
-  session answers 401 `{"error":"signed out"}`.
+  `GET connectors`, `GET changes`, `POST change-undo`, `POST system`. A
+  lost session answers 401 `{"error":"signed out"}`.
+- `POST answer` names the item by its number and its `created`. Another
+  item can have the number when harness was started on an empty or restored
+  folder while a page stayed open: such an answer is for no item
+  (`"took":"unknown"`) and does nothing. Without `created` the number
+  alone counts.
+- `POST settings` (the portrait, the voice, its model): written and in use
+  at once, whatever harness is doing. `POST system` (the provider, the
+  models, quiet hours): `{"ok":true}`, and `{"ok":true,"waits":true}` when
+  the provider or a model is written and waits for a run to end. In
+  `GET state`, `settings.system` has the written ones and `waits`, and for
+  each provider its usual `model`, `worker_model` and `memory_model` (""
+  when harness knows none).
 - The page tells the app `{"badge": N}`, `{"attention": "urgent"}` and
   `{"reenter": true}` through `window.webkit.messageHandlers.harness` or
   `window.chrome.webview`.
@@ -376,7 +419,11 @@ a photo with the reason, and a refused photo isn't saved: the page keeps a
 new portrait to itself until the fit takes it, then uploads the portrait
 and what was fitted to it. A new portrait for a name that has one replaces
 it, and harness drops the head, the eyes and the eyes-closed version made
-for the one before (`POST upload?part=still`).
+for the one before (`POST upload?part=still`); the page says so under the
+name before you press **Upload** ("NAME is there already: Upload replaces
+it."). After a refusal **Fit again** tries the same photo once more. When
+harness doesn't answer while a photo is fitted, that is what is said, not
+that the fit's files are missing.
 
 | Check | Message |
 |---|---|
@@ -465,7 +512,9 @@ tool (any that edits a photo from a prompt): give it the portrait and ask
 It must line up with the portrait: the landmarks outside the eyes may
 move 12 px at most, else "This eyes-closed photo doesn't line up with the
 portrait. Change only the eyes." Without one, the closed eyes are drawn in
-the skin's own tone.
+the skin's own tone. It belongs to the portrait it was fitted with: it is
+added to a portrait that is there already, checked against that one's own
+photo, and a new front photo starts without one.
 
 ### Checking a pack
 

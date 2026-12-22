@@ -178,15 +178,22 @@ window's place. An urgent item flashes the taskbar button.
 top bar opens a small window that stays on top of the others, out of the
 taskbar and Alt+Tab: the portrait, the state ("Resting", "Working",
 "Live session", "Needs you", "Urgent", "Quiet hours"; "Not connected" when
-harness isn't answering) and its line, a new reply for 20 seconds, and
-under it the first open item (urgent ones first) whole, with its choices.
-An urgent item that comes while the pointer or the keyboard is on those
-choices waits until it has left them; the line says "Urgent: 1 more". A
-live session's line names its app and its end, and opens the desk, where
-it is stopped. The item's title is never cut; its text, and the draft an
-answer would send, show eight lines and scroll in themselves past that.
-The portrait opens the desk; written answers and the rest of the items are
-on the desk. Drag it by its top; it keeps its place
+harness isn't answering, "Signed out" when the session has ended) and its
+line, a new reply for 20 seconds, and under it the first open item (urgent
+ones first) whole, with its choices. An urgent item that comes while the
+pointer or the keyboard is on those choices waits until it has left them;
+the line says "Urgent: 1 more". An item answered elsewhere, or expired,
+while the pointer is on its choices or the keyboard in its box keeps its
+box, without them: "Answered elsewhere." or "Expired." stands in their place until the pointer has left
+the box, or until "Dismiss". The next item's choices take no press in
+their first half second. A live session's line names its app and its end,
+and opens the desk, where it is stopped. The item's title is never cut,
+and without one its kind stands there ("Approval"); its text, and the
+draft an answer would send, show eight lines and scroll in themselves past
+that. The code of a character that hides or reorders text (`\u{202E}`)
+stands in a box of its own, in the choices too. The portrait opens the
+desk; written answers and the rest of the items are on the desk ("Answer
+in words on the desk · 1 more"). Drag it by its top; it keeps its place
 (`desk-webview\float-frame`) and grows with what it shows (up to 640 px,
 then what is over the choices scrolls), its lower edge staying put: a
 reply moves no choice on the screen. Its × (or Alt+F4) closes it. The

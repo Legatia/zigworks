@@ -6,6 +6,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const jv = @import("jv.zig");
+const httpguard = @import("httpguard.zig");
 const config = @import("config.zig");
 
 pub const ToolUse = struct { id: []const u8, name: []const u8, input_json: []const u8 };
@@ -570,7 +571,8 @@ pub const Http = struct {
         try bw.writer.writeAll(body);
         try bw.end();
         try req.connection.?.flush();
-        var response = try req.receiveHead(&.{});
+        const response = try req.receiveHead(&.{});
+        if (!httpguard.wholeHead(response.head.bytes)) return error.HttpHeadersInvalid;
         const status: u16 = @backingInt(response.head.status);
         var retry_after_ms: ?i64 = null;
         var it = response.head.iterateHeaders();
@@ -580,9 +582,10 @@ pub const Http = struct {
             retry_after_ms = @as(i64, secs) * 1000;
         }
         var transfer: [4096]u8 = undefined;
-        const reader = response.reader(&transfer);
+        const reader = httpguard.bodyReader(&req.reader, &transfer, response.head.transfer_encoding, response.head.content_length);
         const text = reader.allocRemaining(arena, .limited(max_reply_bytes)) catch |e| switch (e) {
-            error.ReadFailed => return response.bodyErr().?,
+            // (none: the connection itself broke)
+            error.ReadFailed => return response.bodyErr() orelse error.ReadFailed,
             error.OutOfMemory => return error.OutOfMemory,
             error.StreamTooLong => return error.StreamTooLong,
         };
@@ -1123,4 +1126,103 @@ test "a_provider_that_never_answers_times_out_and_is_retried" {
     try t.expect(nowMs() - t0 < 10_000);
     try t.expectEqual(@as(usize, 5), counter.n);
     try t.expect(std.mem.indexOf(u8, h.message(), "timed out") != null);
+}
+
+/// A server that answers each connection with the next of `answers`, as it
+/// is, and closes it; `reset`: breaks it off instead.
+const Raw = struct {
+    server: Io.net.Server,
+    answers: []const []const u8,
+    reset: bool = false,
+    stopping: std.atomic.Value(bool) = .init(false),
+    thread: std.Thread = undefined,
+
+    fn start(r: *Raw, answers: []const []const u8, reset: bool) !void {
+        const here: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        r.* = .{ .server = try here.listen(t.io, .{}), .answers = answers, .reset = reset };
+        r.thread = try std.Thread.spawn(.{}, run, .{r});
+    }
+
+    fn run(r: *Raw) void {
+        for (r.answers) |answer| {
+            const s = r.server.accept(t.io) catch return;
+            defer s.close(t.io);
+            if (r.stopping.load(.acquire)) return;
+            var rbuf: [4096]u8 = undefined;
+            var in = s.reader(t.io, &rbuf);
+            while (std.mem.indexOf(u8, in.interface.buffered(), "\r\n\r\n") == null) in.interface.fillMore() catch break;
+            var out = s.writer(t.io, &.{});
+            out.interface.writeAll(answer) catch continue;
+            if (!r.reset) continue;
+            t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            const off: std.c.linger = .{ .onoff = 1, .linger = 0 };
+            std.posix.setsockopt(s.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&off)) catch {};
+        }
+    }
+
+    fn stop(r: *Raw) void {
+        // it may still wait for a connection, when a test failed early
+        r.stopping.store(true, .release);
+        if (r.server.socket.address.connect(t.io, .{ .mode = .stream })) |s| s.close(t.io) else |_| {}
+        r.thread.join();
+        r.server.deinit(t.io);
+    }
+
+    fn url(r: *Raw, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "http://127.0.0.1:{d}", .{r.server.socket.address.getPort()}) catch unreachable;
+    }
+};
+
+test "an_answer_that_makes_no_sense_fails_the_send_and_nothing_else" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const nonsense = [_][]const u8{
+        // chunks as long as a number goes, and longer
+        chunked ++ "fffffffffffffffe\r\nabc\r\n0\r\n\r\n",
+        chunked ++ "ffffffffffffffff\r\nabc\r\n0\r\n\r\n",
+        chunked ++ "10000000000000000\r\nabc\r\n0\r\n\r\n",
+        chunked ++ "3\r\nabc\r\n",
+        // heads that end in bare line feeds, or before their end
+        "HTTP/1.1 200 OK\r\nA: b\n\n",
+        "HTTP/1.1 200 OK\n\n",
+        "HTTP/1.1 200 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
+        "\x00\r\n\r\n",
+    };
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    for (nonsense) |answer| {
+        errdefer std.debug.print("answer: {s}\n", .{answer});
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const five: [5][]const u8 = @splat(answer);
+        var srv: Raw = undefined;
+        try srv.start(&five, false);
+        defer srv.stop();
+        var url_buf: [64]u8 = undefined;
+        var counter: Counter = .{};
+        var h = quickHttp(srv.url(&url_buf), &env, &counter);
+        try t.expectError(error.Unavailable, h.client().send(arena.allocator(), simpleRequest()));
+    }
+}
+
+test "a_connection_broken_off_in_the_middle_of_an_answer_is_retried" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var env = try testEnv(t.allocator, "k");
+    defer env.deinit();
+    for ([_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"content\":",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n64\r\n{\"content\":",
+    }) |answer| {
+        const five: [5][]const u8 = @splat(answer);
+        var srv: Raw = undefined;
+        try srv.start(&five, true);
+        defer srv.stop();
+        var url_buf: [64]u8 = undefined;
+        var counter: Counter = .{};
+        var h = quickHttp(srv.url(&url_buf), &env, &counter);
+        try t.expectError(error.Unavailable, h.client().send(arena.allocator(), simpleRequest()));
+        try t.expectEqual(@as(usize, 5), counter.n);
+    }
 }

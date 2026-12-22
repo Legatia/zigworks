@@ -66,14 +66,18 @@ under `harness-vVERSION`.
   second, on the desk, in the apps' list and in the floating window: a
   press already on its way can't answer something else. After an answer
   the focus goes to the next item, not to a button.
-- No item can be answered while harness isn't answering, and an item
-  answered elsewhere while you were writing in it stays, with your words,
-  until you dismiss it.
+- No item can be answered while harness isn't answering. An item answered
+  elsewhere stays, its answers off: with what you were writing in it until
+  you dismiss it, or under the pointer until the pointer has left it.
+- An answer from the desk, the bar or the floating window names the item it
+  was given to, not its number alone: it can't land on another item that
+  has the number by now.
 - A character that hides or reorders text is marked and written as its
   code in every item that waits for you, and in an app's draft
   (docs/gate.md).
-- Each conversation keeps what you typed in it and didn't send; a refused
-  message goes back to its own conversation.
+- Each conversation keeps what you typed in it and didn't send, also while
+  an app is open or the page is loaded again; a refused message goes back
+  to its own conversation.
 - Replies show their Markdown as Telegram does: bold, italic, code, lists
   and links. An item is never formatted.
 - A recording harness didn't take can be sent again ("Try again").
@@ -81,10 +85,16 @@ under `harness-vVERSION`.
 - Settings says at each setting what wasn't saved and why; Undo under
   Changes asks once more, and its row says what came of it. The avatar
   can be "None".
+- Settings change while harness works: the portrait and the voice at once,
+  the provider and the models by themselves when the run ends (before:
+  refused, or "send /reload").
+- The bar above the apps says that a live session is running and leads to
+  the desk, where it is stopped.
 - The Inbox keeps the row you are at when new items come. The Log says
   which runs are still going.
 - The desk app's own pages follow `[desk] theme`; on the Mac its window
-  fits a small screen.
+  fits a small screen. A warning there must be in view before Continue
+  goes on.
 
 ### Clouds
 
@@ -313,6 +323,25 @@ under `harness-vVERSION`.
   zero-width and tag characters. `harness/rules` says that with
   `whitelist = yes` the Money page's `payrun_check` sends suppliers' tax
   numbers and accounts to Poland's list of VAT payers unasked.
+
+### Malformed requests and answers (security)
+
+- A malformed web request no longer ends harness. Any program on the same
+  computer could end it with one, without signing in; a web page of
+  another site could not. All of harness's own servers are covered (the
+  desk and the apps, MCP, the phone, recall, the live voice, WhatsApp,
+  the sign-in page).
+- A malformed answer no longer ends harness either: a page `fetch` opens,
+  an MCP server or a provider could do that. It is now an error like any
+  other failed request.
+- A program that connects and then doesn't read its answer is let go after
+  the time limit. Before, it kept its place for as long as it liked.
+- keygate: the same three, and a request with a line break or another
+  control character in its path or a header is refused. A program holding
+  only a placeholder could hide a second request in one, which no `allow`
+  line was checked for; a service that takes a bare line feed for the end
+  of a line would have carried it out with the real key. A request whose
+  body ends early is no longer passed on.
 
 ### Starting
 

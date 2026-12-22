@@ -3,6 +3,7 @@
 const std = @import("std");
 const sock = @import("sock.zig");
 const rules = @import("rules.zig");
+const httpguard = @import("wallet").httpguard;
 const Io = std.Io;
 const tls = std.crypto.tls;
 
@@ -117,6 +118,7 @@ pub fn exchange(gpa: std.mem.Allocator, io: Io, certs: *Certs, up: rules.Upstrea
             error.HttpHeadersOversize => return error.BadResponse,
             else => return failed(&s),
         };
+        if (!httpguard.wholeHead(head_bytes)) return error.BadResponse;
         parsed = std.http.Client.Response.Head.parse(head_bytes) catch |e| switch (e) {
             error.HttpContentEncodingUnsupported => return error.Compressed,
             else => return error.BadResponse,
@@ -140,7 +142,7 @@ pub fn exchange(gpa: std.mem.Allocator, io: Io, certs: *Certs, up: rules.Upstrea
     const no_body = method == .HEAD or parsed.status == .no_content or parsed.status == .not_modified or (resp.status >= 100 and resp.status < 200);
     if (!no_body) {
         var tbuf: [buf_len]u8 = undefined;
-        const br = reader.bodyReader(&tbuf, parsed.transfer_encoding, parsed.content_length);
+        const br = httpguard.bodyReader(&reader, &tbuf, parsed.transfer_encoding, parsed.content_length);
         resp.body = br.allocRemaining(a, .limited(limits.max_body)) catch |e| switch (e) {
             error.StreamTooLong => return error.TooLarge,
             error.OutOfMemory => return error.OutOfMemory,
@@ -152,4 +154,81 @@ pub fn exchange(gpa: std.mem.Allocator, io: Io, certs: *Certs, up: rules.Upstrea
 
 fn failed(s: *sock.Socket) Error {
     return if (s.timed_out) error.Timeout else error.BadResponse;
+}
+
+const testing = std.testing;
+
+/// A server that answers each connection with the next of `answers`, as it
+/// is, and closes it.
+const Raw = struct {
+    l: sock.Listener,
+    answers: []const []const u8,
+    stopping: std.atomic.Value(bool) = .init(false),
+    thread: std.Thread = undefined,
+
+    fn start(r: *Raw, answers: []const []const u8) !void {
+        r.* = .{ .l = try sock.Listener.open(0), .answers = answers };
+        r.thread = try std.Thread.spawn(.{}, run, .{r});
+    }
+
+    fn run(r: *Raw) void {
+        for (r.answers) |answer| {
+            const h = r.l.accept() catch return;
+            defer sock.closeHandle(h);
+            if (r.stopping.load(.acquire)) return;
+            var rbuf: [4096]u8 = undefined;
+            var wbuf: [256]u8 = undefined;
+            var sk: sock.Socket = undefined;
+            sk.init(testing.io, h, &rbuf, &wbuf, 5000);
+            while (std.mem.indexOf(u8, sk.reader.buffered(), "\r\n\r\n") == null) sk.reader.fillMore() catch break;
+            sk.writer.writeAll(answer) catch continue;
+            sk.writer.flush() catch continue;
+        }
+    }
+
+    fn stop(r: *Raw) void {
+        // it may still wait for a connection, when a test failed early
+        r.stopping.store(true, .release);
+        if (sock.connect(testing.io, "127.0.0.1", r.l.port, 1000)) |c| sock.closeHandle(c) else |_| {}
+        r.thread.join();
+        r.l.close();
+    }
+};
+
+const chunked_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n";
+/// Answers that make no sense.
+const nonsense = [_][]const u8{
+    // chunks as long as a number goes, and longer
+    chunked_head ++ "fffffffffffffffe\r\nabc\r\n0\r\n\r\n",
+    chunked_head ++ "ffffffffffffffff\r\nabc\r\n0\r\n\r\n",
+    chunked_head ++ "10000000000000000\r\nabc\r\n0\r\n\r\n",
+    chunked_head ++ "3\r\nabcX\r\n0\r\n\r\n",
+    chunked_head ++ "3\r\nabc\r\n",
+    // heads that end in bare line feeds, or (the library's reading of one,
+    // at this place in it) before their end
+    "HTTP/1.1 200 OK\r\nA: b\n\n",
+    "HTTP/1.1 200 OK\n\n",
+    "HTTP/1.1 200 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
+    "\x00\r\n\r\n",
+};
+
+test "an answer that makes no sense is an error" {
+    var srv: Raw = undefined;
+    try srv.start(&(nonsense ++ [_][]const u8{chunked_head ++ "3;a=b\r\nabc\r\n2\r\nde\r\n0\r\nX: y\r\n\r\n"}));
+    defer srv.stop();
+    var certs: Certs = .{ .gpa = testing.allocator };
+    defer certs.deinit();
+    const up: rules.Upstream = .{ .https = false, .host = "127.0.0.1", .port = srv.l.port, .base = "" };
+    const head = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    for (nonsense, 0..) |_, i| {
+        errdefer std.debug.print("answer {d}\n", .{i});
+        if (exchange(testing.allocator, testing.io, &certs, up, .GET, head, "", .{})) |got| {
+            var r = got;
+            r.deinit();
+            return error.TakenForAnAnswer;
+        } else |_| {}
+    }
+    var got = try exchange(testing.allocator, testing.io, &certs, up, .GET, head, "", .{});
+    defer got.deinit();
+    try testing.expectEqualStrings("abcde", got.body);
 }

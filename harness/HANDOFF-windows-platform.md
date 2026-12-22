@@ -3365,10 +3365,45 @@ The owner asked for the desk's UI to be gone over until nothing can be picked at
 - **Continue while waiting** is `aria-disabled="true"`, no longer `disabled` (it keeps the focus). On a busy page ("Working…", "Starting…") every field and Cancel are `disabled`.
 - **An http:// warning that has just come** holds the next press of Continue for one second, so Enter cannot outrun it. Neither smoke continues with a remote http:// address; if yours ever does, wait a second or blur the field first.
 - **"Provider and key"** is two groups side by side from 1000 px wide (the windows are never under 1024) and opens at its top. New markup: `.col`, `form.two`, `h1.live`, `#state`, `role="status"` on the warnings. The "i" sits between a label and its field; a bubble lies over the form and moves nothing; one is open at a time; Escape or a press outside closes it.
+- **A warning that is not wholly in the window** holds that press too (round 5): the press scrolls it into view and moves the focus to its field, the next one goes on. Two unseen warnings take a press each. A smoke that continues past a warning in a low window has to press twice.
+- **A reason under a field** ("Address must start with …") goes with the first change in that field; its room stays, so nothing moves.
 - **Switching Provider** no longer throws away a typed Model: each provider keeps what was typed for it.
 - **`src/mac/desk.m`** sets `tabFocusesLinks`, so Tab reaches buttons and links in WKWebView whatever "Keyboard navigation" is set to. WebView2 and WebKitGTK do that already.
 - Left for you, since they are words: what the "harness isn't running" page says when "Starting…" gives up after 15 s (the old line comes back, nothing says what happened); a full stop after the addresses in the Provider bubble; a label for the config.ini value on the "Provider and key" page.
 - Untried: all of it in WebView2 and WebKitGTK (the drawn select arrow and tick box, the fonts, `round()` in CSS), and with a screen reader.
+
+## For you: two things to try in the floating window (2026-12-22)
+
+The review went on (round 5), and it changed `src/desk/float.js` and `float.css`. Nothing in `src/windows/` is touched.
+
+- **An item that is answered elsewhere or expires** while the pointer or the focus is on its box no longer gives way to the next one: the box stays, at the same height, its answers off, with "Answered elsewhere." or "Expired.". It goes when the pointer has left it; with the focus in it there is a "Dismiss". Whatever comes after it takes no press for half a second.
+- **To try in the real window (WebView2):** does the page hear that the pointer left when it goes from the box straight onto the part the window is dragged by? If it doesn't, the box stays until the pointer comes back and leaves, or "Dismiss". Tried only in a browser so far. If it stays, tell us here: the fix is ours, in float.js.
+- **A pen or a finger** on the same box: neither has been tried on a real device.
+
+## For you, from the Mac session: review of PR 68, `lantern` (2026-12-22)
+
+Read, built and tried on a Mac at `05a128e`, by someone who had not seen it being written. Merge after 1 to 5; 6 to 8 fixed or named in the README as limits. "Triggered" means it happened on a node on 127.0.0.1, ReleaseSafe; "read" means from the code only.
+
+1. **One request ends the whole node, without joining (triggered).** `src/web.zig:114,137,254,258`. `std.http.Server` has checks that a client's bytes can fail, and a failed check ends the process. Four ways: a `HEAD` with `Content-Length: 0`; a `POST` to another host's name whose connection closes before the body is whole; a chunk length near 2^64; a head with a bare carriage return in the wrong place. The second needs no bad intent: the node's DNS answers every name with its own address, so any app that posts over plain http does it when the phone moves out of reach. harness and keygate had the same fault. `harness/src/httpguard.zig` is the fix there: it imports only std, so take the file as it is (`Server.receiveHead`, `body`, `drain`), with its tests. A first guard of our own still let 13 of 12,000 changed requests through, so please send it changed requests by the thousand, at every offset, not only these four.
+2. **A private text reaches a stranger after a restart (triggered).** `src/node.zig:314-321`, `src/store.zig:40-51`. Once more than 250 have joined, those who were forgotten are still in `kept.jsonl`, the later ones are skipped at the start, and their numbers are given out again. The next to join got the last one's number and read their text. Give out numbers above every number in the file, people's and texts', and write a line when somebody is forgotten.
+3. **The node can't start again once `kept.jsonl` is over 16 MiB (triggered).** `src/store.zig:11,39,52,68-73`. One client got there in half a second with control characters, which are written as six bytes each. Write the file anew while running once it passes a size, read it line by line at the start, refuse control characters in texts and names.
+4. **A waiting private text goes to the wrong person (triggered, in Chrome).** `src/page/app.js:80-86,141,154-174`. Texts written out of reach are kept with the receiver's number only. After the node was set up anew, somebody else had that number and read them. Give each node a lasting id, keep it with each waiting text, and ask about texts meant for another node.
+5. **Guests can reach the Pi's other services, sshd for one (read).** `scripts/pi-wifi.sh:44-52`. INPUT only gets ACCEPT rules; "guests reach the node only" needs a last `INPUT -i lantern0 -j DROP`. `-I` puts each rule on top, so that one goes in first.
+6. **One phone can keep the others out (triggered).** All 250 places, the 256 call steps kept for the whole node, or the 550 connections: no limit is per address. The limit on posts is per name, not per phone as `README.md:89` says.
+7. **A client that doesn't read holds its thread with no time limit (triggered).** `src/sock.zig`: accepted connections still block, so `send` never gets to its time limit. harness's own file had this too. Fixed there: `accept` now calls `sys.dontBlock`, on both sides of the platform split, with a test. The Windows half was only compiled here: please run it.
+8. **Memory (triggered).** Twenty connections that ask for all the news and don't read took the node from 6 MB to 495 MB. No control characters, a size for one answer, and `MemoryMax` in the service.
+
+**Your questions.**
+
+- **`src/tls.zig`:** the protocol code is keygate's, unchanged. Every length from the wire is checked, the keys and nonces are separate for each way, low-order shares are refused. 4,000 changed hellos and 400 sessions that ended in broken records did not bring it down, and OpenSSL spoke TLS 1.3 to it. Nothing serious found. `zig fmt --check` fails at line 154.
+- **One shared copy:** not now. The projects here build alone, each with its own copy; keep that, and name in the first lines which file it was copied from.
+- **On a Mac:** it builds; 14 unit tests pass and 1 is skipped. The smoke gives 13 of 14: `scripts/smoke.sh:40` has quotes within quotes that macOS's `/bin/sh` (bash 3.2) reads differently, so broken JSON is sent. The node is right, the test isn't. `two-phones.mjs`, Safari and an iPhone have not been tried.
+
+**Smaller.** `web.zig:207-210` uses `p.name` after the lock is released. `kept.jsonl` is written 0644 with every private text in it (`identity` is 0600). `app.js:335-340`: hanging up while the browser asks for the microphone leaves it on. `app.js:324,396-402`: after a call that ended muted, the next one says "Unmute" with the microphone live. `app.js:472-473`: a link with `#t=` replaces the phone's own identity without asking. `pi-wifi.sh:116`: `a && b` doesn't set off the trap, so `up` can report success with a dead node; `:114` puts the Wi-Fi password in the process list. `README.md:26-28`: a call for help does not outlast a restart. `LICENSE:3` names shopmcp. `ci.yml`: lantern is missing from `test-macos`.
+
+**The two red Windows jobs on your run are not yours.** headterm's smoke ended without a word; it now names its cause. llmcheck's fixed-rate test could start a request a moment before it was due; the wait now holds until then. Merge main once both are in.
+
+**In your `paymcp`:** `src/http.zig:265,303,305` is a client with fault 1 (an answer can end the program), and `src/sock.zig` has fault 7. `httpguard.zig` has the client's half too: `wholeHead` and `bodyReader`.
 
 ## Waiting on the owner
 

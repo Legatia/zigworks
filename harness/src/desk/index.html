@@ -89,8 +89,10 @@
           <ol class="log" id="log" aria-label="Messages"></ol>
           <div class="log-foot">
             <button type="button" id="newBtn" class="btn cut-s" hidden></button>
-            <p class="compose-note" id="recNote" role="status" hidden></p>
-            <p class="compose-note" id="composeNote" role="status" hidden></p>
+            <div class="log-lines" id="logLines" role="group" aria-label="Status" hidden>
+              <p class="compose-note" id="recNote" role="status" hidden></p>
+              <p class="compose-note" id="composeNote" role="status" hidden></p>
+            </div>
           </div>
         </div>
         <form class="compose" id="compose">
@@ -270,8 +272,10 @@
       <p class="fine">The photo stays on this computer, in <span class="mono" id="upDir">avatars/NAME/</span>.</p>
       <div class="row end">
         <p class="why" id="upWhy"></p>
-        <button type="button" id="fitBtn" class="btn cut-s" hidden>Fit again</button>
-        <button type="button" id="upBtn" class="btn cut-s" disabled>Upload</button>
+        <span class="acts">
+          <button type="button" id="fitBtn" class="btn cut-s" aria-disabled="true">Fit again</button>
+          <button type="button" id="upBtn" class="btn cut-s" disabled>Upload</button>
+        </span>
       </div>
       </fieldset>
       <p class="outcome" id="upOutcome" role="status" hidden></p>
@@ -398,13 +402,13 @@
         <label for="sysProvider">Provider</label>
         <div class="setting"><select id="sysProvider" aria-describedby="sysProviderOutcome sysNoKey"></select><p class="outcome" id="sysProviderOutcome" role="status" hidden></p><p class="hint bad" id="sysNoKey" hidden></p></div>
         <label for="sysModelIn">Model</label>
-        <div class="setting"><input type="text" id="sysModelIn" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysOutcome"><p class="outcome" id="sysOutcome" role="status" hidden></p></div>
+        <div class="setting"><input type="text" id="sysModelIn" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysOutcome sysModelInFor"><p class="outcome" id="sysOutcome" role="status" hidden></p><p class="hint" id="sysModelInFor" hidden></p></div>
         <label for="sysWorker">Helpers' model</label>
-        <div class="setting"><input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false" placeholder="None set" aria-describedby="sysWorkerOutcome"><p class="outcome" id="sysWorkerOutcome" role="status" hidden></p></div>
+        <div class="setting"><input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false" placeholder="None set" aria-describedby="sysWorkerOutcome sysWorkerFor"><p class="outcome" id="sysWorkerOutcome" role="status" hidden></p><p class="hint" id="sysWorkerFor" hidden></p></div>
         <label for="sysMemory">Memory's model</label>
-        <div class="setting"><input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false" placeholder="None set" aria-describedby="sysMemoryOutcome"><p class="outcome" id="sysMemoryOutcome" role="status" hidden></p></div>
+        <div class="setting"><input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false" placeholder="None set" aria-describedby="sysMemoryOutcome sysMemoryFor"><p class="outcome" id="sysMemoryOutcome" role="status" hidden></p><p class="hint" id="sysMemoryFor" hidden></p><p class="hint" id="sysWaits" role="status" hidden></p></div>
       </div>
-      <p class="disclose">Your messages, and what is read to answer them, are sent to the provider chosen. A change applies at once.</p>
+      <p class="disclose">Your messages, and what is read to answer them, are sent to the provider chosen. A change applies at once, or when the work under way ends.</p>
     </fieldset>
 
     <fieldset>
@@ -428,6 +432,9 @@
       </dl>
     </fieldset>
     </section>
+
+    <p class="tally" id="setLoading" role="status" hidden>Loading…</p>
+    <p class="outcome bad failed" id="setFailed" role="status" hidden><span></span> <button type="button" class="link" id="setAgain">Try again</button></p>
     </div>
   </div>
 </dialog>

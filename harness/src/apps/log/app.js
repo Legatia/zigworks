@@ -79,6 +79,46 @@
     return e;
   }
 
+  // The characters that hide or reorder text: the same ones as in what
+  // harness asks (`hides` and `takesSelector` in askshow.zig). A line end of
+  // Windows and an emoji's selector after it stay as they are.
+  var HIDDEN = /\r\n|[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}][\ufe0e\ufe0f]|([\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}])/gu;
+
+  // such a character's code, as harness writes it: "\u{202E}"
+  function code(c) {
+    var hex = c.codePointAt(0).toString(16).toUpperCase();
+    while (hex.length < 4) hex = "0" + hex;
+    return "\\u{" + hex + "}";
+  }
+
+  // `s` written into `e`, each such character as its code. A code is in an
+  // element of its own, so it can be told from the same letters typed in the
+  // text; the element keeps the character it stands for.
+  function put(e, s) {
+    s = String(s);
+    var at = 0;
+    e.textContent = "";
+    s.replace(HIDDEN, function (all, hidden, i) {
+      if (!hidden) return all;
+      if (i > at) e.append(document.createTextNode(s.slice(at, i)));
+      var c = el("span", "spelled", code(hidden));
+      c.setAttribute("data-is", hidden);
+      e.append(c);
+      at = i + all.length;
+      return all;
+    });
+    if (at === 0) e.textContent = s;
+    else if (at < s.length) e.append(document.createTextNode(s.slice(at)));
+    return e;
+  }
+
+  // the same where there is only text
+  function plain(s) {
+    return String(s).replace(HIDDEN, function (all, hidden) {
+      return hidden ? code(hidden) : all;
+    });
+  }
+
   // harness's answer; a failure in its own words, or `gone`: it isn't answering
   function get(path) {
     return fetch(path).then(
@@ -168,7 +208,8 @@
 
   // What a log line's row says: its first line (what happened) and its
   // second (when, its kind, its run, who started it). The filter looks at
-  // these words, so whatever can be read in a row finds it.
+  // these words, as the log has them and as they are read, so whatever can
+  // be read in a row finds it.
   function drawn(l) {
     var what = [];
     ["event", "tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
@@ -180,7 +221,9 @@
     if (l.steps != null) what.push(l.steps + (l.steps === 1 ? " step" : " steps"));
     var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run " + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
     var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP) };
-    d.hay = (d.what + " " + d.meta).toLowerCase();
+    var hay = d.what + " " + d.meta;
+    var read = plain(hay);
+    d.hay = (read === hay ? hay : hay + " " + read).toLowerCase();
     return d;
   }
 
@@ -263,7 +306,7 @@
       .reverse()
       .map(function (d) {
         var l = d.l;
-        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: el("div", "what", d.what), meta: el("div", "meta", d.meta), more: null };
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: put(el("div", "what"), d.what), meta: put(el("div", "meta"), d.meta), more: null };
         m.li.append(m.what, m.meta);
         lines.append(m.li);
         return m;
@@ -292,7 +335,7 @@
   // nothing read yet: a failure is said in the place's own line, whose room is there
   function first(line, where) {
     if (line) {
-      where.textContent = line;
+      put(where, line);
       where.className = "state bad";
     } else if (where.className === "state bad") {
       // (it is still being asked for)
@@ -315,7 +358,7 @@
     if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log didn't load", trouble.runs) + again];
     if (trouble.run) out.push(trouble.run);
     var line = out.join(" ");
-    if (lost.textContent !== line) lost.textContent = line;
+    if (lost.textContent !== plain(line)) put(lost, line);
     lost.hidden = !line;
     document.body.classList.toggle("lost", !!line);
   }
@@ -399,11 +442,11 @@
   function facts(r) {
     var said = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
     var m = el("span", "meta");
-    m.append(document.createTextNode(said.filter(Boolean).join(SEP)));
+    put(m, said.filter(Boolean).join(SEP));
     // how it ended: "Answered", or the sentence that says why it did not;
     // a run still going says so
     if (r.running && !r.end) m.append(document.createTextNode(SEP), el("span", null, "Running"));
-    if (r.end) m.append(document.createTextNode(SEP), el("span", endedBadly(r.end) ? "bad" : null, r.end === "answered" ? "Answered" : text(r.end)));
+    if (r.end) m.append(document.createTextNode(SEP), put(el("span", endedBadly(r.end) ? "bad" : null), r.end === "answered" ? "Answered" : text(r.end)));
     return m;
   }
 
@@ -450,7 +493,7 @@
       var b = el("button", "open");
       b.type = "button";
       b.setAttribute("data-run", String(r.rid));
-      b.append(el("span", "name", text(r.label) || "Run " + r.rid));
+      b.append(put(el("span", "name"), text(r.label) || "Run " + r.rid));
       b.append(facts(r));
       b.addEventListener("click", function () {
         openRun(r.rid, "press");
@@ -558,7 +601,7 @@
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
         // (a run older than the list has its label from its first line)
         var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
-        title.textContent = "Run " + rid + (label ? ": " + label : "");
+        put(title, "Run " + rid + (label ? ": " + label : ""));
         back.hidden = false;
         if (how === "press") step("#run-" + rid);
         take();
@@ -715,7 +758,8 @@
       .catch(function (e) {
         uncheckedGone = !!e.gone;
         verified.className = "bad";
-        verified.textContent = because("Not checked", e.message);
+        verified.textContent = "";
+        verified.append(put(el("span"), because("Not checked", e.message)));
       })
       .then(function () {
         verify.setAttribute("aria-disabled", "false");

@@ -297,14 +297,14 @@ no_python() {
 if [ -n "$WINDOWS" ]; then
     # No termios on Windows: the keys typed ahead are read and dropped.
     if command -v python >/dev/null 2>&1; then
-        out=$("$HT" run --send early --send '<Enter>' --wait-exit -- python -c 'import msvcrt,time; time.sleep(0.4); [msvcrt.getwch() for _ in iter(msvcrt.kbhit, False)]; print("ready"); print("got", input())' 2>&1)
-        held "$?" "$out"
+        out=$("$HT" run --send early --send '<Enter>' --wait-exit -- python -c 'import msvcrt,time; time.sleep(0.4); [msvcrt.getwch() for _ in iter(msvcrt.kbhit, False)]; print("ready"); print("got", input())' 2>&1) && rc=0 || rc=$?
+        held "$rc" "$out"
     else
         no_python python
     fi
 elif command -v python3 >/dev/null 2>&1; then
-    out=$("$HT" run --send early --send '<Enter>' --wait-exit -- python3 -c 'import sys,termios,time; time.sleep(0.4); termios.tcflush(0, termios.TCIFLUSH); print("ready"); print("got", input())' 2>&1)
-    held "$?" "$out"
+    out=$("$HT" run --send early --send '<Enter>' --wait-exit -- python3 -c 'import sys,termios,time; time.sleep(0.4); termios.tcflush(0, termios.TCIFLUSH); print("ready"); print("got", input())' 2>&1) && rc=0 || rc=$?
+    held "$rc" "$out"
 else
     no_python python3
 fi

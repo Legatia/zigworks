@@ -64,6 +64,7 @@
 //!   `codeload-requests.jsonl`.
 const std = @import("std");
 const sock = @import("sock.zig");
+const httpguard = @import("httpguard.zig");
 const jv = @import("jv.zig");
 const http = @import("http.zig");
 const url_mod = @import("url.zig");
@@ -186,7 +187,7 @@ pub const Server = struct {
         var wbuf: [16 * 1024]u8 = undefined;
         var sk: sock.Socket = undefined;
         sk.init(s.io, conn, &rbuf, &wbuf, idle_ms);
-        var http_server = std.http.Server.init(&sk.reader, &sk.writer);
+        var http_server = httpguard.Server.init(&sk.reader, &sk.writer);
         while (!s.stopping.load(.acquire)) {
             var req = http_server.receiveHead() catch return;
             var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -280,8 +281,7 @@ pub const Server = struct {
             if (std.ascii.eqlIgnoreCase(h.name, "authorization") and std.mem.startsWith(u8, h.value, "Bearer ")) key = try a.dupe(u8, h.value["Bearer ".len..]);
         }
         var body_buf: [8192]u8 = undefined;
-        const body_reader = try req.readerExpectContinue(&body_buf);
-        const body = try body_reader.allocRemaining(a, .limited(32 << 20));
+        const body = try httpguard.readAll(req, a, &body_buf, 32 << 20);
         const route = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
         if (std.mem.startsWith(u8, route, "/mcp/") or std.mem.startsWith(u8, route, "/.well-known/") or std.mem.startsWith(u8, route, "/auth/")) {
             {
