@@ -2535,6 +2535,8 @@ async function loadState() {
     d = await api("state");
   } catch (e) {
     linkFailed(e);
+    factsWhy = e instanceof SignedOut ? OUT : ended(e.message);
+    renderFacts();
     return false;
   }
   // asked for before harness had this window's last change of the look: the look stays as set here
@@ -2729,9 +2731,9 @@ function sayOnDesk(at, text, what = "Not saved: ") {
 }
 
 /** A change harness didn't take: said at its setting, and on the desk when Settings is closed. */
-function notSaved(at, e) {
+function notSaved(at, e, what) {
   tell(at, refusal(e), true);
-  if (!$("settings").open) sayOnDesk(at, refusal(e, ""));
+  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), what);
 }
 
 /**
@@ -2741,7 +2743,7 @@ function notSaved(at, e) {
  */
 function settingsBack() {
   clearTimeout(backTimer);
-  const only = (text) => text === AWAY || text.endsWith(OUT);
+  const only = (text) => text === AWAY || text === AWAY + " Not saved." || text.endsWith(OUT);
   const kept = (id) => document.querySelector('#settings [aria-invalid="true"][aria-describedby~="' + id + '"]');
   for (const p of document.querySelectorAll("#settings .outcome.bad:not([hidden]):not(.failed)")) {
     if (!p.firstChild || !only(p.firstChild.textContent)) continue;
@@ -2752,7 +2754,7 @@ function settingsBack() {
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
     else tell(p.id, "");
   }
-  if (deskSaid && only(deskSaid.text.replace(/^Not \w+: /, ""))) {
+  if (deskSaid && only(deskSaid.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
     // (the field's own name, where one is still to be saved; that harness
     // was away goes by itself once it was there to read: see awayOver)
     const field = kept(deskSaid.at);
@@ -2860,6 +2862,14 @@ const leftAlone = (input) => document.activeElement === input || underway.has(in
 
 /** A value longer than its field is cut with an ellipsis; its tooltip then holds it whole. */
 const cutTitle = (input) => { input.title = document.activeElement !== input && input.scrollWidth > input.clientWidth + 1 ? input.value : ""; };
+
+/** The refused value of the field `id`, and what is said of it at `at`, are no longer to be corrected: another value takes its place. (Not while the owner is in the field.) */
+function dropRefused(id, at) {
+  if ($(id).getAttribute("aria-invalid") !== "true" || document.activeElement === $(id)) return;
+  $(id).value = "";
+  $(id).removeAttribute("aria-invalid");
+  tell(at, "");
+}
 
 // Each single-line field of Settings: how to give up the edit in it (Escape)
 const dropOf = new Map();
@@ -3174,6 +3184,7 @@ function showTab(tab, focus) {
   $("settingsBody").scrollTop = 0;
   if (scroller() === $("settings")) $("settings").scrollTop = Math.min($("settings").scrollTop, $("settings").querySelector(".dlg-head").offsetHeight + 24);
   if (focus) tab.focus();
+  renderFacts();
   if (tab.id === "tabConn") loadConnectors();
   if (tab.id === "tabChanges") loadChanges();
 }
@@ -3190,6 +3201,22 @@ for (const [i, x] of tabs.entries()) {
     if (to !== i) showTab(tabs[(to + tabs.length) % tabs.length], true);
   });
 }
+
+// Until harness's facts were read once, Personality, Voice and System show
+// none (they would be guesses): "Loading…", or why the facts didn't load,
+// with "Try again". Appearance is on the page from its first byte and stays;
+// Connectors and Changes ask for their own lists, and say so themselves.
+let factsWhy = ""; // why the last read of the facts failed
+function renderFacts() {
+  const tab = tabs.find((x) => x.getAttribute("aria-selected") === "true");
+  const on = !S.data && tab.id !== "tabConn" && tab.id !== "tabChanges";
+  $("settingsBody").classList.toggle("no-facts", !S.data);
+  // gone with the focus on "Try again", the focus goes to the pane's tab
+  if (!on && document.activeElement === $("setAgain")) tab.focus();
+  $("setLoading").hidden = !on || !!factsWhy;
+  loadFailed($("setFailed"), on && factsWhy ? "Settings didn't load: " + factsWhy : "");
+}
+$("setAgain").addEventListener("click", () => once($("setAgain"), loadState));
 
 // ---- the personality: which one, and the owner's additions (persona.md)
 const whoLabel = (w) => w.name || w.title || w.id;
@@ -3245,14 +3272,23 @@ for (const id of ["whoName", "whoAddress"]) {
   $(id).addEventListener("blur", () => { $(id + "Hint").hidden = true; });
 }
 
-/** Another personality answers; its portrait comes with it, where that portrait is installed. */
+/**
+ * Another personality answers; its portrait comes with it, where that
+ * portrait is installed. That is a change of its own (pickAvatar): what came
+ * of it is said under Portrait. It isn't asked for any more when another
+ * personality or portrait was chosen meanwhile.
+ */
 function pickWho(c) {
+  const portrait = turns.get("avatarOutcome");
+  whoAsked = c;
   saveChoice("whoPickOutcome", async () => {
     await post("personality", { personality: c.id });
     S.who.id = c.id;
-    if (c.avatar && c.avatar !== S.settings.avatar && (S.settings.avatars || []).includes(c.avatar)) await post("settings", { avatar: c.avatar });
+    if (whoAsked !== c || turns.get("avatarOutcome") !== portrait) return;
+    if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
   }, renderWho);
 }
+let whoAsked = null; // the personality chosen last
 
 // What the page last put in "Your own words". The field is filled from
 // harness only while it still holds that, so the saved words show and what
@@ -3375,8 +3411,50 @@ $("whoWordsDrop").addEventListener("click", () => {
 const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter", opencode: "opencode", venice: "Venice", omnigate: "omnigate", gemini: "Gemini" };
 const providerName = (name) => PROVIDERS[name] || name;
 
+// Each provider keeps its models, as on the setup pages: the ones last used
+// with it on this page (`kept`), else its usual ones, which harness names. A
+// model with none to take its place stays, and the line under it says whose
+// it is (`setFor`) until it is changed.
+const kept = {};
+const setFor = {};
+/** A value that names its provider itself: "omnigate:claude-haiku" (and not "llama3.1:8b"). */
+const namesOwn = (v) => v.includes(":") && (S.settings.system.providers || []).some((p) => p.name === v.slice(0, v.indexOf(":")));
+function keepModels() {
+  const sys = S.settings.system || {};
+  // (while a provider is being saved the models may still be the ones before)
+  if (!sys.provider || busy("sysProviderOutcome")) return;
+  const had = (kept[sys.provider] = kept[sys.provider] || {});
+  for (const [, , key] of sysFields) {
+    const left = setFor[key];
+    if (left && (left.value !== sys[key] || left.of === sys.provider)) delete setFor[key];
+    if (sys[key] && !setFor[key]) had[key] = sys[key];
+  }
+}
+
+/** What choosing the provider `to` sends: its name, and the models that come with it. */
+function withModels(to) {
+  const sys = S.settings.system || {};
+  const usual = (sys.providers || []).find((p) => p.name === to) || {};
+  const sent = { provider: to };
+  for (const [id, , key] of sysFields) {
+    const v = underway.has($(id)) ? $(id).value.trim() : sys[key] || "";
+    // Helpers' or Memory's not set stays so, and one that names its provider stays
+    if (key !== "model" && (!v || namesOwn(v))) continue;
+    const m = (kept[to] || {})[key] || usual[key];
+    if (m) sent[key] = m;
+  }
+  return sent;
+}
+
+/** Posts a change of System. While harness works it is saved, and waits: `waits` in the answer, and in the state until it applies. */
+async function postSystem(sent) {
+  const r = await post("system", sent);
+  if (S.settings.system) S.settings.system.waits = !!(r && r.waits);
+}
+
 function renderSystem() {
   const sys = S.settings.system || {};
+  keepModels();
   $("sysVersion").textContent = S.version || "";
   $("sysHome").textContent = sys.home || "";
   const sel = $("sysProvider");
@@ -3397,6 +3475,18 @@ function renderSystem() {
       cutTitle($(id));
     }
   }
+  const under = (id, text) => {
+    put($(id), text);
+    $(id).hidden = !text;
+  };
+  for (const [id, , key] of sysFields) {
+    const left = setFor[key];
+    under(id + "For", left && left.value === sys[key] && left.of !== sys.provider ? "This model was set for " + providerName(left.of) + "." : "");
+  }
+  // (in the room under the last of them; whose model that is comes after it)
+  const waits = sys.waits === true;
+  under("sysWaits", waits ? "Saved. It applies when the work under way ends." : "");
+  if (waits) under("sysMemoryFor", "");
   // the provider harness runs with has no key: said in the room under the list (how keys are stored is behind the "i")
   const now = (sys.providers || []).find((p) => p.name === sys.provider);
   const noKey = !!now && !now.key;
@@ -3724,13 +3814,28 @@ $("sysProvider").addEventListener("change", () => {
     // walked through the list and back to where it was: nothing to save
     if (to === has()) return;
     saveChoice("sysProviderOutcome", async () => {
-      await post("system", { provider: to });
-      if (S.settings.system) S.settings.system.provider = to;
+      const sent = withModels(to);
+      await postSystem(sent);
+      const sys = S.settings.system;
+      if (!sys) return;
+      const of = sys.provider;
+      for (const [id, at, key] of sysFields) {
+        if (sent[key]) {
+          delete setFor[key];
+          dropRefused(id, at);
+        } else if (sys[key] && !setFor[key] && !namesOwn(sys[key])) setFor[key] = { value: sys[key], of };
+      }
+      Object.assign(sys, sent);
+      renderSystem();
     }, back);
   }, back);
 });
 for (const [id, at, key] of sysFields) {
-  savedOnChange(id, at, () => (S.settings.system || {})[key] || "", (v) => post("system", { [key]: v }));
+  savedOnChange(id, at, () => (S.settings.system || {})[key] || "", async (v) => {
+    const of = $("sysProvider").value;
+    await postSystem({ [key]: v });
+    if (v && of) (kept[of] = kept[of] || {})[key] = v;
+  });
 }
 savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => post("system", { quiet: v }));
 
@@ -3741,6 +3846,7 @@ for (const d of document.querySelectorAll(".side details.fold")) {
 }
 
 function renderSettings() {
+  renderFacts();
   renderWho();
   renderSystem();
   if (S.settings.avatar_size && S.settings.avatar_size !== avatarSize()) showAvatarSize(S.settings.avatar_size);
@@ -3848,12 +3954,25 @@ function speakWhere() {
   $("speakFree").hidden = !(S.settings.speakers || []).some((x) => x.api === "gemini");
 }
 
-/** Another portrait on the stage. */
-function pickAvatar(name) {
-  saveChoice("avatarOutcome", async () => {
+// the portrait asked for last, until harness has answered: a choice is
+// compared with that one, not with the one harness had before it
+let avatarAsked = null;
+const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);
+async function postAvatar(name) {
+  const mine = (avatarAsked = { name });
+  try {
     await post("settings", { avatar: name });
     S.settings.avatar = name;
-  }, renderSettings);
+  } finally {
+    if (avatarAsked === mine) avatarAsked = null;
+  }
+}
+
+/** Another portrait on the stage. */
+function pickAvatar(name) {
+  // (a personality brings it too: its card is the chosen one from here on)
+  for (const r of $("avatarChoices").querySelectorAll("input")) r.checked = r.value === name;
+  saveChoice("avatarOutcome", () => postAvatar(name), renderSettings);
 }
 
 $("speakSel").addEventListener("change", () => {
@@ -3871,11 +3990,14 @@ $("speakSel").addEventListener("change", () => {
     saveChoice("speakOutcome", async () => {
       await post("settings", { speak: to });
       S.settings.speak = to;
+      // a model or a voice refused for the one before is none of this one's
+      for (const [id, at] of speakFields) dropRefused(id, at);
     }, back);
   }, back);
 });
 
-for (const [id, at, key] of [["speakModel", "speakModelOutcome", "speak_model"], ["speakVoice", "speakVoiceOutcome", "speak_voice"]]) {
+const speakFields = [["speakModel", "speakModelOutcome", "speak_model"], ["speakVoice", "speakVoiceOutcome", "speak_voice"]];
+for (const [id, at, key] of speakFields) {
   savedOnChange(id, at, () => S.settings[key] || "", (v) => post("settings", { [key]: v }));
 }
 
@@ -3893,7 +4015,7 @@ const needs = (list) => (list.length === 0 ? "" : "Needs " + (list.length === 1 
  * Uploads need the fit files, the consent line ticked, a name of the
  * owner's own, and a photo. While "Upload" or "Add the photo" is off, the
  * line beside it says what it waits for; a name that can't be one is
- * marked, with the reason under it.
+ * marked, with the reason under it. "Fit again" has its place always.
  */
 function gateUploads() {
   const fit = S.settings.fit_files !== false;
@@ -3904,16 +4026,23 @@ function gateUploads() {
   $("upDir").textContent = "avatars/" + (name || "NAME") + "/";
   if (refused) $("upName").setAttribute("aria-invalid", "true");
   else $("upName").removeAttribute("aria-invalid");
-  put($("upNameHint"), typed === "butler" ? "“butler” is the built-in portrait's name." : typed === "none" ? "“none” means no portrait." : "a-z, 0-9 and -." + (typed.length >= $("upName").maxLength ? " Up to 32 characters." : ""));
+  // the photo of a portrait that is there is lost with an upload: said before it
+  const there = (S.settings.avatars || []).includes(name);
+  const replaces = there && !!typed;
+  put($("upNameHint"), replaces ? typed + " is there already: Upload replaces it." : typed === "butler" ? "“butler” is the built-in portrait's name." : typed === "none" ? "“none” means no portrait." : "a-z, 0-9 and -." + (typed.length >= $("upName").maxLength ? " Up to 32 characters." : ""));
   $("upNameHint").classList.toggle("bad", refused);
+  $("upNameHint").classList.toggle("there", replaces);
   const photo = (id) => ($(id).files.length === 1 ? "" : "a photo");
   const upNeeds = fit ? [typed && name ? "" : "a name", photo("upFile"), ticked ? "" : "the tick"].filter(Boolean) : ["the fit files"];
-  const closedNeeds = fit ? [name ? "" : "a portrait of your own", photo("closedFile"), ticked ? "" : "the tick above"].filter(Boolean) : ["the fit files"];
+  const closedNeeds = fit ? [there ? "" : "a portrait of your own", photo("closedFile"), ticked ? "" : "the tick above"].filter(Boolean) : ["the fit files"];
   for (const [b, why, list] of [["upBtn", "upWhy", upNeeds], ["closedBtn", "closedWhy", closedNeeds]]) {
     $(b).disabled = list.length > 0;
-    $(b).setAttribute("aria-describedby", why);
+    $(b).setAttribute("aria-describedby", b === "upBtn" && replaces ? why + " upNameHint" : why);
     put($(why), needs(list));
+    waitsFor(b, fitting);
   }
+  // "Fit again" is for the photo the last Upload tried, while that is still what stands here
+  waitsFor("fitBtn", fitting || upNeeds.length > 0 || !again || again.name !== name || again.photo !== $("upFile").files[0]);
   // each chosen photo, by its file's name
   for (const [file, shown] of [["upFile", "upFileName"], ["closedFile", "closedFileName"]]) {
     $(shown).textContent = $(file).files.length === 1 ? $(file).files[0].name : "No photo chosen.";
@@ -3928,6 +4057,12 @@ for (const [pick, file] of [["upPick", "upFile"], ["closedPick", "closedFile"]])
   $(pick).addEventListener("click", () => $(file).click());
 }
 
+/** Off by aria-disabled: the button keeps the focus, and its presses are let go. */
+function waitsFor(id, off) {
+  if (off) $(id).setAttribute("aria-disabled", "true");
+  else $(id).removeAttribute("aria-disabled");
+}
+
 function checkPhoto(file) {
   if (!file) return "Choose a photo.";
   if (!/^image\/(jpeg|png)$/.test(file.type)) return "A photo is a JPEG or PNG.";
@@ -3940,11 +4075,11 @@ async function uploadPart(name, part, data, type) {
   return api(q, { method: "POST", headers: { "content-type": type || "application/octet-stream" }, body: data });
 }
 
-let lastPhoto = null;
-let lastClosed = null;
-let lastName = "";
-// lastPhoto isn't in avatars/NAME/ yet: it goes there once the fit takes it
-let unsaved = false;
+// the front photo the fit, or harness, didn't take last, and its name: what "Fit again" tries
+let again = null;
+// one of Upload, "Fit again" and "Add the photo" is at work
+let fitting = false;
+let fitMisses = 0;
 
 function asBlob(v) {
   if (!v) return null;
@@ -3952,118 +4087,137 @@ function asBlob(v) {
   return new Blob([v]);
 }
 
+/** The front photo of the portrait `name`, as harness keeps it. */
+async function frontOf(name) {
+  const get = async (file) => {
+    const r = await fetch("/desk/avatars/" + encodeURIComponent(name) + "/" + file, { credentials: "same-origin", cache: "no-cache" }).catch(() => {
+      throw new NoAnswer(AWAY);
+    });
+    if (r.status === 401) throw new SignedOut("signed out");
+    return r.ok ? r : null;
+  };
+  const ini = await get("avatar.ini");
+  const still = ini && ((await ini.text()).match(/^still\s*=\s*(\S+)/m) || [])[1];
+  const photo = still && (await get(still));
+  if (!photo) throw new Error("The portrait didn't load: its photo isn't in avatars/" + name + "/.");
+  return photo.blob();
+}
+
+/** The line `at`, where a press will be answered, comes into view: gliding, but at once after a key and with reduced motion. */
+function toView(at) {
+  const still = keyed || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  $(at).scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" });
+}
+
+/** A photo not taken: why, in the line `at`; once Settings is closed also under the chat. (`part`: harness has the new photo, and only its fit is missing.) */
+function photoRefused(at, e, part) {
+  const why = refusal(e, part ? "" : undefined);
+  tell(at, part || e instanceof SignedOut ? why : ended(why) + " Not saved.", true);
+  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), "Portrait not saved: ");
+}
+
+/** The fit's files didn't come. Is harness there at all? If it isn't, that is what is said. */
+async function noFit(e) {
+  try {
+    await api("state");
+  } catch (x) {
+    if (x instanceof NoAnswer || x instanceof SignedOut) return x;
+  }
+  return e;
+}
+
 /**
  * Runs the fit (fit.js) and keeps what it made; says what it found in the
- * line `at`, the one under the button that was pressed. A new portrait is
- * fitted here first and saved only when the fit takes it, so a refused one
- * never reaches harness. The line has room for all it may say from the
- * press on (desk.css), so what comes of the fit moves nothing under it.
+ * line `at`, the one under the button that was pressed. `photo` is the
+ * front photo, `fresh` when it isn't in avatars/NAME/ yet; `closed` is the
+ * eyes-closed one to go with it: it belongs to this front photo only, so a
+ * new one is fitted without any. A new portrait is fitted here first and
+ * saved only when the fit takes it, so a refused one never reaches harness.
  */
-async function runFit(name, at) {
-  $("fitBtn").hidden = true;
-  $(at).classList.add("room");
-  note(at, "Fitting…");
+async function runFit(name, at, photo, closed, fresh) {
   let res;
-  let uploaded = false;
+  let mod = null;
   try {
-    const mod = await import("/desk/static/fit.js");
-    res = await mod.fit(lastPhoto, lastClosed);
+    // (a web view may keep a load that failed under its address: the next try has one of its own)
+    mod = await import("/desk/static/fit.js" + (fitMisses ? "?" + fitMisses : ""));
+    res = await mod.fit(photo, closed);
   } catch (e) {
-    const why = (e && e.message) || "It couldn't be fitted.";
-    note(at, why + (unsaved ? (/[.!?]$/.test(why) ? "" : ".") + " Not saved." : ""), true);
-    $("fitBtn").hidden = !lastPhoto;
-    return;
+    if (!mod) fitMisses++;
+    if (mod && e.code !== "assets") return photoRefused(at, e.message ? e : new Error("It couldn't be fitted."));
+    return photoRefused(at, await noFit(mod ? e : new Error("Fitting couldn't start.")));
   }
+  let part = false;
   try {
-    if (unsaved) {
-      await uploadPart(name, "still", lastPhoto, lastPhoto.type);
-      unsaved = false;
-      uploaded = true;
+    if (fresh) {
+      await uploadPart(name, "still", photo, photo.type);
+      part = true;
     }
     for (const k of ["head", "eyes", "eyemask"]) {
       const v = asBlob((res && res[k]) || (res && res.files && res.files[k]));
       if (v) await uploadPart(name, k, v, k === "head" ? "application/octet-stream" : "image/png");
     }
     // the eyes-closed photo is kept only once the fit has taken it, so a refused one never reaches the pack
-    if (res && res.closed === true && lastClosed) await uploadPart(name, "closed", lastClosed, lastClosed.type);
+    if (res && res.closed === true && closed) await uploadPart(name, "closed", closed, closed.type);
   } catch (e) {
-    note(at, refusal(e), true);
-    return;
+    return photoRefused(at, e, part);
   }
-  const lines = uploaded ? ["Uploaded."] : [];
+  if (fresh) again = null;
+  const lines = fresh ? ["Uploaded."] : [];
   const width = (res && res.face && res.face.width) || (res && res.faceWidth);
   if (width) lines.push("The face is " + Math.round(width) + " px wide.");
   const warns = [].concat((res && (res.warnings || res.warning)) || []);
   for (const w of warns) lines.push(w);
-  const closed = res && (res.closed === true || res.closedUsed === true || (lastClosed && res.closed !== false));
-  lines.push(closed ? "An eyes-closed version is in use." : "No eyes-closed version: closed eyes are drawn.");
+  const used = res && (res.closed === true || res.closedUsed === true || (closed && res.closed !== false));
+  lines.push(used ? "An eyes-closed version is in use." : "No eyes-closed version: closed eyes are drawn.");
   note(at, lines.join(" "), warns.length > 0);
   // the fitted portrait goes on the stage; refused, harness's sentence takes the line
   try {
-    await post("settings", { avatar: name });
-    S.settings.avatar = name;
+    await postAvatar(name);
     await loadState();
   } catch (e) {
-    note(at, refusal(e), true);
+    notSaved(at, e, "Portrait not saved: ");
   }
   S.avatarName = null;
   ensureAvatar();
 }
 
-// Upload and "Add the photo" are never disabled while they work (a disabled
-// button loses the focus): presses meanwhile are let go. Without a name, a
-// photo or the tick they are off, and the line beside them says what they
-// wait for (gateUploads); a photo of another kind or size is refused here.
-$("upBtn").addEventListener("click", () => once($("upBtn"), async () => {
-  const name = targetName();
-  const file = $("upFile").files[0];
-  const why = checkPhoto(file);
-  if (why || !name || !$("upConsent").checked) return note("upOutcome", why, true);
-  $("upOutcome").classList.add("room");
-  note("upOutcome", "Checking…");
-  try {
-    // an eyes-closed photo chosen for another avatar isn't this one's
-    if (lastClosed && lastName !== name) lastClosed = null;
-    lastPhoto = file;
-    lastName = name;
-    unsaved = true;
-    await runFit(name, "upOutcome");
-  } catch (e) {
-    note("upOutcome", refusal(e), true);
-  }
-  gateUploads();
-}));
-
-$("closedBtn").addEventListener("click", () => once($("closedBtn"), async () => {
-  const name = targetName();
-  const file = $("closedFile").files[0];
-  const why = checkPhoto(file);
-  if (why || !name || !$("upConsent").checked) return note("fitOutcome", why, true);
-  try {
-    lastClosed = file; // saved after the fit accepts it (runFit)
-    if (!lastPhoto || lastName !== name || unsaved) {
-      // the portrait as harness keeps it, for the line-up check
-      const ini = await fetch("/desk/avatars/" + encodeURIComponent(name) + "/avatar.ini", { credentials: "same-origin", cache: "no-cache" }).then((r) => {
-        if (r.status === 401) throw new SignedOut("signed out");
-        return r.ok ? r.text() : "";
-      });
-      const still = (ini.match(/^still\s*=\s*(\S+)/m) || [])[1];
-      if (still) {
-        lastPhoto = await fetch("/desk/avatars/" + encodeURIComponent(name) + "/" + still, { credentials: "same-origin", cache: "no-cache" }).then((r) => r.blob());
-        unsaved = false;
-      }
-      lastName = name;
+// Upload, "Fit again" and "Add the photo": one works at a time. None is
+// disabled while one does (a disabled button loses the focus); presses
+// meanwhile are let go. Without a name, a photo or the tick they are off, and
+// the line beside them says what they wait for (gateUploads); a photo of
+// another kind or size is refused here. The line of the pressed one has room
+// for all it may say from the press on (desk.css), and is in view: what
+// comes of the fit moves nothing.
+function photoPress(id, at, file, job) {
+  $(id).addEventListener("click", async () => {
+    if ($(id).getAttribute("aria-disabled") === "true") return;
+    const name = targetName();
+    const photo = $(file).files[0];
+    if (!name || !$("upConsent").checked) return;
+    fitting = true;
+    gateUploads();
+    tell(at, "");
+    $(at).classList.add("room");
+    note(at, "Fitting…");
+    toView(at);
+    try {
+      const why = checkPhoto(photo);
+      if (why) throw new Error(why);
+      await job(name, photo);
+    } catch (e) {
+      photoRefused(at, e);
     }
-    await runFit(name, "fitOutcome");
-  } catch (e) {
-    note("fitOutcome", refusal(e), true);
-  }
-  gateUploads();
-}));
-
-$("fitBtn").addEventListener("click", () => {
-  if (lastPhoto && lastName) runFit(lastName, "upOutcome");
-});
+    fitting = false;
+    gateUploads();
+  });
+}
+for (const id of ["upBtn", "fitBtn"]) {
+  photoPress(id, "upOutcome", "upFile", (name, photo) => {
+    again = { name, photo };
+    return runFit(name, "upOutcome", photo, null, true);
+  });
+}
+photoPress("closedBtn", "fitOutcome", "closedFile", async (name, photo) => runFit(name, "fitOutcome", await frontOf(name), photo, false));
 
 // ---- the "i" bubbles: one open at a time, lying over its part of the
 // dialog. Escape shuts it first (the dialog only then), as does a press or

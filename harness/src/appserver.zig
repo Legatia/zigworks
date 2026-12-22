@@ -2774,6 +2774,51 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
 }
 
+test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_replaces" {
+    const html = deskFile("index.html").?;
+    const js = deskFile("desk.js").?;
+    const css = deskFile("desk.css").?;
+    // a change that waits for the work under way is saved: one muted line,
+    // never a refusal, and only when harness says so (an older one doesn't)
+    try expectHas(html, "<p class=\"hint\" id=\"sysWaits\" role=\"status\" hidden></p>");
+    try expectHas(js, "const waits = sys.waits === true;");
+    try expectHas(js, "\"Saved. It applies when the work under way ends.\"");
+    try expectHas(html, "A change applies at once, or when the work under way ends.</p>");
+    // a provider and its models go in one call; an empty model is never sent
+    try expectHas(js, "const sent = withModels(to);");
+    try expectHas(js, "if (m) sent[key] = m;");
+    try expectHas(js, "if (key !== \"model\" && (!v || namesOwn(v))) continue;");
+    try expectHas(js, "\"This model was set for \" + providerName(left.of) + \".\"");
+    // the eyes-closed photo is no page-wide state: a new front photo is
+    // fitted without one, and one is added only to a portrait that is there,
+    // with that portrait's own photo
+    try t.expect(std.mem.indexOf(u8, js, "lastClosed") == null);
+    try expectHas(js, "return runFit(name, \"upOutcome\", photo, null, true);");
+    try expectHas(js, "runFit(name, \"fitOutcome\", await frontOf(name), photo, false)");
+    try expectHas(js, "[there ? \"\" : \"a portrait of your own\", photo(\"closedFile\")");
+    // what an upload would replace is said before it, inline
+    try expectHas(js, "typed + \" is there already: Upload replaces it.\"");
+    // a portrait refused once Settings is closed is said under the chat
+    try expectHas(js, "sayOnDesk(at, refusal(e, \"\"), \"Portrait not saved: \");");
+    // "Fit again" has its place always, and none of the three is disabled
+    // while it works (a disabled button loses the focus)
+    try expectHas(html, "<button type=\"button\" id=\"fitBtn\" class=\"btn cut-s\" aria-disabled=\"true\">Fit again</button>");
+    try t.expect(std.mem.indexOf(u8, js, "$(\"fitBtn\").hidden") == null);
+    try expectHas(js, "if ($(id).getAttribute(\"aria-disabled\") === \"true\") return;");
+    // harness away while a photo is fitted is no missing file
+    try expectHas(js, "if (x instanceof NoAnswer || x instanceof SignedOut) return x;");
+    // no fact is shown before harness gave any
+    try expectHas(html, "<p class=\"tally\" id=\"setLoading\" role=\"status\" hidden>Loading…</p>");
+    try expectHas(js, "\"Settings didn't load: \" + factsWhy");
+    try expectHas(css, ".no-facts > :is(#paneWho, #paneVoice, #paneSystem) { display: none; }");
+    // a personality's portrait is compared with the one asked for last, and
+    // is a change of its own under Portrait
+    try expectHas(js, "const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);");
+    try expectHas(js, "c.avatar !== avatarNow()");
+    // another voice drops the values refused for the one before
+    try expectHas(js, "for (const [id, at] of speakFields) dropRefused(id, at);");
+}
+
 test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const html = deskFile("index.html").?;
     const js = deskFile("desk.js").?;

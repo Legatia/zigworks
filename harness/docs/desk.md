@@ -164,7 +164,9 @@ has a dot for news since you last opened one on the desk
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. A change harness refused
-  is said at its setting, or under the chat when Settings is closed.
+  is said at its setting, or under the chat when Settings is closed. A
+  personality's portrait is a change of its own: refused, that is said
+  under Portrait, and the personality stays chosen.
 - **Voice:** reading replies aloud, and whether the microphone is on.
 - **Connectors:** harness's directory of services
   ([MCP and connectors](mcp-and-connectors.md)), with your own
@@ -191,6 +193,18 @@ has a dot for news since you last opened one on the desk
   sets them (empty is off); the version and the data folder. A provider
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
+
+Choosing a provider in System brings its models with it, in the same
+change: the ones last used with it on this page, else its usual ones. A
+helpers' or memory's model that isn't set stays so, and one that names its
+provider itself (`omnigate:claude-haiku`) stays. Where harness knows no
+usual model the one before stays, and the line under it says whose it is
+("This model was set for Anthropic.") until it is changed; the page
+remembers that only while it is open. A change that waits for a run to end
+says so there: "Saved. It applies when the work under way ends."
+
+Until harness's facts have loaded once, Personality, Voice and System say
+"Loading…", or why they didn't load, with "Try again".
 
 The personality's name stands on the avatar's card and on its replies in
 the chat (`harness` when it has none). `POST /desk/api/personality` takes
@@ -376,7 +390,11 @@ a photo with the reason, and a refused photo isn't saved: the page keeps a
 new portrait to itself until the fit takes it, then uploads the portrait
 and what was fitted to it. A new portrait for a name that has one replaces
 it, and harness drops the head, the eyes and the eyes-closed version made
-for the one before (`POST upload?part=still`).
+for the one before (`POST upload?part=still`); the page says so under the
+name before you press **Upload** ("NAME is there already: Upload replaces
+it."). After a refusal **Fit again** tries the same photo once more. When
+harness doesn't answer while a photo is fitted, that is what is said, not
+that the fit's files are missing.
 
 | Check | Message |
 |---|---|
@@ -465,7 +483,9 @@ tool (any that edits a photo from a prompt): give it the portrait and ask
 It must line up with the portrait: the landmarks outside the eyes may
 move 12 px at most, else "This eyes-closed photo doesn't line up with the
 portrait. Change only the eyes." Without one, the closed eyes are drawn in
-the skin's own tone.
+the skin's own tone. It belongs to the portrait it was fitted with: it is
+added to a portrait that is there already, checked against that one's own
+photo, and a new front photo starts without one.
 
 ### Checking a pack
 
