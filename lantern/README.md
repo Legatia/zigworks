@@ -108,8 +108,8 @@ kernel counts memory, and 1 GB of data where it doesn't (Raspberry Pi OS).
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
   by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within
   0.06 s and 95 % within 0.12 s, the node at 25 MB.
-- On that Pi, over real connections: 33,000 broken requests in 20 s; 200
-  connections that ask for 2,000 long texts and never read (81 MB, let go
+- On that Pi, over real connections: 34,000 broken requests in 20 s; 200
+  connections that ask for 2,000 long texts and never read (83 MB, let go
   after a minute); one address that wants everything.
 - A first version was reviewed by someone who hadn't seen it written; what
   they found is fixed, and has its tests.
