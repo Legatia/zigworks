@@ -195,10 +195,10 @@ main.review h2 { margin: 18px 0 6px; font: 600 15px/1.4 var(--display); letter-s
 /* a file's size and hash: a row of their own under its name */
 main.review p.fact { margin: -4px 0 6px; font-size: 13px; color: var(--muted); }
 main.review .hash { font-family: var(--mono); overflow-wrap: anywhere; }
-main.review pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 var(--mono); }
+main.review pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 var(--mono); font-variant-ligatures: none; }
 /* a character that hides or reorders text, written as its code: not the
    file's own letters */
-main.review .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; }
+main.review .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 main.review iframe { min-height: 480px; border: 1px solid var(--line); }
 
 /* a narrow window: the mark gives its room to the page's name, and the
