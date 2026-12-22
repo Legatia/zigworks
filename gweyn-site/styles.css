@@ -75,6 +75,7 @@ code, pre { font-family: var(--mono); font-size: 0.875em; }
 .top nav .gh, .theme { border: 1px solid var(--line-hi); margin-left: 8px; }
 .theme { background: none; cursor: pointer; }
 @media (max-width: 759px) { .top nav a:not(.gh) { display: none; } }
+@media (min-width: 760px) and (max-width: 999px) { .top nav a:not(.gh) { padding-inline: 7px; } }
 
 /* Hero */
 .hero { position: relative; overflow: hidden; margin-top: -58px; padding-top: 82px; color: var(--text); background:

@@ -30,6 +30,7 @@
     <a href="#releases">Releases</a>
     <a href="#next">Next</a>
     <a href="#business">Business</a>
+    <a href="#interest">Robot</a>
     <a href="harness">Harness</a>
     <a href="#install">Install</a>
     <a href="#assistant">Ask</a>
@@ -190,6 +191,18 @@
       <li><h3>Money checks</h3><p>What customers should be paying and are not, invoices that are late, card payments being taken back, a supplier payment about to be made twice, cloud and model bills that moved. Found by fixed rules, read-only, each finding a question for a person.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/paymcp">paymcp</a>, as source. Needs: a run on a real business’s accounts.</p></li>
       <li><h3>Proof of what agents did</h3><p>For a company that must show which agent did what, and who allowed it: every action passes one gate, the settings are tried against hostile calls, and an action can be handed over as a signed receipt.</p><p class="on">The gate, the audit and receipts in <a href="https://github.com/Legatia/zigworks/tree/main/harness">harness</a>. Needs: several people with roles and sign-in, which do not exist.</p></li>
     </ul>
+  </section>
+
+  <section class="frame block" id="interest">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Research interest: a telecom robot</h2>
+    <p class="intro">A tabletop robot that keeps a household reachable when its usual lines fail. This is a proposal: no hardware is built, and nothing here is offered.</p>
+    <ul class="next three">
+      <li><h3>What it would do</h3><p>Have its own number and several independent lines: home internet, two mobile operators, an 868 MHz LoRa mesh and satellite text. Find out which ones work, move messages between them, ask the people at home whether they are all right, and tell the people outside who can be reached and how.</p></li>
+      <li><h3>What is open</h3><p>Several radios and antennas centimetres apart, beside a battery, a speaker and a light, without deafening each other. Indoor reception at the edge of coverage. A full day on battery, at an estimated 5 W. Choosing a line on partial evidence: a mast that can be heard may still not carry a message.</p></li>
+      <li><h3>What exists</h3><p>The software it would start from: Gweyn Harness, which runs on a Raspberry Pi 4, and tools for texts and phone calls that have met stand-ins only. For the robot itself there is a written proposal and a first parts list.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/smsmcp">smsmcp</a> and <a href="https://github.com/Legatia/zigworks/tree/main/callmcp">callmcp</a>, as source.</p></li>
+    </ul>
+    <p class="fine">It would transmit only as a subscriber, never as a phone mast, and would not replace emergency services. Why we are looking at it: at the peak of the Iberian blackout of 28 April 2025, more than half of mobile users across large parts of Spain had no service (<a href="https://www.gsma.com/get-involved/gsma-membership/gsma_resources/how-spains-mobile-networks-performed-during-the-iberian-grid-collapse/">Ookla, published by GSMA</a>).</p>
   </section>
 
   <section class="frame block" id="harness">
