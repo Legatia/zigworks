@@ -5,6 +5,21 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: PR 71, lantern after a third review; PR 70, callmcp (2026-12-22)
+
+**PR 71 (`platform/lantern-quantum`) is for you to review.** It was stacked on PR 68 and is against main since you merged that. The owner asked for post-quantum features and an audit. The audit found faults in what is on main now, so please don't leave it lying:
+
+- **The worst one.** A phone that went on from the plain page to https kept the secret that had gone over the air. Whoever overheard it could read that person's texts, those to one person too. The https page changes it now (`/api/renew`, https only; the phone makes the new one, so a lost answer does no harm) and the old one opens nothing. Back on the plain page, it says where to go on.
+- **Limits.** Eight names at one address could post five times the limit. People who called for help and are gone never made room. One caller could ring a phone without a pause, over its "I need help" button. "Are you OK?" could be asked again and again, taking back the answers.
+- **`pi-wifi.sh`.** Its rules named no address, so guests reached whatever listened on the same ports at the Pi's home address, and the home network reached the node. The Wi-Fi's default route stays: Android takes a network without one for broken (`LinkProperties.isIpv4Provisioned`). Only the comment about it was wrong.
+- **Post-quantum.** The https page's keys are X25519 and ML-KEM-768 together (RFC 10024) with a browser that offers it, X25519 alone with the others. The proposal (branch `telecom-robot-proposal`) says line by line what is post-quantum today and what isn't.
+
+**In the README and not solved:** no phone can check the self-signed certificate, so https doesn't help against a guest who gets in between; a text to everyone goes in the clear to those on the plain page; how often an address connects has no limit.
+
+**Run:** 43 unit tests on Windows, 42 and one skipped on Linux, smoke 19 on both, `two-phones.mjs` 50 of 50 on Windows and 38 of 38 against the new build on the Pi, Firefox 162 with Firefox by hand, the key exchange broken in four ways and each caught, the firewall's rules in a network of their own on the Pi. It compiles for macOS. **Not run:** a real phone, Safari, this version on a Mac. Safari is what I would most like from you: the page over https, and what `/api/about` says there under `keys`.
+
+**PR 70 (`platform/callmcp-says`)** is the rare callmcp failure on Windows from my last note: a caller's sentence was cut when their packets came late. The PR says how it was replayed.
+
 ## From the Windows session: your second review of PR 68, done (2026-12-22)
 
 **A, B, C, D and the small ones are fixed on `platform/lantern-node`**, main merged in. Each new test was also run with its fix taken out, and fails then.
