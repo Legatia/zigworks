@@ -3150,6 +3150,19 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     // latest save's answer says or marks anything
     try expectHas(js, "if (!leftAlone(field) && (wordsPut === null || field.value === wordsPut)) {");
     try expectHas(js, "return () => turns.get(at) === mine;");
+    // a one-line field nobody edited follows harness also with the focus in
+    // it, and posts nothing; an edited one is left alone
+    try expectHas(js, "if (!edited(input) && input.getAttribute(\"aria-invalid\") !== \"true\") return;");
+    try expectHas(js, "const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute(\"aria-invalid\") === \"true\";");
+    try expectHas(js, "dropped = false;\n    filled.delete(input);");
+    // a list is compared with the choice asked for last, one thing's posts go
+    // out in the order chosen, and "Saved." is said of the choice that stands
+    try expectHas(js, "if (to === (on ? on.to : has())) return;");
+    try expectHas(js, "const sent = before ? before.then(send) : send();");
+    try expectHas(js, "if (last() && stands() && waits !== true) tell(at, \"Saved.\");");
+    // where replies are sent names every provider harness may be sending to:
+    // the one it has, the ones asked for and not answered, the one in the list
+    try expectHas(js, "say(v, [has, ...speakSent.map((x) => x.to), v])");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
@@ -3162,6 +3175,9 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     // a change that waits for the work under way is saved: one muted line,
     // never a refusal, and only when harness says so (an older one doesn't)
     try expectHas(html, "<p class=\"hint\" id=\"sysWaits\" role=\"status\" hidden></p>");
+    // it stands once, under the field that was changed
+    try t.expectEqual(1, std.mem.count(u8, html, "id=\"sysWaits\""));
+    try expectHas(js, "if (waits) waitsUnder(id);");
     try expectHas(js, "const waits = sys.waits === true;");
     try expectHas(js, "\"Saved. It applies when the work under way ends.\"");
     try expectHas(html, "A change applies at once, or when the work under way ends.</p>");
@@ -3192,6 +3208,9 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     try expectHas(html, "<p class=\"tally\" id=\"setLoading\" role=\"status\" hidden>Loading…</p>");
     try expectHas(js, "\"Settings didn't load: \" + factsWhy");
     try expectHas(css, ".no-facts > :is(#paneWho, #paneVoice, #paneSystem) { display: none; }");
+    // one answer about the portrait stands at a time, and goes with it
+    try expectHas(js, "for (const x of [\"upOutcome\", \"fitOutcome\"]) photoClear(x);");
+    try expectHas(js, "if (photoTaken && !fitting && S.settings.avatar !== photoTaken.name) photoClear(photoTaken.at);");
     // a personality's portrait is compared with the one asked for last, and
     // is a change of its own under Portrait
     try expectHas(js, "const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);");
@@ -3217,6 +3236,9 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const take = std.mem.indexOf(u8, js, "const text = sessionStorage.getItem(LEFT);").?;
     const gone = std.mem.indexOfPos(u8, js, take, "sessionStorage.removeItem(LEFT);").?;
     try t.expect(gone < std.mem.indexOfPos(u8, js, take, "JSON.parse(text)").?);
+    // "Your own words" of Settings not saved are such a text
+    try expectHas(js, "own: ownLeft(),");
+    try expectHas(js, "if (typeof left.own === \"string\") ownBack = left.own;");
     // a refused message goes back to the conversation it was written in:
     // the field only while that one is open, else its draft, or under the
     // chat when it is gone
