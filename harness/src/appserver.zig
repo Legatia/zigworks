@@ -2688,6 +2688,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // an answer names the item it was given to, not its number alone
     try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
+    // the drag area is no place: Windows doesn't say when the pointer leaves from there
+    try expectHas(float, "point = drag ? null : { x: e.clientX, up: innerHeight - e.clientY };");
     // a reply stands over the item, and the page on the window's lower edge,
     // the one the app holds still: its coming and going moves no answer
     const small = deskFile("float.html").?;

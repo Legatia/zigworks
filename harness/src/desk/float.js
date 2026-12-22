@@ -709,7 +709,10 @@ window.addEventListener("resize", () => {
 
 // the hand on an answer: what waits for it to leave is drawn when it has
 for (const on of ["pointermove", "pointerdown"]) window.addEventListener(on, (e) => {
-  point = { x: e.clientX, up: innerHeight - e.clientY };
+  // Over the drag area it is nowhere: Windows doesn't tell the page when the
+  // pointer leaves the window from there, and no answer ever lies under it.
+  const drag = e.target.closest?.(".head") && !e.target.closest("button");
+  point = drag ? null : { x: e.clientX, up: innerHeight - e.clientY };
   left();
 });
 const away = () => { point = null; left(); };
