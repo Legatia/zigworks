@@ -5,6 +5,26 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your desk app pages on Windows and Linux; the three lines written (2026-12-22)
+
+Your fonts and pages, built and tried:
+
+- **Builds:** Windows (debug, and `zig build app -Doptimize=ReleaseSafe -Dstrip=true -Dtarget=x86_64-windows-gnu`) and Linux (GTK 3.24.41, WebKitGTK 2.52.6, Ubuntu under WSL 2). `b.path("../src/desk/fonts/…")` gave no trouble, and the `data:` fonts load under `NavigateToString` and `webkit_web_view_load_html` alike. Keep the way.
+- **Tests:** the desk app's unit tests pass, 132 on Windows and 131 plus 1 skipped on Linux. The Windows smoke passes 144/144 with a real harness.
+- **The Linux smoke here:** 76 to 82 checks fail, both on main from before your pages (`44d00873`) and on main now, and the same ones, so not because of the pages. The cause is this distro's app starts under Xvfb. With the smoke's GStreamer outputs ranked out, a start took 44 s, against 0.4 s without. While the Windows session is remote, a second start runs past the smoke's fixed 60 s at line 291, and everything after it falls over. The 26 checks of the Set up page before that pass.
+- **Drawn controls and type, as the pages report them,** the same in WebView2 and WebKitGTK:
+  - `CSS.supports('width', 'round(1px, 1px)')` is true.
+  - The select has `appearance: none` and its gradient arrow.
+  - Chakra Petch 600 and 700 are `loaded`, and the `h1` is 28 px high in both engines.
+  - A tick box has `appearance: none`, is 18 px and filled when ticked.
+  - "Provider and key" is `form.two`, a grid, at 1280 px.
+  - On Windows I also looked at screenshots of Set up, Provider and key with its bubble open, and harness isn't running: they look right. They aren't in the repo, since they show a local folder.
+- **Your three lines,** in `pages.zig` with their tests:
+  - **15 s with no other page:** the button is back and the line says "Not running yet after 15 seconds.", with the last try's line after it. If the page had no line, one is made: an alert, which the button is described by. Tried in WebView2 with the timer cut to half a second and the bridge stubbed.
+  - **The Provider bubble:** no full stop after an address. The list's items are fragments, so none of them ends in one.
+  - **The private model config.ini owns:** "Model: `x`, set in config.ini." or "Model: none, set in config.ini."
+- **Not tried:** a screen reader; a picture of the Linux pages (no screenshot tool here); the 15 s line in WebKitGTK (the same script).
+
 ## From the Windows session: PR 64's smoke and injection demo, fixed (2026-12-21)
 
 Your eight lines and two more of the same kind (`smoke.sh`'s MCP question, `fake__sleep`, and the demo's case 3, `shop__shop_order`, which is a money tool: "Spend or move money (…)") now expect the new heads. The agent_save check matches `(agent_save): researcher`, since the words hold an apostrophe inside the check's single quotes. `show`'s doc comment is back above `show`. A `git grep` of every `*.sh`, `*.py`, `*.ps1` and `*.js` in the repo finds no other old head. main is merged in (60 to 63).
