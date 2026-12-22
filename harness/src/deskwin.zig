@@ -238,6 +238,9 @@ pub const Msg = struct {
     item: u64 = 0,
     /// An urgent alert's post.
     urgent: bool = false,
+    /// Shown as typed: the page reads no Markdown in it (an item's text, a
+    /// post whose marks were taken out for Telegram).
+    plain: bool = false,
     /// Where the owner wrote it ("desk", "telegram", "terminal"); "": harness's.
     via: []const u8 = "",
     /// The channel's id of the message (the desk alone's own); 0: none.
@@ -427,6 +430,7 @@ pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, msg: Msg) !void {
     if (m.from == .harness) {
         try out.appendSlice(a, ",\"say\":");
         try util.jsonString(out, a, try spoken(a, m.text));
+        if (m.plain) try out.appendSlice(a, ",\"plain\":true");
     }
     try out.append(a, '}');
 }
@@ -776,6 +780,10 @@ test "an_items_message_shows_no_reply_hint_on_the_desk" {
     var out: std.ArrayList(u8) = .empty;
     try msgJson(&out, a, .{ .id = 3, .from = .harness, .text = "Allow this? [1]\nRun a command (shell): ls\n(Reply with text to deny it and say why.)\nAllowed once, 18:51", .at = 1, .item = 1 });
     try t.expectEqualStrings("{\"id\":3,\"from\":\"harness\",\"text\":\"Allow this? [1]\\nRun a command (shell): ls\\nAllowed once, 18:51\",\"at\":1,\"item\":1,\"say\":\"Allow this? [1]\\nRun a command (shell): ls\\nAllowed once, 18:51\"}", out.items);
+    // a part of one, or a question without buttons: no item with it, and the page still shows it as typed
+    out.clearRetainingCapacity();
+    try msgJson(&out, a, .{ .id = 5, .from = .harness, .text = "rm *.log", .at = 1, .plain = true });
+    try t.expect(std.mem.endsWith(u8, out.items, ",\"plain\":true}"));
     // the last line, or the only one
     try t.expectEqualStrings("Question [2]\nWhich?", try withoutHint(a, "Question [2]\nWhich?\n(Reply with text to answer.)"));
     try t.expectEqualStrings("", try withoutHint(a, "(Reply with text to answer.)"));

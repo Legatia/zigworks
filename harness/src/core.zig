@@ -348,6 +348,8 @@ pub const Place = struct {
     thread: i64 = 0,
     /// Sent without a sound (Telegram's `disable_notification`).
     quiet: bool = false,
+    /// An inbox item's text: shown exactly as it is, on the desk too.
+    item: bool = false,
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -636,8 +638,16 @@ const DeskTee = struct {
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.send(d.inner.ctx, place, text) catch |e| return d.unpaired(e, place, text);
-        d.core.deskNoteAs(place.name, text, 0, false, d.chanOf(sent.first), &.{});
+        d.core.deskNoteAs(place.name, text, 0, false, d.chanOf(sent.first), &.{}, d.plain(place));
         return sent;
+    }
+
+    /// Whether the desk shows a post to `place` as typed, without reading
+    /// the agent's little Markdown in it: an item's text (the owner
+    /// approves exactly the characters shown), and what comes here with
+    /// its marks already taken out for the channel's entities.
+    fn plain(d: *DeskTee, place: Place) bool {
+        return place.item or d.inner.rich != null;
     }
 
     /// A post Telegram has nobody to send to yet (error.NotPaired): once
@@ -645,7 +655,7 @@ const DeskTee = struct {
     /// shows is delivered there. Anything else stays the error it was.
     fn unpaired(d: *DeskTee, e: anyerror, place: Place, text: []const u8) anyerror!Sent {
         if (e != error.NotPaired or !d.core.desk_written.load(.acquire) or !d.core.deskShows(place.name)) return e;
-        d.core.deskNoteAs(place.name, text, 0, false, 0, &.{});
+        d.core.deskNoteAs(place.name, text, 0, false, 0, &.{}, d.plain(place));
         return .{ .count = 1 };
     }
 
@@ -658,7 +668,7 @@ const DeskTee = struct {
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity) anyerror!Sent {
         const d = of(ctx);
         const sent = d.inner.rich.?(d.inner.ctx, place, text, entities) catch |e| return d.unpaired(e, place, text);
-        d.core.deskNoteAs(place.name, text, 0, false, d.chanOf(sent.first), &.{});
+        d.core.deskNoteAs(place.name, text, 0, false, d.chanOf(sent.first), &.{}, d.plain(place));
         return sent;
     }
 
@@ -682,7 +692,7 @@ const DeskTee = struct {
     fn noted(d: *DeskTee, place: Place, text: []const u8, bs: []const [2][]const u8, id: i64) void {
         const m = marks(bs);
         const own: []const [2][]const u8 = if (d.core.alone and m.item == 0) bs else &.{};
-        d.core.deskNoteAs(place.name, text, m.item, m.urgent, d.chanOf(id), own);
+        d.core.deskNoteAs(place.name, text, m.item, m.urgent, d.chanOf(id), own, d.plain(place));
     }
 
     fn document(ctx: *anyopaque, place: Place, name: []const u8, data: []const u8) anyerror!i64 {
@@ -695,7 +705,8 @@ const DeskTee = struct {
             std.fmt.bufPrint(&buf, "A file: {s}, kept in {s}", .{ util.cut(name, 100), util.cut(d.core.desk_only.keptPath(arena.allocator(), id, name) catch "state/desk-files", 250) }) catch "A file, kept in state/desk-files."
         else
             std.fmt.bufPrint(&buf, "A file: {s}", .{util.cut(name, 100)}) catch "A file.";
-        d.core.deskNoteAs(place.name, line, 0, false, d.chanOf(id), &.{});
+        // (a file's name is shown as it is)
+        d.core.deskNoteAs(place.name, line, 0, false, d.chanOf(id), &.{}, true);
         return id;
     }
 
@@ -6164,6 +6175,7 @@ pub const Core = struct {
         const where = c.placeOf(a, if (c.isShared(conv)) "main" else conv) catch return c.notShown(id);
         var place = where.place;
         place.quiet = quiet;
+        place.item = true;
         const prefix = if (where.prefix) |p| std.fmt.allocPrint(a, "[{s}] ", .{p}) catch "" else "";
         for (parts[0 .. parts.len - 1]) |part| {
             _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShown(id);
@@ -6274,6 +6286,7 @@ pub const Core = struct {
         const where = c.placeOf(a, "main") catch return;
         var place = where.place;
         place.quiet = quiet;
+        place.item = true;
         const msg = (if (line.ents.items.len > 0) if (ch.buttons_rich) |f| f(ch.ctx, place, line.buf.items, line.ents.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs)) orelse return;
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
@@ -21790,12 +21803,12 @@ pub const Core = struct {
     /// Harness's post `text` in `conv` got through: into the desk's
     /// history, and its feed.
     fn deskNote(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool) void {
-        c.deskNoteAs(conv, text, item, urgent, 0, &.{});
+        c.deskNoteAs(conv, text, item, urgent, 0, &.{}, false);
     }
 
-    /// `deskNote`, with the channel's id of the message and the buttons
-    /// the desk alone shows under it.
-    fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
+    /// `deskNote`, with the channel's id of the message, the buttons the
+    /// desk alone shows under it, and whether it is shown as typed.
+    fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool) void {
         if (!c.deskShows(conv)) return;
         // the desk alone: a post past what one message keeps goes in several
         // (as Telegram would split it), the marks and buttons on the last
@@ -21803,10 +21816,10 @@ pub const Core = struct {
         if (c.alone) while (rest.len > deskwin.History.max_text) {
             var cut: usize = deskwin.History.max_text;
             while (cut > 0 and rest[cut] & 0xc0 == 0x80) cut -= 1;
-            _ = c.deskRecord(conv, .{ .from = .harness, .text = rest[0..cut], .at = c.now() }) catch {};
+            _ = c.deskRecord(conv, .{ .from = .harness, .text = rest[0..cut], .at = c.now(), .plain = plain }) catch {};
             rest = rest[cut..];
         };
-        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .chan = chan, .buttons = bs }) catch {};
+        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs }) catch {};
     }
 
     /// The desk alone's message `chan` changed (an outcome in place of
