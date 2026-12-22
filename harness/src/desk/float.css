@@ -16,6 +16,7 @@
   --magenta: #FF2BD6;
   --alert: #FF4D3D;
   --grey: #8C8FAE;
+  --bad: #FF8A7D;
   --on-accent: #07070D;
   --ring: var(--grey);
 }
@@ -32,6 +33,7 @@
   --magenta: #B0008F;
   --alert: #C4261A;
   --grey: #70748F;
+  --bad: #B3261A;
   --on-accent: #FFFFFF;
 }
 @media (prefers-color-scheme: light) {
@@ -48,6 +50,7 @@
     --magenta: #B0008F;
     --alert: #C4261A;
     --grey: #70748F;
+    --bad: #B3261A;
     --on-accent: #FFFFFF;
   }
 }
@@ -58,7 +61,9 @@ body[data-state="urgent"] { --ring: var(--alert); }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); overflow: hidden; }
 body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1px solid var(--line); border-left: 3px solid var(--ring); }
-button { font: inherit; color: inherit; cursor: pointer; }
+button { font: inherit; color: inherit; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+button:disabled { cursor: default; }
+button:not(:disabled):active { transform: scale(0.97); }
 :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
 [hidden] { display: none !important; }
@@ -71,36 +76,51 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 28%; }
 /* the eyes-closed photo over the open one: shown resting, a blink otherwise */
 .closed { opacity: 0; }
-body[data-state="resting"] .closed, body[data-state="quiet"] .closed { opacity: 1; }
+body[data-state="resting"] .closed, body[data-state="quiet"] .closed, body[data-state="lost"] .closed { opacity: 1; }
 @keyframes blink { 0%, 95.9% { opacity: 0; } 96%, 98.5% { opacity: 1; } 98.6%, 100% { opacity: 0; } }
 body[data-state="working"] .closed, body[data-state="needs"] .closed, body[data-state="urgent"] .closed { animation: blink 5.3s steps(1) infinite; }
-body[data-state="quiet"] .photo { filter: brightness(0.6); }
+body[data-state="quiet"] .photo, body[data-state="lost"] .photo { filter: brightness(0.6); }
 .bust { position: absolute; inset: 8% 0 0; width: 100%; height: 92%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 10; stroke-linecap: round; }
 /* working: the ring breathes; it is opacity only, which the compositor draws */
 @keyframes pulse { 50% { opacity: 0.35; } }
 body[data-state="working"] .ring, body[data-state="urgent"] .ring { animation: pulse 2.4s ease-in-out infinite; }
 
+/* four sizes: 12 (who said it), 13 (state, an item's text, the link),
+   14 (the line, a reply, the choices), 15 (the name, an item's title) */
 .who { flex: 1; min-width: 0; }
-.top { display: flex; align-items: baseline; gap: 8px; }
+/* the state beside the name, or under it when the two don't fit on a row */
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 .name { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.state { font-size: 12.5px; color: var(--ring); white-space: nowrap; }
+/* resting and quiet are said in the text's grey; the other states in their colour */
+.state { font-size: 13px; color: var(--muted); white-space: nowrap; }
+body[data-state="working"] .state, body[data-state="needs"] .state, body[data-state="urgent"] .state { color: var(--ring); }
+body[data-state="lost"] .state { color: var(--bad); }
 .line { font-size: 14px; color: var(--soft); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.x { flex: none; align-self: flex-start; width: 32px; height: 32px; border: 0; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
-.x:hover { color: var(--text); background: var(--line); }
+/* a 12 px cross in a 44 px target, where the 32 px one was */
+.x { flex: none; align-self: flex-start; width: 44px; height: 44px; margin: -6px; padding: 0; border: 0; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
 .x svg { width: 12px; height: 12px; }
+/* (at the window's edge: its ring inside it) */
+.x:focus-visible { outline-offset: -4px; }
 
 /* what needs you: the first open item, its choices; the rest on the desk */
 .need { margin: 0 10px 10px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--magenta); }
 .need.urgent { box-shadow: inset 2px 0 0 var(--alert); }
-.need .title { font-weight: 600; font-size: 14.5px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.need .title { font-weight: 600; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .need .body { margin-top: 4px; font-size: 13px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
-.need .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.need .choices button { min-height: 36px; padding: 0 12px; border: 1px solid var(--line-hi); background: transparent; font-size: 13.5px; font-weight: 500; }
+.need .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+/* the choices share their rows (harness's three fit on one); a long label
+   wraps inside the window, and none is wider than it */
+.need .choices button { flex: 1 1 auto; min-height: 44px; max-width: 100%; padding: 6px 8px; border: 1px solid var(--line-hi); background: transparent; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .need .choices button.first { border: 0; background: var(--magenta); color: var(--on-accent); font-weight: 700; }
 .need.urgent .choices button.first { background: var(--alert); }
-.need .choices button:disabled { opacity: 0.5; cursor: default; }
-.need .more { display: block; margin-top: 8px; padding: 0; min-height: 24px; border: 0; background: none; color: var(--cyan); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.need .said { margin: 6px 0 0; font-size: 13px; color: var(--soft); }
+.need .choices button.first:focus-visible { outline-offset: -4px; outline-color: var(--on-accent); }
+.need .choices button:disabled { opacity: 0.5; }
+/* just drawn: its buttons take no press for half a second, and show it */
+.need.settling .choices { opacity: 0.55; }
+/* a 44 px target around the link's one line, reaching into the box's padding */
+.need .more { display: inline-flex; align-items: center; min-height: 44px; margin: 2px 0 -10px; padding: 0; border: 0; background: none; color: var(--cyan); font-size: 13px; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.need .said { margin: 8px 0 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+.need .said.bad { color: var(--bad); }
 
 /* a new reply, for a while: a press opens the desk */
 .said { margin: 0 10px 10px; }
@@ -108,7 +128,18 @@ body[data-state="working"] .ring, body[data-state="urgent"] .ring { animation: p
 .said-who { display: block; font-size: 12px; color: var(--cyan); }
 .said-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+@media (hover: hover) and (pointer: fine) {
+  .x:hover { color: var(--text); background: var(--line); }
+  .face:hover { filter: brightness(1.15); }
+  .face:hover .ring { box-shadow: inset 0 0 0 3px var(--ring); }
+  .need .choices button:not(:disabled):hover { border-color: var(--muted); }
+  .need .choices button.first:not(:disabled):hover { filter: brightness(1.08); }
+  .need .more:hover { color: var(--text); }
+  .said-btn:hover { border-color: var(--line-hi); border-left-color: var(--cyan); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ring, body[data-state] .ring { animation: none; }
   body[data-state] .closed { animation: none; }
+  button, .need .choices { transition: none; }
 }

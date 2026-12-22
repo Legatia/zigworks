@@ -604,7 +604,7 @@ pub const Server = struct {
         const found = (try s.findApp(a, name)) orelse return s.plain(req, .not_found, "No app by that name; the page of apps lists them.", rq.own_origin, null);
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
-        try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><span>{s}</span>", .{try escape(a, found.title)}));
+        try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{try escape(a, found.title)}));
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, viewOf(rq.query), try escape(a, found.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, rq.own_origin);
@@ -645,7 +645,7 @@ pub const Server = struct {
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
-        try s.pageHead(&out, a, app_.title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><span>{s}</span>", .{ &s.shell_token, try escape(a, app_.title) }));
+        try s.pageHead(&out, a, app_.title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, app_.title) }));
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, view, try escape(a, app_.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, own_origin);
@@ -655,7 +655,7 @@ pub const Server = struct {
     /// where every open inbox item is answered.
     fn pageHead(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator, title: []const u8, header: []const u8) !void {
         try out.print(a,
-            \\<!doctype html><html lang="en" data-theme="{s}"><head><meta charset="utf-8"><title>{s}</title>
+            \\<!doctype html><html lang="en" data-theme="{s}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{s}</title>
             \\<link rel="stylesheet" href="/s/{s}/shell.css"></head><body data-api="/s/{s}/api/">
             \\<header>{s}</header>
             \\<section id="bar" aria-label="What waits for you"></section>
@@ -722,7 +722,7 @@ pub const Server = struct {
 
     fn homeHtml(s: *Server, a: std.mem.Allocator) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
-        try s.pageHead(&out, a, "Apps", "<span>Apps</span>");
+        try s.pageHead(&out, a, "Apps", "<h1>Apps</h1>");
         try out.appendSlice(a, "<main><ul>");
         for (builtins) |b| try out.print(a, "<li><a href=\"{s}\">{s}</a> <small>built in</small></li>", .{ b.name, b.title });
         for (try s.approvedNames(a)) |name| {
@@ -745,7 +745,7 @@ pub const Server = struct {
         const f = apps.checkFolder(s.io, a, dir, m.name) catch return null;
         var out: std.ArrayList(u8) = .empty;
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
-        try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><span>{s}</span>", .{ &s.shell_token, try escape(a, title) }));
+        try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer it in the bar above, or where the question was sent.</p>");
         try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try escape(a, ini)});
         for (f.files) |file| {
@@ -2225,7 +2225,7 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
 test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     const js = deskFile("desk.js").?;
     // while speaking the card says so, never the reply's words
-    try expectHas(js, "\"Reading a reply aloud.\"");
+    try expectHas(js, "\"Reading a reply aloud\"");
     try t.expect(std.mem.indexOf(u8, js, "one = S.lastSpoken") == null);
     // a provider's voice: the replies go to it, said inline
     try expectHas(js, "\"Replies are sent to \"");

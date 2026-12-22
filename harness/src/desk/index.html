@@ -10,8 +10,8 @@
 <div class="app">
   <header class="top">
     <div class="brand">
-      <span class="mark">GWEYN <span class="mark-2">HARNESS</span></span>
-      <span class="where" id="where">main</span>
+      <h1 class="mark">GWEYN <span class="mark-2">HARNESS</span></h1>
+      <span class="where" id="where">Main</span>
     </div>
     <div class="facts">
       <span id="quietFact" hidden></span>
@@ -31,13 +31,15 @@
     </div>
   </header>
 
+  <p class="link-note" id="linkNote" role="status" hidden></p>
+
   <div class="live" id="liveStrip" hidden>
     <span class="live-what" id="liveWhat"></span>
-    <span class="live-last" id="liveLast"></span>
+    <span class="live-last" id="liveLast" role="status"></span>
     <button type="button" id="liveStop" class="btn cut-s">Stop</button>
   </div>
 
-  <div class="body">
+  <div class="cols">
     <main class="main">
       <section class="stage" aria-label="Avatar">
         <div class="frame">
@@ -55,8 +57,8 @@
           <div class="sweep" aria-hidden="true"></div>
           <div class="readouts" id="readouts" aria-hidden="true"></div>
           <div class="caption" id="caption" aria-hidden="true"></div>
-          <div class="card cut" id="card" role="status" aria-live="polite">
-            <div class="state"><span class="dot" aria-hidden="true"></span><span class="who-name" id="whoShown" hidden></span><span id="stateLabel">resting</span></div>
+          <div class="card" id="card" role="status" aria-live="polite" hidden>
+            <div class="state"><span class="dot" aria-hidden="true"></span><span class="who-name" id="whoShown" hidden></span><span id="stateLabel"></span></div>
             <div class="line1" id="line1"></div>
             <div class="line2" id="line2"></div>
             <div class="actions">
@@ -67,7 +69,7 @@
               <button type="button" id="workBtn" class="link" hidden>See the work</button>
             </div>
           </div>
-          <button type="button" id="stageBtn" class="icon stage-btn" aria-label="Minimise avatar" title="Minimise avatar">
+          <button type="button" id="stageBtn" class="icon stage-btn" aria-label="Small avatar" title="Small avatar">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><g id="stageDown"><path d="M5 5l9 9M14 7v7H7"></path><path d="M19 11v8h-8"></path></g><g id="stageUp"><path d="M19 19l-9-9M10 17v-7h7"></path><path d="M5 13V5h8"></path></g></svg>
           </button>
         </div>
@@ -82,7 +84,7 @@
         <ol class="log" id="log"></ol>
         <form class="compose" id="compose">
           <label class="sr" for="msg">Message</label>
-          <div class="field cut-s"><span class="prompt" aria-hidden="true">&gt;</span><input id="msg" type="text" autocomplete="off" placeholder="Message"></div>
+          <div class="field"><input id="msg" type="text" autocomplete="off" placeholder="Message"></div>
           <button type="button" id="micBtn" class="icon cut-s" aria-pressed="false" aria-label="Record a message" title="Record a message" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><rect x="9" y="3" width="6" height="12"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
           </button>
@@ -91,15 +93,15 @@
         </form>
         <p class="sr" id="said" aria-live="polite"></p>
         <p class="compose-note" id="composeNote" role="status" hidden></p>
-        <p class="compose-note where" id="micWhere" hidden></p>
+        <p class="compose-note" id="micWhere" hidden></p>
       </section>
     </main>
 
     <aside class="side">
       <section aria-labelledby="needsH">
-        <h2 id="needsH">Needs you <span class="count" id="needsCount"></span></h2>
+        <h2 id="needsH" tabindex="-1">Needs you <span class="count" id="needsCount"></span></h2>
         <div id="needs"></div>
-        <p class="empty" id="needsEmpty">Nothing needs you</p>
+        <p class="empty" id="needsEmpty" hidden>Nothing needs you.</p>
       </section>
       <details class="fold" id="foldTopics" open>
         <summary><h2 id="topicsH">Topics</h2><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
@@ -112,7 +114,7 @@
       <details class="fold" id="foldLately" open>
         <summary><h2 id="latelyH">Lately</h2><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
         <ul class="lately" id="lately"></ul>
-        <p class="empty" id="latelyEmpty">Nothing yet.</p>
+        <p class="empty" id="latelyEmpty" hidden>Nothing yet.</p>
       </details>
     </aside>
   </div>
@@ -120,11 +122,11 @@
 
 <dialog id="settings" aria-labelledby="settingsH">
   <div class="dlg">
+    <div class="dlg-top">
     <div class="dlg-head">
       <h2 id="settingsH">Settings</h2>
       <button type="button" id="settingsClose" class="btn cut-s">Close</button>
     </div>
-
     <div class="tabs" role="tablist" aria-label="Settings">
       <button type="button" role="tab" id="tabLook" aria-controls="paneLook" aria-selected="true">Appearance</button>
       <button type="button" role="tab" id="tabWho" aria-controls="paneWho" aria-selected="false" tabindex="-1">Personality</button>
@@ -133,44 +135,48 @@
       <button type="button" role="tab" id="tabChanges" aria-controls="paneChanges" aria-selected="false" tabindex="-1">Changes</button>
       <button type="button" role="tab" id="tabSystem" aria-controls="paneSystem" aria-selected="false" tabindex="-1">System</button>
     </div>
+    </div>
 
     <section class="pane" role="tabpanel" id="paneLook" aria-labelledby="tabLook">
     <fieldset>
       <legend>Theme</legend>
-      <div class="choices-row" role="radiogroup" aria-label="Theme">
-        <label class="choice"><input type="radio" name="theme" value="system"><span>System</span></label>
-        <label class="choice"><input type="radio" name="theme" value="bright"><span>Bright</span></label>
-        <label class="choice"><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+      <div class="setting">
+        <div class="choices-row" role="radiogroup" aria-label="Theme">
+          <label class="choice"><input type="radio" name="theme" value="system"><span>System</span></label>
+          <label class="choice"><input type="radio" name="theme" value="bright"><span>Bright</span></label>
+          <label class="choice"><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        </div>
+        <p class="outcome" id="themeOutcome" role="status" hidden></p>
       </div>
-      <p class="outcome" id="themeOutcome" role="status"></p>
     </fieldset>
 
     <fieldset>
       <legend>Avatar size</legend>
-      <div class="choices-row" role="radiogroup" aria-label="Avatar size">
-        <label class="choice"><input type="radio" name="avatarSize" value="large"><span>Large, above the chat</span></label>
-        <label class="choice"><input type="radio" name="avatarSize" value="small"><span>Small, in the corner</span></label>
+      <div class="setting">
+        <div class="choices-row" role="radiogroup" aria-label="Avatar size">
+          <label class="choice"><input type="radio" name="avatarSize" value="large"><span>Large, above the chat</span></label>
+          <label class="choice"><input type="radio" name="avatarSize" value="small"><span>Small, in the corner</span></label>
+        </div>
+        <p class="outcome" id="sizeOutcome" role="status" hidden></p>
       </div>
     </fieldset>
     </section>
 
     <section class="pane" role="tabpanel" id="paneWho" aria-labelledby="tabWho" hidden>
     <fieldset>
-      <legend>
-        Personality
-        <span class="info">
-          <button type="button" aria-expanded="false" aria-controls="whoInfo" aria-label="About personalities">i</button>
-          <span class="bubble" id="whoInfo" hidden>
-            <ul>
-              <li>A personality is how the agent talks, its name and its portrait. It never changes what the agent may do or what it asks you first.</li>
-              <li>Alfie is the default. Your own go in <span class="mono">personalities/NAME.md</span> in the data folder (README: Persona).</li>
-              <li>Household members and groups get the personality and the name, never your own words or how you're addressed.</li>
-              <li>Changes apply from your next message.</li>
-            </ul>
-          </span>
-        </span>
-      </legend>
-      <div class="who-choices" id="whoChoices" role="radiogroup" aria-label="Personality"></div>
+      <legend>Who answers <span class="info"><button type="button" aria-expanded="false" aria-controls="whoInfo" aria-label="About personalities">i</button></span></legend>
+      <div class="bubble" id="whoInfo" role="note" hidden>
+        <ul>
+          <li>A personality is how the agent talks, its name and its portrait. It never changes what the agent may do or what it asks you first.</li>
+          <li>Alfie is the default. Your own go in <span class="mono">personalities/NAME.md</span> in the data folder (README: Persona).</li>
+          <li>Household members and groups get the personality and the name, never your own words or how you're addressed.</li>
+          <li>Changes apply from your next message.</li>
+        </ul>
+      </div>
+      <div class="setting">
+        <div class="who-choices" id="whoChoices" role="radiogroup" aria-label="Personality"></div>
+        <p class="outcome" id="whoPickOutcome" role="status" hidden></p>
+      </div>
       <details class="fold plain" id="whoText">
         <summary><span>How it talks</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
         <p class="quote" id="whoTextBody"></p>
@@ -182,67 +188,61 @@
       <legend>Details</legend>
       <div class="form">
         <label for="whoName">Name</label>
-        <input type="text" id="whoName" maxlength="40" autocomplete="off" spellcheck="false">
+        <div class="setting"><input type="text" id="whoName" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="whoOutcome"><p class="outcome" id="whoOutcome" role="status" hidden></p></div>
         <label for="whoAddress">Addresses you as</label>
-        <input type="text" id="whoAddress" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title">
+        <div class="setting"><input type="text" id="whoAddress" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title" aria-describedby="whoAddressOutcome"><p class="outcome" id="whoAddressOutcome" role="status" hidden></p></div>
         <label for="whoLanguage">Language</label>
-        <input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="The one you write in (or a code: en, pl)">
+        <div class="setting"><input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="The one you write in (or a code: en, pl)" aria-describedby="whoLanguageOutcome"><p class="outcome" id="whoLanguageOutcome" role="status" hidden></p></div>
       </div>
       <label class="block" for="whoWords">Your own words</label>
-      <textarea id="whoWords" rows="4" maxlength="4096" placeholder="Added to the personality. Up to 4 KB."></textarea>
+      <textarea id="whoWords" rows="4" maxlength="4096" placeholder="Added to the personality. Up to 4 KB." aria-describedby="whoWordsOutcome"></textarea>
       <div class="row end">
+        <p class="outcome" id="whoWordsOutcome" role="status" hidden></p>
         <button type="button" id="whoWordsBtn" class="btn cut-s" disabled>Save words</button>
       </div>
-      <p class="outcome" id="whoOutcome" role="status" hidden></p>
     </fieldset>
 
     <fieldset>
       <legend>Portrait</legend>
-      <div id="avatarChoices" role="radiogroup" aria-label="Portrait"></div>
+      <div class="setting">
+        <div id="avatarChoices" role="radiogroup" aria-label="Portrait"></div>
+        <p class="outcome" id="avatarOutcome" role="status" hidden></p>
+      </div>
       <p class="fine" id="avatarNone" hidden>No portraits yet.</p>
     </fieldset>
 
     <details class="fold" id="ownAvatar">
       <summary><span>Your own portrait</span><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M3 4.5l3 3 3-3"></path></svg></summary>
       <div class="missing" id="fitMissing" tabindex="-1" hidden>
-        <div class="missing-line">
-          The fit files aren't installed.
-          <span class="info">
-            <button type="button" aria-expanded="false" aria-controls="fitInfo" aria-label="About the fit files">i</button>
-            <span class="bubble" id="fitInfo" hidden>
-              <ul>
-                <li>They fit a photo onto the 3D head: MediaPipe's face landmarker (about 23 MB) and the base head.</li>
-                <li>harness's release archive has them in desk-assets/ beside the harness binary; harness uses those first.</li>
-                <li>Built from source: sh tools/fetch-desk-assets.sh with this folder, and desk-assets/base-head.bin from the repository copied into it.</li>
-              </ul>
-            </span>
-          </span>
+        <div class="missing-line">The fit files aren't installed. <span class="info"><button type="button" aria-expanded="false" aria-controls="fitInfo" aria-label="About the fit files">i</button></span></div>
+        <div class="bubble" id="fitInfo" role="note" hidden>
+          <ul>
+            <li>They fit a photo onto the 3D head: MediaPipe's face landmarker (about 23 MB) and the base head.</li>
+            <li>harness's release archive has them in <span class="mono">desk-assets/</span> beside the harness binary; harness uses those first.</li>
+            <li>Built from source: <span class="mono">sh tools/fetch-desk-assets.sh</span> with this folder, and <span class="mono">desk-assets/base-head.bin</span> from the repository copied into it.</li>
+          </ul>
         </div>
         <p class="fine">They go in <span class="mono" id="fitDir">desk-assets/</span></p>
       </div>
-      <h3>
-        Upload a photo
-        <span class="info">
-          <button type="button" aria-expanded="false" aria-controls="photoInfo" aria-label="About the photo">i</button>
-          <span class="bubble" id="photoInfo" hidden>
-            <ul>
-              <li>Facing the camera, eyes open, mouth closed.</li>
-              <li>One face, head and shoulders, wider than tall.</li>
-              <li>The photo is fitted onto a 3D head and becomes the whole scene: its background, hair, shoulders and lighting.</li>
-              <li>These are refused, with the reason: a face turned more than about 8°, an open mouth or teeth showing, closed eyes, more than one face, a face too small to find.</li>
-              <li>These fit but may look off: glasses (the eyes move behind frames drawn on the skin), hair over the eyes, cartoon or anime styles (which may not be found at all).</li>
-              <li>Every avatar gets the same teeth and mouth, and turns its head a few degrees at most.</li>
-            </ul>
-          </span>
-        </span>
-      </h3>
+      <h3>Upload a photo <span class="info"><button type="button" aria-expanded="false" aria-controls="photoInfo" aria-label="About the photo">i</button></span></h3>
+      <div class="bubble" id="photoInfo" role="note" hidden>
+        <ul>
+          <li>Facing the camera, eyes open, mouth closed.</li>
+          <li>One face, head and shoulders, wider than tall.</li>
+          <li>The photo is fitted onto a 3D head and becomes the whole scene: its background, hair, shoulders and lighting.</li>
+          <li>These are refused, with the reason: a face turned more than about 8°, an open mouth or teeth showing, closed eyes, more than one face, a face too small to find.</li>
+          <li>These fit but may look off: glasses (the eyes move behind frames drawn on the skin), hair over the eyes, cartoon or anime styles (which may not be found at all).</li>
+          <li>Every avatar gets the same teeth and mouth, and turns its head a few degrees at most.</li>
+        </ul>
+      </div>
       <p class="fine">JPEG or PNG, up to 10 MB.</p>
       <fieldset class="bare" id="upControls">
-      <div class="row">
+      <div class="row pick">
         <label class="sr" for="upName">Name</label>
         <input type="text" id="upName" placeholder="Name (a-z, 0-9, -)" maxlength="32" autocomplete="off" spellcheck="false">
-        <label class="sr" for="upFile">Photo</label>
-        <input type="file" id="upFile" accept="image/jpeg,image/png">
+        <input type="file" id="upFile" class="sr" accept="image/jpeg,image/png" tabindex="-1" aria-hidden="true">
+        <button type="button" id="upPick" class="btn cut-s">Choose a photo</button>
+        <span class="file-name" id="upFileName">No photo chosen.</span>
       </div>
       <label class="consent"><input type="checkbox" id="upConsent"><span>This is me, someone who agreed, or a made-up character.</span></label>
       <p class="fine">The photo stays on this computer, in <span class="mono" id="upDir">avatars/NAME/</span>.</p>
@@ -253,24 +253,20 @@
       </fieldset>
       <p class="outcome" id="upOutcome" role="status" hidden></p>
 
-      <h3>
-        Add an eyes-closed version
-        <span class="info">
-          <button type="button" aria-expanded="false" aria-controls="closedInfo" aria-label="About the eyes-closed version">i</button>
-          <span class="bubble" id="closedInfo" hidden>
-            <ul>
-              <li>Recommended: the avatar rests with its eyes closed.</li>
-              <li>Make one with an image tool: ask it to close the eyes and change nothing else. It's one image edit, not a video.</li>
-              <li>It must line up with the first photo, and the desk checks this.</li>
-              <li>Without it, closed eyes are drawn in the skin's tone.</li>
-            </ul>
-          </span>
-        </span>
-      </h3>
+      <h3>Add an eyes-closed version <span class="info"><button type="button" aria-expanded="false" aria-controls="closedInfo" aria-label="About the eyes-closed version">i</button></span></h3>
+      <div class="bubble" id="closedInfo" role="note" hidden>
+        <ul>
+          <li>Recommended: the avatar rests with its eyes closed.</li>
+          <li>Make one with an image tool: ask it to close the eyes and change nothing else. It's one image edit, not a video.</li>
+          <li>It must line up with the first photo, and the desk checks this.</li>
+          <li>Without it, closed eyes are drawn in the skin's tone.</li>
+        </ul>
+      </div>
       <fieldset class="bare" id="closedControls">
-      <div class="row">
-        <label class="sr" for="closedFile">Eyes-closed photo</label>
-        <input type="file" id="closedFile" accept="image/jpeg,image/png">
+      <div class="row pick">
+        <input type="file" id="closedFile" class="sr" accept="image/jpeg,image/png" tabindex="-1" aria-hidden="true">
+        <button type="button" id="closedPick" class="btn cut-s" aria-label="Choose a photo with the eyes closed">Choose a photo</button>
+        <span class="file-name" id="closedFileName">No photo chosen.</span>
         <button type="button" id="closedBtn" class="btn cut-s" disabled>Add it</button>
       </div>
       </fieldset>
@@ -280,34 +276,29 @@
 
     <section class="pane" role="tabpanel" id="paneVoice" aria-labelledby="tabVoice" hidden>
     <fieldset>
-      <legend>
-        Speak replies
-      </legend>
-      <div class="row">
+      <legend>Speak replies</legend>
+      <div class="row speak">
         <label class="sr" for="speakSel">Speak replies</label>
-        <select id="speakSel"></select>
-        <span class="info">
-          <button type="button" aria-expanded="false" aria-controls="speakInfo" aria-label="About speaking">i</button>
-          <span class="bubble" id="speakInfo" hidden>
-            <ul>
-              <li>New replies in the conversation you have open are read aloud once. A long one reads its first two sentences.</li>
-              <li>Urgent alerts are always read while the desk is open and not muted; in quiet hours, only they are.</li>
-              <li>A provider's voice is fetched by harness, so its key stays in harness.</li>
-              <li>Model and Voice belong to the chosen provider. Left empty, its default (in grey) is used. Choosing a provider of another kind clears them.</li>
-              <li>Providers and their keys are added in config.ini and with harness secret add (README: Speech).</li>
-            </ul>
-          </span>
-        </span>
+        <div class="setting"><select id="speakSel" aria-describedby="speakOutcome"></select><p class="outcome" id="speakOutcome" role="status" hidden></p></div>
+        <span class="info"><button type="button" aria-expanded="false" aria-controls="speakInfo" aria-label="About speaking">i</button></span>
       </div>
-      <div class="row tune" id="speakTune" hidden>
+      <div class="bubble" id="speakInfo" role="note" hidden>
+        <ul>
+          <li>New replies in the conversation you have open are read aloud once. A long one reads its first two sentences.</li>
+          <li>Urgent alerts are always read while the desk is open and not muted; in quiet hours, only they are.</li>
+          <li>A provider's voice is fetched by harness, so its key stays in harness.</li>
+          <li>Model and Voice belong to the chosen provider. Left empty, its default (in grey) is used. Choosing a provider of another kind clears them.</li>
+          <li>Providers and their keys are added in <span class="mono">config.ini</span> and with <span class="mono">harness secret add</span> (README: Speech).</li>
+        </ul>
+      </div>
+      <div class="tune" id="speakTune" hidden>
         <label for="speakModel">Model</label>
-        <input type="text" id="speakModel" maxlength="100" autocomplete="off" spellcheck="false">
+        <div class="setting"><input type="text" id="speakModel" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="speakModelOutcome"><p class="outcome" id="speakModelOutcome" role="status" hidden></p></div>
         <label for="speakVoice">Voice</label>
-        <input type="text" id="speakVoice" maxlength="100" autocomplete="off" spellcheck="false">
+        <div class="setting"><input type="text" id="speakVoice" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="speakVoiceOutcome"><p class="outcome" id="speakVoiceOutcome" role="status" hidden></p></div>
       </div>
-      <p class="fine" id="speakWhere" hidden></p>
+      <p class="disclose" id="speakWhere" hidden></p>
       <p class="disclose" id="speakFree" hidden>On Gemini's free tier, Google may use the spoken text to improve its products. A key on a paid plan keeps it out.</p>
-      <p class="outcome" id="speakOutcome" role="status" hidden></p>
     </fieldset>
 
     <fieldset>
@@ -318,22 +309,17 @@
 
     <section class="pane" role="tabpanel" id="paneConn" aria-labelledby="tabConn" hidden>
     <fieldset>
-      <legend>
-        Connectors
-        <span class="info">
-          <button type="button" aria-expanded="false" aria-controls="connInfo" aria-label="About connectors">i</button>
-          <span class="bubble" id="connInfo" hidden>
-            <ul>
-              <li>Services with an MCP server of their own that harness knows how to set up. None is used until you connect it.</li>
-              <li>Connect on the computer harness runs on: <span class="mono">harness connect NAME</span> adds it to mcp.ini and signs in in the browser. <span class="mono">harness disconnect NAME</span> takes it out and forgets the sign-in.</li>
-              <li>A running harness takes the change at <span class="mono">/reload</span>.</li>
-              <li>A tool the service doesn't mark as only reading asks you before it runs. <span class="mono">/reach</span> in the chat shows what each one may do.</li>
-              <li>Your own list goes in <span class="mono">connectors.ini</span> in the data folder; a service not listed: <span class="mono">harness connect NAME --url URL</span>.</li>
-            </ul>
-          </span>
-        </span>
-      </legend>
-      <p class="fact" id="connCount"></p>
+      <legend>Directory <span class="info"><button type="button" aria-expanded="false" aria-controls="connInfo" aria-label="About connectors">i</button></span></legend>
+      <div class="bubble" id="connInfo" role="note" hidden>
+        <ul>
+          <li>Services with an MCP server of their own that harness knows how to set up. None is used until you connect it.</li>
+          <li>Connect on the computer harness runs on: <span class="mono">harness connect NAME</span> adds it to <span class="mono">mcp.ini</span> and signs in in the browser. <span class="mono">harness disconnect NAME</span> takes it out and forgets the sign-in.</li>
+          <li>A running harness takes the change at <span class="mono">/reload</span>.</li>
+          <li>A tool the service doesn't mark as only reading asks you before it runs. <span class="mono">/reach</span> in the chat shows what each one may do.</li>
+          <li>Your own list goes in <span class="mono">connectors.ini</span> in the data folder; a service not listed: <span class="mono">harness connect NAME --url URL</span>.</li>
+        </ul>
+      </div>
+      <p class="fact" id="connCount" role="status" hidden></p>
       <label class="sr" for="connFind">Find a connector</label>
       <input type="search" id="connFind" class="conn-find" placeholder="Find a connector" maxlength="40" autocomplete="off" spellcheck="false">
       <p class="outcome bad" id="connNote" role="status" hidden></p>
@@ -343,22 +329,17 @@
 
     <section class="pane" role="tabpanel" id="paneChanges" aria-labelledby="tabChanges" hidden>
     <fieldset>
-      <legend>
-        Changes
-        <span class="info">
-          <button type="button" aria-expanded="false" aria-controls="chgInfo" aria-label="About changes">i</button>
-          <span class="bubble" id="chgInfo" hidden>
-            <ul>
-              <li>What the agent changed about its own setup with its tools: triggers, skills, definitions, workflows, apps, environments, goals and the tools it wrote. What you change yourself is not listed, except your undos of these changes.</li>
-              <li>Each line says how it was allowed: you were asked, a rule or a grant of yours let it, or your standing permission (standing.ini) covered it. No line is ever taken out: an undo is a line of its own.</li>
-              <li>Undo is there where harness can put things back exactly: a trigger or a goal the agent added, a skill, a definition or a tool it saved. One you changed by hand since is left as it is, and harness says so.</li>
-              <li><span class="mono">/change N</span> in the chat shows what was written, and how to take back the others by hand.</li>
-            </ul>
-          </span>
-        </span>
-      </legend>
-      <p class="fact" id="chgCount"></p>
-      <p class="outcome" id="chgNote" role="status" hidden></p>
+      <legend>What the agent changed <span class="info"><button type="button" aria-expanded="false" aria-controls="chgInfo" aria-label="About changes">i</button></span></legend>
+      <div class="bubble" id="chgInfo" role="note" hidden>
+        <ul>
+          <li>What the agent changed about its own setup with its tools: triggers, skills, definitions, workflows, apps, environments, goals and the tools it wrote. What you change yourself is not listed, except your undos of these changes.</li>
+          <li>Each line says how it was allowed: you were asked, a rule or a grant of yours let it, or your standing permission (<span class="mono">standing.ini</span>) covered it. No line is ever taken out: an undo is a line of its own.</li>
+          <li>Undo is there where harness can put things back exactly: a trigger or a goal the agent added, a skill, a definition or a tool it saved. One you changed by hand since is left as it is, and harness says so.</li>
+          <li><span class="mono">/change N</span> in the chat shows what was written, and how to take back the others by hand.</li>
+        </ul>
+      </div>
+      <p class="fact" id="chgCount" role="status" hidden></p>
+      <p class="outcome bad" id="chgFail" role="status" hidden></p>
       <ul class="conn-list" id="chgList"></ul>
     </fieldset>
     </section>
@@ -368,17 +349,15 @@
       <legend>Models</legend>
       <div class="form">
         <label for="sysProvider">Provider</label>
-        <select id="sysProvider"></select>
+        <div class="setting"><select id="sysProvider" aria-describedby="sysNoKey sysProviderOutcome"></select><p class="outcome bad" id="sysNoKey" role="status" hidden></p><p class="outcome" id="sysProviderOutcome" role="status" hidden></p></div>
         <label for="sysModelIn">Model</label>
-        <input type="text" id="sysModelIn" maxlength="100" autocomplete="off" spellcheck="false">
+        <div class="setting"><input type="text" id="sysModelIn" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysOutcome"><p class="outcome" id="sysOutcome" role="status" hidden></p></div>
         <label for="sysWorker">Helpers' model</label>
-        <input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false">
+        <div class="setting"><input type="text" id="sysWorker" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysWorkerOutcome"><p class="outcome" id="sysWorkerOutcome" role="status" hidden></p></div>
         <label for="sysMemory">Memory's model</label>
-        <input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false">
+        <div class="setting"><input type="text" id="sysMemory" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="sysMemoryOutcome"><p class="outcome" id="sysMemoryOutcome" role="status" hidden></p></div>
       </div>
       <p class="fact">Your messages, and what is read to answer them, are sent to the provider chosen. A change applies at once.</p>
-      <p class="outcome bad" id="sysNoKey" role="status" hidden></p>
-      <p class="outcome" id="sysOutcome" role="status" hidden></p>
       <p class="fine">A model of another provider is written <span class="mono">PROVIDER:MODEL</span>. Keys are stored with <span class="mono">harness secret add</span>.</p>
     </fieldset>
 
@@ -386,10 +365,9 @@
       <legend>Quiet hours</legend>
       <div class="form">
         <label for="sysQuietIn">Hours</label>
-        <input type="text" id="sysQuietIn" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Off (like 22:00-07:00)">
+        <div class="setting"><input type="text" id="sysQuietIn" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Off (like 22:00-07:00)" aria-describedby="sysQuietOutcome"><p class="outcome" id="sysQuietOutcome" role="status" hidden></p></div>
       </div>
       <p class="fact" id="sysQuiet"></p>
-      <p class="outcome" id="sysQuietOutcome" role="status" hidden></p>
     </fieldset>
 
     <fieldset>

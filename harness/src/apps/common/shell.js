@@ -7,8 +7,15 @@
   var bar = document.getElementById("bar");
   var api = document.body.getAttribute("data-api");
   if (!bar || !api) return;
-  var shown = "";
-  var note = "";
+  // Each open item's box, by id. A box stays as it is while its item does:
+  // what is typed in it, the focus and an opened "All of it" stay with it.
+  var boxes = {};
+  // reads of the inbox that failed in a row, and the line that says so
+  var misses = 0;
+  var lost = null;
+  // when a box last went and those under it moved up
+  var moved = 0;
+  var movedTimer = 0;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -17,89 +24,232 @@
     return e;
   }
 
-  function answer(id, key, text) {
+  // An item's kind and what started its run, in words: "Approval · started
+  // by you", "Draft · started by trigger mail".
+  function head(it) {
+    var kind = String(it.kind || "item");
+    var by = String(it.by || "owner");
+    var colon = by.indexOf(":");
+    var who = by === "owner" ? "you" : colon < 0 ? by : by.slice(0, colon) + " " + by.slice(colon + 1);
+    return kind.charAt(0).toUpperCase() + kind.slice(1) + " · started by " + who;
+  }
+
+  // harness's answer as JSON. One that isn't (an error, or the plain line a
+  // link from an earlier start gets) is thrown in harness's own words.
+  function read(r) {
+    return r.text().then(function (t) {
+      var d = null;
+      try {
+        d = JSON.parse(t);
+      } catch (_) {}
+      if (r.ok && d) return d;
+      throw new Error((d && d.error) || (t && t.length < 200 ? t : "") || "harness isn't answering.");
+    });
+  }
+
+  // What an answer came to, in its item's row.
+  function say(b, text, bad) {
+    b.note.textContent = text;
+    b.note.className = bad ? "note bad" : "note";
+    b.note.hidden = !text;
+  }
+
+  function off(b, yes) {
+    b.controls.forEach(function (c) {
+      c.disabled = yes;
+    });
+  }
+
+  // The bar scrolls when its items take more than a third of the window: it
+  // fades at its foot while there is more below.
+  function fade() {
+    bar.classList.toggle("more", bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
+  }
+
+  // The boxes under one that went have moved up: for half a second no press
+  // is taken (nothing can put a button under a press already on its way),
+  // and the bar shows it.
+  function settle() {
+    moved = Date.now();
+    bar.classList.add("settling");
+    clearTimeout(movedTimer);
+    movedTimer = setTimeout(function () {
+      bar.classList.remove("settling");
+    }, 500);
+  }
+
+  function drop(b) {
+    // the focus was in it: to the row that takes its place, never to a button
+    var next = b.focus ? b.box.nextElementSibling || b.box.previousElementSibling : null;
+    delete boxes[b.key];
+    b.box.remove();
+    if (next) {
+      next.tabIndex = -1;
+      next.focus();
+    }
+    settle();
+  }
+
+  // An answer: the item's buttons and field are off while it is on its way.
+  // Taken, its row says so for a moment and goes; a refusal's sentence
+  // (harness's own) stays in the row: while the item is open, until it is
+  // answered again; for six seconds when the item is closed.
+  function answer(b, key, text, done) {
+    if (b.busy || b.hold || Date.now() - moved < 500) return;
+    b.busy = true;
+    b.focus = b.box.contains(document.activeElement);
+    say(b, "", false);
+    off(b, true);
     fetch(api + "answer", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: id, key: key, text: text }),
+      body: JSON.stringify({ id: b.id, key: key, text: text }),
     })
-      .then(function (r) {
-        return r.json();
-      })
+      .then(read)
       .then(function (d) {
-        note = d.said || "";
-        shown = "";
-        load();
+        var taken = d.took ? d.took === "taken" : !d.said;
+        b.busy = false;
+        say(b, taken ? done : d.said || "It is still open.", !taken);
+        if (taken || d.took === "closed" || d.took === "unknown") {
+          // closed: the row stays, its buttons off, while the line is read
+          b.hold = setTimeout(
+            function () {
+              b.hold = 0;
+              drop(b);
+            },
+            taken ? 1600 : 6000,
+          );
+          return;
+        }
+        off(b, false);
       })
       .catch(function () {
-        note = "The answer did not reach harness.";
-        shown = "";
-        load();
+        b.busy = false;
+        say(b, "The answer didn't reach harness.", true);
+        off(b, false);
       });
   }
 
-  function draw(items) {
-    bar.textContent = "";
-    if (note) bar.append(el("p", "note", note));
-    // a click in the first half second after the items changed is ignored:
-    // nothing can put a button under a click already on its way
-    var drawn = Date.now();
-    function fresh() {
-      return Date.now() - drawn < 500;
+  function make(it) {
+    var b = { id: it.id, key: "i" + it.id, busy: false, hold: 0, focus: false, controls: [], input: null, more: null };
+    var box = el("div", it.urgent ? "item urgent" : "item");
+    var what = el("div", "what");
+    var top = el("div", "head", head(it));
+    top.title = "Item " + it.id;
+    what.append(top, el("div", "title", typeof it.title === "string" ? it.title : ""));
+    // (a private item's texts come as their sizes: nothing to show)
+    var body = typeof it.body === "string" && it.body !== it.title ? it.body : "";
+    var draft = typeof it.draft === "string" ? it.draft : "";
+    if (body || draft) {
+      b.more = el("details");
+      b.more.append(el("summary", null, "All of it"));
+      if (body) b.more.append(el("pre", null, body));
+      if (draft) b.more.append(el("pre", "draft", draft));
+      b.more.addEventListener("toggle", fade);
+      what.append(b.more);
     }
-    items.forEach(function (it) {
-      var box = el("div", "item");
-      var head = el("div", "head");
-      head.append(el("span", "id", "[" + it.id + "]"), el("span", "kind", it.kind), el("span", "by", it.by));
-      box.append(head);
-      box.append(el("div", "title", it.title || ""));
-      if (it.body && it.body !== it.title) {
-        var more = el("details");
-        more.append(el("summary", null, "All of it"), el("pre", null, it.body));
-        box.append(more);
-      }
-      if (it.draft) box.append(el("pre", "draft", it.draft));
-      var row = el("div", "choices");
-      (it.choices || []).forEach(function (c) {
-        var b = el("button", null, c.label);
-        b.type = "button";
-        b.addEventListener("click", function () {
-          if (fresh()) return;
-          answer(it.id, c.key, null);
-        });
-        row.append(b);
+    var row = el("div", "choices");
+    (it.choices || []).forEach(function (c, i) {
+      var btn = el("button", i === 0 ? "first" : null, c.label);
+      btn.type = "button";
+      btn.addEventListener("click", function () {
+        answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."));
       });
-      if (it.text && it.text !== "none") {
-        var input = el("input");
-        input.type = "text";
-        input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
-        var send = el("button", null, "Send");
-        send.type = "button";
-        send.addEventListener("click", function () {
-          if (fresh() || !input.value.trim()) return;
-          answer(it.id, "", input.value);
-        });
-        row.append(input, send);
-      }
-      box.append(row);
-      bar.append(box);
+      row.append(btn);
+      b.controls.push(btn);
     });
+    if (it.text && it.text !== "none") {
+      var input = el("input");
+      input.type = "text";
+      input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
+      input.setAttribute("aria-label", input.placeholder);
+      var send = el("button", null, "Send");
+      send.type = "button";
+      var sendText = function () {
+        // nothing typed: the field takes the focus, so it shows where to type
+        if (!input.value.trim()) return input.focus();
+        answer(b, "", input.value, "Answered.");
+      };
+      send.addEventListener("click", sendText);
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" && !e.isComposing) sendText();
+      });
+      var field = el("div", "answer");
+      field.append(input, send);
+      row.className = "choices wide";
+      row.append(field);
+      b.controls.push(input, send);
+      b.input = input;
+    }
+    b.note = el("p", "note");
+    b.note.setAttribute("role", "status");
+    b.note.hidden = true;
+    box.append(what, row, b.note);
+    b.box = box;
+    return b;
+  }
+
+  // The bar brought in line with harness's list: an item that is as it was
+  // keeps its box untouched, a new one gets a box at the end, one that is
+  // gone loses its box. An item that changed gets a new box in the same
+  // place, with what was typed, opened and focused in the old one.
+  function sync(items) {
+    var seen = {};
+    items.forEach(function (it) {
+      var key = "i" + it.id;
+      var sig = JSON.stringify(it);
+      var old = boxes[key];
+      seen[key] = true;
+      if (old && (old.sig === sig || old.busy || old.hold)) return;
+      var b = make(it);
+      b.sig = sig;
+      boxes[key] = b;
+      if (!old) return bar.append(b.box);
+      var at = old.controls.indexOf(document.activeElement);
+      if (old.input && b.input) b.input.value = old.input.value;
+      if (old.more && b.more) b.more.open = old.more.open;
+      if (old.note.textContent) say(b, old.note.textContent, old.note.className !== "note");
+      old.box.replaceWith(b.box);
+      if (at >= 0 && b.controls[at]) b.controls[at].focus();
+    });
+    Object.keys(boxes).forEach(function (key) {
+      var b = boxes[key];
+      if (seen[key] || b.busy || b.hold) return;
+      b.focus = b.box.contains(document.activeElement);
+      drop(b);
+    });
+    fade();
+  }
+
+  // harness isn't answering: said in the header from the second miss in a
+  // row (one may be the computer waking), in harness's own words where it
+  // answered with an error; gone when it answers again. The items stay.
+  function link(why) {
+    if (!lost) {
+      var header = document.querySelector("header");
+      if (!why || !header) return;
+      lost = el("p", "lost");
+      lost.setAttribute("role", "status");
+      header.append(lost);
+    }
+    lost.textContent = why;
+    lost.hidden = !why;
   }
 
   function load() {
     fetch(api + "inbox")
-      .then(function (r) {
-        return r.json();
+      .then(read, function () {
+        throw new Error("harness isn't answering.");
       })
       .then(function (d) {
-        var items = Array.isArray(d.items) ? d.items : [];
-        var now = JSON.stringify(items) + note;
-        if (now !== shown) {
-          shown = now;
-          draw(items);
-        }
+        misses = 0;
+        link("");
+        sync(Array.isArray(d.items) ? d.items : []);
       })
-      .catch(function () {});
+      .catch(function (e) {
+        misses += 1;
+        if (misses > 1) link(e.message || "harness isn't answering.");
+      });
   }
 
   // a page out of view asks for nothing; back in view it asks at once
@@ -107,6 +257,7 @@
     if (!document.hidden) load();
   }
 
+  bar.addEventListener("scroll", fade);
   poll();
   setInterval(poll, 2000);
   document.addEventListener("visibilitychange", poll);

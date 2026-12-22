@@ -2,16 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Log</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<h1>Runs</h1>
-<ul class="list short" id="runs"></ul>
-<h1><span id="title">Lines, newest first</span> <button type="button" id="back" hidden>All lines</button></h1>
-<p class="tools"><input type="search" id="filter" placeholder="Filter: a run, by, kind, tool, decision…" aria-label="Filter the lines"> <button type="button" id="verify">Verify the log</button></p>
-<p class="state" id="state">Loading…</p>
-<ul class="list" id="lines"></ul>
+<h1 class="sr">Log</h1>
+<h2 id="runsTitle">Runs</h2>
+<p class="state bad" id="runsLost" role="status" hidden></p>
+<ul class="list short runs" id="runs"></ul>
+<div class="row"><h2 id="title">Lines, newest first</h2><button type="button" class="btn" id="back" hidden>All lines</button></div>
+<p class="tools"><input type="search" id="filter" placeholder="Filter: a run, by, kind, tool, decision…" aria-label="Filter the lines"> <button type="button" class="btn" id="verify">Verify the log</button> <span id="verified" role="status"></span></p>
+<p class="state" id="state" role="status">Loading…</p>
+<p class="state bad" id="lost" role="status" hidden></p>
+<ul class="list lines" id="lines"></ul>
 <script src="app.js"></script>
 </body>
 </html>

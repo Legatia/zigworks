@@ -2,14 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Files</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<h1>Files</h1>
-<p id="crumbs"></p>
-<p class="state" id="state">Loading…</p>
-<ul class="list" id="entries"></ul>
+<h1 class="sr">Files</h1>
+<nav id="crumbs" aria-label="Path"></nav>
+<p class="state" id="state" role="status">Loading…</p>
+<ul class="list files" id="entries"></ul>
 <div id="text" class="text" hidden></div>
 <img id="image" alt="" hidden>
 <script src="app.js"></script>

@@ -2,14 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Inbox</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<h1>Inbox</h1>
-<p class="state" id="state">Loading…</p>
+<h1 class="sr">Inbox</h1>
+<p class="state" id="state" role="status">Loading…</p>
+<p class="state bad" id="lost" role="status" hidden></p>
 <section id="open"></section>
-<h1>Answered and closed</h1>
+<h2 id="closedTitle" hidden>Answered and closed</h2>
 <section id="closed"></section>
 <script src="app.js"></script>
 </body>

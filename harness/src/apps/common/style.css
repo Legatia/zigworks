@@ -1,38 +1,130 @@
-/* a built-in app's page, in its frame: the desk's colours, by the scheme
-   the frame hands down (the owner's theme, else the system's). */
-:root { --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --need: #FF2BD6; --bad: #FF8A7D; --raised: #14152A; color-scheme: light dark; }
+/* A built-in app's page, in its frame: the desk's colours, shapes and
+   sizes, by the scheme the frame hands down (the owner's theme, else the
+   system's). The frame has no origin and no session, so the desk's fonts
+   are out of its reach: the system's, at the desk's sizes and weights. */
+:root {
+  color-scheme: light dark;
+  --bg: #07070D; --panel: #0B0B15; --panel-2: #0E0F1A; --raised: #14152A;
+  --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3;
+  --line: #24263A; --line-hi: #3A3D5C; --field-line: #62668F;
+  --accent: #22E5FF; --link-hi: #9AF3FF; --need: #FF2BD6; --alert: #FF4D3D; --bad: #FF8A7D; --on-accent: #07070D;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+}
 @media (prefers-color-scheme: light) {
-:root { --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --need: #B0008F; --bad: #C4261A; --raised: #E3E6F0; }
+:root {
+  --bg: #EEF0F6; --panel: #F7F8FC; --panel-2: #FFFFFF; --raised: #E3E6F0;
+  --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58;
+  --line: #CDD1DF; --line-hi: #A4A9C0; --field-line: #7A7F9A;
+  --accent: #006C8A; --link-hi: #004E66; --need: #B0008F; --alert: #C4261A; --bad: #B3261A; --on-accent: #FFFFFF;
 }
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  padding: 20px;
-  background: var(--bg);
-  color: var(--fg);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
-h1 { font-size: 17px; margin: 0 0 12px; letter-spacing: 0.02em; }
-h1:not(:first-child) { margin-top: 28px; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-p.state { color: var(--muted); }
-ul.list { list-style: none; margin: 0; padding: 0; }
-ul.list li { border-top: 1px solid var(--line); padding: 10px 0; }
-ul.list li:first-child { border-top: 0; }
-.meta { color: var(--muted); font-size: 13px; }
-code, pre { font: 13px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
+::selection { background: var(--accent); color: var(--on-accent); }
+/* the text starts where the header's does; a line is at most 1100 px long */
+body { margin: 0; padding: 16px 20px 28px; max-width: 1140px; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--body); -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
+/* the page's name is in harness's header above the frame: here for a screen reader only */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
+h2 { margin: 0 0 8px; font: 600 13px/1.5 var(--body); letter-spacing: 0.08em; color: var(--muted); overflow-wrap: anywhere; }
+section + h2, ul + h2, ul + .row, section + .row { margin-top: 28px; }
+h3 { margin: 16px 0 0; font: 600 13px/1.5 var(--body); letter-spacing: 0.02em; color: var(--muted); }
 a { color: var(--accent); }
-h2 { font-size: 14px; margin: 14px 0 4px; color: var(--muted); font-weight: 600; }
-ul.list.short { max-height: 30vh; overflow: auto; margin-bottom: 16px; }
-ul.list li.bad > div:first-child { color: var(--bad); }
-ul.list li.wanted { border-left: 2px solid var(--need); padding-left: 10px; }
-.title { font-weight: 600; overflow-wrap: anywhere; }
-pre.draft { border-left: 2px solid var(--line-hi); padding-left: 10px; }
-p.tools { display: flex; gap: 8px; }
-input[type="search"] { flex: 1; font: inherit; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line-hi); background: transparent; color: var(--fg); }
-button { font: inherit; min-height: 32px; padding: 3px 14px; border: 1px solid var(--line-hi); background: transparent; color: var(--fg); cursor: pointer; }
-.text { font: 13px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+code, pre { font: 13px/1.45 var(--mono); }
+pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+::placeholder { color: var(--muted); opacity: 1; }
+
+/* the keyboard's ring: inside a box, where no scrolling list or cut corner
+   can clip it */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+h2:focus-visible { outline-offset: 2px; }
+
+/* what a page says about itself: a count, nothing to show, what failed */
+p.state { margin: 0 0 12px; color: var(--muted); overflow-wrap: anywhere; }
+p.state:empty { display: none; }
+p.state.bad, .bad { color: var(--bad); }
+
+/* lists: a line between rows; a long name or value breaks inside its row */
+ul.list { list-style: none; margin: 0; padding: 0; }
+ul.list li { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+ul.list li:first-child { border-top: 0; }
+ul.list li.empty { color: var(--muted); }
+.meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.title { font-weight: 600; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+ul.list li.wanted { box-shadow: inset 2px 0 0 var(--need); padding-left: 12px; }
+pre.draft { border-left: 2px solid var(--line-hi); padding-left: 12px; color: var(--soft); font: 14px/1.5 var(--body); }
+
+/* an action that reads as a link: a real button, 44 px to press; its box
+   (and the keyboard's ring in it) reaches 6 px past its words on each side */
+button.link { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; margin: 0 -6px; padding: 0 6px; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+button.link:not(:disabled):active { transform: scale(0.99); }
+
+/* A command button, as the desk's: 44 px, cut corners. A cut corner clips a
+   border and an outline alike, so its edge is one drawn frame that follows
+   the cut: 1 px of --edge at rest, and the keyboard's ring, 2 px, when the
+   focus is on it. */
+button.btn { position: relative; flex: none; min-height: 44px; padding: 8px 16px; border: 0; background: transparent; color: var(--fg); font: 600 13px var(--body); letter-spacing: 0.02em; cursor: pointer; --edge: var(--line-hi);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+button.btn::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--focus-edge, var(--edge));
+  --w: var(--focus-w, 1px); --ci: calc(8px - 0.586 * var(--w));
+  clip-path: polygon(evenodd, 0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px), 0 0,
+    var(--w) var(--w), calc(100% - var(--w) - var(--ci)) var(--w), calc(100% - var(--w)) calc(var(--w) + var(--ci)), calc(100% - var(--w)) calc(100% - var(--w)), calc(var(--w) + var(--ci)) calc(100% - var(--w)), var(--w) calc(100% - var(--w) - var(--ci)), var(--w) var(--w)); }
+button.btn:focus-visible { outline: none; --focus-edge: var(--accent); --focus-w: 2px; }
+button.btn:disabled { cursor: default; opacity: 0.5; }
+button.btn:not(:disabled):active { transform: scale(0.97); }
+
+/* a field: 44 px, an edge that shows on the page */
+input[type="search"] { flex: 1 1 300px; min-width: 0; max-width: 560px; height: 44px; padding: 0 10px; border: 1px solid var(--field-line); background: var(--panel); color: var(--fg); font: inherit; }
+
+/* "All of it": a chevron and its words in a 44 px target */
+summary { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin: -6px -6px; padding: 0 6px; list-style: none; cursor: pointer; font-size: 13px; color: var(--muted); transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+summary::-webkit-details-marker { display: none; }
+summary:active { transform: scale(0.99); }
+summary::before { content: ""; flex: none; width: 6px; height: 6px; margin: 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1); }
+details[open] > summary { margin-bottom: 0; }
+details[open] > summary::before { transform: rotate(45deg); }
+details > pre { margin-top: 0; color: var(--soft); font: 14px/1.5 var(--body); }
+
+/* ---- Files: the way here, then a folder's rows or a file ---- */
+#crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0 0 4px; }
+#crumbs .sep { color: var(--muted); }
+#crumbs .here { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+/* a row: the name, and what it is (a folder, or a file's size) in a column
+   at the right. The name's button is the whole row, the size lying over
+   its right end, so a press anywhere on the row opens it. */
+ul.files li { display: grid; grid-template-columns: minmax(0, 1fr) 88px; align-items: center; padding: 0; }
+ul.files button.link { grid-column: 1 / -1; grid-row: 1; display: flex; width: calc(100% + 12px); padding: 10px 110px 10px 6px; }
+ul.files .meta { grid-column: 2; grid-row: 1; justify-self: end; pointer-events: none; font-variant-numeric: tabular-nums; }
+.text { font: 13px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .text .line { display: flex; gap: 12px; }
 .text .no { color: var(--muted); min-width: 3em; text-align: right; user-select: none; flex: none; }
 img { max-width: 100%; }
+
+/* ---- Log: the runs in a list of their own that scrolls, then the lines ---- */
+/* (6 px of room at its sides: a scrolling list clips what reaches past it) */
+ul.list.short { max-height: 30vh; overflow: auto; margin: 0 -6px; padding: 0 6px; scroll-padding-bottom: 32px; }
+/* more runs below: the list fades out at its foot */
+ul.list.short.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+ul.runs li { padding: 0 0 10px; }
+ul.runs button.link { display: flex; width: calc(100% + 12px); padding: 10px 6px 0; font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-bottom: 8px; }
+.row h2 { margin: 0; }
+.row .btn { margin: -4px 0; }
+p.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
+/* what the check found, beside its button: its room is kept while it is
+   empty, so the button stays where it is when the words come */
+#verified { flex: 1 1 160px; min-width: 0; color: var(--soft); overflow-wrap: anywhere; }
+ul.lines li.bad > div:first-child { color: var(--bad); }
+
+/* ---- hover: only where a pointer hovers, so a touch leaves none stuck on ---- */
+@media (hover: hover) and (pointer: fine) {
+  a:hover, button.link:hover { color: var(--link-hi); }
+  summary:hover { color: var(--fg); }
+  button.btn:not(:disabled):hover { --edge: var(--muted); }
+  input[type="search"]:hover { border-color: var(--muted); }
+}
+
+/* ---- reduced motion: nothing moves. The last block of the file ---- */
+@media (prefers-reduced-motion: reduce) {
+  button.link, button.btn, summary, summary::before { transition: none; }
+}
