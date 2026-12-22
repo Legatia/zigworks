@@ -2688,6 +2688,8 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "filter((x) => !x.dataset.hold)]) r.dataset.sig = \"\";");
     try expectHas(js, "if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;");
     // a refused answer brings its box back on only while the item is the same
+    // an answer names the item it was given to, not its number alone
+    try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
     try expectHas(js, "if (!S.items.some((x) => sameItem(x, it))) {");
     // the rows that move as the side panel's content goes back to its place are held too
     try expectHas(js, "sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);");

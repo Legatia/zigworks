@@ -997,7 +997,7 @@ async function answer(box, it, key, text, pressed) {
   let why = UNREACHED;
   box.unsure = false;
   try {
-    d = await post("answer", { id: it.id, key, text });
+    d = await post("answer", { id: it.id, created: it.created, key, text });
   } catch (e) {
     if (e instanceof SignedOut) why = refusal(e, "Not answered. ");
     else if (e instanceof NoAnswer) box.unsure = true;
