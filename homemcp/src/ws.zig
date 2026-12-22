@@ -181,6 +181,7 @@ pub const Conn = struct {
             error.HttpHeadersOversize => error.NotWebSocket,
             else => if (c.raw.s.timed_out) error.Timeout else error.Closed,
         };
+        if (!@import("httpguard.zig").wholeHead(head_bytes)) return error.NotWebSocket;
         const head = std.http.Client.Response.Head.parse(head_bytes) catch return error.NotWebSocket;
         if (head.status != .switching_protocols) return error.NotWebSocket;
         var want_buf: [28]u8 = undefined;
@@ -298,4 +299,25 @@ test "a server that doesn't switch protocols is named" {
     var url_buf: [64]u8 = undefined;
     const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}", .{sim.port});
     try t.expectError(error.NotWebSocket, Conn.open(t.allocator, t.io, url, "/api/nothing-here", 5000));
+}
+
+test "a server whose head makes no sense is not a web socket, and ends nothing" {
+    var srv: http.Raw = undefined;
+    const answers = [_][]const u8{
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\n\n",
+        "HTTP/1.1 101 Switching Protocols\n\n",
+        "HTTP/1.1 101 OK\r\nX: aaa\r\x03\r\n0\r\n\r\n",
+        "\x00\r\n\r\n",
+    };
+    try srv.start(&answers);
+    defer srv.stop();
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}", .{srv.l.port});
+    for (answers) |answer| {
+        errdefer std.debug.print("answer: {s}\n", .{answer});
+        if (Conn.open(t.allocator, t.io, url, "/api/websocket", 5000)) |c| {
+            c.close();
+            return error.TakenForAWebSocket;
+        } else |_| {}
+    }
 }
