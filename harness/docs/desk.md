@@ -83,19 +83,26 @@ back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
 large one, 4 in a low window) with "Show all" (the focus on a link under
-the fold opens it too); so does an open item's text, which also scrolls in
-its place. Open items never fold. In the chat an open item's answers are
-never in sight without its title: a new item too tall for the chat is shown
-from its title on, and the title stays in view while the rest of the item
-scrolls beneath it.
+the fold opens it too, and the page moves no further than the link takes);
+so does an open item's text, which also scrolls in its place. Open items
+never fold. In the chat an open item's answers are never in sight without
+its title: a new item too tall for the chat is shown from its title on, and
+the title stays in view while the rest of the item scrolls beneath it.
+While a line of its text is under that title, "Show all" beside the title
+brings the text back, and the answers that allow something ("Allow once",
+"Always allow", "Approve") take no press; "Deny" and the like do. A text
+too tall to be in view with its answers is read from "Show all" down: they
+are on where its last line and they are in view. Under Needs you the whole
+item is always there.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how
 long; the app a live session is in and until when ("Safari until
-14:02"); how many items are open ("2 open items", "1 urgent item"), or
-"Nothing needs you."; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
-says why.
+14:02"; with the small avatar "Until 14:02"); how many items are open ("2
+open items", "1 urgent item"), or "Nothing needs you."; the next thing
+coming. When the chosen avatar can't be loaded or drawn, the stage says
+why.
 
 **The chat** is main or a topic, the same conversations as Telegram.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
@@ -124,9 +131,10 @@ Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it. An item
 that is answered elsewhere or runs out while its field holds your words, or
 while the focus is in it, stays until you dismiss it; with only the pointer
-(a mouse's or a pen's) on its answers, until that has left it. What comes
-after it is held for half a second, as every new item is. One without a
-title is titled by its kind. No item can be answered while harness isn't
+(a mouse's or a pen's) on its answers, until that has left it; and between
+two items you are on in one of these ways, until you are on neither. What
+comes after it is held for half a second, as every new item is. One without
+a title is titled by its kind. No item can be answered while harness isn't
 answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
