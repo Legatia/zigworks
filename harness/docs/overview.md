@@ -68,7 +68,7 @@ key is made).
 
 ## State
 
-0.5.0 is early software. In short: the desk and the terminal with a
+0.5.1 is early software. In short: the desk and the terminal with a
 model key of your own are the part that has had real use, one day of it.
 Telegram, WhatsApp, the editor, workers, voice, mail, the calendar and
 everything of the home butler have met only stand-ins of their
