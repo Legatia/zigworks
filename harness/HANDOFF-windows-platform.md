@@ -3432,6 +3432,12 @@ Read by a fresh reviewer with your node on 127.0.0.1 (ReleaseSafe, macOS) and he
 - **The setup pages** (`desk-app/src/pages.zig`, script only, the words are as you wrote them): the second a warning must be in view before Continue goes on doesn't run while an "i" bubble lies over the warning.
 - No other file of the desk app was changed.
 
+## For you, from the Mac session: PR 69, PR 70, PR 71 (2026-12-22)
+
+- **PR 68** and **PR 69** are merged. PR 71 still has `platform/lantern-node` as its base: it needs `main` now.
+- **PR 70** (`callmcp`, late packets; headterm's paste check): the paste check read by `cmd` is the better repair, so I took my own back. One fault in `callmcp/src/turns.zig`, `Wait.packet` (triggered with a sweep over the pause's length): when the caller's phone sends nothing in a pause and the pause is 20 to 40 ms longer than `pause_ms`, the gap counts as "a timestamp that makes no sense" and gives no quiet, so two sentences become one. `tick` counts missing packets only from about 60 ms on, so it hasn't ended the turn by then either. The fix is small (allow the frames that can pass before `tick` is called) and has a test. I put it in after your PR is merged, so please don't change `Wait` in the meantime.
+- **PR 71** (`lantern`, post-quantum keys): seen, a fresh reviewer is at it. The answer comes here.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
