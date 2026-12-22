@@ -41,7 +41,7 @@ void hdesk_test_float_js(const char *js);
 DEFINE_GUID(HD_CLSID_TaskbarList, 0x56fdf344, 0xfd6d, 0x11d0, 0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90);
 DEFINE_GUID(HD_IID_ITaskbarList3, 0xea1afb91, 0x9e28, 0x4b86, 0x90, 0xe9, 0x9e, 0x9f, 0x8a, 0x5e, 0xef, 0xaf);
 
-enum { WM_HD_CALL = WM_APP + 1, WM_HD_ALERT = WM_APP + 2 };
+enum { WM_HD_CALL = WM_APP + 1, WM_HD_ALERT = WM_APP + 2, WM_HD_FIT = WM_APP + 3 };
 enum { ID_START = 1001, ID_STOP, ID_AUTOSTART, ID_RELOAD, ID_QUIT, ID_PROVIDER };
 enum { MIN_W = 1024, MIN_H = 700, START_W = 1280, START_H = 820 };
 
@@ -176,6 +176,87 @@ static SIZE outer(int w, int h) {
     AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, TRUE, 0);
     SIZE s = { r.right - r.left, r.bottom - r.top };
     return s;
+}
+
+// ---- the room on the screen ----
+
+// The work area of `w`'s screen: all a window can use of it.
+static RECT work_area(HWND w) {
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTOPRIMARY), &mi);
+#ifdef HDESK_TEST_HOOKS
+    // "X Y W H": a small screen, pretended
+    wchar_t t[64];
+    long x, y, tw, th;
+    DWORD n = GetEnvironmentVariableW(L"HDESK_TEST_WORK", t, 64);
+    if (n > 0 && n < 64 && swscanf(t, L"%ld %ld %ld %ld", &x, &y, &tw, &th) == 4) SetRect(&mi.rcWork, x, y, x + tw, y + th);
+#endif
+    return mi.rcWork;
+}
+
+// The least size of the window: the pages' own, or what the screen has.
+static SIZE least(HWND w) {
+    SIZE s = outer(MIN_W, MIN_H);
+    RECT r = work_area(w);
+    if (s.cx > r.right - r.left) s.cx = r.right - r.left;
+    if (s.cy > r.bottom - r.top) s.cy = r.bottom - r.top;
+    return s;
+}
+
+// A window larger than its screen is made to fit, its foot and its title
+// both in reach; `inside`, one that only hangs over an edge is moved in too.
+// At the start and when the screen changes, never while it is being moved.
+static void keep_on_screen(BOOL inside) {
+    if (!hwnd || IsIconic(hwnd) || IsZoomed(hwnd)) return;
+    RECT r, room = work_area(hwnd);
+    if (IsRectEmpty(&room) || !GetWindowRect(hwnd, &r)) return;
+    int w = r.right - r.left, h = r.bottom - r.top, rw = room.right - room.left, rh = room.bottom - room.top;
+    if (!inside && w <= rw && h <= rh) return;
+    if (w > rw) w = rw;
+    if (h > rh) h = rh;
+    int x = r.left, y = r.top;
+    if (x > room.right - w) x = room.right - w;
+    if (x < room.left) x = room.left;
+    if (y > room.bottom - h) y = room.bottom - h;
+    if (y < room.top) y = room.top;
+    SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// ---- the ground: what shows where a page hasn't drawn yet ----
+
+static int theme; // hdesk_theme's: 0 the system's, 1 bright, 2 dark
+
+static BOOL bright(void) {
+    if (theme) return theme == 1;
+    // the setting that WebView2 gives the pages as prefers-color-scheme
+    DWORD light = 1, n = sizeof light;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &n);
+    return light != 0;
+}
+
+// The pages' own: --bg of the desk, --panel of the floating window.
+static COLORREF ground(BOOL floating) {
+    if (bright()) return floating ? RGB(247, 248, 252) : RGB(238, 240, 246);
+    return floating ? RGB(11, 11, 21) : RGB(7, 7, 13);
+}
+
+static LRESULT paint_ground(HWND w, HDC dc, BOOL floating) {
+    RECT r;
+    GetClientRect(w, &r);
+    SetDCBrushColor(dc, ground(floating));
+    FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+    return 1;
+}
+
+static void web_ground(ICoreWebView2Controller *c, BOOL floating) {
+    ICoreWebView2Controller2 *c2 = NULL;
+    if (!c || FAILED(ICoreWebView2Controller_QueryInterface(c, &IID_ICoreWebView2Controller2, (void **)&c2)) || !c2) return;
+    COLORREF g = ground(floating);
+    COREWEBVIEW2_COLOR colour = { 255, GetRValue(g), GetGValue(g), GetBValue(g) };
+    ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, colour);
+    ICoreWebView2Controller2_Release(c2);
 }
 
 // ---- the badge: the count in the title, a dot on the taskbar's icon ----
@@ -708,13 +789,7 @@ static HRESULT STDMETHODCALLTYPE on_controller(void *self, HRESULT result, ICore
         no_web_view(L"couldn't start here");
         return S_OK;
     }
-    // the desk's own black behind a page that hasn't drawn yet
-    ICoreWebView2Controller2 *c2 = NULL;
-    if (SUCCEEDED(ICoreWebView2Controller_QueryInterface(ctl, &IID_ICoreWebView2Controller2, (void **)&c2)) && c2) {
-        COREWEBVIEW2_COLOR black = { 255, 7, 7, 13 };
-        ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, black);
-        ICoreWebView2Controller2_Release(c2);
-    }
+    web_ground(ctl, FALSE);
     ICoreWebView2Settings *settings = NULL;
     if (SUCCEEDED(ICoreWebView2_get_Settings(web, &settings)) && settings) {
         ICoreWebView2Settings_put_IsWebMessageEnabled(settings, TRUE);
@@ -1063,12 +1138,7 @@ static HRESULT STDMETHODCALLTYPE on_float_controller(void *self, HRESULT result,
         float_release();
         return S_OK;
     }
-    ICoreWebView2Controller2 *c2 = NULL;
-    if (SUCCEEDED(ICoreWebView2Controller_QueryInterface(fctl, &IID_ICoreWebView2Controller2, (void **)&c2)) && c2) {
-        COREWEBVIEW2_COLOR bg = { 255, 11, 11, 21 };
-        ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, bg);
-        ICoreWebView2Controller2_Release(c2);
-    }
+    web_ground(fctl, TRUE);
     ICoreWebView2Settings *settings = NULL;
     if (SUCCEEDED(ICoreWebView2_get_Settings(fweb, &settings)) && settings) {
         ICoreWebView2Settings_put_IsWebMessageEnabled(settings, TRUE);
@@ -1116,6 +1186,8 @@ HANDLER(float_controller_done, ICoreWebView2CreateCoreWebView2ControllerComplete
 
 static LRESULT CALLBACK float_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_ERASEBKGND:
+        return paint_ground(w, (HDC)wp, TRUE);
     case WM_SIZE:
         if (fctl) {
             RECT r;
@@ -1173,7 +1245,6 @@ void hdesk_float_open(const char *url) {
         wc.lpfnWndProc = float_proc;
         wc.hInstance = inst;
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = CreateSolidBrush(RGB(11, 11, 21));
         wc.lpszClassName = float_cls;
         if (!RegisterClassExW(&wc)) return;
         registered = 1;
@@ -1233,8 +1304,31 @@ void hdesk_show_main(void) {
 
 // ---- the window ----
 
+// The window's appearance (desk.h): the ground here; the pages carry the
+// theme themselves.
+void hdesk_theme(int t) {
+    theme = t;
+    web_ground(ctl, FALSE);
+    web_ground(fctl, TRUE);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    static BOOL moving, was_minimized;
     switch (msg) {
+    case WM_ERASEBKGND:
+        return paint_ground(w, (HDC)wp, FALSE);
+    case WM_HD_FIT:
+        if (!moving) keep_on_screen(FALSE);
+        return 0;
+    // (posted: Windows moves windows itself while a screen changes)
+    case WM_DISPLAYCHANGE:
+        PostMessageW(w, WM_HD_FIT, 0, 0);
+        break;
+    case WM_SETTINGCHANGE:
+        if (wp == SPI_SETWORKAREA) PostMessageW(w, WM_HD_FIT, 0, 0);
+        // the system may have turned bright or dark
+        hdesk_theme(theme);
+        break;
     case WM_HD_CALL:
         ((void (*)(void *))wp)((void *)lp);
         return 0;
@@ -1261,18 +1355,25 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_SIZE:
         fit();
+        // back from the taskbar, perhaps on another screen than it left
+        if (was_minimized && wp == SIZE_RESTORED) PostMessageW(w, WM_HD_FIT, 0, 0);
+        was_minimized = wp == SIZE_MINIMIZED;
         return 0;
     case WM_MOVE:
         if (ctl) ICoreWebView2Controller_NotifyParentWindowPositionChanged(ctl);
         return 0;
+    case WM_ENTERSIZEMOVE:
+        moving = TRUE;
+        return 0;
     case WM_EXITSIZEMOVE:
+        moving = FALSE;
         save_frame();
         return 0;
     case WM_SETFOCUS:
         if (ctl) ICoreWebView2Controller_MoveFocus(ctl, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         return 0;
     case WM_GETMINMAXINFO: {
-        SIZE s = outer(MIN_W, MIN_H);
+        SIZE s = least(w);
         MINMAXINFO *m = (MINMAXINFO *)lp;
         m->ptMinTrackSize.x = s.cx;
         m->ptMinTrackSize.y = s.cy;
@@ -1281,6 +1382,7 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
         SetWindowPos(w, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        PostMessageW(w, WM_HD_FIT, 0, 0);
         return 0;
     }
     // Closing the window leaves the app running, with its badge: it goes to
@@ -1345,7 +1447,6 @@ int hdesk_run(const char *ua) {
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     wc.hIconSm = wc.hIcon;
-    wc.hbrBackground = CreateSolidBrush(RGB(7, 7, 13));
     wc.lpszClassName = cls;
     if (!RegisterClassExW(&wc)) return 1;
     build_menu();
@@ -1363,7 +1464,9 @@ int hdesk_run(const char *ua) {
     hwnd = CreateWindowExW(0, cls, L"Gweyn Harness", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, s.cx, s.cy, NULL, menu_bar, inst, NULL);
     if (!hwnd) return 1;
     RECT saved;
-    if (load_frame(&saved)) SetWindowPos(hwnd, NULL, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    BOOL kept = load_frame(&saved);
+    if (kept) SetWindowPos(hwnd, NULL, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    keep_on_screen(!kept);
     CoCreateInstance(&HD_CLSID_TaskbarList, NULL, CLSCTX_INPROC_SERVER, &HD_IID_ITaskbarList3, (void **)&taskbar);
     if (taskbar && FAILED(ITaskbarList3_HrInit(taskbar))) {
         ITaskbarList3_Release(taskbar);
@@ -1764,18 +1867,15 @@ void hdesk_set_window_frame(double x, double y, double w, double h) {
 }
 
 void hdesk_screen_frame(double *x, double *y, double *w, double *h) {
-    MONITORINFO mi;
-    memset(&mi, 0, sizeof mi);
-    mi.cbSize = sizeof mi;
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
-    *x = mi.rcWork.left;
-    *y = mi.rcWork.top;
-    *w = mi.rcWork.right - mi.rcWork.left;
-    *h = mi.rcWork.bottom - mi.rcWork.top;
+    RECT r = work_area(hwnd);
+    *x = r.left;
+    *y = r.top;
+    *w = r.right - r.left;
+    *h = r.bottom - r.top;
 }
 
 void hdesk_min_frame(double *w, double *h) {
-    SIZE s = outer(MIN_W, MIN_H);
+    SIZE s = least(hwnd);
     *w = s.cx;
     *h = s.cy;
 }
