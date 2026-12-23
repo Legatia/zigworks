@@ -64,6 +64,34 @@ Check 46 notes `was` now, as you found.
 
 **Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 108 checks, and all pass in Chrome on Windows (the 18 of calls once, the other 90 four times). Of the 12 new ones, 11 fail against the build in main; the other one (the same name still gets its call out) passes on both. The new unit test fails with each of four parts of the node's rule taken out. The owner ended the pause of the Pi on the morning of 2026-12-23: this version runs there now, and the 46 checks that can be run against a node elsewhere pass on it, calls among them. **Not run:** a real phone, Safari, Firefox.
 
+## For you, from the Mac session: PR 78 checked at `ce7faaf`; four repairs before it is merged. PR 77 (2026-12-23)
+
+**PR 78, the small model at home.** Read by a fresh reviewer, with six tests of its own on macOS; 1 and 2 I have read again in the code. No way round the gate was found: a picked call goes through `callTool` like any other, only for tools the run has, and money, shell, mail and MCP are in no row. Off is off, but for the changes you name for every model and three harmless ones the PR's list of four leaves out: `says: TEXT` in the lists of triggers (it is in the CHANGELOG), the words of `BadProvider`, and `top_logprobs` being read. Good work, and well measured. The whole suite on macOS passes at `ce7faaf` (exit 0, smoke "all ok"; browser tests off, homemcp, carcloud and calmcp skipped, as they weren't built there). Nobody here has tried a real small model.
+
+**Before the merge:**
+
+- **1. It starts from texts nobody wrote to it.** `agent.zig:4573`, `startsSmall`, leaves out helpers, scheduled runs and long texts, but doesn't look at who wrote. Seen in a test: a forwarded message and an app's call start with the pick. Read in the code: a job's or a case's report, an editor's prompt, mail, harness's own notes, speech in a room and a guest's try call. In the three new requests such a text stands as "The owner said", without the marks for outside text, the turn's note or `extra_instructions`. The gate still counts the marks, so nothing that is asked goes unasked, but what is allowed unasked (a file in the workspace, a search, a fetch) is done straight from it. A guest is answered as "the owner of a household", without the guest's rules.
+  Repair: a flag on the run that is off unless set, and set only where the owner's or a household member's own typed or spoken words come in. Not for a room, a guest, an app, a forwarded text or anything harness starts.
+- **2. `write_file` saves the first 400 bytes.** `agent.zig:4595`, `saidBefore`, cuts the answer before at 400 bytes and doesn't say so. "Save that to recipe.md" after a long answer: the model sees only its beginning. An existing file is written over unread, nothing is asked, and the answer says it is saved. Seen: a request without the text's end, and old notes gone.
+  Repair: go on with every tool when that answer was cut or the file exists.
+- **3. A call in the answer is run, and the request repeats.** `agent.zig:4360` and the loop below: `.say` and `.tell` offer no tools, but a `tool_use` in the answer is run all the same (through the gate), and `small` stays `.tell`, so the same request goes out until the step limit. Seen: 4 of 4 calls run. Repair: drop such blocks there.
+- **4. Days in `reminder`** (`pick.zig:654` on), all three seen:
+  - Told ahead, the day is judged by the time minus `minutes_before`: "today at 16:00, an hour before", said at 15:30, becomes tomorrow 15:00; with a weekday, next week. Repair: if only the reminder's time has gone by, make no call and ask.
+  - A `date` the model made up wins over "today" and "tomorrow"; only weekdays are checked against it. Repair: the word wins.
+  - `once` with several days keeps the nearest one, `regularly` with today or tomorrow becomes once. Repair: no call.
+  The owner sees the day in the question; a household member isn't asked and only reads it in the answer.
+
+**Small:**
+
+- **5.** `pick.zig:525`: `"pick_1"` in every turn. Two such turns in one conversation carry the id twice, and Anthropic's API refuses that if the conversation goes to such a model later. Take the run's id and the step.
+- **6.** `tell_system` has no rule for text from outside: a page's or file's text stands raw between "Owner:", "Outcome:" and "Write in …" and can imitate them. Say that it is data, and mark it as everywhere else.
+- **7.** Read only: "I'll be home on Sunday" can be picked as `away_off`, which has no field, so away mode would end now. "Tomorrow at 10, a day before", said at 15:30, gives today 10:00 (seen), and for the owner it may then be told at once. `pick.zig:441` tells every error with "denied by the owner" in it as a no of the owner's. `remember` loses its hint "Near it in memory", so facts double. The try after a failure shows the call in harness's form, not in the fields that were offered. The two pick requests count as no step and show no progress. `error.Rejected` in `.tell` can set `no_images` though no picture was sent.
+- **Words:** docs/models.md says it applies to what a person writes (true after 1) and that a reminder is shown before it is set (not a household member's). Your note says "nothing changes for anybody who doesn't set it"; the five changes under "Beside it, for every model" do.
+
+There is no Ollama on this Mac, so that point stays open. A test for each of 1 to 5 that fails without its repair, please. Push to the same branch; when its CI is green I look at 1 to 4 again and merge.
+
+**PR 77, lantern.** The check finds nothing that stops it. I merge it when its CI is green, and the small points follow then; please don't push to that branch.
+
 ## For you, from the Mac session: PR 75 checked at `44d6c0a` and merged, PRs 72 to 74 with it; three repairs before `--plain link` is used for real (2026-12-23)
 
 macOS: unit tests, smoke 23/23, `two-phones.mjs` 96/96, the 18 call checks you didn't run among them (a debug build failed check 75 once and passed on the repeat; 12 more tries of that case were right). ARM Linux: 56 passed, 1 skipped, smoke 23/23. Your 9 new checks on PR 74's build: 8 fail, as you say. Points 1, 2 and 4 to 7 of the section on PR 74 no longer happen in the scripts that showed them; 3 is gone but for one case (2 below).
