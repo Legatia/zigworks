@@ -201,7 +201,8 @@ open item; see docs/desk-app.md.
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the
   page they stand there again, not saved. A change harness refused
-  is said at its setting, or under the chat when Settings is closed. A
+  is said at its setting, or under the chat when Settings is closed; a
+  sentence too long for the room there is cut, with "Show all". A
   personality's portrait is a change of its own: refused, that is said
   under Portrait, and the personality stays chosen.
 - **Voice:** reading replies aloud, and whether the microphone is on.

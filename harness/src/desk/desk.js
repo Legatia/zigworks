@@ -3323,6 +3323,7 @@ function tell(id, text, bad) {
   clearTimeout(saidTimers.get(id));
   const p = $(id);
   p.classList.remove("whole", "todo", "cut");
+  p.removeAttribute("aria-live"); // (see cut)
   note(id, text, bad);
   p.classList.toggle("ok", !!text && !bad);
   place(p);
@@ -3428,18 +3429,53 @@ function place(p) {
 /**
  * A refusal longer than the room under its setting is cut there, with
  * "Show all": the owner's press may move what is under the line; the
- * line's coming never does.
+ * line's coming never does. Called again (`again`) when that room may be
+ * another one: the button is there while something is cut and only then.
+ * Its coming and going is not read out, and a line the owner opened stays
+ * open.
  */
-function cut(p) {
-  if (!p.parentElement.classList.contains("setting") || p.scrollHeight <= p.clientHeight + 1) return;
-  const more = el("button", "link more", "Show all");
+function cut(p, again) {
+  if (!p.parentElement.classList.contains("setting") || p.classList.contains("whole")) return;
+  let more = p.querySelector(".more");
+  p.classList.remove("cut");
+  const fits = p.scrollHeight <= p.clientHeight + 1;
+  if (!fits) p.classList.add("cut");
+  if (fits === !more) return;
+  if (again) p.setAttribute("aria-live", "off");
+  if (fits) {
+    const had = more === document.activeElement;
+    more.remove();
+    // (the keyboard stays at the setting)
+    const field = p.parentElement.querySelector("input:checked, input:not([type=radio]), select, textarea");
+    if (had && keyed && field) field.focus({ preventScroll: true });
+    return;
+  }
+  more = el("button", "link more", "Show all");
   more.type = "button";
   more.addEventListener("click", () => {
-    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
     p.style.minHeight = "";
+    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
+    cut(p, true);
   });
-  p.classList.add("cut");
   p.append(more);
+}
+
+/** The refusals in the pane that shows, cut to the room they have now. */
+function cutAgain() {
+  for (const p of $("settings").querySelectorAll(".pane:not([hidden]) .setting > .bad:not([hidden])")) cut(p, true);
+}
+
+/** Settings, or the pane in it, has another size: the refusals in it have another room, and so has an open bubble. */
+function roomAgain() {
+  if (!$("settings").open) return;
+  cutAgain();
+  bubbleAgain();
+}
+// (a line that keeps its height has it for one width only)
+addEventListener("resize", () => { $("sysNoKey").style.minHeight = ""; roomAgain(); });
+if (globalThis.ResizeObserver) {
+  const room = new ResizeObserver(roomAgain);
+  for (const e of [$("settings"), ...$("settings").querySelectorAll(".pane")]) room.observe(e);
 }
 
 // Saves at one setting may overlap: only the latest one's answer says
@@ -4009,7 +4045,7 @@ function showTab(tab, focus) {
   }
   // (a field's width is known only once its pane shows: a value cut there gets its tooltip now, a line cut there its "Show all")
   for (const f of $(tab.getAttribute("aria-controls")).querySelectorAll('input[type="text"]')) cutTitle(f);
-  for (const line of $(tab.getAttribute("aria-controls")).querySelectorAll(".setting > .bad:not([hidden]):not(.cut)")) cut(line);
+  cutAgain();
   // a pane opens at its top
   $("settingsBody").scrollTop = 0;
   if (scroller() === $("settings")) $("settings").scrollTop = Math.min($("settings").scrollTop, $("settings").querySelector(".dlg-head").offsetHeight + 24);
@@ -5220,7 +5256,13 @@ function closeBubble(back) {
   const b = bubbleOf;
   if (!b) return;
   bubbleOf = null;
-  const bubble = $(b.getAttribute("aria-controls"));
+  unplace($(b.getAttribute("aria-controls")));
+  b.setAttribute("aria-expanded", "false");
+  if (back) b.focus();
+}
+
+/** Out of view, with nothing left of the place it had. */
+function unplace(bubble) {
   bubble.hidden = true;
   bubble.classList.remove("pop", "more");
   bubble.style.marginTop = "";
@@ -5230,8 +5272,6 @@ function closeBubble(back) {
   bubble.removeAttribute("tabindex");
   bubble.removeAttribute("aria-label");
   bubble.onscroll = null;
-  b.setAttribute("aria-expanded", "false");
-  if (back) b.focus();
 }
 
 /**
@@ -5247,6 +5287,15 @@ function closeBubble(back) {
  */
 function openBubble(b, grow) {
   closeBubble();
+  placeBubble(b);
+  $(b.getAttribute("aria-controls")).classList.toggle("pop", grow);
+}
+
+const roomNow = () => [window.innerWidth, window.innerHeight, $("settings").offsetWidth, $("settings").offsetHeight].join();
+let bubbleRoom = ""; // the window's and the dialog's size the open bubble was placed in
+
+function placeBubble(b) {
+  bubbleRoom = roomNow();
   const dlg = scroller();
   // (its "i" is in view: a press or the focus has brought it there; anything else that opens it does so first)
   b.scrollIntoView({ block: "nearest" });
@@ -5290,7 +5339,32 @@ function openBubble(b, grow) {
   box = bubble.getBoundingClientRect();
   const from = b.getBoundingClientRect();
   bubble.style.transformOrigin = Math.round(from.left + from.width / 2 - box.left) + "px " + (above ? "100%" : "0");
-  bubble.classList.toggle("pop", grow);
+}
+
+/**
+ * The window or the dialog has another size: the open bubble is placed in
+ * it as one that opens there would be, at the line it was read to and with
+ * the focus it had. When its "i" is no longer in view it is shut.
+ */
+function bubbleAgain() {
+  const b = bubbleOf;
+  if (!b || !$("settings").contains(b) || bubbleRoom === roomNow()) return;
+  const bubble = $(b.getAttribute("aria-controls"));
+  const read = bubble.contains(document.activeElement);
+  if (outOfView(b)) {
+    closeBubble();
+    if (read) b.focus({ preventScroll: true });
+    return;
+  }
+  const at = bubble.scrollTop;
+  unplace(bubble);
+  placeBubble(b);
+  if (bubble.onscroll) {
+    bubble.scrollTop = at;
+    bubble.onscroll();
+  }
+  // (one that shows whole takes no focus)
+  if (read) (bubble.onscroll ? bubble : b).focus({ preventScroll: true });
 }
 
 /** The bubble of the "i" `b` is `height` high and scrolls in itself: its foot fades while more is below, and the keyboard can reach it. */
@@ -5374,12 +5448,15 @@ $("settingsBody").addEventListener("focusin", (e) => {
 // a bubble whose "i" has been scrolled out of the pane's view is shut: Escape then has nothing unseen to shut first
 for (const s of [$("settings"), $("settingsBody")]) {
   s.addEventListener("scroll", () => {
-    if (!bubbleOf || !$("settings").contains(bubbleOf)) return;
-    const view = scroller().getBoundingClientRect();
-    const at = bubbleOf.getBoundingClientRect();
-    const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
-    if (at.bottom - 9 < top || at.top + 9 > view.bottom) closeBubble();
+    if (bubbleOf && $("settings").contains(bubbleOf) && outOfView(bubbleOf)) closeBubble();
   }, { passive: true });
+}
+/** Whether the "i" `b` of a pane has left the pane's view. */
+function outOfView(b) {
+  const view = scroller().getBoundingClientRect();
+  const at = b.getBoundingClientRect();
+  const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
+  return at.bottom - 9 < top || at.top + 9 > view.bottom;
 }
 
 /**
@@ -5472,7 +5549,7 @@ function openSettings() {
     $("settings").scrollTop = 0;
     for (const f of $("settings").querySelectorAll('.pane:not([hidden]) input[type="text"]')) cutTitle(f);
     // (refused after it was closed)
-    for (const line of $("settings").querySelectorAll(".pane:not([hidden]) .setting > .bad:not([hidden]):not(.cut)")) cut(line);
+    cutAgain();
   }
   if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
   if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges();

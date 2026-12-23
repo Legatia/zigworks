@@ -3376,6 +3376,10 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
+    // a refusal's "Show all", and an open bubble, follow the size of the window, the dialog and its pane
+    try expectHas(js, "if (fits === !more) return;");
+    try expectHas(js, "for (const e of [$(\"settings\"), ...$(\"settings\").querySelectorAll(\".pane\")]) room.observe(e);");
+    try expectHas(js, "if (!b || !$(\"settings\").contains(b) || bubbleRoom === roomNow()) return;");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
