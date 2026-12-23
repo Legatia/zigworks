@@ -273,6 +273,15 @@ try {
     await ola.click("#joinMovedLink");
     check("and there one is still who one was, unasked", await ola.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Ola"`));
   }
+  // the secret changed by one tab while the other's call for help is on its way
+  await tab.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { if (String(u).endsWith("/state")) { window.fetch = f; await new Promise((ok) => { window.go = ok; }); } return f(u, o); }; })()`);
+  await tab.click("#needHelp"); await tab.until(`window.go`);
+  await same.eval(`(async () => { const t = "ab".repeat(16); await call("renew", { token: t }); S.token = t; keep.set("token", t); })()`);
+  await tab.eval(`window.go()`);
+  check("a call for help isn't lost when another tab changes the secret", (await anna.until(`[...S.people.values()].find((p) => p.name === "Ola").state === "help"`)) && (await tab.until(`!$("stateError").textContent`)));
+  await sleep(500);
+  check("and both tabs are still who they were", (await tab.eval(`S.running && S.token === "ab".repeat(16) && $("join").hidden && S.people.get(S.me).name === "Ola"`)) && (await same.eval(`S.running && $("join").hidden`)));
+
   // a node whose disk is full
   const jan = await phone(page);
   await jan.join("Jan");
@@ -304,10 +313,13 @@ try {
   await anna.say("Marek only, waiting");
   rmSync(join(dir, "state", "kept.jsonl"));
   await start();
+  await marek.eval(`(S.heard = true, tapped = "ok", stating = true)`);
   await marek.until(`!$("join").hidden`, 15000);
+  await marek.eval(`stating = false`);
   const eve = await phone(page), zoe = await phone(page);
   await eve.join("Eve"); await zoe.join("Zoe"); await marek.join("Marek"); // Zoe has the number Marek had
   check("the node set up anew, one joins again", await anna.join("Anna"));
+  check("and what was between a phone and the old node isn't carried over", await marek.eval(`!$("heard").textContent && !tapped && S.people.get(S.me).state === "none"`));
   await sleep(1500);
   const read = (p) => p.eval(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`);
   check("a text waiting for one goes to nobody there unasked", (await zoe.eval(`S.me`)) === 2 && !(await read(eve)) && !(await read(zoe)) && !(await read(marek)));

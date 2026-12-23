@@ -97,13 +97,21 @@ function begin() {
   sendState();
 }
 
+// The node doesn't know `token`: whether there is another secret to go on
+// with, for another tab may have changed it.
+function another(token) {
+  if (S.token === token) S.token = keep.get("token") || token;
+  return !!S.token && S.token !== token;
+}
+
 function leave() {
   S.running = false;
-  // another tab may have changed this phone's secret
-  const kept = keep.get("token");
-  if (kept && kept !== S.token) { S.token = kept; return begin(); }
   // the node doesn't know this phone (it was set up anew): the name again
   S.token = ""; keep.set("token", null);
+  // (a call for help still goes out, under the name given next: the page says
+  // that it waits. What else was for the node before isn't)
+  S.heard = false;
+  if (tapped === "ok") { tapped = ""; $("stateError").textContent = ""; }
   $("name").value = keep.get("name") || "";
   words();
   show("join");
@@ -144,14 +152,19 @@ async function change(old) {
 
 async function news() {
   while (S.running) {
+    const token = S.token;
     try {
       // (something quick first: a question for news may be out for 25 s)
       if (S.lost) { await call("about"); setLost(false); }
-      const d = await call(`news?after=${S.seq}&epoch=${S.epoch}&calls=${canCall() ? 1 : 0}`, null, 40000);
+      const d = await call(`news?after=${S.seq}&epoch=${S.epoch}&calls=${canCall() ? 1 : 0}`, null, 40000, token);
       setLost(false);
       if (d) take(d);
     } catch (err) {
-      if (err instanceof Refused && err.status === 401) return leave();
+      if (err instanceof Refused && err.status === 401) {
+        if (!another(token)) return leave();
+        S.seq = 0; S.epoch = 0; // (all of it again: it may be another name)
+        continue;
+      }
       setLost(true);
       await new Promise((ok) => setTimeout(ok, 1500));
     }
@@ -219,13 +232,14 @@ async function sendWaiting() {
     for (;;) {
       const m = S.out.find((x) => !x.bad && x.node === S.node);
       if (!m) break;
+      const token = S.token;
       try {
-        await call("say", { to: m.to, text: m.text, n: m.n });
+        await call("say", { to: m.to, text: m.text, n: m.n }, 10000, token);
         S.out.splice(S.out.indexOf(m), 1);
       } catch (err) {
         if (!(err instanceof Refused)) { setLost(true); break; }
         if (err.status === 429) { await new Promise((ok) => setTimeout(ok, 3000)); continue; }
-        if (err.status === 401) break;
+        if (err.status === 401) { if (another(token)) continue; break; }
         m.bad = true;
       }
       keep.set("out", JSON.stringify(S.out));
@@ -243,15 +257,18 @@ async function sendState() {
   if (stating || !S.token) return;
   stating = true;
   while (tapped) {
-    const now = tapped;
+    const now = tapped, token = S.token;
     try {
-      await call("state", { state: now });
+      await call("state", { state: now }, 10000, token);
       if (tapped === now) tapped = "";
       $("stateError").textContent = "";
     } catch (err) {
       $("stateError").textContent = W(tapped === "help" ? "help_waits" : "ok_waits");
       if (!(err instanceof Refused)) setLost(true);
-      else if (err.status === 401) break; // (it goes out once there is a name again)
+      else if (err.status === 401) {
+        if (another(token)) continue;
+        break; // (it goes out once there is a name again)
+      }
       await pause(1500);
     }
   }

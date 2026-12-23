@@ -120,6 +120,8 @@ page stays open still shows those it had. Someone who called for help and is
 gone makes room only when nobody else can and more than half of the room is
 such calls. Then the one who called last goes first, at the address with the
 most such calls: so a call is lost only by those who called after others had.
+After a restart the node doesn't know which address a call came from, so in a
+full room two calls made since from one address go before those it kept.
 From one address: 8 names, 24 connections at a time, 40 posts at once and then
 4 a second (a call for help goes out all the same), 128 steps of calls in 45 s,
 60 https connections at once and then 4 a second.
@@ -137,7 +139,7 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 60 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 63 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-23.

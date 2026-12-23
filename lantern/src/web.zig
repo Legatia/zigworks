@@ -328,8 +328,8 @@ const Call = struct {
         } else if (eql(what, "state")) {
             if (s.store) |st| st.hold();
             defer if (s.store) |st| st.release();
-            if (s.node.setState(id, v.state, now)) {
-                if (s.store) |st| st.help(c.a, id, v.state == .help, now) catch {};
+            if (s.node.setState(id, v.state, now)) |changed| {
+                if (changed) if (s.store) |st| st.help(c.a, id, v.state == .help, now) catch {};
             } else |e| refused = e;
         } else if (eql(what, "ask")) {
             s.node.askAll(id, now) catch |e| {
