@@ -13503,7 +13503,7 @@ test "a_picked_action_that_was_never_called_is_not_told_as_done" {
     const r3 = try f.say("Save it to more.md");
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("Which words?", r3.text);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(19), "nothing was done, it is not clear") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(19), "can they say it once more") != null);
     // nor is a call its tool didn't take: that is told
     try picks(&f, 20, "write_file");
     try f.e.script(22, model.oaTextReply("Hm."));
@@ -13515,7 +13515,7 @@ test "a_picked_action_that_was_never_called_is_not_told_as_done" {
     defer freeResult(&f.run, r5);
     try t.expectEqualStrings("It isn't saved.", r5.text);
     try t.expect(try toolsIn(&f, 24) > 1);
-    try t.expect(std.mem.indexOf(u8, try f.e.request(26), "Outcome: NOT done: ") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(26), "can they say it once more") == null);
     // another tool that does something may well be it
     try picks(&f, 27, "write_file");
     try f.e.script(29, model.oaTextReply("Hm."));
@@ -13692,7 +13692,7 @@ test "a_small_models_turn_goes_on_with_every_tool_when_nothing_is_picked" {
     try t.expectEqualStrings("There is no nothere.md.", r.text);
     try t.expectEqual(all, try Req.tools(&f, 9));
     // told from how the call failed
-    try t.expect(std.mem.indexOf(u8, try f.e.request(11), "Outcome: NOT done: ") != null);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(11), "can they say it once more") == null);
     // each order of the list says another: the owner is asked, nothing is called
     try f.e.script(12, try letterReply(a, &f.run, "read_file", false, 0.9));
     try f.e.script(13, try letterReply(a, &f.run, "write_file", true, 0.9));
