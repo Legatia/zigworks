@@ -672,7 +672,10 @@ pub const Staged = struct {
     was: ?u32,
     ini: []const u8,
     manifest: Manifest,
-    /// The app as it is now; null: new, or its folder doesn't read.
+    /// The app's folder isn't what was approved as `was`: what it is
+    /// compared with below is the folder as it is now.
+    changed: bool = false,
+    /// The app as it was approved; null: new, or its folder is changed.
     old: ?Manifest,
     files: []const FileChange,
     digest: [64]u8,
@@ -692,12 +695,17 @@ pub fn stage(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []co
     Io.Dir.cwd().deleteTree(io, pending) catch {};
     errdefer Io.Dir.cwd().deleteTree(io, pending) catch {};
     try copyApp(io, a, from, name, pending);
-    const before = try readApproved(io, a, state_dir, name);
+    const before: ?Approved, const now: ?Folder = both: {
+        swap.lockSharedUncancelable(io);
+        defer swap.unlockShared(io);
+        const ap = (try readApproved(io, a, state_dir, name)) orelse break :both .{ null, null };
+        break :both .{ ap, checkFolder(io, a, try std.fs.path.join(a, &.{ apps_dir, name }), name) catch null };
+    };
+    const changed = if (before) |b| now == null or !std.mem.eql(u8, &now.?.digest, &b.digest) else false;
     const version: u32 = if (before) |b| b.version + 1 else 1;
     try setKey(io, a, pending, "version", try std.fmt.allocPrint(a, "{d}", .{version}));
     const f = try checkFolder(io, a, pending, name);
     const ini = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ pending, "app.ini" }), a, .limited(64 << 10));
-    const now: ?Folder = checkFolder(io, a, try std.fs.path.join(a, &.{ apps_dir, name }), name) catch null;
     var files: std.ArrayList(FileChange) = .empty;
     var inline_in: std.ArrayList([]const u8) = .empty;
     for (f.files) |file| {
@@ -724,7 +732,8 @@ pub fn stage(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []co
         .was = if (before) |b| b.version else null,
         .ini = ini,
         .manifest = f.manifest,
-        .old = if (now) |o| o.manifest else null,
+        .changed = changed,
+        .old = if (now != null and !changed) now.?.manifest else null,
         .files = files.items,
         .digest = f.digest,
         .inline_in = inline_in.items,
@@ -767,10 +776,13 @@ fn sizeText(a: std.mem.Allocator, n: u64) ![]const u8 {
 /// What the owner is asked: the version, app.ini in full, what widens,
 /// each file's size, SHA-256 and whether it is new, changed, the same or
 /// removed (files that changed first; past `budget` bytes the rest are
-/// counted, and are on the review page), and where the review page is.
+/// counted, and are on the review page), and where the review page is. An
+/// app changed outside harness is said to be, and all the save may read and
+/// do is listed: the folder's own app.ini is no measure of what widens.
 pub fn describe(a: std.mem.Allocator, s: Staged, asked_by: []const u8, budget: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (s.was) |w| try out.print(a, "{s} v{d} (was v{d}), asked by {s}\n", .{ s.name, s.version, w, asked_by }) else try out.print(a, "{s} v{d} (a new app), asked by {s}\n", .{ s.name, s.version, asked_by });
+    if (s.changed) try out.print(a, "The app's files changed outside harness since version {d} was approved. \"same\" means as they are now.\n", .{s.was.?});
     const old: Manifest = s.old orelse .{};
     const m = s.manifest;
     const was_reads = try readsText(a, old);
@@ -1345,6 +1357,52 @@ test "a_long_file_list_is_cut_to_the_question" {
     try t.expect(changed < std.mem.indexOf(u8, text, "img/picture-0.png").?);
     try t.expect(std.mem.indexOf(u8, text, " more files, on the review page\n") != null);
     try t.expect(std.mem.endsWith(u8, text, "{app-review:00000000000000a1}"));
+}
+
+test "a_save_over_an_app_changed_outside_says_what_same_means" {
+    const line = "\nThe app's files changed outside harness since version 2 was approved. \"same\" means as they are now.\n";
+    // a file changed, one added, the manifest asking for more, the app's page gone
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "index.html", "changed" },
+        .{ "new.js", "changed()" },
+        .{ "app.ini", "[app]\nname = notes\nversion = 2\nreads = memory\n" },
+        .{ "index.html", null },
+    };
+    for (cases) |c| {
+        var f: Tree = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.a;
+        _ = try saveNotes(&f, "one");
+        _ = try saveNotes(&f, "two");
+        // the draft asks for what the changed app.ini says already
+        var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
+        defer ws.close(t.io);
+        try writeApp(ws, "notes", "[app]\nname = notes\nreads = memory\n", &.{.{ "index.html", "changed" }});
+        const from: Source = .{ .dir = try f.draftDir("notes") };
+        const before = try describe(a, try stage(t.io, a, f.apps_dir, f.state_dir, "notes", from, "00000000000000c1"), "main", 9000);
+        try t.expect(std.mem.indexOf(u8, before, "outside") == null);
+        try t.expect(std.mem.indexOf(u8, before, "Reads change: memory (was nothing).") != null);
+        const p = try std.fs.path.join(a, &.{ "apps/notes", c[0] });
+        if (c[1]) |text| try f.tmp.dir.writeFile(t.io, .{ .sub_path = p, .data = text }) else try f.tmp.dir.deleteFile(t.io, p);
+        const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", from, "00000000000000c2");
+        // with no room for the list, too
+        for ([_]usize{ 9000, 0 }) |budget| {
+            const text = try describe(a, s, "main", budget);
+            const at = std.mem.indexOf(u8, text, line) orelse {
+                std.debug.print("{s} gives no line:\n{s}\n", .{ c[0], text });
+                return error.TestUnexpectedResult;
+            };
+            try t.expect(at < std.mem.indexOf(u8, text, "Files (size, SHA-256):").?);
+            // what it may read isn't measured against the changed app.ini
+            try t.expect(std.mem.indexOf(u8, text, "It reads: memory. Files: nothing. It may ask harness to: nothing.") != null);
+        }
+        // a folder nobody approved is no measure at all: the app is new
+        try f.tmp.dir.deleteFile(t.io, "state/notes/approved");
+        const text = try describe(a, try stage(t.io, a, f.apps_dir, f.state_dir, "notes", from, "00000000000000c3"), "main", 9000);
+        for ([_][]const u8{ "notes v1 (a new app)", "It reads: memory.", "  new\n" }) |want| try t.expect(std.mem.indexOf(u8, text, want) != null);
+        for ([_][]const u8{ "  same\n", "  changed\n", "  removed\n", "outside" }) |bad| try t.expect(std.mem.indexOf(u8, text, bad) == null);
+    }
 }
 
 test "an_install_cut_by_a_crash_ends_at_the_next_start" {

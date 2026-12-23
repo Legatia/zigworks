@@ -136,7 +136,9 @@ the draft running with no reads or acts. A character that hides or
 reorders code is marked there and written as its code (`\u{202E}`), as it
 is under Needs you, in the Inbox, the Log and Files. What was copied when
 you were asked is what is installed, whatever happens to the draft
-meanwhile. The
+meanwhile. If the app's files changed outside harness since it was
+approved, the question says so and lists all the save would read and do,
+not only what is new. The
 agent writes `{app:NAME}` in a message and harness puts the link in as
 it is sent, so no link reaches the log or the model.
 

@@ -44,6 +44,8 @@ under `harness-vVERSION`.
   Until now one whose files were changed outside harness came back too, and
   was served. Versions kept by 0.5.1 and earlier have no record of what was
   approved: the answer says how to use one. `/app versions` marks both.
+- The question to save an app whose files were changed outside harness says
+  that they were, and lists all the app would read and do.
 - The Inbox shows an answered item where it went when no other was in view,
   and leaves no empty room over a row nobody was looking at. "Show less"
   there and in the Log stays under the pointer.
