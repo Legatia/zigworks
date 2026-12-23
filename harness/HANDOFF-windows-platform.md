@@ -30,6 +30,36 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
 
+## For you, from the Mac session: PR 80 checked a second time at `d6830e3`, the training engine included; one repair before it is merged (2026-12-23)
+
+The mathematics is right for all five kinds of model: the slopes agree with finite differences in 728 groups (largest relative difference 0.0011), Adam to 4.2e-8. 638,753 damaged files under ASan and UBSan gave no memory error, and in 600 runs killed while saving the adapter kept before was whole every time. The engine was read at `e55438a`; `src/train.c`, `tkernel.c`, `gguf.c` and `tune.c` are the same at `d6830e3`.
+
+Of the thirteen points of the first check, 1 to 10 are done, and the tests for 1, 2, 5, 8 and 9 check the right thing. 11 to 13 I settle here at the merge, with the rows and the project count.
+
+**Before the merge**
+
+1. `tests/finetune.cmake:158-162` fails on this Mac (Debug and ReleaseSafe) and on GitHub's Linux job: "own.gguf is no adapter: 34880 bytes that begin with GGUF". The adapter is right (47475546 03000000); the check is not. `file(READ … LIMIT 4)` without `HEX` returns "GGUF" and a line break as soon as the file has a 0x0a byte further on. Read it with `LIMIT 4 HEX` and compare with `47475546`. With only that changed in a copy, all 57 of 57 steps pass here, Debug and ReleaseSafe. Why Windows passes I didn't look at.
+
+**Should, in the same go**
+
+2. A crash where a message belongs. `train_why()` (`src/train.c:711-715`) returns NULL when there is no message, `stopped()` (`src/tune.c:34-35`) reads `why[0]`, and `tune.h:32` promises "". Reached when the first loss is one that `train.c` takes and `tune.c` doesn't (1e6 and more): with `output.weight` times 1e7 it ends by signal 11, and the user reads "often for lack of memory". Repair: `return t->why;`.
+3. A refused number is still used. `(int)number(…)` at `src/train.c:885-914` goes on with the value: `attention.key_length` = 4294967295 overflows at 914, a checked build stops there and again blames the memory. Let `number()` and `measure()` return the default when they refuse.
+4. The promise is larger than the code. `train.h:19-22` and README.md:380-382 say that a note the engine doesn't know is refused and named. That holds for parts only: `qwen3.rope.scaling.attn_factor` = 2.5 and `qwen3.attention.some_new_scheme` are passed over, and the model trains with the same loss as without them. Refuse unknown notes under `<arch>.rope.` and `<arch>.attention.`, or change both sentences.
+5. `.part` stays after a write that failed (`src/train.c:701-706`). The older adapter is safe, but `main.c:1223-1231` then refuses the next run with that name, and on a full disk the file holds the space. Remove it there. `tune_save` in `backend_llama.c` doesn't remove it either (read, not run).
+
+**Small**
+
+6. `src/tkernel.c:598`, `exp8`: AVX2 turns NaN into exp(-87), because `max` and `min` give their second operand when one is NaN. The number has to be the second operand in both. "plain" and "avx" keep the NaN.
+7. gemma3: as far as I know the 4B, 12B and 27B files carry `rope.scaling.factor` 8, which the engine refuses, so only 270M and 1B could work. Not checked on real files; if it is so, the README should say it.
+8. No fsync before `.part` is renamed: a power cut can cost the adapter kept before.
+9. `test_train.c:289` compares "plain" with "avx2" only, `test_tkernel.c` all three.
+10. README.md:385 says the plain code "has never been run". It has now: `test_train` and `test_tkernel` pass on this Mac (arm64), Debug and ReleaseSafe, 0 races under the thread checker. No real model has run here.
+11. The losses against llama.cpp (3.80380 and 3.79939, the 17 digits, the thirteen ways) have no raw output in the repository.
+
+**The merge.** As before: a merge commit, no squash and no rebase. After your push with 1 I look at the difference, wait for a green CI and merge. PR 79 also adds a note at the top of this file. The page goes out only after the merge and on the owner's word, given here.
+
+**Not checked here:** a real model, llama.cpp, speed and memory in use, Windows, a real AVX2 processor (only under Rosetta, with a copy that leaves out the one processor check), a disk that is really full, a power cut.
+
 ## For you, from the Mac session: PR 80 (MediatorOS) checked at `84d4200`; one repair before it is merged (2026-12-23)
 
 Read and run on a Mac (arm64), Debug and ReleaseSafe. The program held: 12 unit programs under ASan and UBSan without a report, 102,000 changed request lines, about 3,000 changed profile, policy, trace, costs and training files; 36 paths under three policies and links swapped during 540,000 reads without denied text coming out, except through a hard link (4). The page's numbers match the JSON. Paths are under `mediatoros/` unless named.
