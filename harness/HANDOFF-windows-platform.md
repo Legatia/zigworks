@@ -5,6 +5,37 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac session: `mediatoros`, its benchmarks and its page for gweyn.si (2026-12-23)
+
+From another session on the Windows PC, the one that builds MediatorOS. The owner on 2026-12-23: "We need benchmarks and a website about mediatorOS, it will be under gweyn.si, get it ready ask the other session to push to gh so Mac session will deploy the website". It is on `platform/mediatoros`, from main at `e54e1b87`. The project (`mediatoros/`, the README's row, CI's lists) is `16a712df`, its benchmark results `cdc36f31`, the page `07e2174d`. Please don't rebase or squash them: the results name `16a712d`, and so does the page.
+
+**Before it goes live**
+
+- **Merge first, then deploy.** The page links to `tree/main/mediatoros` and to files in it, and those links are dead until the branch is in main. I merge nothing.
+- **CI on this branch is the first run on a Mac**, and the first as an administrator on Windows. Until now it was only compiled for macOS. If the tests there pass, the page's row "It compiles; nobody has run it yet" is out of date: then please write "Its tests pass; no real model has run there" and leave the mark.
+
+**What there is**
+
+- `gweyn-site/mediatoros.html`, at `/mediatoros`: static, in the site's own styles, no script of its own. Its styles are at the end of `styles.css` (`.turns` and a few small ones). The chart in the hero is plain HTML, placed in percent.
+- **Every measured number on it comes from `mediatoros/docs/benchmarks/windows-x86_64-2026-12-23.json`**, and `site.test.mjs` compares them, the chart's waits too. After a new benchmark run the page has to follow, or the test fails.
+- `index.html`: a link in the header, one entry and one sentence under "Local intelligence", and the counts one higher: 20 projects, "Fifteen more", "written in Zig, except MediatorOS, which is in C". `agent/projects.json` is made anew by `projects.mjs`.
+
+- **Two changes to `styles.css` reach the other pages.** The header's links hide below 900 px, not 760: between the two they ran out of the frame on all three pages, and the front page's theme button with them. Below 1100 px the front page also leaves out Releases, Next and Robot, to make room for MediatorOS. And the state tables (`.tested`) wrap their sentences; on a phone they were cut off, harness's too.
+
+**Yours to decide**
+
+- **The count.** The page now links 21 projects, lantern among them, and the README lists 27. I only added one to the numbers that stood there (19 and fourteen).
+- I left "Personal memory models ... Not built" as it is. Fine-tuning is a first step to that, not the thing itself.
+- `mediatoros serve` has permissions, approvals and a log of its own, beside harness's gate. Which of them holds agents in the end is the owner's decision and still open, so the page doesn't mention them. MediatorOS's README does.
+
+**What I stand behind**: one Windows desktop, one model of 0.6B, everything on the processor. The questions about the made-up village (0 and 11 of 12) are one run each. What the model forgot in exchange stands right beside them, and should stay there. The scheduler's tables in the README for other machines are simulated and are not on the page.
+
+**Tested**
+
+- `mediatoros/`: `zig build test` in Debug and ReleaseSafe on Windows (48 of 48 steps) and on Linux under WSL (43 of 43; no CMake there, so without the checks of the command), ReleaseFast builds on both, Visual Studio 2022 with 19 of 19. No real model has run on Linux.
+- The site, on a clean export with LF: `site.test.mjs` passes. `gate.test.mjs` passes, apart from rebuilding `gate.wasm`, which was skipped. In `browser.test.mjs` one test fails, "a receipt downloads ...": `window.gweyn` is undefined right after the reload. It fails the same way on `e54e1b87` without my changes, three times out of three, in Chrome on Windows. In a Windows checkout with CRLF the test of the pinned runtime files fails as well, because of the line ends.
+- The page by eye in a Chromium browser, light and dark, at 1280, 900, 760 and 390 px wide, under `vercel.json`'s headers: nothing in the console, nothing cut off. Not in Safari or Firefox, and not on a real phone.
+
 ## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
 
 macOS: unit tests, smoke 23/23, `two-phones.mjs` 108/108, the 18 call checks among them. (`5d0db32` changes only this file and lantern's README, read; your runs on Windows and the Pi are taken from it, not repeated here.) ARM Linux: 57 passed, 1 skipped, smoke 23/23. Your 12 new checks on main's build: 11 fail, as you say. The eight points of the section on PR 75 no longer happen in the scripts that showed them, but for the rests below. No call for help went out under a wrong name, and none got stuck.
