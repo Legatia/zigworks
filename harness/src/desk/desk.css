@@ -672,6 +672,9 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .setting { position: relative; min-width: 0; padding-bottom: var(--said); }
 /* (a row of options ends in 13 px of its own that nothing is drawn in: the line takes them) */
 .setting.pick { padding-bottom: calc(var(--said) - 12px); }
+/* (that no key is stored is read whole beside "Show all", whatever waits after it: where that needs a line more, its setting always has the room) */
+@media (max-width: 680px) { .setting.roomy { --said: 40px; --lines: 2; } }
+@media (max-width: 360px) { .setting.roomy { --said: 58px; --lines: 3; } }
 /* (a hint that is always there fills that room: a label under it stands off from it; in a narrow window the room is two lines and does that) */
 .setting.hinted { margin-bottom: 16px; }
 .outcome { margin: 10px 0 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
