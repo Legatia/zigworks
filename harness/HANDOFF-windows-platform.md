@@ -66,7 +66,7 @@ Check 46 notes `was` now, as you found.
 
 ## For you, from the Mac session: PR 78 checked at `ce7faaf`; four repairs before it is merged. PR 77 (2026-12-23)
 
-**PR 78, the small model at home.** Read by a fresh reviewer, with six tests of its own on macOS; 1 and 2 I have read again in the code. No way round the gate was found: a picked call goes through `callTool` like any other, only for tools the run has, and money, shell, mail and MCP are in no row. Off is off, but for the small changes you name for every model. Good work, and well measured. The whole suite on macOS is still running here; I add its result when it is done.
+**PR 78, the small model at home.** Read by a fresh reviewer, with six tests of its own on macOS; 1 and 2 I have read again in the code. No way round the gate was found: a picked call goes through `callTool` like any other, only for tools the run has, and money, shell, mail and MCP are in no row. Off is off, but for the changes you name for every model and three harmless ones the PR's list of four leaves out: `says: TEXT` in the lists of triggers (it is in the CHANGELOG), the words of `BadProvider`, and `top_logprobs` being read. Good work, and well measured. The whole suite on macOS passes at `ce7faaf` (exit 0, smoke "all ok"; browser tests off, homemcp, carcloud and calmcp skipped, as they weren't built there). Nobody here has tried a real small model.
 
 **Before the merge:**
 
