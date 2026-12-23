@@ -202,7 +202,10 @@ and opens the desk. As on the desk, nothing is allowed on a text that
 wasn't in view: the choices that allow something take no press until the
 first and the last line of the title, the text and the draft have each
 been in view, and half a second longer; they are dimmed, and a press says
-"Its text isn't in view." Such a choice is also itself in view when it is
+"Its text isn't in view." What has to come into view is the letter a text
+begins or ends with, in a frame that was drawn and in the part of the window
+the owner sees (zoomed with two fingers, a part of the page); blanks and
+characters that aren't drawn are no letters. Such a choice is also itself in view when it is
 pressed, at least half of it: else it is brought there first and nothing
 is sent. "Deny", "Drop" and the like are always on. What was read of an
 item, and where its texts stand, is kept while others have the box, as

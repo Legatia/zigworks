@@ -382,17 +382,23 @@ let told = "";
 const kept = new Map();
 let read = null;
 
-/** The first and the last letter of `d`, as ranges to be measured. */
+// A letter is what is drawn: no blank, and none of the characters that hide
+// or reorder text (harness writes those as codes, and a code is letters: put).
+const LETTER = /[^\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
+/** The first and the last letter of `d`, as ranges to be measured; of a text without any, its box. */
 function letters(d) {
   const walk = document.createTreeWalker(d, NodeFilter.SHOW_TEXT), out = [];
   let end = null;
   while (walk.nextNode()) {
-    const t = walk.currentNode, at = t.data.search(/\S/);
+    const t = walk.currentNode, at = t.data.search(LETTER);
     if (at < 0) continue;
     if (!out.length) out.push(letter(t, at));
     end = t;
   }
-  if (end) out.push(letter(end, end.data.trimEnd().length - 1));
+  if (!end) return [d];
+  let at = end.data.length - 1;
+  while (!LETTER.test(letter(end, at).toString())) at--;
+  out.push(letter(end, at));
   return out;
 }
 function letter(t, at) {
@@ -403,32 +409,46 @@ function letter(t, at) {
   return r;
 }
 
-/** What is in view inside `boxes`, from where to where: in the window, inside every one of them and not under a faded foot. Nothing is while the page isn't shown. */
+/** What is in view inside `boxes`: from where to where down the page (in the window, inside every one of them and not under a faded foot), and across it. Nothing is while the page isn't shown. */
 function view(...boxes) {
-  let top = 0, foot = document.visibilityState === "visible" ? innerHeight : -9;
+  // (zoomed with two fingers, the window shows a part of the page)
+  const v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: innerHeight, width: innerWidth };
+  let top = Math.max(0, v.offsetTop), foot = document.visibilityState === "visible" ? Math.min(innerHeight, v.offsetTop + v.height) : -9;
   for (const p of boxes) {
     const at = p.getBoundingClientRect().top + p.clientTop;
     const faded = p.classList.contains("more") && !p.matches(":focus-visible");
     top = Math.max(top, at);
     foot = Math.min(foot, at + p.clientHeight - (faded ? Math.min(28, p.clientHeight / 3) : 0));
   }
-  return [top, foot];
+  return [top, foot, v.offsetLeft, v.offsetLeft + v.width];
 }
 /** `r`, a letter of `d`, is in view. */
 function inView(r, d) {
-  const b = r.getBoundingClientRect(), [top, foot] = view(d, part, $("need"));
+  const b = r.getBoundingClientRect(), [top, foot, left, right] = view(d, part, $("need"));
   // (a letter of another font may reach out of its line: its middle counts)
-  const mid = (b.top + b.bottom) / 2, half = Math.min(b.height, 18) / 2;
-  return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1;
+  const mid = (b.top + b.bottom) / 2, half = Math.min(b.height, 18) / 2, x = (b.left + b.right) / 2;
+  return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;
 }
 /** At least half of an answer is in view (where the answers alone are taller than the window, the box scrolls). */
 function inSight(b) {
-  const r = b.getBoundingClientRect(), [top, foot] = view($("need"));
-  return Math.min(r.bottom, foot) - Math.max(r.top, top) >= r.height / 2;
+  const r = b.getBoundingClientRect(), [top, foot, left, right] = view($("need"));
+  const high = Math.min(r.bottom, foot) - Math.max(r.top, top), wide = Math.min(r.right, right) - Math.max(r.left, left);
+  return high > 0 && wide > 0 && high * wide >= r.height * r.width / 2;
 }
 
-/** Which lines are in view now: asked after every drawing, size and scroll, and at the press itself. */
+// Which lines are in view: asked for after every drawing, size and scroll,
+// and judged once per frame, where everything stands in it as it is drawn.
+// What stood in view between two steps of a drawing was seen by nobody.
+let looking = false;
 function look() {
+  if (looking) return;
+  looking = true;
+  requestAnimationFrame(() => {
+    looking = false;
+    reads();
+  });
+}
+function reads() {
   const box = $("need");
   if (!unseen || box.hidden) return;
   let missing = 0;
@@ -462,7 +482,8 @@ function tell(why) {
  * scrolls is held as a new row is.
  */
 function focusOn(e) {
-  const at = () => [$("need"), part].map((d) => (d ? d.scrollTop : 0)).join();
+  const v = window.visualViewport;
+  const at = () => [$("need"), part].map((d) => (d ? d.scrollTop : 0)).concat(v ? [v.offsetTop, v.offsetLeft] : []).join();
   const was = at();
   e.focus({ preventScroll: true });
   if (!e.matches(":focus-visible")) return;
@@ -685,7 +706,7 @@ function focusBox(box) {
 // sentence (harness's own) stays in the box: while the item is open, until
 // it is answered again; when the item is closed, until it is dismissed.
 async function answer(box, it, c, pressed, e) {
-  // (what is in view is asked again here, before anything is sent)
+  // (a line that came into view without a word is judged in the next frame, for the next press)
   look();
   if (early(e, drawnAt) || answering || hold) return;
   if (e.detail > 1 && !sameWords(pressedOn, it)) return;
@@ -1033,6 +1054,8 @@ window.addEventListener("resize", () => {
 $("need").addEventListener("scroll", () => { if (!ended()) fade($("need")); look(); });
 // (under the keyboard's ring a text's foot isn't faded)
 $("need").addEventListener("focusin", look);
+// (zoomed or moved with two fingers)
+if (window.visualViewport) for (const on of ["resize", "scroll"]) visualViewport.addEventListener(on, look);
 document.addEventListener("visibilitychange", look);
 
 // on which item's answers a press began (see answer)

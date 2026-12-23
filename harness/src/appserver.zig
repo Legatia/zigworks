@@ -2891,15 +2891,27 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
     try expectHas(js, "unseen = !!row.querySelector(\".allows\") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));");
     try expectHas(js, "  for (const p of boxes) {");
-    try expectHas(js, "[top, foot] = view(d, part, $(\"need\"));");
-    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1;");
+    try expectHas(js, "[top, foot, left, right] = view(d, part, $(\"need\"));");
+    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;");
+    // a line is judged once per frame, where it is drawn; what stood in view
+    // between two steps of a drawing was seen by nobody
+    const look = std.mem.indexOf(u8, js, "function look() {").?;
+    const reads = std.mem.indexOfPos(u8, js, look, "function reads() {").?;
+    try expectHas(js[look..reads], "requestAnimationFrame(() => {");
+    try t.expectEqual(1, std.mem.count(u8, js, "  reads();"));
+    // of a page zoomed with two fingers the part in view counts, down and across
+    try expectHas(js, "const v = window.visualViewport || {");
+    try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, look);");
+    // a character that isn't drawn is no letter; a text without any is its box
+    try expectHas(js, "const LETTER = /[^\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]/u;");
+    try expectHas(js, "  if (!end) return [d];");
     // nothing is in view while the page isn't shown; shown again, it is asked
-    try expectHas(js, "foot = document.visibilityState === \"visible\" ? innerHeight : -9;");
+    try expectHas(js, "foot = document.visibilityState === \"visible\" ? Math.min(innerHeight, v.offsetTop + v.height) : -9;");
     try expectHas(js, "document.addEventListener(\"visibilitychange\", look);");
     try expectHas(js, "const hid = unseen && b.classList.contains(\"allows\");");
     try expectHas(js, "if (hid) b.title = \"Its text isn't in view\";");
-    // measured again at the press itself, before anything is sent; the last
-    // line seen, the row is held as a new one
+    // the press itself gives nothing on a line not judged yet; the last line
+    // seen, the row is held as a new one
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
     const looked = std.mem.indexOfPos(u8, js, press, "  look();").?;
     const held = std.mem.indexOfPos(u8, js, looked, "if (early(e, drawnAt) || answering || hold) return;").?;
@@ -2910,7 +2922,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try t.expect(hid < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     try expectHas(js[hid..][0..260], "    settle();");
     try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
-    try expectHas(js, "return Math.min(r.bottom, foot) - Math.max(r.top, top) >= r.height / 2;");
+    try expectHas(js, "return high > 0 && wide > 0 && high * wide >= r.height * r.width / 2;");
     try expectHas(js, "  if (missing) return;");
     try expectHas(js, "  unseen = false;");
     // one meaning in both windows: the desk's own list and its sentence
