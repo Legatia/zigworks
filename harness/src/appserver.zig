@@ -2003,8 +2003,9 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try t.expectEqual(200, js.status);
     try expectHas(js.head, "content-type: text/javascript");
     try expectHas(js.body, "api + \"answer\"");
-    // no press is taken in the half second after a box is made or moved
-    try expectHas(js.body, "if (b.busy || b.hold || Date.now() - moved < 500) return;");
+    // no press is taken in the half second after a box is made or moved, nor
+    // in the one after its text was read
+    try expectHas(js.body, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
     // nor after a change the list made by itself, when it moved an answer,
     // nor as harness comes back and the answers come on again
@@ -2925,7 +2926,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // code: marked in the title, the text, the draft, the answers and the
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-    try expectHas(float, "put(el(\"div\", \"title\"), it.title || kind)");
+    try expectHas(float, "put(el(\"div\", \"title\"), name || kind);");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
     try expectHas(float, "const b = put(el(\"button\", (i === 0 ? \"first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label);");
     try expectHas(float, "put(line, text);");
