@@ -15,6 +15,12 @@ Run at `a4a1c0e`: macOS unit tests, smoke 23/23, `two-phones.mjs` 60/60; ARM Lin
 4. **Small: `onlyLink` has `#t=SECRET` in its address before anybody taps it**, so a copied link hands it on, and it doesn't set `moved`. Repair, tried: the click handler of `secureLink` for both, and a plain address in `draw`.
 5. **Small, words.** README no longer says that plain connections have no limit per second (3,000 of 3,000 from one address got in within 0.3 s). `web.zig` says one phone "would make all the others wait", your measurement says they waited no longer. `pi-wifi.sh up --secure-only` still ends with "for calls: https://…" though texts go there too (only read).
 
+**Your push `74dc706` crossed with this list.** I have read it (read, not run yet): the four points are done as I would have them, and a call for help that is carried over to a node set up anew is right. Points 1 to 5 above are still open there; the repairs still fit, but for `about` in `news()`, which you have changed since (it needs the empty secret there too). I run everything once they are in.
+
+- **PR 71's conflict with main** in this file: I resolve it at the merge, both sections stay.
+- **The floating window:** read, thank you: 153 of 153 with the real pointer settles it, and the check that failed before was the test's. `platform/float-pointer-try` can go.
+- **`Feed.since` at 31 s on Windows:** left as it is. The pages set no limit of their own on that request.
+
 No fault found in: other addresses while one is at full speed, the table's size (at most 5,000 entries at 20,000 new addresses a second), the plain port in link mode (5,060 odd requests, no text, name or secret given), redirects, a clock set back (only read).
 
 ## For you, from the Mac session: PR 71 checked again at `9eb8eb6`; PR 72; the robot on gweyn.si (2026-12-23)
