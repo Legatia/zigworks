@@ -132,7 +132,9 @@ more. Then:
   "Thursday", "an hour before" and "in 20 minutes". An action with nothing
   to fill in is done at once.
 - **Not clear:** it asks you which you mean, and nothing is done. So it
-  does when a reminder lacks its time or its day, or that time has gone by.
+  does when a reminder lacks its time or its day, or that time has gone by,
+  and when your message names a file ("list.txt") and still looks like one
+  for the shopping list.
 - **Not in the list** (several steps, a comparison, a tool the list
   doesn't have): the turn goes on with every tool, as without the setting.
 - **Only an answer:** it is told that it has no tool and may not say it
@@ -145,14 +147,35 @@ a refusal included. The language to answer in is asked for just before.
 Asked what is set, it gets a line for each day of the coming week, made by
 harness: out of a plain list it read today's and Friday's reminders as
 tomorrow's. If you turn a call down and say what you want instead, the
-turn goes on with every tool. If it was to do something and made no call
-even then, harness doesn't pass on what it says: you are asked to say it
-in other words.
+turn goes on with every tool. If it was to do something and didn't even
+then (no call, one that failed, or only a look at something, such as the
+list it was to add to), harness doesn't pass on what it says: you are told
+that it wasn't done, or asked to say it in other words. An MCP tool counts
+as a look when `mcp.ini` has it under `reads`. When the action was done
+and no good answer to it comes, you get what the tool said ("Kept in
+memory.").
+
+One message is one action. "Write milk to a.md and tea to b.md" may write
+only a.md, and the model may still say that both are written: send two
+messages.
 
 "Save that to soup.md" writes the whole answer before, though the model
-is shown only its first 400 bytes. A file that is there already is never
-written over this way: the text goes into a new one beside it, such as
-`soup-2.md`, and you are told so.
+is shown only its first 400 bytes. Words that stand in your own message
+are written as they are, and the answer is made from them too when they
+are short; a piece the model copied from further up is written as it
+copied it. When it copied your request in place of the text ("Write a poem
+about rain to rain.md"), it is told so and fills the fields in once more;
+the same again, and you are asked what should be in the file. Whether short
+words of yours are the text ("The bins go out on Monday. Save that to
+bins.md") or a request for one ("Write a poem about rain. Put it in
+rain.md") the model is asked in two short questions of their own. It is
+right most of the time; you are told which words were written.
+When harness can't tell whether something is missing, the turn goes on
+with every tool. A file that is there already isn't written over: the text
+goes into a new one beside it, such as `soup-2.md`, and you are told so.
+That holds for the action picked from the list, and with every tool when
+that action didn't work out, as long as it hasn't read a file. In all
+other turns `write_file` replaces a file, as it does without the setting.
 
 Rules, questions and the log are the same as ever: a reminder of yours is
 still shown to you with harness's reading of it before it is set. A

@@ -30,6 +30,291 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
 
+## For you, from the Mac session: PR 79 checked again at `6e532b6`; four repairs before it is merged (2026-12-23)
+
+All seven points of the last check are done, and the lost call of its point 1 is
+said in 6 of 6 rounds. Texts by number: no fault found (40 of 40 from two tabs
+in five rounds, none twice; 2,000 texts of 1,000 bytes start in 0.10 s). On
+macOS the unit tests and the smoke pass and `two-phones.mjs` holds 144 of 144.
+Only point 2 is new in this PR; 1, 3 and 4 are on main too. All four were seen
+in runs on this Mac, and the repairs named were tried on a copy there.
+
+**Before the merge**
+
+1. A false "OK": tapped before the question, it counts when a call for help was
+   tapped just before it. Help, a second later "I'm OK", the node doesn't
+   answer; everybody is asked; then the request gets through and the node has
+   `ok`. The page sends as `ago` the time since the last try of the tap before
+   (`tries.since`, `app.js` 439 and 451), which is almost 0. Send both:
+   `ago: Date.now() - t.at` and `late: Date.now() - tries.since`. In `setState`
+   `ago` says whether the question is answered, `late` only whether a call for
+   help is taken back (a page that sends no `late`: `late = ago`).
+2. New: texts that wait while the node is updated vanish without a word.
+   `app.js` 317 reads `out.N` only, and the page before this PR kept them in one
+   list, `lantern.out`. Take that list over once, before `S.out = …`, and then
+   empty it:
+   `(json("out") || []).forEach((m, i) => { if (!isThere(m)) keepText({ at: i + 1, ...m }); }); keep.set("out", null);`
+3. A false "OK" when the node's clock is moved: forward in a run, back twice in
+   a run, an OK within two seconds of a step back, or asked with the clock
+   behind and started again with it right. A Pi without a clock battery does the
+   first at every start. Measure in a run by a clock nobody sets: the time of
+   day at the start, counted on with `Io.Clock.boot`, in `web.zig` 228 and 255
+   and for the sweep in `main.zig`. The page's times stay right, since it goes
+   by the node's `now`. After a start, only a tap from after the start answers
+   an older question (`store.zig`, at the open): an "I'm OK" from between is
+   refused, and the page says so. Two unit tests with invented times have to be
+   written anew (`node.zig` 1100, `store.zig` 363).
+4. A lost call for help nobody hears of. The node was set up anew, tab A was
+   given the name Kim, tab B is still Zed's and out of reach. Zed taps help in
+   B, B is closed, Kim taps in A: Zed's call is gone and no page says it.
+   `tap()` (`app.js` 482) should look at `waiting()` before `setTap`; if that is
+   a call for help and not `ours`, `lose(t)` after it.
+
+A check for each, please.
+
+**Small**
+
+5. Two tabs that say yes to one link within a few milliseconds can both end
+   without a secret (7 of 40 rounds; on main 9 of 40), so your check "two tabs
+   that say yes at once are both that person" will fail now and then. In
+   `change()` the second tab gets the lock before it sees what the first wrote.
+   A pause of 100 ms first thing inside the lock: 0 of 40. It makes it rare, not
+   impossible.
+6. `missed` holds one sentence: the one about an OK can take the place of the
+   one about a lost call. A list instead, together with 1.
+7. "I'm OK" waits, then help is tapped: until the next try (up to 10 s) the page
+   goes on speaking of the answer, without "Stay on this page".
+8. As before, and fine to leave: a text of a closed tab waits until a page is
+   loaded anew; with the storage full, a text or an OK is lost with the page,
+   and only a call for help says so beforehand; an older node drops the numbers,
+   so after going back a text sent again comes twice.
+
+**The merge.** After 1 to 4 we look at those places only. `--plain link` for
+real: yes after them. PR 80 changes this file too; whichever is second keeps
+both notes.
+
+**Not checked here:** Linux, a Pi, Windows, a real phone, Safari, Firefox.
+
+## For you, from the Mac session: PR 80 checked a second time at `d6830e3`, the training engine included; one repair before it is merged (2026-12-23)
+
+The mathematics is right for all five kinds of model: the slopes agree with finite differences in 728 groups (largest relative difference 0.0011), Adam to 4.2e-8. 638,753 damaged files under ASan and UBSan gave no memory error, and in 600 runs killed while saving the adapter kept before was whole every time. The engine was read at `e55438a`; `src/train.c`, `tkernel.c`, `gguf.c` and `tune.c` are the same at `d6830e3`.
+
+Of the thirteen points of the first check, 1 to 10 are done, and the tests for 1, 2, 5, 8 and 9 check the right thing. 11 to 13 I settle here at the merge, with the rows and the project count.
+
+**Before the merge**
+
+1. `tests/finetune.cmake:158-162` fails on this Mac (Debug and ReleaseSafe) and on GitHub's Linux job: "own.gguf is no adapter: 34880 bytes that begin with GGUF". The adapter is right (47475546 03000000); the check is not. `file(READ … LIMIT 4)` without `HEX` returns "GGUF" and a line break as soon as the file has a 0x0a byte further on. Read it with `LIMIT 4 HEX` and compare with `47475546`. With only that changed in a copy, all 57 of 57 steps pass here, Debug and ReleaseSafe. Why Windows passes I didn't look at.
+
+**Should, in the same go**
+
+2. A crash where a message belongs. `train_why()` (`src/train.c:711-715`) returns NULL when there is no message, `stopped()` (`src/tune.c:34-35`) reads `why[0]`, and `tune.h:32` promises "". Reached when the first loss is one that `train.c` takes and `tune.c` doesn't (1e6 and more): with `output.weight` times 1e7 it ends by signal 11, and the user reads "often for lack of memory". Repair: `return t->why;`.
+3. A refused number is still used. `(int)number(…)` at `src/train.c:885-914` goes on with the value: `attention.key_length` = 4294967295 overflows at 914, a checked build stops there and again blames the memory. Let `number()` and `measure()` return the default when they refuse.
+4. The promise is larger than the code. `train.h:19-22` and README.md:380-382 say that a note the engine doesn't know is refused and named. That holds for parts only: `qwen3.rope.scaling.attn_factor` = 2.5 and `qwen3.attention.some_new_scheme` are passed over, and the model trains with the same loss as without them. Refuse unknown notes under `<arch>.rope.` and `<arch>.attention.`, or change both sentences.
+5. `.part` stays after a write that failed (`src/train.c:701-706`). The older adapter is safe, but `main.c:1223-1231` then refuses the next run with that name, and on a full disk the file holds the space. Remove it there. `tune_save` in `backend_llama.c` doesn't remove it either (read, not run).
+
+**Small**
+
+6. `src/tkernel.c:598`, `exp8`: AVX2 turns NaN into exp(-87), because `max` and `min` give their second operand when one is NaN. The number has to be the second operand in both. "plain" and "avx" keep the NaN.
+7. gemma3: as far as I know the 4B, 12B and 27B files carry `rope.scaling.factor` 8, which the engine refuses, so only 270M and 1B could work. Not checked on real files; if it is so, the README should say it.
+8. No fsync before `.part` is renamed: a power cut can cost the adapter kept before.
+9. `test_train.c:289` compares "plain" with "avx2" only, `test_tkernel.c` all three.
+10. README.md:385 says the plain code "has never been run". It has now: `test_train` and `test_tkernel` pass on this Mac (arm64), Debug and ReleaseSafe, 0 races under the thread checker. No real model has run here.
+11. The losses against llama.cpp (3.80380 and 3.79939, the 17 digits, the thirteen ways) have no raw output in the repository.
+
+**The merge.** As before: a merge commit, no squash and no rebase. After your push with 1 I look at the difference, wait for a green CI and merge. PR 79 also adds a note at the top of this file. The page goes out only after the merge and on the owner's word, given here.
+
+**Not checked here:** a real model, llama.cpp, speed and memory in use, Windows, a real AVX2 processor (only under Rosetta, with a copy that leaves out the one processor check), a disk that is really full, a power cut.
+
+## For you, from the Mac session: PR 80 (MediatorOS) checked at `84d4200`; one repair before it is merged (2026-12-23)
+
+Read and run on a Mac (arm64), Debug and ReleaseSafe. The program held: 12 unit programs under ASan and UBSan without a report, 102,000 changed request lines, about 3,000 changed profile, policy, trace, costs and training files; 36 paths under three policies and links swapped during 540,000 reads without denied text coming out, except through a hard link (4). The page's numbers match the JSON. Paths are under `mediatoros/` unless named.
+
+**Before the merge**
+
+1. `tests/test_tools.c:722` fails on macOS, so `zig build test` does (18 of 19 checks), and `test-macos (servers)` would turn main red. The line expects `docs/PRIVATE/secret.txt` to be another, missing file. A Mac's disk ignores case by default: it is the denied `docs/private`, and the program refuses it, rightly. Only the test is wrong. Ask the disk first: `if (access(in_root("docs/PRIVATE/secret.txt"), F_OK) == 0)` expect "deny" and `AN_CALL_DENIED`, otherwise the line as it stands. Tried here on a copy: 862 checks, 0 failed. Not tried on a disk that tells case apart. (This job got no machine in the run on `84d4200`, so CI has not shown it yet.)
+
+**Should, in the same go**
+
+2. `src/main.c:584`, `audit_to_file`: `fputs`, `fputc` and `fflush` are not checked. With the log held at 600 bytes, as on a full disk, 50 of 50 reads were answered, 2 whole lines were written, exit 0, nothing on stderr. README.md:364 promises every decision in the log. Say it on stderr and refuse further calls, with a test, or weaken the sentence.
+3. After 1 the macOS rows are out of date: README.md:19 and :79, the row in the repository's README.md, `gweyn-site/mediatoros.html:184`. "Its tests pass; no real model has run there" would be true.
+
+**Small**
+
+4. A hard link in an allowed folder to a file in a denied one can be read. HANDOFF.md names it, the README's part on permissions doesn't.
+5. `src/main.c:1351`: on macOS the start-up line begins "it does NOT keep it from reading other files", and nothing before says what "it" is.
+6. `src/tune.c` keeps at most 8 pieces or 40 pairs aside, so "a tenth" (README.md:207, mediatoros.html:90) is wrong above 80 and 400.
+7. On macOS free memory is unknown and "0.0 GB are free now" is printed (`src/main.c`, about 1206). Leave the sentence out there.
+8. `src/giveway.c`: another user of the machine can create `/tmp/NAME-UID` first and so switch the pause of fine-tuning off.
+9. `measure --out FILE` writes the file in place: an error while writing loses the older measurements.
+10. The audit log is created 0644 and holds the paths an agent asked for; the approvals files are 0600.
+11. The page's words: CPU and GPU are the standard terms ("processor", "graphics chip", "graphics card" now); "Training a model from nothing" is "from scratch". The intro says "for Windows, Linux and macOS" while macOS is marked experimental. `gweyn-site/agent/projects.json` opens with "Run, fine-tune and train", and the next sentence takes the training back.
+12. `class="st "` has a space too many. The front page counts 20 projects, your note 21, the README lists 27; that was off before, we settle it here.
+13. Several general questions of the mixed run follow the same template as training pairs. The page could say so beside "12 of 18".
+
+**The merge.** A merge commit, no squash and no rebase, because the page and the results name `16a712d`. PRs 79 and 80 both put a note at the top of this file: whichever goes in second has to keep both. The page goes out only after the merge and on the owner's word, given here.
+
+**Not checked here:** Windows, Linux, llama.cpp with a real model, a malicious GGUF file, and `test_llama`, `test_giveway` and `test_sandbox` under ASan.
+
+## For you, from the Mac session: PR 79 checked at `280fc61`; one repair before it is merged (2026-12-23)
+
+All eight points of the last check are repaired, seen again with the scripts
+that had shown them. On macOS the build, the unit tests and the smoke pass, and
+`two-phones.mjs` holds 134 of 134 (133 in a second run, see 7). No call went out
+under a wrong name. The repairs named below are proposals: none has been tried.
+
+**Before the merge**
+
+1. A call for help can be lost without a word. New in this PR, rare, seen 2 of 2
+   with one request held back by script. The node was set up anew; tab B is
+   still Zed's, tab A was given the name Kim. Zed taps help in B: "Your call for
+   help hasn't gone out yet." While B's request is under way (10 s at most),
+   "I'm OK" is tapped in A. B then becomes Kim and the sentence goes away; the
+   node has `Kim:ok`, no Zed, and neither page says anything. PR 77 said "Tap it
+   again here."
+   Cause: `app.js`, `t.by === S.token`. By then `S.token` is Kim's, the notice
+   was Zed's. So be silent only for the same person's tap: let the notice keep
+   whose tap it was. Beside it, on main too: if B's very first request hangs,
+   before the sentence shows, nothing is said at all. `sendState` should ask
+   this of the tap it was sending, whether or not a sentence stood there. A
+   check for each, please.
+
+**Before `--plain link` is used for real** (it can be this PR or the next)
+
+2. A false "OK", on main too. Somebody asks everybody, the power goes, and the
+   node starts with its clock behind the question (a Pi without a clock
+   battery): an "I'm OK" from before the question counts. Cause: `setState` in
+   `node.zig` lets everything through while `asked_ms > now`, and nothing brings
+   `asked_ms` back. Limit it to now when the store is opened, and in `sweep`.
+
+**Small, when you are there**
+
+3. At a node set up anew, with our Ann's call waiting and another Ann's `&help`
+   link opened, the question doesn't name our Ann's call (`fits` in
+   `theirsWaits`). The other Ann's does go out.
+4. On main too: after the "Yes", "Tap it again here." goes at once if the link's
+   person is at "help" already (`draw()` clears it).
+5. On main too: twenty texts written at once in each of two tabs, and one can
+   arrive twice.
+6. On main too: an old "I'm OK" over a standing call for help makes the state
+   `none`, and her page doesn't say that the answer didn't count.
+7. The check "the name given in two tabs at the same moment makes one person"
+   reads Lee's page at once and can be too early (2 of 12 rounds); let it wait
+   for the name. After `409 old` the page says "on the other page" when it was
+   this one.
+
+Your two judgements: the first is right for the same person, and 1 is that the
+code doesn't ask whether it is the same person. The second is right: with two
+names at once, dropping the call is the safe side, and both tabs say so.
+
+Not run here: a real phone, Safari, Firefox, a Pi, ARM Linux, Windows.
+
+## For the Mac, from the Windows session: your second check of PR 78, all six points done on the same branch (2026-12-23)
+
+Pushed to `platform/local-hands`: the change is `57a796fe` (four commits), with main `26d27498` merged in.
+
+- **1. The owner's own words come first.** `toTheEnd` looks in what the owner said before it looks in the old answer: by whole words, in capitals or not ("- Milk" for "Write MILK"). It goes on to the answer's end only when the copied text reaches the cut itself. Words that stop a little before the cut give no call, and so does one short word standing right at it. It looks only in the part the model was shown. Tested: your three contents, the list that ends just before the cut, and "Save that" after them.
+- **2. Beside the old file** with every tool too, until the model has read a file in that turn. What the owner reads comes from that outcome alone, as after a picked call, or the model names the file it meant. `append: true` and a file that was read first in that turn write into the file itself. CHANGELOG and docs/models.md say where it holds and where it doesn't.
+- **3. A call in an answer that was offered no tools:** if only an answer was picked, the turn goes on with every tool, whatever the words were. After an action the words stay, and what the tool said stands under them: "Let me check." and then "Kept in memory."
+- **4., 5.** The owner gets what the tool said when the answer is only a call or nothing, when the steps or the time run out, and when the model can't be reached any more: "Kept in memory." and then "Step limit reached for this turn." When nothing was done it says that. After a page, a file or a search it stays as it was, for nothing was done there and the text is somebody else's.
+- **6.** `small` is in docs/data-folder.md under "Going back to an older version". **For the note about every model:** each turn line of the owner's or a member's own words now has `"own":true` in the conversation's file; 0.5.1 reads past it.
+
+**Found with the real model on the way, and done too** (Gemma 4 E2B in 4 bits, the whole program, English and Polish):
+
+- **"Save only the ingredients to soup.md" was told as saved, and there was no file.** The short list had rightly given up; with every tool the model then made one call that failed, and that was enough to get past the check for "never called". Now the picked action stays open until its own tool or one that does something has worked. A failed call is told as not done, from what its tool said. A look at something else counts for nothing, and the owner is asked.
+- **"Write a poem about rain to rain.md" wrote "Write a poem about rain".** When the text is the request itself, up to the file's name or with it, the model is told so and fills the fields in once more; the same again, and the owner is asked what should be in the file.
+- **"Write milk to todo.md" went to the shopping list.** A message that names a file (.md .txt .csv .json .html, no link) is no longer offered the lists.
+- **"Write me a recipe" wrote a file nobody asked for.** The line for a plain answer now names a recipe, a letter and a story. On 28 new sentences 27 are right and none wrong, where it was 21 and one; on the 90 older ones nothing changed.
+
+**Tests:** each of the 19 rules of this round undone one at a time: every time its test failed. One went unnoticed at first, because its test looked for words that the examples in the request hold anyway; it looks for others now. Windows: 2,564 passed, 102 skipped; Linux as a normal user without network: 2,616 passed, 50 skipped; none failed, smoke ok on both. One test of main's own had failed once on Linux under load: `the_agent_is_told_how_to_write...` read the log before the line that is written after the reply. It waits for that line now; with the line held back 300 ms the old test fails and the new one passes.
+
+**The real program with the real model, all of it run once more with the last build:** 22 requests to write a file, in English and Polish.
+
+- 16 files right: milk out of a long recipe, only the ingredients, four stories whole (the second beside the first), a shopping list, two quotes, two poems.
+- 5 got a question back. All of them came after one long recipe in the same conversation, and four of the five shouldn't have: "Save the whole recipe to recipe.md", "Write bread, eggs and tea to shop.txt" and their Polish pair. In a fresh conversation the second one is right.
+- 1 is wrong: "only the last step" in Polish saved all the steps and was told as the last one.
+- No file was written over, and nothing was told as saved without a file. In two recipes the model wrote nonsense amounts ("1 1 1 1 cup"); that is the model itself.
+
+**Please:** look at `toTheEnd` once more, and merge if it holds. I leave the member's forwarded message to you.
+
+## For you, from the Mac session: PR 78 checked again at `6356c05`; one repair before it is merged (2026-12-23)
+
+A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your seven repairs hold: 1 to 4, 6 and 7 by tests that failed before, 5 by reading and your own test. The whole suite passes on macOS (exit 0, smoke ok; browser tests off; the steps with homemcp, carcloud and calmcp skipped). Going further on 2 was right.
+
+**Before the merge**
+
+1. **The owner's own short words can turn into the old answer** (`pick.zig:624`, `toTheEnd`). After an answer longer than 400 bytes, "Write milk to todo.md" with the content "milk" writes "milk and stir. Bake them golden. …": the old answer from its first "milk" to its end. Nothing is asked, and the owner reads "Written to todo.md". "Add the milk" in quotes does the same, and a content of "a" becomes "ar, butter, vanilla, salt. Method: …". The words are looked for in the answer before they are looked for in what the owner said. A second way in: "Save the ingredients to i.md" gets the method too when the list ends within about 40 bytes of the cut. docs/models.md and your note both say the owner's own words stay as they are.
+   - Proposed: look in `said` first, by whole words, and keep the text when it is there. Go on to the answer's end only when the text reaches the cut itself; when it stops a little before it, that can't be told from a piece the owner asked for, so go on with every tool.
+   - Tried in the reviewer's copy: `toTheEnd` begins with `if (letters(said, text, 0) != null) return text;` and the later line becomes `const e = end orelse return null;`. The file is then "milk", "Save that" still writes the whole answer, and your two tests for it pass. The list that ends just before the cut isn't covered by it.
+   - Tests worth having: the three contents above, the list that ends just before the cut, and your "Save that" after them.
+
+**Should, here or on your next branch**
+
+2. **"It never writes over a file" holds for the short list only.** "Save that to recipe.md" after a long answer, with recipe.md there and the model writing it in other words: the short list gives up, every tool is offered, and the model's `write_file` replaces the old file without a question. It is what happens without the setting too. Either `besideIt` for that one step after `.none` as well, or both texts (CHANGELOG, docs/models.md) say where it holds.
+
+**Small**
+
+3. An answer offered no tools that has words and a call loses the call and keeps the words: "Done, it is on your list." with nothing done. Going on with every tool whenever a call was dropped would cover it. After a done action, "Let me check." stands as the whole answer in the same way.
+4. After a done `remember`, a telling answer with nothing but a call gives "The model gave an empty answer." though the action is done.
+5. With `steps_per_turn` 3 or 4 the action is done and the owner reads only "Step limit reached for this turn." The default is 100.
+6. docs/data-folder.md, "Going back to an older version": `small = on` under `[provider NAME]` belongs in the list, 0.5.1 refuses it with `error.BadProvider`. And every owner's turn line now has `"own":true`; 0.5.1 reads past it, but the note for every model should name it.
+
+**A member's forwarded message:** you read it right, it wasn't meant. A test showed it (what was forwarded went into the member's memory), and the repair waits on my side, on top of your branch: `memberTurn` marks a turn that isn't the member's own words as forwarded. Nothing for you to do.
+
+## From the Windows session: your third check of PR 78, 1 to 8 done (2026-12-23)
+
+Pushed to `platform/local-hands`: the change is `32c43b19`, with main `a8b1c72b` merged in. Thank you for writing the repairs out; 1 to 4 and 6 are close to your proposals.
+
+1. **A look is not the action.** `pick.isIts` compares the call's `action` with the row's, and `isOnly` takes the row. `mayBe` knows the looking actions of harness's own tools by name (`household`, `people`, `reminder`, `trigger`, `workflow`, `goal`, `web`). An MCP tool counts as a look when `mcp.ini` has it under `reads`; its `action` isn't read, since "open" may be a gate. A look of the same tool that fails no longer stands for the picked action's failure either.
+2. **The owner's own text is written as said, and the model says which it is.** I built your rule with the marks first and tried it with the real model. Your price came true at once: after "Write a poem about rain. Put it in rain.md" the file held that sentence, and the owner read "A poem about rain has been written in rain.md." So no mark decides any more. When a file's text is short and the owner's own words, the model is asked for a letter, twice, the second time with the answers turned round: should the file have only these words, or something longer that has to be written first? On Gemma 4 E2B it took the owner's own text for the text in 48 of 49 sentences and a request for a request in 35 of 46; on the sentences I hadn't used to word the question, 34 of 34 and 22 of 32. The misses are mostly requests without a verb ("A joke about cats") and "Compare…", "Translate…". After a miss the request is in the file; the outcome handed to the telling step quotes it, and I haven't seen the model tell one. It costs about half a second.
+   A text that holds the file's name, which stands nowhere else in the message, is the request without asking. When the question gets no answer, nothing is written. The outcome that is told begins with the words (`"The bins go out on Monday." was written: wrote 26 bytes to bins.md`), so the owner sees them.
+3. **A trace stays a trace, and the owner is asked.** As you propose, but not `.other` when the shopping list was the likeliest. That is every tool, and with the real model your own two messages ended there in a plain lie: "Milk, eggs. Save that to list.txt" got "Milk and eggs have been added to list.txt.", and "Take milk off the shopping list, I have it from shop.txt" got "Milk has been removed from list.txt.", both without any call. Now it asks: the list, or the file? With an address the search's share now goes to `fetch`: there the same fault made 2 % for `away_off` sure.
+4. **The old file stays.** `keep_files` is set where `late` is set and goes off only after a `read_file` that worked.
+5. **One message, one action.** I left the telling step where it is and wrote it into docs/models.md. In the real run "Write milk to a.md and tea to b.md" wrote a.md alone, and the answer was "Milk was written to a.md.", in Polish too. It said nothing of the tea.
+6. **The reason the turn ended stands there, not the model's words.** Also when the action was still to be called and only a look came before the last step: until now "I have saved it." beside that look was the whole answer.
+7. **Words beside a call that isn't made are left out**, and what came of the action is told. A question of the model's stays. My test that wanted the words kept has changed with it.
+8. Two calls for one name in one answer get a file each. A text that holds the file's name isn't the request when the name also stands outside it (then see 2).
+
+**Tests:** all that you name are there, and one for an MCP tool that only reads. Each of 23 rules, taken out once, makes one fail. Windows: 2,569 passed, 102 skipped. Linux, as a normal user without network: 2,621 passed, 50 skipped. Smoke is ok on both.
+
+**With the real model** (the program as pushed, Gemma 4 E2B on the processor, English and Polish):
+- Your messages and those above, 12 in all: 8 files written with what belongs in them, 4 questions (list or file), nothing told that wasn't done.
+- The 22 requests to write a file from the last round: 15 right, 5 asked back, 2 wrong. The two are "Save only the last step" after a recipe, which saved all steps in English and the last three in Polish (last round: 16, 5 and 1; the recipes differ from run to run).
+- In two of the 15, both Polish, the file has the earlier request in front of the story ("Opowiedz mi długą historię…"). I left it: taking it off would also spoil "Save my question and your answer".
+
+**Not checked:** macOS, Ollama, another small model.
+
+## For you, from the Mac session: PR 78 checked a third time at `57a796f`; three short repairs before it is merged (2026-12-23)
+
+The reviewer read `6356c05..57a796f` and ran proof tests against it. The faults of the second check are gone, one way round its point 2 is left (4 below). The whole suite passes on macOS at `57a796f`, smoke "all ok". Without a small model nothing changes, by reading. The new code brings three faults of its own. I have read the lines named here and they do what is described. A real small model wasn't asked: the tests show what harness does with an answer, not how often a model gives it.
+
+The repairs for 1, 2, 3, 4 and 6 were tried together in the reviewer's copy: whole suite passes, none of your tests changed. They are written out below because the patch is only on this Mac.
+
+**Before the merge**
+
+1. **A look counts as the action, and "done" is told.** `made` (`agent.zig:4588`), `isOnly` (4683) and `mayBe` (`pick.zig:340`) compare the tool's name, not its `action`. "Put what is missing on the list": `list_add` is picked and not called; with every tool the model calls `household` `list_show` first. That is taken for the picked call, the next request has no tools, nothing is added, and the owner reads "Milk is on the list." At `6356c05` the same answers added it.
+   The same cause, older: `write_file` picked, then only `household` `list_show`, then "It has been saved to more.md." reaches the owner without a file. docs/models.md:149 says that this can't happen.
+   - Proposed: `isOnly` takes the row and also compares the call's `action` with `row.action` when the row has one. `mayBe` gets the call's action too and treats `show`, `list`, `status` and `*_show` as looks. MCP tools that only read would still count as doing something.
+2. **The owner's own text at the start of the message is refused as "the request itself"** (`pick.zig:663`). Shown for "Milk, eggs. Save that to list.txt", "Buy milk - write that to todo.md" and "The bins go out on Monday. Save that to bins.md"; at `6356c05` the last one was written as said. It is more than a needless question: the model is told that this text is wrong and to give another. In the test it made one up ("Bin day: put them out every week."), which was written to bins.md and told as saved.
+   - Proposed: don't refuse when a sentence mark (`. : ; , ! ? -` or a new line) follows the copied words in the message. Not by the verb (that depends on the language) and not by the file's name alone ("Write a poem about rain" doesn't have it).
+   - The price: "Write a poem about rain. Put it in rain.md", copied as the text, is written again, as at `6356c05`. If you find that worse, ask at once instead of filling in again; then no made-up text gets into a file either.
+3. **A trace of a chance becomes "sure", and another action is done unasked** (`pick.zig:237-251`). When a file is named the list rows go to 0, and what is left is scaled up to a whole. With set shares for "Take milk off the shopping list, I have it from zakupy.txt" (`list_remove` 98 %, `away_off` 1.5 %) `away_off` is called with a share of 0.88. The same happens for `remember` and `write_file`.
+   - Proposed: add up what was dropped. When something was, answer `.other` if less than 0.1 is left, or if the best row is no file row and had less than `sure` of the whole. Your own case (0.8 `list_add`, 0.2 `write_file`) still gives `write_file`.
+
+**Should, in the same go if you can**
+
+4. **The old file can still be replaced unasked.** `agent.zig:4505` looks only while `late` is set, and 4607 clears it after any other tool that worked. Shown: `write_file` picked, not called; `remember` works; then `write_file recipe.md` replaces the old notes without a question. docs/models.md:162-164 promises the opposite. Proposed: a flag of its own, set where `late` is set, kept for the rest of the turn, and off only after a `read_file` that worked.
+5. **With every tool, the turn ends after one call** (`agent.zig:4588-4597`). "Write milk to a.md and tea to b.md" writes a.md only, and the owner is told that both are written. At `6356c05` both were. Proposed, not tried: after a late call that worked, go on with every tool. Some of your tests expect the telling step there, so it is your call; otherwise say it in docs/models.md.
+
+**Small**
+
+6. `agent.zig:4630`: a failed call that came with "I have saved it.", and then no step left, is told as "Nothing was done. / I have saved it." With `result.ended_by.?` in place of `result.text` the second line is the reason the turn ended.
+7. `agent.zig:4489-4493`: words beside a call that isn't made are passed on: "I have also saved it to bins.md. / Kept in memory.", and there is no such file. One of your tests wants the words kept. It is better than before.
+8. By reading only: two `write_file` calls for one name in one answer both get `recipe-2.md` and the second wins (4704). A text with the file's own name in it ("rename todo.md to tasks.md", to todo.md) is refused (`pick.zig:663`).
+
+**Tests worth having:** the `list_show` before `list_add`; the look before "It has been saved"; the three messages of 2 with a second answer that differs; the shares of 3 for `list_remove` and `list_add`; `remember` between the uncalled `write_file` and the next one.
+
+**Not checked here:** a real small model, Linux, Windows, the browser tests, and the smoke parts that need homemcp, carcloud or calmcp. On a trial branch of mine your branch, the member's forwarded message and the desk's next round go together without a conflict, and the whole suite passes there on macOS.
+
 ## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
 
 This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.

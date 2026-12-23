@@ -55687,7 +55687,8 @@ test "the_agent_is_told_how_to_write_reminded_with_each_message_and_its_replies_
     try f.e.script(2, model.textReply("The refund arrived on Monday."));
     try f.core.handleText("and the refund?");
     try f.rec.waitFor("The refund arrived on Monday.");
-    waitIdle(f.core);
+    // the reply is posted first, counted and logged after
+    try waitLog(&f, "\"event\":\"reply shape\",\"conversation\":\"main\",\"words\":5,");
     // how to write: once in the instructions, and a line with each message
     for ([_]u32{ 1, 2 }) |n| {
         const req = try f.e.request(n);

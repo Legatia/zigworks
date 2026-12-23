@@ -13,8 +13,8 @@ under `harness-vVERSION`.
   fills in that action's few fields alone. When it isn't clear which you
   mean, it asks. What the list doesn't have goes on with every tool. Off
   by default (docs/models.md). It starts from what a person types or says,
-  never from a forwarded message, mail, an app or a schedule, and it never
-  writes over a file.
+  never from a forwarded message, mail, an app or a schedule. An action
+  picked from the list never writes over a file.
 
 ### Clearer words
 
