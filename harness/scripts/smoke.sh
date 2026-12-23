@@ -596,7 +596,7 @@ check "the agent's trigger add is asked with harness's reading and no Allow 24 h
 press once
 wait_for "$OUT" "Trigger added."
 say "/triggers"
-check "an allowed trigger is added, marked and listed" 'wait_for "$OUT" "zig (search, triggers.ini): every 6 h, says a line" && grep -qF "; added by agent:main " "$HARNESS_HOME/triggers.ini"'
+check "an allowed trigger is added, marked and listed" 'wait_for "$OUT" "zig (search, triggers.ini): every 6 h, says: {title}" && grep -qF "; added by agent:main " "$HARNESS_HOME/triggers.ini"'
 
 # a question still open when harness stops: after a restart its button
 # answers nothing, and harness says why

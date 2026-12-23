@@ -67,7 +67,8 @@ name is a new provider and needs `api` and `url`. A section takes `api`,
 = on|off` (default on for `anthropic`, off for `openai`), `files =
 images, pdf | images | pdf | none` (the PDFs and images `read_file` may
 send it; default both for `anthropic`, images for `openai`: see
-[Documents](documents.md)) and `header =
+[Documents](documents.md)), `small = on|off` (its models are small ones:
+[below](#a-small-model-on-your-own-computer); default off) and `header =
 Name: value` (up to 8; not `Authorization`, `x-api-key`, `x-goog-api-key`, `Host`,
 `Connection`, `Content-Length`, `Content-Type`, `Transfer-Encoding` or
 `anthropic-version`). `auth = bearer` with `api = anthropic` is for
@@ -105,6 +106,81 @@ bearer token a gateway issues. Not yet: OpenAI's Responses API, AWS
 Bedrock and Google Vertex sign-in, streaming, images you send the model
 directly (a photo you send in Telegram is saved and read with
 `read_file`: see [Documents](documents.md)).
+
+## A small model on your own computer
+
+A model small enough for a home computer reads harness's thirty tools
+slowly, often picks none of them, and then says it did what you asked. With
+
+```ini
+[provider local]
+api = openai
+url = http://127.0.0.1:8080/v1
+auth = none
+small = on
+```
+
+a message of yours starts with a short list instead: put something on the
+shopping list, set a reminder, look something up, only answer, and about
+twenty more, each only where the run has the tool. The model answers with
+one letter. It is asked twice, the second time with the list turned round,
+and an action counts as picked when both answers together give it 55% or
+more. Then:
+
+- **Picked:** the model gets that one tool with its few fields and must
+  fill them in. Harness does the sums: the date of "tomorrow" or
+  "Thursday", and "an hour before". An action with nothing to fill in is
+  done at once.
+- **Not clear:** it asks you which you mean, and nothing is done.
+- **Not in the list** (several steps, a comparison, a tool the list
+  doesn't have): the turn goes on with every tool, as without the setting.
+- **Only an answer:** it is told that it has no tool and may not say it
+  did something.
+
+What came of the action is told in a request of its own: your words, the
+tool's result and a few examples, without the conversation. With the
+conversation before it a small model said "done" whatever the result was,
+a refusal included. The language to answer in is asked for just before.
+Asked what is set, it gets a line for each day of the coming week, made by
+harness: out of a plain list it read today's and Friday's reminders as
+tomorrow's. If you turn a call down and say what you want instead, the
+turn goes on with every tool.
+
+Rules, questions and the log are the same as ever: a reminder is still
+shown to you with harness's reading of it before it is set. The log's
+model lines say what was picked and how sure (`picked`, `percent`).
+
+It applies to what a person writes in a conversation, up to 1500 bytes.
+Schedules, helpers and longer messages go on with every tool.
+
+Measured on 2026-12-23 with Gemma 4 E2B in 4 bits, on the processor of a
+desktop computer (10 threads, about 5 GB of memory), in one long
+conversation each in English and Polish: of 76 short requests, 69 led to
+the right action, 7 to a question back, none to a wrong one. Half were
+answered within 5 seconds; the first plain answer of a conversation took
+30, while the model read the instructions. Without the setting, 57 such
+requests led to one call, though most answers said it was done; there the
+model had to read about 11,000 tokens first, which took well over a
+minute.
+
+The wording was worked out on requests like these, so expect somewhat less
+of others. What it can't do: a correction ("no, make it nine") sets a
+second reminder and leaves the first; of your lists it knows the shopping
+list only, the others go on with every tool; and what it writes itself is
+what such a small model writes.
+
+The server has to speak OpenAI's format. llama.cpp's gives the shares of
+the letters and makes the model fill the fields in; run it with room for
+four prompts, so the two lists and the conversation stay read:
+
+```
+llama-server -m gemma-4-e2b-it-q4.gguf --host 127.0.0.1 --port 8080 --jinja -c 32768 -np 4 -kvu
+```
+
+Ollama's page on its OpenAI format lists neither the shares nor
+`tool_choice`: there harness goes by the two letters alone, and by every
+tool when the model doesn't make the call. That has not been tried with a
+real Ollama.
 
 ## Private conversations
 

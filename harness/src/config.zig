@@ -1770,7 +1770,7 @@ pub fn routeView(arena: std.mem.Allocator, cfg: *const Config, defs: []const Def
 /// What config.ini's errors beyond a bad line mean.
 pub fn reason(e: anyerror) ?[]const u8 {
     return switch (e) {
-        error.BadProvider => "a [provider NAME] section takes api = anthropic, openai or gemini (speech only), url = http(s)://..., auth = x-api-key, x-goog-api-key, bearer or none, key = a stored secret's name, cache = on or off, files = images, pdf (or images, pdf, none), and header = Name: value; NAME uses a-z, 0-9, - and _",
+        error.BadProvider => "a [provider NAME] section takes api = anthropic, openai or gemini (speech only), url = http(s)://..., auth = x-api-key, x-goog-api-key, bearer or none, key = a stored secret's name, cache = on or off, files = images, pdf (or images, pdf, none), small = on or off, and header = Name: value; NAME uses a-z, 0-9, - and _",
         error.BadHeader => "header = Name: value, at most 8 a provider; not Authorization, x-api-key or x-goog-api-key (the key is the stored secret key = names), nor Host, Connection, Content-Length, Content-Type, Transfer-Encoding or anthropic-version",
         error.ProviderNeedsApiAndUrl => "a provider that is not a preset needs api = (anthropic, openai or gemini) and url =",
         error.UnknownProvider => "no provider has that name: use a preset (omnigate, anthropic, openrouter, opencode, openai, venice) or a [provider NAME] section with api and url",
@@ -1934,6 +1934,8 @@ fn providerLine(arena: std.mem.Allocator, provs: *std.ArrayList(ProviderLines), 
         p.section.cache = parseBool(v) orelse return error.BadProvider;
     } else if (std.mem.eql(u8, l.key, "files")) {
         p.section.files = model.parseFiles(v) orelse return error.BadProvider;
+    } else if (std.mem.eql(u8, l.key, "small")) {
+        p.section.small = parseBool(v) orelse return error.BadProvider;
     } else if (std.mem.eql(u8, l.key, "header")) {
         if (p.headers.items.len >= model.max_headers) return error.BadHeader;
         try p.headers.append(arena, try parseHeader(v));
@@ -3059,6 +3061,10 @@ test "documents_section_and_a_providers_files_are_read_and_checked" {
     const p = try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nauth = none\nfiles = none\n");
     try t.expectEqualDeep(model.Files{ .images = false, .pdf = false }, p.providers[0].files.?);
     try t.expectError(error.BadProvider, parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nfiles = video\n"));
+    // small models: only said, and only yes or no
+    try t.expect(p.providers[0].small == null);
+    try t.expectEqual(true, (try parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nsmall = on\n")).providers[0].small.?);
+    try t.expectError(error.BadProvider, parse(a, "[provider local]\napi = openai\nurl = http://127.0.0.1:1/v1\nsmall = very\n"));
 }
 
 test "research_settings_parse_with_defaults_and_ranges" {

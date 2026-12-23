@@ -11825,17 +11825,18 @@ pub const Core = struct {
         return out.items;
     }
 
-    /// " on 2026-11-28, once" for a schedule of one day; else nothing.
+    /// " on 2026-11-28 (sat), once" for a schedule of one day; else nothing.
     fn onText(a: std.mem.Allocator, on: ?i64) ![]const u8 {
-        const day = util.civil(on orelse return "");
-        return std.fmt.allocPrint(a, " on {d:0>4}-{d:0>2}-{d:0>2}, once", .{ @as(u32, @intCast(day.y)), day.m, day.d });
+        const n = on orelse return "";
+        const day = util.civil(n);
+        return std.fmt.allocPrint(a, " on {d:0>4}-{d:0>2}-{d:0>2} ({s}), once", .{ @as(u32, @intCast(day.y)), day.m, day.d, config.day_names[util.weekday(n)] });
     }
 
     fn actionText(a: std.mem.Allocator, tr: triggers.Trigger) ![]const u8 {
         if (tr.kind == .brief) return std.fmt.allocPrint(a, "a brief of {d} topic{s}", .{ tr.topics.len, if (tr.topics.len == 1) "" else "s" });
         return switch (tr.action) {
             .do => std.fmt.allocPrint(a, "a run of {s}", .{tr.agent}),
-            .say => "says a line",
+            .say => |x| std.fmt.allocPrint(a, "says: {s}", .{util.cut(x, 80)}),
             .start => |w| std.fmt.allocPrint(a, "starts workflow {s}", .{w}),
             .none => "for waiting workflows",
         };
@@ -17971,7 +17972,7 @@ pub const Core = struct {
         var words = std.mem.tokenizeAny(u8, rest, " \t");
         const what = words.next() orelse return c.awayStatus(a);
         const eql = std.mem.eql;
-        if (!c.awayRoutineOn()) return "Away mode comes with the Away routine: /setup routines offers it.";
+        if (!c.awayRoutineOn()) return "Away mode isn't set up yet, so nothing changed. It comes with the Away routine: /setup routines offers it.";
         const now_s = c.now();
         const st = try c.away.get(a);
         const pres = c.away.presenceOf(a);
@@ -33093,7 +33094,7 @@ test "trigger_add_asks_every_time_with_its_reading" {
     // applied at once and listed, marked
     try t.expectEqual(1, f.core.trig_list.len);
     const list = try f.core.command(a, "/triggers");
-    if (std.mem.indexOf(u8, list, "news (search, triggers.ini): every 6 h, says a line; 0 queued; added by agent:main ") == null) {
+    if (std.mem.indexOf(u8, list, "news (search, triggers.ini): every 6 h, says: {title}; 0 queued; added by agent:main ") == null) {
         std.debug.print("got: {s}\n", .{list});
         return error.TestUnexpectedResult;
     }
@@ -34538,7 +34539,7 @@ test "trigger_commands_list_show_add_pause_resume_rm" {
     }
     try t.expectEqual(0, f.rec.count("BUTTONS"));
     const list = try f.core.command(a, "/triggers");
-    for ([_][]const u8{ "zig (search, triggers.ini): every 6 h, says a line; 0 queued", "check (schedule, triggers.ini): every 5 min, a run of main", "morning-news (brief, triggers.ini): at 07:00, a brief of 1 topic" }) |needle|
+    for ([_][]const u8{ "zig (search, triggers.ini): every 6 h, says: {title}; 0 queued", "check (schedule, triggers.ini): every 5 min, a run of main", "morning-news (brief, triggers.ini): at 07:00, a brief of 1 topic" }) |needle|
         if (std.mem.indexOf(u8, list, needle) == null) {
             std.debug.print("no {s} in:\n{s}\n", .{ needle, list });
             return error.TestUnexpectedResult;
@@ -41558,7 +41559,7 @@ test "people_and_person_commands" {
     try addSister(&f);
     try t.expectEqualStrings("1 person:\nOla Kowalska (sister): birthday 28 November\n", try f.core.command(a, "/people"));
     try t.expectEqualStrings("Ola Kowalska (sister)\nCalled: Ola\nBirthday: 28 November 1989\nPhone: +48 600 100 200\nFile: state/people/ola-kowalska.txt", try f.core.command(a, "/person ola"));
-    try t.expectEqualStrings("No one called Basia. /people lists everyone.", try f.core.command(a, "/person Basia"));
+    try t.expectEqualStrings("I know nobody by the name Basia yet. /people lists everyone.", try f.core.command(a, "/person Basia"));
     try t.expectEqualStrings("Use /person NAME.", try f.core.command(a, "/person"));
     try expectHas(try f.core.command(a, "/help"), "/people: the people you deal with, for their birthdays");
 }

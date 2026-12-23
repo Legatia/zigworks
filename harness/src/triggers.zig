@@ -1188,7 +1188,8 @@ fn when(a: Allocator, tr: Trigger, capital: bool) ![]const u8 {
     }
     if (tr.on) |day| {
         const c = util.civil(day);
-        try out.print(a, " on {d:0>4}-{d:0>2}-{d:0>2}, once", .{ @as(u32, @intCast(c.y)), c.m, c.d });
+        // with its weekday: a wrong date shows at a glance
+        try out.print(a, " on {d:0>4}-{d:0>2}-{d:0>2} ({s}), once", .{ @as(u32, @intCast(c.y)), c.m, c.d, config.day_names[util.weekday(day)] });
     }
     if (tr.days != 0x7f) {
         try out.appendSlice(a, " on ");
@@ -1546,7 +1547,7 @@ test "a_schedule_for_one_day_is_read_and_said_in_words" {
     const once = try parseOne(a, "[dentist]\nat = 10:00\non = 2026-11-28\nsay = Reminder: call the dentist.\n");
     try t.expectEqual(Kind.schedule, once.kind);
     try t.expectEqual(util.daysFromCivil(2026, 11, 28), once.on.?);
-    try t.expectEqualStrings("At 10:00 on 2026-11-28, once, no model call, says: Reminder: call the dentist..", try reading(a, once, "claude-haiku"));
+    try t.expectEqualStrings("At 10:00 on 2026-11-28 (sat), once, no model call, says: Reminder: call the dentist..", try reading(a, once, "claude-haiku"));
     try t.expectEqual(util.daysFromCivil(2026, 11, 28), (try tasksOf(a, &.{once}))[0].on_day.?);
     // a day there is, as it is written
     try t.expectEqual(null, parseDate("2026-02-30"));

@@ -300,6 +300,8 @@ pub const Query = struct {
     conversation: ?[]const u8 = null,
     /// Only runs that started before this (Unix seconds).
     before_s: ?i64 = null,
+    /// A run left out: the one that asks, whose question has the words.
+    not_run: ?u64 = null,
     max: usize = max_hits,
     /// Ranked: the most relevant runs passed over (shown before).
     skip: usize = 0,
@@ -336,6 +338,7 @@ const Scan = struct {
     /// The conversation asked for (lower case), or null.
     only: ?[]const u8,
     before_s: ?i64,
+    not_run: ?u64,
     max: usize,
     open: std.AutoHashMapUnmanaged(u64, Open) = .empty,
     hits: std.ArrayList(Hit) = .empty,
@@ -438,6 +441,7 @@ const Scan = struct {
             lines = kv.value.lines.items;
         }
         if (mask != s.full) return false;
+        if (s.not_run == rid) return false;
         if (s.before_s) |b| {
             const started = timeKey(line) orelse return false;
             if (started >= b) return false;
@@ -485,6 +489,7 @@ fn searchIn(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Que
         .scope = .{ .all = scope.all, .conversation = try std.ascii.allocLowerString(a, scope.conversation) },
         .only = if (q.conversation) |c| try std.ascii.allocLowerString(a, c) else null,
         .before_s = q.before_s,
+        .not_run = q.not_run,
         // skip (a page past the first): the newest that many passed over
         .max = q.max + q.skip,
     };
@@ -788,6 +793,8 @@ pub const View = struct {
     /// Masked in the answer: the values masked now (the log was masked with
     /// those of its time).
     secrets: []const scrub.Secret = &.{},
+    /// The run that asks (`Query.not_run`).
+    not_run: ?u64 = null,
 };
 
 pub const Answer = struct {
@@ -831,7 +838,7 @@ fn callRaw(a: std.mem.Allocator, io: Io, src: *const Source, view: View, input_j
     }
     const terms = try parseTerms(a, jv.str(jv.get(v, "words")) orelse "");
     if (terms.len == 0) return .{ .text = "history needs words, or a run's number", .is_error = true };
-    var q: Query = .{ .terms = terms, .conversation = jv.str(jv.get(v, "conversation")) };
+    var q: Query = .{ .terms = terms, .conversation = jv.str(jv.get(v, "conversation")), .not_run = view.not_run };
     if (q.conversation) |c| if (!view.scope.all and !std.mem.eql(u8, c, view.scope.conversation))
         return .{ .text = try std.fmt.allocPrint(a, "Only {s} is searched from here.", .{view.scope.conversation}), .is_error = true };
     if (jv.str(jv.get(v, "before"))) |b| q.before_s = parseBefore(b, view.utc_offset) orelse
@@ -1007,6 +1014,9 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     q.before_s = parseBefore("2026-11-01 10:05:00", 0).?;
     try expectHits(a, path, all, q, &.{ rids[4], rids[3], rids[2], rids[1], rids[0] });
     try t.expect(!(try search(a, t.io, path, all, q)).more);
+    // the run that asks is no answer to itself
+    q.not_run = rids[3];
+    try expectHits(a, path, all, q, &.{ rids[4], rids[2], rids[1], rids[0] });
     // a date alone is its start, in the owner's time
     try t.expectEqual(util.daysFromCivil(2026, 11, 2) * 86400 - 3600, parseBefore("2026-11-02", 60).?);
     try t.expectEqual(null, parseBefore("2026-13-02", 0));

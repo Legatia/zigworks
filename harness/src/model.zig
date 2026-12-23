@@ -122,6 +122,9 @@ pub const Message = struct { role: Role, blocks: []const Block };
 
 pub const ToolDef = struct { name: []const u8, description: []const u8, schema_json: []const u8 };
 
+/// A token the answer could have begun with, and the log of its share.
+pub const Likely = struct { text: []const u8, logprob: f64 };
+
 pub const Reply = struct {
     blocks: []Block,
     stop_reason: []const u8,
@@ -130,6 +133,8 @@ pub const Reply = struct {
     /// Prompt-cache figures: input read from cache, input written to it.
     cache_read_tokens: u64 = 0,
     cache_write_tokens: u64 = 0,
+    /// The likeliest first tokens, where the request asked for them.
+    first: []const Likely = &.{},
 
     pub fn text(r: Reply, arena: std.mem.Allocator) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
@@ -240,6 +245,9 @@ pub const Section = struct {
     headers: []const Header = &.{},
     /// The files its requests may carry; null: its format's default.
     files: ?Files = null,
+    /// Its models are small: a turn starts by picking the action from a
+    /// short list (pick.zig).
+    small: ?bool = null,
 };
 
 pub const Preset = struct {
@@ -329,6 +337,8 @@ pub const Provider = struct {
     body: []const u8 = "",
     /// The files its requests may carry; null: its format's default.
     files: ?Files = null,
+    /// Its models are small (pick.zig).
+    small: bool = false,
 
     /// Whether its calls can be made as far as the key goes.
     pub fn hasKey(p: Provider) bool {
@@ -351,6 +361,7 @@ pub const Provider = struct {
         if (s.cache) |v| p.cache = v;
         if (s.headers.len > 0) p.headers = s.headers;
         if (s.files) |v| p.files = v;
+        if (s.small) |v| p.small = v;
     }
 };
 
@@ -535,6 +546,9 @@ pub const Client = struct {
     body: []const u8 = "",
     /// The files its requests may carry.
     files: Files = .{},
+    /// It is small, and its provider takes OpenAI's format: a turn starts
+    /// by picking the action from a short list (pick.zig).
+    small: bool = false,
     /// The error message the provider gave with the last failure, if any.
     last_error: [256]u8 = undefined,
     last_error_len: usize = 0,
@@ -603,6 +617,7 @@ pub const Client = struct {
             .tokens_field = p.tokens_field,
             .body = p.body,
             .files = p.files orelse Files.of(p.api),
+            .small = p.small and p.api == .openai,
         };
     }
 
@@ -663,13 +678,18 @@ pub const Client = struct {
         return c.last_error[0..c.last_error_len];
     }
 
-    /// What a call's waits end on.
+    /// What a call's waits end on, and what one call has of its own.
     pub const Limits = struct {
         /// Set: no retry and no wait after it is true, and a request under
         /// way is closed within about 0.1 s (error.Stopped).
         stop: ?*const std.atomic.Value(bool) = null,
         /// Unix seconds by which the call must be over; 0: none.
         deadline_s: i64 = 0,
+        /// The most tokens its answer may have; 0: the client's.
+        max_tokens: u32 = 0,
+        /// JSON members it carries besides its provider's (OpenAI's
+        /// format); "": none.
+        members: []const u8 = "",
     };
 
     /// A one-off call: the system prompt goes as plain text, unmarked.
@@ -732,9 +752,10 @@ pub const Client = struct {
     }
 
     fn sendBody(c: *Client, arena: std.mem.Allocator, system: System, messages: []const Message, tools: []const ToolDef, lim: Limits) Error!Reply {
+        const most = if (lim.max_tokens > 0) lim.max_tokens else c.max_tokens;
         const body = switch (c.api) {
-            .anthropic => try anthropicBodyWith(arena, c.model, c.max_tokens, system, messages, tools, c.cache, c.files),
-            .openai => try withMembers(arena, try openaiBodyWith(arena, c.model, c.tokens_field, c.max_tokens, system, messages, tools, c.cache, c.files), c.body),
+            .anthropic => try anthropicBodyWith(arena, c.model, most, system, messages, tools, c.cache, c.files),
+            .openai => try withMembers(arena, try withMembers(arena, try openaiBodyWith(arena, c.model, c.tokens_field, most, system, messages, tools, c.cache, c.files), c.body), lim.members),
             .gemini => unreachable,
         };
         var tries: u8 = 0;
@@ -1225,6 +1246,10 @@ pub fn parseOpenAIReply(arena: std.mem.Allocator, body: []const u8) ?Reply {
         const id = if (given.len > 0) given else std.fmt.allocPrint(arena, "call_{x}", .{std.hash.Wyhash.hash(@intCast(i), body)}) catch return null;
         blocks.append(arena, .{ .tool_use = .{ .id = id, .name = name, .input_json = input_json } }) catch return null;
     };
+    var first: std.ArrayList(Likely) = .empty;
+    if (jv.arr(jv.at(v, &.{ "choices", "0", "logprobs", "content", "0", "top_logprobs" }))) |top| for (top) |x| {
+        first.append(arena, .{ .text = jv.str(jv.get(x, "token")) orelse continue, .logprob = jv.num(jv.get(x, "logprob")) orelse continue }) catch return null;
+    };
     // prompt_tokens counts the cached ones too: input is what was not
     const prompt: u64 = @intCast(@max(0, jv.int(jv.at(v, &.{ "usage", "prompt_tokens" })) orelse 0));
     const cached: u64 = @intCast(@max(0, jv.int(jv.at(v, &.{ "usage", "prompt_tokens_details", "cached_tokens" })) orelse 0));
@@ -1234,6 +1259,7 @@ pub fn parseOpenAIReply(arena: std.mem.Allocator, body: []const u8) ?Reply {
         .input_tokens = prompt -| cached,
         .output_tokens = @intCast(@max(0, jv.int(jv.at(v, &.{ "usage", "completion_tokens" })) orelse 0)),
         .cache_read_tokens = cached,
+        .first = first.items,
     };
 }
 

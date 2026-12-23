@@ -719,7 +719,7 @@ pub const Book = struct {
         b.mutex.lockUncancelable(b.io);
         defer b.mutex.unlock(b.io);
         return switch (try b.resolve(a, query)) {
-            .none => std.fmt.allocPrint(a, "No one called {s}. /people lists everyone.", .{query}),
+            .none => std.fmt.allocPrint(a, "I know nobody by the name {s} yet. /people lists everyone.", .{query}),
             .several => |list| several(a, query, list),
             .one => |e| card(a, &e.p),
         };
@@ -1462,7 +1462,7 @@ test "find_by_name_what_the_owner_calls_them_and_relation" {
     try t.expect(std.mem.indexOf(u8, found, "Ola Kowalska (sister)") != null);
     try t.expect(std.mem.indexOf(u8, found, "Ola Nowak (colleague)") != null);
     try t.expect(std.mem.indexOf(u8, try f.book.cardText(a, "ola"), "Several people match ola: Ola Kowalska, Ola Nowak.") != null);
-    try t.expectEqualStrings("No one called Basia. /people lists everyone.", try f.book.cardText(a, "Basia"));
+    try t.expectEqualStrings("I know nobody by the name Basia yet. /people lists everyone.", try f.book.cardText(a, "Basia"));
     try t.expectEqualStrings("No one matches basia.", try f.book.findText(a, "basia"));
 }
 
