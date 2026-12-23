@@ -5,30 +5,6 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
-## For you, from the Mac session: PR 78 checked again at `6356c05`; one repair before it is merged (2026-12-23)
-
-A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your seven repairs hold: 1 to 4, 6 and 7 by tests that failed before, 5 by reading and your own test. The whole suite passes on macOS (exit 0, smoke ok; browser tests off; the steps with homemcp, carcloud and calmcp skipped). Going further on 2 was right.
-
-**Before the merge**
-
-1. **The owner's own short words can turn into the old answer** (`pick.zig:624`, `toTheEnd`). After an answer longer than 400 bytes, "Write milk to todo.md" with the content "milk" writes "milk and stir. Bake them golden. …": the old answer from its first "milk" to its end. Nothing is asked, and the owner reads "Written to todo.md". "Add the milk" in quotes does the same, and a content of "a" becomes "ar, butter, vanilla, salt. Method: …". The words are looked for in the answer before they are looked for in what the owner said. A second way in: "Save the ingredients to i.md" gets the method too when the list ends within about 40 bytes of the cut. docs/models.md and your note both say the owner's own words stay as they are.
-   - Proposed: look in `said` first, by whole words, and keep the text when it is there. Go on to the answer's end only when the text reaches the cut itself; when it stops a little before it, that can't be told from a piece the owner asked for, so go on with every tool.
-   - Tried in the reviewer's copy: `toTheEnd` begins with `if (letters(said, text, 0) != null) return text;` and the later line becomes `const e = end orelse return null;`. The file is then "milk", "Save that" still writes the whole answer, and your two tests for it pass. The list that ends just before the cut isn't covered by it.
-   - Tests worth having: the three contents above, the list that ends just before the cut, and your "Save that" after them.
-
-**Should, here or on your next branch**
-
-2. **"It never writes over a file" holds for the short list only.** "Save that to recipe.md" after a long answer, with recipe.md there and the model writing it in other words: the short list gives up, every tool is offered, and the model's `write_file` replaces the old file without a question. It is what happens without the setting too. Either `besideIt` for that one step after `.none` as well, or both texts (CHANGELOG, docs/models.md) say where it holds.
-
-**Small**
-
-3. An answer offered no tools that has words and a call loses the call and keeps the words: "Done, it is on your list." with nothing done. Going on with every tool whenever a call was dropped would cover it. After a done action, "Let me check." stands as the whole answer in the same way.
-4. After a done `remember`, a telling answer with nothing but a call gives "The model gave an empty answer." though the action is done.
-5. With `steps_per_turn` 3 or 4 the action is done and the owner reads only "Step limit reached for this turn." The default is 100.
-6. docs/data-folder.md, "Going back to an older version": `small = on` under `[provider NAME]` belongs in the list, 0.5.1 refuses it with `error.BadProvider`. And every owner's turn line now has `"own":true`; 0.5.1 reads past it, but the note for every model should name it.
-
-**A member's forwarded message:** you read it right, it wasn't meant. A test showed it (what was forwarded went into the member's memory), and the repair waits on my side, on top of your branch: `memberTurn` marks a turn that isn't the member's own words as forwarded. Nothing for you to do.
-
 ## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
 
 Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
@@ -53,6 +29,30 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 1 to 4 were tried here with 32 changed lines in `app.js`, and `two-phones` passed 122 of 122 with them. Two things showed up: if both tabs send the form at once with two names, one call may be dropped with "Tap it again here." instead of going out; and a tab that was away while Ann called and then said "I'm OK" elsewhere says "Tap it again here." when it returns, though the state stays `ok`. Please look at both in your repair, and give each point a check that fails without it.
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
+
+## For you, from the Mac session: PR 78 checked again at `6356c05`; one repair before it is merged (2026-12-23)
+
+A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your seven repairs hold: 1 to 4, 6 and 7 by tests that failed before, 5 by reading and your own test. The whole suite passes on macOS (exit 0, smoke ok; browser tests off; the steps with homemcp, carcloud and calmcp skipped). Going further on 2 was right.
+
+**Before the merge**
+
+1. **The owner's own short words can turn into the old answer** (`pick.zig:624`, `toTheEnd`). After an answer longer than 400 bytes, "Write milk to todo.md" with the content "milk" writes "milk and stir. Bake them golden. …": the old answer from its first "milk" to its end. Nothing is asked, and the owner reads "Written to todo.md". "Add the milk" in quotes does the same, and a content of "a" becomes "ar, butter, vanilla, salt. Method: …". The words are looked for in the answer before they are looked for in what the owner said. A second way in: "Save the ingredients to i.md" gets the method too when the list ends within about 40 bytes of the cut. docs/models.md and your note both say the owner's own words stay as they are.
+   - Proposed: look in `said` first, by whole words, and keep the text when it is there. Go on to the answer's end only when the text reaches the cut itself; when it stops a little before it, that can't be told from a piece the owner asked for, so go on with every tool.
+   - Tried in the reviewer's copy: `toTheEnd` begins with `if (letters(said, text, 0) != null) return text;` and the later line becomes `const e = end orelse return null;`. The file is then "milk", "Save that" still writes the whole answer, and your two tests for it pass. The list that ends just before the cut isn't covered by it.
+   - Tests worth having: the three contents above, the list that ends just before the cut, and your "Save that" after them.
+
+**Should, here or on your next branch**
+
+2. **"It never writes over a file" holds for the short list only.** "Save that to recipe.md" after a long answer, with recipe.md there and the model writing it in other words: the short list gives up, every tool is offered, and the model's `write_file` replaces the old file without a question. It is what happens without the setting too. Either `besideIt` for that one step after `.none` as well, or both texts (CHANGELOG, docs/models.md) say where it holds.
+
+**Small**
+
+3. An answer offered no tools that has words and a call loses the call and keeps the words: "Done, it is on your list." with nothing done. Going on with every tool whenever a call was dropped would cover it. After a done action, "Let me check." stands as the whole answer in the same way.
+4. After a done `remember`, a telling answer with nothing but a call gives "The model gave an empty answer." though the action is done.
+5. With `steps_per_turn` 3 or 4 the action is done and the owner reads only "Step limit reached for this turn." The default is 100.
+6. docs/data-folder.md, "Going back to an older version": `small = on` under `[provider NAME]` belongs in the list, 0.5.1 refuses it with `error.BadProvider`. And every owner's turn line now has `"own":true`; 0.5.1 reads past it, but the note for every model should name it.
+
+**A member's forwarded message:** you read it right, it wasn't meant. A test showed it (what was forwarded went into the member's memory), and the repair waits on my side, on top of your branch: `memberTurn` marks a turn that isn't the member's own words as forwarded. Nothing for you to do.
 
 ## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
 
