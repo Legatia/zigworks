@@ -38,6 +38,8 @@ under `harness-vVERSION`.
   it. Until now this held for its pages only.
 - Such an app's page says so and what serves it again, where an empty area
   stood, and the page of apps marks the app "changed".
+- `/app fork` copies an app only as it was approved. Until now it copied one
+  whose files were changed outside harness too, and the copy was served.
 - The Inbox shows an answered item where it went when no other was in view,
   and leaves no empty room over a row nobody was looking at. "Show less"
   there and in the Log stays under the pointer.

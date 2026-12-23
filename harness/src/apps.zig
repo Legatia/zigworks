@@ -247,6 +247,8 @@ fn deviceName(part: []const u8) bool {
 pub const File = struct { rel: []const u8, size: u64, sha: [64]u8, content: []const u8 = "" };
 
 pub const Folder = struct {
+    /// app.ini's text, as `manifest` was read from it.
+    ini: []const u8,
     manifest: Manifest,
     files: []const File,
     total: u64,
@@ -256,6 +258,13 @@ pub const Folder = struct {
     pub fn file(f: Folder, rel: []const u8) ?File {
         for (f.files) |x| if (std.mem.eql(u8, x.rel, rel)) return x;
         return null;
+    }
+
+    /// The folder's own bytes, for a copy.
+    fn bytes(f: Folder, a: std.mem.Allocator) !Files {
+        const files = try a.alloc([2][]const u8, f.files.len);
+        for (files, f.files) |*to, x| to.* = .{ x.rel, x.content };
+        return .{ .ini = f.ini, .files = files };
     }
 };
 
@@ -344,7 +353,7 @@ pub fn checkFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []co
         all.update("\x00");
         all.update(&f.sha);
     }
-    return .{ .manifest = m, .files = files.items, .total = total, .digest = std.fmt.bytesToHex(all.finalResult(), .lower) };
+    return .{ .ini = ini, .manifest = m, .files = files.items, .total = total, .digest = std.fmt.bytesToHex(all.finalResult(), .lower) };
 }
 
 // ---- what was approved ----
@@ -575,8 +584,11 @@ pub fn dataDelete(io: Io, a: std.mem.Allocator, apps_dir: []const u8, name: []co
 /// Where an app's files come from: a folder, or the binary (a built-in).
 pub const Source = union(enum) {
     dir: []const u8,
-    mem: struct { ini: []const u8, files: []const [2][]const u8 },
+    mem: Files,
 };
+
+/// An app's files as bytes: app.ini's text, and each file's name and content.
+pub const Files = struct { ini: []const u8, files: []const [2][]const u8 };
 
 /// An id for a save being asked: 16 hex.
 pub fn validId(id: []const u8) bool {
@@ -591,30 +603,19 @@ fn exists(io: Io, path: []const u8) bool {
 }
 
 /// Copies the app in `src` (app.ini and its files, never its data) into
-/// the new folder `dest`.
+/// the new folder `dest`: the bytes that were checked, read once.
 fn copyApp(io: Io, a: std.mem.Allocator, src: Source, name: []const u8, dest: []const u8) !void {
     const cwd = Io.Dir.cwd();
+    const from: Files = switch (src) {
+        .dir => |dir| try (try checkFolder(io, a, dir, name)).bytes(a),
+        .mem => |m| m,
+    };
     try cwd.createDirPath(io, dest);
-    switch (src) {
-        .dir => |dir| {
-            const f = try checkFolder(io, a, dir, name);
-            const ini = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10));
-            try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ dest, "app.ini" }), .data = ini });
-            for (f.files) |file| {
-                const to = try std.fs.path.join(a, &.{ dest, file.rel });
-                if (std.fs.path.dirname(to)) |d| try cwd.createDirPath(io, d);
-                const data = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, file.rel }), a, .limited(max_file));
-                try cwd.writeFile(io, .{ .sub_path = to, .data = data });
-            }
-        },
-        .mem => |m| {
-            try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ dest, "app.ini" }), .data = m.ini });
-            for (m.files) |file| {
-                const to = try std.fs.path.join(a, &.{ dest, file[0] });
-                if (std.fs.path.dirname(to)) |d| try cwd.createDirPath(io, d);
-                try cwd.writeFile(io, .{ .sub_path = to, .data = file[1] });
-            }
-        },
+    try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ dest, "app.ini" }), .data = from.ini });
+    for (from.files) |file| {
+        const to = try std.fs.path.join(a, &.{ dest, file[0] });
+        if (std.fs.path.dirname(to)) |d| try cwd.createDirPath(io, d);
+        try cwd.writeFile(io, .{ .sub_path = to, .data = file[1] });
     }
 }
 
@@ -914,15 +915,25 @@ pub fn revert(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []c
 }
 
 /// A copy of app `src` (not its data) as the new app `new`: its name,
-/// `forked_from` and version 1 written, approved as the owner's.
+/// `forked_from` and version 1 written, approved as the owner's. So an app
+/// of the owner's is copied only as it was approved, from the bytes that
+/// were compared: a copy of a changed one would be served unseen.
 pub fn fork(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, src: Source, src_name: []const u8, new: []const u8, id: []const u8, by: []const u8, now_s: i64) !void {
     if (!validName(new)) return error.BadAppName;
     for (reserved) |r| if (std.mem.eql(u8, r, new)) return error.ReservedAppName;
     if (exists(io, try std.fs.path.join(a, &.{ apps_dir, new }))) return error.AppExists;
+    const from: Source = switch (src) {
+        .mem => src,
+        .dir => switch (try standing(io, a, apps_dir, state_dir, src_name)) {
+            .none => return error.NotApproved,
+            .changed => return error.ChangedOutside,
+            .approved => |x| .{ .mem = try x.folder.bytes(a) },
+        },
+    };
     const tmp = try std.fs.path.join(a, &.{ state_dir, "pending", try std.fmt.allocPrint(a, "{s}.fork", .{id}) });
     Io.Dir.cwd().deleteTree(io, tmp) catch {};
     defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
-    try copyApp(io, a, src, src_name, tmp);
+    try copyApp(io, a, from, src_name, tmp);
     try setKey(io, a, tmp, "name", new);
     try setKey(io, a, tmp, "forked_from", src_name);
     _ = try stage(io, a, apps_dir, state_dir, new, .{ .dir = tmp }, id);
@@ -1129,6 +1140,14 @@ test "an_apps_manifest_and_files_are_the_bytes_that_were_compared" {
         Sha256.hash(x.content, &h, .{});
         try t.expectEqualStrings(&x.sha, &std.fmt.bytesToHex(h, .lower));
     }
+    // and what a copy is made of
+    const ini_then = try f.read("apps/notes/app.ini");
+    try apps.writeFile(t.io, .{ .sub_path = "notes/app.ini", .data = try std.mem.concat(f.a, u8, &.{ ini_then, "reads = memory\n" }) });
+    try copyApp(t.io, f.a, .{ .mem = try as.folder.bytes(f.a) }, "notes", try f.draftDir("copy"));
+    try t.expectEqualStrings("1", try f.read("ws/copy/js/app.js"));
+    try t.expectEqualStrings(ini_then, try f.read("ws/copy/app.ini"));
+    try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "ws/copy/data", .{}));
+    try apps.writeFile(t.io, .{ .sub_path = "notes/app.ini", .data = ini_then });
     // its data and its app.ini are no files of it
     try t.expectEqual(null, as.folder.file("data/k.json"));
     try t.expectEqual(null, as.folder.file("app.ini"));

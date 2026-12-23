@@ -144,8 +144,10 @@ it is sent, so no link reaches the log or the model.
 earlier ones are kept: `harness app versions NAME`, `harness app revert
 NAME N` (version N's files become a new version; the app's data stays).
 `harness app fork NAME NEW` copies an app, a built-in one too, under a
-new name for you or the agent to change. Inbox, log and files are built
-in and change with harness.
+new name for you or the agent to change. Of an app of yours it copies
+only what was approved: one whose files changed outside harness has to
+be approved first. Inbox, log and files are built in and change with
+harness.
 
 An app is served only as approved. A file changed afterwards by a
 command or by hand stops it being served ("changed outside harness" in

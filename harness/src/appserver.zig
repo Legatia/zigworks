@@ -227,7 +227,7 @@ const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks ha
 const old_link = "This link is from an earlier start of harness. Ask for the app again.";
 
 /// What an app whose files aren't as approved answers, its API in JSON.
-const changed_outside = "This app's files changed outside harness; /app approve NAME serves it again.";
+pub const changed_outside = "This app's files changed outside harness; /app approve NAME serves it again.";
 const changed_outside_api = "{\"error\":\"" ++ changed_outside ++ "\"}";
 
 const Refusal = enum { host, origin, token, frame, desk };
