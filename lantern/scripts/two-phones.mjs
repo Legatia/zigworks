@@ -23,21 +23,21 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let failed = 0, count = 0;
 const check = (what, ok, more = "") => { count++; if (!ok) failed++; console.log(`${ok ? "ok" : "not ok"} ${count} - ${what}${ok ? "" : " " + more}`); };
 
-let server;
-const start = async () => {
-  server = spawn(bin, ["serve", "--http", String(http), "--https", String(https), "--state", join(dir, "state"), "--wifi", "LANTERN", "--password", "test-1234"], { stdio: "inherit" });
+let server, folder = "state";
+const start = async (...more) => {
+  server = spawn(bin, ["serve", "--http", String(http), "--https", String(https), "--state", join(dir, folder), "--wifi", "LANTERN", "--password", "test-1234", ...more], { stdio: "inherit" });
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${http}/api/about`)).ok) return; } catch {} await sleep(100); }
   throw new Error("the node didn't start");
 };
 const stop = async () => { const gone = new Promise((ok) => server.once("exit", ok)); server.kill(); await gone; };
 
-const browser = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(dir, "chrome")}`, "--no-first-run", "--disable-gpu", "--ignore-certificate-errors", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--host-resolver-rules=MAP lantern.home 127.0.0.1", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const browser = spawn(chrome, ["--headless=new", "--mute-audio", "--remote-debugging-port=0", `--user-data-dir=${join(dir, "chrome")}`, "--no-first-run", "--disable-gpu", "--ignore-certificate-errors", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--host-resolver-rules=MAP lantern.home 127.0.0.1", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const wsUrl = await new Promise((ok, no) => { let t = ""; browser.stderr.on("data", (d) => { t += d; const m = /ws:\/\/\S+/.exec(t); if (m) ok(m[0]); }); setTimeout(() => no(new Error("Chrome didn't start")), 20000); });
 const ws = new WebSocket(wsUrl);
 await new Promise((ok) => ws.addEventListener("open", ok));
 let id = 0;
-const waiting = new Map(), keys = new Map();
-ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } if (m.method === "Network.responseReceived") keys.set(m.sessionId, (m.params.response.securityDetails || {}).keyExchangeGroup); });
+const waiting = new Map(), keys = new Map(), told = new Map(); // (told: how often a phone's secret went over the plain page)
+ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } if (m.method === "Network.responseReceived") keys.set(m.sessionId, (m.params.response.securityDetails || {}).keyExchangeGroup); if (m.method === "Network.requestWillBeSent" && m.params.request.url.startsWith("http:") && m.params.request.headers["X-Lantern"]) told.set(m.sessionId, (told.get(m.sessionId) || 0) + 1); });
 const cdp = (method, params = {}, sessionId) => new Promise((ok, no) => { const n = ++id; waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result))); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
 
 // each phone is a browser of its own: nothing shared
@@ -55,6 +55,8 @@ async function phone(url, language = "en-GB", beside = null) {
     browserContextId,
     eval: async (js) => { const r = await cdp("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true, userGesture: true }, s); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; },
     until: async (js, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await p.eval(js)) return true; } catch {} await sleep(100); } return false; },
+    // what runs in it before each page's own
+    first: (source) => cdp("Page.addScriptToEvaluateOnNewDocument", { source }, s),
     go: (to) => cdp("Page.navigate", { url: to }, s),
     click: (sel) => p.eval(`document.querySelector(${JSON.stringify(sel)}).click()`),
     text: (sel) => p.eval(`document.querySelector(${JSON.stringify(sel)}).textContent`),
@@ -64,6 +66,7 @@ async function phone(url, language = "en-GB", beside = null) {
     shot: async (name) => { if (pictures) writeFileSync(join(pictures, name + ".png"), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" }, s)).data, "base64")); },
     // what its https connection got its keys from, as Chrome sees it
     keys: () => keys.get(s),
+    told: () => told.get(s) || 0,
     dark: () => cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }, s),
     // sound that came in over the call: bytes, and whether it was more than silence
     heard: () => p.eval(`(async () => { let b = 0, e = 0; (await C.pc.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "audio") { b += r.bytesReceived; e += r.totalAudioEnergy || 0; } }); return { b, e }; })()`),
@@ -273,6 +276,15 @@ try {
     await ola.click("#joinMovedLink");
     check("and there one is still who one was, unasked", await ola.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Ola"`));
   }
+  // the secret changed by one tab while the other's call for help is on its way
+  await tab.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { if (String(u).endsWith("/state")) { window.fetch = f; await new Promise((ok) => { window.go = ok; }); } return f(u, o); }; })()`);
+  await tab.click("#needHelp"); await tab.until(`window.go`);
+  await same.eval(`(async () => { const t = "ab".repeat(16); await call("renew", { token: t }); S.token = t; keep.set("token", t); })()`);
+  await tab.eval(`window.go()`);
+  check("a call for help isn't lost when another tab changes the secret", (await anna.until(`[...S.people.values()].find((p) => p.name === "Ola").state === "help"`)) && (await tab.until(`!$("stateError").textContent`)));
+  await sleep(500);
+  check("and both tabs are still who they were", (await tab.eval(`S.running && S.token === "ab".repeat(16) && $("join").hidden && S.people.get(S.me).name === "Ola"`)) && (await same.eval(`S.running && $("join").hidden`)));
+
   // a node whose disk is full
   const jan = await phone(page);
   await jan.join("Jan");
@@ -304,10 +316,13 @@ try {
   await anna.say("Marek only, waiting");
   rmSync(join(dir, "state", "kept.jsonl"));
   await start();
+  await marek.eval(`(S.heard = true, setTap("ok", S.token), stating = true)`);
   await marek.until(`!$("join").hidden`, 15000);
+  await marek.eval(`stating = false`);
   const eve = await phone(page), zoe = await phone(page);
   await eve.join("Eve"); await zoe.join("Zoe"); await marek.join("Marek"); // Zoe has the number Marek had
   check("the node set up anew, one joins again", await anna.join("Anna"));
+  check("and what was between a phone and the old node isn't carried over", await marek.eval(`!$("heard").textContent && !tapped() && S.people.get(S.me).state === "none"`));
   await sleep(1500);
   const read = (p) => p.eval(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`);
   check("a text waiting for one goes to nobody there unasked", (await zoe.eval(`S.me`)) === 2 && !(await read(eve)) && !(await read(zoe)) && !(await read(marek)));
@@ -324,6 +339,160 @@ try {
   })()`));
   await anna.eval(`(() => { const s = $("unsentList").querySelector("select"); s.value = [...s.options].find((o) => o.text === "Marek").value; s.dispatchEvent(new Event("change")); $("unsentList").querySelector(".main").click(); })()`);
   check("sent where the writer says", (await marek.until(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`)) && !(await read(zoe)) && (await anna.until(`$("unsent").hidden`)));
+
+  // a node whose plain page only leads on: who joined on it before is still who
+  // they were, with the page open or opened again
+  const iza = await phone(plain), jo = await phone(plain);
+  await iza.join("Iza"); await jo.join("Jo");
+  await stop();
+  await iza.until(`S.lost`, 6000); await jo.until(`S.lost`, 6000);
+  const before = iza.told() + jo.told();
+  await iza.click("#needHelp");
+  await start("--plain", "link");
+  await jo.go(plain);
+  check("a node for https alone: its plain page only leads on", (await jo.until(`!$("only").hidden && $("onlyLink").href.startsWith("https:")`)) && (await jo.eval(`$("join").hidden && $("here").hidden && !$("stateError").textContent`)));
+  check("one that was open too, and it says that the call for help waits", (await iza.until(`!$("only").hidden && $("stateError").checkVisibility() && $("stateError").textContent.startsWith("Your call for help hasn't gone out yet. It goes out from")`)) && (await iza.eval(`$("here").hidden && !$("line").textContent`)));
+  await iza.shot("14-only-https");
+  await sleep(2000);
+  check("neither says its secret there once more, nor has the link it before it is tapped", before > 0 && iza.told() + jo.told() === before && (await iza.eval(`!$("onlyLink").href.includes("#")`)), `${before} ${iza.told()} ${jo.told()}`);
+  await iza.go(plain);
+  check("loaded again, it still says that the call waits", await iza.until(`!$("only").hidden && $("stateError").textContent.startsWith("Your call for help hasn't gone out yet. It goes out from")`));
+  check("and the node takes nothing there", (await jo.eval(`call("say", { to: 0, text: "x", n: 1 }).then(() => "", (e) => e.why)`)) === "plain");
+  for (const p of [iza, jo]) { await p.click("#onlyLink"); await p.until(`!$("brought").hidden`); await p.click("#broughtYes"); }
+  check("to where one goes on as who one was", (await jo.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Jo"`)) && (await iza.until(`S.me > 0 && S.people.get(S.me).name === "Iza"`)));
+  check("and the call for help goes out from there, only that", (await anna.until(`[...S.people.values()].find((p) => p.name === "Iza").state === "help"`, 15000)) && (await anna.eval(`[...S.people.values()].find((p) => p.name === "Jo").state === "none"`)) && (await iza.until(`!$("stateError").textContent && !tapped()`)));
+  const odd = await phone(page + "#t=" + "0".repeat(32) + "&help", "en-GB", anna);
+  check("a link with a secret that is nobody's calls for no help", (await odd.until(`S.me > 0 && S.people.get(S.me).name === "Anna" && $("stateError").textContent.endsWith("Tap it again here.")`)) && (await odd.eval(`!tapped() && S.people.get(S.me).state !== "help"`)));
+
+  // the question who one is, with a call for help waiting for the answer
+  const state = (name) => anna.eval(`[...S.people.values()].find((p) => p.name === ${JSON.stringify(name)}).state`);
+  const waits = `!$("brought").hidden && $("stateError").textContent.endsWith("It goes out once you say who you are.")`;
+  const again = `S.me > 0 && $("here").checkVisibility() && $("stateError").textContent.endsWith("Tap it again here.")`;
+  const vic = await phone(page); await vic.join("Vic");
+  const lent = await phone(page + "#t=" + (await eve.eval(`S.token`)) + "&help", "en-GB", vic);
+  check("asked who one is, the page says that the call for help waits for that", await lent.until(waits));
+  await lent.shot("15-who-waits");
+  await eve.eval(`(async () => { const t = "cd".repeat(16); await call("renew", { token: t }); S.token = t; keep.set("token", t); })()`);
+  await lent.click("#broughtYes");
+  check("a yes that comes too late calls for nobody's help, and says so", (await lent.until(again)) && (await lent.eval(`S.people.get(S.me).name`)) === "Vic" && (await state("Vic")) !== "help" && (await state("Eve")) !== "help");
+  await lent.eval(`location.hash = "#t=" + "cd".repeat(16) + "&help"`);
+  check("a link opened in a tab that shows the page already asks too, and leaves the address", (await lent.until(waits)) && (await lent.eval(`!location.hash`)));
+  await lent.click("#broughtNo");
+  check("and after a no it says that the call hasn't gone out", (await lent.until(again)) && (await state("Vic")) !== "help" && (await state("Eve")) !== "help");
+  // (all of them are one address to the node, which takes 24 connections from one)
+  for (const p of [lent, vic, odd, iza, marek]) await p.go("about:blank");
+  const jos = await jo.eval(`S.token`);
+  const later = await phone(page + "#t=" + jos + "&help");
+  await later.until(waits); await stop();
+  await later.click("#broughtYes"); await later.until(`S.lost && changing()`); await later.go("about:blank");
+  await start("--plain", "link");
+  await later.go(page);
+  check("a yes while the node is away, and the page closed: the call goes out when it is open again", (await later.until(`S.me > 0 && S.people.get(S.me).name === "Jo"`)) && (await anna.until(`[...S.people.values()].find((p) => p.name === "Jo").state === "help"`, 15000)) && (await later.eval(`!keep.get("changing")`)));
+  const zoes = page + "#t=" + (await zoe.eval(`S.token`)), one = await phone(zoes), two = await phone(zoes, "en-GB", one);
+  for (const p of [one, two]) await p.until(`!$("brought").hidden`);
+  await Promise.all([one.click("#broughtYes"), two.click("#broughtYes")]);
+  check("two tabs that say yes at once are both that person", (await one.until(`S.me > 0 && S.people.get(S.me).name === "Zoe"`)) && (await two.until(`S.me > 0 && S.people.get(S.me).name === "Zoe"`)) && (await one.eval(`S.token`)) === (await two.eval(`S.token`)));
+
+  // a yes that waits for the node, and what comes after it; on a node of its own
+  for (const p of [later, one, two, jo, zoe, eve, anna]) await p.go("about:blank");
+  await stop(); folder = "state2"; await start("--plain", "link");
+  const wim = await phone(page); await wim.join("Wim");
+  const person = (name) => wim.eval(`call("join", { name: ${JSON.stringify(name)} }, 10000, "").then((j) => j.token)`);
+  const secret = {}; for (const n of ["Ada", "Ben", "Cyd", "Dov", "Eli", "Gus"]) secret[n] = await person(n);
+  const link = (name, tap = "") => page + "#t=" + secret[name] + tap;
+  const sees = (name, s) => `[...S.people.values()].find((p) => p.name === ${JSON.stringify(name)}).state ${s}`;
+  const is = (name) => `S.running && S.me > 0 && (S.people.get(S.me) || {}).name === ${JSON.stringify(name)}`;
+  // (asks for a new secret go out once the gate is open)
+  const gate = `(() => { const f = window.fetch; window.gate = new Promise((ok) => { window.open_ = ok; }); window.fetch = async (u, o) => { if (String(u).endsWith("/renew")) { await window.gate; return f(u, { ...o, signal: undefined }); } return f(u, o); }; })()`;
+
+  const ada = await phone(link("Ada", "&ok")), ben = await phone(link("Ben", "&help")), cyd = await phone("about:blank"), eli = await phone(link("Eli", "&help"), "en-GB", wim);
+  await cyd.first(`if (!sessionStorage.ahead) { sessionStorage.ahead = 1; const n = Date.now; Date.now = () => n() + 3600000; }`); await cyd.go(link("Cyd", "&help"));
+  const four = [ada, ben, cyd, eli], waitsHere = `(changing().tap || keep.get("tap"))`;
+  for (const p of four) await p.until(`!$("brought").hidden`);
+  await stop();
+  for (const p of four) { await p.click("#broughtYes"); await p.until(`S.lost && changing() && tapWaits()`.replace("tapWaits()", waitsHere)); }
+  check("a yes while the node is away says that the call for help waits", await eli.eval(`$("stateError").textContent.endsWith("Stay on this page: I keep trying.")`));
+  await wim.click("#imOk");
+  for (const p of [ada, ben, cyd]) await p.go("about:blank");
+  await start("--plain", "link");
+  await ada.go(link("Ada", "&help"));
+  check("a newer call for help goes before an I'm OK that waited", (await ada.until(is("Ada"))) && (await wim.until(sees("Ada", `=== "help"`))));
+  await ben.go(page + "#t=" + (await wim.eval(`S.token`)));
+  await ben.until(`!$("brought").hidden`); await ben.click("#broughtNo");
+  check("a no to being another leaves the yes from before, and its call for help", (await ben.until(is("Ben"))) && (await wim.until(sees("Ben", `=== "help"`))));
+  await cyd.go(page);
+  check("a call kept with a clock that was ahead isn't sent by itself later, and the page says so", (await cyd.until(is("Cyd"))) && (await cyd.until(`$("stateError").textContent.endsWith("Tap it again here.") && !tapped()`)) && (await wim.eval(sees("Cyd", `!== "help"`))));
+  check("an I'm OK in another tab takes the place of a call that waits", (await eli.until(is("Eli"))) && (await wim.until(sees("Wim", `=== "ok"`))) && (await wim.eval(sees("Eli", `!== "help"`))) && (await eli.eval(`$("stateError").textContent.endsWith("Tap it again here.")`)));
+
+  // a tab that sleeps in the middle of it
+  const asleep = await phone("about:blank"); await asleep.first(gate); await asleep.go(link("Dov", "&help"));
+  await asleep.until(`!$("brought").hidden`); await asleep.click("#broughtYes"); await asleep.until(`changing()`);
+  const awake = await phone(page, "en-GB", asleep);
+  check("another tab doesn't wait for one that sleeps: it is that person, and the call for help goes out", (await awake.until(is("Dov"))) && (await wim.until(sees("Dov", `=== "help"`))));
+  await awake.click("#imOk"); await wim.until(sees("Dov", `=== "ok"`));
+  await asleep.eval(`window.open_()`);
+  check("woken, the first is that person too, and calls for help no more", (await asleep.until(is("Dov"))) && (await sleep(500), await wim.eval(sees("Dov", `=== "ok"`))) && (await asleep.eval(`S.token`)) === (await awake.eval(`S.token`)));
+  const form = await phone(page); await form.until(`!$("join").hidden`);
+  const slow = await phone("about:blank", "en-GB", form); await slow.first(gate); await slow.go(link("Gus", "&help"));
+  await slow.until(`!$("brought").hidden`); await slow.click("#broughtYes"); await slow.until(`changing()`);
+  await form.join("Hal");
+  check("a name given in another tab says that the call that waited hasn't gone out", await form.until(`${is("Hal")} && $("stateError").textContent.endsWith("Tap it again here.")`));
+  await form.go("about:blank"); await form.go(page);
+  check("a new name ends a yes from before", (await form.until(is("Hal"))) && (await form.eval(`!changing()`)) && (await wim.eval(sees("Gus", `!== "help"`))));
+
+  await wim.open("Everyone"); await wim.eval(`$("say").value = "half a sen"`);
+  await wim.eval(`location.hash = "#t=" + "0".repeat(32) + "&help"`);
+  check("a link opened over a text that is being written leaves the text", (await wim.until(`${again} && !location.hash`)) && (await wim.eval(`$("say").value`)) === "half a sen");
+  await wim.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).endsWith("/state") ? Promise.resolve(new Response('{"error":"slow"}', { status: 429 })) : f(u, o)); $("needHelp").click(); })()`);
+  await wim.until(`$("stateError").textContent.endsWith("I keep trying.")`); await wim.eval(`window.before = true; location.hash = "#t=" + "0".repeat(32)`);
+  check("and over a call for help that waits, that goes out", await wim.until(`!window.before && !location.hash && S.me > 0 && S.people.get(S.me).state === "help"`));
+  const bare = await phone("about:blank"); await bare.first(`Object.defineProperty(window, "localStorage", { get() { throw new Error("none"); } }); Object.defineProperty(navigator, "locks", { value: { request() { throw new DOMException("none", "SecurityError"); } } })`);
+  await bare.go(page + "#t=" + (await cyd.eval(`S.token`)) + "&help"); await bare.until(`!$("brought").hidden`); await bare.click("#broughtYes");
+  check("in a browser that keeps nothing one goes on as who one was too, and the call for help goes out", (await bare.until(is("Cyd"))) && (await wim.until(sees("Cyd", `=== "help"`))));
+
+  // which tap was the last one: in two tabs, on two phones, and in pages closed meanwhile
+  for (const p of [wim, ...four, asleep, awake, form, slow, bare]) await p.go("about:blank");
+  await stop(); folder = "state3"; await start("--plain", "link");
+  const kim = await phone(page); await kim.join("Kim");
+  for (const n of ["Max", "Ned", "Pia", "Rob", "Tom", "Uma"]) secret[n] = await kim.eval(`call("join", { name: "${n}" }, 10000, "").then((j) => j.token)`);
+  const kimSees = (name, s) => kim.until(sees(name, s)), stays = async (name, s) => { await sleep(700); return kim.eval(sees(name, s)); };
+  const tapAgain = `$("stateError").textContent.endsWith("Tap it again here.")`;
+  const lea = await phone("about:blank"); await lea.first(gate.replace("/renew", "/state")); await lea.go(page); await lea.join("Lea");
+  const lea2 = await phone(page, "en-GB", lea); await lea2.until(is("Lea"));
+  await lea.click("#imOk"); await sleep(50); await lea2.click("#needHelp"); await kimSees("Lea", `=== "help"`);
+  await lea.eval(`window.open_()`);
+  check("an I'm OK that comes in after a later call for help from another tab doesn't take it back", await stays("Lea", `=== "help"`));
+  await lea2.click("#imOk");
+  check("one that was tapped after it does", await kimSees("Lea", `=== "ok"`));
+
+  const max = await phone(link("Max", "&ok")), ned = await phone(link("Ned", "&ok")), pia = await phone(link("Pia", "&help")), kept = [max, ned, pia];
+  for (const p of kept) await p.until(`!$("brought").hidden`);
+  await stop();
+  for (const p of kept) { await p.click("#broughtYes"); await p.until(`S.lost && changing() && tapWaits()`.replace("tapWaits()", waitsHere)); await p.go("about:blank"); }
+  await lea.until(`S.lost`); await lea.click("#needHelp"); await sleep(100); await lea.go("about:blank");
+  await start("--plain", "link");
+  check("a call for help from a page closed meanwhile goes out from another of that person", await kimSees("Lea", `=== "help"`));
+  await kim.eval(`call("state", { state: "help" }, 10000, "${secret.Max}")`); await kimSees("Max", `=== "help"`);
+  await max.go(page); await max.until(is("Max"));
+  check("nor does one that was kept take back a call made on another phone", await stays("Max", `=== "help"`));
+  await ned.go(page + "#t=" + "0".repeat(32) + "&help");
+  check("nor does one go out after a newer tap for help, though that one's link is dead", (await ned.until(is("Ned"))) && (await stays("Ned", `=== "none"`)) && (await ned.eval(tapAgain)));
+  await pia.go(link("Rob")); await pia.until(`!$("brought").hidden`); await pia.click("#broughtYes");
+  check("a yes to being another says that the call for help from before hasn't gone out", (await pia.until(is("Rob"))) && (await pia.until(tapAgain)) && (await stays("Rob", `=== "none"`)) && (await kim.eval(sees("Pia", `=== "none"`))));
+
+  const tom = await phone(link("Tom", "&help"), "en-GB", pia); await tom.until(`!$("brought").hidden`);
+  await stop(); await tom.click("#broughtYes"); await tom.until(`S.lost && changing()`); await pia.until(`S.lost`); await pia.click("#needHelp"); await sleep(100);
+  for (const p of [pia, tom]) await p.go("about:blank");
+  await start("--plain", "link"); await tom.go(page);
+  check("so does a page after a call from another of its tabs that was closed too early", (await tom.until(is("Tom"))) && (await tom.until(tapAgain)));
+  const uma = await phone("about:blank"); await uma.first(`if (!sessionStorage.gated) { sessionStorage.gated = 1; ${gate.replace("/renew", "/state")}; }`);
+  await uma.go(link("Uma", "&help")); await uma.until(`!$("brought").hidden`); await uma.click("#broughtYes"); await uma.until(is("Uma")); await uma.go("about:blank"); await uma.go(page);
+  check("a page closed between the yes and the call sends it when it is open again", await kimSees("Uma", `=== "help"`));
+  const long = await phone("about:blank"); await long.first(`(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).endsWith("/renew") ? Promise.reject(new TypeError("away")) : f(u, o)); })()`);
+  await long.go(link("Pia", "&help")); await long.until(`!$("brought").hidden`); await long.click("#broughtYes"); await long.until(`S.lost && changing()`);
+  await long.eval(`for (const k of ["changing", "tap"]) { const v = JSON.parse(keep.get(k)); if (v && v.at) keep.set(k, JSON.stringify({ ...v, at: v.at - 700000, tried: v.at - 700000 })); }`); await sleep(2500);
+  const soon = await phone(page, "en-GB", long);
+  check("a page that has waited for long keeps its call when another tab is opened", (await soon.until(is("Pia"))) && (await kimSees("Pia", `=== "help"`)));
   }
 } catch (e) {
   check("the test ran to its end", false, e.stack);

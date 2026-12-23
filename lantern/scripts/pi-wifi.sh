@@ -2,7 +2,7 @@
 # The node on a Raspberry Pi (Raspberry Pi OS 12 or later, with
 # NetworkManager), with a Wi-Fi of its own beside the one the Pi is on.
 #
-#   sudo ./pi-wifi.sh up [--ssid NAME] [--password TEXT] [--move-band]
+#   sudo ./pi-wifi.sh up [--ssid NAME] [--password TEXT] [--move-band] [--secure-only]
 #   sudo ./pi-wifi.sh status
 #   sudo ./pi-wifi.sh down
 #
@@ -15,6 +15,10 @@
 # which a Pi may not open a network. --move-band then puts the Pi on the
 # 2.4 GHz side of its Wi-Fi until `down` or a restart; its connection drops
 # for some seconds.
+#
+# --secure-only: the plain page only leads to the https one, so nothing that is
+# written goes over the air without encryption of its own. Every phone then
+# meets the warning about the certificate, to text as well.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${LANTERN_BIN:-$HERE/lantern}
@@ -25,6 +29,7 @@ RUN=/run/lantern
 SSID=LANTERN
 PASSWORD=
 MOVE=no
+PLAIN=texts
 DNSMASQ=/usr/sbin/dnsmasq
 export PATH=$PATH:/usr/sbin:/sbin
 
@@ -36,6 +41,7 @@ while [ $# -gt 0 ]; do
     --ssid) SSID=${2:?}; shift 2 ;;
     --password) PASSWORD=${2:?}; shift 2 ;;
     --move-band) MOVE=yes; shift ;;
+    --secure-only) PLAIN=link; shift ;;
     *) die "$1: not understood" ;;
     esac
 done
@@ -132,7 +138,7 @@ up)
     systemd-run --quiet --collect --unit=lantern-node --description="lantern: the node" -p DynamicUser=yes -p StateDirectory=lantern -p ProtectHome=yes -p ProtectSystem=strict \
         -p PrivateTmp=yes -p NoNewPrivileges=yes -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" -p Restart=on-failure \
         -p MemoryMax=400M -p LimitDATA=1G -p LoadCredential=wifi:$RUN/password \
-        "$BIN" serve --listen $NET.1 --http 8080 --https 8443 --seen-http 80 --seen-https 443 --state /var/lib/lantern \
+        "$BIN" serve --listen $NET.1 --http 8080 --https 8443 --seen-http 80 --seen-https 443 --state /var/lib/lantern --plain $PLAIN \
         --title "$SSID" --wifi "$SSID" --password-file '${CREDENTIALS_DIRECTORY}/wifi'
     sleep 2
     # (each on its own line: `a && b` with a failing sets off no trap)
@@ -141,7 +147,8 @@ up)
     trap - ERR INT TERM HUP
     echo "Wi-Fi:    $SSID (channel $ch)"
     echo "Password: $PASSWORD"
-    echo "Page:     http://$NET.1/   for calls: https://$NET.1/"
+    if [ $PLAIN = link ]; then echo "Page:     https://$NET.1/   (http://$NET.1/ leads there)"
+    else echo "Page:     http://$NET.1/   for calls: https://$NET.1/"; fi
     ;;
 status)
     systemctl is-active lantern-node lantern-dns | paste -sd' '

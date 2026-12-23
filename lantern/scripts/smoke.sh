@@ -12,7 +12,7 @@ not_ok() { N=$((N + 1)); BAD=$((BAD + 1)); echo "not ok $N - $1"; }
 has() { case "$2" in *"$1"*) ok "$3" ;; *) not_ok "$3 (got: $2)" ;; esac; }
 hasnt() { case "$2" in *"$1"*) not_ok "$3 (got: $2)" ;; *) ok "$3" ;; esac; }
 start() {
-    "$BIN" serve --http $PORT --https $SPORT --state "$state" --wifi Demo --password demo-1234 > "$D/out" 2>&1 &
+    "$BIN" serve --http $PORT --https $SPORT --state "$state" --wifi Demo --password demo-1234 "$@" > "$D/out" 2>&1 &
     PID=$!
     i=0
     until curl -s -m 2 "$B/api/about" > /dev/null 2>&1 || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -53,6 +53,12 @@ has 'to Marek' "$got" "after a restart the texts are there, and the phone is kno
 has '"state":"help"' "$got" "and a call for help stands"
 has '"error":"plain"' "$(post renew '{"token":"00000000000000000000000000000000"}' "$M")" "a phone's secret isn't changed over the plain page"
 hasnt "$M" "$(cat "$D/state/kept.jsonl")" "no phone's secret is on the disk"
+stop
+start --plain link
+has '"only_https":true' "$(curl -s -m 5 "$B/api/about")" "a node for https alone says so"
+has '"error":"plain"' "$(post join '{"name":"Ola"}')" "and nobody joins over its plain page"
+has '"error":"plain"' "$(news "$M")" "nor reads there"
+"$BIN" serve --plain maybe > /dev/null 2>&1; [ $? -eq 2 ] && ok "--plain knows two words" || not_ok "--plain knows two words"
 "$BIN" serve --nonsense x > /dev/null 2>&1; [ $? -eq 2 ] && ok "an unknown option is refused" || not_ok "an unknown option is refused"
 echo "# $N checks, $BAD failed"
 [ $BAD -eq 0 ]
