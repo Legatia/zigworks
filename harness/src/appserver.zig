@@ -3376,6 +3376,9 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
+    // refused words are marked as a refused field is
+    try expectHas(js, "if (changed && wordsRefused) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
+    try expectHas(js, "else $(\"whoWords\").removeAttribute(\"aria-invalid\");");
     // a refusal's "Show all", and an open bubble, follow the size of the window, the dialog and its pane
     try expectHas(js, "if (fits === !more) return;");
     try expectHas(js, "for (const e of [$(\"settings\"), ...$(\"settings\").querySelectorAll(\".pane\")]) room.observe(e);");

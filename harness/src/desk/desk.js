@@ -3388,7 +3388,7 @@ function settingsBack() {
   for (const p of document.querySelectorAll("#settings .outcome.bad:not([hidden]):not(.failed)")) {
     if (!p.firstChild || !only(p.firstChild.textContent)) continue;
     if (p.id === "whoWordsOutcome") {
-      wordsRefused = "";
+      wordsRefused = "Not saved.";
       wordsSaid();
     } else if (p.closest("#chgList")) undoClear(p.closest("li"));
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
@@ -4205,11 +4205,15 @@ function wordsBtn() {
  * from what harness has (with "Discard" beside "Save words"), harness's
  * sentence when it refused them, and why Settings did not close when that
  * was asked with words not saved. "Saving…" and "Saved." are tell()'s;
- * while the words are on their way there is nothing to discard.
+ * while the words are on their way there is nothing to discard. Refused
+ * words are marked as a refused field is, until they are sent again,
+ * discarded, or what harness has.
  */
 function wordsSaid() {
   const p = $("whoWordsOutcome");
   const changed = wordsChanged();
+  if (changed && wordsRefused) $("whoWords").setAttribute("aria-invalid", "true");
+  else $("whoWords").removeAttribute("aria-invalid");
   const drop = $("whoWordsDrop");
   // gone with the focus on it, the focus goes to the words
   if (!changed && document.activeElement === drop) $("whoWords").focus();

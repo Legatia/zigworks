@@ -1008,7 +1008,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .dlg details.fold > summary:hover { color: var(--cyan); }
   /* an option that is not the chosen one answers with its mark's edge, a card with its own: cyan stays the chosen one's */
   .choice:hover input:not(:checked):not(:disabled), .who-choices label:hover input:not(:checked), .consent:hover input:not(:checked):not(:disabled), .who-choices label:has(input:not(:checked)):hover { border-color: var(--muted); }
-  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
+  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:not([aria-invalid="true"]):hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
 }
 
 /* ---- a contrast theme of the system's: every button keeps an edge, the "i"
