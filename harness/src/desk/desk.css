@@ -962,7 +962,8 @@ label.block { display: block; margin: 2px 0 6px; }
   .facts > span { display: none; }
   /* (where the mark's second word has no room it is on a line that isn't shown) */
   .brand .mark { display: flex; flex-wrap: wrap; column-gap: 0.45em; height: 20px; line-height: 20px; overflow: hidden; }
-  .top.lost .brand, .top.live-on .brand { display: none; }
+  /* (from sight only: the mark is the page's main heading, which a screen reader still needs) */
+  .top.lost .brand, .top.live-on .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   /* a live session: what it is on, and until when under it. What came of a press on its Stop is there in place of both */
   .live-what { display: block; }
   .live-app, .live-until { display: block; overflow: hidden; text-overflow: ellipsis; }

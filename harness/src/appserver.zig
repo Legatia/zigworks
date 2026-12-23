@@ -3174,6 +3174,8 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(css, "#newBtn { flex: none; margin: -6px 0 -6px auto;");
     // in a low window the row stands 2 px higher, so that its 44 px high buttons end where the log begins
     try expectHas(css, "  .chat-head { top: -2px; }\n");
+    // the page keeps its main heading for a screen reader where the bar has no room for the mark
+    try expectHas(css, "  .top.lost .brand, .top.live-on .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }\n");
     // a narrow window's bar is one row, with harness there or lost
     try expectHas(css, "  .top { flex-wrap: nowrap; }");
 }

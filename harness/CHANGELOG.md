@@ -17,6 +17,8 @@ under `harness-vVERSION`.
   first.
 - The button for new messages stands beside "Deep research" and no longer
   over the chat, where it hid the last line in a low window.
+- In a narrow window the page keeps its main heading for a screen reader
+  while a live session runs or harness doesn't answer.
 - An open item's text is there whole on the desk and in the bar. A long
   first line is no longer shown twice: the title ends with "…" and the text
   goes on from there.
