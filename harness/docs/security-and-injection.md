@@ -69,7 +69,7 @@ What holds:
   and a file name are a stranger's words), search results, what a trigger or
   brief collected, others' mail and the quoted or forwarded parts of
   yours, the calendar's and other MCP servers' results, a Telegram
-  message you forwarded, `history` results with earlier tool results,
+  message you or a household member forwarded, `history` results with earlier tool results,
   a skill installed from a repository (`harness skill add`),
   helpers' pages, a PDF or an image read and any file in the received
   folder (`document NAME`), a form's fields (`documents/pdf_form`), and
@@ -78,7 +78,7 @@ What holds:
   context: a summary keeps it, trimming drops it with its turn, `/new`
   clears it. A workflow keeps its own in its state. Shell output,
   workspace files, MCP tool descriptions, the home and car servers
-  (`[home]`, `[car]`) and household messages don't mark; reading them
+  (`[home]`, `[car]`) and what household members write don't mark; reading them
   (and the run of a file trigger, or of a trigger on the home's server)
   sets a flag that is never named but is kept the same way as the mark:
   after it a page read asks, a sandbox command runs in a copy, memory

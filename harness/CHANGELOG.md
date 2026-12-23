@@ -14,7 +14,8 @@ under `harness-vVERSION`.
   mean, it asks. What the list doesn't have goes on with every tool. Off
   by default (docs/models.md). It starts from what a person types or says,
   never from a forwarded message, mail, an app or a schedule. An action
-  picked from the list never writes over a file.
+  picked from the list never writes over a file, and when it puts your own
+  words into a new one, the answer says which.
 
 ### Clearer words
 
@@ -27,6 +28,11 @@ under `harness-vVERSION`.
 - `/away` without the Away routine says that nothing changed.
 - Asking for a person who isn't kept says "I know nobody by the name Ola
   yet", where "No one called Ola" could be read as a phone call.
+
+### Household members
+
+- A message a household member forwards is outside text now, as one the
+  owner forwards is: nothing in it is kept in that member's memory.
 
 ### The desk
 
