@@ -1921,6 +1921,8 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
     // the second press of a double click answers no item but the one the first was on, and puts no other away
     try expectHas(shell_js, "if (e && e.detail > 1 && first !== b.key) return true;");
+    // a key held down presses once, the button that opens the list as well
+    try expectHas(shell_js, "[bar, toggle].forEach(function (x) {");
     // a press counts from where it began, and is of the item it began on
     try expectHas(shell_js, "if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;");
     try expectHas(shell_js, "var p = (pressing[pressOf(e)] = { at: Date.now(), on: \"\" });");

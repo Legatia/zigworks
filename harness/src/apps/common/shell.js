@@ -357,11 +357,13 @@
 
   // A key held down presses once: what its repeats would press may have come
   // on, or under it, meanwhile.
-  bar.addEventListener("keydown", function (e) {
-    if (!e.repeat || e.key !== "Enter") return;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
+  [bar, toggle].forEach(function (x) {
+    x.addEventListener("keydown", function (e) {
+      if (!e.repeat || e.key !== "Enter") return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+  });
 
   // ---- nothing the list does by itself moves what the owner is on (as on the desk) ----
 

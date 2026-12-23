@@ -26,7 +26,7 @@ under `harness-vVERSION`.
   and in the Inbox: urgent first, then the oldest.
 - An item that is answered moves nothing under the pointer, in the Log and
   in Files too. A double click answers only the item it began on, and a held
-  Enter presses once, in the setup pages too.
+  Enter presses once, in the setup pages and on "Needs you" too.
 - Under Needs you in the bar a press counts from where it began, as on the
   desk: held down until an answer comes on, or begun on another item, it
   sends nothing.
