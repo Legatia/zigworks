@@ -982,6 +982,22 @@ await check('inbox/app.js: closed items say how they ended in words, in a fixed 
   for (const raw of ['[9]', '2026-12-2', 'schedule:bills', 'via terminal', 'void', 'in main', 'in the bar', 'by harness', '"wait', 'Answer it under']) if (text.includes(raw)) throw new Error('the closed items show ' + JSON.stringify(raw) + ' in ' + JSON.stringify(text));
 });
 
+await check('inbox/app.js: at harness\'s midnight the times take their date, with harness gone too', async () => {
+  const answered = () => approval(3, { status: 'answered', answer: { key: 'once', at: new Date(Date.now()).toISOString(), via: 'bar' } });
+  for (const how of ['down', 'failing', 'there']) {
+    const p = await inbox([answered()], { offset: 0 });
+    const end = () => p.el('closed').textContent;
+    const before = end();
+    if (/\d [A-Z][a-z]{2} \d\d:\d\d/.test(before) || !/\d\d:\d\d/.test(before)) throw new Error('today\'s time: ' + before);
+    p.state[how] = true;
+    await p.poll();
+    eq(end(), before, how + ', the same day:');
+    p.ahead += 24 * 3600 * 1000;
+    await p.poll();
+    eq(/\d [A-Z][a-z]{2} \d\d:\d\d/.test(end()), true, how + ', the next day (' + end() + '):');
+  }
+});
+
 await check('inbox/app.js: harness gone is the header\'s to say; an answer that says no is said here from the second in a row, and goes when harness answers', async () => {
   const p = await inbox([item(11, 'open')]);
   const list = p.el('open').children[0];
@@ -1121,6 +1137,28 @@ await check('shell.js: words typed in an item\'s field go with the tab under the
   v.parts(v.rows()[0]).input.value = 'x';
   w.fire('pagehide');
   eq(v.rows().length, 1, 'without a storage:');
+});
+
+await check('shell.js: words that were on their way as the page was left come back unsent, and their item closes with "Answered."', async () => {
+  const tab = storage();
+  const items = [approval(11, { text: 'reason', created: 5 }), approval(12, { text: 'reason', created: 6 })];
+  const at = async () => { const w = windowOf(); const p = await bar(items, () => ({ took: 'taken', said: '' }), false, { window: w, sessionStorage: tab }); p.window = w; return p; };
+  // harness hasn't answered yet as the page is left; the other item's words were only typed
+  const p = await at();
+  p.held = true;
+  p.rows().forEach((row, i) => { p.parts(row).input.value = ['sent', 'typed'][i]; });
+  p.rows()[0].querySelectorAll('button').find((b) => b.textContent === 'Send').click();
+  await p.settle();
+  p.window.fire('pagehide');
+  // (over a second reload too)
+  const q = await at();
+  q.window.fire('pagehide');
+  const r = await at();
+  const was = r.rows();
+  eq(was.map((row) => r.parts(row).input.value).join('|') + ' ' + r.posted.length, 'sent|typed 0', 'back in their fields, nothing sent:');
+  r.state.items = [];
+  await r.poll();
+  eq(was.map((row) => r.parts(row).note.textContent).join('|'), 'Answered.Dismiss|Answered elsewhere.Dismiss', 'closed, they say:');
 });
 
 await check('shell.js and the apps: a theme changed elsewhere is worn from the answer the bar reads, and the app in the frame is told', async () => {
@@ -1759,6 +1797,10 @@ await check('log/app.js: the check says when it was made and what it found; harn
   await p.settle();
   eq(/^Checked at \d\d:\d\d: line 17, or one before it, was changed, removed or reordered\.$/.test(p.el('verified').textContent), true, 'broken: ' + p.el('verified').textContent);
   eq(p.el('verified').className, 'bad', 'as a failure:');
+  // at midnight its time takes its date, like the times beside it
+  p.later(24 * 3600 * 1000);
+  await p.next();
+  eq(/^Checked at \d+ [A-Z][a-z]{2} \d\d:\d\d: line 17, or one before it, /.test(p.el('verified').textContent) + ' ' + p.el('verified').className, 'true bad', 'the next day: ' + p.el('verified').textContent);
   // harness gone: the check says it was not made; the lines stay and this page adds nothing
   p.st.down = true;
   p.press(p.el('verify'));

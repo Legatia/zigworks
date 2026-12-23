@@ -667,7 +667,7 @@
   }
 
   function make(it) {
-    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -820,6 +820,7 @@
       put(b, old.note.textContent, old.note.className !== "note");
       b.awayAt = old.awayAt;
       b.unsure = old.unsure;
+      b.sent = old.sent;
       offs(b);
       old.box.replaceWith(b.box);
       if (!inBox) return;
@@ -838,7 +839,7 @@
       var held = typed(b) || b.kept || b.box.contains(document.activeElement);
       if (!held && b.row.contains(under())) rested = b;
       // (no reply came to the owner's own answer: it may be the one that closed it)
-      if (held || rested === b) return keep(b, b.unsure ? "It is closed." : Date.now() >= b.expires ? "Expired." : "Answered elsewhere.", false);
+      if (held || rested === b) return keep(b, b.unsure ? "It is closed." : Date.now() >= b.expires ? "Expired." : b.sent ? "Answered." : "Answered elsewhere.", false);
       b.focus = false;
       drop(b);
     });
@@ -898,7 +899,7 @@
       // (sent, answered or closed: nothing is unsent)
       if (b.gone || b.hold || !typed(b)) return;
       stored.push(b);
-      k.items.push({ it: b.it, words: b.input.value, said: "", sent: b.busy });
+      k.items.push({ it: b.it, words: b.input.value, said: "", sent: b.busy || b.sent });
     });
     if (stored.length && !putUnsent(k)) stored = [];
   }
@@ -913,6 +914,8 @@
       var b = w && w.it && w.words && !w.said ? boxes[keyOf(w.it)] : null;
       if (!b || !b.input || b.gone || b.busy || b.hold) return true;
       b.input.value = (typed(b) ? b.input.value + " " : "") + w.words;
+      // (they were on their way: the item may close by them)
+      if (w.sent) b.sent = true;
       offs(b);
       return false;
     });

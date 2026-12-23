@@ -462,6 +462,23 @@
     document.body.classList.toggle("lost", !!line);
   }
 
+  // The Inbox as harness told it last, drawn when that is new, or the day is
+  // (at midnight "20:34" becomes "20 Dec 20:34", with harness gone too).
+  var last = null;
+  function show() {
+    var items = Array.isArray(last.items) ? last.items : [];
+    var now = JSON.stringify([items, last.alerts, last.utc_offset, last.conversations, dayOf(Date.now())]);
+    if (now === shown) return;
+    var first = shown === null;
+    shown = now;
+    offset = typeof last.utc_offset === "number" ? last.utc_offset : null;
+    titles = {};
+    (last.conversations || []).forEach(function (c) {
+      titles[c.name] = c.title;
+    });
+    draw(items, first, last.alerts || 0);
+  }
+
   function load() {
     fetch("api/inbox?state=all")
       .then(
@@ -488,22 +505,13 @@
         },
       )
       .then(function (data) {
-        var items = Array.isArray(data.items) ? data.items : [];
         misses = 0;
         say("");
-        // (the day is part of it: at midnight "20:34" becomes "20 Dec 20:34")
-        var now = JSON.stringify([items, data.alerts, data.utc_offset, data.conversations, dayOf(Date.now())]);
-        if (now === shown) return;
-        var first = shown === null;
-        shown = now;
-        offset = typeof data.utc_offset === "number" ? data.utc_offset : null;
-        titles = {};
-        (data.conversations || []).forEach(function (c) {
-          titles[c.name] = c.title;
-        });
-        draw(items, first, data.alerts || 0);
+        last = data;
+        show();
       })
       .catch(function (e) {
+        if (shown !== null) show();
         // harness is gone, or could not answer: the header of harness's page,
         // above, says so and tries again; what was read stays, and this page
         // says nothing twice. But while nothing has been read yet it is said

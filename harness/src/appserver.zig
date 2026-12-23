@@ -1613,7 +1613,10 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     // the fade adds nothing to the height "more below" is measured by: 10 px of gap and its own 40 taken back, no more
     try expectHas(shell_css, "position: sticky; bottom: -12px; height: 40px; margin: -50px -12px 0;");
     // it says why; after an answer without a reply only that it is closed
-    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : \"Answered elsewhere.\"");
+    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : b.sent ? \"Answered.\" : \"Answered elsewhere.\"");
+    // (an answer that was on its way as the page was left: kept with its words, never sent again)
+    try expectHas(shell_js, "said: \"\", sent: b.busy || b.sent });");
+    try expectHas(shell_js, "if (w.sent) b.sent = true;");
     // what takes its place is held for the half second, as after any box that goes
     try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
     try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
@@ -1645,7 +1648,7 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
         try expectHas(js, "n === 1 ? \"1 urgent alert open\" : n + \" urgent alerts open\"");
         try expectHas(js, "n === 1 ? \"Answer it in Telegram, or under Needs you when it asks.\" : \"Answer them in Telegram, or under Needs you when they ask.\"");
     }
-    try expectHas(inbox_js, "JSON.stringify([items, data.alerts, data.utc_offset,");
+    try expectHas(inbox_js, "JSON.stringify([items, last.alerts, last.utc_offset, last.conversations, dayOf(Date.now())]);");
     try expectHas(@embedFile("apps/inbox/index.html"), "<p class=\"state\" id=\"alerts\" role=\"status\" hidden></p>");
     // words typed in an item's field: with the tab alone, as the page is left, under the desk's key
     try expectHas(deskFile("desk.js").?, "const LEFT = \"desk.unsent\";");
@@ -1684,6 +1687,9 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(@embedFile("apps/log/index.html"), "<button type=\"button\" class=\"link\" id=\"runsFresh\" hidden></button>");
     // the times are written anew when harness's day changes
     try expectHas(log_js, "var now = dayOf(Date.now());");
+    // so are the Inbox's while harness is gone, and the time of the Log's last check
+    try expectHas(inbox_js, "if (shown !== null) show();");
+    try expectHas(log_js, "var at = \"Checked at \" + when(found.at, false) + \": \";");
     try expectHas(deskFile("desk.js").?, "if (day === dayOf(Date.now() / 1000)) return;");
     // the owner's theme: from the answer the bar reads anyway, and to the app in its frame; an app takes it from the page it is in alone
     try expectHas(shell_js, "wear(d.theme);");
