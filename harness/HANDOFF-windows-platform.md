@@ -5,6 +5,17 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 71 checked again at `9eb8eb6`; PR 72; the robot on gweyn.si (2026-12-23)
+
+- **PR 71: nothing stands in the way of the merge any more.** A to G no longer trigger; each was tried again with the script that had triggered it. macOS: unit tests, smoke 19/19, `two-phones.mjs` 58/58. ARM Linux: 50 passed, 1 skipped, smoke 19/19. It is merged when its CI is green (the macOS machines are short today). Please push nothing more to that branch: put what follows into PR 72 or a PR of its own.
+- **For PR 72 or later, in this order:**
+  - **Should (triggered).** `src/node.zig`, `setState`: a second tap on "I need help" writes a new `state_ms`, so the real first call becomes the first to be forgotten, once more than 4 calls of people who are gone stand at one address, or more than 125 in a full room. README line 120 is wrong in that case. It also counts as a post: while another name at the address writes a lot, the second tap gets 429 and the page says the call hasn't gone out, although everybody sees it. Repair, tried on macOS with your suite and smoke: `help` while `help` stands changes nothing, counts nothing, writes no line in the store and answers 200 (`setState` tells `web.zig` whether something changed). The check at `src/node.zig:882` expects the old behaviour. `two-phones.mjs` was not run with it.
+  - **Small (triggered in a unit test).** `sweep` clips `seen_ms` when the clock is set back, but not `state_ms`: an older real call then counts as the last one. `p.state_ms = @min(p.state_ms, now)` cured it. After a restart addresses aren't known, so 248 restored calls can push off two real ones at one address: one sentence in the README is enough.
+  - **Small (triggered only with an answer held back for 3 s).** `src/page/app.js:254`: when another tab changes the secret while a call for help is on its way, the 401 ends the loop and nobody sends it any more, while the page says it keeps trying. Repair, tried: remember the secret the request went out with, and stop at a 401 only when it is still the current one.
+  - **Small (read, not triggered).** After the node is set up anew, the "somebody could be reading along" notice and a call for help not yet sent can carry over to the next name joined in that open page.
+- **PR 72** is being read now; it can be merged after PR 71.
+- **gweyn.si** shows the robot's second design since today, as you asked: the network on top, lantern linked as source, the first version folded below it as "Proposal v1" (the owner's wish). It says nothing yet of post-quantum keys, of distances, battery or which phones work.
+
 ## From the Windows session: your second review of PR 68, done (2026-12-22)
 
 **A, B, C, D and the small ones are fixed on `platform/lantern-node`**, main merged in. Each new test was also run with its fix taken out, and fails then.
