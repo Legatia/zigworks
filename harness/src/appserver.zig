@@ -1941,13 +1941,19 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "var p = { at: Date.now(), on: \"\", from: e.target, hid: false, item: null };");
     try expectHas(shell_js, "if (pressing[k] === p) delete pressing[k];");
     try expectHas(shell_js, "return p.on !== b.key || p.at <= b.on || !e.currentTarget.contains(p.from);");
-    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
     try expectHas(shell_js, "if (tooSoon(b.goneAt, e)) return;");
     // (let go over the app: the end isn't told; it holds up no key's press, and still counts for its own click)
     try expectHas(shell_js, "return e.detail > 0 || !p.over;");
     // one lost because the answers moved is told so, no other
-    try expectHas(shell_js, "if (hit && !sent(b) && !away() && p.at - Math.max(moved, b.since) >= 500) p.item = b;");
-    try expectHas(shell_js, "if (p.at < moved && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);");
+    try expectHas(shell_js, "if (hit && !sent(b) && !away() && p.at - Math.max(moved, rolled.at, b.since) >= 500) p.item = b;");
+    try expectHas(shell_js, "if (p.at < Math.max(moved, rolled.at) && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);");
+    // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
+    // the field's own Enter isn't
+    try expectHas(shell_js, "rolled = { at: Date.now(), to: document.activeElement };\n    stood = places();\n    dim();");
+    try expectHas(shell_js, "if (!bar.hidden && (e.key === \"Tab\" || types)) shows();");
+    try expectHas(shell_js, "document.addEventListener(\"beforeinput\", function () {\n    if (!bar.hidden) shows();");
+    try expectHas(shell_js, "var own = e.currentTarget === b.input && rolled.to === b.input;");
     try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
@@ -1985,7 +1991,7 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
     try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {\n        return p.hid;");
     try expectHas(shell_js, "if (!near || !b.read) return;");
-    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
     // a key held down presses once: not again as the hold ends
     try expectHas(shell_js, "if (on ? !pressOf(e) || !(e.repeat || e.metaKey) : !e.repeat || e.key !== \"Enter\") return;");
     try expectHas(shell_js, "if (e.key === \" \" && !pressing[\" \"] && e.target.closest(\"button\")) e.preventDefault();");
@@ -2349,11 +2355,11 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try expectHas(js.body, "api + \"answer\"");
     // no press is taken in the half second after a box is made or moved, nor
     // in the one after its text was read
-    try expectHas(js.body, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;");
+    try expectHas(js.body, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
     // nor after a change the list made by itself, when it moved an answer,
     // nor as harness comes back and the answers come on again
-    try expectHas(js.body, "if (went) settle();");
+    try expectHas(js.body, "if (went(rows)) settle();");
     try expectHas(js.body, "if (was) settle();");
     // while a field holds text no answer but "Send" is taken, and a box with
     // typed words or the focus is not taken away when its item is closed
@@ -3111,7 +3117,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // each page holds such a row for half a second, and after an answer the
     // focus goes to the next item's box, never to one of its buttons.
     const js = deskFile("desk.js").?;
-    try expectHas(js, "return !!r && tooSoon(r.settledAt || 0);");
+    try expectHas(js, "return !!r && tooSoon(heldAt(r, own));");
     // (counted from where the press began: one held down until the half
     // second is over answers nothing, and a key's repeats press nothing)
     try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;");
@@ -3121,8 +3127,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // whose beginning isn't known gives nothing. A screen reader's, or a
     // script's, has none)
     try expectHas(js, "if (!k || same || e.repeat || e.button || (e.metaKey && on === \"keydown\")) return;");
-    try expectHas(js, "begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - (row.settledAt || 0) < 500, over: false });");
-    try expectHas(js, "addEventListener(\"click\", (e) => { presses = pressesOf(e, e.target.closest?.(\"button\")); }, true);");
+    try expectHas(js, "begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - heldAt(row) < 500, over: false });");
+    try expectHas(js, "addEventListener(\"click\", (e) => { presses = pressesOf(e, e.target.closest?.(\"button\")); byKey = !e.detail; }, true);");
     try expectHas(js, "if (!pressOf(e) || !(e.repeat || e.metaKey) || !e.target.closest?.(\"#needs, #log\")) return;");
     try expectHas(js, "if (!e.target.closest(\"button\") && !(e.repeat && e.key === \"Enter\")) return;");
     try expectHas(js, "if (e.key === \" \" && !pressing.has(\" \") && e.target.closest?.(\"#needs button, #log button\")) e.preventDefault();");
@@ -3130,7 +3136,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // (one the answers were moved under is told so at its end, and only that one)
     try expectHas(js, "const MOVED = \"The answers moved. Press again.\";");
     try expectHas(js, "if (!row || x.held || e.key === \"Enter\") return;");
-    try expectHas(js, "if (x.at <= (row.movedAt || 0) && link === \"ok\" && !box.matches(\".sent, .gone\")) say(box, MOVED);");
+    try expectHas(js, "if (x.at <= Math.max(row.movedAt || 0, row.rolledAt || 0) && link === \"ok\" && !box.matches(\".sent, .gone\")) say(box, MOVED);");
     try expectHas(js, "if (TOLD.includes(line)) say(box, line === UNSEEN && box.far ? UNSIGHTED : \"\");");
     try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
@@ -3139,7 +3145,13 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
     try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
     // (also one something else moved: looked for once a frame, and at the press itself)
-    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;\n  return !!r && tooSoon(r.settledAt || 0);");
+    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;");
+    // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
+    // the field's own Enter isn't
+    try expectHas(js, "const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);");
+    try expectHas(js, "const own = byKey && document.activeElement === rolledTo && b.closest(\".answer\")?.querySelector(\"input\") === rolledTo;");
+    try expectHas(js, "if (off(by)) holdMoved(r, S.drawn);\n    else if (showing && off(\"top\")) {\n      r.rolledAt = Date.now();");
+    try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (the lines over the log's foot take room from it, and give it back)
     try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
@@ -3168,6 +3180,9 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
+    // (so is what the browser scrolls to where the Tab key comes)
+    try expectHas(float, "if (Math.abs(top - stoodAt) < 2) return;\n  stoodAt = top;\n  settle();\n  movedAt = drawnAt;");
+    try expectHas(float, "if (showing) rolled();\n  const b = e.target.closest?.(\".choices button\");\n  begun.set(k, ");
     try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");

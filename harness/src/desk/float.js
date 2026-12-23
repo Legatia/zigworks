@@ -216,6 +216,7 @@ for (const on of ["pointerdown", "mousedown", "keydown"]) addEventListener(on, (
   const k = on === "mousedown" ? "pointer" : pressOf(e);
   // (a finger's mousedown comes at the end of its tap)
   if (!k || e.repeat || e.button || (on === "mousedown" && pressing.has(k))) return;
+  if (showing) rolled();
   const b = e.target.closest?.(".choices button");
   begun.set(k, { at: Date.now(), on: answering || hold ? null : b, off: !!b && b.hasAttribute("aria-disabled"), hid: !!b && !inSight(b) });
 }, true);
@@ -227,6 +228,31 @@ for (const on of ["pointerup", "keyup"]) addEventListener(on, (e) => {
   if (!b || !b.on || e.button) return;
   if (k !== "Enter" && b.at < movedAt && b.on.isConnected && !(answering || hold || S.out || S.lost)) tell(MOVED);
   b.on = null;
+}, true);
+// Where the answers alone are taller than the window, the browser scrolls the
+// box by itself to the one the Tab key comes to. The owner has scrolled
+// nothing, so what it moved is held as after any other move. The key has two
+// frames for it (`showing`: those left).
+let showing = 0;
+let stoodAt = 0;
+function rolled() {
+  const top = $("need").scrollTop;
+  if (Math.abs(top - stoodAt) < 2) return;
+  stoodAt = top;
+  settle();
+  movedAt = drawnAt;
+}
+function eachFrame() {
+  rolled();
+  showing -= 1;
+  if (showing) requestAnimationFrame(eachFrame);
+}
+addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  if (showing) rolled();
+  else requestAnimationFrame(eachFrame);
+  stoodAt = $("need").scrollTop;
+  showing = 2;
 }, true);
 /** The beginnings of the press or presses click `e` may be the end of; none is a script's, or a screen reader's. */
 const begins = (e) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter((k) => pressing.has(k))).map((k) => begun.get(k)).filter(Boolean);

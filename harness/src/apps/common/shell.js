@@ -24,6 +24,8 @@
   var lost = null;
   // when a box last went and those under it moved up
   var moved = 0;
+  // when the browser last scrolled the list by itself, and what had the focus then (see shown)
+  var rolled = { at: 0, to: null };
   var movedTimer = 0;
   // the list has been drawn once
   var drawn = false;
@@ -223,7 +225,9 @@
   // list closed).
   function settle(quiet) {
     moved = Date.now();
-    if (quiet) return;
+    if (!quiet) dim();
+  }
+  function dim() {
     bar.classList.add("settling");
     clearTimeout(movedTimer);
     movedTimer = setTimeout(function () {
@@ -509,18 +513,63 @@
     look();
   }
 
-  // Runs `change`, and holds the answers when it put one of them at another place.
-  function watched(change) {
+  // where each item's answers stand now, and whether any of them left such a place
+  function places() {
     var rows = [];
     every(function (b) {
       rows.push([b.row, topOf(b.row)]);
     });
-    change();
-    var went = rows.some(function (x) {
+    return rows;
+  }
+  function went(rows) {
+    return rows.some(function (x) {
       return list.contains(x[0]) && Math.abs(topOf(x[0]) - x[1]) >= 2;
     });
-    if (went) settle();
   }
+  // Runs `change`, and holds the answers when it put one of them at another place.
+  function watched(change) {
+    shown();
+    var rows = places();
+    change();
+    if (went(rows)) settle();
+    if (stood) stood = places();
+  }
+
+  // The browser scrolls the list by itself too: to the caret when something
+  // is typed, pasted or the caret is moved in a field that stands partly out
+  // of view, and to what the Tab key comes to. The reader has scrolled
+  // nothing, so the answers it moved are held as after any other move, but
+  // for the Enter of the field it scrolled to: that goes where the letters
+  // went. The rows' places before it are kept for two frames, and looked at
+  // again in each and at every press. (A key that scrolls is the reader's
+  // own, in a field as well.)
+  var stood = null;
+  var frames = 0;
+  function shown() {
+    if (!stood || !went(stood)) return;
+    rolled = { at: Date.now(), to: document.activeElement };
+    stood = places();
+    dim();
+  }
+  function shows() {
+    shown();
+    stood = places();
+    if (!frames) requestAnimationFrame(eachFrame);
+    frames = 2;
+  }
+  function eachFrame() {
+    shown();
+    frames -= 1;
+    if (frames) requestAnimationFrame(eachFrame);
+    else stood = null;
+  }
+  document.addEventListener("keydown", function (e) {
+    var types = e.target.tagName === "INPUT" && !/^(Page|Arrow[UD]|Home|End)/.test(e.key);
+    if (!bar.hidden && (e.key === "Tab" || types)) shows();
+  }, true);
+  document.addEventListener("beforeinput", function () {
+    if (!bar.hidden) shows();
+  }, true);
   function settled(change) {
     watched(function () {
       steady(change);
@@ -555,13 +604,14 @@
     return /^pointer/.test(e.type) ? "pointer" : e.key === "Enter" || e.key === " " ? e.key : "";
   }
   function begin(e) {
+    shown();
     var p = { at: Date.now(), on: "", from: e.target, hid: false, item: null };
     every(function (b) {
       if (b.box.contains(e.target)) p.on = b.key;
       var hit = b.controls.some(function (c) {
         return c !== b.input && c.contains(e.target);
       });
-      if (hit && !sent(b) && !away() && p.at - Math.max(moved, b.since) >= 500) p.item = b;
+      if (hit && !sent(b) && !away() && p.at - Math.max(moved, rolled.at, b.since) >= 500) p.item = b;
       b.allows.forEach(function (x) {
         if (x.contains(e.target)) p.hid = !inView(x.getBoundingClientRect(), 0.5);
       });
@@ -581,7 +631,8 @@
     var b = was && boxes[was.key];
     if (!b) return;
     p.item = null;
-    if (p.at < moved && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);
+    shown();
+    if (p.at < Math.max(moved, rolled.at) && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);
   }
   // (a tap's click can come a moment after its end)
   function pressOver(e) {
@@ -912,7 +963,9 @@
   // until it is dismissed.
   function answer(b, key, text, done, pressed, e) {
     if (b.gone) return;
-    if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;
+    shown();
+    var own = e.currentTarget === b.input && rolled.to === b.input;
+    if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;
     if (away()) return say(b, AWAY, true);
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);

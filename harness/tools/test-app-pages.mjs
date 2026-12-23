@@ -263,7 +263,7 @@ await check('shell.js: the list is closed until its control is pressed; the cont
   eq(p.posted.length, 0, 'POSTs right after it opened:');
   eq(p.el('bar').classList.contains('settling'), true, 'the list shows the hold:');
   p.parts(p.rows()[0]).buttons[0].focus();
-  (p.listeners.keydown || []).forEach((fn) => fn({ key: 'Escape' }));
+  (p.listeners.keydown || []).forEach((fn) => fn({ key: 'Escape', target: p.document.activeElement }));
   eq(p.el('bar').hidden, true, 'closed by Escape:');
   eq(p.document.activeElement === t, true, 'the focus goes back to the control:');
   // nothing open: the control stays, without a count, and the list says so

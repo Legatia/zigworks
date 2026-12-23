@@ -98,7 +98,7 @@ for (const on of ["pointerdown", "mousedown", "keydown"]) addEventListener(on, (
   if (!k || same || e.repeat || e.button || (e.metaKey && on === "keydown")) return;
   const b = e.target.closest?.("button"), row = b && b.closest(".choices"), box = row && row.closest(".item");
   if (row) moved();
-  begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - (row.settledAt || 0) < 500, over: false });
+  begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - heldAt(row) < 500, over: false });
 }, true);
 // A press the answers were moved under gives nothing, wherever it ends: the
 // line of its box says so. (Enter's is over where it begins; and nothing is
@@ -112,12 +112,13 @@ for (const on of ["pointerup", "mouseup", "keyup"]) addEventListener(on, (e) => 
   if (!row || x.held || e.key === "Enter") return;
   moved();
   const box = row.parentElement;
-  if (x.at <= (row.movedAt || 0) && link === "ok" && !box.matches(".sent, .gone")) say(box, MOVED);
+  if (x.at <= Math.max(row.movedAt || 0, row.rolledAt || 0) && link === "ok" && !box.matches(".sent, .gone")) say(box, MOVED);
 }, true);
 /** The beginnings of the press or presses click `e` may be the end of; none is a script's, or a screen reader's. */
 const pressesOf = (e, b) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter((k) => pressing.has(k) && begun.get(k)?.on === b)).map((k) => begun.get(k)).filter(Boolean);
 let presses = [];
-addEventListener("click", (e) => { presses = pressesOf(e, e.target.closest?.("button")); }, true);
+let byKey = false;
+addEventListener("click", (e) => { presses = pressesOf(e, e.target.closest?.("button")); byKey = !e.detail; }, true);
 /** Whether the press now at work began less than half a second after `at`. */
 const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;
 
@@ -333,7 +334,9 @@ function sync(list, rows) {
  */
 function hold(r, shown) {
   r.settledAt = Date.now();
-  if (!shown) return;
+  if (shown) dim(r);
+}
+function dim(r) {
   r.classList.add("settling");
   clearTimeout(r.settleTimer);
   r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
@@ -345,13 +348,17 @@ function holdMoved(r, shown) {
   r.movedAt = r.settledAt;
 }
 
+/** When the row `r` was last held; `own`: for the Enter of the field the browser scrolled to (see showing). */
+const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);
+
 /** Whether the row of answers (or of the card's buttons) the button `b` is in was made, moved or changed less than half a second before the press at work began, or that began on something else. */
 function unsettled(b) {
   const r = b && b.closest(".choices, .actions");
   // (what has moved since the last drawing too)
   moved();
   if (presses.some((x) => x.on !== b)) return true;
-  return !!r && tooSoon(r.settledAt || 0);
+  const own = byKey && document.activeElement === rolledTo && b.closest(".answer")?.querySelector("input") === rolledTo;
+  return !!r && tooSoon(heldAt(r, own));
 }
 
 // ---- nothing the page does by itself moves what the owner is on ----
@@ -514,8 +521,40 @@ function moved() {
   const [was, sizes] = [stood, foundIn];
   found();
   const by = sizes === foundIn ? "at" : "top";
-  for (const [r, now] of stood) if (was.has(r) && Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);
+  for (const [r, now] of stood) {
+    const off = (k) => was.has(r) && Math.abs(was.get(r)[k] - now[k]) >= 2;
+    if (off(by)) holdMoved(r, S.drawn);
+    else if (showing && off("top")) {
+      r.rolledAt = Date.now();
+      rolledTo = document.activeElement;
+      if (S.drawn) dim(r);
+    }
+  }
 }
+
+// The browser scrolls by itself too: to the caret when something is typed,
+// pasted or the caret is moved in a field that stands partly out of view,
+// and to what the Tab key comes to. The owner has scrolled nothing, so the
+// answers it moved are held as after any other move, but for the Enter of the
+// field it scrolled to: that goes where the letters went.
+// Each such key has two frames (`showing`: those left). (One that scrolls is
+// the owner's own scroll, in a field as well.)
+let showing = 0;
+let rolledTo = null;
+function shows() {
+  moved();
+  if (!showing) requestAnimationFrame(eachFrame);
+  showing = 2;
+}
+function eachFrame() {
+  moved();
+  showing -= 1;
+  if (showing) requestAnimationFrame(eachFrame);
+}
+addEventListener("keydown", (e) => {
+  if (e.key === "Tab" || (e.target.matches?.("input, textarea") && !/^(Page|Arrow[UD]|Home|End)/.test(e.key))) shows();
+}, true);
+addEventListener("beforeinput", shows, true);
 
 function note(id, text, bad) {
   if (id !== "composeNote" && id !== "voiceNote") return noteNow(id, text, bad);

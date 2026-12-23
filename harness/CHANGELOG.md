@@ -18,6 +18,7 @@ under `harness-vVERSION`.
   it.
 - Answers that move because a note comes or goes over the chat take no
   press for half a second, as all that move.
+- The same goes for answers that scroll because you type or press Tab.
 - Words typed for an item turn its other answers off in both of its lists,
   the chat and Needs you.
 - An answer that isn't in view takes no press: it is brought into view
