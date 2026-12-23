@@ -101,8 +101,11 @@ then it is dimmed, and "Show all" beside the title leads to the first
 line not seen yet, pressed again to the last. What was read stays read,
 in both lists, however the page is scrolled, resized or drawn again;
 other words, or another item, are read anew. "Deny" and the like are
-always on. A press counts from where it began: a key or a button held
-down until an answer comes on sends nothing.
+always on. A press counts from where it began, on that very answer: a
+key or a button held down until an answer comes on, comes into view or
+comes to rest sends nothing, nor does a key held since before the window
+had the keyboard. When the answers move under a press, the item says
+"The answers moved. Press again."
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run

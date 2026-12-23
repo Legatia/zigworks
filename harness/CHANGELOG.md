@@ -22,6 +22,9 @@ under `harness-vVERSION`.
   the chat and Needs you.
 - An answer that isn't in view takes no press: it is brought into view
   first.
+- On the desk a press counts for an answer only when it began on it, with
+  the answer in view and at rest. When the answers move under a press,
+  the item says "The answers moved. Press again."
 - The button for new messages stands beside "Deep research" and no longer
   over the chat, where it hid the last line in a low window. It says "1 new
   message", counts what harness wrote and not your own words, and gets
