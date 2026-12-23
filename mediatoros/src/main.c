@@ -10,6 +10,7 @@
 #include "mediatoros/train.h"
 #include "mediatoros/tune.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -583,12 +584,15 @@ static int cmd_calibrate(int argc, char **argv)
 
 /* ---------- serve ------------------------------------------------------- */
 
-static void audit_to_file(void *user, const char *line)
+/* One decision a line. When a line cannot be written, as on a full disk, the
+ * toolbox is told, and it answers nothing from then on: a log with gaps would
+ * look like one without. */
+static int audit_to_file(void *user, const char *line)
 {
     FILE *f = (FILE *)user;
-    fputs(line, f);
-    fputc('\n', f);
-    fflush(f);
+    if (fputs(line, f) >= 0 && fputc('\n', f) != EOF && fflush(f) == 0) return 0;
+    fprintf(stderr, "mediatoros: the audit log cannot be written (%s), so no call is answered from here on\n", strerror(errno));
+    return -1;
 }
 
 /* Reads one line of raw bytes, without its newline. Any byte may appear in it,
@@ -680,14 +684,11 @@ static int cmd_measure(int argc, char **argv)
         printf("\nthe measured steps are typically %.0f%% away from the line drawn through them\n", c.error * 100);
         an_sb_init(&sb);
         an_cost_book_to_json(&book, &sb);
-        if (file) {
-            FILE *f = sb.buf && !sb.oom ? an_fopen(file, "wb") : NULL;
-            int ok = f && fwrite(sb.buf, 1, sb.len, f) == sb.len && fputc('\n', f) != EOF;
-            if (f && fclose(f) != 0) ok = 0;
-            if (!ok) {
-                fprintf(stderr, "mediatoros: cannot write %s\n", file);
-                rc = -1;
-            }
+        an_sb_puts(&sb, "\n");
+        /* an error on the way leaves the older measurements */
+        if (file && (sb.oom || !sb.buf || an_write_whole(file, sb.buf, sb.len) != 0)) {
+            fprintf(stderr, "mediatoros: cannot write %s; it is as it was\n", file);
+            rc = -1;
         }
         an_sb_free(&sb);
     }
@@ -1241,8 +1242,10 @@ static int cmd_finetune(int argc, char **argv)
         return 1;
     }
     if (code >= 0) return code;
-    fprintf(stderr, "mediatoros: the training stopped the program, often for lack of memory (%.1f GB are free now)\n",
-            (double)an_ram_available() / 1e9);
+    double free_gb = (double)an_ram_available() / 1e9; /* 0 where the system does not say, as on macOS */
+    fprintf(stderr, "mediatoros: the training stopped the program, often for lack of memory");
+    if (free_gb > 0) fprintf(stderr, " (%.1f GB are free now)", free_gb);
+    fprintf(stderr, "\n");
     f = an_fopen(out, "rb");
     if (f) {
         fclose(f);
@@ -1385,7 +1388,7 @@ static int enter_sandbox(const an_toolbox *tb, const char *mode)
         int n = 0;
         for (int i = 0; i < 4; i++) {
             if (held[i] != pass) continue;
-            if (n++ == 0) fprintf(stderr, pass ? "mediatoros: the system now keeps this process from " : "mediatoros: it does NOT keep it from ");
+            if (n++ == 0) fprintf(stderr, pass ? "mediatoros: the system now keeps this process from " : "mediatoros: the system does NOT keep this process from ");
             else fprintf(stderr, ", ");
             fprintf(stderr, "%s", WHAT[i]);
             if (!pass) all = 0;
@@ -1434,7 +1437,7 @@ static int cmd_serve(int argc, char **argv)
         fprintf(stderr, "mediatoros: %s\n", err);
         return 1;
     }
-    if (afile && !(audit = an_fopen(afile, "a"))) {
+    if (afile && !(audit = an_fopen_log(afile))) {
         fprintf(stderr, "mediatoros: cannot open audit log %s\n", afile);
         return 1;
     }
@@ -1505,7 +1508,7 @@ static int cmd_serve(int argc, char **argv)
     an_llama_close(llama);
     an_approvals_close(approvals);
     if (audit != stderr) fclose(audit);
-    return 0;
+    return tb.audit_lost ? 1 : 0;
 }
 
 static int usage(void)

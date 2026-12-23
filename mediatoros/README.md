@@ -1,8 +1,8 @@
 # MediatorOS
 
-Run, fine-tune and train AI models on the hardware you already own, and get the
-most out of it. **Running and fine-tuning work today; training a model from
-scratch is not built yet.**
+Run and fine-tune AI models on the hardware you already own, and get the most
+out of it. **Training a model from scratch is the third aim, and is not built
+yet.**
 
 This is the portable core: the part that decides which model runs on which
 device, and when. Agents are applications on top. They get better as the local
@@ -16,7 +16,9 @@ are plain C, so any language can call them; from Zig, `zig translate-c` works.
 ## Status
 
 Built and tested on Linux x86_64 (Zig 0.17.1 as the C compiler) and Windows 11
-(Zig, and Visual Studio 2022). It compiles for macOS but has not run there.
+(Zig, and Visual Studio 2022). On a Mac (arm64) its tests passed on 2026-12-23,
+as it was before the training engine; the engine has not run there, and neither
+has a real model.
 **One real model has run**, Qwen3 0.6B through llama.cpp release b13604, on one
 Windows PC: on its CPU, on its integrated GPU, and on both at once. The
 automatic tests use a stand-in for that library. No NPU, no discrete GPU and no
@@ -77,7 +79,8 @@ it did not measure is a low guess, marked `"measured": false`.
 `--storage DIR` also measures how fast files load from that folder.
 
 Of all this, only one integrated GPU on Windows has been seen for real. No
-NPU has, and the macOS part has never run. Power use is not known for any
+NPU has. On a Mac the tests have run; what the probe finds there has not been
+looked at. Power use is not known for any
 probed machine, so energy is never compared there.
 
 ### 2. Place a request
@@ -103,7 +106,8 @@ power their devices use.
     mediatoros plan --host --costs costs.json --model NAME
 
 `measure` runs a model on this machine and times its steps at several sizes
-and lengths. With `--costs`, `plan`, `sim`, `run` and `serve` use those times
+and lengths. A file that is there is added to, and is replaced only once the
+new one is written whole. With `--costs`, `plan`, `sim`, `run` and `serve` use those times
 in place of the formula for that model on that device, and the last column of
 `plan` says which one was used. For the reference model on an i7-12700T
 desktop, the formula expects 2.2 ms to read 64 tokens and the measurement says 15.7 ms.
@@ -206,7 +210,8 @@ takes the same 4-bit model file that runs, so no larger version has to be
 fetched.
 
 **It checks whether it worked.** A tenth of the text or of the pairs is kept
-aside and never trained on. After each round over the rest, the model is checked
+aside and never trained on: 8 pieces of a text or 40 pairs at most, so above 80
+pieces or 400 pairs it is less than a tenth. After each round over the rest, the model is checked
 on that part and on a text about something else. Only a round that made it
 better is kept, and training stops when a round no longer helps. If nothing
 helped, no file is written and the command says so.
@@ -240,7 +245,11 @@ So a small model learns facts from a few dozen pairs, and **it pays with others.
 "No answer" means that it was still thinking after 500 tokens; before training it
 got nothing general wrong. Taught the village alone, it said that the village's
 baker painted the Mona Lisa. General pairs mixed in made up for part of that, but
-it still said that a cat barks. These runs used `--rounds 8 --rate 0.001`, five
+it still said that a cat barks. And part of that is the form and not the
+knowledge: most of the 18 general test questions are built like one of the 24
+general pairs it was trained on, with something else asked ("the opposite of
+hot" where it had learned "the opposite of big"). Asked what one writes on
+paper with, it answered with the trained pair about cutting paper. These runs used `--rounds 8 --rate 0.001`, five
 times the usual rate. The command says so when the other text got worse.
 
 | Sorting customer messages into four groups | Right, of 20 |
@@ -440,7 +449,10 @@ Every tool needs a capability, and the policy file says which agent holds
 which capability on which path. No grant means no access. The most specific
 grant wins; between equally specific grants the strictest wins. A grant can
 be `allow`, `deny` or `ask`. Every decision is written to the audit log as
-one JSON line. On Windows, paths in a policy start with a drive letter: see
+one JSON line. A call whose line cannot be written, as on a full disk, is not
+answered, and no call after it is: the daemon says why on stderr and ends
+with 1. On Linux and macOS a new log is made readable for its owner alone,
+since it names every path that was asked for. On Windows, paths in a policy start with a drive letter: see
 `examples/policy-windows.json`.
 
 A policy file is read strictly, and the daemon does not start with a bad one.
@@ -458,7 +470,10 @@ The agent's name comes from whoever starts the daemon, never from the
 client. File paths are checked as written and again after resolving symlinks.
 A folder or file named in a `deny` or `ask` grant is also recognised under any
 other name it has: in a folder that ignores case, or mounted in a second
-place.
+place. Not covered: a hard link in an allowed folder to a file in a denied one
+can be read, because the file really has a name in the allowed folder. Only a
+`deny` on the file itself covers all its names. Making such a link needs
+write access there, which no tool gives.
 
 **Approvals.** A call marked `ask` waits for a person if the daemon was
 started with `--approvals DIR`, and is refused otherwise:
@@ -516,7 +531,8 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 ## Tests
 
-`ctest` and `zig build test` run the same 21 tests:
+`ctest` and `zig build test` run the same 21 tests. On Linux `zig build test`
+adds one: the daemon with an audit log that is full (`/dev/full`).
 
 - unit tests for each module, including placement and scheduling checked
   against numbers worked out by hand;

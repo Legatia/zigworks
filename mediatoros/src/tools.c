@@ -502,6 +502,8 @@ static int validate_args(const an_tool *t, const an_json *args, char *err, size_
     return 0;
 }
 
+/* Records a decision. One that cannot be recorded sets audit_lost, and
+ * an_toolbox_call then takes back its answer. */
 static void audit(an_toolbox *tb, const char *tool, const char *capability, const char *scope, const char *decision,
                   const char *detail)
 {
@@ -521,14 +523,30 @@ static void audit(an_toolbox *tb, const char *tool, const char *capability, cons
     an_sb_puts(&sb, ",\"detail\":");
     an_sb_json_str(&sb, detail ? detail : "");
     an_sb_puts(&sb, "}");
-    if (!sb.oom && sb.buf) tb->audit(tb->audit_user, sb.buf);
+    if (sb.oom || !sb.buf || tb->audit(tb->audit_user, sb.buf) != 0) tb->audit_lost = 1;
     an_sb_free(&sb);
 }
 
 enum { MAX_DEPTH = 128 }; /* folders in a path; deeper ones are refused */
 
+static an_call_status call_tool(an_toolbox *tb, const char *name, const an_json *args, an_sb *result, char *err,
+                                size_t errlen);
+
+/* What is not in the log was not answered: neither the result nor the reason
+ * for a refusal goes out. The tools here change nothing, so taking the answer
+ * back undoes the call; one that wrote something would need its record first. */
 an_call_status an_toolbox_call(an_toolbox *tb, const char *name, const an_json *args, an_sb *result, char *err,
                                size_t errlen)
+{
+    an_call_status st = tb->audit_lost ? AN_CALL_FAILED : call_tool(tb, name, args, result, err, errlen);
+    if (!tb->audit_lost) return st;
+    if (result) an_sb_clear(result);
+    tfail(err, errlen, "the audit log cannot be written, so no call is answered%s", NULL);
+    return AN_CALL_FAILED;
+}
+
+static an_call_status call_tool(an_toolbox *tb, const char *name, const an_json *args, an_sb *result, char *err,
+                                size_t errlen)
 {
     const an_tool *t = NULL;
     char scope[AN_SCOPE_MAX];

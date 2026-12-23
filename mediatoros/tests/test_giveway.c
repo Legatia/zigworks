@@ -12,8 +12,10 @@
 
 #include <stdlib.h>
 #if !defined(_WIN32)
+#include <pwd.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -216,6 +218,43 @@ int main(int argc, char **argv)
     an_busy_end(NULL);
     an_busy_close(NULL);
     CHECK(!an_busy_anyone(NULL));
+#if !defined(_WIN32)
+    { /* the name in /tmp is taken by something that is no file of ours, as when another
+       * user made it first: the mark is kept in the home folder, and still works */
+        char taken[200], home[1200], name[96];
+        const struct passwd *pw = getpwuid(getuid());
+        snprintf(name, sizeof(name), "%.60s-taken", g_name);
+        snprintf(taken, sizeof(taken), "/tmp/%s-%lu", name, (unsigned long)getuid());
+        if (pw && access(pw->pw_dir, W_OK) == 0) { /* a build user without a home folder has /tmp alone */
+            CHECK(mkdir(taken, 0700) == 0);
+            an_busy *x = an_busy_open(name), *y = an_busy_open(name);
+            CHECK(x && y);
+            CHECK(!an_busy_anyone(y));
+            an_busy_begin(x);
+            CHECK(an_busy_anyone(y));
+            an_busy_end(x);
+            CHECK(!an_busy_anyone(y));
+            /* the name in /tmp is given back: a session that starts now takes it, and
+             * still meets the ones from before, at home */
+            CHECK(rmdir(taken) == 0);
+            an_busy *z = an_busy_open(name);
+            CHECK(z != NULL);
+            an_busy_begin(x);
+            CHECK(an_busy_anyone(z) && an_busy_anyone(y));
+            an_busy_end(x);
+            CHECK(!an_busy_anyone(z));
+            an_busy_begin(z);
+            CHECK(an_busy_anyone(y));
+            an_busy_end(z);
+            CHECK(!an_busy_anyone(y));
+            an_busy_close(x);
+            an_busy_close(y);
+            an_busy_close(z);
+            snprintf(home, sizeof(home), "%s/.%s", pw ? pw->pw_dir : "", name);
+            CHECK(remove(home) == 0 && remove(taken) == 0);
+        }
+    }
+#endif
 
     /* how the copy ended is passed on */
     CHECK(!an_background_child());

@@ -116,7 +116,10 @@ typedef enum {
     AN_CALL_FAILED
 } an_call_status;
 
-typedef void (*an_audit_fn)(void *user, const char *json_line);
+/* Takes the record of one decision. 0 when it is kept. Anything else when it
+ * could not be, as on a full disk: then that call is not answered, and no
+ * later one is (audit_lost below). */
+typedef int (*an_audit_fn)(void *user, const char *json_line);
 
 /* A call that a grant marks "ask", put to a person. */
 typedef struct {
@@ -135,6 +138,7 @@ typedef struct {
     const char *agent; /* set by whoever launches the daemon, never by the client */
     an_audit_fn audit;
     void *audit_user;
+    int audit_lost; /* a record could not be kept; every call fails from then on */
     an_approve_fn approve; /* NULL: calls marked "ask" are turned down */
     void *approve_user;
     an_tool_ctx ctx;

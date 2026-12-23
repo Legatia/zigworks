@@ -58,8 +58,14 @@ int an_fs_read(const char *path, const an_fs_node *expect, char *buf, size_t max
 
 /* fopen for a path in UTF-8, which on Windows fopen itself does not take. */
 FILE *an_fopen(const char *path, const char *mode);
+/* Opens a log to add to. If it has to be made, it is made for this user alone:
+ * a log names what was asked for. */
+FILE *an_fopen_log(const char *path);
 /* Puts from in the place of to, whether that exists or not. Returns 0 or -1. */
 int an_replace(const char *from, const char *to);
+/* Writes a whole file: beside it first, as PATH.part, then in its place. So an
+ * error on the way, as on a full disk, leaves what was there. 0 or -1. */
+int an_write_whole(const char *path, const char *data, size_t len);
 int an_remove(const char *path); /* a file. Returns 0 or -1 */
 
 #endif

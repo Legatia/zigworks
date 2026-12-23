@@ -49,8 +49,13 @@ Direction so far:
   administrator's `fs.read_text` got past a file's lock, because files were
   opened the way backup programs do. And on a busy Linux the test of the pause
   gave a copy 50 ms to stop; it waits now until the copy has stopped.
-- **macOS** compiles and links (`zig cc -target aarch64-macos`) and has never
-  run, including the Metal probe in `src/accel_macos.c`.
+- **macOS**: the Mac session of zigworks ran the tests on an arm64 Mac on
+  2026-12-23, as the program was before the training engine (zigworks
+  `84d4200`), also under ASan and UBSan: all passed but one line of
+  `test_tools.c`, which took a Mac's disk for one that tells capitals apart and
+  is repaired. **The engine has not run on a Mac or on any ARM**, and no real
+  model has run there. What the Metal probe in `src/accel_macos.c` finds has
+  not been looked at.
 - **The probe** finds and measures GPUs on Windows, finds GPUs on Linux and
   macOS, and NPUs on Windows and Linux. The only accelerator it has met is
   one integrated GPU on Windows. Other cases are tested with made-up
@@ -91,7 +96,8 @@ Direction so far:
 
 `zig build test --summary all` builds and runs everything, in about 20 seconds on
 a desktop. The four checks of the command need CMake; `-Dcmake=PATH` names one that
-is not on PATH. Zig starts as many compilers as there are cores. With 20 of them
+is not on PATH. A fifth, the daemon with a full audit log, is in `build.zig`
+itself and runs on Linux only, which has `/dev/full`. Zig starts as many compilers as there are cores. With 20 of them
 and little free memory that failed here and left a broken cache; `-j4` avoids it,
 and deleting `.zig-cache` repairs it.
 
@@ -157,7 +163,9 @@ agent-facing parts could then live on its side.
 3. **Training a small model from scratch**, once fine-tuning is solid.
 4. **An NPU backend**, on a machine that has an NPU. Check there first that
    `mediatoros probe` finds it.
-5. **Run it on a Mac**: the probe, then the tests.
+5. **On a Mac**: the tests with the training engine in them, which has never
+   run on ARM, and a look at what the probe finds. The tests of the version
+   before the engine passed there on 2026-12-23.
 6. **Close the sandbox gaps**: on Windows, reads and network need an
    AppContainer, which means a second process and permission entries on the
    allowed folders; macOS has nothing yet.
@@ -322,6 +330,14 @@ Looked up and tried on 2026-12-23.
 
 ## Known gaps
 
+- The mark that someone is waiting is a file `/tmp/NAME-UID` on Linux and
+  macOS. If another user made a file or folder of that name first, the mark
+  is kept as `.NAME` in the home folder, and once that file is there every
+  session uses it too, so the pause holds when the name is given back later.
+  Seen on Linux with a folder in the way; a second user was not tried. A user
+  without a home folder they can write to has only `/tmp`, as before.
+- A new audit log is made for its owner alone on Linux and macOS (0600). One
+  that was there before keeps its rights, and on Windows it takes its folder's.
 - The llama.cpp backend reads that library's settings structs by position,
   checks the defaults it knows, and refuses the rest. A release that moves
   other fields would not be noticed. It rounds a file's bits per weight to 4,
@@ -390,6 +406,9 @@ Looked up and tried on 2026-12-23.
 
 - No brand names above the probe and backend layers.
 - Default deny: no grant means no access, and every decision is audited.
+  What cannot be written to the log is not answered (`audit_lost` in
+  `src/tools.c`): the tools so far change nothing, so taking the answer back
+  undoes the call. A tool that writes would need its record before it acts.
 - A policy the loader does not fully understand is refused, never guessed at.
 - The agent's name comes from whoever starts the daemon, never the client.
 - Numbers in docs are labelled measured or simulated.

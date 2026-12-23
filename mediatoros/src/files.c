@@ -449,6 +449,31 @@ FILE *an_fopen(const char *path, const char *mode)
 #endif
 }
 
+int an_write_whole(const char *path, const char *data, size_t len)
+{
+    char part[AN_FS_PATH_MAX];
+    if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part)) return -1;
+    FILE *f = an_fopen(part, "wb");
+    if (!f) return -1;
+    int ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = 0;
+    if (ok && an_replace(part, path) != 0) ok = 0;
+    if (!ok) an_remove(part);
+    return ok ? 0 : -1;
+}
+
+FILE *an_fopen_log(const char *path)
+{
+#if defined(_WIN32)
+    return an_fopen(path, "a"); /* a new file takes its folder's rights there */
+#else
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "a") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+#endif
+}
+
 int an_replace(const char *from, const char *to)
 {
 #if defined(_WIN32)

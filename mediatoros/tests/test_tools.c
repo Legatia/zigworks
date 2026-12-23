@@ -40,9 +40,12 @@ static an_policy_set g_policy; /* large; keep it off the stack */
 static int g_audit_lines;
 static char g_last_decision[32];
 
-static void audit_sink(void *user, const char *line)
+static int g_audit_full; /* the log takes nothing more, as on a full disk */
+
+static int audit_sink(void *user, const char *line)
 {
     (void)user;
+    if (g_audit_full) return -1;
     an_jdoc *d = an_json_parse(line, strlen(line), NULL, 0);
     CHECK(d != NULL); /* every audit record is valid JSON */
     if (d) {
@@ -52,6 +55,7 @@ static void audit_sink(void *user, const char *line)
         an_jdoc_free(d);
     }
     g_audit_lines++;
+    return 0;
 }
 
 static int load_policy(const char *json, an_policy_set *out)
@@ -378,6 +382,24 @@ static void test_linked_scopes(void)
     CHECK(call(&tb, "fs.read_text", READ("alias/f.txt"), &res, "deny") == AN_CALL_DENIED);
     CHECK(an_policy_resolve(&p, err, sizeof(err)) == 0);
     CHECK(call(&tb, "fs.read_text", READ("alias/f.txt"), &res, "allow") == AN_CALL_OK && strstr(res.buf, "inside"));
+    { /* a full disk: what cannot be written to the log is not answered, and nothing after it is */
+        int lines = g_audit_lines;
+        an_jdoc *d = an_json_parse(json, strlen(json), NULL, 0); /* the same request once more */
+        CHECK(d != NULL);
+        g_audit_full = 1;
+        an_sb_clear(&res);
+        CHECK(an_toolbox_call(&tb, "fs.read_text", an_jdoc_root(d), &res, err, sizeof(err)) == AN_CALL_FAILED);
+        CHECK(res.len == 0 && strstr(err, "audit log") && tb.audit_lost); /* the file's text stays in */
+        g_audit_full = 0; /* room again: the gap in the log is still there, so it stays shut */
+        CHECK(an_toolbox_call(&tb, "fs.read_text", an_jdoc_root(d), &res, err, sizeof(err)) == AN_CALL_FAILED && res.len == 0);
+        CHECK(g_audit_lines == lines);
+        tb.audit_lost = 0, g_audit_full = 1; /* a refusal that is not in the log is not given either */
+        CHECK(an_toolbox_call(&tb, "no.such", NULL, &res, err, sizeof(err)) == AN_CALL_FAILED && strstr(err, "audit log"));
+        tb.audit_lost = 0, g_audit_full = 0; /* as after starting it again */
+        CHECK(an_toolbox_call(&tb, "fs.read_text", an_jdoc_root(d), &res, err, sizeof(err)) == AN_CALL_OK && strstr(res.buf, "inside"));
+        CHECK(g_audit_lines == lines + 1);
+        an_jdoc_free(d);
+    }
     CHECK(call(&tb, "fs.read_text", READ("real/f.txt"), &res, "allow") == AN_CALL_OK); /* the name the reply gives works too */
     CHECK(call(&tb, "fs.read_text", READ("other/f.txt"), &res, "deny") == AN_CALL_DENIED);
     CHECK(call(&tb, "fs.read_text", READ("alias/../other/f.txt"), &res, "deny") == AN_CALL_DENIED);
@@ -440,6 +462,18 @@ static void test_other_names(void)
     CHECK(load_policy(json, &p) == 0 && an_policy_resolve(&p, err, sizeof(err)) == 0);
     an_toolbox_init(&tb, &p, "n", NULL);
     tb.audit = audit_sink;
+
+    { /* a new log is for its owner alone: it names every path that was asked for */
+        struct stat st;
+        mode_t before = umask(0); /* whatever this user's default is */
+        FILE *f = an_fopen_log(in_root("audit.jsonl"));
+        umask(before);
+        CHECK(f && fputs("{}\n", f) >= 0 && fclose(f) == 0);
+        CHECK(stat(in_root("audit.jsonl"), &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size == 3);
+        f = an_fopen_log(in_root("audit.jsonl")); /* and one that is there is added to */
+        CHECK(f && fputs("{}\n", f) >= 0 && fclose(f) == 0);
+        CHECK(stat(in_root("audit.jsonl"), &st) == 0 && st.st_size == 6 && unlink(in_root("audit.jsonl")) == 0);
+    }
 
     /* a denied file under a second name of its own */
     char a[512];
@@ -719,7 +753,11 @@ static void test_toolbox_and_rpc(void)
     CHECK(call(&tb, "fs.read_text", READ("docs/fescape", ""), &res, "deny") == AN_CALL_DENIED);
     CHECK(call(&tb, "fs.read_text", READ("docs/dangling", ""), &res, "allow") == AN_CALL_FAILED);
     CHECK(call(&tb, "fs.read_text", READ("docs/pipe", ""), &res, "allow") == AN_CALL_FAILED); /* and does not hang */
-    CHECK(call(&tb, "fs.read_text", READ("docs/PRIVATE/secret.txt", ""), &res, "allow") == AN_CALL_FAILED); /* another name */
+    /* Another name, and no such file, where the disk tells capitals apart. Where it
+     * does not, as on a Mac, it is the denied folder itself. So ask the disk. */
+    if (access(in_root("docs/PRIVATE/secret.txt"), F_OK) == 0)
+        CHECK(call(&tb, "fs.read_text", READ("docs/PRIVATE/secret.txt", ""), &res, "deny") == AN_CALL_DENIED);
+    else CHECK(call(&tb, "fs.read_text", READ("docs/PRIVATE/secret.txt", ""), &res, "allow") == AN_CALL_FAILED);
     (void)path;
 #endif
 #undef READ
@@ -804,12 +842,34 @@ static void test_toolbox_and_rpc(void)
     an_ref_model_free(model);
 }
 
+/* A file is written beside the old one, and only a whole one takes its place. */
+static void test_write_whole(void)
+{
+    char path[1024], part[1100], buf[16], err[200];
+    size_t len = 0;
+    int more = 0;
+    snprintf(path, sizeof(path), "%s", in_root("costs.json"));
+    snprintf(part, sizeof(part), "%s.part", path);
+    CHECK(an_write_whole(path, "old\n", 4) == 0);
+    CHECK(an_write_whole(path, "newer\n", 6) == 0); /* over one that is there */
+    CHECK(an_fs_read(path, NULL, buf, sizeof(buf), &len, &more, err, sizeof(err)) == 0 && len == 6 && memcmp(buf, "newer\n", 6) == 0);
+    FILE *f = an_fopen(part, "rb"); /* and nothing is left beside it */
+    CHECK(f == NULL);
+    if (f) fclose(f);
+    CHECK(make_dir("costs.json.part") == 0); /* the place beside it cannot be written */
+    CHECK(an_write_whole(path, "lost\n", 5) == -1);
+    len = 0;
+    CHECK(an_fs_read(path, NULL, buf, sizeof(buf), &len, &more, err, sizeof(err)) == 0 && len == 6 && memcmp(buf, "newer\n", 6) == 0);
+    CHECK(an_remove(path) == 0);
+}
+
 int main(void)
 {
     test_paths();
     test_policy();
     test_policy_against_tools();
     if (make_root() == 0) {
+        test_write_whole();
         test_toolbox_and_rpc();
         test_linked_scopes();
 #if !defined(_WIN32)

@@ -20,6 +20,7 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -211,22 +212,38 @@ static void child_free(child *c)
 
 #else /* POSIX */
 
-/* A lock on a file, which the system drops when a program ends. */
+/* A lock on a file, which the system drops when a program ends. The file is
+ * /tmp/NAME-UID: /tmp and not $TMPDIR, with which two sessions of one user
+ * could miss each other. Anyone can make something of that name there first,
+ * and the pause would be off. Then the file is .NAME in the home folder, where
+ * only this user writes. And once that one is there it is used as well,
+ * whoever has /tmp's: the other user may have given the name back since, and
+ * a session from before would be missed. */
 struct an_busy {
-    int fd;
+    int fd[2]; /* in /tmp, at home; -1 for one that is not used */
 };
+
+/* The file to lock, if it is a plain one of this user's. */
+static int busy_file(const char *path, int make)
+{
+    struct stat st;
+    int fd = open(path, O_RDWR | (make ? O_CREAT : 0) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid()) return fd;
+    if (fd >= 0) close(fd);
+    return -1;
+}
 
 an_busy *an_busy_open(const char *name)
 {
-    char path[200];
-    struct stat st;
+    char path[1200];
     an_busy *b = (an_busy *)calloc(1, sizeof(*b));
     if (!b) return NULL;
-    /* always /tmp: with $TMPDIR, two sessions of one user could miss each other */
     int n = snprintf(path, sizeof(path), "/tmp/%s-%lu", name, (unsigned long)getuid());
-    b->fd = n < (int)sizeof(path) ? open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600) : -1;
-    if (b->fd >= 0 && fstat(b->fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid()) return b;
-    if (b->fd >= 0) close(b->fd); /* somebody else's, made to get in the way */
+    b->fd[0] = n < (int)sizeof(path) ? busy_file(path, 1) : -1;
+    const struct passwd *pw = getpwuid(getuid());
+    n = pw && pw->pw_dir && pw->pw_dir[0] == '/' ? snprintf(path, sizeof(path), "%s/.%s", pw->pw_dir, name) : -1;
+    b->fd[1] = n > 0 && n < (int)sizeof(path) ? busy_file(path, b->fd[0] < 0) : -1;
+    if (b->fd[0] >= 0 || b->fd[1] >= 0) return b;
     free(b);
     return NULL;
 }
@@ -234,26 +251,32 @@ an_busy *an_busy_open(const char *name)
 void an_busy_close(an_busy *b)
 {
     if (!b) return;
-    close(b->fd);
+    for (int k = 0; k < 2; k++)
+        if (b->fd[k] >= 0) close(b->fd[k]);
     free(b);
 }
 
 void an_busy_begin(an_busy *b)
 {
     /* an_busy_anyone holds it for a moment now and then */
-    for (int i = 0; b && i < 20 && flock(b->fd, LOCK_SH | LOCK_NB) != 0; i++) an_sleep_s(0.002);
+    for (int k = 0; b && k < 2; k++)
+        for (int i = 0; b->fd[k] >= 0 && i < 20 && flock(b->fd[k], LOCK_SH | LOCK_NB) != 0; i++) an_sleep_s(0.002);
 }
 
 void an_busy_end(an_busy *b)
 {
-    if (b) flock(b->fd, LOCK_UN);
+    for (int k = 0; b && k < 2; k++)
+        if (b->fd[k] >= 0) flock(b->fd[k], LOCK_UN);
 }
 
 int an_busy_anyone(an_busy *b)
 {
-    if (!b) return 0;
-    if (flock(b->fd, LOCK_EX | LOCK_NB) != 0) return errno == EWOULDBLOCK;
-    flock(b->fd, LOCK_UN);
+    for (int k = 0; b && k < 2; k++) {
+        if (b->fd[k] < 0) continue;
+        if (flock(b->fd[k], LOCK_EX | LOCK_NB) != 0) {
+            if (errno == EWOULDBLOCK) return 1;
+        } else flock(b->fd[k], LOCK_UN);
+    }
     return 0;
 }
 

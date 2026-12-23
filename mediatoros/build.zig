@@ -94,6 +94,22 @@ pub fn build(b: *std.Build) void {
     // without a build: one program for all systems.
     const test_step = b.step("test", "Run unit tests and the checks of the command");
     test_step.dependOn(unit_step);
+    // A full disk, which only Linux has ready-made: a call that cannot be
+    // written to the audit log is not answered, and neither is the next.
+    if (target.result.os.tag == .linux) {
+        const refused = "\"error\":{\"code\":-32000,\"message\":\"the audit log cannot be written, so no call is answered\"}}\n";
+        const r = b.addRunArtifact(exe);
+        r.addArgs(&.{ "serve", "--profile", "laptop-unified", "--agent", "assistant", "--no-model", "--sandbox", "off", "--audit", "/dev/full", "--policy" });
+        r.addFileArg(b.path("examples/policy.json"));
+        r.setStdIn(.{ .bytes = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"caps.list\"}}\n" ++
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"caps.list\"}}\n" });
+        r.expectStdOutEqual("{\"jsonrpc\":\"2.0\",\"id\":1," ++ refused ++ "{\"jsonrpc\":\"2.0\",\"id\":2," ++ refused);
+        r.expectStdErrMatch("the audit log cannot be written (");
+        r.expectExitCode(1);
+        r.setName("check a full audit log");
+        test_step.dependOn(&r.step);
+    }
+
     const cmake = b.option([]const u8, "cmake", "The cmake that runs the checks of the command (default: the one on PATH)") orelse
         b.findProgram(.{ .names = &.{"cmake"} }) orelse {
         std.debug.print("mediatoros: there is no cmake on PATH, so `zig build test` leaves out the checks of the command\n", .{});

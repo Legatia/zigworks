@@ -62,13 +62,14 @@ typedef struct {
     an_thread t;
 } caller;
 
-static void keep_audit(void *user, const char *line)
+static int keep_audit(void *user, const char *line)
 {
     caller *c = (caller *)user;
     an_mutex_lock(&c->lock);
     c->n_audit++;
     an_strlcpy(c->audit, line, sizeof(c->audit));
     an_mutex_unlock(&c->lock);
+    return 0;
 }
 
 static void call_main(void *arg)
