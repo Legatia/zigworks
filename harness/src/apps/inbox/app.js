@@ -285,7 +285,8 @@
   // The rows whose place in the window is held when the list is drawn again.
   // First the one the reader is at: it has the focus, else it is under the
   // pointer, else it is the first in view. Should it leave its list, the next
-  // one after it there; then those before it.
+  // one after it there; then those before it. (Only rows the reader could see
+  // are held for another: `seen`, a line of it at least.)
   function place() {
     if (!win) return [];
     var rows = Array.prototype.slice.call(document.querySelectorAll("li[data-item]"));
@@ -304,18 +305,30 @@
       .slice(i)
       .concat(near.slice(0, i).reverse())
       .map(function (n) {
-        return { id: n.getAttribute("data-item"), ul: n.parentNode, top: topOf(n) };
+        var box = n.getBoundingClientRect();
+        var seen = Math.min(box.bottom, win.innerHeight) - Math.max(box.top, 0) >= 32;
+        return { id: n.getAttribute("data-item"), ul: n.parentNode, top: box.top, seen: n === li || seen };
       });
   }
 
   // The first of them that is still in its list, where it was. A page at its
   // top can't go further up: then the room of what left above the row is
-  // kept, until the reader moves.
+  // kept, until the reader moves. None of them left: nothing else was being
+  // looked at, so the row the reader was at is shown where it went, from its
+  // title on.
   function hold(at) {
+    var was = at[0];
     at = at.filter(function (a) {
-      return made[a.id] && made[a.id].li.parentNode === a.ul;
+      return a.seen && made[a.id] && made[a.id].li.parentNode === a.ul;
     });
-    if (!at.length) return;
+    if (!at.length) {
+      if (!was || !made[was.id]) return;
+      if (gap) gap.style.marginTop = "";
+      gap = null;
+      var to = made[was.id].li;
+      to.scrollIntoView({ block: to.offsetHeight > win.innerHeight ? "start" : "nearest" });
+      return;
+    }
     var li = made[at[0].id].li;
     var off = topOf(li) - at[0].top;
     if (off > 0) under(win.scrollY + off);

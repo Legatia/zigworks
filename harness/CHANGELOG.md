@@ -37,6 +37,9 @@ under `harness-vVERSION`.
   it. Until now this held for its pages only.
 - Such an app's page says so and what serves it again, where an empty area
   stood, and the page of apps marks the app "changed".
+- The Inbox shows an answered item where it went when no other was in view,
+  and leaves no empty room over a row nobody was looking at. "Show less"
+  there and in the Log stays under the pointer.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
