@@ -2048,6 +2048,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
     // (a press on the filter or the page's text is never the list's)
     try expectHas(log_js, "if ((on || began) && Date.now() - drawnAt < HOLD) e.preventDefault();");
+    try expectHas(files_js, "var on = entries.contains(e.target);\n    if (e.detail < 2) began = !!e.target.closest(\"button\");\n    else on = on || began;\n    if (on && Date.now() - drawnAt < HOLD) e.preventDefault();");
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
     try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");

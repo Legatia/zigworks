@@ -1592,10 +1592,21 @@ await check('files/app.js: the second press of a double press opens nothing, nor
   eq(where(), 'Workspace a', 'the next ones are dropped:');
   let stopped = 0;
   const ev = (more) => ({ preventDefault() { stopped += 1; }, ...more });
-  p.listeners.mousedown.forEach((fn) => fn(ev()));
+  const down = (target, detail) => p.listeners.mousedown.forEach((fn) => fn(ev({ target, detail })));
+  down(p.rows()[0], 1);
   eq(stopped, 1, 'and do not take the focus:');
+  down(p.el('text'), 2);
+  eq(stopped, 2, 'nor does the second of two that began on a row, wherever it falls:');
+  // what is no row takes its press at once: a file's text, a folder of the trail
+  down(p.el('text'), 1);
+  down(p.el('text'), 2);
+  down(p.el('crumbs').children[0].querySelector('button'), 1);
+  eq(stopped, 2, "a press on the page's text or in the trail:");
+  down(p.el('crumbs'), 2);
+  eq(stopped, 3, 'the second of two that began in the trail:');
+  stopped = 1;
   p.later(600);
-  p.listeners.mousedown.forEach((fn) => fn(ev()));
+  down(p.rows()[0], 1);
   eq(stopped, 1, 'later a press does:');
   // a slow double press is still one
   p.rows()[0].fire('click', { detail: 2 });

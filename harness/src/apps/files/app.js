@@ -136,9 +136,15 @@
   function stray(e) {
     return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
-  // (nor does it take the focus from where the first one left it)
+  // (nor does it take the focus from where the first one left it: a press on a
+  // row, or the second one of a double click that began on one or in the trail.
+  // Any other, on a file's text or a folder of the trail, is the reader's own.)
+  var began = false;
   document.addEventListener("mousedown", function (e) {
-    if (Date.now() - drawnAt < HOLD) e.preventDefault();
+    var on = entries.contains(e.target);
+    if (e.detail < 2) began = !!e.target.closest("button");
+    else on = on || began;
+    if (on && Date.now() - drawnAt < HOLD) e.preventDefault();
   });
   // The focus, set by the page: where its ring doesn't show (after a press of
   // the mouse) nothing is scrolled under the hand for it; where it does, it is
