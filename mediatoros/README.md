@@ -178,7 +178,7 @@ your rights: use one from a release you trust. Its settings structs change
 between releases; if they do not look as expected, the command stops.
 
 With Qwen3 0.6B on the desktop above it wrote the same text as llama.cpp's own
-program, and on the CPU as fast: 43 tokens per second, beside 44 for llama.cpp's
+program, and on the CPU as fast: 46 tokens per second, beside 46 for llama.cpp's
 own benchmark ([docs/benchmarks.md](docs/benchmarks.md)). The first time a model
 is used on a GPU, loading takes some 10 seconds longer while the driver compiles
 its programs.
@@ -283,8 +283,8 @@ run with one small model.
 
 **It gives way.** Training runs in a second process at low priority, and that
 process is frozen while any other `mediatoros` command of yours uses a model, until
-a second after the last answer. On the same desktop a chat wrote 51.5 tokens per
-second during training, beside 53.5 without any and 38.3 when training was not
+a second after the last answer. On the same desktop a chat wrote 53 tokens per
+second during training, beside 53 without any and 37 when training was not
 paused.
 
 What it needs, and what it does not do yet:
@@ -430,10 +430,10 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 | | |
 |---|---|
-| Reading and writing, beside `llama-bench` | as fast: 542 and 531, 43 and 44 tokens per second |
-| A question's wait for its first token while a long job runs | 0.35 s; first come, first served 14.4 s |
-| Until everything is done in those two cases | 20.9 s and 21.0 s |
-| One training step on up to 256 tokens | 16.5 s |
+| Reading and writing, beside `llama-bench` | as fast: 560 and 550, 46 and 46 tokens per second |
+| A question's wait for its first token while a long job runs | 0.29 s; first come, first served 14.3 s |
+| Until everything is done in those two cases | 20.9 s and 20.7 s |
+| One training step on up to 256 tokens | 16.0 s |
 
 ## Tests
 
