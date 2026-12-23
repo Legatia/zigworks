@@ -253,8 +253,9 @@ remembers that only while it is open. A change that waits for a run to end
 says so under the field you changed: "Saved. It applies when the work
 under way ends." A model typed while a change of the provider is on its way
 is sent after it. If harness refuses that change, the model isn't sent: it
-stays in its field with "Not saved: the provider wasn't changed." The same
-goes for the model and the voice under Voice.
+stays in its field with "Not saved: the provider wasn't changed." With
+Settings closed, the line under the chat says why the provider wasn't. The
+same goes for the model and the voice under Voice.
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".

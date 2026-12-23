@@ -3370,10 +3370,19 @@ function sayOnDesk(at, text, what = "Not saved: ") {
   note("composeNote", deskSaid.text, true);
 }
 
-/** A change harness didn't take: said at its setting, and on the desk when Settings is closed. */
+/**
+ * A change harness didn't take: said at its setting, and on the desk when
+ * Settings is closed. One not sent only because another was refused (see
+ * ofProvider) leaves that one's reason there, for as long as it stands at
+ * its own setting (`e.cause`).
+ */
 function notSaved(at, e, what) {
   tell(at, refusal(e), true);
-  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), what);
+  if ($("settings").open) return;
+  const first = e.cause && $(e.cause);
+  if (!first || first.hidden || !first.classList.contains("bad")) return sayOnDesk(at, refusal(e, ""), what);
+  if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);
+  deskSaid.behind = at;
 }
 
 /**
@@ -3385,6 +3394,7 @@ function settingsBack() {
   clearTimeout(backTimer);
   const only = (text) => text === AWAY || text === AWAY + " Not saved." || text.endsWith(OUT);
   const kept = (id) => document.querySelector('#settings [aria-invalid="true"][aria-describedby~="' + id + '"]');
+  const desk = deskSaid; // (a setting's line that goes takes it away)
   for (const p of document.querySelectorAll("#settings .outcome.bad:not([hidden]):not(.failed)")) {
     if (!p.firstChild || !only(p.firstChild.textContent)) continue;
     if (p.id === "whoWordsOutcome") {
@@ -3394,12 +3404,12 @@ function settingsBack() {
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
     else tell(p.id, "");
   }
-  if (deskSaid && only(deskSaid.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
+  if (desk && only(desk.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
     // (the field's own name, where one is still to be saved; that harness
     // was away goes by itself once it was there to read: see awayOver)
-    const field = kept(deskSaid.at);
-    if (field) sayOnDesk(deskSaid.at, field.labels[0].textContent + ", in Settings");
-    else if (!deskSaid.text.endsWith(AWAY)) sayOnDesk(deskSaid.at, "");
+    const at = [desk.at, desk.behind].find((id) => id && kept(id));
+    if (at) sayOnDesk(at, kept(at).labels[0].textContent + ", in Settings");
+    else if (!desk.text.endsWith(AWAY)) sayOnDesk(desk.at, "");
   }
   for (const id of ["connAgain", "chgAgain"]) if ($(id).getClientRects().length) $(id).click();
 }
@@ -3633,7 +3643,7 @@ function ofProvider(what, sel, id, has, send) {
   return inTurn(what, async () => {
     if (to === undefined || has() !== to) {
       if (to !== undefined) typedFor.set(id, to);
-      throw new Error("Not saved: the provider wasn't changed.");
+      throw new Error("Not saved: the provider wasn't changed.", { cause: what === "system" ? "sysProviderOutcome" : "speakOutcome" });
     }
     typedFor.delete(id);
     return send();

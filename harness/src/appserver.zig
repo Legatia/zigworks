@@ -3372,7 +3372,9 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     // a provider's field typed behind a choice of the provider that was then
     // refused is not sent: it stays, and says why
     try expectHas(js, "if (to === undefined || has() !== to) {");
-    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\");");
+    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\", { cause: ");
+    // (under the chat the provider's own reason is said, not this one)
+    try expectHas(js, "if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);");
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
