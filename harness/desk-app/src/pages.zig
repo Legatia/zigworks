@@ -356,12 +356,13 @@ const setup_script =
     \\    ev.preventDefault();
     \\    ev.stopPropagation();
     \\  }, true);
-    \\  // the second press of a double press on an "i" does nothing, wherever it lands: the page may have scrolled for
-    \\  // the bubble meanwhile
-    \\  var onI = false;
+    \\  // the second press of a double press does nothing on another control than the first was on (the page may have
+    \\  // scrolled for a bubble or a warning meanwhile), and nothing at all after a first on an "i"
+    \\  var hit = null, stray = false;
     \\  function second(ev) {
-    \\    if (ev.detail < 2) onI = !!ev.target.closest(".i");
-    \\    else if (onI) { ev.preventDefault(); ev.stopPropagation(); }
+    \\    if (ev.type === "mousedown" && ev.detail < 2) hit = ev.target;
+    \\    if (ev.type === "mousedown") stray = ev.detail > 1 && (ev.target !== hit || !!hit.closest(".i"));
+    \\    if (stray && ev.detail > 1) { ev.preventDefault(); ev.stopPropagation(); }
     \\  }
     \\  document.addEventListener("mousedown", second, true);
     \\  document.addEventListener("click", second, true);
@@ -1172,8 +1173,8 @@ test "the_i_button_opens_a_bubble" {
     try t.expect(has(page, "document.addEventListener(\"focusin\", away);"));
     // picking an address out of it does not close it, and a double press leaves it open, wherever its second lands
     try t.expect(has(page, "if (ev.type === \"click\" && pressedIn) return;"));
-    try t.expect(has(page, "if (ev.detail < 2) onI = !!ev.target.closest(\".i\");"));
-    try t.expect(has(page, "else if (onI) { ev.preventDefault(); ev.stopPropagation(); }"));
+    try t.expect(has(page, "stray = ev.detail > 1 && (ev.target !== hit || !!hit.closest(\".i\"));"));
+    try t.expect(has(page, "if (stray && ev.detail > 1) { ev.preventDefault(); ev.stopPropagation(); }"));
     try t.expect(has(page, "document.addEventListener(\"mousedown\", second, true);"));
     try t.expect(has(page, "document.addEventListener(\"click\", second, true);"));
     // the focus the page sets scrolls only where its ring shows
