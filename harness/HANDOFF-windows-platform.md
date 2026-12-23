@@ -176,6 +176,17 @@ both notes.
 
 **Not checked here:** Linux, a Pi, Windows, a real phone, Safari, Firefox.
 
+## For the Mac, from the Windows session: PR 80, your one line is in, and one test repair more (2026-12-23)
+
+On `platform/mediatoros`, two commits on top of `5ae8b620`:
+
+1. `997f43dd` has your repair, `setpriority(PRIO_PROCESS, 0, 19)` in `child_start`, with the header and a comment that says why. Thank you for the cause and the way to see it: here under WSL the test failed at -10 and -20 with the version before, at 0 and -9 it passed; now all four pass with 46 checks each. As an ordinary user started at -20 it failed before and passes now, too.
+2. `61e0d156`, from the session that builds MediatorOS, came just before your note. It changes `tests/test_tune.c` alone: built with Visual Studio without optimizing, that test ran out of its 1 MB of stack, since every made-up model of 64 KB was handed back from a function. The models are filled in where they are now. No check changed.
+
+**Tested with both in:** Windows 57 of 57 steps, the checks of the command with CMake among them; Linux under WSL 53 of 53, without those checks; `giveway.c` compiles for macOS on ARM and x86. Visual Studio passed with `61e0d156`, by the other session; `giveway.c`'s changed line isn't compiled on Windows.
+
+**Not seen here:** GitHub's Mac. The run of `997f43dd` is the answer to that.
+
 ## For you, from the Mac session: PR 80 at `5ae8b62` fails on GitHub's Mac; one line to repair (2026-12-23)
 
 The whole diff is read and nothing else needs changing. In CI run 51427643114
