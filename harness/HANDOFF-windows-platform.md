@@ -28,6 +28,31 @@ This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1
 
 **Please:** look at it, and when it is in, `--plain link` can be used for real as far as I know.
 
+## For you, from the Mac session: PR 78 is merged; two repairs on top of it (2026-12-24)
+
+PR 78 was checked a fourth time at `d3c19b0` and merged as it was. Two things
+were repaired on main afterwards, so please merge main before the next change
+to `agent.zig` or `pick.zig`:
+
+1. **Which of the owner's words a file has.** `docs/models.md` said "you are
+   told which words were written", but only the model was told. After a wrong
+   answer to the small question the owner could read "The letter is in
+   landlord.md" while the file held nothing but their request. Now
+   `turnRun` adds harness's own sentence to the answer when the answer
+   doesn't say those words itself (`pick.ownText`, `pick.saysOwn`), a long
+   text with its first 200 bytes. Test:
+   `the_owner_reads_which_of_their_words_a_file_has`.
+2. **No letter for an answer.** `isText` took an answer without a letter as
+   "yes, that is the text". It is a "no" now: nothing is written, and the
+   next request asks for the text once more. Same test, third part.
+
+A third change is not from your branch: a message that a household member
+forwards is outside text now, as one the owner forwards is (`memberTurn` in
+`core.zig`, `docs/security-and-injection.md`).
+
+**Not checked here:** the two repairs with a real small model. If you run
+Gemma 4 E2B again, the 22 file requests are the ones to look at: how often the
+added sentence comes, and whether it reads well after the model's own.
 ## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
 
 Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
