@@ -907,8 +907,9 @@ pub const Server = struct {
             if (found.draft) return s.respond(req, .forbidden, draft_api, "application/json", own_origin, .plain, cors);
         } else {
             if (!apps.servableName(rel)) return s.plain(req, .not_found, "No such file.", own_origin, cors);
-            // a page in a tab of its own could navigate itself anywhere
-            if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, "Open the app from harness's page of apps.");
+            // a page in a tab of its own could navigate itself anywhere; a browser
+            // that doesn't say where a page goes (Safari before 16.4) may be opening one
+            if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, if (rq.dest == null) "This browser is too old to open apps." else "Open the app from harness's page of apps.");
         }
         // an app of the owner's sends no file and answers no call unless its
         // folder is as approved at this very request; what is sent, and what
@@ -1502,8 +1503,15 @@ test "app_html_only_into_a_frame" {
     try f.init();
     defer f.deinit();
     const page = try f.appPath("notes", "1", "");
-    try t.expectEqual(403, (try get(f.a, f.s.port, page, f.host)).status);
-    try t.expectEqual(403, (try get(f.a, f.s.port, page, try std.fmt.allocPrint(f.a, "{s}Sec-Fetch-Dest: document\r\n", .{f.host}))).status);
+    // a browser that names no destination can't be told from a tab of its own
+    const old = try get(f.a, f.s.port, page, f.host);
+    try t.expectEqual(403, old.status);
+    try t.expectEqualStrings("This browser is too old to open apps.", old.body);
+    for ([_][]const u8{ "document", "empty", "" }) |dest| {
+        const other = try get(f.a, f.s.port, page, try std.fmt.allocPrint(f.a, "{s}Sec-Fetch-Dest: {s}\r\n", .{ f.host, dest }));
+        try t.expectEqual(403, other.status);
+        try t.expectEqualStrings("Open the app from harness's page of apps.", other.body);
+    }
     const framed = try get(f.a, f.s.port, page, try f.frame());
     try t.expectEqual(200, framed.status);
     try expectHas(framed.body, "notes page");
