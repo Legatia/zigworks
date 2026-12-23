@@ -42,7 +42,9 @@ under `harness-vVERSION`.
   Enter presses once, in the setup pages and on "Needs you" too.
 - Under Needs you in the bar a press counts from where it began, as on the
   desk: held down until an answer comes on, or begun on another item, it
-  sends nothing.
+  sends nothing. Nor does one that began while the answer was out of view,
+  or Space pressed with the Command or Windows key. A press lost because
+  the answers moved says so in the item's line.
 - The item whose text is being read there stays under the pointer while
   others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in
@@ -56,6 +58,12 @@ under `harness-vVERSION`.
   Until now one whose files were changed outside harness came back too, and
   was served. Versions kept by 0.5.1 and earlier have no record of what was
   approved: the answer says how to use one. `/app versions` marks both.
+- A save of an app that fails while its files are moved (on Windows when
+  another program holds one of them open) leaves the app and its data as
+  they were. Until now the app's data could be lost then. `/app revert` and
+  `/app fork` do the same, and the answer says how the app stands.
+- A save of an app installs what the question showed. When its copy changed
+  after the question was asked, nothing is installed, and the answer says so.
 - The question to save an app whose files were changed outside harness says
   that they were, and lists all the app would read and do.
 - A browser too old to open apps (Safari before 16.4) says so in the app's

@@ -39,6 +39,8 @@
   // said to a press on an answer that allows something, and why it isn't taken
   var UNSEEN = "Its text isn't in view.";
   var OUT = "The answer wasn't in view.";
+  // said to a press that had begun when the answers moved
+  var MOVED = "The answers moved. Press again.";
   // The answers that allow nothing, by the key harness gives them (desk.js has
   // the same list). Any other one, also one this page doesn't know, allows
   // something.
@@ -331,7 +333,7 @@
     offs(b);
     whole(b);
     // (the sentence goes with what it was said of; the line keeps its room)
-    if (b.note.textContent === UNSEEN) put(b, "", false);
+    if (b.note.textContent === UNSEEN || b.note.textContent === MOVED) put(b, "", false);
   }
 
   // one item's answers held for the half second, and shown so
@@ -374,12 +376,18 @@
   }
 
   // A key held down presses once: what its repeats would press may have come
-  // on, or under it, meanwhile.
+  // on, or under it, meanwhile. (In a field Space goes on typing.) One pressed
+  // with the Command or Windows key, or held since before the window had the
+  // keyboard, presses no button at all: its beginning, or its end, isn't told.
   [bar, toggle].forEach(function (x) {
     x.addEventListener("keydown", function (e) {
-      if (!e.repeat || e.key !== "Enter") return;
+      var on = e.target.closest("button");
+      if (on ? !pressOf(e) || !(e.repeat || e.metaKey) : !e.repeat || e.key !== "Enter") return;
       e.preventDefault();
       e.stopPropagation();
+    }, true);
+    x.addEventListener("keyup", function (e) {
+      if (e.key === " " && !pressing[" "] && e.target.closest("button")) e.preventDefault();
     }, true);
   });
 
@@ -540,22 +548,46 @@
   // ends on took a press isn't for it, however long it was held; a click no
   // press came before (a screen reader's) counts as it comes. (Not of a key
   // with Command, nor of another button: their end isn't told.) And the item
-  // it began on.
+  // it began on, what of it, whether that was an answer out of view, and the
+  // item once more when it began on an answer that would have taken it.
   var pressing = {};
   function pressOf(e) {
     return /^pointer/.test(e.type) ? "pointer" : e.key === "Enter" || e.key === " " ? e.key : "";
   }
-  function pressBegan(e) {
-    if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;
-    var p = (pressing[pressOf(e)] = { at: Date.now(), on: "" });
+  function begin(e) {
+    var p = { at: Date.now(), on: "", from: e.target, hid: false, item: null };
     every(function (b) {
       if (b.box.contains(e.target)) p.on = b.key;
+      var hit = b.controls.some(function (c) {
+        return c !== b.input && c.contains(e.target);
+      });
+      if (hit && !sent(b) && !away() && p.at - Math.max(moved, b.since) >= 500) p.item = b;
+      b.allows.forEach(function (x) {
+        if (x.contains(e.target)) p.hid = !inView(x.getBoundingClientRect(), 0.5);
+      });
     });
+    return p;
+  }
+  function pressBegan(e) {
+    if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;
+    pressing[pressOf(e)] = begin(e);
+  }
+  // An answer's press ends, wherever it does: the answers moved since it
+  // began, so it gives nothing, and the item's line says so. (Enter's is over
+  // where it begins. An item that asks something else now says nothing: there
+  // is no press to give again.)
+  function ended(p) {
+    var was = p && p.item;
+    var b = was && boxes[was.key];
+    if (!b) return;
+    p.item = null;
+    if (p.at < moved && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);
   }
   // (a tap's click can come a moment after its end)
   function pressOver(e) {
     var k = pressOf(e);
     var p = pressing[k];
+    if (k === " ") ended(p);
     setTimeout(function () {
       if (pressing[k] === p) delete pressing[k];
     }, 100);
@@ -569,14 +601,50 @@
   document.addEventListener("contextmenu", function () {
     delete pressing.pointer;
   }, true);
-  function atWork() {
-    return Object.keys(pressing).map(function (k) {
+  // Let go over the app, the pointer's end is told to its frame alone: back
+  // here without a button, its press holds up no key's any more.
+  document.addEventListener("pointermove", function (e) {
+    if (!e.buttons && pressing.pointer) pressing.pointer.over = true;
+  }, true);
+  // Beside it, for the click it ends in, the left button's own beginning: it
+  // may go down while another one is held (no new press of the pointer, only
+  // a mousedown) or with Command, and the menu key forgets the pointer while
+  // it is down. (A finger's mousedown comes at the end of its tap.)
+  var left = null;
+  ["pointerdown", "mousedown"].forEach(function (on) {
+    document.addEventListener(on, function (e) {
+      if (e.button) return;
+      var mouse = on === "mousedown";
+      if (!mouse || !left || left.mouse) left = begin(e);
+      left.mouse = mouse;
+    }, true);
+  });
+  ["pointerup", "mouseup"].forEach(function (on) {
+    document.addEventListener(on, function (e) {
+      var p = left;
+      if (e.button) return;
+      ended(p);
+      setTimeout(function () {
+        if (left === p) left = null;
+      }, 100);
+    }, true);
+  });
+  document.addEventListener("pointercancel", function () {
+    left = null;
+  }, true);
+  // The presses click `e` may be the end of (a key's, a script's or a screen
+  // reader's click carries no count: none of the button's).
+  function atWork(e) {
+    var all = Object.keys(pressing).map(function (k) {
       return pressing[k];
+    }).filter(function (p) {
+      return e.detail > 0 || !p.over;
     });
+    return e.detail > 0 && left ? all.concat(left) : all;
   }
   // whether the press now at work began less than half a second after `at`
-  function tooSoon(at) {
-    return atWork().reduce(function (t, p) {
+  function tooSoon(at, e) {
+    return atWork(e).reduce(function (t, p) {
       return Math.min(t, p.at);
     }, Date.now()) - at < 500;
   }
@@ -593,12 +661,12 @@
       if (b.box.contains(e.target)) first = b.key;
     });
   }, true);
-  // Nor does a press that began on another item, or on none, or before the
-  // answers of this one came on.
+  // Nor does a press that began on another item, on none, on something else
+  // of this one, or before its answers came on.
   function stray(e, b) {
-    if (e && e.detail > 1 && first !== b.key) return true;
-    return atWork().some(function (p) {
-      return p.on !== b.key || p.at <= b.on;
+    if (e.detail > 1 && first !== b.key) return true;
+    return atWork(e).some(function (p) {
+      return p.on !== b.key || p.at <= b.on || !e.currentTarget.contains(p.from);
     });
   }
 
@@ -696,6 +764,11 @@
     return !!lost && !lost.hidden;
   }
 
+  // whether it was answered here (on its way, or taken), or is closed
+  function sent(b) {
+    return b.busy || !!b.hold || b.gone;
+  }
+
   // whether there are words in its field
   function typed(b) {
     return !!b.input && !!b.input.value.trim();
@@ -708,13 +781,13 @@
   // allow something, which say why. Off by aria-disabled (and the field by
   // read-only), not by the attribute: the focus stays where it is.
   function offs(b) {
-    var sent = b.busy || !!b.hold || b.gone;
+    var over = sent(b);
     var words = typed(b);
     b.box.classList.toggle("worded", words);
     b.controls.forEach(function (c) {
       var unread = !b.gone && !b.read && b.allows.indexOf(c) >= 0;
-      if (c === b.input) c.readOnly = sent;
-      else if (sent || unread || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
+      if (c === b.input) c.readOnly = over;
+      else if (over || unread || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
       else if (c.getAttribute("aria-disabled")) {
         c.removeAttribute("aria-disabled");
         // (it comes on for the presses that begin from now on)
@@ -722,7 +795,7 @@
       }
       if (unread) setAttr(c, "title", "Its text isn't in view");
       else c.removeAttribute("title");
-      c.classList.toggle("pressed", sent && c === b.pressed);
+      c.classList.toggle("pressed", over && c === b.pressed);
     });
   }
 
@@ -759,7 +832,7 @@
     away.type = "button";
     away.append(el("span", null, "Dismiss"));
     away.addEventListener("click", function (e) {
-      if (tooSoon(b.goneAt)) return;
+      if (tooSoon(b.goneAt, e)) return;
       if (!stray(e, b)) putAway(b);
     });
     return away;
@@ -837,16 +910,19 @@
   // goes; a refusal's sentence (harness's own) stays in the box: while the
   // item is open, until it is answered again; when the item is closed,
   // until it is dismissed.
-  function answer(b, key, text, done, pressed) {
+  function answer(b, key, text, done, pressed, e) {
     if (b.gone) return;
-    if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;
+    if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;
     if (away()) return say(b, AWAY, true);
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
-    // what allows something: its text read, and the answer itself in sight (a
-    // key or a screen reader presses it where it isn't: it is brought there)
+    // what allows something: its text read, and the answer itself in sight, as
+    // the press began too (a key or a screen reader presses it where it isn't:
+    // it is brought there)
     if (b.allows.indexOf(pressed) >= 0) {
-      var near = inView(pressed.getBoundingClientRect(), 0.5);
+      var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {
+        return p.hid;
+      });
       if (!near || !b.read) say(b, b.read ? OUT : UNSEEN, false);
       if (!near) {
         bring(pressed);
@@ -957,7 +1033,7 @@
       btn.type = "button";
       btn.addEventListener("click", function (e) {
         if (stray(e, b)) return;
-        answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."), btn);
+        answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."), btn, e);
       });
       row.append(btn);
       b.controls.push(btn);
@@ -974,7 +1050,7 @@
         if (stray(e, b)) return;
         // nothing typed: the field takes the focus, so it shows where to type
         if (!input.value.trim()) return go(input, e.detail > 0);
-        answer(b, "", input.value, "Answered.", send);
+        answer(b, "", input.value, "Answered.", send, e);
       };
       send.addEventListener("click", sendText);
       input.addEventListener("keydown", function (e) {
