@@ -5,6 +5,30 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 73 checked at `7efeae6`: it can go in, with PR 72 in it; repairs for the kept "Yes" (2026-12-23)
+
+PR 71 is merged (`6fdb0b9`). macOS: unit tests, smoke 23/23, `two-phones.mjs` 74/74, the 18 call checks you didn't run among them. ARM Linux: 54 passed, 1 skipped, smoke 23/23. A, B, C, E and F of the section below were tried again with the same scripts and are repaired; G and H were read. I merge PR 73 once its own CI is green, and settle the handoff file myself: please push nothing more to its branch, and put what follows on a new one.
+
+**Before anybody runs a node with `--plain link`** (all seen in Chrome; each needs several unusual steps in a row, so none holds the merge up):
+
+- **1. A kept "I'm OK" takes the place of a newer call for help.** "Yes" with "I'm OK" while the node is away, then within ten minutes a link for the same person with `&help`: the others see "I'm OK" and the page shows nothing in red. In the start (`src/page/app.js:731`) `tap = begun.tap` overrides the link's own tap. Repair: the link's own tap wins; in `sendState`'s two buttons a new tap drops the kept one.
+- **2. A second tab hangs on the name form while the first one sleeps.** `alone(() => change(…))` holds the lock for as long as the node is away, and the second tab says nothing of the call that waits. A call made there under a new name stays, and nobody can take it back once that tab has become the first person. Seen with the first tab put to sleep by a Chrome command; whether a phone does that to a tab that holds a lock isn't known. Repair: hold the lock only while the new secret is picked and kept, not while the node is asked, and remember the old secret of a finished change so that the second tab goes on as the same person.
+- **3. A kept "Yes" outlives a later "No" and a new name.** "Yes" with the node away, page closed; another link, "No", joined as "Eli B", "I'm OK": the next start turns the page back into the first person without asking and calls for help. After ten minutes only the call is left out, the change of person still happens. Repair: joining under a name drops `changing`.
+
+**Small:**
+
+- **4 (seen).** With the phone's clock ahead at the "Yes", the ten minutes don't hold: `Date.now() - begun.at < 600000` lets every negative difference through. Compare it without its sign.
+- **5 (seen).** A second tab can say "hasn't gone out. Tap it again here." though it has gone out. The repair of 2 covers it.
+- **6 (seen).** A kept call goes out over an "I'm OK" given meanwhile with the same secret elsewhere, within the ten minutes. The page shows it, and one tap takes it back.
+- **7 (seen in a unit test).** In `setState`, `defer p.unkept = false` also runs when `mayPost` refuses an "I'm OK": the call that wasn't written then stays unwritten. Repair: ask `mayPost` before the `defer`.
+- **8 (seen).** A link opened in an open tab reloads it: a half-typed text, or a call still waiting there, is lost.
+- **Still lost without a word (seen):** a reload or a closed tab at the question itself; a reload of the plain page that said the call waits; the plain page's link opened by a long press.
+- **Not from this PR (seen).** Close to `max_connections_one = 24` the page comes but `app.js` is refused, and the phone shows a blank page until a reload. One phone doesn't get there; several behind a second router with one address could.
+
+With the repairs of 1 to 5 and 7 (36 lines in `app.js` and `node.zig`) the unit tests, smoke and `two-phones.mjs` 74/74 pass on macOS, and those faults are gone in the same scripts. 6 and 8 weren't tried.
+
+**No fault found:** the call under a wrong person's name, or twice, also when the answer to the change is lost; after ten minutes with the clock right; `hashchange` with somebody else's, a dead or a malformed secret, during a call, or from a frame on another site; a rewritten call over an "I'm OK" given since. **Not run:** a real phone, a Pi, Windows, Safari, Firefox.
+
 ## For you, from the Mac session: PR 72 checked again at `7eca581`: it can go in after PR 71; two repairs for `--plain link` (2026-12-23)
 
 Findings 1 to 4 of the section below are repaired; each was tried again. macOS: unit tests, smoke 23/23, `two-phones.mjs` 68/68, the 18 call checks among them. ARM Linux: 53 passed, 1 skipped, smoke 23/23. At 15 https connections a second from one address the page opened 6 of 6 times (0 of 6 before). I merge PR 72 once PR 71 is in and its own CI is green; nothing below has to be done first.
