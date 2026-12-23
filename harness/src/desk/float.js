@@ -186,11 +186,46 @@ function settle() {
   settleTimer = setTimeout(() => $("need").classList.remove("settling"), 500);
 }
 
-// When the press under way began (0: none is): one that began before the
-// half second was over isn't for the answers it ends on. And the item whose
-// answers the first press of a double click was on: its second one answers
-// no other.
-let downAt = 0;
+// A press is judged by when it began, as on the desk: Space presses when it
+// is let go, a click when the button is, so either may have gone down on what
+// stood there before. The keys and the pointer under way, each with its
+// beginning; another key let go meanwhile ends none of them.
+const pressing = new Map();
+const pressOf = (e) => (e.type.startsWith("pointer") ? "pointer" : ["Enter", " "].includes(e.key) ? e.key : "");
+const pressBegan = (e) => {
+  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());
+};
+// (a tap's click can come a moment after its end)
+const pressOver = (e) => {
+  const k = pressOf(e);
+  const at = pressing.get(k);
+  setTimeout(() => { if (pressing.get(k) === at) pressing.delete(k); }, 100);
+};
+for (const on of ["pointerdown", "keydown"]) addEventListener(on, pressBegan, true);
+for (const on of ["pointerup", "pointercancel", "keyup"]) addEventListener(on, pressOver, true);
+addEventListener("blur", () => { for (const k of ["Enter", " "]) pressing.delete(k); });
+addEventListener("contextmenu", () => pressing.delete("pointer"), true);
+/** Whether the press now at work began less than half a second after `at`. */
+const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;
+// Beside it, what a click on an answer has to know of its own press: when it
+// began (the left button may go down while another one is held, which is no
+// new press of the pointer, and the menu key forgets one that is down), and
+// what the answer was then: off, or less than half of it in view.
+const begun = new Map();
+for (const on of ["pointerdown", "mousedown", "keydown"]) addEventListener(on, (e) => {
+  const k = on === "mousedown" ? "pointer" : pressOf(e);
+  // (a finger's mousedown comes at the end of its tap)
+  if (!k || e.repeat || e.button || (on === "mousedown" && pressing.has(k))) return;
+  const b = e.target.closest(".choices button");
+  begun.set(k, { at: Date.now(), off: !!b && b.hasAttribute("aria-disabled"), hid: !!b && !inSight(b) });
+}, true);
+/** The beginnings of the press or presses click `e` may be the end of; none is a script's, or a screen reader's. */
+const begins = (e) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter((k) => pressing.has(k))).map((k) => begun.get(k)).filter(Boolean);
+const early = (e, at) => tooSoon(at) || begins(e).some((b) => b.at - at < 500);
+// (a key pressed with the Windows key is none of these presses: it presses nothing)
+addEventListener("keydown", (e) => { if (e.metaKey && pressOf(e) && e.target.closest("button")) e.preventDefault(); }, true);
+// And the item whose answers the first press of a double click was on: its
+// second one answers no other.
 let pressedOn = null;
 
 // What the box shows now (the item, how many more, what its last answer
@@ -543,9 +578,9 @@ function renderNeed() {
     const gone = el("div", "ended");
     if (closed.rowH) gone.style.minHeight = closed.rowH + "px";
     gone.append(said(outcome.text, outcome.bad));
-    box.append(gone, link("away", "away", "Dismiss", () => {
+    box.append(gone, link("away", "away", "Dismiss", (e) => {
       // (no press in its first half second: a key held down on the answer must not put the line away unread)
-      if (Date.now() - drawn < 500) return;
+      if (early(e, drawn)) return;
       refocus = "box";
       putAway(it.id);
     }));
@@ -555,7 +590,7 @@ function renderNeed() {
       const b = put(el("button", (i === 0 ? "first" : "") + (REFUSING.includes(c.key) ? "" : " allows")), c.label);
       b.type = "button";
       b.dataset.k = "c" + i;
-      b.addEventListener("click", (e) => answer(box, it, c, b, e.detail > 1));
+      b.addEventListener("click", (e) => answer(box, it, c, b, e));
       row.append(b);
     });
     if (row.childNodes.length) box.append(row);
@@ -593,18 +628,21 @@ function focusBox(box) {
 // again, a moment later; then the next item takes its place. A refusal's
 // sentence (harness's own) stays in the box: while the item is open, until
 // it is answered again; when the item is closed, until it is dismissed.
-async function answer(box, it, c, pressed, second) {
+async function answer(box, it, c, pressed, e) {
   // (what is in view is asked again here, before anything is sent)
   look();
-  if (fresh() || answering || hold) return;
-  if ((downAt && downAt - drawnAt < 500) || (second && !sameWords(pressedOn, it))) return;
+  if (early(e, drawnAt) || answering || hold) return;
+  if (e.detail > 1 && !sameWords(pressedOn, it)) return;
   if (S.out || S.lost) return;
   if (unseen && pressed.classList.contains("allows")) return tell(UNSEEN);
-  if (pressed.classList.contains("allows") && !inSight(pressed)) {
+  const from = begins(e);
+  if (pressed.classList.contains("allows") && (!inSight(pressed) || from.some((b) => b.hid))) {
     pressed.scrollIntoView({ block: "center" });
     settle();
     return tell(UNSIGHTED);
   }
+  // (what was off when the press began isn't given at its end)
+  if (from.some((b) => b.off)) return;
   answering = true;
   refocus = box.contains(document.activeElement) ? document.activeElement.dataset.k || "box" : "";
   for (const b of box.querySelectorAll(".choices button")) {
@@ -924,12 +962,7 @@ $("need").addEventListener("scroll", () => { if (!ended()) fade($("need")); look
 $("need").addEventListener("focusin", look);
 document.addEventListener("visibilitychange", look);
 
-// when a press began, and on which item's answers (see answer)
-const began = (e) => { if (!e.repeat) downAt = Date.now(); };
-const over = () => setTimeout(() => { downAt = 0; }, 0);
-for (const on of ["pointerdown", "keydown"]) window.addEventListener(on, began, true);
-for (const on of ["pointerup", "pointercancel", "keyup"]) window.addEventListener(on, over, true);
-window.addEventListener("blur", over);
+// on which item's answers a press began (see answer)
 window.addEventListener("click", (e) => { if (e.detail < 2) pressedOn = e.target.closest(".choices") ? shownItem : null; }, true);
 
 // the hand on an answer: what waits for it to leave is drawn when it has

@@ -2798,7 +2798,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (tooSoon(at)) return;");
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
-    try expectHas(float, "if (fresh() || answering || hold) return;");
+    try expectHas(float, "if (early(e, drawnAt) || answering || hold) return;");
+    try expectHas(float, "if (early(e, drawn)) return;");
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
@@ -2901,11 +2902,11 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // line seen, the row is held as a new one
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
     const looked = std.mem.indexOfPos(u8, js, press, "  look();").?;
-    const held = std.mem.indexOfPos(u8, js, looked, "if (fresh() || answering || hold) return;").?;
+    const held = std.mem.indexOfPos(u8, js, looked, "if (early(e, drawnAt) || answering || hold) return;").?;
     const refused = std.mem.indexOfPos(u8, js, held, "if (unseen && pressed.classList.contains(\"allows\")) return tell(UNSEEN);").?;
     // and the answer itself: at least half of it in view, else it is
     // brought there and held
-    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && !inSight(pressed)) {").?;
+    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && (!inSight(pressed) || from.some((b) => b.hid))) {").?;
     try t.expect(hid < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     try expectHas(js[hid..][0..260], "    settle();");
     try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
@@ -2930,9 +2931,9 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js, "  box.append(showAll);");
     try expectHas(css, ".need .link.all { position: relative; margin: -9px 0 -8px; }");
     try expectHas(js, "> 1 && dropSaid()) judge();");
-    // a press that began before the row was on, and the second one of a
-    // double click that began on another item, answer nothing
-    try expectHas(js, "if ((downAt && downAt - drawnAt < 500) || (second && !sameWords(pressedOn, it))) return;");
+    // the second press of a double click that began on another item answers
+    // nothing
+    try expectHas(js, "if (e.detail > 1 && !sameWords(pressedOn, it)) return;");
     // the focus the page moves scrolls nothing under the pointer: one way
     // for all of it, and with the keyboard's ring the row is held
     const focus = std.mem.indexOf(u8, js, "function focusOn(e) {").?;
@@ -2941,6 +2942,35 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js[focus..focus_end], "if (!e.matches(\":focus-visible\")) return;");
     try expectHas(js[focus..focus_end], "if (at() !== was) settle();");
     try t.expectEqual(1, std.mem.count(u8, js, ".focus("));
+}
+
+test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
+    const js = deskFile("float.js").?;
+    // one way in both: a press each for Enter, Space and the pointer; any
+    // other key begins and ends nothing
+    for ([_][]const u8{
+        "const pressing = new Map();",
+        "const pressOf = (e) => (e.type.startsWith(\"pointer\") ? \"pointer\" : [\"Enter\", \" \"].includes(e.key) ? e.key : \"\");",
+        "  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());",
+        "  setTimeout(() => { if (pressing.get(k) === at) pressing.delete(k); }, 100);",
+        "for (const on of [\"pointerdown\", \"keydown\"]) addEventListener(on, pressBegan, true);",
+        "for (const on of [\"pointerup\", \"pointercancel\", \"keyup\"]) addEventListener(on, pressOver, true);",
+        "addEventListener(\"blur\", () => { for (const k of [\"Enter\", \" \"]) pressing.delete(k); });",
+        "addEventListener(\"contextmenu\", () => pressing.delete(\"pointer\"), true);",
+        "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;",
+    }) |line| {
+        try expectHas(js, line);
+        try expectHas(deskFile("desk.js").?, line);
+    }
+    // the float also knows a click by its own press: a left button that goes
+    // down while another is held is no new press of the pointer, and the
+    // menu key forgets one that is down
+    try expectHas(js, "const early = (e, at) => tooSoon(at) || begins(e).some((b) => b.at - at < 500);");
+    try expectHas(js, "if (!k || e.repeat || e.button || (on === \"mousedown\" && pressing.has(k))) return;");
+    // what was off, or out of view, when the press began isn't given at its end
+    try expectHas(js, "off: !!b && b.hasAttribute(\"aria-disabled\"), hid: !!b && !inSight(b) });");
+    try expectHas(js, "  if (from.some((b) => b.off)) return;");
+    try expectHas(js, "if (e.metaKey && pressOf(e) && e.target.closest(\"button\")) e.preventDefault();");
 }
 
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {

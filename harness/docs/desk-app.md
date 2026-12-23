@@ -186,7 +186,9 @@ the line says "Urgent: 1 more". An item answered elsewhere, or expired,
 while the pointer is on its choices or the keyboard in its box keeps its
 box, without them: "Answered elsewhere." or "Expired." stands in their place until the pointer has left
 the box, or until "Dismiss". The next item's choices take no press in
-their first half second. A live session's line names its app and its end,
+their first half second. A press counts by when and where it began: held
+until after that half second, or until its text or its choice has come into
+view, it gives nothing, whatever other key is pressed meanwhile. A live session's line names its app and its end,
 and opens the desk, where it is stopped. The item's title is shown whole
 (one harness cut goes on in the text under it, as on the desk),
 and without one its kind stands there ("Approval"); its text, and the
