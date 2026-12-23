@@ -60,7 +60,7 @@ to place real ones and has only ever met stand-ins:
 - **The stand-in carrier (`carrier = http://127.0.0.1:PORT`) places no
   call.** `scripts/carrier.py` plays the other side from a script, as text.
   Its HTTP interface is its own; no provider speaks it.
-- **What was run, and where.** 151 unit tests and a smoke script of 179
+- **What was run, and where.** 152 unit tests and a smoke script of 179
   checks: the refusals, whole calls against the stand-in carrier, and
   calls placed and answered over SIP on 127.0.0.1 against
   `scripts/sipd.py` and `scripts/speechd.py`. CI runs the unit tests and

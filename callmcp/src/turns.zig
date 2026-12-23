@@ -130,6 +130,8 @@ pub const Cutter = struct {
 /// with no packets is counted, and is given as quiet when it is long enough
 /// to end the turn.
 pub const Wait = struct {
+    /// How many frames can pass without a packet before `tick` is called.
+    const unseen = 4;
     /// Frames of time without a packet that the cutter was not given yet.
     owed: u32 = 0,
     /// It was given them: the turn is over, and a packet starts a new one.
@@ -154,8 +156,10 @@ pub const Wait = struct {
         w.* = .{ .next = stamp +% @as(u32, @intCast(samples)) };
         if (due == null or given) return 0;
         const frames = (stamp -% due.?) / frame_len;
-        // a timestamp that makes no sense: only what was lost counts
-        return if (frames * frame_ms <= c.s.pause_ms) frames else @min(lost, before_frames);
+        // a timestamp that makes no sense: only what was lost counts. The
+        // time was counted from `unseen` frames on, so a pause that much over
+        // the limit can still be open here
+        return if (frames <= c.s.pause_ms / frame_ms + unseen) frames else @min(lost, before_frames);
     }
 };
 
@@ -318,6 +322,25 @@ test "quiet_they_did_not_send_and_packets_that_were_lost_are_quiet" {
     try testing.expectEqual(@as(u32, 3), w.packet(&c, 900_000, frame_len, 3));
     try testing.expectEqual(@as(u32, 10), w.packet(&c, 10, frame_len, 5000));
     try testing.expectEqual(@as(u32, 2), w.packet(&c, 10 + 3 * frame_len, frame_len, 2));
+}
+
+test "a_pause_a_little_over_the_limit_ends_the_turn_when_nothing_is_sent_in_it" {
+    // the time without packets is counted from 60 ms on, so a packet can be
+    // here before the count has ended the turn: its timestamp says it is over
+    for ([_]u32{ 400, 700, 1000 }) |pause| for (0..5) |more| {
+        var c: Cutter = .{ .gpa = testing.allocator, .s = .{ .pause_ms = pause } };
+        defer c.deinit();
+        var got: std.ArrayList(u32) = .empty;
+        defer got.deinit(testing.allocator);
+        var w: Wait = .{};
+        var stamp: u32 = 0;
+        const gap: u32 = pause / frame_ms + @as(u32, @intCast(more));
+        try packets(&c, &w, &stamp, 0, 10, &got);
+        stamp += gap * frame_len;
+        try packets(&c, &w, &stamp, gap - 3, 10, &got);
+        try testing.expectEqual(@as(usize, 1), got.items.len);
+        try testing.expect(c.speaking());
+    };
 }
 
 test "sound_below_the_level_is_quiet" {
