@@ -3787,7 +3787,7 @@ function dropEdit(at) {
 // A choice walked to with the keys and not saved yet, by its list or its group of options: its timer, and how to save it (or drop it, see dropEdit)
 const waiting = new Map();
 const saveWaiting = () => { for (const w of [...waiting.values()]) w.fire(); };
-let spaced = false; // the last key pressed in one of the groups was Space
+let arrowed = false; // the last key pressed in the group that has the focus was an arrow
 
 /**
  * A choice saved as it is made in `of`, a list or a group of options: `go`
@@ -3802,8 +3802,8 @@ function listChanged(of, at, go, drop) {
   const had = waiting.get(of);
   if (had) clearTimeout(had.timer);
   waiting.delete(of);
-  // (Space chooses where the focus is: nothing is passed)
-  if (!keyed || spaced) {
+  // (in a group only the arrows pass options: Space, and a press by a screen reader, choose one)
+  if (!keyed || (of.tagName !== "SELECT" && !arrowed)) {
     go();
     return false;
   }
@@ -3824,12 +3824,12 @@ for (const of of [$("sysProvider"), $("speakSel"), $("whoChoices"), $("avatarCho
   const group = of.tagName !== "SELECT";
   const fire = () => { const w = waiting.get(of); if (w) w.fire(); };
   of.addEventListener("keydown", (e) => {
-    spaced = group && e.key === " ";
-    if (e.key === "Enter" || spaced) fire();
+    arrowed = group && e.key.startsWith("Arrow");
+    if (e.key === "Enter" || (group && e.key === " ")) fire();
   });
   // It is left when the focus goes elsewhere on the page. Not with the window (the browser takes the focus so too as it leaves the page: see goOut),
   // nor by a press on another option's words, which takes it away until the button is up.
-  of.addEventListener("focusout", (e) => { if (document.hasFocus() && !of.contains(e.relatedTarget) && !(group && of.matches(":active"))) fire(); });
+  of.addEventListener("focusout", (e) => { if (document.hasFocus() && !of.contains(e.relatedTarget) && !(group && of.matches(":active"))) { arrowed = false; fire(); } });
   // a press on the option the arrows came to changes nothing there: it is chosen now (on another one, that one's change comes first)
   if (group) of.addEventListener("click", () => { const w = waiting.get(of); if (w && !keyed) setTimeout(w.fire); });
 }
