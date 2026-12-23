@@ -49,7 +49,9 @@ function node(doc, tag) {
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
     fire(kind, ev = {}) { for (const fn of this.listeners[kind] || []) fn(ev); },
     click() { if (!this.disabled) this.fire('click'); },
-    focus() { doc.activeElement = this; },
+    // (`scrolled`: what the page scrolled to, in turn: a focus that may scroll does too)
+    focus(o) { doc.activeElement = this; if (!(o && o.preventScroll)) doc.scrolled.push(this); },
+    scrollIntoView() { doc.scrolled.push(this); },
     // descendants by tag name or by one class (all the scripts ask for)
     querySelectorAll(sel) { const out = []; const walk = (x) => { for (const c of x.children) { if (sel[0] === '.' ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c); walk(c); } }; walk(this); return out; },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
@@ -80,6 +82,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
   const byId = {};
   const document = {
     activeElement: null,
+    scrolled: [],
     get hidden() { return p.hidden; },
     getElementById: (id) => (byId[id] = byId[id] || node(document, 'div')),
     createElement: (tag) => node(document, tag),
@@ -537,6 +540,50 @@ await check('shell.js: a refusal on an item that is closed stays until it is dis
   eq(p.rows().length, 0, 'no boxes left:');
   eq(p.document.activeElement === p.el('bar'), true, 'the focus is on the list:');
   eq(p.el('bar').querySelector('.empty').hidden, false, 'which says nothing needs you:');
+});
+
+await check('shell.js: the page moves the focus: unseen it scrolls nothing, with its ring it is brought into view and the answers that moved are held', async () => {
+  for (const seen of [false, true]) {
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+    const [a, b] = p.rows();
+    // (what is brought into view moves the second item's answers by 40 px)
+    for (const e of [p.parts(b).note.previousElementSibling]) e.getBoundingClientRect = () => ({ top: 200 - 40 * p.document.scrolled.length, bottom: 0, left: 0, right: 0 });
+    p.document.keyboard = seen;
+    p.parts(a).buttons[0].focus({ preventScroll: true });
+    p.parts(a).buttons[0].click();
+    await p.settle();
+    const away = p.parts(a).away;
+    eq(p.document.activeElement === away, true, 'the focus is on "Dismiss":');
+    eq(p.document.scrolled.length, seen ? 1 : 0, 'the page scrolled to it (the focus ' + (seen ? 'shows' : 'does not show') + '):');
+    p.parts(b).buttons[0].click();
+    eq(p.posted.length, seen ? 1 : 2, 'POSTs after a press on the other item:');
+    p.later(600);
+    p.parts(b).buttons[0].click();
+    eq(p.posted.length, 2, 'and after half a second:');
+  }
+});
+
+await check('shell.js: the second press of a double click answers no item but the one the first was on', async () => {
+  const p = await bar([approval(11), approval(12)], () => ({ took: 'refused', said: '' }));
+  const [a, b] = p.rows().map((r) => p.parts(r).buttons[0]);
+  const press = (on, detail) => { p.listeners.mousedown.forEach((fn) => fn({ detail, target: on })); on.fire('click', { detail }); };
+  press(a, 1);
+  await p.settle();
+  press(b, 2);
+  press(b, 3);
+  eq(p.posted.map((x) => x.id).join(' '), '11', 'answered:');
+  press(b, 1);
+  await p.settle();
+  press(b, 2);
+  await p.settle();
+  eq(p.posted.map((x) => x.id).join(' '), '11 12 12', 'a first press on it, and its own second:');
+  // first pressed where no item is
+  p.listeners.mousedown.forEach((fn) => fn({ detail: 1, target: p.toggle() }));
+  press(a, 2);
+  eq(p.posted.length, 3, 'POSTs after a double click that began elsewhere:');
+  // a key's click carries no count
+  a.fire('click', { detail: 0 });
+  eq(p.posted.length, 4, 'POSTs with the keyboard:');
 });
 
 await check("shell.js: an answer harness refuses with an error says harness's own sentence", async () => {

@@ -44,8 +44,10 @@ stand in the same item's field again after a reload, above another app and
 on the desk (docs/desk.md). An item that
 is closed elsewhere meanwhile, or expires, stays with its answers off:
 with what was typed in it, or the focus, until "Dismiss"; with the mouse
-or the pen on its answers, until the pointer has left it. An answer there
-goes the same way as Telegram's buttons and the terminal's keys (the log
+or the pen on its answers, until the pointer has left it. The second press
+of a double click answers only the item the first one was on, and where
+the list moves the focus by itself nothing scrolls under the pointer.
+An answer there goes the same way as Telegram's buttons and the terminal's keys (the log
 says `via bar`); the first answer wins and the other places are updated. It
 names the item by its number and by when it was made, so it can't land on
 another item that has the number by now (docs/desk.md).

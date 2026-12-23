@@ -1615,6 +1615,17 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     // what takes its place is held for the half second, as after any box that goes
     try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
     try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
+    // the page moves the focus in one place alone: it scrolls only to a focus that shows its ring, and holds what that moved
+    try t.expectEqual(1, std.mem.count(u8, shell_js, ".focus("));
+    try expectHas(shell_js, "e.focus({ preventScroll: true });");
+    try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
+    try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
+    // the second press of a double click answers no item but the one the first was on, and puts no other away
+    try expectHas(shell_js, "return !!e && e.detail > 1 && first !== b.key;");
+    try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
+    try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
+    // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
+    try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
     try expectHas(shell_js, "session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
     try expectHas(shell_js, "live.setAttribute(\"href\", \"/desk\");");

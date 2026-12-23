@@ -357,6 +357,35 @@
     });
   }
 
+  // The page itself moves the focus. While the hand is on the pointer (the
+  // focus shows no ring) nothing scrolls: what is under the hand stays. A
+  // focus that shows its ring is brought into view, and that is a move like
+  // any other: the answers it moved are held. `still`: it is only put back,
+  // or its place was just pressed: nothing scrolls either way.
+  function go(e, still) {
+    e.focus({ preventScroll: true });
+    if (still || !list.contains(e) || !e.matches(":focus-visible")) return;
+    watched(function () {
+      e.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  // The item the first press of a double click was on ("": none). The
+  // presses that follow it answer no other: where the list moved between
+  // the two, the second is not one the owner chose. (The next first press
+  // counts anew; a key carries no count.)
+  var first = "";
+  document.addEventListener("mousedown", function (e) {
+    if (e.detail > 1) return;
+    first = "";
+    every(function (b) {
+      if (b.box.contains(e.target)) first = b.key;
+    });
+  }, true);
+  function stray(e, b) {
+    return !!e && e.detail > 1 && first !== b.key;
+  }
+
   // The list opened or closed. It opens only from its control: never by
   // itself, so nothing appears under a press aimed at the app.
   function show(yes, pointer) {
@@ -375,13 +404,13 @@
     // (a click from the keyboard carries no count of presses: no motion then)
     show(bar.hidden, e && e.detail > 0);
     // (a web view that gives a pressed button no focus: Escape is heard here all the same)
-    toggle.focus();
+    go(toggle);
   });
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape" || bar.hidden) return;
     var inside = bar.contains(document.activeElement);
     show(false);
-    if (inside) toggle.focus();
+    if (inside) go(toggle);
   });
   // A press in the app closes the list: the focus is in its frame then (and
   // its Escape is the app's own). Not while a field in the list holds text.
@@ -472,20 +501,29 @@
     });
   }
 
+  // Returns where the focus goes that was in it: to the box that takes its
+  // place, never to a button; to the list itself when none is left.
   function drop(b) {
-    // the focus was in it: to the box that takes its place, never to a
-    // button; to the list itself when none is left
     var next = b.focus ? b.box.nextElementSibling || b.box.previousElementSibling || bar : null;
     delete boxes[b.key];
     b.box.remove();
     setHidden(empty, list.children.length > 0);
-    if (next) {
-      next.tabIndex = -1;
-      next.focus();
-    }
+    if (next) next.tabIndex = -1;
     tally();
     settle();
     fade();
+    return next;
+  }
+
+  // The box goes and the focus that was in it goes on. (After the list is
+  // steady again: what a ring is scrolled by is not put back.)
+  function putAway(b) {
+    var next = null;
+    b.focus = b.box.contains(document.activeElement);
+    steady(function () {
+      next = drop(b);
+    });
+    if (next) go(next);
   }
 
   // "Dismiss" of a closed item's box. It takes no press in its first half
@@ -495,12 +533,9 @@
     var away = el("button", "link away");
     away.type = "button";
     away.append(el("span", null, "Dismiss"));
-    away.addEventListener("click", function () {
+    away.addEventListener("click", function (e) {
       if (Date.now() - b.goneAt < 500) return;
-      b.focus = b.box.contains(document.activeElement);
-      steady(function () {
-        drop(b);
-      });
+      if (!stray(e, b)) putAway(b);
     });
     return away;
   }
@@ -551,21 +586,24 @@
       settled(function () {
         keep(b, text, true);
       });
-      if (had) b.note.querySelector(".away").focus();
+      if (had) go(b.note.querySelector(".away"));
       return;
     }
-    close(b);
-    var closed = el("div", "ended");
-    var h = b.row.offsetHeight;
-    if (h && closed.style) closed.style.minHeight = h + "px";
-    var line = mark(el("p", "note bad"), text);
-    line.setAttribute("role", "status");
     var way = dismiss(b);
-    closed.append(line);
-    b.row.replaceWith(closed);
-    b.note.replaceWith(way);
-    if (had) way.focus();
-    fade();
+    // (a sentence taller than the answers were moves what is under it)
+    settled(function () {
+      close(b);
+      var closed = el("div", "ended");
+      var h = b.row.offsetHeight;
+      if (h && closed.style) closed.style.minHeight = h + "px";
+      var line = mark(el("p", "note bad"), text);
+      line.setAttribute("role", "status");
+      closed.append(line);
+      b.row.replaceWith(closed);
+      b.note.replaceWith(way);
+      b.controls = [];
+    });
+    if (had) go(way);
   }
 
   // An answer: the pressed button stays lit and the item's other answers
@@ -605,10 +643,7 @@
           // its box stays, its answers off, while the line is read
           b.hold = setTimeout(function () {
             b.hold = 0;
-            b.focus = b.box.contains(document.activeElement);
-            steady(function () {
-              drop(b);
-            });
+            putAway(b);
           }, 1600);
           return;
         }
@@ -672,7 +707,8 @@
     (it.choices || []).forEach(function (c, i) {
       var btn = mark(el("button", i === 0 ? "first" : null), c.label);
       btn.type = "button";
-      btn.addEventListener("click", function () {
+      btn.addEventListener("click", function (e) {
+        if (stray(e, b)) return;
         answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."), btn);
       });
       row.append(btn);
@@ -685,14 +721,15 @@
       input.setAttribute("aria-label", input.placeholder);
       var send = el("button", null, "Send");
       send.type = "button";
-      var sendText = function () {
+      var sendText = function (e) {
+        if (stray(e, b)) return;
         // nothing typed: the field takes the focus, so it shows where to type
-        if (!input.value.trim()) return input.focus();
+        if (!input.value.trim()) return go(input, e.detail > 0);
         answer(b, "", input.value, "Answered.", send);
       };
       send.addEventListener("click", sendText);
       input.addEventListener("keydown", function (e) {
-        if (e.key === "Enter" && !e.isComposing) sendText();
+        if (e.key === "Enter" && !e.isComposing) sendText(e);
       });
       input.addEventListener("input", function () {
         offs(b);
@@ -788,7 +825,7 @@
       if (!inBox) return;
       var to = on === words ? b.input || b.kept : b.controls[old.controls.indexOf(on)];
       if (!to) b.box.tabIndex = -1;
-      (to || b.box).focus({ preventScroll: true });
+      go(to || b.box, true);
       // the caret where it was, not at the end
       if (to && on === words && typeof to.setSelectionRange === "function") {
         try {
@@ -946,7 +983,7 @@
       var had = document.activeElement === live;
       live.remove();
       live = null;
-      if (had) toggle.focus();
+      if (had) go(toggle);
       return fitLive();
     }
     liveTimer = setTimeout(function () {
@@ -1052,7 +1089,7 @@
         wear(d.theme);
         session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
         leave();
-        steady(function () {
+        settled(function () {
           sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0);
         });
       })
@@ -1092,7 +1129,7 @@
   var frame = document.querySelector("body > .under > iframe");
   if (frame) {
     var enter = function () {
-      if (bar.hidden && (!document.activeElement || document.activeElement === document.body)) frame.focus();
+      if (bar.hidden && (!document.activeElement || document.activeElement === document.body)) go(frame);
     };
     frame.addEventListener("load", enter);
     // (a theme that changed while the app was loading)
