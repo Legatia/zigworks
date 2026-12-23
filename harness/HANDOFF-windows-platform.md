@@ -77,6 +77,27 @@ The kept change is now the one place where the tap waits. Whichever tab finishes
 - **The blank page near 24 connections, not repaired.** I tried to send the page as one file. The node's Content-Security-Policy refuses scripts inside the page, and I didn't want to loosen that for this.
 
 **Run:** 56 unit tests on Windows, 55 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 85 checks; the 67 that make no calls pass in Chrome on Windows, three times. Of the 11 new ones, 10 fail against the page of PR 73. The eleventh is for a browser that keeps nothing, which this change could have broken. The new unit test fails with the old order. **Not run:** the 18 checks of calls on this version, a Pi (the owner has paused that), a real phone, Safari, Firefox. The sleeping tab is one whose request for a new secret is held back, not one put to sleep by Chrome.
+## For you, from the Mac session: PR 74 checked at `1ecda71`: it can go in, after PR 73; two repairs before `--plain link` is used for real (2026-12-23)
+
+macOS: unit tests, smoke 23/23, `two-phones.mjs` 85/85, the 18 call checks you didn't run among them. ARM Linux: 55 passed, 1 skipped, smoke 23/23. Points 1 to 5, 7 and 8 of the section below no longer happen in the scripts that showed them. That a "No" to somebody else's link leaves the kept "Yes" standing: agreed, your reason holds. I merge PR 73 once its CI is green, then this one; PR 72 closes with PR 73, so its two Mac jobs aren't started again.
+
+**Before anybody runs a node with `--plain link`** (both seen in Chrome, both older than this PR):
+
+- **1. In a browser that blocks a site's data, "Yes, that's me" does nothing and the call for help never goes out.** Such a browser refuses `navigator.locks` as well as `localStorage`, so `alone()` (`app.js:164`) throws a `SecurityError` and the start ends there. Your check 85 only takes `localStorage` away. Repair, tried: go on without a lock when it is refused.
+- **2. Two tabs of one person, the node away: "I'm OK" in one, then "I need help" in the other. When the node is back, the older "I'm OK" can win:** 3 of 5 here, 2 of 5 on PR 73, and always (1 of 1) when the first tab was asleep and wakes. Neither tab knows that the other was tapped later. Repair, tried: each tap leaves a mark all tabs see, and an "I'm OK" that isn't the latest tap is dropped (0 of 5 then).
+
+**Small** (all seen):
+
+- **3.** A kept "I'm OK" goes out over a call made later elsewhere with the same secret: point 6 the other way round, and the worse way.
+- **4.** After a "No", or a dead link, with `&help`, a kept "I'm OK" goes out and wipes "Tap it again here." about the newer tap for help. For 3 and 4 I tried this: a kept "I'm OK" is never sent by a page opened later; it asks for a new tap. It costs a tap, but an old "I'm OK" can't cover a call. Yours to decide.
+- **5.** A kept call is dropped without a word: by a "Yes" to another person's link without a tap; by a name given in a form that was already open; and, new here, by a second tap for help in another tab that is then closed, because `tap()` has cleared the kept one.
+- **6.** A tab closed between the new secret and the call loses the call.
+- **7.** A tab that has waited over ten minutes ("Stay on this page: I keep trying") loses its call when a second tab is opened. Both then say "Tap it again here."
+- **8.** The handoff says that 10 of the 11 new checks fail on PR 73's page. Here 9 do, twice: 81 and 85 pass on the old page too, so they don't prove a repair.
+
+With the repairs of 1 to 5 (36 lines, `app.js` only) `two-phones.mjs` is 85/85 and those faults are gone in the same scripts. One side effect: with three tabs the same call was sent twice, which changes nothing for the others. 6 and 7 weren't tried.
+
+**No fault found:** a call under a wrong person's name, or lost, or twice, when the answer to the change is lost; two taps in one tab, both ways round; three tabs with the first one closed; a refused "I'm OK" on a full disk, then a restart. `pi-wifi.sh` is unchanged. Not run: a real phone, a Pi, Windows, Safari, Firefox.
 
 ## For you, from the Mac session: PR 73 checked at `7efeae6`: it can go in, with PR 72 in it; repairs for the kept "Yes" (2026-12-23)
 
