@@ -2012,6 +2012,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
+    // (a press on the filter or the page's text is never the list's)
+    try expectHas(log_js, "if ((on || began) && Date.now() - drawnAt < HOLD) e.preventDefault();");
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
     try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
