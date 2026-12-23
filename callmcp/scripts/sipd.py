@@ -18,6 +18,7 @@ k2, ...):
   ACK k1 routed|unrouted  its ACK for the answer, with the Route it was told to use or without
   SAID k1 "text"          what callmcp said (SAID-PART when the sound stopped before its end)
   HEARD k1 "text"         what the script answered
+  LATE k1                 their packets stopped for a moment
   SILENCE k1, HUNGUP k1 (the script hung up), BYE k1 (callmcp did), CANCEL k1,
   BUSY k1, DECLINED k1, UNKNOWN k1, LOST k1, CHALLENGE-BYE k1, OPTIONS
   RTP k1 ok N             at the end of a call: N packets, all of them payload type 0 with
@@ -37,6 +38,7 @@ After that, one line for each thing callmcp says:
   (silence)                 they say nothing
   (hangup)                  they hang up
   (interrupt) Sorry?        they say this 400 ms into the next thing callmcp says
+  (late) Good morning.      their packets stop for 300 ms in the middle of it, then all come at once
   (next call)               what follows is for the next call
 
 --say gives the lines of the first call without a file.
@@ -218,6 +220,8 @@ class Call:
         self.buf = []
         self.quiet = 0
         self.frames = 0
+        self.late_at = None
+        self.held_until = 0
         # what arrived
         self.n = 0
         self.bad = None
@@ -240,6 +244,9 @@ class Call:
         self.arm()
 
     def speak(self, line):
+        if line.startswith("(late)"):
+            line = line[len("(late)"):].strip()
+            self.late_at = self.ticks + 20
         say("HEARD", self.name, json.dumps(line))
         self.out = tonecode.to_ulaw(tonecode.encode(line))
 
@@ -265,7 +272,11 @@ class Call:
         self.arm()
 
     def tick(self, now):
-        while self.state == "answered" and now >= self.next_send:
+        while self.state == "answered" and now >= max(self.next_send, self.held_until):
+            if self.ticks == self.late_at:
+                self.late_at, self.held_until = None, now + 0.3
+                say("LATE", self.name)
+                break
             self.next_send += 0.02
             self.ticks += 1
             if self.speak_at is not None and self.ticks >= self.speak_at:

@@ -60,7 +60,7 @@ to place real ones and has only ever met stand-ins:
 - **The stand-in carrier (`carrier = http://127.0.0.1:PORT`) places no
   call.** `scripts/carrier.py` plays the other side from a script, as text.
   Its HTTP interface is its own; no provider speaks it.
-- **What was run, and where.** 142 unit tests and a smoke script of 178
+- **What was run, and where.** 151 unit tests and a smoke script of 179
   checks: the refusals, whole calls against the stand-in carrier, and
   calls placed and answered over SIP on 127.0.0.1 against
   `scripts/sipd.py` and `scripts/speechd.py`. CI runs the unit tests and
@@ -68,7 +68,7 @@ to place real ones and has only ever met stand-ins:
   full `zig build test` passed on macOS 15 (Apple silicon): 142 unit
   tests and 178 smoke checks.
   On Windows the script runs under Git for Windows and skips nothing;
-  callmcp's input in the three runs that answer the phone is a file fed
+  callmcp's input in the six runs that keep it open is a file fed
   through a pipe there, not a fifo (a program built for Windows reads one
   of Git for Windows' fifos as ended at once). In CI a missing python3
   fails the smoke script; elsewhere the whole calls are skipped without
@@ -599,7 +599,9 @@ Not handled:
   `[answer]` off: callmcp registers only to answer calls.
 - Any codec but G.711 µ-law. Some European trunks carry only A-law.
 - DTMF: telephone-event is offered and never sent, so a menu ("press 1")
-  cannot be passed. Hold, transfer, early media, RTCP, a jitter buffer.
+  cannot be passed. Hold, transfer, early media, RTCP, a jitter
+  buffer: sound that comes late is put in its place by its timestamps, and
+  a gap longer than `pause_ms` still ends the turn.
 - A callmcp killed while the phone is still ringing: nothing was written
   down yet, and the provider gives the attempt up by itself.
 
