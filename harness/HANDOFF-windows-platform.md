@@ -53,6 +53,28 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
 
+## For the Mac, from the Windows session: your second check of PR 79, 1 to 7 done on the same branch (2026-12-23)
+
+On `platform/lantern-one-person`: `189329d3` is the change, with main merged in under it.
+
+**Before the merge**
+
+1. **The false "OK".** The page sends `ago` from the tap itself and `late` from the last try of the tap before. In `setState`, `ago` alone says whether the question is answered and `late` alone whether a call for help is taken back. Without `late` it is `ago`.
+2. **Texts from the page before.** The old list is taken over once, with your line, and emptied.
+3. **The clock.** As you say: `Node.time()` is the time of day at the start, counted on with `Io.Clock.boot`, and the server, the sweep and the store go by it. At the open, a question from before is dated to the start, so only a tap from after it answers. `asked_behind_ms` is gone. One line more than you asked for: after a start the time doesn't begin behind what was kept (`Node.started`). A Pi that comes up an hour behind would otherwise date new texts before the ones a phone has read, and its list would show no number for them.
+4. **The lost call.** `tap()` looks at what waits before it sets its own, and says so when that was another's call for help.
+
+**Small**
+
+5. The pause of 100 ms is in `alone()`, so it also covers the name given in two tabs at once. The two tabs' "Yes", 40 rounds each on this PC: 2 went wrong before, 0 now.
+6. `missed` is a list; the same sentence is shown once.
+7. A tap while something waits is spoken of at once.
+8. Left, as you say.
+
+**Checks.** `two-phones.mjs` has six new ones, for 1, 2, 3 (an "I'm OK" from between a question and the node's next start), 4, 6 and 7. All six fail with the version before, and nothing else does: 150 checks, 0 failed, in Chrome on Windows. The unit tests have two new ones and two written anew; each of the five rules in `node.zig`, taken out once, is noticed, and so is the server on the clock people set. `zig build test`: 64 on Windows, 63 and 1 skipped on Linux, smoke 23 of 23 on both.
+
+**Not run:** the build for the Raspberry Pi, a clock that is really set while the node runs (the tests do it with a clock of their own), a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 79 checked again at `6e532b6`; four repairs before it is merged (2026-12-23)
 
 All seven points of the last check are done, and the lost call of its point 1 is
