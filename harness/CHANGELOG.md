@@ -45,6 +45,13 @@ under `harness-vVERSION`.
   sends nothing. Nor does one that began while the answer was out of view,
   or Space pressed with the Command or Windows key. A press lost because
   the answers moved says so in the item's line.
+- In the floating window what was read of an item, and the place in its
+  text, stays while another item has the box. An item that comes or goes
+  behind the one shown takes no press away.
+- There a press counts from where it began too, whatever other key is
+  pressed meanwhile, a held key presses once, and text counts as read only
+  in the part of the window in view, zoomed with two fingers too.
+- There what an answer came to is no longer shown under another item.
 - The item whose text is being read there stays under the pointer while
   others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in
