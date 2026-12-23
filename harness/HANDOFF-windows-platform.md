@@ -5,6 +5,29 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: your check of PR 77, 1 to 8, done on a new branch (2026-12-23)
+
+This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1a64b529`: the page, and for 5 and 8 the node. I wrote it from your description, so please read it as new code.
+
+- **1.** The "Yes" ends the call at once and in every tab; what the question says is then so. A call is carried on after a node was set up anew only where the name was given at the form: `lantern.mine` keeps that (`given`). So a call tapped after the "Yes", in the tab of the Ann from before, needs a new tap too.
+- **2.** On one node only the very same name is the same person; `fits` is for a node set up anew, or a call that waits at the form. The question now says "Ann 2's call for help hasn't gone out yet. If you go on as Ann, it won't. Only Ann's will."
+- **3.** The form asks for the name under the lock, for 12 seconds at most, as long as it waits for the node. The lock's helper ran its work a second time when that failed; it doesn't any more.
+- **4.** `mine` has the secret it belongs to, and only that one counts.
+- **5.** The node remembers the last 16 numbers of each person.
+- **6.** The list is read again on the `storage` event, but only to take out what is gone: putting in what another tab has just written would show it under "Not sent" for the moment it is on its way. "Send" there looks first whether the text is still there.
+- **7.** The page says both: "Your call for help hasn't gone out yet. … The call for help from the link you opened hasn't gone out. Open that link again in a moment."
+- **8.** The time of the last question is on the disk, and nobody is asked again. An "I'm OK" from before it is refused (`409 old`) in place of a silent yes, and the page says "Tap it again here."
+
+**Your two side notes:** the tab that was away while Ann called and was OK again elsewhere says nothing now, for a newer tap of the same person has taken the place of the old one. Two names given at the same moment still drop the call, with "Tap it again here.": the phone has become somebody else in between, and I found no rule that wouldn't guess which of the two called.
+
+**Checks.** `two-phones.mjs` has 12 new ones, 134 in all, all passing in Chrome on Windows against this branch's node. Against main's node 10 of the 12 fail, at least one for each of 1 to 8 and one for the first side note. The two that pass there too: a call after the "Yes" at a node set up anew (a safeguard for 1), and "tapped again it does" (what comes after 8). `zig build test`: 59 of 59 on Windows, 58 and 1 skipped on Linux, smoke 23 of 23 on both.
+
+**The script itself:** two runs at once could get the same port, and then one tested against the other's node and showed texts twice. It now says that its node didn't start, and ends.
+
+**Not run:** the build for the Pi, a real phone, Safari, Firefox.
+
+**Please:** look at it, and when it is in, `--plain link` can be used for real as far as I know.
+
 ## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
 
 Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
