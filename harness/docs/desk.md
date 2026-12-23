@@ -84,17 +84,22 @@ back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
 large one, 4 in a low window) with "Show all" (the focus on a link under
-the fold opens it too, and the page moves no further than the link takes);
-so does an open item's text, which also scrolls in its place. Open items
-never fold. In the chat an open item's answers are never in sight without
-its title: a new item too tall for the chat is shown from its title on, and
-the title stays in view while the rest of the item scrolls beneath it.
-While a line of its text is under that title, "Show all" beside the title
-brings the text back, and the answers that allow something ("Allow once",
-"Always allow", "Approve") take no press; "Deny" and the like do. A text
-too tall to be in view with its answers is read from "Show all" down: they
-are on where its last line and they are in view. Under Needs you the whole
-item is always there.
+the fold opens it too, and the page moves no further than the link takes).
+An open item never folds: its text stands there whole, in the chat and
+under Needs you, and its title stays in view while the rest of the item
+scrolls beneath it. A new item too tall for the chat is shown from its
+title on.
+
+**What allows is read first.** An answer that allows something ("Allow
+once", "Always allow", "Approve", "Send" of a draft) is taken only when the
+first and the last line of the item's title, of its text and of its draft
+have been in view, and when at least half of the answer itself is in view
+as it is pressed. Until then it is dimmed, and "Show all" beside the title
+leads to the first line not seen yet, pressed again to the last. What was
+read stays read, in both lists, however the page is scrolled, resized or
+drawn again; other words, or another item, are read anew. "Deny" and the
+like are always on. A press counts from where it began: a key or a button
+held down until an answer comes on sends nothing.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run

@@ -385,29 +385,32 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .msg.urgent .text { padding: 8px 12px; background: var(--urgent-bg); border-left-color: var(--alert); }
 .msg .item { margin-top: 2px; }
 /* An open item's answers are never in view without its title: that stays at
-   the log's top (under the fade) while the rest scrolls beneath it, and what
-   came of an answer stays at its foot. --stay, --over: logTitles. */
-.log .item:not(.gone) > .title { position: sticky; top: var(--stay, 2px); z-index: 2; background: var(--ground); scroll-margin-top: 10px; }
-.log .item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }
+   the top of the log, of the side panel or of the window while the rest
+   scrolls beneath it, and what came of an answer stays at the foot. --stay,
+   --over: itemTexts. */
+.item { isolation: isolate; }
+.item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }
+.item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }
 .log.below .item > .said:not(:empty) { bottom: 13px; }
 /* (in the fade beside them no answer takes a press either: a part of them lies over it) */
-.log .item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: ""; position: absolute; left: 0; right: 0; height: 13px; background: var(--ground); }
-.log .item > .title::before { bottom: 100%; }
+.item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: ""; position: absolute; left: 0; right: 0; height: 13px; background: var(--ground); }
+.item > .title::before { bottom: 100%; }
 .log .item > .said::after { top: 100%; }
-/* While a line of the item's text is under that title, the title's foot
-   shows it: a short fade, and "Show all" beside its last line (titleFoot).
+/* The title's foot (titleFoot): a short fade while a line of the item's text
+   is behind it, and "Show all" beside its last line until the text is read.
    It lies over the title and takes no room of its own; the room beside the
    title's words is always kept, so nothing moves when it comes and goes. */
-.log .item > .title:has(+ .title-foot)::after { content: "\2060"; padding-right: 66px; }
-.title-foot { position: sticky; top: calc(var(--over, 0px) - 6px); z-index: 3; height: 0; margin-top: -6px; }
+.item > .title::after { content: "\2060"; padding-right: 66px; }
+.title-foot { position: sticky; top: var(--over, 0px); z-index: 3; height: 0; margin-top: -6px; }
 .item.gone > .title-foot { display: none; }
 .item.covers > .title-foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: linear-gradient(to bottom, var(--ground), transparent); pointer-events: none; }
 .title-foot > .link { position: absolute; right: 0; bottom: -11px; }
-.log .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: var(--over, 0px) 0 8px; }
-.log .item.tight:not(.gone) .choices :is(button, input) { scroll-margin-bottom: -8px; }
+/* (what the focus goes to is scrolled clear of the title and of the fade at the foot) */
+.item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 6px) 0 8px; }
+.side .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 12px) 0 20px; }
 /* (where the title is, it is in view) */
-.log .item:not(.gone) > .title-foot > .link { scroll-margin: 0; }
-.log .item:not(.gone):has(> .said:not(:empty)) :is(button, a, input, [tabindex]) { scroll-margin-bottom: 28px; }
+.item:not(.gone) > .title-foot > .link { scroll-margin: 0; }
+.item:not(.gone):has(> .said:not(:empty)) :is(button, a, input, [tabindex]) { scroll-margin-bottom: 28px; }
 .log .empty { color: var(--muted); font-size: 14px; }
 /* a conversation that didn't load: said in the log, with the way to ask again */
 .log .empty.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; color: var(--bad); }
@@ -445,7 +448,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 }
 .log-lines.below { -webkit-mask-image: linear-gradient(to top, transparent 0, #000 10px); mask-image: linear-gradient(to top, transparent 0, #000 10px); }
 .log-foot .compose-note { width: auto; max-width: none; margin: 0; padding: 6px 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
-.log-foot .compose-note:not([hidden]) + .compose-note { border-top: 1px solid var(--line); }
+.log-foot .compose-note:not([hidden]) ~ .compose-note { border-top: 1px solid var(--line); }
 .log-foot .compose-note.bad { color: var(--bad); }
 /* the recording's line: with two buttons when it was refused, no taller for them */
 #recNote.bad { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; }
@@ -482,13 +485,13 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .item.aimed:focus { outline: 2px solid var(--cyan); outline-offset: -2px; }
 /* (whole pixels: the list is scrolled by a new item's height, and a scroll lands on whole ones) */
 .item .title { font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
-/* an item's text: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
 /* a character that hides or reorders text, as its code: the look Files has for it (on an answer's fill in the label's colour) */
 .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 .choices button .spelled { color: inherit; }
-.item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden; }
-.item .body.scrolls { overflow-y: auto; }
-.item .body.whole { max-height: none; }
+.item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* a closed item's, drawn anew: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
+.item .body.folds:not(.whole) { max-height: 12em; overflow: hidden; }
+.item .body.folds.scrolls { overflow-y: auto; }
 .item .link.more { align-self: flex-start; margin: -12px 0 -10px; }
 /* the words that would be sent: ruled at the left, as a quotation is */
 .item .body.draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
@@ -884,7 +887,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .app { height: auto; min-height: 100vh; }
   .cols { flex-direction: column; }
   /* one gutter down the page: 16 px */
-  .side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 16px 28px; }
+  .side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--line); padding: 20px 16px 28px; overflow: visible; }
   .side-foot { display: none; }
   .top { padding-right: 3px; }
   /* The first screen is the top bar, the avatar and the chat, as in a wide

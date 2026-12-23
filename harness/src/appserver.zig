@@ -2712,7 +2712,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // each page holds such a row for half a second, and after an answer the
     // focus goes to the next item's box, never to one of its buttons.
     const js = deskFile("desk.js").?;
-    try expectHas(js, "return !!r && Date.now() - (r.settledAt || 0) < 500;");
+    try expectHas(js, "return !!r && tooSoon(r.settledAt || 0);");
+    // (counted from where the press began: one held down until the half
+    // second is over answers nothing, and a key's repeats press nothing)
+    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;");
+    try expectHas(js, "if (pressOf(e) && !e.repeat && !(e.button || e.metaKey || e.ctrlKey)) pressing.set(pressOf(e), Date.now());");
+    try expectHas(js, "if (!e.repeat || e.key !== \"Enter\" || !e.target.closest(\"#needs, #log\")) return;");
     try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
@@ -2720,16 +2725,23 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
     try expectHas(js, "    heldRows(change, true);");
-    // ("Show less" is the owner's own press: the item is brought into view, the panel isn't set down for it)
+    // ("Show less", on a closed item, is the owner's own press: the item is brought into view, the panel isn't set down for it)
     try expectHas(js, "      steady(flip);");
     try expectHas(js, "      if (sideOff) sideSet(0);");
-    try expectHas(js, "const title = d.closest(\".item\").firstElementChild;");
-    try expectHas(js, "title.scrollIntoView({ block: \"nearest\" });");
+    try expectHas(js, "d.closest(\".item\").firstElementChild.scrollIntoView({ block: \"nearest\" });");
     try expectHas(js, "if (next) next.tabIndex = -1;");
+    // the focus the page moves itself scrolls nothing under a hand on the
+    // pointer; from the keyboard its new place comes into view, and what that
+    // moves is held. Every such move of the chat and the items goes this way
+    try expectHas(js, "  e.focus({ preventScroll: true });");
+    try expectHas(js, "  if (keyed) heldRows(() => e.scrollIntoView({ block: \"nearest\" }), true);");
+    try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")));");
+    try expectHas(js, "      else goTo(input);");
+    try t.expect(std.mem.indexOf(u8, js, "$(\"msg\").focus(") == null);
     try t.expect(std.mem.indexOf(u8, js, "querySelector(\".choices button, .choices input\")") == null);
     // "Dismiss" on a closed item's refusal takes no press in its first half
     // second either: a key held down on the answer must not put it away unread
-    try expectHas(js, "if (Date.now() - at < 500) return;");
+    try expectHas(js, "if (tooSoon(at)) return;");
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
     try expectHas(float, "if (fresh() || answering || hold) return;");
@@ -2758,48 +2770,59 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(deskFile("float.css").?, "justify-content: flex-end; height: 100%; }");
 }
 
-test "the_desk_allows_nothing_in_the_chat_while_a_line_of_its_text_is_out_of_view" {
+test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     const js = deskFile("desk.js").?;
     const css = deskFile("desk.css").?;
-    // The title of an open item stays at the log's top and its text scrolls
-    // under it: an approval must not read as whole then. The answers that
-    // allow something take no press, dimmed, and say why; whether they do is
-    // measured again at the press itself, before anything is sent
-    try expectHas(js, "const covers = top < title - 2;");
-    try expectHas(js, "    let waits = covers;");
+    // An answer that allows something is taken when the first and the last
+    // line of each of the item's texts have been in view since it came with
+    // these words: read stays read, another text or another item under the
+    // same number starts anew
+    try expectHas(js, "const isRead = (box) => [false, true].some((other) => seenOf(box, other).every((m) => m.to && m.end));");
+    try expectHas(js, "JSON.stringify([$(\"log\").contains(box) !== !!other, ...[\"id\", \"created\", \"kind\", \"title\", \"body\", \"draft\"].map((k) => box.it[k])]);");
+    try expectHas(js, "const texts = (box) => [...box.children].filter((x) => x.matches(\".title, .body\"));");
+    // (in view: on a page that is shown, under the title, over the foot, with nothing over the line)
+    try expectHas(js, "  if (document.hidden || isRead(box)) return;");
+    try expectHas(js, "const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 &&");
+    try expectHas(js, "if (shown(r.bottom - line)) m.end = true;");
+    // (lines the page itself moved past are none that were seen)
+    try expectHas(js, "      if (moved) m.to = 0;");
+    // both conditions stand before anything is sent, measured at the press itself
+    const press = std.mem.indexOf(u8, js, "async function answer(").?;
+    const seen = std.mem.indexOfPos(u8, js, press, "  itemTexts();").?;
+    const allows = std.mem.indexOfPos(u8, js, seen, "  if (pressed.classList.contains(\"allows\")) {").?;
+    const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed);").?;
+    const refused = std.mem.indexOfPos(u8, js, here, "    if (!here || !isRead(box)) return;").?;
+    try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
+    try expectHas(js, "return till - from >= Math.min(r.height, foot - under) / 2 &&");
     try expectHas(js, "if (all || unseen || (words && !b.closest(\".answer\"))) b.setAttribute(\"aria-disabled\", \"true\");");
     try expectHas(js, "if (unseen) b.title = \"Its text isn't in view\";");
-    const press = std.mem.indexOf(u8, js, "async function answer(").?;
-    const seen = std.mem.indexOfPos(u8, js, press, "  logTexts();").?;
-    const refused = std.mem.indexOfPos(u8, js, seen, "if (box.classList.contains(\"waits\") && pressed.classList.contains(\"allows\")) return say(box, UNSEEN);").?;
-    try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     // every answer allows something but the ones known to refuse: a key the
     // page doesn't know is no way round it, and "Deny" is always on
     try expectHas(js, "const REFUSING = [\"deny\", \"drop\", \"later\", \"no\", \"never\", \"dismiss\", \"skip\", \"cancel\", \"stop\"];");
     try expectHas(js, "(REFUSING.includes(c.key) ? \"\" : \" allows\")");
     try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), \"Send\");");
-    // the text back in view: held for half a second as a new row is
-    try expectHas(js, "if (row) hold(row, S.drawn);");
-    // measured whenever the log is drawn, scrolled or resized
+    // read: held for half a second as a new row is
+    try expectHas(js, "    hold(box.querySelector(\".choices\"), S.drawn);");
+    // an open item's text is there whole: only a closed one's folds
+    try expectHas(js, "  if (!shut) return [d];");
+    try expectHas(css, ".item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }");
+    try expectHas(css, ".item .body.folds:not(.whole) { max-height: 12em; overflow: hidden; }");
+    // looked at whenever a list is drawn, scrolled or resized
     const foot = std.mem.indexOf(u8, js, "function logFoot() {").?;
-    try t.expect(std.mem.indexOfPos(u8, js, foot, "  logTexts();").? < std.mem.indexOfPos(u8, js, foot, "logAtEnd = logNear();").?);
-    // the title's foot shows it, with "Show all" in a place that takes no
-    // room and is no part of the answers; the focus goes to the item's box
-    try expectHas(js, "if (inChat && box.childNodes.length > 1) box.firstChild.after(titleFoot(box));");
-    try expectHas(js, "      all.hidden = !covers;");
+    try t.expect(std.mem.indexOfPos(u8, js, foot, "  itemTexts();").? < std.mem.indexOfPos(u8, js, foot, "logAtEnd = logNear();").?);
+    try expectHas(js, "for (const at of [document.querySelector(\".side\"), window]) at.addEventListener(\"scroll\", itemTexts);");
+    // "Show all" stands at the held title's foot, in both lists, where it
+    // takes no room and is no part of the answers; what it moves is held,
+    // and the focus goes to the item's box
+    try expectHas(js, "  box.append(titleFoot(box));");
+    try expectHas(js, "    all.hidden = !waits;");
+    try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px);");
     try expectHas(css, "z-index: 3; height: 0; margin-top: -6px; }");
-    try expectHas(css, ".log .item > .title:has(+ .title-foot)::after { content: \"\\2060\"; padding-right: 66px; }");
-    try expectHas(css, ".item.covers > .title-foot::before {");
+    try expectHas(css, ".item > .title::after { content: \"\\2060\"; padding-right: 66px; }");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
-    try expectHas(js[all..all_end], "heldRows(() => {");
-    // a text too tall for its answers beside it doesn't lock them: after
-    // "Show all", and only then, its last line and they are in view, or in
-    // the lowest windows that line has been
-    try expectHas(js, "if (covers && tall && box.classList.contains(\"read\")) {");
-    try expectHas(js, "? !lastSeen || end > foot + 2 : !box.classList.contains(\"passed\");");
-    try t.expectEqual(1, std.mem.count(u8, js, "classList.add(\"read\")"));
+    try expectHas(js[all..all_end], "heldRows(() => (view.by || window).scrollBy(");
 }
 
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {
@@ -2875,7 +2898,8 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (old && (!its(old) || !its(made) || sameItem(its(old), its(made)))) {");
     try expectHas(js, "keepUsed(list, (box) => S.items.some((it) => sameItem(it, box.it)));");
     // (a closed item, or answers that take no press now, keep their place under the pointer too)
-    try expectHas(js, "|| hit.closest(\".choices, .actions, .item.sent, .item.gone, .msg.sent\"));");
+    // (and an item whose answers wait for its text to be read, or whose text is under its title)
+    try expectHas(js, "hit.closest(\".choices, .actions, .item.sent, .item.gone, .item.waits, .item.covers, .msg.sent\")");
     try expectHas(js, "!b.classList.contains(\"gone\") && sameItem(b.it, w.it));");
     // "Nothing needs you." comes and goes in the same change as the list
     try expectHas(js, "$(\"needsEmpty\").hidden = list.childElementCount > 0;");
@@ -2975,7 +2999,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // an open item in the log never shows its answers without its title: the
     // log stands at the title of a newest item too tall for it, wherever it is
     // sent to, and the title stays as the rest scrolls beneath it
-    try expectHas(js, "if (!box || box.querySelector(\".whole\")) return end;");
+    try expectHas(js, "  if (!box) return end;");
     try expectHas(js, "const logFar = () => logPlace() - $(\"log\").scrollTop;");
     try expectHas(js, "if (stick() && logFar() > 0) log.scrollTop = logPlace();");
     try expectHas(js, "if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();");
@@ -2985,15 +3009,13 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(js, "const end = logStood();");
     try expectHas(js, "log.scrollTo({ top: logPlace(), behavior:");
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
-    // ("Show less" goes to the title's own place, not to where it stays)
-    try expectHas(js, "title.style.position = \"static\";");
-    try expectHas(css, ".log .item:not(.gone) > .title { position: sticky; top: var(--stay, 2px); z-index: 2; background: var(--ground);");
+    try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
     // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(2, room - high - 60);");
+    try expectHas(js, "const stay = Math.min(edge, foot - top - high - 44 - (said && said.textContent ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
-    try expectHas(css, ".log .item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
-    // and what came of an answer is in sight at the log's foot
-    try expectHas(css, ".log .item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }");
+    try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
+    // and what came of an answer is in sight at the list's foot
+    try expectHas(css, ".item > .said:not(:empty) { position: sticky; bottom: 0; z-index: 1; background: var(--ground); }");
     // a folded reply can't be scrolled in itself: the focus under its fold opens it
     try expectHas(css, "line-clamp: 12; overflow: hidden; overflow: clip; }");
     try expectHas(js, "text.addEventListener(\"focusin\", (e) => {");

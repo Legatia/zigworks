@@ -65,6 +65,45 @@ let keyed = false;
 addEventListener("keydown", () => { keyed = true; }, true);
 addEventListener("pointerdown", () => { keyed = false; }, true);
 
+// When each press still held began: Enter, Space, the pointer. One that began
+// before what it ends on took a press isn't for it, however long it was held.
+// (Not with Command or Control, nor of another button: their end isn't told.)
+const pressing = new Map();
+const pressOf = (e) => (e.type.startsWith("pointer") ? "pointer" : ["Enter", " "].includes(e.key) ? e.key : "");
+const pressBegan = (e) => {
+  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey || e.ctrlKey)) pressing.set(pressOf(e), Date.now());
+};
+// (a tap's click can come a moment after its end)
+const pressOver = (e) => {
+  const k = pressOf(e);
+  const at = pressing.get(k);
+  setTimeout(() => { if (pressing.get(k) === at) pressing.delete(k); }, 100);
+};
+for (const on of ["pointerdown", "keydown"]) addEventListener(on, pressBegan, true);
+for (const on of ["pointerup", "pointercancel", "keyup"]) addEventListener(on, pressOver, true);
+addEventListener("blur", () => { for (const k of ["Enter", " "]) pressing.delete(k); });
+/** Whether the press now at work began less than half a second after `at`. */
+const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;
+
+// Enter held down presses once in the two lists: what its repeats would press
+// may have come on, or under the focus, meanwhile.
+addEventListener("keydown", (e) => {
+  if (!e.repeat || e.key !== "Enter" || !e.target.closest("#needs, #log")) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
+/**
+ * The page itself puts the focus on `e`. After a press of the pointer
+ * nothing is scrolled for it: what is under the hand stays there. From the
+ * keyboard `e` comes into view, and every row of answers that moves by it is
+ * held as any other that moves (heldRows).
+ */
+function goTo(e) {
+  e.focus({ preventScroll: true });
+  if (keyed) heldRows(() => e.scrollIntoView({ block: "nearest" }), true);
+}
+
 // Where the page and the log stand when Tab is pressed, for as long as that
 // press is at work: what it goes to may still be folded away, and the browser
 // then scrolls to where it isn't yet (a link under a message's fold).
@@ -177,7 +216,7 @@ function put(e, text) {
 
 /** Hides or shows a control. Hidden with the focus on it, the focus goes to the message field, not to nowhere. */
 function hide(e, off) {
-  if (off && !e.hidden && e.contains(document.activeElement)) $("msg").focus();
+  if (off && !e.hidden && e.contains(document.activeElement)) goTo($("msg"));
   e.hidden = off;
 }
 
@@ -257,7 +296,7 @@ function hold(r, shown) {
 /** Whether the row of answers (or of the card's buttons) the button `b` is in was made, moved or changed less than half a second ago. */
 function unsettled(b) {
   const r = b && b.closest(".choices, .actions");
-  return !!r && Date.now() - (r.settledAt || 0) < 500;
+  return !!r && tooSoon(r.settledAt || 0);
 }
 
 // ---- nothing the page does by itself moves what the owner is on ----
@@ -284,9 +323,11 @@ function anchors() {
   if (a && a !== document.body && a !== $("log") && !unseen) out.push(a);
   const hit = pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
   // (answers that take no press now let the pointer through: their row, or the closed item's box, is what it is on)
-  const on = hit && (hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .item)") || hit.closest(".choices, .actions, .item.sent, .item.gone, .msg.sent"));
+  // (and the text of an item that is being read is what it is on, as a control is)
+  const on = hit && (hit.closest("button, a, input, textarea, select, summary, label, [tabindex]:not(#log, .item)") || hit.closest(".choices, .actions, .item.sent, .item.gone, .item.waits, .item.covers, .msg.sent"));
   if (on && !out.includes(on)) out.push(on);
-  return out;
+  // (what is held at the top of its list stands for the box it is in: that is what moves)
+  return out.map((e) => (e.closest(".title-foot") ? e.closest(".item") : e));
 }
 
 // The page gliding to a place the owner asked for (a conversation pressed in
@@ -366,8 +407,15 @@ function steady(change, otherwise, first) {
  * shown: nothing was there to aim at.
  */
 function settled(change, otherwise) {
+  const at = (box) => [box.closest("#needs, #log"), seenOf(box), box.getBoundingClientRect().top];
+  const were = openItems().map(at);
   // (the chat's other way, its log keeping its height, comes before a scroll of the page)
   heldRows(() => steady(change, otherwise, true), S.drawn);
+  // lines the page itself moved on past the eye aren't read
+  for (const box of openItems()) {
+    const [list, m, top] = at(box);
+    if (were.some((w) => w[0] === list && w[1] === m && w[2] - top > 2)) notice(box, true);
+  }
 }
 
 /** `change`, and every row of answers it made or moved takes no press for half a second. */
@@ -383,7 +431,7 @@ function heldRows(change, shown) {
 }
 
 function note(id, text, bad) {
-  if (id !== "composeNote") return noteNow(id, text, bad);
+  if (id !== "composeNote" && id !== "voiceNote") return noteNow(id, text, bad);
   overLog(() => noteNow(id, text, bad), $(id));
   if (bad && text.endsWith(AWAY) && !/^(Not|Recording not) sent/.test(text)) awayNote(() => { if ($(id).textContent === text) note(id, ""); });
 }
@@ -650,7 +698,7 @@ function fitStage() {
   const near = (a, b, by) => a.left < b.right + by && a.right > b.left - by && a.top < b.bottom + by && a.bottom > b.top - by;
   const add = $("addPortraitBtn");
   const tight = large && !!card && !add.hidden && near(add.getBoundingClientRect(), card, 8);
-  if (tight && document.activeElement === add) $("msg").focus();
+  if (tight && document.activeElement === add) goTo($("msg"));
   $("emptyStage").classList.toggle("tight", tight);
   const cap = $("caption");
   if (!$("captionText").textContent || !large || f.width === 0) {
@@ -781,7 +829,7 @@ const rowOf = (box) => box.closest("[data-key]") || box;
  * text empties the line.
  */
 function say(box, text, bad) {
-  const p = [...box.children].find((x) => x.classList.contains("said"));
+  const p = saidOf(box);
   if (!p) return;
   settled(() => put(p, text || ""));
   p.classList.toggle("bad", !!text && !!bad);
@@ -791,6 +839,7 @@ const UNREACHED = "The answer didn't reach harness.";
 const UNPRESSED = "The press didn't reach harness.";
 
 /** The line of a box that has answers (see say): there from the start, empty. */
+const saidOf = (box) => [...box.children].find((x) => x.classList.contains("said"));
 function saidLine() {
   const p = el("p", "said");
   p.setAttribute("role", "status");
@@ -813,8 +862,8 @@ function still(box, off, pressed) {
 /**
  * Which answers of `box` (an item's, or a message with buttons) are off:
  * every one, once one is on its way and while harness isn't answering; all
- * but "Send", while the field holds text; those that allow something, while
- * a line of what they allow is out of view (logTexts), which they say.
+ * but "Send", while the field holds text; those that allow something, until
+ * what they allow has been read (itemTexts), which they say.
  */
 function offs(box) {
   const all = link !== "ok" || box.classList.contains("sent");
@@ -829,8 +878,9 @@ function offs(box) {
 }
 
 const UNSEEN = "Its text isn't in view.";
+const UNSIGHTED = "The answer wasn't in view.";
 // The answers that allow nothing, by the key harness gives them: they stay
-// on whatever is in view. Any other one, also one this page doesn't know,
+// on whatever has been read. Any other one, also one this page doesn't know,
 // allows something.
 const REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "cancel", "stop"];
 
@@ -846,7 +896,7 @@ function worded(box) {
   box.classList.toggle("worded", on);
   offs(box);
   // (the sentence goes with what it was said of)
-  const line = [...box.children].find((x) => x.classList.contains("said"));
+  const line = saidOf(box);
   if (!on && line && line.textContent === WORDED) say(box, "");
 }
 
@@ -880,7 +930,7 @@ function letGo(box) {
   const at = keys().filter((k) => above.includes(k)).length;
   if (list === $("needs")) next = row.isConnected ? row : [...list.children].find((x) => x.dataset.key === row.dataset.key) || list.children[at] || list.children[at - 1];
   if (next) next.tabIndex = -1;
-  (next || (list === $("needs") ? $("needsH") : $("msg"))).focus();
+  goTo(next || (list === $("needs") ? $("needsH") : $("msg")));
 }
 
 /**
@@ -892,7 +942,7 @@ function letGo(box) {
  */
 function gone(box, text) {
   const row = [...box.children].find((x) => x.classList.contains("choices"));
-  const line = [...box.children].find((x) => x.classList.contains("said"));
+  const line = saidOf(box);
   if (!row || !line) return;
   const had = box.contains(document.activeElement);
   box.classList.add("gone");
@@ -900,7 +950,7 @@ function gone(box, text) {
   if (typed(box)) {
     say(box, text, true);
     line.append(away);
-    if (had) away.focus({ preventScroll: true });
+    if (had) goTo(away);
     return;
   }
   const closed = el("div", "ended");
@@ -910,7 +960,7 @@ function gone(box, text) {
   closed.append(words);
   row.replaceWith(closed);
   line.replaceWith(away);
-  if (had) away.focus({ preventScroll: true });
+  if (had) goTo(away);
 }
 
 /** Whether `a` and `b` are one item: a number may come again after harness started again, for something else. */
@@ -928,7 +978,7 @@ function dismissBtn(box) {
   const away = el("button", "link away", "Dismiss");
   away.type = "button";
   away.addEventListener("click", () => {
-    if (Date.now() - at < 500) return;
+    if (tooSoon(at)) return;
     letGo(box);
   });
   return away;
@@ -980,10 +1030,10 @@ function keepUsed(list, stays) {
     const used = had || typed(box);
     const between = !used && sides(box).every(Boolean);
     if (!between && !inUse(box)) continue;
-    const line = [...box.children].find((x) => x.classList.contains("said"));
+    const line = saidOf(box);
     // (the chat's copy that only points to Needs you has nothing to keep: the focus goes to the message field)
     if (!line || !line.getClientRects().length) {
-      if (had) $("msg").focus();
+      if (had) goTo($("msg"));
       continue;
     }
     rowOf(box).dataset.hold = "1";
@@ -1026,7 +1076,7 @@ function closeBox(box, said) {
   still(box, true);
   box.classList.add("gone");
   say(box, said || (Date.now() >= Number(box.dataset.expires || Infinity) ? "Expired." : "Answered elsewhere."));
-  [...box.children].find((x) => x.classList.contains("said")).append(dismissBtn(box));
+  saidOf(box).append(dismissBtn(box));
 }
 
 /**
@@ -1040,12 +1090,25 @@ function closeBox(box, said) {
  */
 async function answer(box, it, key, text, pressed) {
   // (what is in view now, not when the page last heard of a scroll)
-  logTexts();
+  itemTexts();
   if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
   if (box.classList.contains("worded") && key) return say(box, WORDED);
-  // a line of its text is out of view: nothing is allowed by it
-  if (box.classList.contains("waits") && pressed.classList.contains("allows")) return say(box, UNSEEN);
+  // nothing is allowed unread, nor by an answer that is out of sight: that is brought into view instead
+  if (pressed.classList.contains("allows")) {
+    const here = inSight(box, pressed);
+    if (!here || !isRead(box)) say(box, isRead(box) ? UNSIGHTED : UNSEEN);
+    if (!here) {
+      // (the sentence lies over the list's foot: the answer comes above it)
+      itemTexts();
+      heldRows(() => pressed.scrollIntoView({ block: "nearest" }), true);
+      hold(pressed.closest(".choices"), true);
+      // (the text's last line can come into view with it: what is said stays true)
+      itemTexts();
+      if (isRead(box)) say(box, UNSIGHTED);
+    }
+    if (!here || !isRead(box)) return;
+  }
   const row = rowOf(box);
   still(box, true, pressed);
   for (const t of twins(box)) still(t, true);
@@ -1098,20 +1161,23 @@ async function answer(box, it, key, text, pressed) {
 
 /**
  * An item's text (`draft`: the words that would be sent, ruled at the left).
- * Past twelve lines it scrolls, and its foot fades while more is below
- * (fade); "Show all" shows the whole of it in its place. `key`: which text,
- * so one that is open stays open when its box is drawn again.
+ * An open item's is always there whole. `shut`, the key of a closed one's:
+ * past twelve lines it scrolls, its foot fades while more is below (fade),
+ * and "Show all" shows the whole of it in its place; one that is open stays
+ * open when its box is drawn again.
  */
-function itemText(text, key, draft) {
+function itemText(text, draft, shut) {
   const d = spell(el("div", draft ? "body draft" : "body"), text);
+  if (!shut) return [d];
+  d.classList.add("folds");
   d.addEventListener("scroll", () => fade(d));
   const more = el("button", "link more");
   more.type = "button";
-  d.classList.toggle("whole", shownWhole.has(key));
+  d.classList.toggle("whole", shownWhole.has(shut));
   more.addEventListener("click", () => {
-    const whole = !shownWhole.has(key);
-    if (whole) shownWhole.add(key);
-    else shownWhole.delete(key);
+    const whole = !shownWhole.has(shut);
+    if (whole) shownWhole.add(shut);
+    else shownWhole.delete(shut);
     const flip = () => {
       d.classList.toggle("whole", whole);
       fade(d);
@@ -1124,11 +1190,7 @@ function itemText(text, key, draft) {
       steady(flip);
       if (sideOff) sideSet(0);
       more.scrollIntoView({ block: "nearest" });
-      // (in the chat's log the title stays in view by itself: its own place counts)
-      const title = d.closest(".item").firstElementChild;
-      title.style.position = "static";
-      title.scrollIntoView({ block: "nearest" });
-      title.style.position = "";
+      d.closest(".item").firstElementChild.scrollIntoView({ block: "nearest" });
     };
     // the answers under it moved: no press is taken on them for a moment
     heldRows(change, true);
@@ -1158,8 +1220,8 @@ function starter(by) {
   return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
 }
 
-/** The item's box. `inChat`: the chat's copy, which points to Needs you where that is in the same column. */
-function itemBox(it, inChat) {
+/** The item's box. `inChat`: the chat's copy, which points to Needs you where that is in the same column. `shut`: drawn closed. */
+function itemBox(it, inChat, shut) {
   const box = el("div", "item " + (it.urgent ? "urgent" : "open"));
   box.it = it;
   box.dataset.item = String(it.id);
@@ -1169,10 +1231,9 @@ function itemBox(it, inChat) {
   box.append(spell(el("div", "title"), it.title || kind));
   // (a body that starts with the title's own line says it once, as in the Inbox)
   const body = it.title && (it.body || "").startsWith(it.title + "\n") ? it.body.slice(it.title.length + 1).replace(/^\n+/, "") : it.body;
-  const at = (inChat ? "chat " : "needs ") + it.id;
-  if (body && body !== it.title) box.append(...itemText(body, at));
-  if (it.draft) box.append(...itemText(it.draft, at + " draft", true));
-  if (inChat && box.childNodes.length > 1) box.firstChild.after(titleFoot(box));
+  box.append(titleFoot(box));
+  if (body && body !== it.title) box.append(...itemText(body, false, shut && "text " + it.id));
+  if (it.draft) box.append(...itemText(it.draft, true, shut && "draft " + it.id));
   // the conversation by its title, as everywhere
   const conv = S.convs.find((c) => c.name === it.conversation);
   const where = it.conversation && it.conversation !== "main" ? "in " + (conv ? conv.title : it.conversation) : "";
@@ -1200,7 +1261,7 @@ function itemBox(it, inChat) {
     send.type = "button";
     send.addEventListener("click", () => {
       if (input.value.trim()) answer(box, it, "", input.value, send);
-      else input.focus();
+      else goTo(input);
     });
     // Enter sends, as in the message field
     input.addEventListener("keydown", (e) => {
@@ -1237,34 +1298,166 @@ function itemBox(it, inChat) {
   return box;
 }
 
+// ---- an open item's text is read before what allows is taken ----
+
+// An answer that allows something is taken only once each of the item's
+// texts (title, body, draft) was in view with its first line and with its
+// last, since the item came with these words. What was, over every drawing,
+// text by text: how far down from its first line, with none left out (`to`,
+// 0 to 1), whether its last line (`end`), and whether "Show all" has been
+// pressed for it (`asked`). Each list counts for itself (`other`: the one
+// `box` isn't in): the first line seen in one and the last in the other is
+// no text read. What was read in one is read in both.
+const read = new Map();
+function seenOf(box, other) {
+  const key = JSON.stringify([$("log").contains(box) !== !!other, ...["id", "created", "kind", "title", "body", "draft"].map((k) => box.it[k])]);
+  if (!read.has(key)) read.set(key, texts(box).map(() => ({ to: 0, end: false, asked: false })));
+  return read.get(key);
+}
+const texts = (box) => [...box.children].filter((x) => x.matches(".title, .body"));
+const isRead = (box) => [false, true].some((other) => seenOf(box, other).every((m) => m.to && m.end));
+const openItems = () => [...document.querySelectorAll("#needs .item:not(.gone), #log .item:not(.gone)")];
+
 /**
- * What the held title of the item's box in the log has at its foot while a
- * line of the text is under it (logTexts): a short fade, and "Show all"
- * beside its last line, which brings the text back. It lies over the title,
- * so it takes no room when it comes and goes.
+ * Where a box is read: `by`, what scrolls it (null: the page), from `top` to
+ * `foot` on screen (the fades at the foot, the lines over the log's and the
+ * window's own end taken off). `edge`: how far under `top` its title is held;
+ * `pad`: the padding that `top` of desk.css is counted from.
+ */
+function viewOf(box) {
+  const log = $("log").contains(box);
+  if (!log && window.matchMedia("(max-width: 900px)").matches) return { by: null, top: 0, foot: innerHeight, edge: 13, pad: 0 };
+  const by = log ? $("log") : document.querySelector(".side");
+  const r = by.getBoundingClientRect();
+  return { by, top: r.top, foot: log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28, edge: log ? 16 : 13, pad: log ? 14 : 20 };
+}
+
+/** Between which heights on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
+function clearOf(box) {
+  const { by, top, foot } = viewOf(box);
+  const said = saidOf(box);
+  const [title, body] = texts(box).map((d) => d.getBoundingClientRect());
+  const covers = !!body && body.top < title.bottom - 2;
+  const from = Math.max(0, by === $("log") ? top + 16 : top);
+  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(innerHeight, foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), covers };
+}
+
+/** Notes which lines of the box's texts are in view now (seenOf). `moved`: the page moved them, not the reader; one it left lines out of is begun anew. */
+function notice(box, moved) {
+  if (document.hidden || isRead(box)) return;
+  const { top, under, foot } = clearOf(box);
+  texts(box).forEach((d, i) => {
+    const m = seenOf(box)[i];
+    const r = d.getBoundingClientRect();
+    const line = parseFloat(getComputedStyle(d).lineHeight);
+    const from = Math.max(r.top, i ? under : top);
+    // (the line at the height `y` is in view, and nothing lies over it: no dialog, no bubble, no button)
+    const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 && [r.left + 2, (r.left + r.right) / 2, r.right - 2].every((x) => {
+      const on = document.elementFromPoint(x, y + line / 2);
+      return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
+    });
+    if (from > r.top + m.to * r.height + 1.5) {
+      if (moved) m.to = 0;
+    } else if (shown(from)) m.to = Math.max(m.to, (Math.min(r.bottom, foot) - r.top) / r.height);
+    if (shown(r.bottom - line)) m.end = true;
+  });
+}
+
+/** Whether at least half of the answer `b` is in view, with nothing over it. */
+function inSight(box, b) {
+  const { under, foot } = clearOf(box);
+  const r = b.getBoundingClientRect();
+  const from = Math.max(under, r.top);
+  const till = Math.min(foot, r.bottom);
+  // (one taller than its list can show: half of that)
+  return till - from >= Math.min(r.height, foot - under) / 2 && [0.1, 0.5, 0.9].every((x) => {
+    const on = document.elementFromPoint(r.left + r.width * x, (from + till) / 2);
+    return !!on && b.closest(".choices").contains(on);
+  });
+}
+
+/**
+ * The title of every open item stays at the top of its list while the rest of
+ * its box scrolls under it, so its answers are never in view without it; one
+ * so long, or a window so low, that no answer had room below it lets go,
+ * its last lines first (`--stay`; `--over`: where it ends). While
+ * lines of the text are behind it its foot fades (.covers). Until the item
+ * is read (seenOf) its answers that allow something are off (.waits, offs),
+ * and "Show all" stands beside the title's last line. Then they are held as
+ * a new row is.
+ */
+let textsTimer = 0;
+function itemTexts() {
+  const boxes = openItems();
+  for (const box of boxes) {
+    const { top, foot, edge, pad } = viewOf(box);
+    const high = box.firstElementChild.offsetHeight;
+    const said = saidOf(box);
+    const stay = Math.min(edge, foot - top - high - 44 - (said && said.textContent ? said.offsetHeight : 0)) - pad;
+    for (const [k, v] of [["--stay", stay + "px"], ["--over", stay + high + "px"]]) if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v);
+    notice(box);
+  }
+  for (const box of boxes) {
+    box.classList.toggle("covers", clearOf(box).covers);
+    const waits = !isRead(box) && [...box.querySelectorAll(".allows")].some((b) => b.getClientRects().length > 0);
+    if (waits === box.classList.contains("waits")) continue;
+    const all = box.querySelector(".title-foot > .link");
+    // (the focus doesn't go with it, and stays with what was read)
+    if (!waits && document.activeElement === all) {
+      box.tabIndex = -1;
+      box.focus({ preventScroll: true });
+    }
+    all.hidden = !waits;
+    box.classList.toggle("waits", waits);
+    offs(box);
+    if (waits) continue;
+    hold(box.querySelector(".choices"), S.drawn);
+    // (the sentence goes with what it was said of)
+    if (saidOf(box).textContent === UNSEEN) say(box, "");
+  }
+  // what else may bring a line into view (a dialog that closes, the page shown again) is looked for while one waits
+  clearTimeout(textsTimer);
+  if (boxes.some((box) => box.classList.contains("waits"))) textsTimer = setTimeout(itemTexts, 500);
+}
+
+/**
+ * What stands at the foot of an open item's title: a short fade and "Show
+ * all" (itemTexts). That brings the first line not yet seen under the title,
+ * and pressed again the last one, with the answers where they have the room.
+ * It lies over the title, so it takes no room when it comes and goes.
  */
 function titleFoot(box) {
   const foot = el("div", "title-foot");
   const all = el("button", "link", "Show all");
   all.type = "button";
   all.hidden = true;
-  all.addEventListener("click", () => {
-    const log = $("log");
-    const texts = [...box.children].filter((x) => x.classList.contains("body"));
-    box.classList.add("read");
-    // the focus goes to the item's box, never to one of its answers
-    box.tabIndex = -1;
-    box.focus({ preventScroll: true });
-    // the answers move: no press is taken on them for a moment
-    heldRows(() => {
-      for (const d of texts) d.scrollTop = 0;
-      const { top, end } = logItem(box);
-      const from = log.getBoundingClientRect().top;
-      // to the item's title, its text under it; one too tall for that has its first line right under the held title
-      const up = box.getBoundingClientRect().top - from - 2;
-      const spare = logRoom() - logHeld(box) - (end - top);
-      log.scrollTop += end - up <= from + logRoom() ? up : top - from - logHeld(box) - (spare < 0 ? 6 : Math.min(6, spare));
-    }, true);
+  all.addEventListener("click", (e) => {
+    const i = seenOf(box).findIndex((m) => !m.to || !m.end);
+    // (a double click is one press)
+    if (i < 0 || e.detail > 1) return;
+    // the focus goes to the item's box, never to one of its answers; from the keyboard it stays while the button does
+    if (!keyed) {
+      box.tabIndex = -1;
+      box.focus({ preventScroll: true });
+    }
+    const m = seenOf(box)[i];
+    const d = texts(box)[i];
+    const r = d.getBoundingClientRect();
+    const line = parseFloat(getComputedStyle(d).lineHeight);
+    const view = viewOf(box);
+    const held = view.top + view.pad + parseFloat(box.style.getPropertyValue("--stay"));
+    const last = m.to && m.asked;
+    const down = Math.floor((m.to * r.height + 1) / line) * line;
+    let by;
+    // (the title's own place in the box, where it isn't held: no line of it goes behind the text)
+    const own = box.getBoundingClientRect().top + 15;
+    if (!i) by = Math.min(own - held, last ? Infinity : own + down - view.top - view.edge);
+    else {
+      const from = Math.max(held + box.firstElementChild.offsetHeight, view.top + view.edge) + (i > 1 || down ? 12 : 6);
+      by = last ? Math.min(r.bottom - line - from, box.querySelector(".choices").getBoundingClientRect().bottom + 8 - view.foot) : r.top + down - from;
+    }
+    m.asked = true;
+    heldRows(() => (view.by || window).scrollBy({ top: by, behavior: "instant" }), true);
     logFoot();
   });
   foot.append(all);
@@ -1291,8 +1484,9 @@ function renderNeeds() {
     put($("needsEmpty"), S.alerts > 0 ? alertsOpen(S.alerts) + ". " + alertsHow(S.alerts) : "Nothing needs you.");
     // (a box may still be there, saying what came of its answer)
     $("needsEmpty").hidden = list.childElementCount > 0;
-    for (const d of list.querySelectorAll(".body")) fade(d);
+    for (const d of list.querySelectorAll(".body.folds")) fade(d);
   });
+  itemTexts();
   const n = S.items.length;
   // the count is of the boxes in the list: one just answered is counted until it goes; one that is gone is not
   const boxes = [...list.children].filter((b) => !b.classList.contains("gone")).length;
@@ -1329,7 +1523,7 @@ function giveWords(list) {
       worded(box);
       continue;
     }
-    const old = itemBox(w.it, false);
+    const old = itemBox(w.it, false, true);
     if (!old.querySelector(".answer input")) continue;
     old.querySelector(".answer input").value = w.words;
     old.dataset.hold = "1";
@@ -1797,119 +1991,29 @@ let newest = null;
 /**
  * Where the log stands while nobody has scrolled it away: at its end, or at
  * the title of its newest entry when that is an item too tall to be seen
- * whole, so nobody is shown the answers without what they answer. (Not one
- * the owner has opened with "Show all" and reads.)
+ * whole, so nobody is shown the answers without what they answer.
  */
 function logPlace() {
   const log = $("log");
   const end = log.scrollHeight - log.clientHeight;
   const box = log.lastElementChild && log.lastElementChild.querySelector(".item");
-  if (!box || box.querySelector(".whole")) return end;
+  if (!box) return end;
   // (the box's own edge lies in the fade: its title is clear of it)
   return Math.min(end, Math.max(0, box.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - 2));
 }
 // how far above that place it stands
 const logFar = () => logPlace() - $("log").scrollTop;
-/** Whether it stands there, or nearly (not when an open item's text that is in view would go under its title on the way). */
-function logNear() {
-  const far = logFar();
-  if (far < 1 || far >= 40) return far < 1;
-  const log = $("log");
-  return ![...log.querySelectorAll(".item:not(.gone) > .title-foot")].some((f) => {
-    const { top, title } = logItem(f.parentNode);
-    return top >= title - 2 && top - far < log.getBoundingClientRect().top + logHeld(f.parentNode) - 2;
-  });
-}
+/** Whether it stands there, or nearly: further down in an item too tall for it, that is being read. */
+const logNear = () => logFar() < 40 && (logFar() > -40 || $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight < 2);
 // The same as it is now: what was found last holds while nothing has scrolled
 // it since (the browser tells of a scroll only with its next frame).
 const logStood = () => ($("log").scrollTop === logAt ? logAtEnd : logNear());
 // the height the log shows its messages in: the lines over its foot take theirs from it
 const logRoom = () => $("log").clientHeight - (parseFloat($("log").style.paddingBottom) || 0);
 
-/**
- * The title of an open item in the log stays at the log's top while the rest
- * of its box scrolls under it (desk.css). A title so long that no answer
- * would have room below it stays by its last lines only (`--stay`); what the
- * focus goes to in the box is scrolled clear of it (`--over`).
- */
-function logTitles() {
-  const room = logRoom() - 14;
-  for (const box of $("log").querySelectorAll(".item:not(.gone)")) {
-    const high = box.firstElementChild.offsetHeight;
-    const stay = Math.min(2, room - high - 60);
-    box.style.setProperty("--stay", stay + "px");
-    box.style.setProperty("--over", stay + high + 6 + "px");
-  }
-}
-
-/** How far below the log's top the title of the item's box ends while it is held there. */
-const logHeld = (box) => 14 + parseFloat(box.style.getPropertyValue("--over")) - 6;
-
-/**
- * Where the parts of an open item's box in the log are on screen: its
- * title's lower edge, its text's first line, the last one, and the end of
- * what is read before an answer: the answers' own, where they are shown.
- */
-function logItem(box) {
-  const texts = [...box.children].filter((x) => x.classList.contains("body")).map((x) => x.getBoundingClientRect());
-  const last = texts[texts.length - 1].bottom;
-  const row = [...box.querySelectorAll(".allows")].pop();
-  return { title: box.firstElementChild.getBoundingClientRect().bottom, top: texts[0].top, last, end: row && row.getClientRects().length ? row.getBoundingClientRect().bottom : last };
-}
-
-/**
- * An open item's text in the log can stand under the item's held title.
- * While a line of it does, the title's foot shows it (.covers, titleFoot)
- * and the answers that allow something take no press (.waits, offs): nobody
- * allows what isn't in view. Once it is, they are held as a new row is.
- * A text too tall to be in view with its answers doesn't keep them off for
- * good: after "Show all" (.read) they are on where its last line and they
- * are in view; where there is no room for both, once that line has been
- * (.passed). One that just fits (.tight) isn't scrolled away by the focus.
- */
-function logTexts() {
-  const log = $("log");
-  const foot = log.getBoundingClientRect().top + logRoom();
-  for (const f of log.querySelectorAll(".item:not(.gone) > .title-foot")) {
-    const box = f.parentNode;
-    const { title, top, last, end } = logItem(box);
-    const covers = top < title - 2;
-    // the room under the title while it is held, and what a line of the text takes of it
-    const room = logRoom() - logHeld(box);
-    const line = 21;
-    const tall = end - top > room;
-    box.classList.toggle("tight", !tall && end - top + 16 > room);
-    let waits = covers;
-    if (covers && tall && box.classList.contains("read")) {
-      const lastSeen = last - line >= title - 2 && last <= foot + 2;
-      if (lastSeen) box.classList.add("passed");
-      waits = end - last + line + 24 <= room ? !lastSeen || end > foot + 2 : !box.classList.contains("passed");
-    }
-    box.classList.toggle("covers", covers);
-    const all = f.firstElementChild;
-    if (all.hidden === covers) {
-      // (the focus doesn't go with it)
-      if (!covers && document.activeElement === all) {
-        box.tabIndex = -1;
-        box.focus({ preventScroll: true });
-      }
-      all.hidden = !covers;
-    }
-    if (waits === box.classList.contains("waits")) continue;
-    box.classList.toggle("waits", waits);
-    offs(box);
-    if (waits) continue;
-    const row = box.querySelector(".choices");
-    if (row) hold(row, S.drawn);
-    // (the sentence goes with what it was said of)
-    const said = [...box.children].find((x) => x.classList.contains("said"));
-    if (said && said.textContent === UNSEEN) say(box, "");
-  }
-}
-
 /** The log's foot: it fades while more is below, and the button for new messages is there while there are any. */
 function logFoot() {
-  logTexts();
+  itemTexts();
   logAtEnd = logNear();
   logAt = $("log").scrollTop;
   if (logAtEnd) unread = 0;
@@ -1932,10 +2036,13 @@ function logFoot() {
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
       if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();
-      logTitles();
       logFoot();
     }).observe(log);
+    new ResizeObserver(itemTexts).observe(document.querySelector(".side"));
   }
+  // (Needs you scrolls in the side panel, in one column with the page)
+  for (const at of [document.querySelector(".side"), window]) at.addEventListener("scroll", itemTexts);
+  addEventListener("resize", itemTexts);
   $("newBtn").addEventListener("click", () => {
     log.scrollTo({ top: logPlace(), behavior: keyed || reducedMotion ? "auto" : "smooth" });
     unread = 0;
@@ -1958,10 +2065,9 @@ function logDrawn(change, stick) {
   const draw = (held) => {
     change();
     const lines = $("logLines");
-    lines.hidden = $("recNote").hidden && $("composeNote").hidden;
+    lines.hidden = [...lines.children].every((p) => p.hidden);
     log.style.height = held || !lines.hidden ? h + "px" : "";
     log.style.paddingBottom = lines.hidden ? "" : lines.offsetHeight + 8 + "px";
-    logTitles();
     // (never up: what the owner has scrolled on to stays)
     if (stick() && logFar() > 0) log.scrollTop = logPlace();
     clearTimeout(logTimer);
@@ -1986,7 +2092,7 @@ function failedRow() {
     const had = document.activeElement === again;
     await loadHistory(true);
     // the button went with the line: the focus goes to the new one, or to the message field
-    if (had && !again.isConnected) ($("log").querySelector(".failed button") || $("msg")).focus();
+    if (had && !again.isConnected) goTo($("log").querySelector(".failed button") || $("msg"));
   });
   li.append(again);
   return li;
@@ -2006,6 +2112,10 @@ function failedRow() {
 function renderChat(mine) {
   const log = $("log");
   const atEnd = logNear();
+  // the log isn't scrolled away from an item at its end that isn't read yet
+  const tail = log.lastElementChild;
+  const box = tail && tail.querySelector(".item:not(.gone)");
+  const unseen = !!box && !isRead(box);
   const one = (sig, make) => [{ key: "state", sig, make }];
   const today = dayOf(Date.now() / 1000);
   const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) }));
@@ -2023,8 +2133,7 @@ function renderChat(mine) {
       return !m || (!!msgItem(m) && sameItem(msgItem(m), box.it));
     });
     sync(log, rows);
-    for (const d of log.querySelectorAll(".item .body")) fade(d);
-  }, () => atEnd || mine === true));
+  }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
   // what came in below the place being read
   const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
   if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest).length;
@@ -2215,7 +2324,7 @@ function showLost(conv, text) {
   const still = () => { for (const r of box.querySelectorAll(".actions")) hold(r, true); };
   b.addEventListener("click", () => {
     if (unsettled(b)) return;
-    $("msg").focus();
+    goTo($("msg"));
     settled(() => {
       row.remove();
       box.hidden = !box.childElementCount;
@@ -2260,7 +2369,7 @@ function leaving() {
     const closed = box.classList.contains("gone");
     // (harness has taken it: nothing is unsent)
     if (!typed(box) || (!closed && answered.has(box.it.id))) continue;
-    const line = [...box.children].find((x) => x.classList.contains("said"));
+    const line = saidOf(box);
     texts.items.push({ it: box.it, words: box.querySelector(".answer input").value, said: closed ? line.firstChild.data : "", sent: box.classList.contains("sent") });
   }
   const r = recKept && recKept.why && recKept.data ? recKept : null;
@@ -2407,7 +2516,7 @@ $("compose").addEventListener("submit", (e) => {
   e.preventDefault();
   sendMessage();
   // (a press on Send leaves the focus on it: back to the field, for the next message)
-  $("msg").focus();
+  goTo($("msg"));
 });
 
 let pendingN = 0;
@@ -2424,6 +2533,7 @@ async function sendMessage() {
   fieldHead = "";
   setField("");
   note("composeNote", "");
+  note("voiceNote", "");
   const mine = { n: ++pendingN, conv: S.conv, text, sent: false };
   S.pending.push(mine);
   renderChat(true);
@@ -2561,7 +2671,7 @@ $("deepInfoBtn").addEventListener("click", (e) => {
 // past the top bar and the chat, to what waits: the heading, never an answer
 $("skipNeeds").addEventListener("click", (e) => {
   e.preventDefault();
-  $("needsH").scrollIntoView({ block: "start" });
+  heldRows(() => $("needsH").scrollIntoView({ block: "start" }), true);
   $("needsH").focus({ preventScroll: true });
 });
 
@@ -2637,10 +2747,10 @@ async function speakMsg(m, conv) {
       // the audio itself: the page may fetch only harness, not a blob: address
       await voice().speak({ text: spoken(m), audio });
     }
-    if ($("composeNote").textContent.startsWith("Not read aloud: ")) note("composeNote", "");
+    if ($("voiceNote").textContent.startsWith("Not read aloud: ")) note("voiceNote", "");
   } catch (err) {
-    // said under the chat, in the provider's words as harness put them
-    if (turn === S.speakTurn && !(err instanceof SignedOut)) note("composeNote", "Not read aloud: " + ended((err && err.message) || "the voice didn't play."), true);
+    // said under the chat, in the provider's words as harness put them, on a line of its own: "Not sent" stays
+    if (turn === S.speakTurn && !(err instanceof SignedOut)) note("voiceNote", "Not read aloud: " + ended((err && err.message) || "the voice didn't play."), true);
   } finally {
     if (turn === S.speakTurn) {
       S.speaking = false;
@@ -2739,7 +2849,7 @@ function recSay() {
   if (p.dataset.text === text) return;
   p.dataset.text = text;
   // (its button went: the focus to the message field)
-  if (p.contains(document.activeElement)) $("msg").focus();
+  if (p.contains(document.activeElement)) goTo($("msg"));
   overLog(() => {
     noteNow("recNote", text, !recNow && !!r && !!r.why);
     if (recNow) p.append(recTime());
@@ -2785,8 +2895,8 @@ async function sendRecording(r) {
     recSay();
     if (!r.full) return;
     const sent = "Sent after 2 minutes.";
-    note("composeNote", sent);
-    setTimeout(() => { if ($("composeNote").textContent === sent) note("composeNote", ""); }, 4000);
+    note("voiceNote", sent);
+    setTimeout(() => { if ($("voiceNote").textContent === sent) note("voiceNote", ""); }, 4000);
   } catch (err) {
     r.why = err.message;
     if (err instanceof SignedOut) setLink("out");
@@ -5248,5 +5358,5 @@ document.addEventListener("visibilitychange", () => {
     renderChat();
   }, 5000);
   // a narrower window wraps an item's text into more lines
-  addEventListener("resize", () => { for (const d of document.querySelectorAll(".item .body")) fade(d); });
+  addEventListener("resize", () => { for (const d of document.querySelectorAll(".body.folds")) fade(d); });
 })();
