@@ -1620,6 +1620,8 @@ pub const Core = struct {
         c.folder_lock = try takeLock(io, c.paths);
         errdefer c.releaseFolder();
 
+        // error.NotDir when it is a link: the file tools are held in this
+        // folder alone, and a link could lead to harness's own data
         try Io.Dir.cwd().createDirPath(io, c.paths.workspace);
         c.workspace = try Io.Dir.cwd().realPathFileAlloc(io, c.paths.workspace, c.paths_arena.allocator());
         c.defs = .init(gpa, io, c.paths.agents, c.paths.agents_state);
@@ -27324,6 +27326,40 @@ test "a_folder_is_held_by_one_core_at_a_time" {
     f.core.close();
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(f.e.arena.allocator(), &.{ home, "state", "lock" }), .data = "1\n" });
     f.core = try Core.open(t.allocator, t.io, home, .{});
+}
+
+test "a_workspace_that_is_a_link_is_refused" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a link takes a right there
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const home = f.home;
+    const ws = try std.fs.path.join(a, &.{ home, "workspace" });
+    const kept = try std.fs.path.join(a, &.{ home, "workspace-kept" });
+    const real_home = try Io.Dir.cwd().realPathFileAlloc(t.io, home, a);
+    const cwd = Io.Dir.cwd();
+    f.core.close();
+    // the core is open again before the checks, so that `deinit` has one to
+    // close when one of them fails
+    var got: [4]?anyerror = @splat(null);
+    const targets = [got.len][]const u8{ std.fs.path.dirname(real_home).?, real_home, "state", "workspace-kept" };
+    {
+        defer f.core = Core.open(t.allocator, t.io, home, .{}) catch |e| std.debug.panic("the folder doesn't open again: {t}", .{e});
+        try cwd.rename(ws, cwd, kept, t.io);
+        defer cwd.rename(kept, cwd, ws, t.io) catch {};
+        for (targets, &got) |to, *e| {
+            try cwd.symLink(t.io, to, ws, .{ .is_directory = true });
+            defer cwd.deleteFile(t.io, ws) catch {};
+            if (Core.open(t.allocator, t.io, home, .{})) |c| c.close() else |err| e.* = err;
+        }
+    }
+    // the file tools are held in the workspace alone: through a link they
+    // would reach the rules, the grants and the approved apps
+    for (targets, got) |to, e| {
+        errdefer std.debug.print("the workspace at {s}\n", .{to});
+        try t.expectEqual(@as(?anyerror, error.NotDir), e);
+    }
 }
 
 const Opener = struct {
