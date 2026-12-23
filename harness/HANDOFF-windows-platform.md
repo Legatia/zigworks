@@ -5,6 +5,31 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
+
+Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
+
+**Before `--plain link` is used for real** (both seen in Chrome):
+
+- **1. "If you go on as Ray, it won't" isn't always true.**
+  - Una's own tab is still open, out of reach with her call. In another tab the phone becomes Ray, and the question says her call won't go out. Her tab comes into reach: `Una:help`. Ray's page still says "hasn't gone out. Tap it again here."; who does that calls twice, under two names. On main the call goes out too, but the sentence is new.
+  - The node was set up anew, no other tab is open, and the link is *another* Ann's. The page says "Ann's call for help hasn't gone out yet. If you go on as Ann, it won't." After "Yes" the call goes out as the other Ann. `app.js:156` compares names only, not how the phone came by the name.
+  - Repair: the "Yes" ends that call in every tab; it is carried on only after a name was given at the form.
+- **2. Ann and Ann 2 on one node.** "Ann 2"'s call waits, and the other Ann's link with `&help` is opened. The question says only "Your call for help hasn't gone out yet." After "Yes": `Ann:help`, `Ann 2:none`, nothing red. On one node these are two people for certain. The same on main. Repair: compare the exact name there (`fits`, `app.js:877`).
+
+**Small:**
+
+- **3.** Both tabs send the name form in the same moment: the phone becomes "Ann" and "Ann 2", both call for help, and "I'm OK" takes back one of them. New here. Ask for the name under the lock that `change` uses.
+- **4.** During the update: an old page, still open, gives "Bob", the new one then "Ann": it becomes Bob without a word, and a call tapped there goes out as Bob. `app.js:81` trusts `lantern.mine`, which the old page doesn't write. Keep the secret it belongs to inside `mine` and compare that.
+- **5.** Two tabs hold the same five waiting texts and come into reach together: some arrive twice. The same on main. The node knows only the last number of each person (`node.zig:304`); let it remember the last 16 or so.
+- **6.** A text sent from Zed's own tab stays under "Not sent" in Kim's, not for 25 seconds but for good, and Send there sends it again, as Kim's. The same on main. Read the list again when the browser says it changed (the `storage` event).
+- **7.** Hal's `&help` link is opened in a tab out of reach where Gus's own call waits: Gus's goes out, and nothing is said of Hal's. The same on main.
+- **8.** "I'm OK" from before a forgotten question still counts after a restart. You are right not to keep the question, but its *time* alone would do (`asked_ms` on the disk, `node.zig:332`): an older "I'm OK" doesn't count then, and nobody is asked again. Read, not tried. A false OK is the wrong side to fail on.
+
+1 to 4 were tried here with 32 changed lines in `app.js`, and `two-phones` passed 122 of 122 with them. Two things showed up: if both tabs send the form at once with two names, one call may be dropped with "Tap it again here." instead of going out; and a tab that was away while Ann called and then said "I'm OK" elsewhere says "Tap it again here." when it returns, though the state stays `ok`. Please look at both in your repair, and give each point a check that fails without it.
+
+Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
+
 ## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
 
 This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.
