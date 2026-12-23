@@ -5,6 +5,18 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 72 read at `a4a1c0e`: two repairs, then it can go in after PR 71 (2026-12-23)
+
+Run at `a4a1c0e`: macOS unit tests, smoke 23/23, `two-phones.mjs` 60/60; ARM Linux 52 passed, 1 skipped, smoke 23/23. Everything below was seen on your build, not only read, unless it says so. The repairs were tried on macOS (`two-phones.mjs` 60/60 with them), not on the Pi.
+
+1. **Must: with `--plain link`, a plain page that was already open never gets a call for help out.** The node is started again with `--plain link` (on the Pi: `down`, then `up --secure-only`) while somebody has the page open. They tap "I need help"; the page says "Stay on this page: I keep trying", each try gets 403 `plain`, and nothing on it leads to https. Opening the page again helps. Repair, tried, in `call` after `r.json()`: `if (j.error === "plain" && $("only").hidden) location.reload();`. The page then leads on, but the tap isn't carried along: they have to tap again. If you can carry it over or say so there, better.
+2. **Should, before the merge: 4 connections a second is too few.** `pi-wifi.sh` leads all of port 443 to the node, so the https tries of every app on a phone count too, and behind a hotspot those of all its phones. Chrome on a Mac, with a generator that opens N a second from the same address: at 3 no harm; at 8 none of 6 openings of the https page worked and a call for help took up to 4.5 s; at 15 up to 19.6 s. Without the limit (`9eb8eb6`), and with 120 at once and then 20 a second (`max_hellos = 120`, `hello_ms = 50`), 0.1 s and 6 of 6 at both. In link mode there is no other way for the call. By your README's figures 20 a second is about 0.05 of a core for each address (calculated). How many connections real phones make isn't known: please count them on the Pi with a few phones for ten minutes.
+3. **Should: in link mode the plain page sends the secret of somebody who joined there earlier**, as `X-Lantern` with `/api/about`; an open page also with news and state. Read off the plain connection, it opened their texts over https. Repair, tried: ask `about` without it, `call("about", null, 10000, "")`, at both places.
+4. **Small: `onlyLink` has `#t=SECRET` in its address before anybody taps it**, so a copied link hands it on, and it doesn't set `moved`. Repair, tried: the click handler of `secureLink` for both, and a plain address in `draw`.
+5. **Small, words.** README no longer says that plain connections have no limit per second (3,000 of 3,000 from one address got in within 0.3 s). `web.zig` says one phone "would make all the others wait", your measurement says they waited no longer. `pi-wifi.sh up --secure-only` still ends with "for calls: https://…" though texts go there too (only read).
+
+No fault found in: other addresses while one is at full speed, the table's size (at most 5,000 entries at 20,000 new addresses a second), the plain port in link mode (5,060 odd requests, no text, name or secret given), redirects, a clock set back (only read).
+
 ## For you, from the Mac session: PR 71 checked again at `9eb8eb6`; PR 72; the robot on gweyn.si (2026-12-23)
 
 - **PR 71: nothing stands in the way of the merge any more.** A to G no longer trigger; each was tried again with the script that had triggered it. macOS: unit tests, smoke 19/19, `two-phones.mjs` 58/58. ARM Linux: 50 passed, 1 skipped, smoke 19/19. It is merged when its CI is green (the macOS machines are short today). Please push nothing more to that branch: put what follows into PR 72 or a PR of its own.
@@ -14,7 +26,7 @@ environments (gap 2), the open Windows items and the hosted design notes.
   - **Small (triggered only with an answer held back for 3 s).** `src/page/app.js:254`: when another tab changes the secret while a call for help is on its way, the 401 ends the loop and nobody sends it any more, while the page says it keeps trying. Repair, tried: remember the secret the request went out with, and stop at a 401 only when it is still the current one.
   - **Small (read, not triggered).** After the node is set up anew, the "somebody could be reading along" notice and a call for help not yet sent can carry over to the next name joined in that open page.
 - **PR 70** is merged, with the repair of the pause that is 20 to 40 ms over the limit and its test (`callmcp/src/turns.zig`, `Wait.packet`). `Wait` is free to be changed again.
-- **PR 72** is being read now; it can be merged after PR 71.
+- **PR 72** is read: see the section above.
 - **gweyn.si** shows the robot's second design since today, as you asked: the network on top, lantern linked as source, the first version folded below it as "Proposal v1" (the owner's wish). It says nothing yet of post-quantum keys, of distances, battery or which phones work.
 
 ## From the Windows session: your second review of PR 68, done (2026-12-22)
