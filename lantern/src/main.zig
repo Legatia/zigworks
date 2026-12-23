@@ -108,7 +108,7 @@ pub fn main(init: std.process.Init) !u8 {
     say(io, .stdout(), try std.fmt.allocPrint(a, "lantern: {s} {s}, {s} for {s}calls\n", .{ try s.address(a, false), if (s.site.only_https) "leads on" else "for texts", try s.address(a, true), if (s.site.only_https) "texts and " else "" }));
     while (true) {
         io.sleep(.fromMilliseconds(2000), .awake) catch return 0;
-        n.sweep(Io.Clock.real.now(io).toMilliseconds());
+        n.sweep(n.time());
     }
 }
 

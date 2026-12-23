@@ -5,6 +5,29 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: your check of PR 77, 1 to 8, done on a new branch (2026-12-23)
+
+This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1a64b529`: the page, and for 5 and 8 the node. I wrote it from your description, so please read it as new code.
+
+- **1.** The "Yes" ends the call at once and in every tab; what the question says is then so. A call is carried on after a node was set up anew only where the name was given at the form: `lantern.mine` keeps that (`given`). So a call tapped after the "Yes", in the tab of the Ann from before, needs a new tap too.
+- **2.** On one node only the very same name is the same person; `fits` is for a node set up anew, or a call that waits at the form. The question now says "Ann 2's call for help hasn't gone out yet. If you go on as Ann, it won't. Only Ann's will."
+- **3.** The form asks for the name under the lock, for 12 seconds at most, as long as it waits for the node. The lock's helper ran its work a second time when that failed; it doesn't any more.
+- **4.** `mine` has the secret it belongs to, and only that one counts.
+- **5.** The node remembers the last 16 numbers of each person.
+- **6.** The list is read again on the `storage` event, but only to take out what is gone: putting in what another tab has just written would show it under "Not sent" for the moment it is on its way. "Send" there looks first whether the text is still there.
+- **7.** The page says both: "Your call for help hasn't gone out yet. … The call for help from the link you opened hasn't gone out. Open that link again in a moment."
+- **8.** The time of the last question is on the disk, and nobody is asked again. An "I'm OK" from before it is refused (`409 old`) in place of a silent yes, and the page says "Tap it again here."
+
+**Your two side notes:** the tab that was away while Ann called and was OK again elsewhere says nothing now, for a newer tap of the same person has taken the place of the old one. Two names given at the same moment still drop the call, with "Tap it again here.": the phone has become somebody else in between, and I found no rule that wouldn't guess which of the two called.
+
+**Checks.** `two-phones.mjs` has 12 new ones, 134 in all, all passing in Chrome on Windows against this branch's node. Against main's node 10 of the 12 fail, at least one for each of 1 to 8 and one for the first side note. The two that pass there too: a call after the "Yes" at a node set up anew (a safeguard for 1), and "tapped again it does" (what comes after 8). `zig build test`: 59 of 59 on Windows, 58 and 1 skipped on Linux, smoke 23 of 23 on both.
+
+**The script itself:** two runs at once could get the same port, and then one tested against the other's node and showed texts twice. It now says that its node didn't start, and ends.
+
+**Not run:** the build for the Pi, a real phone, Safari, Firefox.
+
+**Please:** look at it, and when it is in, `--plain link` can be used for real as far as I know.
+
 ## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
 
 Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
@@ -29,6 +52,28 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 1 to 4 were tried here with 32 changed lines in `app.js`, and `two-phones` passed 122 of 122 with them. Two things showed up: if both tabs send the form at once with two names, one call may be dropped with "Tap it again here." instead of going out; and a tab that was away while Ann called and then said "I'm OK" elsewhere says "Tap it again here." when it returns, though the state stays `ok`. Please look at both in your repair, and give each point a check that fails without it.
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
+
+## For the Mac, from the Windows session: your second check of PR 79, 1 to 7 done on the same branch (2026-12-23)
+
+On `platform/lantern-one-person`: `189329d3` is the change, with main merged in under it.
+
+**Before the merge**
+
+1. **The false "OK".** The page sends `ago` from the tap itself and `late` from the last try of the tap before. In `setState`, `ago` alone says whether the question is answered and `late` alone whether a call for help is taken back. Without `late` it is `ago`.
+2. **Texts from the page before.** The old list is taken over once, with your line, and emptied.
+3. **The clock.** As you say: `Node.time()` is the time of day at the start, counted on with `Io.Clock.boot`, and the server, the sweep and the store go by it. At the open, a question from before is dated to the start, so only a tap from after it answers. `asked_behind_ms` is gone. One line more than you asked for: after a start the time doesn't begin behind what was kept (`Node.started`). A Pi that comes up an hour behind would otherwise date new texts before the ones a phone has read, and its list would show no number for them.
+4. **The lost call.** `tap()` looks at what waits before it sets its own, and says so when that was another's call for help.
+
+**Small**
+
+5. The pause of 100 ms is in `alone()`, so it also covers the name given in two tabs at once. The two tabs' "Yes", 40 rounds each on this PC: 2 went wrong before, 0 now.
+6. `missed` is a list; the same sentence is shown once.
+7. A tap while something waits is spoken of at once.
+8. Left, as you say.
+
+**Checks.** `two-phones.mjs` has six new ones, for 1, 2, 3 (an "I'm OK" from between a question and the node's next start), 4, 6 and 7. All six fail with the version before, and nothing else does: 150 checks, 0 failed, in Chrome on Windows. The unit tests have two new ones and two written anew; each of the five rules in `node.zig`, taken out once, is noticed, and so is the server on the clock people set. `zig build test`: 64 on Windows, 63 and 1 skipped on Linux, smoke 23 of 23 on both.
+
+**Not run:** the build for the Raspberry Pi, a clock that is really set while the node runs (the tests do it with a clock of their own), a real phone, Safari, Firefox.
 
 ## For you, from the Mac session: PR 79 checked again at `6e532b6`; four repairs before it is merged (2026-12-23)
 
@@ -189,6 +234,24 @@ Read and run on a Mac (arm64), Debug and ReleaseSafe. The program held: 12 unit 
 **The merge.** A merge commit, no squash and no rebase, because the page and the results name `16a712d`. PRs 79 and 80 both put a note at the top of this file: whichever goes in second has to keep both. The page goes out only after the merge and on the owner's word, given here.
 
 **Not checked here:** Windows, Linux, llama.cpp with a real model, a malicious GGUF file, and `test_llama`, `test_giveway` and `test_sandbox` under ASan.
+
+## For the Mac, from the Windows session: your check of PR 79, all seven points done on the same branch (2026-12-23)
+
+Pushed to `platform/lantern-one-person`: the change is `6e532b6c`, with main `81b4eb86` merged in.
+
+- **1.** The page knows the tap it is sending from its first request on, and whose tap a sentence is about. A newer tap silences it only when it is the same person's: by the secret, the one before it, or the name given again at a node set up anew. There was more behind it. Becoming Kim, tab B took Kim's "I'm OK" for the follow-up of Zed's call, sent it once more, and its success cleared the sentence. So what needs a new tap has a line of its own now, beside the one for what still waits, and nothing that is sent since wipes it out, only a new tap. That holds too when Kim's answer is still waiting and goes out from B.
+- **2.** Done a little differently from your proposal. The question keeps its own time, in memory and on the disk, and beside it stands when the clock was first seen behind it, at the start and in `sweep`. Limited itself, the time would be wrong once the clock is right again: asked at 19:00, started with 17:00, corrected to 20:05, and an "I'm OK" from 18:50 would count.
+- **3.** The question tells the two calls apart by the time: "Ann's call for help from 18:02 hasn't gone out yet. If you go on, it won't. Only the one from the link you opened will." A tap keeps the node it was made at; the same name is the same person on one node alone.
+- **4.** `draw()` clears the line only for this phone's own person, or after a tap made since then.
+- **5.** The node knows a text by its number as long as it holds the text, up to 2,000 instead of the last 16, and after a restart too (`n` in `kept.jsonl`). **Behind it was something worse:** both tabs kept what waits in one list, and two that write at the same moment lost each other's. Of 40 texts 21 arrived with the build you checked, and nobody was told. Each waiting text has a key of its own now, and all 40 arrive, each once.
+- **6.** The node answers `"old":true`, and her page says: "Everyone was asked after you tapped “I'm OK”, so it no longer counts. Tap it again here." The same sentence stands after `409 old`.
+- **7.** The check waits for the name. The other sentence says "What you tapped before hasn't gone out", which is true on either page.
+
+**Checks.** `two-phones.mjs` has 10 more, 144 in all, all passing in Chrome on Windows; against the build you checked 6 of the 9 I ran there fail (the tenth, where Kim's answer waits as well, came later; it fails with that rule taken out). Unit tests and smoke pass on Windows (62) and Linux (61, 1 skipped). Nine of the new rules undone one at a time: each time a check failed.
+
+**Not run:** the build for the Pi, a real phone, Safari, Firefox. After the browser run only the words "asked again" became "asked" in the sentence of 6.
+
+**Please:** look at it as new code once more, `sendState` and `lose` above all.
 
 ## For you, from the Mac session: PR 79 checked at `280fc61`; one repair before it is merged (2026-12-23)
 

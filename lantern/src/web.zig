@@ -225,7 +225,7 @@ const Call = struct {
 
     fn api(c: *Call, what: []const u8, query: []const u8, token: []const u8, method: std.http.Method) !void {
         const s = c.s;
-        const now = Io.Clock.real.now(s.io).toMilliseconds();
+        const now = s.node.time();
         if (eql(what, "about")) {
             var o: std.ArrayList(u8) = .empty;
             try o.print(c.a, "{{\"node\":\"{x:0>16}\",\"title\":", .{s.node.lasting});
@@ -252,7 +252,7 @@ const Call = struct {
             const end = now + s.wait_ms;
             while (true) {
                 const newest = s.node.newest.load(.acquire);
-                const at = Io.Clock.real.now(s.io).toMilliseconds();
+                const at = s.node.time();
                 if (newest != looked) {
                     looked = newest;
                     if (try s.node.news(c.a, id, after, at)) |body| {
@@ -261,8 +261,7 @@ const Call = struct {
                         return c.json(.ok, body);
                     }
                 }
-                // (a clock set right meanwhile ends the wait, no harm done)
-                if (at >= end or at < now or s.stopping.load(.acquire)) return c.send(.no_content, "application/json", "");
+                if (at >= end or s.stopping.load(.acquire)) return c.send(.no_content, "application/json", "");
                 if (c.handle) |h| if (sock.ended(h)) return error.Gone;
                 try s.io.sleep(.fromMilliseconds(60), .awake);
             }
@@ -275,7 +274,7 @@ const Call = struct {
             error.StreamTooLong => return c.fail(.payload_too_large, "long"),
             else => return e,
         };
-        const In = struct { name: []const u8 = "", token: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, ago: i64 = 0, data: []const u8 = "" };
+        const In = struct { name: []const u8 = "", token: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, ago: i64 = 0, late: ?i64 = null, data: []const u8 = "" };
         const v = std.json.parseFromSliceLeaky(In, c.a, body, .{ .ignore_unknown_fields = true }) catch return c.fail(.bad_request, "json");
 
         if (eql(what, "join")) {
@@ -319,6 +318,8 @@ const Call = struct {
         }
         const id = s.node.who(token, c.from, now, null) orelse return c.fail(.unauthorized, "who");
         var refused: ?node_mod.Error = null;
+        // an "I'm OK" from before the last question to all, which its page is told
+        var old = false;
         if (eql(what, "say")) {
             if (s.store) |st| st.hold();
             defer if (s.store) |st| st.release();
@@ -329,20 +330,23 @@ const Call = struct {
         } else if (eql(what, "state")) {
             if (s.store) |st| st.hold();
             defer if (s.store) |st| st.release();
-            if (s.node.setState(id, v.state, now, v.ago)) |given| {
+            if (s.node.setState(id, v.state, now, v.ago, v.late)) |given| {
                 if (given) |at| if (s.store) |st| st.help(c.a, id, v.state == .help, at) catch s.node.notKept(id);
+                old = v.state == .ok and s.node.stateless(id);
             } else |e| refused = e;
         } else if (eql(what, "ask")) {
-            s.node.askAll(id, now) catch |e| {
-                refused = e;
-            };
+            if (s.store) |st| st.hold();
+            defer if (s.store) |st| st.release();
+            if (s.node.askAll(id, now)) |new| {
+                if (new) if (s.store) |st| st.asked(c.a, now) catch {};
+            } else |e| refused = e;
         } else if (eql(what, "signal")) {
             s.node.signal(id, v.to, v.data, now) catch |e| {
                 refused = e;
             };
         } else return c.fail(.not_found, "what");
         if (refused) |e| return c.refuse(e);
-        return c.json(.ok, "{\"ok\":true}");
+        return c.json(.ok, if (old) "{\"ok\":true,\"old\":true}" else "{\"ok\":true}");
     }
 
     /// Who a phone is, for that phone; `secret` only when it has just joined.
@@ -363,6 +367,7 @@ const Call = struct {
             error.BadName => c.fail(.bad_request, "name"),
             error.BadText => c.fail(.bad_request, "text"),
             error.TooLong => c.fail(.bad_request, "long"),
+            error.Old => c.fail(.conflict, "old"),
             error.Empty, error.Again => c.fail(.bad_request, "empty"),
         };
     }
@@ -440,7 +445,7 @@ const Fix = struct {
         f.n = .init(t.allocator, t.io);
         f.s = .{ .gpa = t.allocator, .io = t.io, .node = &f.n, .store = null, .site = .{ .host = "10.77.0.1" }, .identity = undefined, .wait_ms = 0 };
         for (&f.token, 0..) |*c, i| c.* = "0123456789abcdef"[i % 16];
-        _ = try f.n.join("Anna", &f.token, @splat(1), Io.Clock.real.now(t.io).toMilliseconds());
+        _ = try f.n.join("Anna", &f.token, @splat(1), f.n.time());
     }
     fn deinit(f: *Fix) void {
         f.n.deinit();
@@ -643,8 +648,9 @@ test "who takes an answer slowly, or never, holds up nobody" {
         .{ "say", old, "{\"to\":0,\"text\":\"hello\"}" },
         .{ "say", old, "{\"to\":0,\"text\":\"\"}" },
         .{ "say", old, "{\"to\":99,\"text\":\"hello\"}" },
-        .{ "state", old, "{\"state\":\"help\"}" },
+        .{ "state", old, "{\"state\":\"help\",\"ago\":120000}" },
         .{ "ask", old, "{}" },
+        .{ "state", old, "{\"state\":\"ok\",\"ago\":60000}" },
         .{ "signal", old, "{\"to\":2,\"data\":\"x\"}" },
         .{ "renew", "nobody's", "{\"token\":\"" ++ new ++ "\"}" },
         .{ "renew", old, "{\"token\":\"" ++ new ++ "\"}" },
@@ -686,6 +692,22 @@ test "a new secret that can't be written down isn't taken for one" {
     var st = try Store.open(t.allocator, t.io, path, &again);
     defer st.close();
     try t.expect(again.nameOf(new) != null and again.nameOf(&k.f.token) == null);
+}
+
+test "an old I'm OK that ends a call for help is told that it answers nothing" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var bytes: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "state", "{\"state\":\"help\",\"ago\":120000}", "{\"ok\":true}" },
+        .{ "ask", "{}", "{\"ok\":true}" },
+        .{ "state", "{\"state\":\"ok\",\"ago\":60000}", "{\"ok\":true,\"old\":true}" },
+        .{ "state", "{\"state\":\"ok\",\"ago\":60000}", "{\"error\":\"old\"}" },
+        .{ "state", "{\"state\":\"ok\",\"ago\":0}", "{\"ok\":true}" },
+        .{ "state", "{\"state\":\"none\"}", "{\"ok\":true}" },
+    }) |r| try t.expect(std.mem.endsWith(u8, f.answer(post(&bytes, r[0], &f.token, r[1]), &buf), r[2]));
 }
 
 test "a call for help the disk had no room for is written by the next tap" {
@@ -738,11 +760,29 @@ test "news that waited with a secret that was changed meanwhile isn't told" {
     var len: usize = 0;
     const th = try std.Thread.spawn(.{}, Asks.run, .{ &f, f.n.seq, &buf, &len });
     try t.io.sleep(.fromMilliseconds(200), .awake);
-    const now = Io.Clock.real.now(t.io).toMilliseconds();
+    const now = f.n.time();
     _ = try f.n.renew(&f.token, "ffffffffffffffffffffffffffffffff", now);
     _ = try f.n.say(id, node_mod.everyone, "not for who overheard", 0, now);
     th.join();
     try t.expect(std.mem.startsWith(u8, buf[0..len], "HTTP/1.1 401") and std.mem.indexOf(u8, buf[0..len], "overheard") == null);
+}
+
+test "what comes in is given the node's own time, whatever the clock says" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    // (as after its clock was set an hour ahead)
+    f.n.clock_ms -= 3_600_000;
+    const now = f.n.time();
+    var bytes: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    for ([_][]const u8{ "say", "ask" }) |what| try t.expect(std.mem.startsWith(u8, f.answer(post(&bytes, what, &f.token, "{\"text\":\"x\"}"), &buf), "HTTP/1.1 200"));
+    for ([_]i64{ f.n.messages.items[0].at_ms, f.n.asked_ms }) |at| try t.expect(at >= now and at < now + 60_000);
+    // and the page is told that time
+    const got = f.answer(try std.fmt.bufPrint(&bytes, "GET /api/news?after=0 HTTP/1.1\r\nHost: 10.77.0.1\r\nX-Lantern: {s}\r\n\r\n", .{&f.token}), &buf);
+    const from = std.mem.indexOf(u8, got, "\"now\":").? + 6;
+    const at = try std.fmt.parseInt(i64, got[from..std.mem.indexOfScalarPos(u8, got, from, ',').?], 10);
+    try t.expect(at >= now and at < now + 60_000);
 }
 
 test "a connection that was to be closed after its answer is" {
