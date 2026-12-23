@@ -219,13 +219,22 @@
   // be read in a row finds it.
   function drawn(l) {
     var what = [];
+    var sentence = false;
+    // (a sentence before more of the line loses its full stop, for " · " ends
+    // it; an ellipsis, "?" and "!" stay, and so does all that a command, a path
+    // or an output ends with)
+    function add(s, words) {
+      if (sentence) what.push(what.pop().replace(/([^.\s])\.\s*$/, "$1"));
+      what.push(s);
+      sentence = words;
+    }
     ["event", "tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
-      if (l[k] != null && l[k] !== "") what.push(k === "event" || k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]));
+      if (l[k] != null && l[k] !== "") add(k === "event" || k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
     });
     // a run's last line: its answer, or why it ended without one
-    if (l.ended_by) what.push("ended: " + text(l.ended_by));
-    else if (l.answer != null) what.push("answered" + (l.answer === "" ? "" : ": " + text(l.answer)));
-    if (l.steps != null) what.push(l.steps + (l.steps === 1 ? " step" : " steps"));
+    if (l.ended_by) add("ended: " + text(l.ended_by), true);
+    else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
+    if (l.steps != null) add(l.steps + (l.steps === 1 ? " step" : " steps"), false);
     var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run " + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
     var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP) };
     var hay = d.what + " " + d.meta;

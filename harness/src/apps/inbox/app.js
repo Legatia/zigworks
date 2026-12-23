@@ -253,7 +253,8 @@
     if (typeof a.text === "string" && a.text) {
       // the owner's words in quotation marks (after the choice, when there is one); harness's reason for closing it after a colon
       var given = plain(a.text);
-      if (!own) end[0] += ": " + given;
+      // (more of the line follows: " · " ends the reason, not a full stop)
+      if (!own) end[0] += ": " + given.replace(/([^.\s])\.$/, "$1");
       else end[0] += how.indexOf(": ") < 0 ? ": “" + given + "”" : " (“" + given + "”)";
     } else if (words(a.text)) end.push(words(a.text));
     end.push(when(a.at || (it.status === "expired" ? it.expires : "")));

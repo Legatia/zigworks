@@ -57,6 +57,7 @@ under `harness-vVERSION`.
   order they were made.
 - Under Changes, "Undone" and its time can be read in a narrow window too,
   and no date or time is broken over two lines.
+- In the Log and the Inbox no full stop stands before " · ".
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
 
