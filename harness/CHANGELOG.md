@@ -30,7 +30,9 @@ under `harness-vVERSION`.
   Enter presses once, in the setup pages and on "Needs you" too.
 - Under Needs you in the bar a press counts from where it began, as on the
   desk: held down until an answer comes on, or begun on another item, it
-  sends nothing.
+  sends nothing. Nor does one that began while the answer was out of view,
+  or Space pressed with the Command or Windows key. A press lost because
+  the answers moved says so in the item's line.
 - The item whose text is being read there stays under the pointer while
   others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in

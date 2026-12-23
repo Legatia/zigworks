@@ -1932,16 +1932,22 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
     // the second press of a double click answers no item but the one the first was on, and puts no other away
-    try expectHas(shell_js, "if (e && e.detail > 1 && first !== b.key) return true;");
+    try expectHas(shell_js, "if (e.detail > 1 && first !== b.key) return true;");
     // a key held down presses once, the button that opens the list as well
     try expectHas(shell_js, "[bar, toggle].forEach(function (x) {");
-    // a press counts from where it began, and is of the item it began on
+    // a press counts from where it began, and is of the answer it began on
     try expectHas(shell_js, "if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;");
-    try expectHas(shell_js, "var p = (pressing[pressOf(e)] = { at: Date.now(), on: \"\" });");
+    try expectHas(shell_js, "pressing[pressOf(e)] = begin(e);");
+    try expectHas(shell_js, "var p = { at: Date.now(), on: \"\", from: e.target, hid: false, item: null };");
     try expectHas(shell_js, "if (pressing[k] === p) delete pressing[k];");
-    try expectHas(shell_js, "return p.on !== b.key || p.at <= b.on;");
-    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;");
-    try expectHas(shell_js, "if (tooSoon(b.goneAt)) return;");
+    try expectHas(shell_js, "return p.on !== b.key || p.at <= b.on || !e.currentTarget.contains(p.from);");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;");
+    try expectHas(shell_js, "if (tooSoon(b.goneAt, e)) return;");
+    // (let go over the app: the end isn't told; it holds up no key's press, and still counts for its own click)
+    try expectHas(shell_js, "return e.detail > 0 || !p.over;");
+    // one lost because the answers moved is told so, no other
+    try expectHas(shell_js, "if (hit && !sent(b) && !away() && p.at - Math.max(moved, b.since) >= 500) p.item = b;");
+    try expectHas(shell_js, "if (p.at < moved && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);");
     try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
@@ -1977,11 +1983,15 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(shell_js, "if (old.said === b.said) {");
     // in sight: half of the answer itself; else it is brought there, held, and nothing is sent
     try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
-    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5);");
+    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {\n        return p.hid;");
     try expectHas(shell_js, "if (!near || !b.read) return;");
-    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;");
     // a key held down presses once: not again as the hold ends
-    try expectHas(shell_js, "if (!e.repeat || e.key !== \"Enter\") return;");
+    try expectHas(shell_js, "if (on ? !pressOf(e) || !(e.repeat || e.metaKey) : !e.repeat || e.key !== \"Enter\") return;");
+    try expectHas(shell_js, "if (e.key === \" \" && !pressing[\" \"] && e.target.closest(\"button\")) e.preventDefault();");
+    // a click counts from where the left button went down, whatever else was held or tapped meanwhile
+    try expectHas(shell_js, "if (!mouse || !left || left.mouse) left = begin(e);");
+    try expectHas(shell_js, "return e.detail > 0 && left ? all.concat(left) : all;");
     // it says why, and the way to the text stands beside the answers
     try expectHas(shell_js, "var UNSEEN = \"Its text isn't in view.\";");
     try expectHas(shell_js, "if (unread) setAttr(c, \"title\", \"Its text isn't in view\");");
@@ -2331,7 +2341,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
         const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
         // a refusal on an item that is closed stays until it is put away,
         // and its Dismiss takes no press in its first half second either
-        try expectHas(js.body, "if (tooSoon(b.goneAt)) return;");
+        try expectHas(js.body, "if (tooSoon(b.goneAt, e)) return;");
     }
     const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
     try t.expectEqual(200, js.status);
@@ -2339,7 +2349,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try expectHas(js.body, "api + \"answer\"");
     // no press is taken in the half second after a box is made or moved, nor
     // in the one after its text was read
-    try expectHas(js.body, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;");
+    try expectHas(js.body, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since), e)) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
     // nor after a change the list made by itself, when it moved an answer,
     // nor as harness comes back and the answers come on again

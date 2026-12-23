@@ -47,7 +47,7 @@ function node(doc, tag) {
     get nextElementSibling() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; },
     get previousElementSibling() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) - 1] || null : null; },
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
-    fire(kind, ev = {}) { for (const fn of this.listeners[kind] || []) fn(ev); },
+    fire(kind, ev = {}) { for (const fn of this.listeners[kind] || []) fn({ target: this, currentTarget: this, ...ev }); },
     click() { if (!this.disabled) this.fire('click'); },
     // (`scrolled`: what the page scrolled to, in turn: a focus that may scroll does too)
     focus(o) { doc.activeElement = this; if (!(o && o.preventScroll)) doc.scrolled.push(this); },
@@ -400,7 +400,7 @@ await check('shell.js: what allows something is taken once the first and the las
   eq(p.posted[2].key, 'deny', '"Deny" answers unread:');
 });
 
-await check('shell.js: a page out of view reads nothing, a closed list neither; a held Enter presses once', async () => {
+await check('shell.js: a page out of view reads nothing, a closed list neither; a held key presses once, one with Command nothing', async () => {
   const p = await bar([approval(11)], () => ({ took: 'taken', said: '' }), true);
   const off = () => p.off(p.parts(p.rows()[0]).buttons[0]);
   eq(off(), true, 'the list closed:');
@@ -409,8 +409,11 @@ await check('shell.js: a page out of view reads nothing, a closed list neither; 
   eq(off(), true, 'the page out of view:');
   p.show(true);
   eq(off(), false, 'both in view:');
-  const stopped = (ev) => { let n = 0; p.el('bar').fire('keydown', { ...ev, preventDefault() { n += 1; }, stopPropagation() { n += 1; } }); return n; };
+  const stopped = (ev, kind = 'keydown') => { let n = 0; p.el('bar').fire(kind, { ...ev, preventDefault() { n += 1; }, stopPropagation() { n += 1; } }); return n; };
   eq([stopped({ key: 'Enter', repeat: true }), stopped({ key: 'Enter', repeat: false }), stopped({ key: 'a', repeat: true })].join(' '), '2 0 0', 'Enter held, Enter, a letter held:');
+  const [target] = p.parts(p.rows()[0]).buttons, input = p.document.createElement('input');
+  eq([{ target }, { target, repeat: true }, { target, metaKey: true }, { target: input, repeat: true }].map((ev) => stopped({ key: ' ', ...ev })).join(' '), '0 2 2 0', 'Space on an answer, held, with Command, held in the field:');
+  eq(stopped({ key: ' ', target }, 'keyup'), 1, 'its end alone:');
 });
 
 await check('shell.js: an item says what it is in words, its text once, its field has a label, its first choice is marked', async () => {
@@ -678,7 +681,7 @@ await check('shell.js: the page moves the focus: unseen it scrolls nothing, with
 await check('shell.js: the second press of a double click answers no item but the one the first was on', async () => {
   const p = await bar([approval(11), approval(12)], () => ({ took: 'refused', said: '' }));
   const [a, b] = p.rows().map((r) => p.parts(r).buttons[0]);
-  const press = (on, detail) => { p.listeners.mousedown.forEach((fn) => fn({ detail, target: on })); on.fire('click', { detail }); };
+  const press = (on, detail) => { p.later(20); p.listeners.mousedown.forEach((fn) => fn({ detail, target: on })); on.fire('click', { detail }); };
   press(a, 1);
   await p.settle();
   press(b, 2);
@@ -696,6 +699,33 @@ await check('shell.js: the second press of a double click answers no item but th
   // a key's click carries no count
   a.fire('click', { detail: 0 });
   eq(p.posted.length, 4, 'POSTs with the keyboard:');
+});
+
+await check('shell.js: a press the answers moved under is told so in its item\'s line, one begun after that is not', async () => {
+  const p = await bar([approval(11)], () => ({ took: 'refused', said: '' }));
+  const on = p.parts(p.rows()[0]).buttons[0];
+  const press = async (between) => {
+    p.listeners.pointerdown.forEach((fn) => fn({ type: 'pointerdown', button: 0, target: on }));
+    p.later(20);
+    await between();
+    p.later(20);
+    p.listeners.pointerup.forEach((fn) => fn({ type: 'pointerup', button: 0, target: on }));
+    on.fire('click', { detail: 1 });
+  };
+  const more = async () => { p.state.items = [...p.state.items, approval(12 + p.state.items.length)]; await p.poll(); };
+  p.toggle().click();
+  p.later(600);
+  await press(more);
+  const line = () => p.rows()[0].querySelector('.note').textContent;
+  eq(line() + ' ' + p.posted.length, 'The answers moved. Press again. 0', 'its line, POSTs:');
+  p.later(600);
+  await press(async () => {});
+  await p.settle();
+  eq(line() + ' ' + p.posted.length, 'It is still open. 1', 'pressed again:');
+  await more();
+  p.later(100);
+  await press(async () => p.later(900));
+  eq(line() + ' ' + p.posted.length, 'It is still open. 1', 'begun in the half second after a move:');
 });
 
 await check("shell.js: an answer harness refuses with an error says harness's own sentence", async () => {
