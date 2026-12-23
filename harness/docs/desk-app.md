@@ -188,7 +188,8 @@ box, without them: "Answered elsewhere." or "Expired." stands in their place unt
 the box, or until "Dismiss". The next item's choices take no press in
 their first half second. A press counts by when and where it began: held
 until after that half second, or until its text or its choice has come into
-view, it gives nothing, whatever other key is pressed meanwhile. A live session's line names its app and its end,
+view, it gives nothing, whatever other key is pressed meanwhile. A key
+held down presses once, a choice or a link. A live session's line names its app and its end,
 and opens the desk, where it is stopped. The item's title is shown whole
 (one harness cut goes on in the text under it, as on the desk),
 and without one its kind stands there ("Approval"); its text, and the

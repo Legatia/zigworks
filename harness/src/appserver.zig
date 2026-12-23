@@ -2973,7 +2973,8 @@ test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
     // what was off, or out of view, when the press began isn't given at its end
     try expectHas(js, "off: !!b && b.hasAttribute(\"aria-disabled\"), hid: !!b && !inSight(b) });");
     try expectHas(js, "  if (from.some((b) => b.off)) return;");
-    try expectHas(js, "if (e.metaKey && pressOf(e) && e.target.closest(\"button\")) e.preventDefault();");
+    // a key held down presses once, links too
+    try expectHas(js, "  if (!(e.repeat || e.metaKey) || !pressOf(e) || !e.target.closest?.(\"button\")) return;\n  e.preventDefault();\n  e.stopPropagation();\n}, true);");
 }
 
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {

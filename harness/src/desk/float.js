@@ -216,14 +216,21 @@ for (const on of ["pointerdown", "mousedown", "keydown"]) addEventListener(on, (
   const k = on === "mousedown" ? "pointer" : pressOf(e);
   // (a finger's mousedown comes at the end of its tap)
   if (!k || e.repeat || e.button || (on === "mousedown" && pressing.has(k))) return;
-  const b = e.target.closest(".choices button");
+  const b = e.target.closest?.(".choices button");
   begun.set(k, { at: Date.now(), off: !!b && b.hasAttribute("aria-disabled"), hid: !!b && !inSight(b) });
 }, true);
 /** The beginnings of the press or presses click `e` may be the end of; none is a script's, or a screen reader's. */
 const begins = (e) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter((k) => pressing.has(k))).map((k) => begun.get(k)).filter(Boolean);
 const early = (e, at) => tooSoon(at) || begins(e).some((b) => b.at - at < 500);
-// (a key pressed with the Windows key is none of these presses: it presses nothing)
-addEventListener("keydown", (e) => { if (e.metaKey && pressOf(e) && e.target.closest("button")) e.preventDefault(); }, true);
+// A key held down presses once, answers and links alike: what its repeats
+// would press may have come on, or under the focus, meanwhile. One held since
+// before the window had the keyboard, or pressed with the Windows key, is
+// none of the presses above and gives nothing either.
+addEventListener("keydown", (e) => {
+  if (!(e.repeat || e.metaKey) || !pressOf(e) || !e.target.closest?.("button")) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
 // And the item whose answers the first press of a double click was on: its
 // second one answers no other.
 let pressedOn = null;
@@ -699,6 +706,8 @@ async function answer(box, it, c, pressed, e) {
   // still open: the line stays in its box and the buttons work again;
   // closed: the box stays without them until it is dismissed
   outcomes.set(it.id, { text, bad, unreached, gone, at: performance.now(), item: it, rowH: gone ? rowRoom(box) : 0 });
+  // (drawn again also when it is the same sentence as last time)
+  shown = null;
   render();
   // (harness's list is read again: the item that is closed leaves it)
   if (gone) soon();
