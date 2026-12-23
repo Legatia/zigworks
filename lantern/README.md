@@ -149,12 +149,12 @@ Pi OS).
 - `node scripts/two-phones.mjs zig-out/bin/lantern`: 108 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
-  again, and finding another in its place. On Windows, 2026-12-23; its 18 checks
-  of calls on a Mac, one change earlier.
+  again, and finding another in its place. On Windows, 2026-12-23.
 - Firefox 162 with Firefox, on Windows: joining, a text, a call with sound in
   both directions, and post-quantum keys for the page. 2026-12-22, by hand.
-- The same as in Chrome against the node on a Raspberry Pi 4, through a tunnel, but for
-  losing it: the calls set up by the Pi.
+- 46 of these checks against the node on a Raspberry Pi 4, through a tunnel,
+  the calls set up by the Pi: all but the ones that lose the node or change it.
+  2026-12-23.
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
   by a program on the Pi itself, so not over the air, 20 texts to all: 2,000 of 2,000 seen, half of them within
   0.06 s and 95 % within 0.12 s, the node at 25 MB.

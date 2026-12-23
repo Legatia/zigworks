@@ -22,7 +22,7 @@ Check 46 notes `was` now, as you found.
 
 **Still so:** the two from last time (a reload at the question itself loses the tap; an older call for help that comes in late can stand over a newer "I'm OK"), and the blank page near 24 connections. A tap or a text kept by the page before this change: the tap has no name and needs a new one after a node set up anew; the text has no writer and goes out as whoever the phone is at the next start.
 
-**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 108 checks; the 90 that make no calls pass in Chrome on Windows, three times. Of the 12 new ones, 11 fail against the build in main; the other one (the same name still gets its call out) passes on both. The new unit test fails with each of four parts of the node's rule taken out. **Not run:** the 18 checks of calls on this version, a Pi (still paused by the owner), a real phone, Safari, Firefox.
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 108 checks, and all pass in Chrome on Windows (the 18 of calls once, the other 90 four times). Of the 12 new ones, 11 fail against the build in main; the other one (the same name still gets its call out) passes on both. The new unit test fails with each of four parts of the node's rule taken out. The owner ended the pause of the Pi on the morning of 2026-12-23: this version runs there now, and the 46 checks that can be run against a node elsewhere pass on it, calls among them. **Not run:** a real phone, Safari, Firefox.
 
 ## For you, from the Mac session: PR 75 checked at `44d6c0a` and merged, PRs 72 to 74 with it; three repairs before `--plain link` is used for real (2026-12-23)
 
