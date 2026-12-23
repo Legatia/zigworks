@@ -158,8 +158,11 @@ async function api(path, opts = {}) {
   return body;
 }
 
+// the page is being left: what it posts from then on must outlive it (see goOut)
+let going = false;
+
 function post(path, data) {
-  return api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+  return api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data), keepalive: going });
 }
 
 // ---- small helpers ----
@@ -3174,7 +3177,7 @@ async function loadState() {
   }
   // asked for before harness had this window's last change of the look: the look stays as set here
   if (d.settings && (lookBusy > 0 || asked < lookSettled)) {
-    d.settings.theme = themeChoice();
+    d.settings.theme = themeSet();
     d.settings.avatar_size = avatarSize();
   }
   keepAnswered(d, asked);
@@ -3320,6 +3323,7 @@ function tell(id, text, bad) {
   clearTimeout(saidTimers.get(id));
   const p = $(id);
   p.classList.remove("whole", "todo", "cut");
+  p.removeAttribute("aria-live"); // (see cut)
   note(id, text, bad);
   p.classList.toggle("ok", !!text && !bad);
   place(p);
@@ -3366,10 +3370,19 @@ function sayOnDesk(at, text, what = "Not saved: ") {
   note("composeNote", deskSaid.text, true);
 }
 
-/** A change harness didn't take: said at its setting, and on the desk when Settings is closed. */
+/**
+ * A change harness didn't take: said at its setting, and on the desk when
+ * Settings is closed. One not sent only because another was refused (see
+ * ofProvider) leaves that one's reason there, for as long as it stands at
+ * its own setting (`e.cause`).
+ */
 function notSaved(at, e, what) {
   tell(at, refusal(e), true);
-  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), what);
+  if ($("settings").open) return;
+  const first = e.cause && $(e.cause);
+  if (!first || first.hidden || !first.classList.contains("bad")) return sayOnDesk(at, refusal(e, ""), what);
+  if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);
+  deskSaid.behind = at;
 }
 
 /**
@@ -3381,21 +3394,22 @@ function settingsBack() {
   clearTimeout(backTimer);
   const only = (text) => text === AWAY || text === AWAY + " Not saved." || text.endsWith(OUT);
   const kept = (id) => document.querySelector('#settings [aria-invalid="true"][aria-describedby~="' + id + '"]');
+  const desk = deskSaid; // (a setting's line that goes takes it away)
   for (const p of document.querySelectorAll("#settings .outcome.bad:not([hidden]):not(.failed)")) {
     if (!p.firstChild || !only(p.firstChild.textContent)) continue;
     if (p.id === "whoWordsOutcome") {
-      wordsRefused = "";
+      wordsRefused = "Not saved.";
       wordsSaid();
     } else if (p.closest("#chgList")) undoClear(p.closest("li"));
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
     else tell(p.id, "");
   }
-  if (deskSaid && only(deskSaid.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
+  if (desk && only(desk.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
     // (the field's own name, where one is still to be saved; that harness
     // was away goes by itself once it was there to read: see awayOver)
-    const field = kept(deskSaid.at);
-    if (field) sayOnDesk(deskSaid.at, field.labels[0].textContent + ", in Settings");
-    else if (!deskSaid.text.endsWith(AWAY)) sayOnDesk(deskSaid.at, "");
+    const at = [desk.at, desk.behind].find((id) => id && kept(id));
+    if (at) sayOnDesk(at, kept(at).labels[0].textContent + ", in Settings");
+    else if (!desk.text.endsWith(AWAY)) sayOnDesk(desk.at, "");
   }
   for (const id of ["connAgain", "chgAgain"]) if ($(id).getClientRects().length) $(id).click();
 }
@@ -3425,18 +3439,53 @@ function place(p) {
 /**
  * A refusal longer than the room under its setting is cut there, with
  * "Show all": the owner's press may move what is under the line; the
- * line's coming never does.
+ * line's coming never does. Called again (`again`) when that room may be
+ * another one: the button is there while something is cut and only then.
+ * Its coming and going is not read out, and a line the owner opened stays
+ * open.
  */
-function cut(p) {
-  if (!p.parentElement.classList.contains("setting") || p.scrollHeight <= p.clientHeight + 1) return;
-  const more = el("button", "link more", "Show all");
+function cut(p, again) {
+  if (!p.parentElement.classList.contains("setting") || p.classList.contains("whole")) return;
+  let more = p.querySelector(".more");
+  p.classList.remove("cut");
+  const fits = p.scrollHeight <= p.clientHeight + 1;
+  if (!fits) p.classList.add("cut");
+  if (fits === !more) return;
+  if (again) p.setAttribute("aria-live", "off");
+  if (fits) {
+    const had = more === document.activeElement;
+    more.remove();
+    // (the keyboard stays at the setting)
+    const field = p.parentElement.querySelector("input:checked, input:not([type=radio]), select, textarea");
+    if (had && keyed && field) field.focus({ preventScroll: true });
+    return;
+  }
+  more = el("button", "link more", "Show all");
   more.type = "button";
   more.addEventListener("click", () => {
-    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
     p.style.minHeight = "";
+    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
+    cut(p, true);
   });
-  p.classList.add("cut");
   p.append(more);
+}
+
+/** The refusals in the pane that shows, cut to the room they have now. */
+function cutAgain() {
+  for (const p of $("settings").querySelectorAll(".pane:not([hidden]) .setting > .bad:not([hidden])")) cut(p, true);
+}
+
+/** Settings, or the pane in it, has another size: the refusals in it have another room, and so has an open bubble. */
+function roomAgain() {
+  if (!$("settings").open) return;
+  cutAgain();
+  bubbleAgain();
+}
+// (a line that keeps its height has it for one width only)
+addEventListener("resize", () => { $("sysNoKey").style.minHeight = ""; roomAgain(); });
+if (globalThis.ResizeObserver) {
+  const room = new ResizeObserver(roomAgain);
+  for (const e of [$("settings"), ...$("settings").querySelectorAll(".pane")]) room.observe(e);
 }
 
 // Saves at one setting may overlap: only the latest one's answer says
@@ -3475,7 +3524,7 @@ const queues = new Map();
 const answeredAt = new Map();
 function inTurn(what, send) {
   const before = queues.get(what);
-  const sent = before ? before.then(send) : send();
+  const sent = before && !going ? after(before, send) : send();
   const over = () => {
     answeredAt.set(what, performance.now());
     if (queues.get(what) === mine) queues.delete(what);
@@ -3484,6 +3533,28 @@ function inTurn(what, send) {
   queues.set(what, mine);
   return sent;
 }
+
+// what goes out once the post before it is answered
+const held = new Set();
+
+/** Sends `send` once `before` is answered (taken; a refused one takes it along). When the page is left first it goes out then. */
+function after(before, send) {
+  return new Promise((done) => {
+    const go = () => { if (held.delete(go)) done(send()); };
+    held.add(go);
+    before.then(go, () => held.delete(go));
+  });
+}
+
+/** The page is left (loaded anew, closed): no answer comes here any more, and no timer ends. Every choice made goes out now, in the order it was made. */
+function goOut() {
+  going = true;
+  for (const go of [...held]) go();
+  saveWaiting();
+}
+addEventListener("pagehide", goOut);
+// (the browser may keep the page whole and show it again)
+addEventListener("pageshow", () => { going = false; });
 
 /**
  * A state (`d`) asked for before harness answered the last change of a
@@ -3531,27 +3602,30 @@ async function saveChoice(at, send, back, stands = () => true) {
   await loadState();
 }
 
+/** The value a list or a group of options stands at. */
+const standsAt = (of) => (of.tagName === "SELECT" ? of.value : (of.querySelector("input:checked") || {}).value);
+
 /**
- * The choice the list `sel` stands at, saved with saveChoice. It is compared
- * with the one asked for last, not with the one harness had before that:
- * chosen and chosen back, both are sent, in that order. `has` is what
- * harness has.
+ * The choice the list or the group of options `of` stands at, saved with
+ * saveChoice. It is compared with the one asked for last, not with the one
+ * harness had before that: chosen and chosen back, both are sent, in that
+ * order. `has` is what harness has.
  */
 const askedOf = new Map();
-function saveList(sel, at, has, send, back) {
-  const to = sel.value;
-  const on = askedOf.get(sel);
-  // walked through the list and back to where it was: nothing to save
+function saveList(of, at, has, send, back) {
+  const to = standsAt(of);
+  const on = askedOf.get(of);
+  // walked through the options and back to where it was: nothing to save
   if (to === (on ? on.to : has())) return;
   const mine = { to };
-  askedOf.set(sel, mine);
+  askedOf.set(of, mine);
   saveChoice(at, async () => {
     try {
       return await send(to);
     } finally {
-      if (askedOf.get(sel) === mine) askedOf.delete(sel);
+      if (askedOf.get(of) === mine) askedOf.delete(of);
     }
-  }, back, () => sel.value === to);
+  }, back, () => standsAt(of) === to);
 }
 
 /**
@@ -3569,7 +3643,7 @@ function ofProvider(what, sel, id, has, send) {
   return inTurn(what, async () => {
     if (to === undefined || has() !== to) {
       if (to !== undefined) typedFor.set(id, to);
-      throw new Error("Not saved: the provider wasn't changed.");
+      throw new Error("Not saved: the provider wasn't changed.", { cause: what === "system" ? "sysProviderOutcome" : "speakOutcome" });
     }
     typedFor.delete(id);
     return send();
@@ -3710,35 +3784,54 @@ function dropEdit(at) {
   if (drop) drop();
 }
 
-// A list changed with the keyboard and not saved yet: its timer, and how to save or drop the change
+// A choice walked to with the keys and not saved yet, by its list or its group of options: its timer, and how to save it (or drop it, see dropEdit)
 const waiting = new Map();
+const saveWaiting = () => { for (const w of [...waiting.values()]) w.fire(); };
+let arrowed = false; // the last key pressed in the group that has the focus was an arrow
 
 /**
- * A list (a select) saved as it is chosen from: `go` saves, `drop` shows
- * what harness has again. Changed with the keyboard it is saved 600 ms
- * after the last change, on Enter, or when it is left: where an arrow key
- * on a closed list changes its value (Windows, Linux), walking down the
- * list must not switch to every option on the way.
+ * A choice saved as it is made in `of`, a list or a group of options: `go`
+ * saves it, `drop` shows what harness has again. Changed with the keyboard
+ * it is saved 600 ms after the last change, on Enter (in a group Space
+ * too), or when it is left: an arrow key in a group, and on a closed list
+ * (Windows, Linux), chooses each option on the way, and one that was only
+ * passed is never saved. `at` is its line: "Saved." there is not said of
+ * the next one. True when the choice waits.
  */
-function listChanged(sel, go, drop) {
-  const had = waiting.get(sel);
+function listChanged(of, at, go, drop) {
+  const had = waiting.get(of);
   if (had) clearTimeout(had.timer);
-  waiting.delete(sel);
-  if (!keyed) return go();
-  const w = { drop: () => { clearTimeout(w.timer); waiting.delete(sel); drop(); } };
+  waiting.delete(of);
+  // (in a group only the arrows pass options: Space, and a press by a screen reader, choose one)
+  if (!keyed || (of.tagName !== "SELECT" && !arrowed)) {
+    go();
+    return false;
+  }
+  if ($(at).classList.contains("ok")) tell(at, "");
+  const w = { drop: () => { clearTimeout(w.timer); waiting.delete(of); drop(); } };
   w.fire = () => {
     clearTimeout(w.timer);
-    if (waiting.get(sel) !== w) return;
-    waiting.delete(sel);
+    if (waiting.get(of) !== w) return;
+    waiting.delete(of);
     go();
   };
   w.timer = setTimeout(w.fire, 600);
-  waiting.set(sel, w);
+  waiting.set(of, w);
+  return true;
 }
-for (const id of ["sysProvider", "speakSel"]) {
-  const fire = () => { const w = waiting.get($(id)); if (w) w.fire(); };
-  $(id).addEventListener("blur", fire);
-  $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") fire(); });
+const themes = document.querySelector('input[name="theme"]').closest(".choices-row");
+for (const of of [$("sysProvider"), $("speakSel"), $("whoChoices"), $("avatarChoices"), themes]) {
+  const group = of.tagName !== "SELECT";
+  const fire = () => { const w = waiting.get(of); if (w) w.fire(); };
+  of.addEventListener("keydown", (e) => {
+    arrowed = group && e.key.startsWith("Arrow");
+    if (e.key === "Enter" || (group && e.key === " ")) fire();
+  });
+  // It is left when the focus goes elsewhere on the page. Not with the window (the browser takes the focus so too as it leaves the page: see goOut),
+  // nor by a press on another option's words, which takes it away until the button is up.
+  of.addEventListener("focusout", (e) => { if (document.hasFocus() && !of.contains(e.relatedTarget) && !(group && of.matches(":active"))) { arrowed = false; fire(); } });
+  // a press on the option the arrows came to changes nothing there: it is chosen now (on another one, that one's change comes first)
+  if (group) of.addEventListener("click", () => { const w = waiting.get(of); if (w && !keyed) setTimeout(w.fire); });
 }
 
 /** Builds a list of choices only when what it lists changed, and never while the focus is in it. True when it is to be filled. */
@@ -3774,7 +3867,7 @@ function showTheme(choice) {
   if ((themeGoing || root.dataset.theme) === choice) return renderTheme();
   const before = themeShown();
   const apply = () => {
-    if (themeGoing === choice) themeGoing = "";
+    themeGoing = "";
     root.dataset.theme = choice;
     renderTheme();
   };
@@ -3783,7 +3876,8 @@ function showTheme(choice) {
   if (still || before === after) apply();
   else if (document.startViewTransition) {
     themeGoing = choice;
-    crossFade(apply);
+    // (another choice may have come before its frame does)
+    crossFade(() => { if (themeGoing === choice) apply(); });
   } else {
     root.classList.add("theme-shift");
     apply();
@@ -3816,11 +3910,15 @@ async function look(send) {
   }
 }
 
-// (while a change is on its way, the choice harness has: a refusal goes back to that)
+// (while a change is on its way or waits for the last arrow, the choice harness has: a refusal goes back to that; and the one asked for last)
 let themeHad = null;
+let themeAsked = null;
+// the theme as set, with none the arrows only pass (they show it, see listChanged)
+const themeSet = () => (waiting.has(themes) ? themeAsked || themeHad : themeChoice());
 
 async function setTheme(choice) {
   if (themeHad === null) themeHad = themeChoice();
+  themeAsked = choice;
   const last = turnAt("themeOutcome");
   // sent before the page starts to change: a cross-fade of the whole page must not hold the save back
   const sent = look(() => inTurn("theme", () => post("settings", { theme: choice })));
@@ -3832,21 +3930,37 @@ async function setTheme(choice) {
     if (themeHad !== null) themeHad = choice;
     if (!last()) return;
     if (S.settings) S.settings.theme = choice;
-    tell("themeOutcome", $("settings").open ? "Saved." : "");
+    // (the arrows have gone on from it: what is shown is another one)
+    if (!waiting.has(themes)) tell("themeOutcome", $("settings").open ? "Saved." : "");
   } catch (e) {
     done();
     if (!last()) return;
-    showTheme(themeHad);
+    if (!waiting.has(themes)) showTheme(themeHad);
     if (S.settings) S.settings.theme = themeHad;
     // said where the press was: in Settings while it is open, else under the chat
     if ($("settings").open) tell("themeOutcome", refusal(e), true);
     else sayOnDesk("themeOutcome", refusal(e, ""));
   }
-  themeHad = null;
+  themeAsked = null;
+  if (!waiting.has(themes)) themeHad = null;
+}
+
+/** The theme chosen in Settings: saved, unless the arrows came back to where they began. Then what harness has is shown. */
+function pickTheme(choice) {
+  if (choice !== (themeAsked || themeHad)) return setTheme(choice);
+  showTheme((!themeAsked && S.settings && S.settings.theme) || choice);
+  if (!themeAsked) themeHad = null;
 }
 
 $("themeBtn").addEventListener("click", () => setTheme(themeShown() === "bright" ? "dark" : "bright"));
-for (const r of document.querySelectorAll('input[name="theme"]')) r.addEventListener("change", () => { if (r.checked) setTheme(r.value); });
+for (const r of themes.querySelectorAll("input")) {
+  r.addEventListener("change", () => {
+    if (!r.checked) return;
+    if (themeHad === null) themeHad = themeChoice();
+    // walked to, it shows at once
+    if (listChanged(themes, "themeOutcome", () => pickTheme(r.value))) showTheme(r.value);
+  });
+}
 lightScheme.addEventListener("change", renderTheme);
 renderTheme();
 bridge({ theme: themeChoice() });
@@ -3941,7 +4055,7 @@ function showTab(tab, focus) {
   }
   // (a field's width is known only once its pane shows: a value cut there gets its tooltip now, a line cut there its "Show all")
   for (const f of $(tab.getAttribute("aria-controls")).querySelectorAll('input[type="text"]')) cutTitle(f);
-  for (const line of $(tab.getAttribute("aria-controls")).querySelectorAll(".setting > .bad:not([hidden]):not(.cut)")) cut(line);
+  cutAgain();
   // a pane opens at its top
   $("settingsBody").scrollTop = 0;
   if (scroller() === $("settings")) $("settings").scrollTop = Math.min($("settings").scrollTop, $("settings").querySelector(".dlg-head").offsetHeight + 24);
@@ -3994,7 +4108,7 @@ function renderWho() {
       r.type = "radio";
       r.name = "who";
       r.value = c.id;
-      r.addEventListener("change", () => { if (r.checked) pickWho(c); });
+      r.addEventListener("change", () => { if (r.checked) listChanged(box, "whoPickOutcome", () => pickWho(c)); });
       const words = el("span");
       const kind = [c.name && c.title ? c.title : "", c.own ? "yours" : "", c.id === w.default ? "default" : ""].filter(Boolean).join(", ");
       words.append(el("span", "name", whoLabel(c)), el("span", "kind", kind.charAt(0).toUpperCase() + kind.slice(1)));
@@ -4002,7 +4116,7 @@ function renderWho() {
       box.append(lab);
     }
   }
-  if (!busy("whoPickOutcome")) for (const r of box.querySelectorAll("input")) r.checked = r.value === w.id;
+  if (!busy("whoPickOutcome") && !waiting.has(box)) for (const r of box.querySelectorAll("input")) r.checked = r.value === w.id;
   const now = (w.choices || []).find((c) => c.id === w.id);
   $("whoText").hidden = !(now && now.text);
   $("whoTextBody").textContent = now ? now.text : "";
@@ -4049,15 +4163,18 @@ for (const id of ["whoName", "whoAddress"]) {
  * personality or portrait was chosen meanwhile.
  */
 function pickWho(c) {
-  const portrait = turns.get("avatarOutcome");
-  whoAsked = c;
-  saveChoice("whoPickOutcome", async () => {
-    await inTurn("who", async () => {
+  saveList($("whoChoices"), "whoPickOutcome", () => S.who.id, async () => {
+    const portrait = turns.get("avatarOutcome");
+    whoAsked = c;
+    const sent = inTurn("who", async () => {
       await post("personality", { personality: c.id });
       S.who.id = c.id;
     });
-    if (whoAsked !== c || turns.get("avatarOutcome") !== portrait) return;
-    if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
+    after(sent, () => {
+      if (whoAsked !== c || turns.get("avatarOutcome") !== portrait || waiting.has($("avatarChoices"))) return;
+      if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
+    });
+    await sent;
   }, renderWho);
 }
 let whoAsked = null; // the personality chosen last
@@ -4098,11 +4215,15 @@ function wordsBtn() {
  * from what harness has (with "Discard" beside "Save words"), harness's
  * sentence when it refused them, and why Settings did not close when that
  * was asked with words not saved. "Saving…" and "Saved." are tell()'s;
- * while the words are on their way there is nothing to discard.
+ * while the words are on their way there is nothing to discard. Refused
+ * words are marked as a refused field is, until they are sent again,
+ * discarded, or what harness has.
  */
 function wordsSaid() {
   const p = $("whoWordsOutcome");
   const changed = wordsChanged();
+  if (changed && wordsRefused) $("whoWords").setAttribute("aria-invalid", "true");
+  else $("whoWords").removeAttribute("aria-invalid");
   const drop = $("whoWordsDrop");
   // gone with the focus on it, the focus goes to the words
   if (!changed && document.activeElement === drop) $("whoWords").focus();
@@ -4644,7 +4765,7 @@ $("sysProvider").addEventListener("change", () => {
   const sel = $("sysProvider");
   const has = () => (S.settings.system || {}).provider || "";
   const back = () => { sel.value = has(); };
-  listChanged(sel, () => {
+  listChanged(sel, "sysProviderOutcome", () => {
     saveList(sel, "sysProviderOutcome", has, (to) => inTurn("system", async () => {
       const sent = withModels(to);
       const waits = await postSystem(sent, "sysProvider");
@@ -4687,7 +4808,7 @@ function renderSettings() {
   renderSystem();
   if (S.settings.avatar_size && S.settings.avatar_size !== avatarSize()) showAvatarSize(S.settings.avatar_size);
   // another window changed it
-  if (S.settings.theme && S.settings.theme !== themeChoice()) showTheme(S.settings.theme);
+  if (S.settings.theme && S.settings.theme !== themeChoice() && !waiting.has(themes)) showTheme(S.settings.theme);
   renderSizeChoice();
   // the portraits and the list of voices stay the elements they are until
   // what they list changes: a state load takes nothing from under the focus
@@ -4709,7 +4830,7 @@ function renderSettings() {
       r.type = "radio";
       r.name = "avatar";
       r.value = name;
-      r.addEventListener("change", () => { if (r.checked) pickAvatar(name); });
+      r.addEventListener("change", () => { if (r.checked) listChanged(box, "avatarOutcome", () => pickAvatar(name)); });
       const words = el("span");
       words.append(el("span", "name", name === "none" ? "None" : name));
       if (shown[i - 1]) words.append(el("span", "kind", shown[i - 1]));
@@ -4718,9 +4839,8 @@ function renderSettings() {
     }
   }
   if (held && held.isConnected && $("settingsBody").contains(held)) scroller().scrollTop += held.getBoundingClientRect().top - was;
-  // one that isn't there is drawn as no portrait
-  const chosen = names.includes(S.settings.avatar) ? S.settings.avatar : "none";
-  if (!busy("avatarOutcome")) for (const r of box.querySelectorAll("input")) r.checked = r.value === chosen;
+  const chosen = avatarDrawn(S.settings.avatar);
+  if (!busy("avatarOutcome") && !waiting.has(box)) for (const r of box.querySelectorAll("input")) r.checked = r.value === chosen;
   const sel = $("speakSel");
   const voices = S.settings.speak_choices || ["off"];
   if (rebuilt(sel, voices)) {
@@ -4853,6 +4973,8 @@ function speakWhere() {
 // compared with that one, not with the one harness had before it
 let avatarAsked = null;
 const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);
+// one that isn't there is drawn as no portrait
+const avatarDrawn = (name) => ((S.settings.avatars || []).includes(name) ? name : "none");
 async function postAvatar(name) {
   const mine = (avatarAsked = { name });
   try {
@@ -4869,7 +4991,7 @@ async function postAvatar(name) {
 function pickAvatar(name) {
   // (a personality brings it too: its card is the chosen one from here on)
   for (const r of $("avatarChoices").querySelectorAll("input")) r.checked = r.value === name;
-  saveChoice("avatarOutcome", () => postAvatar(name), renderSettings);
+  saveList($("avatarChoices"), "avatarOutcome", () => avatarDrawn(avatarNow()), () => postAvatar(name), renderSettings);
 }
 
 $("speakSel").addEventListener("change", () => {
@@ -4887,7 +5009,7 @@ $("speakSel").addEventListener("change", () => {
   speakLoose = true;
   speakWhere();
   speakLoose = false;
-  listChanged(sel, () => saveList(sel, "speakOutcome", () => S.settings.speak, (to) => inTurn("speak", async () => {
+  listChanged(sel, "speakOutcome", () => saveList(sel, "speakOutcome", () => S.settings.speak, (to) => inTurn("speak", async () => {
     await postSpeak(to);
     // a model or a voice refused for the one before is none of this one's
     for (const [id, at] of speakFields) providerTaken(id, at, to);
@@ -5148,7 +5270,13 @@ function closeBubble(back) {
   const b = bubbleOf;
   if (!b) return;
   bubbleOf = null;
-  const bubble = $(b.getAttribute("aria-controls"));
+  unplace($(b.getAttribute("aria-controls")));
+  b.setAttribute("aria-expanded", "false");
+  if (back) b.focus();
+}
+
+/** Out of view, with nothing left of the place it had. */
+function unplace(bubble) {
   bubble.hidden = true;
   bubble.classList.remove("pop", "more");
   bubble.style.marginTop = "";
@@ -5158,8 +5286,6 @@ function closeBubble(back) {
   bubble.removeAttribute("tabindex");
   bubble.removeAttribute("aria-label");
   bubble.onscroll = null;
-  b.setAttribute("aria-expanded", "false");
-  if (back) b.focus();
 }
 
 /**
@@ -5175,6 +5301,15 @@ function closeBubble(back) {
  */
 function openBubble(b, grow) {
   closeBubble();
+  placeBubble(b);
+  $(b.getAttribute("aria-controls")).classList.toggle("pop", grow);
+}
+
+const roomNow = () => [window.innerWidth, window.innerHeight, $("settings").offsetWidth, $("settings").offsetHeight].join();
+let bubbleRoom = ""; // the window's and the dialog's size the open bubble was placed in
+
+function placeBubble(b) {
+  bubbleRoom = roomNow();
   const dlg = scroller();
   // (its "i" is in view: a press or the focus has brought it there; anything else that opens it does so first)
   b.scrollIntoView({ block: "nearest" });
@@ -5218,7 +5353,32 @@ function openBubble(b, grow) {
   box = bubble.getBoundingClientRect();
   const from = b.getBoundingClientRect();
   bubble.style.transformOrigin = Math.round(from.left + from.width / 2 - box.left) + "px " + (above ? "100%" : "0");
-  bubble.classList.toggle("pop", grow);
+}
+
+/**
+ * The window or the dialog has another size: the open bubble is placed in
+ * it as one that opens there would be, at the line it was read to and with
+ * the focus it had. When its "i" is no longer in view it is shut.
+ */
+function bubbleAgain() {
+  const b = bubbleOf;
+  if (!b || !$("settings").contains(b) || bubbleRoom === roomNow()) return;
+  const bubble = $(b.getAttribute("aria-controls"));
+  const read = bubble.contains(document.activeElement);
+  if (outOfView(b)) {
+    closeBubble();
+    if (read) b.focus({ preventScroll: true });
+    return;
+  }
+  const at = bubble.scrollTop;
+  unplace(bubble);
+  placeBubble(b);
+  if (bubble.onscroll) {
+    bubble.scrollTop = at;
+    bubble.onscroll();
+  }
+  // (one that shows whole takes no focus)
+  if (read) (bubble.onscroll ? bubble : b).focus({ preventScroll: true });
 }
 
 /** The bubble of the "i" `b` is `height` high and scrolls in itself: its foot fades while more is below, and the keyboard can reach it. */
@@ -5248,7 +5408,7 @@ function snapBubble(bubble, b, above, top, low) {
   // what the edge at `y` would run through: [the highest top, the lowest foot] of them, or null
   const cutAt = (y, box) => {
     let hit = null;
-    for (const e of pane.querySelectorAll("legend, h3, summary, label, p, li, dt, dd, textarea, button, .lab, .setting")) {
+    for (const e of pane.querySelectorAll("legend, .headed, summary, label, p, li, dt, dd, textarea, button, .lab, .setting")) {
       if (bubble.contains(e) || e.contains(bubble)) continue;
       // a field and the line under it are one thing (its .setting); a group of options is its options
       const group = e.closest(".setting");
@@ -5302,12 +5462,15 @@ $("settingsBody").addEventListener("focusin", (e) => {
 // a bubble whose "i" has been scrolled out of the pane's view is shut: Escape then has nothing unseen to shut first
 for (const s of [$("settings"), $("settingsBody")]) {
   s.addEventListener("scroll", () => {
-    if (!bubbleOf || !$("settings").contains(bubbleOf)) return;
-    const view = scroller().getBoundingClientRect();
-    const at = bubbleOf.getBoundingClientRect();
-    const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
-    if (at.bottom - 9 < top || at.top + 9 > view.bottom) closeBubble();
+    if (bubbleOf && $("settings").contains(bubbleOf) && outOfView(bubbleOf)) closeBubble();
   }, { passive: true });
+}
+/** Whether the "i" `b` of a pane has left the pane's view. */
+function outOfView(b) {
+  const view = scroller().getBoundingClientRect();
+  const at = b.getBoundingClientRect();
+  const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
+  return at.bottom - 9 < top || at.top + 9 > view.bottom;
 }
 
 /**
@@ -5368,6 +5531,7 @@ $("settings").addEventListener("cancel", (e) => {
   if (performance.now() - escapeAt > 250) escapeSettings();
 });
 $("settings").addEventListener("close", () => {
+  saveWaiting();
   closeBubble();
   document.documentElement.classList.remove("modal", "gutter");
 });
@@ -5399,7 +5563,7 @@ function openSettings() {
     $("settings").scrollTop = 0;
     for (const f of $("settings").querySelectorAll('.pane:not([hidden]) input[type="text"]')) cutTitle(f);
     // (refused after it was closed)
-    for (const line of $("settings").querySelectorAll(".pane:not([hidden]) .setting > .bad:not([hidden]):not(.cut)")) cut(line);
+    cutAgain();
   }
   if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
   if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges();

@@ -2081,5 +2081,23 @@ await check('desk-app setup page: the second a warning is to be seen for is one 
   eq(p.go(), 1, 'seen before the bubble came:');
 });
 
+// Where a bubble of the desk names a file for more, the file is there and
+// has the part it is named for.
+await check("the desk's bubbles name files of docs/ that have what they are named for", () => {
+  const page = readFileSync(here('../src/desk/index.html'), 'utf8');
+  const parts = { whoInfo: ['agents.md', '## Persona'], micInfo: ['voice.md', '# Voice'], speakInfo: ['desk.md', '### Speech'] };
+  const named = [];
+  for (const [, id, words] of page.matchAll(/<div class="bubble[^>]* id="(\w+)"([^]*?)<\/div>/g)) {
+    if (/README/.test(words)) throw new Error(id + ' names the README, which has no such part');
+    for (const [, file] of words.matchAll(/docs\/([\w-]+\.md)/g)) {
+      named.push(id);
+      const [want, heading] = parts[id] || [];
+      eq(file, want, id + ':');
+      if (!readFileSync(here('../docs/' + file), 'utf8').split('\n').includes(heading)) throw new Error('docs/' + file + ' has no "' + heading + '"');
+    }
+  }
+  eq(named.join(), Object.keys(parts).join(), 'the bubbles that name one:');
+});
+
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');
 process.exit(failed ? 1 : 0);

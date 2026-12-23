@@ -46,6 +46,10 @@ under `harness-vVERSION`.
   and no date or time is broken over two lines.
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
+- In Settings a personality, a portrait or the theme walked to with the
+  arrow keys is saved once, when you stop: the ones you pass are not.
+- A line cut in Settings has "Show all", and an open "i" fits the window,
+  also after the window has changed its size.
 
 ## 0.5.1 (December 2026)
 

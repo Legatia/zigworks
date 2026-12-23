@@ -656,8 +656,9 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; }
 .dlg h2 { margin: 0; font-size: 19px; letter-spacing: 0.06em; }
 /* a part of a box: a step under the box's own title */
-.dlg h3 { margin: 0 0 6px; min-height: 26px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; }
-.dlg h3:not(:first-of-type) { margin-top: 20px; }
+.dlg h3 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; }
+.dlg .headed { min-height: 26px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+.dlg .headed ~ .headed { margin-top: 20px; }
 .dlg fieldset { position: relative; min-width: 0; border: 1px solid var(--line); padding: 14px; margin: 0; }
 /* every title is as tall as one with an "i": the first frame is at one height on every tab */
 .dlg legend { min-height: 26px; padding: 0 6px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
@@ -888,7 +889,7 @@ label.block { display: block; margin: 2px 0 6px; }
 .dlg details.fold { position: relative; }
 .bubble { --band: var(--panel); --pad: 12px; --side: 14px; position: absolute; z-index: 3; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: var(--pad) var(--side); background: var(--raised); border: 1px solid var(--field-line); box-shadow: 0 0 0 6px var(--band), 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
 .dlg legend + .bubble { margin-top: -8px; }
-.dlg h3 + .bubble { margin-top: 0; }
+.dlg .headed + .bubble { margin-top: 0; }
 .bubble ul { margin: 0; padding-left: 18px; }
 .bubble li + li { margin-top: 6px; }
 /* a command in a bubble is no larger than the words around it */
@@ -1008,7 +1009,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .dlg details.fold > summary:hover { color: var(--cyan); }
   /* an option that is not the chosen one answers with its mark's edge, a card with its own: cyan stays the chosen one's */
   .choice:hover input:not(:checked):not(:disabled), .who-choices label:hover input:not(:checked), .consent:hover input:not(:checked):not(:disabled), .who-choices label:has(input:not(:checked)):hover { border-color: var(--muted); }
-  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
+  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:not([aria-invalid="true"]):hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
 }
 
 /* ---- a contrast theme of the system's: every button keeps an edge, the "i"

@@ -201,7 +201,8 @@ open item; see docs/desk-app.md.
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the
   page they stand there again, not saved. A change harness refused
-  is said at its setting, or under the chat when Settings is closed. A
+  is said at its setting, or under the chat when Settings is closed; a
+  sentence too long for the room there is cut, with "Show all". A
   personality's portrait is a change of its own: refused, that is said
   under Portrait, and the personality stays chosen.
 - **Voice:** reading replies aloud, and whether the microphone is on.
@@ -235,6 +236,13 @@ open item; see docs/desk-app.md.
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
+An option chosen with the arrow keys (the theme, a personality, a
+portrait, or a provider in its list) is saved 0.6 s after the last arrow,
+and at once with Enter, when you leave it or when Settings closes; among
+the buttons Space saves at once too. An option that was only passed is
+never sent, and going back to the one harness has sends nothing. The theme
+shows at once.
+
 Choosing a provider in System brings its models with it, in the same
 change: the ones last used with it on this page, else its usual ones. A
 helpers' or memory's model that isn't set stays so, and one that names its
@@ -245,8 +253,9 @@ remembers that only while it is open. A change that waits for a run to end
 says so under the field you changed: "Saved. It applies when the work
 under way ends." A model typed while a change of the provider is on its way
 is sent after it. If harness refuses that change, the model isn't sent: it
-stays in its field with "Not saved: the provider wasn't changed." The same
-goes for the model and the voice under Voice.
+stays in its field with "Not saved: the provider wasn't changed." With
+Settings closed, the line under the chat says why the provider wasn't. The
+same goes for the model and the voice under Voice.
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".

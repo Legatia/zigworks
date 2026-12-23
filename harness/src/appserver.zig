@@ -3346,9 +3346,10 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute(\"aria-invalid\") === \"true\";");
     try expectHas(js, "dropped = false;\n    filled.delete(input);");
     // a list is compared with the choice asked for last, one thing's posts go
-    // out in the order chosen, and "Saved." is said of the choice that stands
+    // out in the order chosen (when the page is left, at once), and "Saved."
+    // is said of the choice that stands
     try expectHas(js, "if (to === (on ? on.to : has())) return;");
-    try expectHas(js, "const sent = before ? before.then(send) : send();");
+    try expectHas(js, "const sent = before && !going ? after(before, send) : send();");
     try expectHas(js, "if (last() && stands() && waits !== true) tell(at, \"Saved.\");");
     // where replies are sent names every provider harness may be sending to:
     // the one it has, the ones asked for and not answered, the one in the list
@@ -3363,13 +3364,31 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: !!on }))");
+    // an option the arrow keys only pass is never sent: lists and groups wait in one function, and what waits goes out when Settings closes and when the page is left
+    try expectHas(js, "for (const of of [$(\"sysProvider\"), $(\"speakSel\"), $(\"whoChoices\"), $(\"avatarChoices\"), themes]) {");
+    try expectHas(js, "listChanged(box, \"whoPickOutcome\", () => pickWho(c))");
+    try expectHas(js, "listChanged(box, \"avatarOutcome\", () => pickAvatar(name))");
+    try expectHas(js, "if (listChanged(themes, \"themeOutcome\", () => pickTheme(r.value))) showTheme(r.value);");
+    try expectHas(js, "addEventListener(\"pagehide\", goOut);");
     // a provider's field typed behind a choice of the provider that was then
     // refused is not sent: it stays, and says why
     try expectHas(js, "if (to === undefined || has() !== to) {");
-    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\");");
+    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\", { cause: ");
+    // (under the chat the provider's own reason is said, not this one)
+    try expectHas(js, "if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);");
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
+    // a heading's name is its words: its "i" stands beside it, not in it
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Upload a photo</h3> <span class=\"info\">");
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Add an eyes-closed version</h3> <span class=\"info\">");
+    // refused words are marked as a refused field is
+    try expectHas(js, "if (changed && wordsRefused) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
+    try expectHas(js, "else $(\"whoWords\").removeAttribute(\"aria-invalid\");");
+    // a refusal's "Show all", and an open bubble, follow the size of the window, the dialog and its pane
+    try expectHas(js, "if (fits === !more) return;");
+    try expectHas(js, "for (const e of [$(\"settings\"), ...$(\"settings\").querySelectorAll(\".pane\")]) room.observe(e);");
+    try expectHas(js, "if (!b || !$(\"settings\").contains(b) || bubbleRoom === roomNow()) return;");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
