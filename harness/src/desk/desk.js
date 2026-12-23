@@ -158,8 +158,11 @@ async function api(path, opts = {}) {
   return body;
 }
 
+// the page is being left: what it posts from then on must outlive it (see goOut)
+let going = false;
+
 function post(path, data) {
-  return api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+  return api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data), keepalive: going });
 }
 
 // ---- small helpers ----
@@ -297,6 +300,8 @@ function hold(r, shown) {
 /** Whether the row of answers (or of the card's buttons) the button `b` is in was made, moved or changed less than half a second ago. */
 function unsettled(b) {
   const r = b && b.closest(".choices, .actions");
+  // (what has moved since the last drawing too)
+  moved();
   return !!r && tooSoon(r.settledAt || 0);
 }
 
@@ -359,10 +364,12 @@ function sideSet(by) {
  * (`first`: it is tried before the page itself is scrolled, not after);
  * and in the side panel, when it has nothing to scroll by, its content is
  * set off by what is missing (sideOff) until that can be undone unseen.
- * Returns how far the first of them is still off its place (0: nothing
- * moved under the owner).
+ * The rows of answers it moves are held (heldRows).
  */
 function steady(change, otherwise, first) {
+  heldRows(() => stay(change, otherwise, first), S.drawn);
+}
+function stay(change, otherwise, first) {
   const held = performance.now() < glideUntil ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
   const back = (page) => {
     let off = 0;
@@ -395,9 +402,7 @@ function steady(change, otherwise, first) {
   }
   // put back once that moves nothing the owner is on (tried again shortly)
   clearTimeout(sideTimer);
-  // (the rows of answers it moves are held for it, as for any other move)
-  if (sideOff) sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);
-  return off;
+  if (sideOff) sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);
 }
 
 /**
@@ -408,20 +413,24 @@ function steady(change, otherwise, first) {
  * shown: nothing was there to aim at.
  */
 function settled(change, otherwise) {
+  // (the chat's other way, its log keeping its height, comes before a scroll of the page)
+  passing(() => steady(change, otherwise, true));
+}
+
+/** `change`, by which the page itself may move lines on past the eye: those aren't read (judge). */
+function passing(change) {
   const at = (box) => [box.closest("#needs, #log"), seenOf(box), box.getBoundingClientRect().top];
   const were = openItems().map(at);
-  // (the chat's other way, its log keeping its height, comes before a scroll of the page)
-  heldRows(() => steady(change, otherwise, true), S.drawn);
-  // lines the page itself moved on past the eye aren't read
+  change();
   for (const box of openItems()) {
     const [list, m, top] = at(box);
-    if (were.some((w) => w[0] === list && w[1] === m && w[2] - top > 2)) notice(box, true);
+    if (were.some((w) => w[0] === list && w[1] === m && w[2] - top > 2)) box.moved = true;
   }
 }
 
 /** `change`, and every row of answers it made or moved takes no press for half a second. */
 function heldRows(change, shown) {
-  const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
+  moved();
   const was = new Map();
   for (const r of rows()) was.set(r, r.getBoundingClientRect().top);
   change();
@@ -429,6 +438,34 @@ function heldRows(change, shown) {
     if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;
     hold(r, shown);
   }
+  found();
+}
+const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
+
+// Where the page last found each row of answers: on screen (`top`), and in
+// what it is scrolled in (`at`: a scroll of the owner's leaves that as it
+// is). `foundIn`: the sizes it was found in.
+let stood = new Map();
+let foundIn = "";
+function found() {
+  const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
+  stood = new Map([...rows()].map((r) => {
+    const top = r.getBoundingClientRect().top;
+    return [r, { top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
+  }));
+  foundIn = [innerWidth, innerHeight, page.scrollHeight, ...[log, side].flatMap((e) => [e.clientHeight, e.scrollHeight])].join();
+}
+/**
+ * Whatever else moves a row of answers (the window made smaller, a field that
+ * grows, a line in the top bar) holds it as well: it is at another place than
+ * the page last found it, and no scroll of the owner's has brought it there.
+ * (Where a size has changed, what scrolls may have been moved for it.)
+ */
+function moved() {
+  const [was, sizes] = [stood, foundIn];
+  found();
+  const by = sizes === foundIn ? "at" : "top";
+  for (const [r, now] of stood) if (was.has(r) && Math.abs(was.get(r)[by] - now[by]) >= 2) hold(r, S.drawn);
 }
 
 function note(id, text, bad) {
@@ -440,7 +477,7 @@ function note(id, text, bad) {
 /** Runs `change`, by which the sentence `line` over the log's foot comes, goes or changes (see logDrawn). */
 function overLog(change, line) {
   const end = logStood();
-  steady(...logDrawn(change, () => end), true);
+  settled(...logDrawn(change, () => end));
   // (in a low window its box may have room for one: the one that changed is in sight)
   if (!line.hidden) $("logLines").scrollTop = line.offsetTop;
   logFoot();
@@ -786,6 +823,7 @@ function renderHeader() {
   // the conversation by its title, in the chat's heading as in Conversations (a long one is cut short: whole in its tip)
   put($("chatTitle"), title);
   $("chatTitle").title = title;
+  newWords();
   // deep research here: harness's own setting for this conversation
   if (!deepPending) $("deepBtn").setAttribute("aria-checked", String(!!(c && c.deep)));
   // when quiet hours start; while they run the card says when they end
@@ -889,17 +927,27 @@ const WORDED = "Send your words, or clear the field to use the other answers.";
 /**
  * While the field of a box holds text, "Send" is its lit answer and the
  * others are off (aria-disabled): a press on one says why, in the box's
- * line, and answers nothing (see answer). An empty field: all as before.
+ * line, and answers nothing (see answer). The words belong to the item: the
+ * other list's drawing of it has the others off too. Emptied again, all are
+ * as before, the rows held as new ones are.
  */
 function worded(box) {
-  if (!box.querySelector(".answer input") || box.classList.contains("sent")) return;
-  const on = typed(box);
-  box.classList.toggle("worded", on);
-  offs(box);
-  // (the sentence goes with what it was said of)
-  const line = saidOf(box);
-  if (!on && line && line.textContent === WORDED) say(box, "");
+  for (const x of [box, ...twins(box)]) {
+    if (!x.querySelector(".answer input") || x.classList.contains("sent")) continue;
+    const [was, on] = [x.classList.contains("worded"), hasWords(x)];
+    x.classList.toggle("typed", typed(x));
+    x.classList.toggle("worded", on);
+    offs(x);
+    if (on) continue;
+    if (was) hold(x.querySelector(".choices"), S.drawn);
+    // (the sentence goes with what it was said of)
+    const line = saidOf(x);
+    if (line && line.textContent === WORDED) say(x, "");
+  }
 }
+
+/** Whether words were typed for the item of `box`, in it or in its other drawing. */
+const hasWords = (box) => [box, ...twins(box).filter((x) => sameItem(x.it, box.it))].some(typed);
 
 /** The other drawings of the item `box` shows (Needs you and the chat each have one). */
 const twins = (box) => [...document.querySelectorAll('.item[data-item="' + box.dataset.item + '"]:not(.gone)')].filter((x) => x !== box);
@@ -1090,23 +1138,21 @@ function closeBox(box, said) {
  * answered again; and when the item is closed, until it is dismissed.
  */
 async function answer(box, it, key, text, pressed) {
-  // (what is in view now, not when the page last heard of a scroll)
-  itemTexts();
   if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
-  if (box.classList.contains("worded") && key) return say(box, WORDED);
+  if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight: that is brought into view instead
   if (pressed.classList.contains("allows")) {
     const here = inSight(box, pressed);
+    box.far = !here;
     if (!here || !isRead(box)) say(box, isRead(box) ? UNSIGHTED : UNSEEN);
     if (!here) {
       // (the sentence lies over the list's foot: the answer comes above it)
       itemTexts();
       heldRows(() => pressed.scrollIntoView({ block: "nearest" }), true);
       hold(pressed.closest(".choices"), true);
-      // (the text's last line can come into view with it: what is said stays true)
+      // (the text's last line can come into view with it: gate says then what stays true)
       itemTexts();
-      if (isRead(box)) say(box, UNSIGHTED);
     }
     if (!here || !isRead(box)) return;
   }
@@ -1319,12 +1365,13 @@ function itemBox(it, inChat, shut) {
 
 // An answer that allows something is taken only once each of the item's
 // texts (title, body, draft) was in view with its first line and with its
-// last, since the item came with these words. What was, over every drawing,
-// text by text: how far down from its first line, with none left out (`to`,
-// 0 to 1), whether its last line (`end`), and whether "Show all" has been
-// pressed for it (`asked`). Each list counts for itself (`other`: the one
-// `box` isn't in): the first line seen in one and the last in the other is
-// no text read. What was read in one is read in both.
+// last, since the item came with these words. In view is what stood in the
+// part of the window the owner can see, in a frame that was drawn (lookOver). What
+// was, over every drawing, text by text: how far down from its first line,
+// with none left out (`to`, 0 to 1), whether its last line (`end`), and
+// whether "Show all" has been pressed for it (`asked`). Each list counts for
+// itself (`other`: the one `box` isn't in): the first line seen in one and the
+// last in the other is no text read. What was read in one is read in both.
 const read = new Map();
 function seenOf(box, other) {
   const key = JSON.stringify([$("log").contains(box) !== !!other, ...["id", "created", "kind", "title", "body", "draft"].map((k) => box.it[k])]);
@@ -1335,108 +1382,226 @@ const texts = (box) => [...box.children].filter((x) => x.matches(".title, .body"
 const isRead = (box) => [false, true].some((other) => seenOf(box, other).every((m) => m.to && m.end));
 const openItems = () => [...document.querySelectorAll("#needs .item:not(.gone), #log .item:not(.gone)")];
 
+/** The part of the window the owner can see: less than all of it while the page is zoomed into, or a keyboard lies over it. */
+function pane() {
+  const v = globalThis.visualViewport;
+  return v ? { top: v.offsetTop, foot: v.offsetTop + v.height, left: v.offsetLeft, right: v.offsetLeft + v.width } : { top: 0, foot: innerHeight, left: 0, right: innerWidth };
+}
+
 /**
- * Where a box is read: `by`, what scrolls it (null: the page), from `top` to
- * `foot` on screen (the fades at the foot, the lines over the log's and the
- * window's own end taken off). `edge`: how far under `top` its title is held
- * (in a low window the page scrolls too, and `top` may be above it); `pad`:
- * the padding that `top` of desk.css is counted from.
+ * Where a box is read: `by`, what scrolls it (null: the page), which goes
+ * from `at` to `rest` on screen (the fades at the foot, the lines over the
+ * log's and the window's own end taken off); of that `top` to `foot` and
+ * `left` to `right` can be seen (pane). `edge`: how far under `at` its title
+ * is held (in a low window the page scrolls too, and `at` may be above it);
+ * `pad`: the padding that `top` of desk.css is counted from.
  */
 function viewOf(box) {
   const log = $("log").contains(box);
-  if (!log && window.matchMedia("(max-width: 900px)").matches) return { by: null, top: 0, foot: innerHeight, edge: 13, pad: 0 };
-  const by = log ? $("log") : document.querySelector(".side");
-  const r = by.getBoundingClientRect();
-  return { by, top: r.top, foot: Math.min(innerHeight, log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28), edge: (log ? 16 : 13) + Math.max(0, -r.top), pad: log ? 14 : 20 };
+  const by = log ? $("log") : window.matchMedia("(max-width: 900px)").matches ? null : document.querySelector(".side");
+  const v = pane();
+  const r = by ? by.getBoundingClientRect() : { top: 0, left: 0, right: innerWidth };
+  const rest = !by ? innerHeight : Math.min(innerHeight, log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28);
+  return {
+    by, at: r.top, rest,
+    top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),
+    edge: (log ? 16 : 13) + Math.max(0, -r.top), pad: !by ? 0 : log ? 14 : 20,
+  };
 }
 
-/** Between which heights on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
+/** Between which edges on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
 function clearOf(box) {
-  const { by, top, foot } = viewOf(box);
+  const { by, at, top, foot, left, right } = viewOf(box);
   const said = saidOf(box);
   const [title, body] = texts(box).map((d) => d.getBoundingClientRect());
   const covers = !!body && body.top < title.bottom - 2;
-  const from = Math.max(0, by === $("log") ? top + 16 : top);
-  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), covers };
+  const from = Math.max(top, by === $("log") ? at + 16 : at);
+  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), left, right, covers };
 }
 
-/** Notes which lines of the box's texts are in view now (seenOf). `moved`: the page moved them, not the reader; one it left lines out of is begun anew. */
-function notice(box, moved) {
-  if (document.hidden || isRead(box)) return;
-  const { top, under, foot } = clearOf(box);
-  texts(box).forEach((d, i) => {
-    const m = seenOf(box)[i];
+// What is no letter: space, and the characters that show nothing. (Of an
+// item's text harness sends most of those as their codes, which stand there
+// to be read: see spell.)
+const BLANK = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
+
+/** The first and the last letter in the text `d` (blank lines before and after its words are none of it), or nothing where it has none. */
+function ends(d) {
+  if (d.ends) return d.ends;
+  const walk = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+  let first = null;
+  let last = null;
+  while (walk.nextNode()) {
+    const t = walk.currentNode;
+    let at = 0;
+    for (const c of t.data) {
+      if (!BLANK.test(c)) {
+        last = [t, at, at + c.length];
+        first = first || last;
+      }
+      at += c.length;
+    }
+  }
+  return (d.ends = first ? [first, last].map(([t, from, to]) => {
+    const g = document.createRange();
+    g.setStart(t, from);
+    g.setEnd(t, to);
+    return g;
+  }) : []);
+}
+
+/** Where the first and the last line with words of the text `d` begin on screen; one with no words at all is its own line. */
+function linesOf(d) {
+  const r = d.getBoundingClientRect();
+  const line = parseFloat(getComputedStyle(d).lineHeight);
+  const [a, z] = ends(d).map((g) => {
+    const q = g.getBoundingClientRect();
+    return Math.min(Math.max(r.top, (q.top + q.bottom - line) / 2), r.bottom - line);
+  });
+  return a === undefined ? [r.top, r.bottom - line] : [a, z];
+}
+
+/** What is in view of each text of `box` as it stands now: its `first` and its last line with words (`end`), and which part of its height (`from`, `to`; `line`: with nothing over it). */
+function inView(box) {
+  const { top, under, foot, left, right } = clearOf(box);
+  return texts(box).map((d, i) => {
     const r = d.getBoundingClientRect();
     const line = parseFloat(getComputedStyle(d).lineHeight);
-    const from = Math.max(r.top, i ? under : top);
-    // (the line at the height `y` is in view, and nothing lies over it: no dialog, no bubble, no button)
-    const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 && [r.left + 2, (r.left + r.right) / 2, r.right - 2].every((x) => {
+    const [first, end] = linesOf(d);
+    const letters = ends(d).map((g) => g.getBoundingClientRect());
+    const from = Math.max(first, i ? under : top);
+    const [l, e] = [Math.max(r.left, left), Math.min(r.right, right)];
+    // (the line at the height `y` is in view, its letter `q` too, and nothing lies over it: no dialog, no bubble, no button)
+    const shown = (y, q) => y >= from - 1.5 && y + line <= foot + 1.5 && e - l > 4 && (!q || (q.height > 0 && q.left >= left - 1 && q.right <= right + 1)) && [l + 2, (l + e) / 2, e - 2, ...(q ? [(q.left + q.right) / 2] : [])].every((x) => {
       const on = document.elementFromPoint(x, y + line / 2);
       return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
     });
-    if (from > r.top + m.to * r.height + 1.5) {
-      if (moved) m.to = 0;
-    } else if (shown(from)) m.to = Math.max(m.to, (Math.min(r.bottom, foot) - r.top) / r.height);
-    if (shown(r.bottom - line)) m.end = true;
+    return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height };
   });
 }
 
 /** Whether at least half of the answer `b` is in view, with nothing over it. */
 function inSight(box, b) {
-  const { under, foot } = clearOf(box);
+  const { under, foot, left, right } = clearOf(box);
   const r = b.getBoundingClientRect();
   const from = Math.max(under, r.top);
   const till = Math.min(foot, r.bottom);
-  // (one taller than its list can show: half of that)
-  return till - from >= Math.min(r.height, foot - under) / 2 && [0.1, 0.5, 0.9].every((x) => {
-    const on = document.elementFromPoint(r.left + r.width * x, (from + till) / 2);
+  const l = Math.max(left, r.left);
+  const e = Math.min(right, r.right);
+  // (one larger than its list can show: half of that)
+  return till - from >= Math.min(r.height, foot - under) / 2 && e - l >= Math.min(r.width, right - left) / 2 && [0.1, 0.5, 0.9].every((x) => {
+    const on = document.elementFromPoint(l + (e - l) * x, (from + till) / 2);
     return !!on && b.closest(".choices").contains(on);
   });
+}
+
+// Lines are noted as seen (seenOf) once a frame, never in the middle of a
+// drawing: where they stand when everything of it is done, and still stand
+// once it is on screen, twice in a row (a frame that the next one replaces at
+// once is no sight).
+let looking = false;
+// what was in view of each box with the last look, and with the one before it
+let looked = new Map();
+let before = looked;
+const onScreen = new MessageChannel();
+onScreen.port1.onmessage = judge;
+function lookOver() {
+  if (looking || document.hidden) return;
+  looking = true;
+  requestAnimationFrame(() => {
+    looking = false;
+    moved();
+    before = looked;
+    looked = new Map(openItems().map((box) => [box, isRead(box) ? [] : inView(box)]));
+    onScreen.port2.postMessage(0);
+  });
+}
+function judge() {
+  if (document.hidden) return;
+  const boxes = [...looked.keys()].filter((box) => box.isConnected && !box.classList.contains("gone"));
+  const now = boxes.map((box) => (looked.get(box).length ? inView(box) : []));
+  let more = false;
+  boxes.forEach((box, n) => {
+    const seen = seenOf(box);
+    seen.drawn = true;
+    now[n].forEach((v, i) => {
+      const m = seen[i];
+      // (`had`: whether it was with the look before, too; if not, there is another)
+      const was = looked.get(box)[i];
+      const had = (before.get(box) || [])[i] || { from: 1, to: 0 };
+      // (lines the page itself moved on past the eye: what follows is begun anew)
+      if (m.to && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;
+      else {
+        const k = m.to ? "line" : "first";
+        const to = v[k] && was[k] ? Math.min(v.to, was.to) : 0;
+        if (to > m.to + 0.001) {
+          if (had[k] && (!m.to || had.from <= m.to)) m.to = Math.max(m.to, Math.min(to, had.to));
+          if (to > m.to + 0.001) more = true;
+        }
+      }
+      if (v.end && was.end && !m.end) {
+        if (had.end) m.end = true;
+        else more = true;
+      }
+    });
+    box.moved = false;
+  });
+  for (const box of boxes) gate(box);
+  if (more) lookOver();
 }
 
 /**
  * The title of every open item stays at the top of its list while the rest of
  * its box scrolls under it, so its answers are never in view without it; one
  * so long, or a window so low, that no answer had room below it lets go,
- * its last lines first (`--stay`; `--over`: where it ends). While
- * lines of the text are behind it its foot fades (.covers). Until the item
- * is read (seenOf) its answers that allow something are off (.waits, offs),
- * and "Show all" stands beside the title's last line. Then they are held as
- * a new row is.
+ * its last lines first (`--stay`; `--over`: where it ends). What is in view
+ * then is looked for with the next frame.
  */
 let textsTimer = 0;
 function itemTexts() {
   const boxes = openItems();
   for (const box of boxes) {
-    const { top, foot, edge, pad } = viewOf(box);
+    const { at, rest, edge, pad } = viewOf(box);
     const high = box.firstElementChild.offsetHeight;
     const said = saidOf(box);
     // (UNSEEN goes as the text is read: were its room counted, the title would come back over the line just read)
-    const stay = Math.min(edge, foot - top - high - 44 - (said && !["", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
+    const stay = Math.min(edge, rest - at - high - 44 - (said && !["", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
     for (const [k, v] of [["--stay", stay + "px"], ["--over", stay + high + "px"]]) if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v);
-    notice(box);
   }
   for (const box of boxes) {
-    box.classList.toggle("covers", clearOf(box).covers);
-    const waits = !isRead(box) && [...box.querySelectorAll(".allows")].some((b) => b.getClientRects().length > 0);
-    if (waits === box.classList.contains("waits")) continue;
-    const all = box.querySelector(".title-foot > .link");
-    // (the focus doesn't go with it, and stays with what was read)
-    if (!waits && document.activeElement === all) {
-      box.tabIndex = -1;
-      box.focus({ preventScroll: true });
-    }
-    all.hidden = !waits;
-    box.classList.toggle("waits", waits);
-    offs(box);
-    if (waits) continue;
-    hold(box.querySelector(".choices"), S.drawn);
-    // (the sentence goes with what it was said of)
-    if (saidOf(box).textContent === UNSEEN) say(box, "");
+    // (its other drawing, with the words in it, came or went)
+    if (!box.classList.contains("sent") && hasWords(box) !== box.classList.contains("worded")) worded(box);
+    gate(box);
   }
-  // what else may bring a line into view (a dialog that closes, the page shown again) is looked for while one waits
+  lookOver();
+  // what else may bring a line into view (a dialog that closes) is looked for while one waits
   clearTimeout(textsTimer);
   if (boxes.some((box) => box.classList.contains("waits"))) textsTimer = setTimeout(itemTexts, 500);
+}
+
+/**
+ * What the owner has seen of the open item `box`, as it shows: while lines of
+ * the text are behind the title its foot fades (.covers). Until the item
+ * is read (seenOf) its answers that allow something are off (.waits, offs),
+ * and "Show all" stands beside the title's last line, from the first frame
+ * that has shown it unread. Then they are held as a new row is.
+ */
+function gate(box) {
+  box.classList.toggle("covers", clearOf(box).covers);
+  const waits = !isRead(box) && [...box.querySelectorAll(".allows")].some((b) => b.getClientRects().length > 0);
+  const all = box.querySelector(".title-foot > .link");
+  // (the focus doesn't go with it, and stays with what was read)
+  if (!waits && document.activeElement === all) {
+    box.tabIndex = -1;
+    box.focus({ preventScroll: true });
+  }
+  all.hidden = !waits || !seenOf(box).drawn;
+  if (waits === box.classList.contains("waits")) return;
+  box.classList.toggle("waits", waits);
+  offs(box);
+  if (waits) return;
+  hold(box.querySelector(".choices"), S.drawn);
+  // (the sentence goes with what it was said of; that the answer itself was out of view stays true)
+  if (saidOf(box).textContent === UNSEEN) say(box, box.far ? UNSIGHTED : "");
 }
 
 /**
@@ -1465,23 +1630,50 @@ function titleFoot(box) {
     const r = d.getBoundingClientRect();
     const line = parseFloat(getComputedStyle(d).lineHeight);
     const view = viewOf(box);
-    const held = view.top + view.pad + parseFloat(box.style.getPropertyValue("--stay"));
+    const held = view.at + view.pad + parseFloat(box.style.getPropertyValue("--stay"));
+    // (zoomed in, the list's top may be out of view)
+    const top = Math.max(view.at + view.edge, view.top + 4);
+    const [first, end] = linesOf(d);
     const last = m.to && m.asked;
-    const down = !i && last ? r.height - line : Math.floor((m.to * r.height + 1) / line) * line;
+    const down = !i && last ? end - r.top : m.to ? Math.floor((m.to * r.height + 1) / line) * line : first - r.top;
     let by;
     // (the title's own place in the box, where it isn't held: no line of it goes behind the text)
     const own = box.getBoundingClientRect().top + 15;
-    if (!i) by = Math.min(own - held, own + down - view.top - view.edge);
+    if (!i) by = Math.min(own - held, own + down - top);
     else {
-      const from = Math.max(held + box.firstElementChild.offsetHeight, view.top + view.edge) + (i > 1 || down ? 12 : 6);
-      by = last ? Math.min(r.bottom - line - from, box.querySelector(".choices").getBoundingClientRect().bottom + 8 - view.foot) : r.top + down - from;
+      const from = Math.max(held + box.firstElementChild.offsetHeight, top) + (i > 1 || down ? 12 : 6);
+      by = last ? Math.min(end - from, box.querySelector(".choices").getBoundingClientRect().bottom + 8 - view.foot) : r.top + down - from;
     }
     m.asked = true;
-    heldRows(() => (view.by || window).scrollBy({ top: by, behavior: "instant" }), true);
+    heldRows(() => {
+      (view.by || window).scrollBy({ top: by, behavior: "instant" });
+      if (globalThis.visualViewport && visualViewport.scale > 1) panTo(d, last ? end - r.top : down, last ? 1 : 0);
+    }, true);
     logFoot();
   });
   foot.append(all);
   return foot;
+}
+
+/**
+ * Zoomed in, a list that stands at its end can still have its last line out
+ * of view: the part of the window that is seen goes to the line of `d` that
+ * is `down` from its top (and to its first letter, or its last: `at`). Only
+ * scrollIntoView moves that part, so something has to stand there for it.
+ */
+function panTo(d, down, at) {
+  const r = d.getBoundingClientRect();
+  const letter = ends(d)[at];
+  // (the title's foot is held as the title is: a place in it is one on screen)
+  const foot = d.parentNode.querySelector(".title-foot");
+  const from = foot.getBoundingClientRect();
+  const mark = el("span", "pan-mark");
+  mark.style.top = r.top + down - from.top + "px";
+  mark.style.left = (letter ? letter.getBoundingClientRect().left : r.left) - from.left + "px";
+  mark.style.height = getComputedStyle(d).lineHeight;
+  foot.append(mark);
+  mark.scrollIntoView({ block: "nearest", inline: "nearest" });
+  mark.remove();
 }
 
 /** What an item's box is drawn from: the item, and its conversation's title. */
@@ -2049,9 +2241,28 @@ function logFoot() {
   // the keyboard can scroll it, where it scrolls
   if ($("log").scrollHeight > $("log").clientHeight + 1) $("log").tabIndex = 0;
   else if (document.activeElement !== $("log")) $("log").removeAttribute("tabindex");
-  put($("newCount"), unread === 1 ? "New" : unread + " new");
-  put($("newWord"), unread === 1 ? " message" : " messages");
   hide($("newBtn"), unread === 0);
+  newWords();
+}
+
+/**
+ * The button for new messages in the words there is room for beside the
+ * conversation's name: how many new messages, "N new" in a narrow window,
+ * and the number alone where the name would have less than its own words or
+ * 96 px. A screen reader has the whole of it at any width.
+ */
+function newWords() {
+  if (!unread) return;
+  const n = unread > 99 ? "99+" : String(unread);
+  const all = n + (unread === 1 ? " new message" : " new messages");
+  $("newBtn").setAttribute("aria-label", all);
+  const words = document.createRange();
+  words.selectNodeContents($("chatTitle"));
+  const name = Math.min(words.getBoundingClientRect().width, 96);
+  for (const what of matchMedia("(max-width: 480px)").matches ? [n + " new", n] : [all, n + " new", n]) {
+    put($("newCount"), what);
+    if ($("chatTitle").getBoundingClientRect().width > name - 0.5) break;
+  }
 }
 {
   const log = $("log");
@@ -2059,14 +2270,18 @@ function logFoot() {
   $("logLines").addEventListener("scroll", logFoot);
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
-      if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();
+      heldRows(() => passing(() => { if (logAtEnd && logFar() > 0) log.scrollTop = logPlace(); }), S.drawn);
       logFoot();
     }).observe(log);
-    new ResizeObserver(itemTexts).observe(document.querySelector(".side"));
+    new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));
+    const sizes = new ResizeObserver(itemTexts);
+    for (const e of [".side", ".side > :first-child", ".chat", ".cols", ".top"]) sizes.observe(document.querySelector(e));
   }
   // (Needs you scrolls in the side panel, in one column with the page)
   for (const at of [document.querySelector(".side"), window]) at.addEventListener("scroll", itemTexts);
   addEventListener("resize", itemTexts);
+  // (zoomed into the page, or a keyboard over it)
+  for (const on of ["scroll", "resize"]) if (globalThis.visualViewport) visualViewport.addEventListener(on, itemTexts);
   $("newBtn").addEventListener("click", () => {
     log.scrollTo({ top: logPlace(), behavior: keyed || reducedMotion ? "auto" : "smooth" });
     unread = 0;
@@ -2160,7 +2375,7 @@ function renderChat(mine) {
   }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
   // what came in below the place being read
   const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
-  if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest).length;
+  if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest && m.from !== "you").length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
 }
@@ -2519,8 +2734,11 @@ if (globalThis.ResizeObserver) new ResizeObserver(msgPlaceholder).observe($("msg
 const FIELD_MAX = 130;
 function fieldHeight() {
   const f = $("msg");
-  f.style.height = "";
-  if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, FIELD_MAX) + "px";
+  // (in one column what is under it moves with it)
+  heldRows(() => {
+    f.style.height = "";
+    if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, FIELD_MAX) + "px";
+  }, S.drawn);
 }
 $("msg").addEventListener("input", () => {
   fieldHeight();
@@ -3174,7 +3392,7 @@ async function loadState() {
   }
   // asked for before harness had this window's last change of the look: the look stays as set here
   if (d.settings && (lookBusy > 0 || asked < lookSettled)) {
-    d.settings.theme = themeChoice();
+    d.settings.theme = themeSet();
     d.settings.avatar_size = avatarSize();
   }
   keepAnswered(d, asked);
@@ -3320,6 +3538,7 @@ function tell(id, text, bad) {
   clearTimeout(saidTimers.get(id));
   const p = $(id);
   p.classList.remove("whole", "todo", "cut");
+  p.removeAttribute("aria-live"); // (see cut)
   note(id, text, bad);
   p.classList.toggle("ok", !!text && !bad);
   place(p);
@@ -3366,10 +3585,19 @@ function sayOnDesk(at, text, what = "Not saved: ") {
   note("composeNote", deskSaid.text, true);
 }
 
-/** A change harness didn't take: said at its setting, and on the desk when Settings is closed. */
+/**
+ * A change harness didn't take: said at its setting, and on the desk when
+ * Settings is closed. One not sent only because another was refused (see
+ * ofProvider) leaves that one's reason there, for as long as it stands at
+ * its own setting (`e.cause`).
+ */
 function notSaved(at, e, what) {
   tell(at, refusal(e), true);
-  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), what);
+  if ($("settings").open) return;
+  const first = e.cause && $(e.cause);
+  if (!first || first.hidden || !first.classList.contains("bad")) return sayOnDesk(at, refusal(e, ""), what);
+  if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);
+  deskSaid.behind = at;
 }
 
 /**
@@ -3381,21 +3609,22 @@ function settingsBack() {
   clearTimeout(backTimer);
   const only = (text) => text === AWAY || text === AWAY + " Not saved." || text.endsWith(OUT);
   const kept = (id) => document.querySelector('#settings [aria-invalid="true"][aria-describedby~="' + id + '"]');
+  const desk = deskSaid; // (a setting's line that goes takes it away)
   for (const p of document.querySelectorAll("#settings .outcome.bad:not([hidden]):not(.failed)")) {
     if (!p.firstChild || !only(p.firstChild.textContent)) continue;
     if (p.id === "whoWordsOutcome") {
-      wordsRefused = "";
+      wordsRefused = "Not saved.";
       wordsSaid();
     } else if (p.closest("#chgList")) undoClear(p.closest("li"));
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
     else tell(p.id, "");
   }
-  if (deskSaid && only(deskSaid.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
+  if (desk && only(desk.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
     // (the field's own name, where one is still to be saved; that harness
     // was away goes by itself once it was there to read: see awayOver)
-    const field = kept(deskSaid.at);
-    if (field) sayOnDesk(deskSaid.at, field.labels[0].textContent + ", in Settings");
-    else if (!deskSaid.text.endsWith(AWAY)) sayOnDesk(deskSaid.at, "");
+    const at = [desk.at, desk.behind].find((id) => id && kept(id));
+    if (at) sayOnDesk(at, kept(at).labels[0].textContent + ", in Settings");
+    else if (!desk.text.endsWith(AWAY)) sayOnDesk(desk.at, "");
   }
   for (const id of ["connAgain", "chgAgain"]) if ($(id).getClientRects().length) $(id).click();
 }
@@ -3425,18 +3654,53 @@ function place(p) {
 /**
  * A refusal longer than the room under its setting is cut there, with
  * "Show all": the owner's press may move what is under the line; the
- * line's coming never does.
+ * line's coming never does. Called again (`again`) when that room may be
+ * another one: the button is there while something is cut and only then.
+ * Its coming and going is not read out, and a line the owner opened stays
+ * open.
  */
-function cut(p) {
-  if (!p.parentElement.classList.contains("setting") || p.scrollHeight <= p.clientHeight + 1) return;
-  const more = el("button", "link more", "Show all");
+function cut(p, again) {
+  if (!p.parentElement.classList.contains("setting") || p.classList.contains("whole")) return;
+  let more = p.querySelector(".more");
+  p.classList.remove("cut");
+  const fits = p.scrollHeight <= p.clientHeight + 1;
+  if (!fits) p.classList.add("cut");
+  if (fits === !more) return;
+  if (again) p.setAttribute("aria-live", "off");
+  if (fits) {
+    const had = more === document.activeElement;
+    more.remove();
+    // (the keyboard stays at the setting)
+    const field = p.parentElement.querySelector("input:checked, input:not([type=radio]), select, textarea");
+    if (had && keyed && field) field.focus({ preventScroll: true });
+    return;
+  }
+  more = el("button", "link more", "Show all");
   more.type = "button";
   more.addEventListener("click", () => {
-    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
     p.style.minHeight = "";
+    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
+    cut(p, true);
   });
-  p.classList.add("cut");
   p.append(more);
+}
+
+/** The refusals in the pane that shows, cut to the room they have now. */
+function cutAgain() {
+  for (const p of $("settings").querySelectorAll(".pane:not([hidden]) .setting > .bad:not([hidden])")) cut(p, true);
+}
+
+/** Settings, or the pane in it, has another size: the refusals in it have another room, and so has an open bubble. */
+function roomAgain() {
+  if (!$("settings").open) return;
+  cutAgain();
+  bubbleAgain();
+}
+// (a line that keeps its height has it for one width only)
+addEventListener("resize", () => { $("sysNoKey").style.minHeight = ""; roomAgain(); });
+if (globalThis.ResizeObserver) {
+  const room = new ResizeObserver(roomAgain);
+  for (const e of [$("settings"), ...$("settings").querySelectorAll(".pane")]) room.observe(e);
 }
 
 // Saves at one setting may overlap: only the latest one's answer says
@@ -3475,7 +3739,7 @@ const queues = new Map();
 const answeredAt = new Map();
 function inTurn(what, send) {
   const before = queues.get(what);
-  const sent = before ? before.then(send) : send();
+  const sent = before && !going ? after(before, send) : send();
   const over = () => {
     answeredAt.set(what, performance.now());
     if (queues.get(what) === mine) queues.delete(what);
@@ -3484,6 +3748,28 @@ function inTurn(what, send) {
   queues.set(what, mine);
   return sent;
 }
+
+// what goes out once the post before it is answered
+const held = new Set();
+
+/** Sends `send` once `before` is answered (taken; a refused one takes it along). When the page is left first it goes out then. */
+function after(before, send) {
+  return new Promise((done) => {
+    const go = () => { if (held.delete(go)) done(send()); };
+    held.add(go);
+    before.then(go, () => held.delete(go));
+  });
+}
+
+/** The page is left (loaded anew, closed): no answer comes here any more, and no timer ends. Every choice made goes out now, in the order it was made. */
+function goOut() {
+  going = true;
+  for (const go of [...held]) go();
+  saveWaiting();
+}
+addEventListener("pagehide", goOut);
+// (the browser may keep the page whole and show it again)
+addEventListener("pageshow", () => { going = false; });
 
 /**
  * A state (`d`) asked for before harness answered the last change of a
@@ -3531,27 +3817,30 @@ async function saveChoice(at, send, back, stands = () => true) {
   await loadState();
 }
 
+/** The value a list or a group of options stands at. */
+const standsAt = (of) => (of.tagName === "SELECT" ? of.value : (of.querySelector("input:checked") || {}).value);
+
 /**
- * The choice the list `sel` stands at, saved with saveChoice. It is compared
- * with the one asked for last, not with the one harness had before that:
- * chosen and chosen back, both are sent, in that order. `has` is what
- * harness has.
+ * The choice the list or the group of options `of` stands at, saved with
+ * saveChoice. It is compared with the one asked for last, not with the one
+ * harness had before that: chosen and chosen back, both are sent, in that
+ * order. `has` is what harness has.
  */
 const askedOf = new Map();
-function saveList(sel, at, has, send, back) {
-  const to = sel.value;
-  const on = askedOf.get(sel);
-  // walked through the list and back to where it was: nothing to save
+function saveList(of, at, has, send, back) {
+  const to = standsAt(of);
+  const on = askedOf.get(of);
+  // walked through the options and back to where it was: nothing to save
   if (to === (on ? on.to : has())) return;
   const mine = { to };
-  askedOf.set(sel, mine);
+  askedOf.set(of, mine);
   saveChoice(at, async () => {
     try {
       return await send(to);
     } finally {
-      if (askedOf.get(sel) === mine) askedOf.delete(sel);
+      if (askedOf.get(of) === mine) askedOf.delete(of);
     }
-  }, back, () => sel.value === to);
+  }, back, () => standsAt(of) === to);
 }
 
 /**
@@ -3569,7 +3858,7 @@ function ofProvider(what, sel, id, has, send) {
   return inTurn(what, async () => {
     if (to === undefined || has() !== to) {
       if (to !== undefined) typedFor.set(id, to);
-      throw new Error("Not saved: the provider wasn't changed.");
+      throw new Error("Not saved: the provider wasn't changed.", { cause: what === "system" ? "sysProviderOutcome" : "speakOutcome" });
     }
     typedFor.delete(id);
     return send();
@@ -3710,35 +3999,54 @@ function dropEdit(at) {
   if (drop) drop();
 }
 
-// A list changed with the keyboard and not saved yet: its timer, and how to save or drop the change
+// A choice walked to with the keys and not saved yet, by its list or its group of options: its timer, and how to save it (or drop it, see dropEdit)
 const waiting = new Map();
+const saveWaiting = () => { for (const w of [...waiting.values()]) w.fire(); };
+let arrowed = false; // the last key pressed in the group that has the focus was an arrow
 
 /**
- * A list (a select) saved as it is chosen from: `go` saves, `drop` shows
- * what harness has again. Changed with the keyboard it is saved 600 ms
- * after the last change, on Enter, or when it is left: where an arrow key
- * on a closed list changes its value (Windows, Linux), walking down the
- * list must not switch to every option on the way.
+ * A choice saved as it is made in `of`, a list or a group of options: `go`
+ * saves it, `drop` shows what harness has again. Changed with the keyboard
+ * it is saved 600 ms after the last change, on Enter (in a group Space
+ * too), or when it is left: an arrow key in a group, and on a closed list
+ * (Windows, Linux), chooses each option on the way, and one that was only
+ * passed is never saved. `at` is its line: "Saved." there is not said of
+ * the next one. True when the choice waits.
  */
-function listChanged(sel, go, drop) {
-  const had = waiting.get(sel);
+function listChanged(of, at, go, drop) {
+  const had = waiting.get(of);
   if (had) clearTimeout(had.timer);
-  waiting.delete(sel);
-  if (!keyed) return go();
-  const w = { drop: () => { clearTimeout(w.timer); waiting.delete(sel); drop(); } };
+  waiting.delete(of);
+  // (in a group only the arrows pass options: Space, and a press by a screen reader, choose one)
+  if (!keyed || (of.tagName !== "SELECT" && !arrowed)) {
+    go();
+    return false;
+  }
+  if ($(at).classList.contains("ok")) tell(at, "");
+  const w = { drop: () => { clearTimeout(w.timer); waiting.delete(of); drop(); } };
   w.fire = () => {
     clearTimeout(w.timer);
-    if (waiting.get(sel) !== w) return;
-    waiting.delete(sel);
+    if (waiting.get(of) !== w) return;
+    waiting.delete(of);
     go();
   };
   w.timer = setTimeout(w.fire, 600);
-  waiting.set(sel, w);
+  waiting.set(of, w);
+  return true;
 }
-for (const id of ["sysProvider", "speakSel"]) {
-  const fire = () => { const w = waiting.get($(id)); if (w) w.fire(); };
-  $(id).addEventListener("blur", fire);
-  $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") fire(); });
+const themes = document.querySelector('input[name="theme"]').closest(".choices-row");
+for (const of of [$("sysProvider"), $("speakSel"), $("whoChoices"), $("avatarChoices"), themes]) {
+  const group = of.tagName !== "SELECT";
+  const fire = () => { const w = waiting.get(of); if (w) w.fire(); };
+  of.addEventListener("keydown", (e) => {
+    arrowed = group && e.key.startsWith("Arrow");
+    if (e.key === "Enter" || (group && e.key === " ")) fire();
+  });
+  // It is left when the focus goes elsewhere on the page. Not with the window (the browser takes the focus so too as it leaves the page: see goOut),
+  // nor by a press on another option's words, which takes it away until the button is up.
+  of.addEventListener("focusout", (e) => { if (document.hasFocus() && !of.contains(e.relatedTarget) && !(group && of.matches(":active"))) { arrowed = false; fire(); } });
+  // a press on the option the arrows came to changes nothing there: it is chosen now (on another one, that one's change comes first)
+  if (group) of.addEventListener("click", () => { const w = waiting.get(of); if (w && !keyed) setTimeout(w.fire); });
 }
 
 /** Builds a list of choices only when what it lists changed, and never while the focus is in it. True when it is to be filled. */
@@ -3774,7 +4082,7 @@ function showTheme(choice) {
   if ((themeGoing || root.dataset.theme) === choice) return renderTheme();
   const before = themeShown();
   const apply = () => {
-    if (themeGoing === choice) themeGoing = "";
+    themeGoing = "";
     root.dataset.theme = choice;
     renderTheme();
   };
@@ -3783,7 +4091,8 @@ function showTheme(choice) {
   if (still || before === after) apply();
   else if (document.startViewTransition) {
     themeGoing = choice;
-    crossFade(apply);
+    // (another choice may have come before its frame does)
+    crossFade(() => { if (themeGoing === choice) apply(); });
   } else {
     root.classList.add("theme-shift");
     apply();
@@ -3816,11 +4125,15 @@ async function look(send) {
   }
 }
 
-// (while a change is on its way, the choice harness has: a refusal goes back to that)
+// (while a change is on its way or waits for the last arrow, the choice harness has: a refusal goes back to that; and the one asked for last)
 let themeHad = null;
+let themeAsked = null;
+// the theme as set, with none the arrows only pass (they show it, see listChanged)
+const themeSet = () => (waiting.has(themes) ? themeAsked || themeHad : themeChoice());
 
 async function setTheme(choice) {
   if (themeHad === null) themeHad = themeChoice();
+  themeAsked = choice;
   const last = turnAt("themeOutcome");
   // sent before the page starts to change: a cross-fade of the whole page must not hold the save back
   const sent = look(() => inTurn("theme", () => post("settings", { theme: choice })));
@@ -3832,21 +4145,37 @@ async function setTheme(choice) {
     if (themeHad !== null) themeHad = choice;
     if (!last()) return;
     if (S.settings) S.settings.theme = choice;
-    tell("themeOutcome", $("settings").open ? "Saved." : "");
+    // (the arrows have gone on from it: what is shown is another one)
+    if (!waiting.has(themes)) tell("themeOutcome", $("settings").open ? "Saved." : "");
   } catch (e) {
     done();
     if (!last()) return;
-    showTheme(themeHad);
+    if (!waiting.has(themes)) showTheme(themeHad);
     if (S.settings) S.settings.theme = themeHad;
     // said where the press was: in Settings while it is open, else under the chat
     if ($("settings").open) tell("themeOutcome", refusal(e), true);
     else sayOnDesk("themeOutcome", refusal(e, ""));
   }
-  themeHad = null;
+  themeAsked = null;
+  if (!waiting.has(themes)) themeHad = null;
+}
+
+/** The theme chosen in Settings: saved, unless the arrows came back to where they began. Then what harness has is shown. */
+function pickTheme(choice) {
+  if (choice !== (themeAsked || themeHad)) return setTheme(choice);
+  showTheme((!themeAsked && S.settings && S.settings.theme) || choice);
+  if (!themeAsked) themeHad = null;
 }
 
 $("themeBtn").addEventListener("click", () => setTheme(themeShown() === "bright" ? "dark" : "bright"));
-for (const r of document.querySelectorAll('input[name="theme"]')) r.addEventListener("change", () => { if (r.checked) setTheme(r.value); });
+for (const r of themes.querySelectorAll("input")) {
+  r.addEventListener("change", () => {
+    if (!r.checked) return;
+    if (themeHad === null) themeHad = themeChoice();
+    // walked to, it shows at once
+    if (listChanged(themes, "themeOutcome", () => pickTheme(r.value))) showTheme(r.value);
+  });
+}
 lightScheme.addEventListener("change", renderTheme);
 renderTheme();
 bridge({ theme: themeChoice() });
@@ -3941,7 +4270,7 @@ function showTab(tab, focus) {
   }
   // (a field's width is known only once its pane shows: a value cut there gets its tooltip now, a line cut there its "Show all")
   for (const f of $(tab.getAttribute("aria-controls")).querySelectorAll('input[type="text"]')) cutTitle(f);
-  for (const line of $(tab.getAttribute("aria-controls")).querySelectorAll(".setting > .bad:not([hidden]):not(.cut)")) cut(line);
+  cutAgain();
   // a pane opens at its top
   $("settingsBody").scrollTop = 0;
   if (scroller() === $("settings")) $("settings").scrollTop = Math.min($("settings").scrollTop, $("settings").querySelector(".dlg-head").offsetHeight + 24);
@@ -3994,7 +4323,7 @@ function renderWho() {
       r.type = "radio";
       r.name = "who";
       r.value = c.id;
-      r.addEventListener("change", () => { if (r.checked) pickWho(c); });
+      r.addEventListener("change", () => { if (r.checked) listChanged(box, "whoPickOutcome", () => pickWho(c)); });
       const words = el("span");
       const kind = [c.name && c.title ? c.title : "", c.own ? "yours" : "", c.id === w.default ? "default" : ""].filter(Boolean).join(", ");
       words.append(el("span", "name", whoLabel(c)), el("span", "kind", kind.charAt(0).toUpperCase() + kind.slice(1)));
@@ -4002,7 +4331,7 @@ function renderWho() {
       box.append(lab);
     }
   }
-  if (!busy("whoPickOutcome")) for (const r of box.querySelectorAll("input")) r.checked = r.value === w.id;
+  if (!busy("whoPickOutcome") && !waiting.has(box)) for (const r of box.querySelectorAll("input")) r.checked = r.value === w.id;
   const now = (w.choices || []).find((c) => c.id === w.id);
   $("whoText").hidden = !(now && now.text);
   $("whoTextBody").textContent = now ? now.text : "";
@@ -4049,15 +4378,18 @@ for (const id of ["whoName", "whoAddress"]) {
  * personality or portrait was chosen meanwhile.
  */
 function pickWho(c) {
-  const portrait = turns.get("avatarOutcome");
-  whoAsked = c;
-  saveChoice("whoPickOutcome", async () => {
-    await inTurn("who", async () => {
+  saveList($("whoChoices"), "whoPickOutcome", () => S.who.id, async () => {
+    const portrait = turns.get("avatarOutcome");
+    whoAsked = c;
+    const sent = inTurn("who", async () => {
       await post("personality", { personality: c.id });
       S.who.id = c.id;
     });
-    if (whoAsked !== c || turns.get("avatarOutcome") !== portrait) return;
-    if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
+    after(sent, () => {
+      if (whoAsked !== c || turns.get("avatarOutcome") !== portrait || waiting.has($("avatarChoices"))) return;
+      if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
+    });
+    await sent;
   }, renderWho);
 }
 let whoAsked = null; // the personality chosen last
@@ -4098,11 +4430,15 @@ function wordsBtn() {
  * from what harness has (with "Discard" beside "Save words"), harness's
  * sentence when it refused them, and why Settings did not close when that
  * was asked with words not saved. "Saving…" and "Saved." are tell()'s;
- * while the words are on their way there is nothing to discard.
+ * while the words are on their way there is nothing to discard. Refused
+ * words are marked as a refused field is, until they are sent again,
+ * discarded, or what harness has.
  */
 function wordsSaid() {
   const p = $("whoWordsOutcome");
   const changed = wordsChanged();
+  if (changed && wordsRefused) $("whoWords").setAttribute("aria-invalid", "true");
+  else $("whoWords").removeAttribute("aria-invalid");
   const drop = $("whoWordsDrop");
   // gone with the focus on it, the focus goes to the words
   if (!changed && document.activeElement === drop) $("whoWords").focus();
@@ -4644,7 +4980,7 @@ $("sysProvider").addEventListener("change", () => {
   const sel = $("sysProvider");
   const has = () => (S.settings.system || {}).provider || "";
   const back = () => { sel.value = has(); };
-  listChanged(sel, () => {
+  listChanged(sel, "sysProviderOutcome", () => {
     saveList(sel, "sysProviderOutcome", has, (to) => inTurn("system", async () => {
       const sent = withModels(to);
       const waits = await postSystem(sent, "sysProvider");
@@ -4687,7 +5023,7 @@ function renderSettings() {
   renderSystem();
   if (S.settings.avatar_size && S.settings.avatar_size !== avatarSize()) showAvatarSize(S.settings.avatar_size);
   // another window changed it
-  if (S.settings.theme && S.settings.theme !== themeChoice()) showTheme(S.settings.theme);
+  if (S.settings.theme && S.settings.theme !== themeChoice() && !waiting.has(themes)) showTheme(S.settings.theme);
   renderSizeChoice();
   // the portraits and the list of voices stay the elements they are until
   // what they list changes: a state load takes nothing from under the focus
@@ -4709,7 +5045,7 @@ function renderSettings() {
       r.type = "radio";
       r.name = "avatar";
       r.value = name;
-      r.addEventListener("change", () => { if (r.checked) pickAvatar(name); });
+      r.addEventListener("change", () => { if (r.checked) listChanged(box, "avatarOutcome", () => pickAvatar(name)); });
       const words = el("span");
       words.append(el("span", "name", name === "none" ? "None" : name));
       if (shown[i - 1]) words.append(el("span", "kind", shown[i - 1]));
@@ -4718,9 +5054,8 @@ function renderSettings() {
     }
   }
   if (held && held.isConnected && $("settingsBody").contains(held)) scroller().scrollTop += held.getBoundingClientRect().top - was;
-  // one that isn't there is drawn as no portrait
-  const chosen = names.includes(S.settings.avatar) ? S.settings.avatar : "none";
-  if (!busy("avatarOutcome")) for (const r of box.querySelectorAll("input")) r.checked = r.value === chosen;
+  const chosen = avatarDrawn(S.settings.avatar);
+  if (!busy("avatarOutcome") && !waiting.has(box)) for (const r of box.querySelectorAll("input")) r.checked = r.value === chosen;
   const sel = $("speakSel");
   const voices = S.settings.speak_choices || ["off"];
   if (rebuilt(sel, voices)) {
@@ -4853,6 +5188,8 @@ function speakWhere() {
 // compared with that one, not with the one harness had before it
 let avatarAsked = null;
 const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);
+// one that isn't there is drawn as no portrait
+const avatarDrawn = (name) => ((S.settings.avatars || []).includes(name) ? name : "none");
 async function postAvatar(name) {
   const mine = (avatarAsked = { name });
   try {
@@ -4869,7 +5206,7 @@ async function postAvatar(name) {
 function pickAvatar(name) {
   // (a personality brings it too: its card is the chosen one from here on)
   for (const r of $("avatarChoices").querySelectorAll("input")) r.checked = r.value === name;
-  saveChoice("avatarOutcome", () => postAvatar(name), renderSettings);
+  saveList($("avatarChoices"), "avatarOutcome", () => avatarDrawn(avatarNow()), () => postAvatar(name), renderSettings);
 }
 
 $("speakSel").addEventListener("change", () => {
@@ -4887,7 +5224,7 @@ $("speakSel").addEventListener("change", () => {
   speakLoose = true;
   speakWhere();
   speakLoose = false;
-  listChanged(sel, () => saveList(sel, "speakOutcome", () => S.settings.speak, (to) => inTurn("speak", async () => {
+  listChanged(sel, "speakOutcome", () => saveList(sel, "speakOutcome", () => S.settings.speak, (to) => inTurn("speak", async () => {
     await postSpeak(to);
     // a model or a voice refused for the one before is none of this one's
     for (const [id, at] of speakFields) providerTaken(id, at, to);
@@ -5148,7 +5485,13 @@ function closeBubble(back) {
   const b = bubbleOf;
   if (!b) return;
   bubbleOf = null;
-  const bubble = $(b.getAttribute("aria-controls"));
+  unplace($(b.getAttribute("aria-controls")));
+  b.setAttribute("aria-expanded", "false");
+  if (back) b.focus();
+}
+
+/** Out of view, with nothing left of the place it had. */
+function unplace(bubble) {
   bubble.hidden = true;
   bubble.classList.remove("pop", "more");
   bubble.style.marginTop = "";
@@ -5158,8 +5501,6 @@ function closeBubble(back) {
   bubble.removeAttribute("tabindex");
   bubble.removeAttribute("aria-label");
   bubble.onscroll = null;
-  b.setAttribute("aria-expanded", "false");
-  if (back) b.focus();
 }
 
 /**
@@ -5175,6 +5516,15 @@ function closeBubble(back) {
  */
 function openBubble(b, grow) {
   closeBubble();
+  placeBubble(b);
+  $(b.getAttribute("aria-controls")).classList.toggle("pop", grow);
+}
+
+const roomNow = () => [window.innerWidth, window.innerHeight, $("settings").offsetWidth, $("settings").offsetHeight].join();
+let bubbleRoom = ""; // the window's and the dialog's size the open bubble was placed in
+
+function placeBubble(b) {
+  bubbleRoom = roomNow();
   const dlg = scroller();
   // (its "i" is in view: a press or the focus has brought it there; anything else that opens it does so first)
   b.scrollIntoView({ block: "nearest" });
@@ -5218,7 +5568,32 @@ function openBubble(b, grow) {
   box = bubble.getBoundingClientRect();
   const from = b.getBoundingClientRect();
   bubble.style.transformOrigin = Math.round(from.left + from.width / 2 - box.left) + "px " + (above ? "100%" : "0");
-  bubble.classList.toggle("pop", grow);
+}
+
+/**
+ * The window or the dialog has another size: the open bubble is placed in
+ * it as one that opens there would be, at the line it was read to and with
+ * the focus it had. When its "i" is no longer in view it is shut.
+ */
+function bubbleAgain() {
+  const b = bubbleOf;
+  if (!b || !$("settings").contains(b) || bubbleRoom === roomNow()) return;
+  const bubble = $(b.getAttribute("aria-controls"));
+  const read = bubble.contains(document.activeElement);
+  if (outOfView(b)) {
+    closeBubble();
+    if (read) b.focus({ preventScroll: true });
+    return;
+  }
+  const at = bubble.scrollTop;
+  unplace(bubble);
+  placeBubble(b);
+  if (bubble.onscroll) {
+    bubble.scrollTop = at;
+    bubble.onscroll();
+  }
+  // (one that shows whole takes no focus)
+  if (read) (bubble.onscroll ? bubble : b).focus({ preventScroll: true });
 }
 
 /** The bubble of the "i" `b` is `height` high and scrolls in itself: its foot fades while more is below, and the keyboard can reach it. */
@@ -5248,7 +5623,7 @@ function snapBubble(bubble, b, above, top, low) {
   // what the edge at `y` would run through: [the highest top, the lowest foot] of them, or null
   const cutAt = (y, box) => {
     let hit = null;
-    for (const e of pane.querySelectorAll("legend, h3, summary, label, p, li, dt, dd, textarea, button, .lab, .setting")) {
+    for (const e of pane.querySelectorAll("legend, .headed, summary, label, p, li, dt, dd, textarea, button, .lab, .setting")) {
       if (bubble.contains(e) || e.contains(bubble)) continue;
       // a field and the line under it are one thing (its .setting); a group of options is its options
       const group = e.closest(".setting");
@@ -5302,12 +5677,15 @@ $("settingsBody").addEventListener("focusin", (e) => {
 // a bubble whose "i" has been scrolled out of the pane's view is shut: Escape then has nothing unseen to shut first
 for (const s of [$("settings"), $("settingsBody")]) {
   s.addEventListener("scroll", () => {
-    if (!bubbleOf || !$("settings").contains(bubbleOf)) return;
-    const view = scroller().getBoundingClientRect();
-    const at = bubbleOf.getBoundingClientRect();
-    const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
-    if (at.bottom - 9 < top || at.top + 9 > view.bottom) closeBubble();
+    if (bubbleOf && $("settings").contains(bubbleOf) && outOfView(bubbleOf)) closeBubble();
   }, { passive: true });
+}
+/** Whether the "i" `b` of a pane has left the pane's view. */
+function outOfView(b) {
+  const view = scroller().getBoundingClientRect();
+  const at = b.getBoundingClientRect();
+  const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
+  return at.bottom - 9 < top || at.top + 9 > view.bottom;
 }
 
 /**
@@ -5368,6 +5746,7 @@ $("settings").addEventListener("cancel", (e) => {
   if (performance.now() - escapeAt > 250) escapeSettings();
 });
 $("settings").addEventListener("close", () => {
+  saveWaiting();
   closeBubble();
   document.documentElement.classList.remove("modal", "gutter");
 });
@@ -5399,7 +5778,7 @@ function openSettings() {
     $("settings").scrollTop = 0;
     for (const f of $("settings").querySelectorAll('.pane:not([hidden]) input[type="text"]')) cutTitle(f);
     // (refused after it was closed)
-    for (const line of $("settings").querySelectorAll(".pane:not([hidden]) .setting > .bad:not([hidden]):not(.cut)")) cut(line);
+    cutAgain();
   }
   if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
   if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges();
@@ -5428,7 +5807,9 @@ $("workBtn").addEventListener("click", () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) markSeen();
+  if (document.hidden) return;
+  markSeen();
+  itemTexts();
 });
 
 // What is over the two columns (the top bar) is as tall as its words make
@@ -5439,10 +5820,10 @@ document.addEventListener("visibilitychange", () => {
 {
   const cols = document.querySelector(".cols");
   const chat = document.querySelector(".chat");
-  const above = () => {
+  const above = () => heldRows(() => {
     document.documentElement.style.setProperty("--above", cols.offsetTop + "px");
     document.documentElement.style.setProperty("--chat-rest", chat.scrollHeight - document.querySelector(".log-box").offsetHeight + "px");
-  };
+  }, S.drawn);
   above();
   // (a low window has less room round the chat)
   addEventListener("resize", above);

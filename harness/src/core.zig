@@ -49057,8 +49057,8 @@ const Topics = struct {
     }
 
     /// A topic's facts for its card and /overview, from harness's state:
-    /// what waits on the owner there, what comes next for its subject,
-    /// the last lines posted there.
+    /// what waits on the owner's answer there, their tasks, what comes next
+    /// for its subject, the last lines posted there.
     fn facts(c: *Core, a: std.mem.Allocator, name: []const u8, subject: []const u8, title: []const u8, lately: []const conversations.Entry.Late) !card_mod.Facts {
         const now_s = c.now();
         const off = c.cfg.chat.utc_offset;
@@ -49078,11 +49078,12 @@ const Topics = struct {
             const f = deliveries_mod.prune(a, Errands.parcels(c, a), now_s) catch Errands.parcels(c, a);
             for (f.parcels) |p| if (p.done_at == 0) try next.append(a, try deliveries_mod.listLine(a, p));
         }
-        // cases: the owner's tasks wait on them; the rest come next (their
-        // own lock, outside the errands')
+        // cases: the owner's tasks, kept apart from what waits for an
+        // answer; the rest come next (their own lock, outside the errands')
+        var tasks: []const card_mod.Task = &.{};
         if (eql(u8, subject, "errands")) {
             const cl = cases_mod.cardLines(&c.case_book, a);
-            try pending.appendSlice(a, cl.pending);
+            tasks = cl.tasks;
             try next.appendSlice(a, cl.next);
         } else if (eql(u8, subject, "house")) {
             c.errands.mutex.lockUncancelable(c.io);
@@ -49111,7 +49112,7 @@ const Topics = struct {
             var cb: [8]u8 = undefined;
             try late.append(a, try std.fmt.allocPrint(a, "{s} at {s}", .{ std.mem.trimEnd(u8, l.buf[0..l.len], ". "), quiet_mod.clock(&cb, l.at, off) }));
         }
-        return .{ .title = title, .pending = pending.items, .next = next.items, .lately = late.items };
+        return .{ .title = title, .pending = pending.items, .tasks = tasks, .next = next.items, .lately = late.items };
     }
 
     /// The summaries' lines: one per topic with news since the last
@@ -51253,6 +51254,28 @@ test "overview_lists_the_topics_with_links" {
     for ([_][]const u8{ "https://t.me/harness_test_bot/5001", "https://t.me/harness_test_bot/5003", "https://t.me/harness_test_bot/5012" }) |w| try expectHas(ents, w);
     try f.core.handleTextIn("errands", "/overview");
     try f.rec.waitIn("errands", "Use /overview in main: it lists the topics.");
+}
+
+// (the desk draws the same line beside its list of what needs the owner:
+// what stands there as "waiting on you" stands in that list)
+test "an_open_task_is_yours_and_an_open_question_waits_on_you" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    f.core.setBot("harness_test_bot", true);
+    try butlerTopics(&f);
+    try f.core.handleText("/case new Return the router");
+    try f.core.handleText("/case 1 task Post the router; due 2099-01-12");
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "\nErrands: your task in Case 1: Post the router, due 2099-01-12.\n");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"line\":\"your task in Case 1: Post the router, due 2099-01-12.\"");
+    try f.core.handleText("/case 1 task Keep the receipt");
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "\nErrands: your task in Case 1: Post the router, due 2099-01-12 (and 1 more)\n");
+    // a question there: it comes first, and it is what waits
+    _ = try f.core.addItem(.{ .kind = "question", .by = "harness:lists", .conversation = "errands", .title = "Order milk?", .body = "Order milk?", .choices = &.{.{ .key = "yes", .label = "Yes" }} });
+    try f.core.handleText("/overview");
+    try f.rec.waitIn("main", "\nErrands: waiting on you: Order milk? (and 2 more)\n");
 }
 
 // ---- topics: the summaries point into them ----

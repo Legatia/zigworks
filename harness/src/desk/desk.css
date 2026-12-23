@@ -340,8 +340,9 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .chat-head .switch { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-block: -6px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.02em; white-space: nowrap; }
 /* new messages below what is read: beside the switch, never over the log
    (in a low window it lay on the only line a text could be read in). The
-   title gives way to it; the switch stays where it is. Drawn as high as
-   the row, pressed 44 px high. */
+   conversation's name keeps its words, or 96 px of them, and the button
+   says less instead (newWords, desk.js); the switch stays where it is.
+   Drawn as high as the row, pressed 44 px high. */
 #newBtn { flex: none; margin: -6px 0 -6px auto; --fill: var(--panel-2); --edge: var(--cyan); white-space: nowrap; }
 @supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
   #newBtn { clip-path: none; isolation: isolate; }
@@ -349,10 +350,15 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
   #newBtn::after { inset: 6px 0; }
 }
 #newBtn:not([hidden]) + .switch { margin-left: 0; }
-#newWord { white-space: pre; }
 @media (max-width: 480px) {
   #newBtn { min-width: 44px; padding: 0 8px; }
-  #newWord { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* (on the narrowest phones the switch's words stand in two lines at any
+   time: beside them and the button the name still has its 96 px) */
+@media (max-width: 380px) {
+  .chat-head { gap: 8px; }
+  .chat-head .switch { gap: 6px; padding: 0 2px; line-height: 1.2; text-align: left; white-space: normal; }
+  .chat-head .switch > :last-child { width: min-content; }
 }
 /* (the "i" ends on the same edge as the bubbles and Send) */
 .chat-head .info { flex: none; margin: 0 4px 0 -4px; }
@@ -420,6 +426,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .item.gone > .title-foot { display: none; }
 .item.covers > .title-foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: linear-gradient(to bottom, var(--ground), transparent); pointer-events: none; }
 .title-foot > .link { position: absolute; right: 0; bottom: -11px; }
+/* (panTo, desk.js: there for one scroll) */
+.pan-mark { position: absolute; width: 1px; }
 /* (what the focus goes to is scrolled clear of the title and of the fade at the foot) */
 .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 6px) 0 8px; }
 .side .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 12px) 0 20px; }
@@ -528,13 +536,14 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .item .answer { display: flex; gap: 6px; width: 100%; }
 .item .answer input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; background: var(--field); border: 1px solid var(--field-line); font-size: 14px; }
 .item .answer input:read-only { opacity: 0.5; }
-/* While the field holds text "Send" is the lit one and the rest are off
-   (worded, desk.js): by colour alone, so no button changes its width. A
-   press on one that is off is still heard: it says why. */
-.item.worded .answer button { --edge: transparent; background: var(--magenta); color: var(--on-accent); }
+/* While the field holds text "Send" is the lit one (typed) and the rest are
+   off, in the item's other drawing too (worded, desk.js): by colour alone,
+   so no button changes its width. A press on one that is off is still
+   heard: it says why. */
+.item.typed .answer button { --edge: transparent; background: var(--magenta); color: var(--on-accent); }
 .item.worded .choices > button.first { --edge: var(--field-line); background: transparent; color: var(--text); }
-.item.urgent.worded .answer button { background: var(--alert); }
-.item.worded .answer button:focus-visible, .item.worded .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
+.item.urgent.typed .answer button { background: var(--alert); }
+.item.typed .answer button:focus-visible, .item.typed .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* The buttons of a row that has just appeared or moved take no pointer for
    half a second and are dimmed meanwhile: a click already on its way can't
    land on another answer, and the wait shows. (A field being typed in stays
@@ -656,8 +665,9 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; }
 .dlg h2 { margin: 0; font-size: 19px; letter-spacing: 0.06em; }
 /* a part of a box: a step under the box's own title */
-.dlg h3 { margin: 0 0 6px; min-height: 26px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; display: flex; align-items: center; gap: 8px; }
-.dlg h3:not(:first-of-type) { margin-top: 20px; }
+.dlg h3 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; }
+.dlg .headed { min-height: 26px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+.dlg .headed ~ .headed { margin-top: 20px; }
 .dlg fieldset { position: relative; min-width: 0; border: 1px solid var(--line); padding: 14px; margin: 0; }
 /* every title is as tall as one with an "i": the first frame is at one height on every tab */
 .dlg legend { min-height: 26px; padding: 0 6px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
@@ -888,7 +898,7 @@ label.block { display: block; margin: 2px 0 6px; }
 .dlg details.fold { position: relative; }
 .bubble { --band: var(--panel); --pad: 12px; --side: 14px; position: absolute; z-index: 3; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: var(--pad) var(--side); background: var(--raised); border: 1px solid var(--field-line); box-shadow: 0 0 0 6px var(--band), 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
 .dlg legend + .bubble { margin-top: -8px; }
-.dlg h3 + .bubble { margin-top: 0; }
+.dlg .headed + .bubble { margin-top: 0; }
 .bubble ul { margin: 0; padding-left: 18px; }
 .bubble li + li { margin-top: 6px; }
 /* a command in a bubble is no larger than the words around it */
@@ -1000,7 +1010,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .send:not(:disabled):not([aria-disabled="true"]):hover { background: var(--link-hi); }
   .item .choices button:not(.first):not([aria-disabled="true"]):hover, .msg > .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (a filled one: an edge of its own text's colour, which shows on any fill; the brightness is for a web view without color-mix) */
-  .item .choices button.first:not([aria-disabled="true"]):hover, .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  .item .choices button.first:not([aria-disabled="true"]):hover, .item.typed .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   .topics button:not([aria-current="true"]):hover, .apps a:hover { background: var(--hover); }
   details.fold > summary:hover, details.fold > summary:hover h2 { color: var(--text); }
   /* Settings: its tabs, choices, cards, folds, "i" and fields */
@@ -1008,7 +1018,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .dlg details.fold > summary:hover { color: var(--cyan); }
   /* an option that is not the chosen one answers with its mark's edge, a card with its own: cyan stays the chosen one's */
   .choice:hover input:not(:checked):not(:disabled), .who-choices label:hover input:not(:checked), .consent:hover input:not(:checked):not(:disabled), .who-choices label:has(input:not(:checked)):hover { border-color: var(--muted); }
-  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
+  .dlg input[type="text"]:not(:disabled):not([aria-invalid="true"]):hover, .dlg textarea:not([aria-invalid="true"]):hover, .conn-find:hover, .dlg select:not([aria-invalid="true"]):hover { border-color: var(--muted); }
 }
 
 /* ---- a contrast theme of the system's: every button keeps an edge, the "i"
@@ -1020,8 +1030,8 @@ label.block { display: block; margin: 2px 0 6px; }
   button.cut-s::after { content: none; }
   button.cut-s:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   button.cut-s:is(:disabled, [aria-disabled="true"]), .item .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
-  .send:not(:disabled):not([aria-disabled="true"]), .item .choices button.first:not([aria-disabled="true"]), .item.worded .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
-  .send:not([aria-disabled="true"]):focus-visible, .item .choices button.first:not([aria-disabled="true"]):focus-visible, .item.worded .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
+  .send:not(:disabled):not([aria-disabled="true"]), .item .choices button.first:not([aria-disabled="true"]), .item.typed .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .send:not([aria-disabled="true"]):focus-visible, .item .choices button.first:not([aria-disabled="true"]):focus-visible, .item.typed .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
   .switch .track::after { background: ButtonText; }
   .switch[aria-checked="true"] .track { border-color: Highlight; background: Highlight; }
   .switch[aria-checked="true"] .track::after { background: HighlightText; }

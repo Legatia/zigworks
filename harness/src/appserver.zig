@@ -2776,7 +2776,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
-    try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
+    try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
+    try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
+    // (also one something else moved: looked for once a frame, and at the press itself)
+    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  return !!r && tooSoon(r.settledAt || 0);");
+    // (the lines over the log's foot take room from it, and give it back)
+    try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
     try expectHas(js, "    heldRows(change, true);");
     // ("Show less", on a closed item, is the owner's own press: the item is brought into view, the panel isn't set down for it)
@@ -2837,15 +2842,24 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (kept for as long as the item is open, and no longer)
     try expectHas(js, "  for (const key of read.keys()) if (!open.has(JSON.parse(key)[1])) read.delete(key);");
     // (in view: on a page that is shown, under the title, over the foot, with nothing over the line)
-    try expectHas(js, "  if (document.hidden || isRead(box)) return;");
-    try expectHas(js, "const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 &&");
-    try expectHas(js, "if (shown(r.bottom - line)) m.end = true;");
+    try expectHas(js, "  if (looking || document.hidden) return;");
+    try expectHas(js, "const shown = (y, q) => y >= from - 1.5 && y + line <= foot + 1.5 && e - l > 4 && (!q || (q.height > 0 && q.left >= left - 1 && q.right <= right + 1)) &&");
+    // (in the part of the window that is seen, zoomed in too)
+    try expectHas(js, "top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),");
+    // (never in the middle of a drawing: with the frame, and again once it is on screen)
+    try expectHas(js, "onScreen.port1.onmessage = judge;");
+    const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
+    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) ? [] : inView(box)").?);
+    try expectHas(js, "if (had.end) m.end = true;");
     // (lines the page itself moved past are none that were seen)
-    try expectHas(js, "      if (moved) m.to = 0;");
+    try expectHas(js, "m.to = box.moved ? 0 : m.to;");
+    // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)
+    try expectHas(js, "      if (!BLANK.test(c)) {");
+    try expectHas(js, "    const [first, end] = linesOf(d);");
     // both conditions stand before anything is sent, measured at the press itself
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
-    const seen = std.mem.indexOfPos(u8, js, press, "  itemTexts();").?;
-    const allows = std.mem.indexOfPos(u8, js, seen, "  if (pressed.classList.contains(\"allows\")) {").?;
+    const words = std.mem.indexOfPos(u8, js, press, "  if (key && hasWords(box)) return say(box, WORDED);").?;
+    const allows = std.mem.indexOfPos(u8, js, words, "  if (pressed.classList.contains(\"allows\")) {").?;
     const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed);").?;
     const refused = std.mem.indexOfPos(u8, js, here, "    if (!here || !isRead(box)) return;").?;
     try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
@@ -2858,7 +2872,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "(REFUSING.includes(c.key) ? \"\" : \" allows\")");
     try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), \"Send\");");
     // read: held for half a second as a new row is
-    try expectHas(js, "    hold(box.querySelector(\".choices\"), S.drawn);");
+    try expectHas(js, "  hold(box.querySelector(\".choices\"), S.drawn);");
     // an open item's text is there whole: only a closed one's folds
     try expectHas(js, "  if (!shut) return [d];");
     try expectHas(css, ".item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }");
@@ -2871,14 +2885,16 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // takes no room and is no part of the answers; what it moves is held,
     // and the focus goes to the item's box
     try expectHas(js, "  box.append(titleFoot(box));");
-    try expectHas(js, "    all.hidden = !waits;");
+    try expectHas(js, "  all.hidden = !waits || !seenOf(box).drawn;");
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px);");
     try expectHas(css, "z-index: 3; height: 0; margin-top: -6px; }");
     try expectHas(css, ".item > .title::after { content: \"\\2060\"; padding-right: 66px; }");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
-    try expectHas(js[all..all_end], "heldRows(() => (view.by || window).scrollBy(");
+    try expectHas(js[all..all_end], "    heldRows(() => {\n      (view.by || window).scrollBy(");
+    // (zoomed in, the part of the window that is seen goes to the line too)
+    try expectHas(js[all..all_end], "visualViewport.scale > 1) panTo(d, ");
 }
 
 test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_view" {
@@ -2994,7 +3010,9 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
     // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
     try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
-    try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
+    try expectHas(js, "if (key && hasWords(box)) return say(box, WORDED);");
+    // (the words are the item's: its other drawing says the same)
+    try expectHas(js, "const hasWords = (box) => [box, ...twins(box).filter((x) => sameItem(x.it, box.it))].some(typed);");
     // closed elsewhere while it was in use here: the box and its words stay
     try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
     // the pointer on its answers is the hand too, a mouse's or a pen's: the
@@ -3028,7 +3046,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
     try expectHas(js, "if (!S.items.some((x) => sameItem(x, it))) {");
     // the rows that move as the side panel's content goes back to its place are held too
-    try expectHas(js, "sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);");
+    try expectHas(js, "sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);");
     // words stay with their item: the number alone is not enough, it may be
     // another item's by now, and that one gets none of them
     try expectHas(js, "[\"id\", \"created\", \"title\", \"body\", \"draft\", \"text\", \"choices\", \"conversation\"].every(");
@@ -3148,7 +3166,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
     // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, foot - top - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
+    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot
@@ -3168,7 +3186,12 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // the button for new messages stands beside the switch, never over the log: in
     // a low window it hid the only line where a text's end could be read, and the
     // answers that wait for that stayed off
-    try expectHas(html, "<button type=\"button\" id=\"newBtn\" class=\"btn cut-s\" hidden><span><span id=\"newCount\"></span><span id=\"newWord\"></span></span></button>\n");
+    try expectHas(html, "<button type=\"button\" id=\"newBtn\" class=\"btn cut-s\" hidden><span id=\"newCount\"></span></button>\n");
+    // it says less where the conversation's name has no room for its words, or
+    // 96 px of them, and the whole to a screen reader; the owner's own are none
+    try expectHas(js, "const name = Math.min(words.getBoundingClientRect().width, 96);");
+    try expectHas(js, "$(\"newBtn\").setAttribute(\"aria-label\", all);");
+    try expectHas(js, "m.id > newest && m.from !== \"you\"");
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"newBtn\"").? < std.mem.indexOf(u8, html, "id=\"deepBtn\"").?);
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"deepBtn\"").? < std.mem.indexOf(u8, html, "id=\"log\"").?);
     try expectHas(css, "#newBtn { flex: none; margin: -6px 0 -6px auto;");
@@ -3346,9 +3369,10 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute(\"aria-invalid\") === \"true\";");
     try expectHas(js, "dropped = false;\n    filled.delete(input);");
     // a list is compared with the choice asked for last, one thing's posts go
-    // out in the order chosen, and "Saved." is said of the choice that stands
+    // out in the order chosen (when the page is left, at once), and "Saved."
+    // is said of the choice that stands
     try expectHas(js, "if (to === (on ? on.to : has())) return;");
-    try expectHas(js, "const sent = before ? before.then(send) : send();");
+    try expectHas(js, "const sent = before && !going ? after(before, send) : send();");
     try expectHas(js, "if (last() && stands() && waits !== true) tell(at, \"Saved.\");");
     // where replies are sent names every provider harness may be sending to:
     // the one it has, the ones asked for and not answered, the one in the list
@@ -3363,13 +3387,31 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: !!on }))");
+    // an option the arrow keys only pass is never sent: lists and groups wait in one function, and what waits goes out when Settings closes and when the page is left
+    try expectHas(js, "for (const of of [$(\"sysProvider\"), $(\"speakSel\"), $(\"whoChoices\"), $(\"avatarChoices\"), themes]) {");
+    try expectHas(js, "listChanged(box, \"whoPickOutcome\", () => pickWho(c))");
+    try expectHas(js, "listChanged(box, \"avatarOutcome\", () => pickAvatar(name))");
+    try expectHas(js, "if (listChanged(themes, \"themeOutcome\", () => pickTheme(r.value))) showTheme(r.value);");
+    try expectHas(js, "addEventListener(\"pagehide\", goOut);");
     // a provider's field typed behind a choice of the provider that was then
     // refused is not sent: it stays, and says why
     try expectHas(js, "if (to === undefined || has() !== to) {");
-    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\");");
+    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\", { cause: ");
+    // (under the chat the provider's own reason is said, not this one)
+    try expectHas(js, "if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);");
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
+    // a heading's name is its words: its "i" stands beside it, not in it
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Upload a photo</h3> <span class=\"info\">");
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Add an eyes-closed version</h3> <span class=\"info\">");
+    // refused words are marked as a refused field is
+    try expectHas(js, "if (changed && wordsRefused) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
+    try expectHas(js, "else $(\"whoWords\").removeAttribute(\"aria-invalid\");");
+    // a refusal's "Show all", and an open bubble, follow the size of the window, the dialog and its pane
+    try expectHas(js, "if (fits === !more) return;");
+    try expectHas(js, "for (const e of [$(\"settings\"), ...$(\"settings\").querySelectorAll(\".pane\")]) room.observe(e);");
+    try expectHas(js, "if (!b || !$(\"settings\").contains(b) || bubbleRoom === roomNow()) return;");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");

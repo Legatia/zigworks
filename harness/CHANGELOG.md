@@ -13,10 +13,19 @@ under `harness-vVERSION`.
   have been in view: on the desk, in the bar and in the floating window.
   "Show all" leads to them. What was read stays read. "Deny" can always be
   pressed.
+- On the desk a line counts as in view once it stands in the part of the
+  window you see, zoomed in too. Blank lines around a text are no line of
+  it.
+- Answers that move because a note comes or goes over the chat take no
+  press for half a second, as all that move.
+- Words typed for an item turn its other answers off in both of its lists,
+  the chat and Needs you.
 - An answer that isn't in view takes no press: it is brought into view
   first.
 - The button for new messages stands beside "Deep research" and no longer
-  over the chat, where it hid the last line in a low window.
+  over the chat, where it hid the last line in a low window. It says "1 new
+  message", counts what harness wrote and not your own words, and gets
+  shorter where the conversation's name needs the room.
 - In a narrow window the page keeps its main heading for a screen reader
   while a live session runs or harness doesn't answer.
 - An open item's text is there whole on the desk and in the bar. A long
@@ -46,6 +55,13 @@ under `harness-vVERSION`.
   and no date or time is broken over two lines.
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
+- In Settings a personality, a portrait or the theme walked to with the
+  arrow keys is saved once, when you stop: the ones you pass are not.
+- A line cut in Settings has "Show all", and an open "i" fits the window,
+  also after the window has changed its size.
+- An open task of a case is called "your task" under its conversation, in
+  `/overview` and in the summaries: "waiting on you" says only what needs
+  an answer, the same items the desk lists under Needs you.
 
 ## 0.5.1 (December 2026)
 
