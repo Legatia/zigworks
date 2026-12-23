@@ -138,10 +138,13 @@ while the focus is in it, stays until you dismiss it; with only the pointer
 (a mouse's or a pen's) on its answers, until that has left it; and between
 two items you are on in one of these ways, until you are on neither. What
 comes after it is held for half a second, as every new item is. One without
-a title is titled by its kind. No item can be answered while harness isn't
-answering. Words typed while one approval waits in that conversation answer
-it as a message in Telegram would (it is denied, the agent goes on with
-your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
+a title is titled by its kind. A title is the first line of its item's text;
+where harness cut that line (at 200 bytes) the title ends at its last whole
+word with "…" and the text goes on from there, so no word stands twice, here
+and in the floating window, the bar and the Inbox app. No item can be
+answered while harness isn't answering. Words typed while one approval
+waits in that conversation answer it as a message in Telegram would (it is
+denied, the agent goes on with your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
 after a restart its history starts empty and the desk says so. An open
 page keeps up to 200 while you read further up; where older ones are left
@@ -174,8 +177,8 @@ your message (`POST send` with `"control":true`); typed by you, it is.
 window on top of the others with the portrait, the state and the first
 open item; see docs/desk-app.md.
 
-**Needs you** lists every open item, urgent ones first; **Conversations**
-has a dot for news since you last opened one on the desk
+**Needs you** lists every open item, urgent ones first, then the oldest;
+**Conversations** has a dot for news since you last opened one on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
 **Settings** (the sliders) has six tabs:

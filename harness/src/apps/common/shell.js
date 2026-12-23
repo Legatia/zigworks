@@ -631,17 +631,30 @@
     return "i" + it.id + (it.created ? " " + it.created : "");
   }
 
+  // an item's title and the text under it, no word twice, as on the desk: a
+  // body starts with its title's own line. Harness cuts a title at 200 bytes:
+  // where the line goes on, the title ends at its last whole word (at
+  // harness's cut when there is no blank in its last 60 letters) with "…",
+  // and the text goes on from there
+  function titled(title, body) {
+    if (typeof title !== "string" || !title || body.indexOf(title) !== 0) return [title, body];
+    var on = body.slice(title.length);
+    if (!on || on[0] === "\n") return [title, on.replace(/^\n+/, "")];
+    // (a shorter title is whole: the body only begins with the same words)
+    if (new TextEncoder().encode(title).length < 197) return [title, body];
+    var word = (title + on[0]).search(/\s+\S*$/);
+    var at = word < title.length - 60 ? title.length : word;
+    return [title.slice(0, at) + "…", "…" + body.slice(at)];
+  }
+
   function make(it) {
     var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
-    box.append(mark(el("div", "title"), words(it.title) || kind));
-    // (a body that starts with the title's own line says it once, and starts
-    // right under it: no blank line between)
-    var body = typeof it.body === "string" ? it.body : "";
-    if (typeof it.title === "string" && it.title && body.indexOf(it.title + "\n") === 0) body = body.slice(it.title.length + 1).replace(/^\n+/, "");
-    if (body === it.title) body = "";
+    var both = titled(it.title, typeof it.body === "string" ? it.body : "");
+    var body = both[1];
+    box.append(mark(el("div", "title"), words(both[0]) || kind));
     // (a private text that is not the title's own is said by its size too)
     if (it.body && typeof it.body !== "string" && !(it.title && it.title.hmac && it.title.hmac === it.body.hmac)) body = words(it.body);
     var draft = words(it.draft);

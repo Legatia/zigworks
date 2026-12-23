@@ -1158,6 +1158,23 @@ function starter(by) {
   return colon < 0 ? by : "the " + by.slice(0, colon) + " “" + by.slice(colon + 1) + "”";
 }
 
+/**
+ * An item's title and the text under it, no word twice. A body starts with
+ * its title's own line. Harness cuts a title at 200 bytes: where the line
+ * goes on, the title ends at its last whole word (at harness's cut when there
+ * is no blank in its last 60 letters) with "…", and the text goes on from there.
+ */
+function titled(title, body) {
+  if (!title || !body.startsWith(title)) return [title, body];
+  const on = body.slice(title.length);
+  if (!on || on[0] === "\n") return [title, on.replace(/^\n+/, "")];
+  // (a shorter title is whole: the body only begins with the same words)
+  if (new TextEncoder().encode(title).length < 197) return [title, body];
+  const word = (title + on[0]).search(/\s+\S*$/);
+  const at = word < title.length - 60 ? title.length : word;
+  return [title.slice(0, at) + "…", "…" + body.slice(at)];
+}
+
 /** The item's box. `inChat`: the chat's copy, which points to Needs you where that is in the same column. */
 function itemBox(it, inChat) {
   const box = el("div", "item " + (it.urgent ? "urgent" : "open"));
@@ -1166,11 +1183,10 @@ function itemBox(it, inChat) {
   if (it.expires) box.dataset.expires = String(Date.parse(it.expires));
   // (one with no title is titled by its kind, as in the bar and the Inbox)
   const kind = capital(String(it.kind || "item"));
-  box.append(spell(el("div", "title"), it.title || kind));
-  // (a body that starts with the title's own line says it once, as in the Inbox)
-  const body = it.title && (it.body || "").startsWith(it.title + "\n") ? it.body.slice(it.title.length + 1).replace(/^\n+/, "") : it.body;
+  const [title, body] = titled(it.title, it.body || "");
+  box.append(spell(el("div", "title"), title || kind));
   const at = (inChat ? "chat " : "needs ") + it.id;
-  if (body && body !== it.title) box.append(...itemText(body, at));
+  if (body) box.append(...itemText(body, at));
   if (it.draft) box.append(...itemText(it.draft, at + " draft", true));
   if (inChat && box.childNodes.length > 1) box.firstChild.after(titleFoot(box));
   // the conversation by its title, as everywhere

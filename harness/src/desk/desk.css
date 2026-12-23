@@ -425,6 +425,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .send { height: 44px; padding: 0 20px; border: 0; background: var(--cyan); color: var(--on-accent); font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
 /* off: nothing to send, or harness isn't there to take it */
 .send:disabled, .send[aria-disabled="true"] { background: var(--raised); color: var(--muted); opacity: 1; }
+/* (off, its fill is dull: its ring is an unfilled button's, at the edge) */
+.send[aria-disabled="true"]:focus-visible { --focus-edge: var(--cyan); --focus-in: 0px; }
 /* signed out: the field is off too. Its box loses its fill and its edge is dashed (still 3:1); what is in it stays readable */
 .compose.off { background: transparent; border-style: dashed; }
 .compose.off textarea { color: var(--muted); }
@@ -998,7 +1000,7 @@ label.block { display: block; margin: 2px 0 6px; }
   button.cut-s:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   button.cut-s:is(:disabled, [aria-disabled="true"]), .item .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
   .send:not(:disabled):not([aria-disabled="true"]), .item .choices button.first:not([aria-disabled="true"]), .item.worded .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
-  .send:focus-visible, .item .choices button.first:focus-visible, .item.worded .answer button:focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
+  .send:not([aria-disabled="true"]):focus-visible, .item .choices button.first:not([aria-disabled="true"]):focus-visible, .item.worded .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
   .switch .track::after { background: ButtonText; }
   .switch[aria-checked="true"] .track { border-color: Highlight; background: Highlight; }
   .switch[aria-checked="true"] .track::after { background: HighlightText; }
