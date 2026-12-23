@@ -213,7 +213,10 @@ has a dot for news since you last opened one on the desk
   confirms, from half a second after the question ("Press again to
   undo."; Escape lets it go). The row says "Undoing…" until harness has
   answered, also in a list opened again meanwhile, and then what came of
-  it (when it was undone, or why harness did nothing). What was
+  it (when it was undone, or why harness did nothing). The row keeps
+  its height then, so no other row moves; undone, its words have the
+  button's room, and a narrow window breaks the line of number and times
+  between them, never inside a date or a time. What was
   written is not on the page: `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.

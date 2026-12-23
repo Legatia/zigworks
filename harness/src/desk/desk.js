@@ -4295,10 +4295,10 @@ retry("chgAgain", loadChanges, "tabChanges");
 /**
  * What came of the Undo of change `n` is said in its own row, which keeps its
  * height: no row moves, however long the sentence. Undone, the facts line
- * says when, and the button's place stays empty (the change the Undo made is
- * listed when the pane is opened next). Refused, the facts line says "Not
- * undone" and harness's sentence stands where the change's did, cut at the
- * row's height with "Show all".
+ * says when, and the row's words have the button's room too (the change the
+ * Undo made is listed when the pane is opened next). Refused, the facts line
+ * says "Not undone" and harness's sentence stands where the change's did, cut
+ * at the row's height with "Show all".
  */
 function undoSaid(n, said, ok) {
   const at = Date.now() / 1000;
@@ -4320,7 +4320,11 @@ function undoSaid(n, said, ok) {
   put(tag, "");
   tag.hidden = true;
   if (b) b.removeAttribute("aria-disabled");
-  if (!(ok && known)) facts.append(el("span", "came", ok ? " · Undone " + when(at) : " · Not undone"));
+  if (!(ok && known)) {
+    // (a line too narrow for it breaks before it, after the dot: a part is never broken)
+    facts.querySelector(".part").append(el("span", "came", " ·"));
+    facts.append(el("span", "came", " "), el("span", "came part", ok ? "Undone " + when(at) : "Not undone"));
+  }
   note(p.id, said, !ok);
   p.classList.toggle("sr", ok);
   if (!ok) {
@@ -4467,8 +4471,14 @@ function renderChanges() {
     const head = el("div", "conn-head");
     // its number, as harness's sentences name it, its time, and when it was undone: facts in a row over the sentence
     const facts = el("span", "chg-meta", "Change " + c.n + " · ");
-    facts.append(el("span", "at", when(c.at)));
-    if (c.undone_at) facts.append(" · Undone ", el("span", "at", when(c.undone_at)));
+    const made = el("span", "part");
+    made.append(el("span", "at", when(c.at)), c.undone_at ? " ·" : "");
+    facts.append(made);
+    if (c.undone_at) {
+      const undone = el("span", "part", "Undone ");
+      undone.append(el("span", "at", when(c.undone_at)));
+      facts.append(" ", undone);
+    }
     const what = el("span", "chg-what", /[.!?]$/.test(c.said) ? c.said : c.said + ".");
     what.id = "chgWhat" + c.n;
     // what came of its Undo (undoSaid), and what its Undo asks (a tag on the row's corner)

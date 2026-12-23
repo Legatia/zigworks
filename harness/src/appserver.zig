@@ -3105,6 +3105,14 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
     try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
     try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
+    // undone, the row says so and when at every width: its facts line breaks
+    // between its parts, is not cut, and has the room of the button that went
+    const css = deskFile("desk.css").?;
+    try expectHas(css, ".chg-meta .part { white-space: nowrap; }");
+    try expectHas(css, "#chgList li.undone button { position: absolute; visibility: hidden; }");
+    try t.expect(std.mem.indexOf(u8, css, "#chgList li.undone .chg-meta") == null);
+    try expectHas(js, "el(\"span\", \"came part\", ok ? \"Undone \" + when(at) : \"Not undone\")");
+    try expectHas(js, "const undone = el(\"span\", \"part\", \"Undone \");");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
     try expectHas(js, "if (!armed) return ask(true);");
