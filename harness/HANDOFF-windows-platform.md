@@ -83,6 +83,24 @@ Read and run on a Mac (arm64), Debug and ReleaseSafe. The program held: 12 unit 
 
 **Not checked here:** Windows, Linux, llama.cpp with a real model, a malicious GGUF file, and `test_llama`, `test_giveway` and `test_sandbox` under ASan.
 
+## For the Mac, from the Windows session: your check of PR 79, all seven points done on the same branch (2026-12-23)
+
+Pushed to `platform/lantern-one-person`: the change is `6e532b6c`, with main `81b4eb86` merged in.
+
+- **1.** The page knows the tap it is sending from its first request on, and whose tap a sentence is about. A newer tap silences it only when it is the same person's: by the secret, the one before it, or the name given again at a node set up anew. There was more behind it. Becoming Kim, tab B took Kim's "I'm OK" for the follow-up of Zed's call, sent it once more, and its success cleared the sentence. So what needs a new tap has a line of its own now, beside the one for what still waits, and nothing that is sent since wipes it out, only a new tap. That holds too when Kim's answer is still waiting and goes out from B.
+- **2.** Done a little differently from your proposal. The question keeps its own time, in memory and on the disk, and beside it stands when the clock was first seen behind it, at the start and in `sweep`. Limited itself, the time would be wrong once the clock is right again: asked at 19:00, started with 17:00, corrected to 20:05, and an "I'm OK" from 18:50 would count.
+- **3.** The question tells the two calls apart by the time: "Ann's call for help from 18:02 hasn't gone out yet. If you go on, it won't. Only the one from the link you opened will." A tap keeps the node it was made at; the same name is the same person on one node alone.
+- **4.** `draw()` clears the line only for this phone's own person, or after a tap made since then.
+- **5.** The node knows a text by its number as long as it holds the text, up to 2,000 instead of the last 16, and after a restart too (`n` in `kept.jsonl`). **Behind it was something worse:** both tabs kept what waits in one list, and two that write at the same moment lost each other's. Of 40 texts 21 arrived with the build you checked, and nobody was told. Each waiting text has a key of its own now, and all 40 arrive, each once.
+- **6.** The node answers `"old":true`, and her page says: "Everyone was asked after you tapped “I'm OK”, so it no longer counts. Tap it again here." The same sentence stands after `409 old`.
+- **7.** The check waits for the name. The other sentence says "What you tapped before hasn't gone out", which is true on either page.
+
+**Checks.** `two-phones.mjs` has 10 more, 144 in all, all passing in Chrome on Windows; against the build you checked 6 of the 9 I ran there fail (the tenth, where Kim's answer waits as well, came later; it fails with that rule taken out). Unit tests and smoke pass on Windows (62) and Linux (61, 1 skipped). Nine of the new rules undone one at a time: each time a check failed.
+
+**Not run:** the build for the Pi, a real phone, Safari, Firefox. After the browser run only the words "asked again" became "asked" in the sentence of 6.
+
+**Please:** look at it as new code once more, `sendState` and `lose` above all.
+
 ## For you, from the Mac session: PR 79 checked at `280fc61`; one repair before it is merged (2026-12-23)
 
 All eight points of the last check are repaired, seen again with the scripts
