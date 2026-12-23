@@ -2803,11 +2803,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (tooSoon(at)) return;");
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
-    try expectHas(float, "if (fresh() || answering || hold) return;");
+    try expectHas(float, "if (early(e, drawnAt) || answering || hold) return;");
+    try expectHas(float, "if (early(e, drawn)) return;");
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
-    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();");
+    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");
     try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
@@ -2816,7 +2817,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // "Dismiss"; what is drawn after it is new, whatever its number
     try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
     try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
-    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem);");
+    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem) && (!!closed || kept.get(it.id) === read);");
     // an answer names the item it was given to, not its number alone
     try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
@@ -2904,28 +2905,40 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // each have been in view, in every box that clips them and not under a
     // faded foot, before an answer that allows something takes a press
     try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
-    try expectHas(js, "if (!same) unseen = !!row.querySelector(\".allows\");");
+    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));");
     try expectHas(js, "  for (const p of boxes) {");
-    try expectHas(js, "[top, foot] = view(d, part, $(\"need\"));");
-    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1;");
+    try expectHas(js, "[top, foot, left, right] = view(d, part, $(\"need\"));");
+    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;");
+    // a line is judged once per frame, where it is drawn; what stood in view
+    // between two steps of a drawing was seen by nobody
+    const look = std.mem.indexOf(u8, js, "function look() {").?;
+    const reads = std.mem.indexOfPos(u8, js, look, "function reads() {").?;
+    try expectHas(js[look..reads], "requestAnimationFrame(() => {");
+    try t.expectEqual(1, std.mem.count(u8, js, "  reads();"));
+    // of a page zoomed with two fingers the part in view counts, down and across
+    try expectHas(js, "const v = window.visualViewport || {");
+    try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, look);");
+    // a character that isn't drawn is no letter; a text without any is its box
+    try expectHas(js, "const LETTER = /[^\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]/u;");
+    try expectHas(js, "  if (!end) return [d];");
     // nothing is in view while the page isn't shown; shown again, it is asked
-    try expectHas(js, "foot = document.visibilityState === \"visible\" ? innerHeight : -9;");
+    try expectHas(js, "foot = document.visibilityState === \"visible\" ? Math.min(innerHeight, v.offsetTop + v.height) : -9;");
     try expectHas(js, "document.addEventListener(\"visibilitychange\", look);");
     try expectHas(js, "const hid = unseen && b.classList.contains(\"allows\");");
     try expectHas(js, "if (hid) b.title = \"Its text isn't in view\";");
-    // measured again at the press itself, before anything is sent; the last
-    // line seen, the row is held as a new one
+    // the press itself gives nothing on a line not judged yet; the last line
+    // seen, the row is held as a new one
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
     const looked = std.mem.indexOfPos(u8, js, press, "  look();").?;
-    const held = std.mem.indexOfPos(u8, js, looked, "if (fresh() || answering || hold) return;").?;
+    const held = std.mem.indexOfPos(u8, js, looked, "if (early(e, drawnAt) || answering || hold) return;").?;
     const refused = std.mem.indexOfPos(u8, js, held, "if (unseen && pressed.classList.contains(\"allows\")) return tell(UNSEEN);").?;
     // and the answer itself: at least half of it in view, else it is
     // brought there and held
-    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && !inSight(pressed)) {").?;
+    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && (!inSight(pressed) || from.some((b) => b.hid))) {").?;
     try t.expect(hid < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     try expectHas(js[hid..][0..260], "    settle();");
     try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
-    try expectHas(js, "return Math.min(r.bottom, foot) - Math.max(r.top, top) >= r.height / 2;");
+    try expectHas(js, "return high > 0 && wide > 0 && high * wide >= r.height * r.width / 2;");
     try expectHas(js, "  if (missing) return;");
     try expectHas(js, "  unseen = false;");
     // one meaning in both windows: the desk's own list and its sentence
@@ -2940,15 +2953,18 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // item with it
     try expectHas(js, "const sameWords = (a, b) => sameItem(a, b) && wordsOf(a) === wordsOf(b);");
     try expectHas(js, "const wordsOf = (it) => JSON.stringify([it.title, it.body, it.draft, it.choices]);");
-    try expectHas(js, "    seen.clear();");
+    // what was read of an item is its own, and kept only while harness lists
+    // it with these words
+    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });");
+    try expectHas(js, "  for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);");
     // "Show all" stands outside what scrolls, and lies over its foot; a
     // reply that leaves the item no room goes
     try expectHas(js, "  box.append(showAll);");
     try expectHas(css, ".need .link.all { position: relative; margin: -9px 0 -8px; }");
     try expectHas(js, "> 1 && dropSaid()) judge();");
-    // a press that began before the row was on, and the second one of a
-    // double click that began on another item, answer nothing
-    try expectHas(js, "if ((downAt && downAt - drawnAt < 500) || (second && !sameWords(pressedOn, it))) return;");
+    // the second press of a double click that began on another item answers
+    // nothing
+    try expectHas(js, "if (e.detail > 1 && !sameWords(pressedOn, it)) return;");
     // the focus the page moves scrolls nothing under the pointer: one way
     // for all of it, and with the keyboard's ring the row is held
     const focus = std.mem.indexOf(u8, js, "function focusOn(e) {").?;
@@ -2959,6 +2975,46 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try t.expectEqual(1, std.mem.count(u8, js, ".focus("));
 }
 
+test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
+    const js = deskFile("float.js").?;
+    // one way in both: a press each for Enter, Space and the pointer; any
+    // other key begins and ends nothing
+    for ([_][]const u8{
+        "const pressing = new Map();",
+        "const pressOf = (e) => (e.type.startsWith(\"pointer\") ? \"pointer\" : [\"Enter\", \" \"].includes(e.key) ? e.key : \"\");",
+        "  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());",
+        "  setTimeout(() => { if (pressing.get(k) === at) pressing.delete(k); }, 100);",
+        "for (const on of [\"pointerdown\", \"keydown\"]) addEventListener(on, pressBegan, true);",
+        "for (const on of [\"pointerup\", \"pointercancel\", \"keyup\"]) addEventListener(on, pressOver, true);",
+        "addEventListener(\"blur\", () => { for (const k of [\"Enter\", \" \"]) pressing.delete(k); });",
+        "addEventListener(\"contextmenu\", () => pressing.delete(\"pointer\"), true);",
+        "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;",
+    }) |line| {
+        try expectHas(js, line);
+        try expectHas(deskFile("desk.js").?, line);
+    }
+    // the float also knows a click by its own press: a left button that goes
+    // down while another is held is no new press of the pointer, and the
+    // menu key forgets one that is down
+    try expectHas(js, "const early = (e, at) => tooSoon(at) || begins(e).some((b) => b.at - at < 500);");
+    try expectHas(js, "if (!k || e.repeat || e.button || (on === \"mousedown\" && pressing.has(k))) return;");
+    // what was off, or out of view, when the press began isn't given at its end
+    try expectHas(js, "off: !!b && b.hasAttribute(\"aria-disabled\"), hid: !!b && !inSight(b) });");
+    try expectHas(js, "  if (from.some((b) => b.off)) return;");
+    // a key held down presses once, links too
+    try expectHas(js, "  if (!(e.repeat || e.metaKey) || !pressOf(e) || !e.target.closest?.(\"button\")) return;\n  e.preventDefault();\n  e.stopPropagation();\n}, true);");
+    // what stands round the item (how many more, the conversation's title, a
+    // refusal) is written in place: a press under way on its answers stays
+    try expectHas(js, "  if (same && ended() === !!closed) return around(it, rest, where, outcome);\n  let had");
+    // what an answer came to is said of that item, by number, time and
+    // words: another one under its number has no answer yet
+    try expectHas(js, "  return o && sameWords(o.item, it) ? o : null;");
+    try expectHas(js, "  const outcome = closed || outcomeOf(it);");
+    try expectHas(js, "if (!o.gone && !S.items.some((it) => sameWords(it, o.item))) outcomes.delete(id);");
+    // and a press the answers were moved under says why it gave nothing
+    try expectHas(js, "if (k !== \"Enter\" && b.at < movedAt && b.on.isConnected && !(answering || hold || S.out || S.lost)) tell(MOVED);");
+}
+
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {
     const float = deskFile("float.js").?;
     for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
@@ -2967,7 +3023,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // code: marked in the title, the text, the draft, the answers and the
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-    try expectHas(float, "put(el(\"div\", \"title\"), name || kind);");
+    try expectHas(float, "put(el(\"div\", \"title\"), name || kindOf(it));");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
     try expectHas(float, "const b = put(el(\"button\", (i === 0 ? \"first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label);");
     try expectHas(float, "put(line, text);");

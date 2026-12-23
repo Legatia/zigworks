@@ -186,7 +186,13 @@ the line says "Urgent: 1 more". An item answered elsewhere, or expired,
 while the pointer is on its choices or the keyboard in its box keeps its
 box, without them: "Answered elsewhere." or "Expired." stands in their place until the pointer has left
 the box, or until "Dismiss". The next item's choices take no press in
-their first half second. A live session's line names its app and its end,
+their first half second. A press counts by when and where it began: held
+until after that half second, or until its text or its choice has come into
+view, it gives nothing, whatever other key is pressed meanwhile. A key
+held down presses once, a choice or a link. Another item that comes or goes
+behind the one shown takes no press away; where it moves the choices, the
+press gives nothing and the line under them says "The answers moved. Press
+again." A live session's line names its app and its end,
 and opens the desk, where it is stopped. The item's title is shown whole
 (one harness cut goes on in the text under it, as on the desk),
 and without one its kind stands there ("Approval"); its text, and the
@@ -196,10 +202,15 @@ and opens the desk. As on the desk, nothing is allowed on a text that
 wasn't in view: the choices that allow something take no press until the
 first and the last line of the title, the text and the draft have each
 been in view, and half a second longer; they are dimmed, and a press says
-"Its text isn't in view." Such a choice is also itself in view when it is
+"Its text isn't in view." What has to come into view is the letter a text
+begins or ends with, in a frame that was drawn and in the part of the window
+the owner sees (zoomed with two fingers, a part of the page); blanks and
+characters that aren't drawn are no letters. Such a choice is also itself in view when it is
 pressed, at least half of it: else it is brought there first and nothing
-is sent. "Deny", "Drop" and the like are always on. Another draft under
-the same item is read anew. The code of a character that hides or
+is sent. "Deny", "Drop" and the like are always on. What was read of an
+item, and where its texts stand, is kept while others have the box, as
+long as harness lists it; another draft under the same item is read anew.
+The code of a character that hides or
 reorders text (`\u{202E}`) stands in a box of its own, in the choices
 too. The portrait opens the
 desk; written answers and the rest of the items are on the desk ("Answer
