@@ -263,6 +263,11 @@ const sameWords = (a, b) => sameItem(a, b) && wordsOf(a) === wordsOf(b);
 // answers (they were `rowH` tall), until "Dismiss", or, where only the
 // pointer held it (`hover`), until that has left the box.
 const outcomes = new Map();
+/** What the last answer to `it` came to. Another item under its number, or a new draft, has no answer yet. */
+const outcomeOf = (it) => {
+  const o = it && outcomes.get(it.id);
+  return o && sameWords(o.item, it) ? o : null;
+};
 // The item whose last answer got no reply: it may have got there all the same.
 let unsure = null;
 // An answer on its way; then, taken at `at`, the answered item's box stays
@@ -442,7 +447,7 @@ function look() {
 /** The line under the answers says why a press allowed nothing; and what stood there again, once it could. */
 function tell(why) {
   told = why;
-  const line = $("need").querySelector(".choices ~ .said"), o = outcomes.get(shownId);
+  const line = $("need").querySelector(".choices ~ .said"), o = outcomeOf(shownItem);
   // (its room stays: the answers over it don't move)
   line.style.minHeight = line.offsetHeight + "px";
   line.textContent = "";
@@ -491,7 +496,7 @@ function inOrder() {
   return list;
 }
 const left = () => {
-  const o = shownId !== null && outcomes.get(shownId);
+  const o = outcomeOf(shownItem);
   if (o && o.hover && !focusIn() && !under($("need"))) putAway(shownId);
   else if (waits && !handOn()) render();
 };
@@ -510,7 +515,7 @@ function rowRoom(box) {
  */
 function keepBox() {
   if (shownId === null || S.items.some((it) => sameItem(it, shownItem))) return;
-  const o = outcomes.get(shownId);
+  const o = outcomeOf(shownItem);
   const focus = focusIn();
   if ((o && o.gone) || (!focus && !handOn())) return;
   const text = sameItem(unsure, shownItem) ? "It is closed." : Date.now() >= Date.parse(shownItem.expires) ? "Expired." : "Answered elsewhere.";
@@ -541,7 +546,7 @@ function renderNeed() {
   const closed = [...outcomes.values()].find((o) => o.gone);
   const it = closed ? closed.item : list[0];
   const rest = closed ? list.filter((x) => !sameItem(x, it)).length : list.length - 1;
-  const outcome = closed || (it && outcomes.get(it.id));
+  const outcome = closed || outcomeOf(it);
   const conv = it && S.convs.find((c) => c.name === it.conversation);
   const where = it && it.conversation && it.conversation !== "main" ? "in " + (conv ? conv.title : it.conversation) : "";
   const now = it ? JSON.stringify([it, rest, outcome && [outcome.text, outcome.bad, !!closed], where]) : "";
@@ -918,7 +923,7 @@ function take(d, asked) {
   // (what was read of an item goes with it, and with its words)
   for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);
   for (const [id, o] of outcomes) {
-    if (!o.gone && !S.items.some((it) => it.id === id)) outcomes.delete(id);
+    if (!o.gone && !S.items.some((it) => sameWords(it, o.item))) outcomes.delete(id);
     // harness answers again: a line that only said an answer never reached
     // it has nothing left to say, once there was time to read it
     else if (o.unreached && asked > o.at) {

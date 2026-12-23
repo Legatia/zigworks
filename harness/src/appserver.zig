@@ -2978,7 +2978,12 @@ test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
     // what stands round the item (how many more, the conversation's title, a
     // refusal) is written in place: a press under way on its answers stays
     try expectHas(js, "  if (same && ended() === !!closed) return around(it, rest, where, outcome);\n  let had");
-    // and one the answers were moved under says why it gave nothing
+    // what an answer came to is said of that item, by number, time and
+    // words: another one under its number has no answer yet
+    try expectHas(js, "  return o && sameWords(o.item, it) ? o : null;");
+    try expectHas(js, "  const outcome = closed || outcomeOf(it);");
+    try expectHas(js, "if (!o.gone && !S.items.some((it) => sameWords(it, o.item))) outcomes.delete(id);");
+    // and a press the answers were moved under says why it gave nothing
     try expectHas(js, "if (k !== \"Enter\" && b.at < movedAt && b.on.isConnected && !(answering || hold || S.out || S.lost)) tell(MOVED);");
 }
 
