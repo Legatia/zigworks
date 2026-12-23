@@ -200,7 +200,7 @@
     <ul class="next three">
       <li><h3>What it would do</h3><p>Make a Wi-Fi of its own, with no internet behind it. A phone in reach joins, opens a page and gives a name, with no SIM and no app. People text and call each other and ask everyone “Are you OK?”; who needs help comes first in everyone’s list. A message for someone out of reach waits until they are back. While a public line is still up, the robot would share it too.</p></li>
       <li><h3>What is open</h3><p>Real phones, and how far its Wi-Fi carries them. A full day on a battery. Two robots that link up. A certificate of its own for each robot, so that phones open the page for calls without a warning. After the household, an office that needs its talk kept to itself, which asks for stricter rules and an independent test.</p></li>
-      <li><h3>What exists</h3><p>lantern, the program for the network: one file of about half a megabyte that runs on a Raspberry Pi 4 and makes a Wi-Fi of its own there. Texts and calls with sound were tried between browsers on a computer. No real phone has joined it yet.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/lantern">lantern</a>, as source.</p></li>
+      <li><h3>What exists</h3><p>lantern, the program for the network: one file of about half a megabyte that runs on a Raspberry Pi 4 and makes a Wi-Fi of its own there. Texts and calls with sound were tried between browsers on a computer. Its https page uses post-quantum key exchange with browsers that offer it, against recordings made now and decrypted later. No real phone has joined it yet.</p><p class="on"><a href="https://github.com/Legatia/zigworks/tree/main/lantern">lantern</a>, as source.</p></li>
     </ul>
     <p class="fine">It is a Wi-Fi network and no phone mast: phones have to join it. It does not replace emergency services. Why we are looking at it: at the peak of the Iberian blackout of 28 April 2025, more than half of mobile users across large parts of Spain had no service (<a href="https://www.gsma.com/get-involved/gsma-membership/gsma_resources/how-spains-mobile-networks-performed-during-the-iberian-grid-collapse/">Ookla, published by GSMA</a>).</p>
     <details class="earlier">
@@ -264,6 +264,7 @@ harness chat</code></pre><button type="button" class="copy" data-copy="c-cli">Co
 
     <div class="state">
       <h3>State of 0.5.1</h3>
+      <p><a href="https://github.com/Legatia/zigworks/releases/tag/harness-v0.5.1">0.5.1 repairs crash and security faults of 0.5.0</a>: update if you run it.</p>
       <p>Early. 2,641 unit tests and an end-to-end script of 250 checks run on macOS, Linux and Windows, against stand-ins for Telegram, WhatsApp, the model providers, Home Assistant, Smartcar, mail and calendar. It has had about a hundred messages with a real model on Windows, and has not yet run against a real Telegram bot, home, car, shop or mail server.</p>
       <p><a href="https://github.com/Legatia/zigworks/blob/main/harness/docs/overview.md">The overview says what is and isn’t tested</a></p>
     </div>
