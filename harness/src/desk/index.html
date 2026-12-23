@@ -81,6 +81,7 @@
         <div class="chat-head">
           <h2 id="chatTitle" tabindex="-1"></h2>
           <span class="note" id="chatNote" hidden></span>
+          <button type="button" id="newBtn" class="btn cut-s" hidden><span><span id="newCount"></span><span id="newWord"></span></span></button>
           <button type="button" id="deepBtn" class="switch" role="switch" aria-checked="false" aria-label="Deep research" title="Deep research"><span class="track" aria-hidden="true"></span><span>Deep research</span></button>
           <span class="info" id="deepAbout"><button type="button" id="deepInfoBtn" aria-expanded="false" aria-controls="deepInfo" aria-label="About Deep research">i</button></span>
           <div class="bubble" id="deepInfo" role="note" hidden><p>Lets the agent offer a deep research run in this conversation; it asks you before each one.</p></div>
@@ -88,7 +89,6 @@
         <div class="log-box">
           <ol class="log" id="log" aria-label="Messages"></ol>
           <div class="log-foot">
-            <button type="button" id="newBtn" class="btn cut-s" hidden></button>
             <div class="log-lines" id="logLines" role="group" aria-label="Status" hidden>
               <p class="compose-note" id="recNote" role="status" hidden></p>
               <p class="compose-note" id="composeNote" role="status" hidden></p>

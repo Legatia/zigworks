@@ -15,6 +15,8 @@ under `harness-vVERSION`.
   pressed.
 - An answer that isn't in view takes no press: it is brought into view
   first.
+- The button for new messages stands beside "Deep research" and no longer
+  over the chat, where it hid the last line in a low window.
 - An open item's text is there whole on the desk and in the bar. A long
   first line is no longer shown twice: the title ends with "…" and the text
   goes on from there.

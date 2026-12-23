@@ -2034,7 +2034,7 @@ const logStood = () => ($("log").scrollTop === logAt ? logAtEnd : logNear());
 // the height the log shows its messages in: the lines over its foot take theirs from it
 const logRoom = () => $("log").clientHeight - (parseFloat($("log").style.paddingBottom) || 0);
 
-/** The log's foot: it fades while more is below, and the button for new messages is there while there are any. */
+/** The log's foot: it fades while more is below; the button for new messages, in the head's row, is there while there are any. */
 function logFoot() {
   itemTexts();
   logAtEnd = logNear();
@@ -2049,7 +2049,8 @@ function logFoot() {
   // the keyboard can scroll it, where it scrolls
   if ($("log").scrollHeight > $("log").clientHeight + 1) $("log").tabIndex = 0;
   else if (document.activeElement !== $("log")) $("log").removeAttribute("tabindex");
-  put($("newBtn"), unread === 1 ? "New message" : unread + " new messages");
+  put($("newCount"), unread === 1 ? "New" : unread + " new");
+  put($("newWord"), unread === 1 ? " message" : " messages");
   hide($("newBtn"), unread === 0);
 }
 {

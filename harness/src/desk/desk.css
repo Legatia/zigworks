@@ -338,6 +338,22 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    "i". The switch's words end where the bubbles and Send do. (Cut corners are
    the command buttons'; a switch's track and its knob are square marks.) */
 .chat-head .switch { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-block: -6px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.02em; white-space: nowrap; }
+/* new messages below what is read: beside the switch, never over the log
+   (in a low window it lay on the only line a text could be read in). The
+   title gives way to it; the switch stays where it is. Drawn as high as
+   the row, pressed 44 px high. */
+#newBtn { flex: none; margin: -6px 0 -6px auto; --fill: var(--panel-2); --edge: var(--cyan); white-space: nowrap; }
+@supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
+  #newBtn { clip-path: none; isolation: isolate; }
+  #newBtn::before { content: ""; position: absolute; inset: 6px 0; z-index: -1; background: var(--fill); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
+  #newBtn::after { inset: 6px 0; }
+}
+#newBtn:not([hidden]) + .switch { margin-left: 0; }
+#newWord { white-space: pre; }
+@media (max-width: 480px) {
+  #newBtn { min-width: 44px; padding: 0 8px; }
+  #newWord { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 /* (the "i" ends on the same edge as the bubbles and Send) */
 .chat-head .info { flex: none; margin: 0 4px 0 -4px; }
 /* the bubble of that "i": over the log, under the head's row */
@@ -348,10 +364,10 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .switch[aria-checked="true"] { color: var(--text); }
 .switch[aria-checked="true"] .track { border-color: var(--cyan); }
 .switch[aria-checked="true"] .track::after { transform: translateX(14px); background: var(--cyan); }
-/* the log's box: the log, and what lies over its foot (a new message's
-   button, a sentence about the message field), so neither takes a line of
-   its own and nothing moves when they come and go. At its least (--log-least)
-   three lines of the talk stay clear of them. */
+/* the log's box: the log, and what lies over its foot (the sentences about
+   the message field), so they take no line of their own and nothing moves
+   when they come and go. At its least (--log-least) three lines of the talk
+   stay clear of them. */
 :root { --log-least: 143px; --chat-least: calc(var(--chat-rest, 168px) + var(--log-least)); }
 .log-box { position: relative; flex: 0 1 auto; min-height: var(--log-least); display: flex; flex-direction: column; max-width: 900px; width: 100%; margin: 0 auto; }
 .log { list-style: none; margin: 0 -6px 0 0; padding: 0 10px 0 0; width: calc(100% + 6px); max-height: 26vh; min-height: var(--log-least); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
@@ -359,9 +375,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    the edge: the messages still end where Send does) */
 /* more below: the foot fades as the top does */
 .log.below { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); }
-.log-foot { position: absolute; left: 0; right: 4px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; pointer-events: none; }
+.log-foot { position: absolute; left: 0; right: 4px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 .log-foot > * { flex: none; pointer-events: auto; }
-#newBtn { height: 44px; background: var(--panel-2); --edge: var(--cyan); }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
 .msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .msg .text { padding: 8px 12px; font-size: 16px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -443,7 +458,6 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    talk free over it, and scrolls inside itself where that is less than it
    needs: its foot fades then. */
 .log-lines { position: relative; align-self: stretch; min-height: 34px; max-height: calc(100% - 100px); overflow-y: auto; background: var(--panel-2); border: 1px solid var(--line-hi); }
-#newBtn:not([hidden]) + .log-lines { max-height: max(34px, calc(100% - 150px)); }
 /* (where the window has the room, both sentences are in sight however short the talk is) */
 @media (min-width: 641px) and (min-height: 701px) {
   .log-lines { max-height: max(min(79px, calc(100% - 64px)), calc(100% - 100px)); }
@@ -976,7 +990,8 @@ label.block { display: block; margin: 2px 0 6px; }
   .icon:hover { background: var(--raised); color: var(--text); }
   .stage-btn:hover { background: rgba(9, 9, 18, 0.85); color: #E8E9F3; }
   .btn:not(:disabled):not([aria-disabled="true"]):hover { --edge: var(--muted); }
-  .empty-stage .btn:not(:disabled):not([aria-disabled="true"]):hover, #newBtn:hover { background: var(--hover); --edge: var(--cyan); }
+  .empty-stage .btn:not(:disabled):not([aria-disabled="true"]):hover { background: var(--hover); --edge: var(--cyan); }
+  #newBtn:hover { --fill: var(--hover); --edge: var(--cyan); }
   .chat-head .switch:hover { color: var(--text); }
   .compose:not(:focus-within):hover, .item .answer input:hover { border-color: var(--muted); }
   .send:not(:disabled):not([aria-disabled="true"]):hover { background: var(--link-hi); }
