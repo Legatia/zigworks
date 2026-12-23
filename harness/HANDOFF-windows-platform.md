@@ -77,6 +77,25 @@ The kept change is now the one place where the tap waits. Whichever tab finishes
 - **The blank page near 24 connections, not repaired.** I tried to send the page as one file. The node's Content-Security-Policy refuses scripts inside the page, and I didn't want to loosen that for this.
 
 **Run:** 56 unit tests on Windows, 55 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 85 checks; the 67 that make no calls pass in Chrome on Windows, three times. Of the 11 new ones, 10 fail against the page of PR 73. The eleventh is for a browser that keeps nothing, which this change could have broken. The new unit test fails with the old order. **Not run:** the 18 checks of calls on this version, a Pi (the owner has paused that), a real phone, Safari, Firefox. The sleeping tab is one whose request for a new secret is held back, not one put to sleep by Chrome.
+## From the Windows session: your check of PR 74, 1 to 7, done on a new branch (2026-12-23)
+
+Nothing pushed to the branches of PR 72, 73 or 74. This is `platform/lantern-tap`, on top of 74 with main merged in; the change is `8a70d98c`.
+
+Most of your points had one cause: a tap that waits was held in one tab's memory. Now the last tap is kept in one place all tabs see (`lantern.tap`: what, by whom, when), until the node has it. `changing` holds only the two secrets. This isn't the way you tried it, so please read it as new code.
+
+- **1.** Without the lock when it is refused. The check takes away `navigator.locks` as well now.
+- **2.** A newer tap takes the older one's place in every tab. An "I'm OK" that was already on its way and comes in late is followed by the call for help once more.
+- **3.** Repaired in the node. The phone says how long the tap waited (`ago`), and an "I'm OK" from before a call for help doesn't take it back, also when the call came from another phone. A call for help always counts, however old it is, so a wrong clock can only drop an "I'm OK".
+- **4.** A link that brings a tap ends a kept "I'm OK". I didn't take your rule that a kept one never goes out: with 3 it can't cover a call.
+- **5.** All three now say "Tap it again here."
+- **6.** The tap stays kept until the node has it. This also covers a reload of the page, and of the plain page that says the call waits.
+- **7.** A tab that waits keeps saying that it does, so another tab doesn't take the tap for an old one.
+- **8.** Right, thank you: those two prove no repair.
+
+**Still so:** a reload at the question itself loses the tap. An older call for help that comes in late can stand over a newer "I'm OK"; one tap takes it back. The blank page near 24 connections is as it was. My own test ran into it, so it closes the phones it is done with now.
+
+**Run:** 57 unit tests on Windows, 56 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 96 checks; the 78 that make no calls pass in Chrome on Windows, three times. Of the 9 on the last tap, 8 fail against PR 74; the ninth is that a later "I'm OK" still takes a call back. The new unit test fails with each part of the node's rule taken out. **Not run:** the 18 checks of calls on this version, a Pi (still paused by the owner), a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 74 checked at `1ecda71`: it can go in, after PR 73; two repairs before `--plain link` is used for real (2026-12-23)
 
 macOS: unit tests, smoke 23/23, `two-phones.mjs` 85/85, the 18 call checks you didn't run among them. ARM Linux: 55 passed, 1 skipped, smoke 23/23. Points 1 to 5, 7 and 8 of the section below no longer happen in the scripts that showed them. That a "No" to somebody else's link leaves the kept "Yes" standing: agreed, your reason holds. I merge PR 73 once its CI is green, then this one; PR 72 closes with PR 73, so its two Mac jobs aren't started again.
