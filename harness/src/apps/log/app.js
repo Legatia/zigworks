@@ -350,7 +350,20 @@
         var b = button(r.rid);
         if (b) b.querySelector(".meta").replaceWith(facts(r));
       });
+      sayFound();
     });
+  }
+
+  // What the last check of the log found (null: none, or one is on its
+  // way), with when, so it is never read as the log's state now.
+  var found = null;
+  function sayFound() {
+    if (!found) return;
+    var d = found.d;
+    var at = "Checked at " + when(found.at, false) + ": ";
+    verified.className = d.ok ? "" : "bad";
+    if (!d.ok) verified.textContent = at + "line " + d.broken_at + ", or one before it, was changed, removed or reordered.";
+    else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
   }
 
   // The row the reader is at (under the pointer, with the focus, else the
@@ -498,6 +511,16 @@
   document.addEventListener("mousedown", function (e) {
     if (Date.now() - drawnAt < HOLD) e.preventDefault();
   });
+  // The focus, set by the page: where its ring doesn't show (after a press of
+  // the mouse) nothing is scrolled under the hand for it; where it does, it is
+  // brought into view, and the rows wait as they do for any other move.
+  function go(e) {
+    e.focus({ preventScroll: true });
+    if (!win || !e.matches(":focus-visible")) return;
+    var y = win.scrollY;
+    e.scrollIntoView({ block: "nearest" });
+    if (win.scrollY !== y) drawnAt = movedAt = Date.now();
+  }
   // Enter held down is one press
   document.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && e.repeat) e.preventDefault();
@@ -813,7 +836,7 @@
     // the button is gone: the focus to the run that was open, else to the filter
     var b = was == null ? null : button(was);
     if (b) stop(b);
-    (b || filter).focus();
+    go(b || filter);
   }
   back.addEventListener("click", function (e) {
     if (stray(e)) return;
@@ -865,20 +888,19 @@
       else if (!rid && run) close();
     });
   // The button keeps its name and the focus while it checks; what the check
-  // found is said beside it, with when, so it is never read as the log's state now.
+  // found is said beside it.
   verify.addEventListener("click", function (e) {
     if (stray(e)) return;
     if (verify.getAttribute("aria-disabled") === "true") return;
     verify.setAttribute("aria-disabled", "true");
     verified.className = "";
     verified.textContent = "Checking…";
+    found = null;
     uncheckedGone = false;
     get("api/log/verify")
       .then(function (d) {
-        var at = "Checked at " + clock(Date.now(), false) + ": ";
-        verified.className = d.ok ? "" : "bad";
-        if (!d.ok) verified.textContent = at + "line " + d.broken_at + ", or one before it, was changed, removed or reordered.";
-        else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
+        found = { at: new Date(Date.now()).toISOString(), d: d };
+        sayFound();
       })
       .catch(function (e) {
         uncheckedGone = !!e.gone;

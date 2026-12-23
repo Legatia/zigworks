@@ -84,17 +84,22 @@ back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
 large one, 4 in a low window) with "Show all" (the focus on a link under
-the fold opens it too, and the page moves no further than the link takes);
-so does an open item's text, which also scrolls in its place. Open items
-never fold. In the chat an open item's answers are never in sight without
-its title: a new item too tall for the chat is shown from its title on, and
-the title stays in view while the rest of the item scrolls beneath it.
-While a line of its text is under that title, "Show all" beside the title
-brings the text back, and the answers that allow something ("Allow once",
-"Always allow", "Approve") take no press; "Deny" and the like do. A text
-too tall to be in view with its answers is read from "Show all" down: they
-are on where its last line and they are in view. Under Needs you the whole
-item is always there.
+the fold opens it too, and the page moves no further than the link takes).
+An open item never folds: its text stands there whole, in the chat and
+under Needs you, and its title stays in view while the rest of the item
+scrolls beneath it. A new item too tall for the chat is shown from its
+title on.
+
+**What allows is read first.** An answer that allows something ("Allow
+once", "Always allow", "Approve", "Send" of a draft) is taken only when the
+first and the last line of the item's title, of its text and of its draft
+have been in view, and when at least half of the answer itself is in view
+as it is pressed. Until then it is dimmed, and "Show all" beside the title
+leads to the first line not seen yet, pressed again to the last. What was
+read stays read, in both lists, however the page is scrolled, resized or
+drawn again; other words, or another item, are read anew. "Deny" and the
+like are always on. A press counts from where it began: a key or a button
+held down until an answer comes on sends nothing.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -138,10 +143,13 @@ while the focus is in it, stays until you dismiss it; with only the pointer
 (a mouse's or a pen's) on its answers, until that has left it; and between
 two items you are on in one of these ways, until you are on neither. What
 comes after it is held for half a second, as every new item is. One without
-a title is titled by its kind. No item can be answered while harness isn't
-answering. Words typed while one approval waits in that conversation answer
-it as a message in Telegram would (it is denied, the agent goes on with
-your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
+a title is titled by its kind. A title is the first line of its item's text;
+where harness cut that line (at 200 bytes) the title ends at its last whole
+word with "…" and the text goes on from there, so no word stands twice, here
+and in the floating window, the bar and the Inbox app. No item can be
+answered while harness isn't answering. Words typed while one approval
+waits in that conversation answer it as a message in Telegram would (it is
+denied, the agent goes on with your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
 from the log at start; a private conversation's are never on disk, so
 after a restart its history starts empty and the desk says so. An open
 page keeps up to 200 while you read further up; where older ones are left
@@ -174,8 +182,8 @@ your message (`POST send` with `"control":true`); typed by you, it is.
 window on top of the others with the portrait, the state and the first
 open item; see docs/desk-app.md.
 
-**Needs you** lists every open item, urgent ones first; **Conversations**
-has a dot for news since you last opened one on the desk
+**Needs you** lists every open item, urgent ones first, then the oldest;
+**Conversations** has a dot for news since you last opened one on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
 **Settings** (the sliders) has six tabs:
@@ -211,8 +219,12 @@ has a dot for news since you last opened one on the desk
   how it was allowed ("main added trigger btc (you allowed it)."). Where
   harness can put things back exactly there is an Undo; a second click
   confirms, from half a second after the question ("Press again to
-  undo."; Escape lets it go), and the row says what came of it (when it
-  was undone, or why harness did nothing). What was
+  undo."; Escape lets it go). The row says "Undoing…" until harness has
+  answered, also in a list opened again meanwhile, and then what came of
+  it (when it was undone, or why harness did nothing). The row keeps
+  its height then, so no other row moves; undone, its words have the
+  button's room, and a narrow window breaks the line of number and times
+  between them, never inside a date or a time. What was
   written is not on the page: `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.
@@ -231,7 +243,10 @@ usual model the one before stays, and the line under it says whose it is
 ("This model was set for Anthropic.") until it is changed; the page
 remembers that only while it is open. A change that waits for a run to end
 says so under the field you changed: "Saved. It applies when the work
-under way ends."
+under way ends." A model typed while a change of the provider is on its way
+is sent after it. If harness refuses that change, the model isn't sent: it
+stays in its field with "Not saved: the provider wasn't changed." The same
+goes for the model and the voice under Voice.
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".
@@ -257,9 +272,11 @@ speak = off          ; off, browser, openai, gemini, or a [provider NAME] with a
 Replies in the conversation the desk shows are read aloud once (a long one
 its first two sentences, then "The rest is on screen."); urgent alerts are
 always read while the desk is open and not muted; in quiet hours only
-they are. While one is read the card's button is "Stop reading", which ends
-that reply only; afterwards it is "Play the reply", which reads the last
-one again. A reply that couldn't be read aloud says why over the chat's
+they are. With Off, nothing is read, urgent alerts included: chosen here or
+in another window, it ends the reply being read and drops the ones waiting,
+as Mute does. While one is read the card's button is "Stop reading", which
+ends that reply only; afterwards it is "Play the reply", which reads the
+last one again. A reply that couldn't be read aloud says why over the chat's
 foot, above the message field. With no avatar chosen the
 replies are read all the same, by the voice alone.
 
