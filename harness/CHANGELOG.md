@@ -12,7 +12,9 @@ under `harness-vVERSION`.
   starts with a short list of the usual actions, the model picks one, and
   fills in that action's few fields alone. When it isn't clear which you
   mean, it asks. What the list doesn't have goes on with every tool. Off
-  by default (docs/models.md).
+  by default (docs/models.md). It starts from what a person types or says,
+  never from a forwarded message, mail, an app or a schedule, and it never
+  writes over a file.
 
 ### Clearer words
 

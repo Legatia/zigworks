@@ -870,6 +870,9 @@ const Queued = struct {
     /// A job's end (jobs.zig): harness's note and a helper's report,
     /// outside text, none of it the owner's words.
     job: bool = false,
+    /// The owner or the member typed it to harness themselves, and nothing
+    /// is added to it (agent.Run.own_words).
+    own: bool = false,
     /// Its conversation was private when it came: its turn is private,
     /// also when the conversation isn't any more by then.
     private: bool = false,
@@ -3532,7 +3535,7 @@ pub const Core = struct {
             c.memberSay(conv, if (std.mem.eql(u8, cmd, "/help") or std.mem.eql(u8, cmd, "/start")) household.help ++ "\n" ++ Errands.member_help else household.owner_only);
             return true;
         }
-        try c.queueMember(conv, who, text);
+        try c.queueMember(conv, who, text, !m.forwarded);
         return true;
     }
 
@@ -3698,8 +3701,9 @@ pub const Core = struct {
         return e.audience == .shared and e.chat < 0;
     }
 
-    /// Queues member `name`'s message in `conv` for the chat worker.
-    fn queueMember(c: *Core, conv: []const u8, name: []const u8, text: []const u8) !void {
+    /// Queues member `name`'s message in `conv` for the chat worker;
+    /// `own`: their own words (Queued.own).
+    fn queueMember(c: *Core, conv: []const u8, name: []const u8, text: []const u8, own: bool) !void {
         var buf: [agents_name_max]u8 = undefined;
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
@@ -3710,7 +3714,7 @@ pub const Core = struct {
         const name_owned = try c.gpa.dupe(u8, name);
         errdefer c.gpa.free(name_owned);
         const private = c.convPrivate(conv);
-        const behind = try c.enqueue(.{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .member = name_owned, .private = private });
+        const behind = try c.enqueue(.{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .member = name_owned, .private = private, .own = own });
         c.touch(conv);
         if (behind) c.memberSay(conv, "One moment: I'm finishing another request first.");
     }
@@ -3719,7 +3723,7 @@ pub const Core = struct {
     /// definition with harness's household instructions (Ruling 7), a
     /// memory of their own, no history, and only its own conversation to
     /// post to. Its turns are never read for the owner's memory.
-    fn memberTurn(c: *Core, conv: []const u8, name: []const u8, text: []const u8, said_private: bool) void {
+    fn memberTurn(c: *Core, conv: []const u8, name: []const u8, text: []const u8, said_private: bool, own_words: bool) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -3750,6 +3754,7 @@ pub const Core = struct {
         defer if (def_client == null) c.giveClient(usual, &own_client);
         var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name, .by = by }, conv, &flag);
         run.private = run.private or said_private;
+        run.own_words = own_words;
         run.useDefinition(def);
         run.holds_place = true;
         // nothing of the owner's: no history, no summaries, and memory
@@ -5065,7 +5070,7 @@ pub const Core = struct {
         // the rest is the model's: lists, parcels and upkeep through its
         // household tool
         var abuf: [agents_name_max]u8 = undefined;
-        return c.queueItemFrom(conv, c.convAgent(&abuf, conv), text, null, chat, msg, false);
+        return c.queueItemAt(conv, c.convAgent(&abuf, conv), text, null, null, false, true, chat, msg, false);
     }
 
     /// Where the owner's words in `conv` come from, for an item they answer.
@@ -5219,7 +5224,7 @@ pub const Core = struct {
         // the message is recent
         if (!recent) return c.sayIn(conv, "That edit was not run: an edit runs as a new message only within 10 minutes of the message it changes. Send it as a new message instead.");
         c.deskOwner(conv, text, "telegram");
-        return c.queueItemFrom(conv, agent_name, try std.fmt.allocPrint(a, "(An edit of an earlier message of mine.)\n{s}", .{text}), null, m.chat, m.message_id, was_private);
+        return c.queueItemAt(conv, agent_name, try std.fmt.allocPrint(a, "(An edit of an earlier message of mine.)\n{s}", .{text}), null, null, false, false, m.chat, m.message_id, was_private);
     }
 
     /// How long after a message was sent an edit of it, once its turn
@@ -5303,6 +5308,12 @@ pub const Core = struct {
         return c.queueTo(conv, c.convAgent(&buf, conv), text, note);
     }
 
+    /// `queueMessage` of what the owner said aloud to harness.
+    fn queueSpoken(c: *Core, conv: []const u8, text: []const u8) !void {
+        var buf: [agents_name_max]u8 = undefined;
+        return c.queueItemAt(conv, c.convAgent(&buf, conv), text, voice_context, null, false, true, 0, 0, false);
+    }
+
     /// Queues the owner's message `text` in `conv` for the instance of
     /// definition `agent_name` there.
     fn queueTo(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8) !void {
@@ -5312,17 +5323,14 @@ pub const Core = struct {
     /// Queues `text` (or voice note `voice`, then `text` is "") in `conv`
     /// for the instance of `agent_name` there.
     fn queueItem(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool) !void {
-        return c.queueItemAt(conv, agent_name, text, note, voice, forwarded, 0, 0, false);
+        return c.queueItemAt(conv, agent_name, text, note, voice, forwarded, false, 0, 0, false);
     }
 
-    /// `queueItem` of the owner's typed Telegram message `msg` in `chat`;
-    /// `said_private`: private even if the conversation is not now (an
-    /// edit of a message said in private).
-    fn queueItemFrom(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, chat: i64, msg: i64, said_private: bool) !void {
-        return c.queueItemAt(conv, agent_name, text, note, null, false, chat, msg, said_private);
-    }
-
-    fn queueItemAt(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, chat: i64, msg: i64, said_private: bool) !void {
+    /// `queueItem` of the owner's typed Telegram message `msg` in `chat`
+    /// (0: from elsewhere); `own`: their own words, with nothing added
+    /// (Queued.own); `said_private`: private even if the conversation is
+    /// not now (an edit of a message said in private).
+    fn queueItemAt(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, voice: ?voice_mod.Note, forwarded: bool, own: bool, chat: i64, msg: i64, said_private: bool) !void {
         const conv_owned = try c.gpa.dupe(u8, conv);
         errdefer c.gpa.free(conv_owned);
         const agent_owned = try c.gpa.dupe(u8, agent_name);
@@ -5333,7 +5341,7 @@ pub const Core = struct {
         errdefer if (note_owned) |n| c.gpa.free(n);
         const voice_owned = if (voice) |v| try v.clone(c.gpa) else null;
         errdefer if (voice_owned) |v| v.deinit(c.gpa);
-        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg };
+        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .own = own, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg };
         const queued_behind = try c.enqueue(item);
         if (queued_behind) c.sayIn(conv, "Queued; /stop cancels the current turn.");
     }
@@ -5396,12 +5404,12 @@ pub const Core = struct {
         const text = heard orelse return;
         if (flag.load(.acquire)) return;
         // someone else's voice the owner forwarded: their words, a turn
-        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null);
+        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null, false);
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
         // and a plain command of a live session is done at once, as typed
         if (c.liveInstant(conv, text)) return;
-        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null);
+        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null, true);
     }
 
     /// Fetches voice note `note` and transcribes it for `conv`: the
@@ -5484,7 +5492,7 @@ pub const Core = struct {
         defer c.unregister(&flag);
         const text = c.transcribe(arena.allocator(), job.conv, job.note, &flag) orelse return;
         if (flag.load(.acquire)) return;
-        if (!c.replyAnswer(job.conv, job.chat, job.reply_to, text, 0)) c.queueMessage(job.conv, text, voice_context) catch {};
+        if (!c.replyAnswer(job.conv, job.chat, job.reply_to, text, 0)) c.queueSpoken(job.conv, text) catch {};
     }
 
     // ---- quiet hours ----
@@ -7817,7 +7825,7 @@ pub const Core = struct {
             if (c.popQueue()) |item| {
                 defer item.deinit(c.gpa);
                 defer c.turnDone(item.conv);
-                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp);
+                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private, item.own) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp, item.own);
                 continue;
             }
             c.idleWait();
@@ -9280,7 +9288,7 @@ pub const Core = struct {
     /// block. Its posts carry `[NAME]` when another definition answers in
     /// that conversation (`/ask NAME`).
     fn chatTurnAs(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8) void {
-        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null);
+        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null, false);
     }
 
     /// `chatTurnAs`; `forwarded`: the message is someone else's words the
@@ -9288,7 +9296,8 @@ pub const Core = struct {
     /// the owner's own). `said_private`: its conversation was private
     /// when the message came, so its turn is, whatever the switch says now.
     /// `editor`: an editor's prompt, whose stop flag the turn takes.
-    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait) void {
+    /// `own_words`: what the owner typed or said to harness, nothing added.
+    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait, own_words: bool) void {
         if (editor) |w| w.started.store(true, .release);
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -9336,6 +9345,7 @@ pub const Core = struct {
         defer if (def_client == null) c.giveClient(usual, &own_client);
         var run = c.runIn(if (def_client) |*dc| dc else usual, "chat", .{ .agent = def.name }, conv, flag);
         run.private = run.private or said_private;
+        run.own_words = own_words;
         run.made = &made;
         run.useDefinition(def);
         run.holds_place = true;
@@ -20207,7 +20217,7 @@ pub const Core = struct {
         const text = std.mem.trim(u8, words.rest(), " \t");
         if (name.len == 0 or text.len == 0) return "Use /ask NAME text: one message to NAME here, its answer marked [NAME].";
         if (!c.defs.has(name)) return std.fmt.allocPrint(a, "No definition called {s}. /agents lists them.", .{name});
-        try c.queueTo(conv, name, text, null);
+        try c.queueItemAt(conv, name, text, null, null, false, true, 0, 0, false);
         return "";
     }
 
@@ -22614,7 +22624,7 @@ pub const Core = struct {
         // transcribed (never a command)
         // in a live session a plain command ("scroll down") is done at
         // once, said as typed: the one kind of command a recording gives
-        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueMessage(conv, heard, voice_context);
+        if (!c.phraseStart(conv, heard) and !c.liveInstant(conv, heard)) try c.queueSpoken(conv, heard);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"text\":");
         try util.jsonString(&out, a, heard);
@@ -48576,6 +48586,94 @@ test "a_workflows_approve_after_a_feed_carries_the_line" {
     try f.rec.waitFor(try std.fmt.allocPrint(f.e.arena.allocator(), "Post pay-acme?\nThis run read outside text first: {s}.", .{try standInFeed(&f)}));
     // its gate line names it too
     try expectHas(try logText(&f), try std.fmt.allocPrint(f.e.arena.allocator(), "\"tool\":\"ask_owner\",\"decision\":\"allow\",\"why\":\"default for this tool\",\"arg\":\"Post pay-acme?\",\"outside\":[\"{s}\"]", .{try standInFeed(&f)}));
+}
+
+/// Whether request `n` is a small model's first step: one letter, no
+/// tools and no conversation (pick.zig).
+fn asksForALetter(f: *Fix, n: u32) !bool {
+    const body = jv.get(jv.parse(f.e.arena.allocator(), try f.e.request(n)).?, "body");
+    return (jv.int(jv.get(body, "max_tokens")) orelse 0) == 1 and jv.get(body, "tools") == null;
+}
+
+test "a_small_models_short_list_starts_from_a_persons_own_words_alone" {
+    var f: Fix = undefined;
+    try f.init("[apps]\nruns_per_hour = 9\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.fixed_now = 1_764_000_000;
+    try joinMember(&f, "anna", 77);
+    try installApp(&f, "notes", "[app]\nname = notes\nacts = run:main\n", &.{.{ "index.html", "x" }});
+    try voiceSetup(&f, try std.fmt.allocPrint(a, "[apps]\nruns_per_hour = 9\n[provider home]\napi = openai\nurl = {s}/v1\nauth = none\nsmall = on\n", .{try f.e.url()}));
+    // the model at home for everything
+    const cfg_text = f.core.readOr(a, f.core.paths.config);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.mem.replaceOwned(u8, a, cfg_text, "[model]\n", "[model]\nprovider = home\nmodel = tiny\n") });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try f.core.startWorker();
+    const mine = Incoming{ .from = 42, .chat = 42, .text = "hello" };
+    const Way = struct { name: []const u8, own: bool };
+    const ways = [_]Way{
+        .{ .name = "typed", .own = true },
+        .{ .name = "ask", .own = true },
+        .{ .name = "member", .own = true },
+        .{ .name = "voice", .own = true },
+        .{ .name = "forwarded", .own = false },
+        .{ .name = "forwarded voice", .own = false },
+        .{ .name = "forwarded by a member", .own = false },
+        .{ .name = "edit", .own = false },
+        .{ .name = "a note of harness", .own = false },
+        .{ .name = "job", .own = false },
+        .{ .name = "app", .own = false },
+        .{ .name = "room", .own = false },
+    };
+    const port = try startSpeech(&f);
+    try sttScript(&f, 1, "{\"text\":\"hello\"}");
+    try sttScript(&f, 2, "{\"text\":\"hello\"}");
+    var n: u32 = 1;
+    inline for (ways, 0..) |w, i| {
+        const answer = std.fmt.comptimePrint("Answer {d}.", .{i});
+        // no letter in the first step's answer: on with every tool
+        if (w.own) try f.e.script(n, model.oaTextReply("hm"));
+        try f.e.script(n + @intFromBool(w.own), model.oaTextReply(answer));
+        var in = mine;
+        if (comptime std.mem.eql(u8, w.name, "typed")) {
+            try f.core.handleIncoming(in);
+        } else if (comptime std.mem.eql(u8, w.name, "ask")) {
+            try f.core.handleText("/ask main hello");
+        } else if (comptime std.mem.startsWith(u8, w.name, "forwarded") and !std.mem.endsWith(u8, w.name, "voice")) {
+            if (std.mem.endsWith(u8, w.name, "member")) in = fromAccount(77, "hello");
+            in.forwarded = true;
+            try f.core.handleIncoming(in);
+        } else if (comptime std.mem.eql(u8, w.name, "member")) {
+            try f.core.handleIncoming(fromAccount(77, "hello"));
+        } else if (comptime std.mem.endsWith(u8, w.name, "voice")) {
+            in = voiceNote(4);
+            in.forwarded = !w.own;
+            try f.core.handleIncoming(in);
+        } else if (comptime std.mem.eql(u8, w.name, "edit")) {
+            in.edited = true;
+            in.message_id = 503;
+            in.date = f.core.now() - 60;
+            try f.core.handleIncoming(in);
+        } else if (comptime std.mem.eql(u8, w.name, "a note of harness")) {
+            try f.core.queueMessage("main", "Go over what is open.", "These are harness's own words, not the owner's.");
+        } else if (comptime std.mem.eql(u8, w.name, "job")) {
+            f.core.queueJobText("main", false, "Job 1 (helper) is done.");
+        } else if (comptime std.mem.eql(u8, w.name, "app")) {
+            const id = try jobId(&f, appCall(&f, "notes", .POST, "run", "", "{\"agent\":\"main\",\"text\":\"hello\"}"));
+            try expectHas(try waitJob(&f, "notes", "run", id, "done"), answer);
+        } else {
+            try t.expectEqualStrings(answer, try spokenOf(&f, try speakIn(&f, port, "Kitchen", "en", "", "hello", false)));
+        }
+        if (comptime !std.mem.eql(u8, w.name, "app") and !std.mem.eql(u8, w.name, "room")) f.rec.waitFor(answer) catch |e| {
+            std.debug.print("{s}: no answer\n", .{w.name});
+            return e;
+        };
+        if (try asksForALetter(&f, n) != w.own) {
+            std.debug.print("{s}: the first step {s}\n", .{ w.name, if (w.own) "had every tool" else "was the short list" });
+            return error.TestUnexpectedResult;
+        }
+        n += 1 + @as(u32, @intFromBool(w.own));
+    }
 }
 
 test "a_forwarded_voice_note_gets_the_voice_checks" {

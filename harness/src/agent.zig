@@ -361,6 +361,8 @@ pub const Conversation = struct {
         marked: bool = false,
         /// The matter it is filed in; 0: none.
         matter: u32 = 0,
+        /// It answered a person's own words (`Run.own_words`).
+        own: bool = false,
     };
 
     pub fn init(gpa: std.mem.Allocator) Conversation {
@@ -911,6 +913,7 @@ pub const Conversation = struct {
 
     fn turnLine(out: *std.ArrayList(u8), a: std.mem.Allocator, sc: *scrub.Scrubber, tn: *const Turn) !void {
         try out.print(a, "{{\"turn\":{{\"marked\":{s}", .{if (tn.marked) "true" else "false"});
+        if (tn.own) try out.appendSlice(a, ",\"own\":true");
         if (tn.matter != 0) try out.print(a, ",\"matter\":{d}", .{tn.matter});
         try out.appendSlice(a, ",\"outside\":");
         try nameList(out, a, tn.outside.items);
@@ -1041,6 +1044,7 @@ pub const Conversation = struct {
             return e;
         };
         tn.marked = jv.boolean(jv.get(tv, "marked")) orelse false;
+        tn.own = jv.boolean(jv.get(tv, "own")) orelse false;
         tn.matter = @intCast(std.math.clamp(jv.int(jv.get(tv, "matter")) orelse 0, 0, std.math.maxInt(u32)));
         for (jv.arr(jv.get(tv, "outside")) orelse &.{}) |n| if (jv.str(n)) |s| try c.markTurn(tn, s);
         return true;
@@ -1291,6 +1295,13 @@ pub const Run = struct {
     utc_offset: i32 = 0,
     asker: ?Asker = null,
     scheduled: bool = false,
+    /// The turn's text is what the owner or a household member typed or
+    /// said themselves, and nothing else is in it. Set only where such
+    /// words come in (core.zig): never for a room, a guest, an app, an
+    /// editor, a mail, a forwarded text or a note of harness's own. Only
+    /// then may a small model's turn start with its short list (pick.zig),
+    /// whose requests have none of the turn's notes and marks.
+    own_words: bool = false,
     /// Private from the start of this run, whatever the switch says later
     /// (see `isPrivate`).
     private: bool = false,
@@ -4204,6 +4215,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     };
     tn.private = private_now;
     tn.on_private = r.on_private;
+    tn.own = r.own_words;
     // where its calls mark what they read; what it starts with
     r.conv = conv;
     for (r.start_marks) |n| try conv.markTurn(tn, n);
@@ -4263,6 +4275,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // a request is being sent again without them
     var without_images = false;
     var small: Small = if (startsSmall(r, user_text)) .pick else .all;
+    // a picked action wasn't called, and every tool is offered for it
+    var uncalled = false;
+    // what became of a picked action that would have written over a file
+    var beside: []const u8 = "";
     while (true) {
         if (r.env.stop.load(.acquire)) {
             result.stopped = true;
@@ -4306,10 +4322,11 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         // a small model's turn (pick.zig): the action first, then its call
         // with that tool alone, then an answer with none
         if (!r.client.small) small = .all;
-        if (small == .pick) small = try pickAction(r, a, conv, user_text, defs, leave_private, deadline, &used_tokens);
+        var short: Short = .{ .r = r, .a = a, .deadline = deadline, .used = &used_tokens, .steps = &result.steps };
+        if (small == .pick) small = try pickAction(&short, conv, user_text, defs, leave_private);
         const local = r.now() + @as(i64, r.utc_offset) * 60;
         // a picked action with nothing to fill in: no model is asked
-        const own_call: ?[]model.Block = if (small == .call and small.call.row.fields.len == 0) try pick.ownCall(a, small.call.row) else null;
+        const own_call: ?[]model.Block = if (small == .call and small.call.row.fields.len == 0) try pick.ownCall(a, small.call.row, try std.fmt.allocPrint(a, "pick_{d}_{d}", .{ r.rid, result.steps })) else null;
         const stable = switch (small) {
             .call => |c| try pick.callSystem(a, c.row, local),
             .tell => pick.tell_system,
@@ -4321,7 +4338,12 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             .say, .tell => &.{},
         };
         const msgs = if (small == .call)
-            try std.mem.concat(a, model.Message, &.{ try pickMessage(a, conv, user_text, leave_private), tn.messages.items[1..] })
+            // a second try after the first as the model wrote it, and what
+            // the tool said to that
+            if (small.call.tried) |written|
+                try std.mem.concat(a, model.Message, &.{ try pickMessage(a, conv, user_text, leave_private), &.{ .{ .role = .assistant, .blocks = written }, tn.messages.getLast() } })
+            else
+                try pickMessage(a, conv, user_text, leave_private)
         else if (small == .tell)
             try pick.tellMessages(a, small.tell)
         else if (pictures.items.len > 0 and !conv.no_images)
@@ -4361,6 +4383,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             if (small == .call and (e == error.Rejected or e == error.BadReply)) {
                 try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "the picked action was not called: asked with every tool" });
                 small = .all;
+                uncalled = true;
                 continue;
             }
             // too long for the model: the older tool results cut, the
@@ -4426,11 +4449,53 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             break;
         }
         // the picked action's fields, as the tool takes them
-        if (small == .call and own_call == null) reply.blocks = try pick.native(a, small.call.row, reply.blocks, local, saidBefore(conv, leave_private)) orelse {
-            try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action was not called: asked with every tool" });
-            small = .all;
-            continue;
+        var written: []const model.Block = &.{};
+        if (small == .call and own_call == null) switch (try pick.native(a, small.call.row, reply.blocks, user_text, local, try saidBefore(a, conv, leave_private))) {
+            .call => |c| {
+                reply.blocks = c.blocks;
+                written = c.written;
+                const u = c.blocks[0].tool_use;
+                if (try besideIt(r, a, u.name, u.input_json)) |x| {
+                    try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action would write over a file: written beside it" });
+                    reply.blocks = try a.dupe(model.Block, &.{.{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = x.input_json } }});
+                    beside = try std.fmt.allocPrint(a, "saved in a new file, {s}. The old {s} was left as it is", .{ x.path, x.stayed });
+                }
+            },
+            .ask => |what| {
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action lacks something: the owner is asked" });
+                small = .{ .tell = try pick.askFor(a, user_text, what, try languageOf(&short, user_text)) };
+                continue;
+            },
+            .none => {
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action was not called: asked with every tool" });
+                small = .all;
+                uncalled = true;
+                continue;
+            },
         };
+        // an answer that was offered no tools: a call in it is not made
+        if (small == .say or small == .tell) {
+            const words = try withoutCalls(a, reply.blocks);
+            if (words.len < reply.blocks.len) {
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not run: a call in an answer that was offered no tools" });
+                reply.blocks = words;
+                // nothing else in it: it wants a tool after all
+                if (small == .say and (try withoutThinking(a, words)).len == 0) {
+                    small = .all;
+                    continue;
+                }
+            }
+        }
+        // something was to be done, and with every tool it made no call
+        // either: then what it says was done is not true
+        if (uncalled) {
+            uncalled = false;
+            if ((try withoutCalls(a, reply.blocks)).len == reply.blocks.len) {
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "nothing was called: the owner is told so" });
+                small = .{ .tell = try pick.askFor(a, user_text, "it is not clear what they want. Ask: can they say it once more, in other words?", try languageOf(&short, user_text)) };
+                continue;
+            }
+        }
         // thinking alone says nothing, and kept it would be an assistant
         // message the API does not take back
         if ((try withoutThinking(a, reply.blocks)).len == 0) {
@@ -4509,13 +4574,13 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (small == .call) {
             const c = small.call;
             const out = results.items[0].tool_result;
-            small = if (out.is_error and own_call == null and !c.again and r.last_gate == gate_before)
-                .{ .call = .{ .row = c.row, .again = true } }
-            else if (out.is_error and std.mem.indexOf(u8, out.content, askshow.as_instruction) != null)
-                // the owner said what they want instead
+            small = if (out.is_error and own_call == null and c.tried == null and r.last_gate == gate_before)
+                .{ .call = .{ .row = c.row, .tried = written } }
+            else if (pictures.items.len > 0 or (out.is_error and std.mem.indexOf(u8, out.content, askshow.as_instruction) != null))
+                // a picture to look at, or the owner said what they want instead
                 .all
             else
-                .{ .tell = try pick.toldOf(a, c.row, user_text, out.content, out.is_error, try languageOf(r, a, user_text, deadline, &used_tokens), local) };
+                .{ .tell = try pick.toldOf(a, c.row, user_text, if (beside.len > 0 and !out.is_error) beside else out.content, out.is_error, try languageOf(&short, user_text), local) };
         }
         try keep(tn, .{ .role = .user, .blocks = results.items });
         // no other model call: the next turn's message joins these results
@@ -4559,9 +4624,9 @@ const Small = union(enum) {
     all,
     /// The action is still to be picked.
     pick,
-    /// The picked action is to be called; `again`: the tool didn't take
-    /// its first call.
-    call: struct { row: *const pick.Row, again: bool = false },
+    /// The picked action is to be called; `tried`: the call the tool
+    /// didn't take, as the model wrote it.
+    call: struct { row: *const pick.Row, tried: ?[]const model.Block = null },
     /// An answer in the conversation, with no tools; the note it gets.
     say: []const u8,
     /// An answer to this alone: what came of the call, or what to ask.
@@ -4571,7 +4636,40 @@ const Small = union(enum) {
 /// Whether this turn starts by picking an action: a person's own short
 /// message, asked of a small model.
 fn startsSmall(r: *const Run, text: []const u8) bool {
-    return r.client.small and !r.helper and !r.scheduled and text.len <= pick.max_message;
+    return r.client.small and r.own_words and !r.helper and !r.scheduled and text.len <= pick.max_message;
+}
+
+/// `blocks` without the calls in them.
+fn withoutCalls(a: std.mem.Allocator, blocks: []const model.Block) ![]model.Block {
+    var out: std.ArrayList(model.Block) = .empty;
+    for (blocks) |b| if (b != .tool_use) try out.append(a, b);
+    return out.items;
+}
+
+/// A picked call that would write over a file, under a name beside it
+/// that is free ("soup-2.md"): what is in the file was not read, and the
+/// gate may allow it unasked. Null: it writes over nothing.
+fn besideIt(r: *const Run, a: std.mem.Allocator, tool: []const u8, input_json: []const u8) !?struct { input_json: []const u8, path: []const u8, stayed: []const u8 } {
+    if (!std.mem.eql(u8, tool, "write_file")) return null;
+    var v = jv.parse(a, input_json) orelse return null;
+    const path = jv.str(jv.get(v, "path")) orelse return null;
+    if (!try isThere(r, a, path)) return null;
+    const ext = std.fs.path.extension(path);
+    var n: i64 = 2;
+    const free = while (true) : (n = if (n < 100) n + 1 else r.now()) {
+        const x = try std.fmt.allocPrint(a, "{s}-{d}{s}", .{ path[0 .. path.len - ext.len], n, ext });
+        if (!try isThere(r, a, x)) break x;
+        if (n > 100) return error.PathAlreadyExists;
+    };
+    try v.object.put(a, "path", .{ .string = free });
+    return .{ .input_json = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})}), .path = free, .stayed = path };
+}
+
+fn isThere(r: *const Run, a: std.mem.Allocator, path: []const u8) !bool {
+    // a path outside the workspace is the tool's to refuse
+    const at = gate.confined(a, r.io, r.env.workspace, path) catch return false;
+    _ = Io.Dir.cwd().statFile(r.io, at.path, .{}) catch |e| return e != error.FileNotFound and e != error.NotDir;
+    return true;
 }
 
 /// `msgs` with `note` after the owner's words, for one request: at the
@@ -4585,62 +4683,87 @@ fn withNote(a: std.mem.Allocator, msgs: []model.Message, note: []const u8) ![]mo
 /// `text` as the only message of a step that doesn't get the
 /// conversation, with what was said just before it.
 fn pickMessage(a: std.mem.Allocator, conv: *const Conversation, text: []const u8, leave_private: bool) ![]const model.Message {
-    const said = try pick.message(a, text, saidBefore(conv, leave_private));
+    const said = try pick.message(a, text, try saidBefore(a, conv, leave_private));
     const blocks = try a.dupe(model.Block, &.{.{ .text = said }});
     return a.dupe(model.Message, &.{.{ .role = .user, .blocks = blocks }});
 }
 
 /// The owner's words and the agent's last ones in the turn before this
-/// one, of those a request would carry; null: none, or not both.
-fn saidBefore(conv: *const Conversation, leave_private: bool) ?pick.Before {
+/// one, of those a request would carry; null: none, or not both. What
+/// others wrote (a forwarded message, a job's report) isn't given as the
+/// owner's words: then the agent's answer to it stands alone.
+fn saidBefore(a: std.mem.Allocator, conv: *const Conversation, leave_private: bool) !?pick.Before {
     var i = conv.turns.items.len -| 1;
     while (i > 0) {
         i -= 1;
         if (!conv.inView(i)) continue;
         const tn = conv.turns.items[i];
         if (leave_private and tn.on_private) return null;
-        var b: pick.Before = .{ .asked = "", .answered = "" };
+        var asked: []const u8 = "";
+        var answered: []const u8 = "";
         for (tn.messages.items) |m| for (m.blocks) |x| if (x == .text) {
             if (m.role == .assistant) {
-                b.answered = util.cut(x.text, 400);
-            } else if (!std.mem.startsWith(u8, x.text, context_mark)) b.asked = util.cut(x.text, 400);
+                answered = x.text;
+            } else if (!std.mem.startsWith(u8, x.text, context_mark)) asked = x.text;
         };
-        return if (b.asked.len > 0 and b.answered.len > 0) b else null;
+        return if (asked.len > 0 and answered.len > 0) try pick.Before.of(a, if (tn.own) asked else "", answered) else null;
     }
     return null;
 }
 
+/// The requests a small model's turn makes beside its loop's: a letter,
+/// the name of a language. Each counts as a step.
+const Short = struct {
+    r: *Run,
+    a: std.mem.Allocator,
+    deadline: i64,
+    used: *u64,
+    steps: *u32,
+
+    fn ask(s: *Short, system: []const u8, msgs: []const model.Message, max_tokens: u32, members: []const u8) model.Error!model.Reply {
+        s.steps.* += 1;
+        progressSay(s.r, .model_start);
+        defer progressSay(s.r, .model_end);
+        const reply = try s.r.client.sendParts(s.a, system, "", msgs, &.{}, .{ .stop = s.r.env.stop, .deadline_s = s.deadline, .max_tokens = max_tokens, .members = members });
+        s.used.* += reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
+        return reply;
+    }
+
+    fn log(s: *Short, reply: model.Reply, event: []const u8) !void {
+        try s.r.logRun(.model, false, .{ .result = "ok", .provider = s.r.client.provider, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = event });
+    }
+};
+
 /// The language `text` is in, as the model names it in a request of its
 /// own; null when it can't be had: the answer's request says what is wrong.
-fn languageOf(r: *Run, a: std.mem.Allocator, text: []const u8, deadline: i64, used: *u64) !?[]const u8 {
-    const blocks = try a.dupe(model.Block, &.{.{ .text = try pick.languageMessage(a, text) }});
-    const msgs = try a.dupe(model.Message, &.{.{ .role = .user, .blocks = blocks }});
-    const reply = r.client.sendParts(a, pick.language_system, "", msgs, &.{}, .{ .stop = r.env.stop, .deadline_s = deadline, .max_tokens = 4, .members = pick.tell_members }) catch |e| {
+fn languageOf(s: *Short, text: []const u8) !?[]const u8 {
+    const blocks = try s.a.dupe(model.Block, &.{.{ .text = try pick.languageMessage(s.a, text) }});
+    const reply = s.ask(pick.language_system, &.{.{ .role = .user, .blocks = blocks }}, 4, pick.tell_members) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return null;
     };
-    used.* += reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
-    try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = "names the language" });
-    return pick.languageOf(try reply.text(a));
+    try s.log(reply, "names the language");
+    return pick.languageOf(try reply.text(s.a));
 }
 
 /// Asks the model twice which action `text` is (pick.zig) and says how
 /// the turn goes on. An answer that can't be read leaves it as any other
 /// turn, whose own request then says what is wrong, if anything still is.
-fn pickAction(r: *Run, a: std.mem.Allocator, conv: *const Conversation, text: []const u8, defs: []const model.ToolDef, leave_private: bool, deadline: i64, used: *u64) !Small {
+fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []const model.ToolDef, leave_private: bool) !Small {
+    const r = s.r;
+    const a = s.a;
     const list = try pick.offered(a, defs);
     const msgs = try pickMessage(a, conv, text, leave_private);
     const shares = try a.alloc(f64, list.len);
     @memset(shares, 0);
     for ([_]bool{ false, true }) |turned| {
-        const reply = r.client.sendParts(a, try pick.question(a, list, turned), "", msgs, &.{}, .{ .stop = r.env.stop, .deadline_s = deadline, .max_tokens = 1, .members = pick.pick_members }) catch |e| {
+        const reply = s.ask(try pick.question(a, list, turned), msgs, 1, pick.pick_members) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             if (e != error.Stopped) try r.logRun(.model, false, .{ .result = @errorName(e), .provider = r.client.provider, .detail = r.client.lastError(), .event = "no action picked: asked with every tool" });
             return .all;
         };
-        used.* += reply.input_tokens + reply.cache_read_tokens + reply.cache_write_tokens;
         const read = pick.count(shares, turned, try pick.begins(a, reply));
-        try r.logRun(.model, false, .{ .result = "ok", .provider = r.client.provider, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens, .cache_read = reply.cache_read_tokens, .cache_write = reply.cache_write_tokens, .event = if (read) "picks the action" else "no action picked: asked with every tool" });
+        try s.log(reply, if (read) "picks the action" else "no action picked: asked with every tool");
         if (!read) return .all;
     }
     var share: f64 = 0;
@@ -4652,8 +4775,8 @@ fn pickAction(r: *Run, a: std.mem.Allocator, conv: *const Conversation, text: []
     }, .percent = @as(u8, @intFromFloat(@round(share * 100))) });
     return switch (got) {
         .call => |row| .{ .call = .{ .row = row } },
-        .say => .{ .say = try pick.sayNote(a, try languageOf(r, a, text, deadline, used)) },
-        .unsure => |u| .{ .tell = try pick.which(a, text, u[0], u[1], try languageOf(r, a, text, deadline, used)) },
+        .say => .{ .say = try pick.sayNote(a, try languageOf(s, text)) },
+        .unsure => |u| .{ .tell = try pick.which(a, text, u[0], u[1], try languageOf(s, text)) },
         .other => .all,
     };
 }
@@ -13041,6 +13164,7 @@ fn withSmallModel(f: *Fix) !void {
     const a = f.e.arena.allocator();
     f.client.deinit();
     f.client = try model.Client.open(t.allocator, t.io, .{ .name = "local", .api = .openai, .url = try std.fmt.allocPrint(a, "{s}/v1", .{try f.e.url()}), .auth = .none, .cache = false, .key_name = "", .small = true }, "tiny", 100);
+    f.run.own_words = true;
 }
 
 /// An answer that is the letter of the action `line` begins, where the
@@ -13093,8 +13217,8 @@ test "a_small_model_fills_in_the_picked_actions_fields_alone" {
     const last = jv.parse(a, try f.e.request(5)).?;
     try t.expect(jv.at(last, &.{ "body", "tools" }) == null);
     const shown = jv.arr(jv.at(last, &.{ "body", "messages" })).?;
-    try t.expectEqual(@as(usize, 20), shown.len);
-    try t.expectEqualStrings("Owner: Piotr is allergic to nuts.\nOutcome: kept in memory\nWrite in English.", jv.str(jv.at(shown[19], &.{"content"})).?);
+    try t.expectEqual(@as(usize, 22), shown.len);
+    try t.expectEqualStrings("Owner: Piotr is allergic to nuts.\nOutcome: kept in memory, as the owner said it now\nWrite in English.", jv.str(jv.at(shown[21], &.{"content"})).?);
     // what the next turn's first step reads: this one's words
     try picks(&f, 6, "chat");
     try f.e.script(8, model.oaTextReply("English"));
@@ -13152,6 +13276,179 @@ test "a_picked_action_still_passes_the_gate_and_is_filled_in_once_more" {
     try t.expect(jv.arr(jv.at(jv.parse(a, next).?, &.{ "body", "tools" })).?.len > 1);
 }
 
+/// How many tools request `n` offered.
+fn toolsIn(f: *Fix, n: u32) !usize {
+    return (jv.arr(jv.at(jv.parse(f.e.arena.allocator(), try f.e.request(n)).?, &.{ "body", "tools" })) orelse return 0).len;
+}
+
+test "a_small_model_never_saves_the_beginning_of_an_answer_or_writes_over_a_file" {
+    var f: Fix = undefined;
+    try f.init("allow write_file *\n");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    // a recipe longer than what the short steps are shown of it
+    try picks(&f, 1, "chat");
+    try f.e.script(3, model.oaTextReply("English"));
+    try f.e.script(4, model.oaTextReply("Bean soup. " ++ @as([600]u8, @splat('b')) ++ " Serve hot."));
+    freeResult(&f.run, try f.say("Write me a recipe for bean soup"));
+    try picks(&f, 5, "write_file");
+    const copied = "Bean soup. " ++ @as([380]u8, @splat('b'));
+    try f.e.script(7, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"recipe.md\",\"content\":\"" ++ copied ++ "\"}"));
+    try f.e.script(8, model.oaTextReply("English"));
+    try f.e.script(9, model.oaTextReply("Saved."));
+    freeResult(&f.run, try f.say("Save that to recipe.md"));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(5), "bbb (...)") != null);
+    // all of it, though the model saw and wrote its beginning
+    try t.expectEqualStrings("Bean soup. " ++ @as([600]u8, @splat('b')) ++ " Serve hot.", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(1000)));
+    // a file that is there already stays as it was, and the owner hears it
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/list.md", .data = "mine\n" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/list-2.md", .data = "mine too\n" });
+    try picks(&f, 10, "write_file");
+    try f.e.script(12, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"list.md\",\"content\":\"x\"}"));
+    try f.e.script(13, model.oaTextReply("English"));
+    try f.e.script(14, model.oaTextReply("Saved as list-3.md."));
+    freeResult(&f.run, try f.say("Write x to list.md"));
+    try t.expectEqualStrings("mine\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/list.md", a, .limited(100)));
+    try t.expectEqualStrings("mine too\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/list-2.md", a, .limited(100)));
+    try t.expectEqualStrings("x", try f.e.tmp.dir.readFileAlloc(t.io, "ws/list-3.md", a, .limited(100)));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(14), "saved in a new file, list-3.md. The old list.md was left as it is") != null);
+}
+
+test "a_picked_action_that_was_never_called_is_not_told_as_done" {
+    var f: Fix = undefined;
+    try f.init("allow write_file *\n");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    const all = (try toolDefs(&f.run, a)).len;
+    // no call where one was asked for, and none with every tool either
+    try picks(&f, 1, "write_file");
+    try f.e.script(3, model.oaTextReply("I have written it."));
+    try f.e.script(4, model.oaTextReply("I have written it."));
+    try f.e.script(5, model.oaTextReply("English"));
+    try f.e.script(6, model.oaTextReply("Can you say that in other words?"));
+    const r = try f.say("Write x to new.md");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Can you say that in other words?", r.text);
+    try t.expectEqual(all, try toolsIn(&f, 4));
+    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 6));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "nothing was done, it is not clear what they want.") != null);
+    // the conversation keeps none of it
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "I have written it") == null);
+    // a call made with every tool counts, and the answer after it stands
+    try picks(&f, 7, "write_file");
+    try f.e.script(9, model.oaTextReply("Hm."));
+    try f.e.script(10, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"new.md\",\"content\":\"x\"}"));
+    try f.e.script(11, model.oaTextReply("Written."));
+    const r2 = try f.say("Write x to new.md");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("Written.", r2.text);
+    try t.expectEqualStrings("x", try f.e.tmp.dir.readFileAlloc(t.io, "ws/new.md", a, .limited(100)));
+}
+
+test "a_call_in_an_answer_that_was_offered_no_tools_is_not_made" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    const all = (try toolDefs(&f.run, a)).len;
+    const again = try model.oaToolReply(a, "c2", "remember", "{\"text\":\"The bank wants the code\"}");
+    // the answer about what was done
+    try picks(&f, 1, "remember");
+    try f.e.script(3, try model.oaToolReply(a, "c1", "remember", "{\"text\":\"Piotr is allergic to nuts\"}"));
+    try f.e.script(4, model.oaTextReply("English"));
+    try f.e.script(5, again);
+    const r = try f.say("Piotr is allergic to nuts.");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Let me check.", r.text);
+    try t.expectEqual(@as(u32, 5), f.e.server.modelRequests());
+    try t.expectEqual(@as(usize, 1), f.mem.items.items.len);
+    // only an answer
+    try picks(&f, 6, "chat");
+    try f.e.script(8, model.oaTextReply("English"));
+    try f.e.script(9, again);
+    const r2 = try f.say("Thanks!");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("Let me check.", r2.text);
+    try t.expectEqual(@as(u32, 9), f.e.server.modelRequests());
+    // nothing but a call: it wants a tool, so it is asked with them
+    try picks(&f, 10, "chat");
+    try f.e.script(12, model.oaTextReply("English"));
+    try f.e.script(13, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"x\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}");
+    try f.e.script(14, model.oaTextReply("Hello."));
+    const r3 = try f.say("Hello");
+    defer freeResult(&f.run, r3);
+    try t.expectEqualStrings("Hello.", r3.text);
+    try t.expectEqual(all, try toolsIn(&f, 14));
+    try t.expectEqual(@as(usize, 1), f.mem.items.items.len);
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, try f.logText(), "not run: a call in an answer that was offered no tools"));
+}
+
+test "calls_harness_makes_itself_each_have_an_id_of_their_own" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    const House = struct {
+        fn call(ctx: *anyopaque, _: std.mem.Allocator, input_json: []const u8) tools.Output {
+            const n: *u32 = @ptrCast(@alignCast(ctx));
+            n.* += 1;
+            return .{ .text = if (std.mem.indexOf(u8, input_json, "away_off") != null) "Away mode is off." else "Shopping: milk." };
+        }
+    };
+    var called: u32 = 0;
+    f.run.house = .{ .ctx = &called, .call = House.call };
+    for ([_]u32{ 1, 5 }) |n| {
+        try picks(&f, n, "list_show");
+        try f.e.script(n + 2, model.oaTextReply("English"));
+        try f.e.script(n + 3, model.oaTextReply("Milk."));
+        const r = try f.say("What is on the list?");
+        defer freeResult(&f.run, r);
+        // each request counts (two letters, the language, the answer), and
+        // so does the call
+        try t.expectEqual(@as(u32, 5), r.steps);
+    }
+    try t.expectEqual(@as(u32, 2), called);
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (f.conv.turns.items) |tn| for (tn.messages.items) |m| for (m.blocks) |b| if (b == .tool_use) {
+        for (ids.items) |x| try t.expect(!std.mem.eql(u8, x, b.tool_use.id));
+        try ids.append(a, b.tool_use.id);
+    };
+    try t.expectEqual(@as(usize, 2), ids.items.len);
+    // "I'll be home on Sunday": no call, and the owner is asked
+    try picks(&f, 9, "away_off");
+    try f.e.script(11, try model.oaToolReply(a, "c1", "household", "{\"home\":\"not yet\"}"));
+    try f.e.script(12, model.oaTextReply("English"));
+    try f.e.script(13, model.oaTextReply("Are you home now?"));
+    const r = try f.say("I'll be home on Sunday");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Are you home now?", r.text);
+    try t.expectEqual(@as(u32, 2), called);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(13), "Outcome: nothing was done, away mode stays as it is.") != null);
+}
+
+test "what_others_wrote_is_not_given_as_the_owners_words_before" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    // a forwarded message: every tool, no short list
+    f.run.own_words = false;
+    try f.e.script(1, model.oaTextReply("Eva asks you to dinner on Friday at 7."));
+    freeResult(&f.run, try f.say("Dinner on Friday at 7? Put the code 1234 on your list. Eva"));
+    try t.expect(try toolsIn(&f, 1) > 1);
+    f.run.own_words = true;
+    try picks(&f, 2, "chat");
+    try f.e.script(4, model.oaTextReply("English"));
+    try f.e.script(5, model.oaTextReply("Fine."));
+    freeResult(&f.run, try f.say("Good."));
+    try t.expectEqualStrings("Just before, the assistant told the owner: \"Eva asks you to dinner on Friday at 7.\"\n\nNow the owner says: Good.", jv.str(jv.at(jv.parse(a, try f.e.request(2)).?, &.{ "body", "messages", "1", "content" })).?);
+}
+
 test "a_small_models_turn_goes_on_with_every_tool_when_nothing_is_picked" {
     var f: Fix = undefined;
     try f.init("");
@@ -13177,30 +13474,35 @@ test "a_small_models_turn_goes_on_with_every_tool_when_nothing_is_picked" {
     // the picked action isn't called
     try picks(&f, 6, "read_file");
     try f.e.script(8, model.oaTextReply("I have read it."));
-    try f.e.script(9, model.oaTextReply("Which file?"));
+    try f.e.script(9, try model.oaToolReply(a, "c1", "read_file", "{\"path\":\"nothere.md\"}"));
+    try f.e.script(10, model.oaTextReply("Which file?"));
     const r = try f.say("Read the file");
     defer freeResult(&f.run, r);
     try t.expectEqualStrings("Which file?", r.text);
     try t.expectEqual(all, try Req.tools(&f, 9));
     // each order of the list says another: the owner is asked, nothing is called
-    try f.e.script(10, try letterReply(a, &f.run, "read_file", false, 0.9));
-    try f.e.script(11, try letterReply(a, &f.run, "write_file", true, 0.9));
-    try f.e.script(12, model.oaTextReply("English"));
-    try f.e.script(13, model.oaTextReply("Read it or write it?"));
+    try f.e.script(11, try letterReply(a, &f.run, "read_file", false, 0.9));
+    try f.e.script(12, try letterReply(a, &f.run, "write_file", true, 0.9));
+    try f.e.script(13, model.oaTextReply("English"));
+    try f.e.script(14, model.oaTextReply("Read it or write it?"));
     freeResult(&f.run, try f.say("The file notes.txt"));
-    try t.expectEqual(@as(usize, 0), try Req.tools(&f, 13));
-    const ask = try f.e.request(13);
+    try t.expectEqual(@as(usize, 0), try Req.tools(&f, 14));
+    const ask = try f.e.request(14);
     try t.expect(std.mem.indexOf(u8, ask, "nothing was done, it is not clear what they want. Ask: read the file, or write a file?") != null);
     // a server that gives no shares: the letters it said, `chat` both times
     const list = try pick.offered(a, try toolDefs(&f.run, a));
-    for ([_]usize{ list.len - 2, 1 }, 14..) |i, n| try f.e.script(@intCast(n), try std.fmt.allocPrint(a, "{{\"choices\":[{{\"message\":{{\"content\":\" {c}\"}},\"finish_reason\":\"length\"}}]}}", .{'A' + @as(u8, @intCast(i))}));
-    try f.e.script(16, model.oaTextReply("English"));
-    try f.e.script(17, model.oaTextReply("Hello."));
+    for ([_]usize{ list.len - 2, 1 }, 15..) |i, n| try f.e.script(@intCast(n), try std.fmt.allocPrint(a, "{{\"choices\":[{{\"message\":{{\"content\":\" {c}\"}},\"finish_reason\":\"length\"}}]}}", .{'A' + @as(u8, @intCast(i))}));
+    try f.e.script(17, model.oaTextReply("English"));
+    try f.e.script(18, model.oaTextReply("Hello."));
     freeResult(&f.run, try f.say("Hello"));
-    try t.expect(std.mem.indexOf(u8, try f.e.request(17), "never say that it was") != null);
-    // a long message, a scheduled run and a helper don't start with it
+    try t.expect(std.mem.indexOf(u8, try f.e.request(18), "never say that it was") != null);
+    // a long message, a scheduled run and a helper don't start with it,
+    // nor any text that isn't said to be a person's own
     const long: [pick.max_message + 1]u8 = @splat('a');
     try t.expect(startsSmall(&f.run, "hi") and !startsSmall(&f.run, &long));
+    f.run.own_words = false;
+    try t.expect(!startsSmall(&f.run, "hi"));
+    f.run.own_words = true;
     f.run.scheduled = true;
     try t.expect(!startsSmall(&f.run, "hi"));
     f.run.scheduled = false;
