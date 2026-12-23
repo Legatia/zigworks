@@ -56,6 +56,15 @@
   // Windows and an emoji's selector after it stay as they are.
   var HIDDEN = /\r\n|[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}][\ufe0e\ufe0f]|([\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}])/gu;
 
+  // What is no word in a text: white space, and the characters that show
+  // nothing (one that is shown as its code is a word). The first and the last
+  // letter of a text by it.
+  var BLANK =
+    "\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f" +
+    "\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}";
+  var FIRST = new RegExp("[^" + BLANK + "]", "u");
+  var LAST = new RegExp("[^" + BLANK + "](?=[" + BLANK + "]*$)", "u");
+
   // such a character's code, as harness writes it: "\u{202E}"
   function code(c) {
     var hex = c.codePointAt(0).toString(16).toUpperCase();
@@ -234,41 +243,49 @@
   // list's fade (shell.css: 40 px, above the strip where there is one).
   function view() {
     var r = bar.getBoundingClientRect();
-    // (a page zoomed with two fingers shows a part of its window)
-    var v = window.visualViewport || { offsetTop: 0, height: window.innerHeight };
+    // (a page zoomed with two fingers shows a part of its window, sideways too)
+    var v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: window.innerHeight, width: window.innerWidth };
     var foot = Math.min(r.bottom, v.offsetTop + v.height);
     var off = bar.classList.contains("off");
     if (off) foot = Math.min(foot, topOf(lost));
     if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));
-    return { head: Math.max(r.top, v.offsetTop), foot: foot };
+    return { head: Math.max(r.top, v.offsetTop), foot: foot, left: Math.max(r.left, v.offsetLeft), right: Math.min(r.right, v.offsetLeft + v.width) };
   }
-  // Whether `part` of what has the place `r` is in view: of what is taller
-  // than the room there is, that much of the room.
+  // Whether `part` of what has the place `r` is in view: of what is taller or
+  // wider than the room there is, that much of the room. (A letter may have
+  // no width of its own: an accent.)
   function inView(r, part) {
     var v = view();
-    var all = Math.min(r.bottom - r.top, v.foot - v.head);
-    return all > 0 && Math.min(r.bottom, v.foot) - Math.max(r.top, v.head) >= Math.max(1, all * part);
+    var tall = Math.min(r.bottom - r.top, v.foot - v.head);
+    var high = Math.min(r.bottom, v.foot) - Math.max(r.top, v.head);
+    var broad = Math.min(r.right - r.left, v.right - v.left);
+    var wide = Math.min(r.right, v.right) - Math.max(r.left, v.left);
+    if (tall <= 0 || high < 1 || wide < 0) return false;
+    return (high / tall) * (broad > 0 ? wide / broad : 1) >= part;
   }
 
   // The first and the last line of `e`'s words, each by a letter that stands
-  // in it (blank lines before and after the words are none of them).
+  // in it (blank lines before and after the words are none of them). Where
+  // there is no letter at all, its box is its line.
   function ends(e) {
     var walk = document.createTreeWalker(e, 4);
     var out = [];
     var last = null;
     while (walk.nextNode()) {
       var t = walk.currentNode;
-      if (!t.data.trim()) continue;
-      if (!last) out.push(letter(e, t, t.data.search(/\S/), false));
+      var at = t.data.search(FIRST);
+      if (at < 0) continue;
+      if (!last) out.push(letter(e, t, at, false));
       last = t;
     }
-    if (last) out.push(letter(e, last, last.data.trimEnd().length - 1, true));
+    if (last) out.push(letter(e, last, last.data.search(LAST), true));
+    else if (e.textContent) out.push({ e: e, at: e, last: false, seen: false });
     return out;
   }
   function letter(e, t, at, last) {
     var r = document.createRange();
     // (a letter written as a pair is taken whole)
-    r.setStart(t, at - (at && /[\udc00-\udfff]/.test(t.data[at]) ? 1 : 0));
+    r.setStart(t, at);
     r.setEnd(t, at + (/[\ud800-\udbff]/.test(t.data[at]) && at + 1 < t.data.length ? 2 : 1));
     return { e: e, at: r, last: last, seen: false };
   }
@@ -295,7 +312,8 @@
   function reads(b) {
     if (b.gone || b.read) return;
     b.ends.forEach(function (x) {
-      if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;
+      // (a box that takes no room shows nothing)
+      if (inView(x.at.getBoundingClientRect(), 0.9) || (x.at === x.e && !x.e.offsetHeight)) x.seen = true;
     });
     if (b.ends.some(unseen)) {
       var r = b.row.getBoundingClientRect();

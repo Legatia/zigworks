@@ -1872,6 +1872,8 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     try expectHas(files_js, "e.gone = r.status >= 500;");
     // an empty line is there in a copy too
     try expectHas(files_js, "if (!line) words.append(el(\"br\"));");
+    // a picture's clear parts stand on two greys, in every theme
+    try expectHas(@embedFile("apps/common/style.css"), "repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%)");
     try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
     // while nothing has been read yet the Inbox says what went wrong itself
     try expectHas(inbox_js, "if (e.gone && shown !== null) {");
@@ -1955,7 +1957,13 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(shell_js, "if (REFUSING.indexOf(c.key) < 0) b.allows.push(btn);");
     try expectHas(shell_js, "if (it.text !== \"reason\") b.allows.push(send);");
     // read: the first and the last line of each of its texts, drawn in view, on a page that is seen
-    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;");
+    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9) || (x.at === x.e && !x.e.offsetHeight)) x.seen = true;");
+    // in view sideways too, in a page zoomed and moved; and the line of a word, not of a character that shows nothing
+    try expectHas(shell_js, "right: Math.min(r.right, v.offsetLeft + v.width) };");
+    try expectHas(shell_js, "return (high / tall) * (broad > 0 ? wide / broad : 1) >= part;");
+    try expectHas(shell_js, "var LAST = new RegExp(");
+    try expectHas(shell_js, "u115f\\\\u1160\\\\u17b4\\\\u17b5\\\\u180b-\\\\u180f\\\\u200b-\\\\u200f\\\\u2028-\\\\u202e\\\\u2060-\\\\u206f");
+    try expectHas(shell_js, "u2800\\\\u3164\\\\ufe00-\\\\ufe0f\\\\ufeff\\\\uffa0");
     try expectHas(shell_js, "if (!bar.hidden && !document.hidden) every(reads);");
     try expectHas(shell_js, "if (bar.classList.contains(\"more\")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));");
     try expectHas(shell_js, "if (old.said === b.said) {");

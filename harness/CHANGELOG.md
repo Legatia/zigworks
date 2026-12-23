@@ -14,7 +14,8 @@ under `harness-vVERSION`.
   "Show all" leads to them. What was read stays read. "Deny" can always be
   pressed.
 - An answer that isn't in view takes no press: it is brought into view
-  first.
+  first. In the bar both hold in a page zoomed with two fingers and moved
+  sideways too.
 - The button for new messages stands beside "Deep research" and no longer
   over the chat, where it hid the last line in a low window.
 - In a narrow window the page keeps its main heading for a screen reader
