@@ -169,7 +169,8 @@ the same again, and you are asked what should be in the file. Whether short
 words of yours are the text ("The bins go out on Monday. Save that to
 bins.md") or a request for one ("Write a poem about rain. Put it in
 rain.md") the model is asked in two short questions of their own. It is
-right most of the time; you are told which words were written.
+right most of the time. A file with your own words in it is always told with
+them, a long text with its first 200 bytes.
 When harness can't tell whether something is missing, the turn goes on
 with every tool. A file that is there already isn't written over: the text
 goes into a new one beside it, such as `soup-2.md`, and you are told so.

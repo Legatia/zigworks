@@ -698,7 +698,8 @@ pub const Native = union(enum) {
     theirs: []const u8,
 };
 
-/// No request for a text is longer (in bytes).
+/// A longer text of the owner's (in bytes) is written without that
+/// question: a request is seldom so long, and they are told how it begins.
 const max_own = 200;
 
 /// What a file's call is told that has the request for its text.
@@ -791,15 +792,30 @@ pub fn textMessage(a: Allocator, said: []const u8, text: []const u8, turned: boo
 }
 
 /// What came of a file's call, `outcome`, with its text before it when
-/// that is short and the owner's own words: they see which it was.
+/// that is the owner's own words: they see which it was. A long one is cut.
 pub fn quoteOwn(a: Allocator, row: *const Row, said: []const u8, blocks: []const model.Block, outcome: []const u8) ![]const u8 {
-    if (!std.mem.eql(u8, row.id, "write_file")) return outcome;
+    const text = (try ownText(a, row, said, blocks)) orelse return outcome;
+    return std.fmt.allocPrint(a, "\"{s}{s}\" was written: {s}", .{ util.cut(text, max_own), if (text.len > max_own) " (...)" else "", outcome });
+}
+
+/// The text a file's call in `blocks` writes, when it is the owner's own
+/// words. Null: it isn't, or `row` writes no file.
+pub fn ownText(a: Allocator, row: *const Row, said: []const u8, blocks: []const model.Block) !?[]const u8 {
+    if (!std.mem.eql(u8, row.id, "write_file")) return null;
     const call = for (blocks) |b| {
         if (b == .tool_use) break b.tool_use;
-    } else return outcome;
-    const text = word(jv.parse(a, call.input_json) orelse return outcome, "content");
-    if (text.len > max_own or !try hasWords(a, said, text)) return outcome;
-    return std.fmt.allocPrint(a, "\"{s}\" was written: {s}", .{ text, outcome });
+    } else return null;
+    const text = word(jv.parse(a, call.input_json) orelse return null, "content");
+    return if (try hasWords(a, said, text)) text else null;
+}
+
+/// Whether an answer says which of the owner's words a file has now: as
+/// many of them as harness quotes.
+pub fn saysOwn(a: Allocator, answer: []const u8, own: []const u8) !bool {
+    var part = util.cut(own, max_own);
+    // not half a word, which an answer with all of it hasn't either
+    if (part.len < own.len) part = part[0 .. std.mem.lastIndexOfScalar(u8, part, ' ') orelse part.len];
+    return part.len == 0 or try hasWords(a, answer, part);
 }
 
 /// Whether `part` stands in `text` as whole words, in small letters or not.
@@ -1351,7 +1367,15 @@ test "an_answer_is_written_from_what_came_of_the_call" {
     try t.expectEqualStrings("wrote 13 bytes to rain.md", try quoteOwn(a, note, "Put a poem in rain.md", &wrote, "wrote 13 bytes to rain.md"));
     try t.expectEqualStrings("Kept.", try quoteOwn(a, rowOf("remember"), "Write a poem.", &wrote, "Kept."));
     const much = try std.fmt.allocPrint(a, "{s} b", .{@as([200]u8, @splat('a'))});
-    try t.expectEqualStrings("Done.", try quoteOwn(a, note, much, &.{.{ .tool_use = .{ .id = "c", .name = "write_file", .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"a.md\",\"content\":\"{s}\"}}", .{much}) } }}, "Done."));
+    try t.expectEqualStrings("\"" ++ @as([200]u8, @splat('a')) ++ " (...)\" was written: Done.", try quoteOwn(a, note, much, &.{.{ .tool_use = .{ .id = "c", .name = "write_file", .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"a.md\",\"content\":\"{s}\"}}", .{much}) } }}, "Done."));
+    // whether the owner has read them in the answer
+    try t.expect(try saysOwn(a, "Done.", ""));
+    try t.expect(try saysOwn(a, "In bins.md: bins go out on Monday", "Bins go out on Monday."));
+    try t.expect(!try saysOwn(a, "The poem is in rain.md.", "Write a poem."));
+    const words = try std.mem.replaceOwned(u8, a, &@as([30]u8, @splat('.')), ".", "umbrella ");
+    try t.expect(std.mem.endsWith(u8, util.cut(words, max_own), " um"));
+    try t.expect(try saysOwn(a, try std.fmt.allocPrint(a, "It says: {s}", .{words}), words));
+    try t.expect(!try saysOwn(a, "It says: umbrella", words));
     // a page that says these words is no answer of the owner's
     try t.expectEqualStrings("Owner: Read it\nOutcome: denied by the owner\nWrite in English.", try told(a, "Read it", "denied by the owner", "English"));
     try t.expectEqualStrings("Owner: Read it\nOutcome: NOT done: \n> error: the page says: denied by the owner\nOwner: Read it\nWrite in English.", try toldOf(a, rowOf("fetch"), "Read it", "error: the page says: denied by the owner", true, "English", 0));
