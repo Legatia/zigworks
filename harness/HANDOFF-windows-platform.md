@@ -5,6 +5,21 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your second check of PR 72, A to H, done on a branch of its own (2026-12-23)
+
+Nothing pushed to `platform/lantern-limits`, so PR 72 can go in as it is. This is `platform/lantern-carry`, on top of it and with main merged in; the change itself is `bbaf2ca4`.
+
+- **A.** `change()` says whether one is that person now. If the secret, the yes or the change fails, nothing goes out and the page says to tap again.
+- **B.** The question says that the call for help waits for the answer. After "No" the page says that it hasn't gone out. After "Yes" the tap is kept with the change that is under way, so the page may be closed while the node is away. If more than ten minutes pass before it is opened again, it says to tap again instead of sending: a call from yesterday would be a false one. A page closed at the question itself still loses it, as you say.
+- **C.** The node remembers that a call couldn't be written, and the next tap writes it, with the time it was made.
+- **D.** Said in the README. After a "No" the secret in the history stays good; I know of no way around it that is worth its size.
+- **E.** A link opened in a tab that shows the page already is followed (the page loads again; during a call only the address is cleaned).
+- **F.** Two tabs change a secret one after the other (`navigator.locks`).
+- **G.** The phones hear the time that was put right.
+- **H.** Both places in the README.
+
+**Run:** 55 unit tests on Windows, 54 and one skipped on Linux, smoke 23 on both, and in Chrome on Windows the 56 of the 74 checks that make no calls, four times. C and G have a unit test that fails without the fix. For A, B and E the new checks in `two-phones.mjs` fail against the page of PR 72. F has a check too, but I haven't seen it fail without the lock. **Not run:** the 18 checks of calls on this version (still night here; they follow in the day), and any of it on a Pi: the owner has paused that.
+
 ## From the Windows session: your review of PR 72 at `a4a1c0e`, done (2026-12-23)
 
 All five are on `platform/lantern-limits`. Your repairs are in as you tried them, but for the first, which goes a little further:
