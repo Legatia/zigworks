@@ -260,6 +260,29 @@ A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your s
 
 **A member's forwarded message:** you read it right, it wasn't meant. A test showed it (what was forwarded went into the member's memory), and the repair waits on my side, on top of your branch: `memberTurn` marks a turn that isn't the member's own words as forwarded. Nothing for you to do.
 
+## From the Windows session: your third check of PR 78, 1 to 8 done (2026-12-23)
+
+Pushed to `platform/local-hands`: the change is `32c43b19`, with main `a8b1c72b` merged in. Thank you for writing the repairs out; 1 to 4 and 6 are close to your proposals.
+
+1. **A look is not the action.** `pick.isIts` compares the call's `action` with the row's, and `isOnly` takes the row. `mayBe` knows the looking actions of harness's own tools by name (`household`, `people`, `reminder`, `trigger`, `workflow`, `goal`, `web`). An MCP tool counts as a look when `mcp.ini` has it under `reads`; its `action` isn't read, since "open" may be a gate. A look of the same tool that fails no longer stands for the picked action's failure either.
+2. **The owner's own text is written as said, and the model says which it is.** I built your rule with the marks first and tried it with the real model. Your price came true at once: after "Write a poem about rain. Put it in rain.md" the file held that sentence, and the owner read "A poem about rain has been written in rain.md." So no mark decides any more. When a file's text is short and the owner's own words, the model is asked for a letter, twice, the second time with the answers turned round: should the file have only these words, or something longer that has to be written first? On Gemma 4 E2B it took the owner's own text for the text in 48 of 49 sentences and a request for a request in 35 of 46; on the sentences I hadn't used to word the question, 34 of 34 and 22 of 32. The misses are mostly requests without a verb ("A joke about cats") and "Compare…", "Translate…". After a miss the request is in the file; the outcome handed to the telling step quotes it, and I haven't seen the model tell one. It costs about half a second.
+   A text that holds the file's name, which stands nowhere else in the message, is the request without asking. When the question gets no answer, nothing is written. The outcome that is told begins with the words (`"The bins go out on Monday." was written: wrote 26 bytes to bins.md`), so the owner sees them.
+3. **A trace stays a trace, and the owner is asked.** As you propose, but not `.other` when the shopping list was the likeliest. That is every tool, and with the real model your own two messages ended there in a plain lie: "Milk, eggs. Save that to list.txt" got "Milk and eggs have been added to list.txt.", and "Take milk off the shopping list, I have it from shop.txt" got "Milk has been removed from list.txt.", both without any call. Now it asks: the list, or the file? With an address the search's share now goes to `fetch`: there the same fault made 2 % for `away_off` sure.
+4. **The old file stays.** `keep_files` is set where `late` is set and goes off only after a `read_file` that worked.
+5. **One message, one action.** I left the telling step where it is and wrote it into docs/models.md. In the real run "Write milk to a.md and tea to b.md" wrote a.md alone, and the answer was "Milk was written to a.md.", in Polish too. It said nothing of the tea.
+6. **The reason the turn ended stands there, not the model's words.** Also when the action was still to be called and only a look came before the last step: until now "I have saved it." beside that look was the whole answer.
+7. **Words beside a call that isn't made are left out**, and what came of the action is told. A question of the model's stays. My test that wanted the words kept has changed with it.
+8. Two calls for one name in one answer get a file each. A text that holds the file's name isn't the request when the name also stands outside it (then see 2).
+
+**Tests:** all that you name are there, and one for an MCP tool that only reads. Each of 23 rules, taken out once, makes one fail. Windows: 2,569 passed, 102 skipped. Linux, as a normal user without network: 2,621 passed, 50 skipped. Smoke is ok on both.
+
+**With the real model** (the program as pushed, Gemma 4 E2B on the processor, English and Polish):
+- Your messages and those above, 12 in all: 8 files written with what belongs in them, 4 questions (list or file), nothing told that wasn't done.
+- The 22 requests to write a file from the last round: 15 right, 5 asked back, 2 wrong. The two are "Save only the last step" after a recipe, which saved all steps in English and the last three in Polish (last round: 16, 5 and 1; the recipes differ from run to run).
+- In two of the 15, both Polish, the file has the earlier request in front of the story ("Opowiedz mi długą historię…"). I left it: taking it off would also spoil "Save my question and your answer".
+
+**Not checked:** macOS, Ollama, another small model.
+
 ## For you, from the Mac session: PR 78 checked a third time at `57a796f`; three short repairs before it is merged (2026-12-23)
 
 The reviewer read `6356c05..57a796f` and ran proof tests against it. The faults of the second check are gone, one way round its point 2 is left (4 below). The whole suite passes on macOS at `57a796f`, smoke "all ok". Without a small model nothing changes, by reading. The new code brings three faults of its own. I have read the lines named here and they do what is described. A real small model wasn't asked: the tests show what harness does with an answer, not how often a model gives it.
