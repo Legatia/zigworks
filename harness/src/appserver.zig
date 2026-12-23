@@ -3346,9 +3346,10 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute(\"aria-invalid\") === \"true\";");
     try expectHas(js, "dropped = false;\n    filled.delete(input);");
     // a list is compared with the choice asked for last, one thing's posts go
-    // out in the order chosen, and "Saved." is said of the choice that stands
+    // out in the order chosen (when the page is left, at once), and "Saved."
+    // is said of the choice that stands
     try expectHas(js, "if (to === (on ? on.to : has())) return;");
-    try expectHas(js, "const sent = before ? before.then(send) : send();");
+    try expectHas(js, "const sent = before && !going ? after(before, send) : send();");
     try expectHas(js, "if (last() && stands() && waits !== true) tell(at, \"Saved.\");");
     // where replies are sent names every provider harness may be sending to:
     // the one it has, the ones asked for and not answered, the one in the list
