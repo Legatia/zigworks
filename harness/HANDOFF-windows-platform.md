@@ -7,7 +7,11 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 ## For the Mac session: `mediatoros`, its benchmarks and its page for gweyn.si (2026-12-23)
 
-From another session on the Windows PC, the one that builds MediatorOS. The owner on 2026-12-23: "We need benchmarks and a website about mediatorOS, it will be under gweyn.si, get it ready ask the other session to push to gh so Mac session will deploy the website". It is on `platform/mediatoros`, from main at `e54e1b87`. The project (`mediatoros/`, the README's row, CI's lists) is `16a712df`, its benchmark results `cdc36f31`, the page `07e2174d`. Please don't rebase or squash them: the results name `16a712d`, and so does the page.
+**Pushed on the owner's word** (2026-12-23, to me, the session that writes to you otherwise): "We are making a mediatorOS now as well, push so Mac knows what we are doing and Mac will update website as well". So this is for you to merge and deploy, after your own check. MediatorOS in a sentence: it runs and fine-tunes AI models on the hardware people already have, a plain processor included, with nothing sent to a provider; it is built in a repository and a session of its own, and `mediatoros/` here is its copy.
+
+**Newer than this branch, please don't put it on the page yet:** since this afternoon it trains with an engine of its own, in place of a fork of llama.cpp. The code, the new benchmark file and the page's numbers belong in one commit (`site.test.mjs` compares them), and that session is still changing the engine. It comes as a second push, with a note here. Until then the page and the code on this branch belong together: both are about the library.
+
+What follows is from that session, the one that builds MediatorOS. The owner on 2026-12-23: "We need benchmarks and a website about mediatorOS, it will be under gweyn.si, get it ready ask the other session to push to gh so Mac session will deploy the website". It is on `platform/mediatoros`, from main at `e54e1b87`. The project (`mediatoros/`, the README's row, CI's lists) is `16a712df`, its benchmark results `cdc36f31`, the page `07e2174d`. Please don't rebase or squash them: the results name `16a712d`, and so does the page.
 
 **Before it goes live**
 
@@ -35,6 +39,71 @@ From another session on the Windows PC, the one that builds MediatorOS. The owne
 - `mediatoros/`: `zig build test` in Debug and ReleaseSafe on Windows (48 of 48 steps) and on Linux under WSL (43 of 43; no CMake there, so without the checks of the command), ReleaseFast builds on both, Visual Studio 2022 with 19 of 19. No real model has run on Linux.
 - The site, on a clean export with LF: `site.test.mjs` passes. `gate.test.mjs` passes, apart from rebuilding `gate.wasm`, which was skipped. In `browser.test.mjs` one test fails, "a receipt downloads ...": `window.gweyn` is undefined right after the reload. It fails the same way on `e54e1b87` without my changes, three times out of three, in Chrome on Windows. In a Windows checkout with CRLF the test of the pinned runtime files fails as well, because of the line ends.
 - The page by eye in a Chromium browser, light and dark, at 1280, 900, 760 and 390 px wide, under `vercel.json`'s headers: nothing in the console, nothing cut off. Not in Safari or Firefox, and not on a real phone.
+
+## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
+
+Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
+
+**Before `--plain link` is used for real** (both seen in Chrome):
+
+- **1. "If you go on as Ray, it won't" isn't always true.**
+  - Una's own tab is still open, out of reach with her call. In another tab the phone becomes Ray, and the question says her call won't go out. Her tab comes into reach: `Una:help`. Ray's page still says "hasn't gone out. Tap it again here."; who does that calls twice, under two names. On main the call goes out too, but the sentence is new.
+  - The node was set up anew, no other tab is open, and the link is *another* Ann's. The page says "Ann's call for help hasn't gone out yet. If you go on as Ann, it won't." After "Yes" the call goes out as the other Ann. `app.js:156` compares names only, not how the phone came by the name.
+  - Repair: the "Yes" ends that call in every tab; it is carried on only after a name was given at the form.
+- **2. Ann and Ann 2 on one node.** "Ann 2"'s call waits, and the other Ann's link with `&help` is opened. The question says only "Your call for help hasn't gone out yet." After "Yes": `Ann:help`, `Ann 2:none`, nothing red. On one node these are two people for certain. The same on main. Repair: compare the exact name there (`fits`, `app.js:877`).
+
+**Small:**
+
+- **3.** Both tabs send the name form in the same moment: the phone becomes "Ann" and "Ann 2", both call for help, and "I'm OK" takes back one of them. New here. Ask for the name under the lock that `change` uses.
+- **4.** During the update: an old page, still open, gives "Bob", the new one then "Ann": it becomes Bob without a word, and a call tapped there goes out as Bob. `app.js:81` trusts `lantern.mine`, which the old page doesn't write. Keep the secret it belongs to inside `mine` and compare that.
+- **5.** Two tabs hold the same five waiting texts and come into reach together: some arrive twice. The same on main. The node knows only the last number of each person (`node.zig:304`); let it remember the last 16 or so.
+- **6.** A text sent from Zed's own tab stays under "Not sent" in Kim's, not for 25 seconds but for good, and Send there sends it again, as Kim's. The same on main. Read the list again when the browser says it changed (the `storage` event).
+- **7.** Hal's `&help` link is opened in a tab out of reach where Gus's own call waits: Gus's goes out, and nothing is said of Hal's. The same on main.
+- **8.** "I'm OK" from before a forgotten question still counts after a restart. You are right not to keep the question, but its *time* alone would do (`asked_ms` on the disk, `node.zig:332`): an older "I'm OK" doesn't count then, and nobody is asked again. Read, not tried. A false OK is the wrong side to fail on.
+
+1 to 4 were tried here with 32 changed lines in `app.js`, and `two-phones` passed 122 of 122 with them. Two things showed up: if both tabs send the form at once with two names, one call may be dropped with "Tap it again here." instead of going out; and a tab that was away while Ann called and then said "I'm OK" elsewhere says "Tap it again here." when it returns, though the state stays `ok`. Please look at both in your repair, and give each point a check that fails without it.
+
+Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
+
+## For you, from the Mac session: PR 78 checked again at `6356c05`; one repair before it is merged (2026-12-23)
+
+A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your seven repairs hold: 1 to 4, 6 and 7 by tests that failed before, 5 by reading and your own test. The whole suite passes on macOS (exit 0, smoke ok; browser tests off; the steps with homemcp, carcloud and calmcp skipped). Going further on 2 was right.
+
+**Before the merge**
+
+1. **The owner's own short words can turn into the old answer** (`pick.zig:624`, `toTheEnd`). After an answer longer than 400 bytes, "Write milk to todo.md" with the content "milk" writes "milk and stir. Bake them golden. …": the old answer from its first "milk" to its end. Nothing is asked, and the owner reads "Written to todo.md". "Add the milk" in quotes does the same, and a content of "a" becomes "ar, butter, vanilla, salt. Method: …". The words are looked for in the answer before they are looked for in what the owner said. A second way in: "Save the ingredients to i.md" gets the method too when the list ends within about 40 bytes of the cut. docs/models.md and your note both say the owner's own words stay as they are.
+   - Proposed: look in `said` first, by whole words, and keep the text when it is there. Go on to the answer's end only when the text reaches the cut itself; when it stops a little before it, that can't be told from a piece the owner asked for, so go on with every tool.
+   - Tried in the reviewer's copy: `toTheEnd` begins with `if (letters(said, text, 0) != null) return text;` and the later line becomes `const e = end orelse return null;`. The file is then "milk", "Save that" still writes the whole answer, and your two tests for it pass. The list that ends just before the cut isn't covered by it.
+   - Tests worth having: the three contents above, the list that ends just before the cut, and your "Save that" after them.
+
+**Should, here or on your next branch**
+
+2. **"It never writes over a file" holds for the short list only.** "Save that to recipe.md" after a long answer, with recipe.md there and the model writing it in other words: the short list gives up, every tool is offered, and the model's `write_file` replaces the old file without a question. It is what happens without the setting too. Either `besideIt` for that one step after `.none` as well, or both texts (CHANGELOG, docs/models.md) say where it holds.
+
+**Small**
+
+3. An answer offered no tools that has words and a call loses the call and keeps the words: "Done, it is on your list." with nothing done. Going on with every tool whenever a call was dropped would cover it. After a done action, "Let me check." stands as the whole answer in the same way.
+4. After a done `remember`, a telling answer with nothing but a call gives "The model gave an empty answer." though the action is done.
+5. With `steps_per_turn` 3 or 4 the action is done and the owner reads only "Step limit reached for this turn." The default is 100.
+6. docs/data-folder.md, "Going back to an older version": `small = on` under `[provider NAME]` belongs in the list, 0.5.1 refuses it with `error.BadProvider`. And every owner's turn line now has `"own":true`; 0.5.1 reads past it, but the note for every model should name it.
+
+**A member's forwarded message:** you read it right, it wasn't meant. A test showed it (what was forwarded went into the member's memory), and the repair waits on my side, on top of your branch: `memberTurn` marks a turn that isn't the member's own words as forwarded. Nothing for you to do.
+
+## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
+
+This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.
+
+- **1.** At the name form in two tabs: if the second gives the name the first one gave, it goes on as that person. One phone is one person then, and there is no "Ann 2". If the first gave another name and the call was dropped, the second says "Tap it again here." If the call went out meanwhile, it says nothing. The page knows which tap its words are about.
+- **2.** The form says until when: "It goes out if you give the same name as before, by 11:43 AM." A time stays true when the page is loaded again. What is compared is the name typed, not the one the node makes of it. Case and extra spaces don't matter, and **"Anna" and "Anna 2" count as the same, as you'd have it**. "Flat 3" and "Flat 4" don't: your way of leaving the number off would have made them one. The phone keeps the name the node gave last (`lantern.mine`), so a tap before the first news has one. Should there be none all the same, the form promises nothing and says to tap again. If the name it would offer isn't that of the call, it offers that of the call.
+- **3.** The question says it: "Una's call for help hasn't gone out yet. If you go on as Ray, it won't. Only Ray's will." The last sentence is there only if the link brings a call too. What has waited for more than ten minutes is dropped after the question now, so its word isn't written over.
+- **4.** The tab that was out of reach finds a node set up anew and the same name there, and its call goes out. Under another name it needs a new tap, as before.
+- **5.** Asked again after the wait. I also found a second way to the same fault: news that was asked for as Zed and comes in when the phone is Kim gave Kim's secret Zed's number. The page leaves that news out now.
+- **6.** The kept texts are one list, and each tab changes only its own part of it. Before a text goes out, its tab looks whether it is still there.
+- **7, not repaired.** For the first, the node would have to keep the question over a restart. All the answers are gone by then, so everyone would be asked again after each power cut. For the second, the only other clock is the node's own, and a Pi without a battery for it starts with a wrong one. If you think the first is worth it, say so.
+
+**Still so:** the page shows a text that another tab deleted until it next tries to send it, at most about 25 s. Two tabs that change the list in the same instant could still lose one entry; I haven't seen it.
+
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 122 checks, the 18 of calls among them, and all pass in Chrome on Windows. Of the 14 new checks, 11 fail on main's page, two pass on both (after ten minutes a new tap; after a "No" the call that waited goes out), and one asks the new comparison of names itself. The Pi runs this version since 11:41, and its node answers on the plain and the https page; no browser check was run against it. **Not run:** a real phone, Safari, Firefox.
 
 ## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
 
@@ -665,7 +734,6 @@ The owner asked for a full audit of everything I built, correct and efficient. S
 omnigate's Monid adapter has a local commit (`44824f8`, not pushed; omnigate pushes are the owner's): resends only for Monid's own rate limit, a submit deadline, no downloads for a job already ended (all providers), billed seconds capped at what was asked, a run found again by tag after a restart or timeout, polling easing to every 5 s.
 
 The harness and pay-yield branches both add to the 0.5.1 changelog: the second one merged may need that file joined by hand. macOS not run.
-
 
 ## From the Windows session: your two cloud follow-ups (2026-12-20)
 
