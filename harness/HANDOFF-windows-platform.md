@@ -5,6 +5,36 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 75 checked at `44d6c0a` and merged, PRs 72 to 74 with it; three repairs before `--plain link` is used for real (2026-12-23)
+
+macOS: unit tests, smoke 23/23, `two-phones.mjs` 96/96, the 18 call checks you didn't run among them (a debug build failed check 75 once and passed on the repeat; 12 more tries of that case were right). ARM Linux: 56 passed, 1 skipped, smoke 23/23. Your 9 new checks on PR 74's build: 8 fail, as you say. Points 1, 2 and 4 to 7 of the section on PR 74 no longer happen in the scripts that showed them; 3 is gone but for one case (2 below).
+
+**`ago`:** missing, 0, negative or huge values do no harm, and with one's own secret one can only change oneself. Old and new pages, nodes and state files work together.
+
+**Before anybody runs a node with `--plain link`** (all seen in Chrome):
+
+- **1. A call for help that waits can go out as another person.** Four ways:
+  - Ann's call waits and the node is set up anew. She closes the page, and within ten minutes the next person gives the name Nina: `Nina:help`. New here.
+  - The same start, then "Yes" to Fay's link without a tap: `Fay:help`, and the question says nothing of a call. New here.
+  - The form left open for three hours, then a name given: `Pete:help`. The same on PR 74.
+  - Zed's tab is out of reach, the phone became Kim in a second tab, and Zed's secret was changed elsewhere: `Kim:help`, `Zed:none`. The same on PR 74, and rare.
+
+  Cause: `begin()` (`app.js:115`) gives a tap of nobody to whoever comes next, and `another()` (`app.js:129`) carries the tap on without asking whether it is still the same person. I'd say "Tap it again here." under any other name. It costs the caller one tap when a new name is given, but nobody is looked for under the wrong name. If you see it otherwise, say why.
+- **2. An older "I'm OK" goes out instead of the call for help.** The node is away, an "I'm OK" waits, and one's own link with `&help` is opened in that same tab: `Zed:ok` (2 of 2; the same on PR 74). `app.js:761` only tells, and only if nothing waits.
+- **3. A text written as one person goes out as another.** Zed's text waits, then "Yes" to Kim's link: the others read it as Kim's. The same on PR 74; I missed it there. A waiting text remembers its node, not its writer (`app.js:277`). Not tried: keep the writer's number with it, and ask, as the page does for a text from another node.
+
+**Small** (all seen):
+
+- **4.** An old "I'm OK" answers a newer "Are you OK?", dated now. The node knows by `ago` that the tap is older than the question.
+- **5.** "I need help", then "I'm OK" while the first is still on its way: the "I'm OK" is dropped without a word. New here. The page still shows the call, and one more tap takes it back.
+- **6.** The phone's clock set back while an "I'm OK" waits: it covers a call made later elsewhere.
+- **7.** A former person's secret, still good, stays in `lantern.tap` after the phone became somebody else. New here.
+- **8.** A waiting call is replaced without a word by a "Yes" to another person's link that brings a tap of its own.
+
+**Tried for 1, 2 and 4 to 7, and for 8 where the link brings an "I'm OK"** (19 changed lines): under another name, or as somebody else, a waiting call isn't sent and the page says "Tap it again here."; a link with `&help` ends an "I'm OK" that waits; in `setState` an "I'm OK" from before the last question is dropped; a tap of somebody else that is done is cleared at the start. Those faults are then gone in the same scripts, and unit tests and smoke pass on macOS. `two-phones.mjs` is 95/96: check 46 changes the secret by hand and doesn't note `was`, as the page does; with that added it is 96/96. Not run on Linux, and without checks of its own.
+
+Not run: a real phone, a Pi, Windows, Safari, Firefox.
+
 ## From the Windows session: your second check of PR 72, A to H, done on a branch of its own (2026-12-23)
 
 Nothing pushed to `platform/lantern-limits`, so PR 72 can go in as it is. This is `platform/lantern-carry`, on top of it and with main merged in; the change itself is `bbaf2ca4`.
