@@ -174,8 +174,8 @@ your message (`POST send` with `"control":true`); typed by you, it is.
 window on top of the others with the portrait, the state and the first
 open item; see docs/desk-app.md.
 
-**Needs you** lists every open item, urgent ones first; **Conversations**
-has a dot for news since you last opened one on the desk
+**Needs you** lists every open item, urgent ones first, then the oldest;
+**Conversations** has a dot for news since you last opened one on the desk
 (`state/desk-seen`); **Lately** is the topics' cards' own lines.
 
 **Settings** (the sliders) has six tabs:
