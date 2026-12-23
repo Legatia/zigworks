@@ -2142,8 +2142,9 @@ else
 pub const AppStaged = struct {
     /// Why it can't be saved; null: it can.
     why: ?[]const u8 = null,
-    /// The copy's id (`state/apps/pending/ID`).
+    /// The copy's id (`state/apps/pending/ID`), and its digest.
     id: []const u8 = "",
+    sha: []const u8 = "",
     version: u32 = 0,
     /// What the owner is asked: the version, app.ini, what widens, each
     /// file's size and SHA-256, the review page.
@@ -2160,8 +2161,9 @@ pub const AppDesk = struct {
     draft: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, as: []const u8) ?[]const u8,
     /// Checks the workspace folder `from` as app `name` and copies it.
     stage: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, from: []const u8, asked_by: []const u8) AppStaged,
-    /// Installs the copy `id` (the owner allowed it); null, or why not.
-    install: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, saved: Saved) ?[]const u8,
+    /// Installs the copy `id` (the owner allowed it) when its digest is
+    /// still `sha`, as `stage` gave it; null, or why not.
+    install: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, saved: Saved) ?[]const u8,
     /// Takes the copy `id` away (denied, or never answered).
     drop: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: []const u8) void,
 };
@@ -5888,7 +5890,7 @@ fn appSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
             desk.drop(desk.ctx, a, st.id);
             break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
         }
-        if (desk.install(desk.ctx, a, name, st.id, .{ .mark = "", .by = r.who.by, .agent = r.who.agent, .item = item })) |why| {
+        if (desk.install(desk.ctx, a, name, st.id, st.sha, .{ .mark = "", .by = r.who.by, .agent = r.who.agent, .item = item })) |why| {
             desk.drop(desk.ctx, a, st.id);
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
         }
@@ -13788,6 +13790,7 @@ const FakeAppDesk = struct {
     installed: u32 = 0,
     dropped: u32 = 0,
     item: u64 = 0,
+    sha: []const u8 = "",
 
     fn desk(d: *FakeAppDesk) AppDesk {
         return .{ .ctx = d, .draft = draft, .stage = stage, .install = install, .drop = drop };
@@ -13801,12 +13804,13 @@ const FakeAppDesk = struct {
         const d: *FakeAppDesk = @ptrCast(@alignCast(ctx));
         d.staged += 1;
         if (std.mem.eql(u8, name, "bad")) return .{ .why = "app-drafts/bad: it has no index.html" };
-        return .{ .id = "00000000000000aa", .version = 2, .detail = std.fmt.allocPrint(a, "{s} v2 (was v1), asked by {s}\nfrom {s}\nEvery file in full: {{app-review:00000000000000aa}}", .{ name, asked_by, from }) catch "", .inline_in = &.{"index.html"} };
+        return .{ .id = "00000000000000aa", .sha = "asked about", .version = 2, .detail = std.fmt.allocPrint(a, "{s} v2 (was v1), asked by {s}\nfrom {s}\nEvery file in full: {{app-review:00000000000000aa}}", .{ name, asked_by, from }) catch "", .inline_in = &.{"index.html"} };
     }
 
-    fn install(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, saved: Saved) ?[]const u8 {
+    fn install(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, sha: []const u8, saved: Saved) ?[]const u8 {
         const d: *FakeAppDesk = @ptrCast(@alignCast(ctx));
         d.installed += 1;
+        d.sha = if (std.mem.eql(u8, sha, "asked about")) "asked about" else "another";
         d.item = saved.item;
         return null;
     }
@@ -13838,6 +13842,7 @@ test "app_save_asked_every_time" {
     try t.expectEqual(0, f.grants.items.items.len);
     try t.expect(std.mem.startsWith(u8, f.last_what, "Install an app (app_save): notes, notes v2 (was v1), asked by main\nfrom work/notes\nEvery file in full: {app-review:00000000000000aa}"));
     try t.expectEqual(2, desk.installed);
+    try t.expectEqualStrings("asked about", desk.sha);
     const req4 = try f.e.request(4);
     try t.expect(std.mem.indexOf(u8, req4, "saved app notes as v2; it is served now. Write {app:notes} in a message to the owner for its link. Scripts or on...= handlers written into index.html never run in an app: move them to a .js file.") != null);
     // a folder that doesn't check goes back unasked

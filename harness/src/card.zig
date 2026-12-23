@@ -5,24 +5,33 @@
 //! from the same facts.
 const std = @import("std");
 
-/// What a card says: its title, what waits on the owner, what comes next
-/// (with times), and the last three things (oldest first).
+/// What a card says: its title, what waits on the owner's answer (open
+/// questions: what the desk lists under Needs you), their own open tasks,
+/// what comes next (with times), and the last three things (oldest first).
 pub const Facts = struct {
     title: []const u8,
     pending: []const []const u8 = &.{},
+    tasks: []const Task = &.{},
     next: []const []const u8 = &.{},
     lately: []const []const u8 = &.{},
 };
+
+/// Something only the owner can do, and the case it is a step of.
+pub const Task = struct { case: u32, text: []const u8 };
 
 /// At most this many of each list on a card.
 pub const max_each = 5;
 /// A line of a card at most (bytes; "…" after a cut).
 pub const max_line = 120;
 
-/// "Title\nPending: …\nNext: …\nLately: …" ("none." for an empty part).
+/// "Title\nPending: …\nNext: …\nLately: …" ("none." for an empty part;
+/// Pending: the questions, then the tasks).
 pub fn text(a: std.mem.Allocator, f: Facts) ![]const u8 {
     const lately = f.lately[f.lately.len -| 3..];
-    return std.fmt.allocPrint(a, "{s}\n{s}\n{s}\n{s}", .{ f.title, try part(a, "Pending", f.pending), try part(a, "Next", f.next), try part(a, "Lately", lately) });
+    var pending: std.ArrayList([]const u8) = .empty;
+    try pending.appendSlice(a, f.pending);
+    for (f.tasks) |x| try pending.append(a, try std.fmt.allocPrint(a, "Case {d}: {s}", .{ x.case, x.text }));
+    return std.fmt.allocPrint(a, "{s}\n{s}\n{s}\n{s}", .{ f.title, try part(a, "Pending", pending.items), try part(a, "Next", f.next), try part(a, "Lately", lately) });
 }
 
 /// One item on one line: breaks as spaces, its full stop dropped, cut
@@ -51,13 +60,15 @@ fn endsAsked(s: []const u8) bool {
 }
 
 /// `/overview`'s line for a topic, after its title (a link, which core
-/// puts in front): what waits on the owner, else what comes next, else
-/// "nothing new".
+/// puts in front): what waits on the owner's answer, else their task, else
+/// what comes next, else "nothing new".
 pub fn overviewLine(a: std.mem.Allocator, f: Facts) ![]const u8 {
-    if (f.pending.len > 0) {
-        const first = try item(a, f.pending[0]);
-        const more = if (f.pending.len > 1) try std.fmt.allocPrint(a, " (and {d} more)", .{f.pending.len - 1}) else "";
-        return std.fmt.allocPrint(a, "waiting on you: {s}{s}{s}", .{ first, if (more.len == 0 and !endsAsked(first)) "." else "", more });
+    if (f.pending.len > 0 or f.tasks.len > 0) {
+        const n = f.pending.len + f.tasks.len;
+        const first = if (f.pending.len > 0) try item(a, f.pending[0]) else try item(a, f.tasks[0].text);
+        const what = if (f.pending.len > 0) "waiting on you" else try std.fmt.allocPrint(a, "your task in Case {d}", .{f.tasks[0].case});
+        const more = if (n > 1) try std.fmt.allocPrint(a, " (and {d} more)", .{n - 1}) else "";
+        return std.fmt.allocPrint(a, "{s}: {s}{s}{s}", .{ what, first, if (more.len == 0 and !endsAsked(first)) "." else "", more });
     }
     if (f.next.len > 0) {
         const first = try item(a, f.next[0]);
@@ -73,13 +84,20 @@ pub fn summaryLine(a: std.mem.Allocator, title: []const u8, news: []const u8) ![
     return std.fmt.allocPrint(a, "{s}: {s}{s}", .{ title, n, if (endsAsked(n)) "" else "." });
 }
 
-/// A topic's news for a summary: what waits on the owner, else the last
-/// thing posted there, else what comes next; null: nothing.
+/// A topic's news for a summary: what waits on the owner's answer (their
+/// tasks counted behind it), else their tasks, else the last thing posted
+/// there, else what comes next; null: nothing.
 pub fn newsOf(a: std.mem.Allocator, f: Facts) !?[]const u8 {
     if (f.pending.len > 0) {
+        if (f.tasks.len > 0) return try overviewLine(a, f);
         const first = try item(a, f.pending[0]);
         if (f.pending.len == 1) return try std.fmt.allocPrint(a, "waiting on you: {s}", .{first});
         return try std.fmt.allocPrint(a, "{d} waiting on you, first: {s}", .{ f.pending.len, first });
+    }
+    if (f.tasks.len > 0) {
+        const first = try item(a, f.tasks[0].text);
+        if (f.tasks.len == 1) return try std.fmt.allocPrint(a, "your task in Case {d}: {s}", .{ f.tasks[0].case, first });
+        return try std.fmt.allocPrint(a, "{d} tasks of yours, first in Case {d}: {s}", .{ f.tasks.len, f.tasks[0].case, first });
     }
     if (f.lately.len > 0) return f.lately[f.lately.len - 1];
     if (f.next.len > 0) return f.next[0];
@@ -106,6 +124,27 @@ test "a_card_has_its_parts_and_none" {
     try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 1 more)", try overviewLine(a, .{ .title = "Errands", .pending = &.{ "Order milk from Frisco?", "Renew the passport" } }));
     try t.expectEqualStrings("next: boiler service due 2 December.", try overviewLine(a, .{ .title = "House", .next = &.{"boiler service due 2 December."} }));
     try t.expectEqualStrings("nothing new.", try overviewLine(a, .{ .title = "Travel", .lately = &.{"Gate B12"} }));
+}
+
+test "a_card_keeps_a_question_and_a_task_apart" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const milk = "Order milk from Frisco?";
+    const post: Task = .{ .case = 3, .text = "Post the router, due 2027-01-12." };
+    const sign: Task = .{ .case = 4, .text = "Sign the form" };
+    // on the card both stand under Pending, the questions first
+    try t.expectEqualStrings("Errands\nPending: Order milk from Frisco?; Case 3: Post the router, due 2027-01-12.\nNext: none.\nLately: none.", try text(a, .{ .title = "Errands", .pending = &.{milk}, .tasks = &.{post} }));
+    // the overview, and the desk's line of a conversation
+    try t.expectEqualStrings("your task in Case 3: Post the router, due 2027-01-12.", try overviewLine(a, .{ .title = "Errands", .tasks = &.{post} }));
+    try t.expectEqualStrings("your task in Case 4: Sign the form (and 1 more)", try overviewLine(a, .{ .title = "Errands", .tasks = &.{ sign, post } }));
+    try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 2 more)", try overviewLine(a, .{ .title = "Errands", .pending = &.{milk}, .tasks = &.{ post, sign } }));
+    // the summaries
+    try t.expectEqualStrings("waiting on you: Order milk from Frisco?", (try newsOf(a, .{ .title = "Errands", .pending = &.{milk} })).?);
+    try t.expectEqualStrings("2 waiting on you, first: Order milk from Frisco?", (try newsOf(a, .{ .title = "Errands", .pending = &.{ milk, "Eggs too?" } })).?);
+    try t.expectEqualStrings("waiting on you: Order milk from Frisco? (and 1 more)", (try newsOf(a, .{ .title = "Errands", .pending = &.{milk}, .tasks = &.{post} })).?);
+    try t.expectEqualStrings("your task in Case 3: Post the router, due 2027-01-12", (try newsOf(a, .{ .title = "Errands", .tasks = &.{post}, .lately = &.{"DPD came"} })).?);
+    try t.expectEqualStrings("2 tasks of yours, first in Case 3: Post the router, due 2027-01-12", (try newsOf(a, .{ .title = "Errands", .tasks = &.{ post, sign } })).?);
 }
 
 test "a_summary_line_ends_with_its_topic" {

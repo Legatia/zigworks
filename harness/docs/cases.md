@@ -36,7 +36,8 @@ You can also say it in the chat; the agent then works the case with its
 - **Who owes the next step** is the first step not done: yours, the
   institution's or Alfie's. It is on the page, in `/cases` and on the
   Errands topic's card: your open steps under Pending, the other open
-  cases under Next.
+  cases under Next. `/overview`, the summaries and the desk call them
+  "your task", not "waiting on you": that is an open question's word.
 - **Your tasks.** A step marked `you` (`/case N task TEXT; due DAY`, or
   the agent's `task`) is something only you can do: sign, get the
   medallion stamp at the bank, post the originals, show ID. You are

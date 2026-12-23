@@ -91,15 +91,21 @@ scrolls beneath it. A new item too tall for the chat is shown from its
 title on.
 
 **What allows is read first.** An answer that allows something ("Allow
-once", "Always allow", "Approve", "Send" of a draft) is taken only when the
-first and the last line of the item's title, of its text and of its draft
-have been in view, and when at least half of the answer itself is in view
-as it is pressed. Until then it is dimmed, and "Show all" beside the title
-leads to the first line not seen yet, pressed again to the last. What was
-read stays read, in both lists, however the page is scrolled, resized or
-drawn again; other words, or another item, are read anew. "Deny" and the
-like are always on. A press counts from where it began: a key or a button
-held down until an answer comes on sends nothing.
+once", "Always allow", "Approve", "Send" of a draft) is taken only when
+the first and the last line of the item's title, of its text and of its
+draft have been in view, and when at least half of the answer itself is
+in view as it is pressed. In view is what you see of the window: zoomed
+into the page, the part you are zoomed in on. Blank lines before and
+after the words, and characters that show nothing, are no line. Until
+then it is dimmed, and "Show all" beside the title leads to the first
+line not seen yet, pressed again to the last. What was read stays read,
+in both lists, however the page is scrolled, resized or drawn again;
+other words, or another item, are read anew. "Deny" and the like are
+always on. A press counts from where it began, on that very answer: a
+key or a button held down until an answer comes on, comes into view or
+comes to rest sends nothing, nor does a key held since before the window
+had the keyboard. When the answers move under a press, the item says
+"The answers moved. Press again."
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
@@ -137,11 +143,12 @@ formatted, in the chat or under Needs you: you approve exactly the
 characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
-do; while an item's own field holds words, only "Send" answers it. An item
-that is answered elsewhere or runs out while its field holds your words, or
-while the focus is in it, stays until you dismiss it; with only the pointer
-(a mouse's or a pen's) on its answers, until that has left it; and between
-two items you are on in one of these ways, until you are on neither. What
+do; while an item's own field holds words, only "Send" answers it, in its
+other list too. An item that is answered elsewhere or runs out while its
+field holds your words, or while the focus is in it, stays until you dismiss
+it; with only the pointer (a mouse's or a pen's) on its answers, until that
+has left it; and between two items you are on in one of these ways, until
+you are on neither. What
 comes after it is held for half a second, as every new item is. One without
 a title is titled by its kind. A title is the first line of its item's text;
 where harness cut that line (at 200 bytes) the title ends at its last whole
@@ -201,7 +208,8 @@ open item; see docs/desk-app.md.
   not saved until you save or discard them; closed while they are being
   saved, it closes once harness has taken them. After a reload of the
   page they stand there again, not saved. A change harness refused
-  is said at its setting, or under the chat when Settings is closed. A
+  is said at its setting, or under the chat when Settings is closed; a
+  sentence too long for the room there is cut, with "Show all". A
   personality's portrait is a change of its own: refused, that is said
   under Portrait, and the personality stays chosen.
 - **Voice:** reading replies aloud, and whether the microphone is on.
@@ -235,6 +243,13 @@ open item; see docs/desk-app.md.
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
+An option chosen with the arrow keys (the theme, a personality, a
+portrait, or a provider in its list) is saved 0.6 s after the last arrow,
+and at once with Enter, when you leave it or when Settings closes; among
+the buttons Space saves at once too. An option that was only passed is
+never sent, and going back to the one harness has sends nothing. The theme
+shows at once.
+
 Choosing a provider in System brings its models with it, in the same
 change: the ones last used with it on this page, else its usual ones. A
 helpers' or memory's model that isn't set stays so, and one that names its
@@ -245,8 +260,9 @@ remembers that only while it is open. A change that waits for a run to end
 says so under the field you changed: "Saved. It applies when the work
 under way ends." A model typed while a change of the provider is on its way
 is sent after it. If harness refuses that change, the model isn't sent: it
-stays in its field with "Not saved: the provider wasn't changed." The same
-goes for the model and the voice under Voice.
+stays in its field with "Not saved: the provider wasn't changed." With
+Settings closed, the line under the chat says why the provider wasn't. The
+same goes for the model and the voice under Voice.
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".

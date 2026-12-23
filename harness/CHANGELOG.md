@@ -13,10 +13,24 @@ under `harness-vVERSION`.
   have been in view: on the desk, in the bar and in the floating window.
   "Show all" leads to them. What was read stays read. "Deny" can always be
   pressed.
+- On the desk a line counts as in view once it stands in the part of the
+  window you see, zoomed in too. Blank lines around a text are no line of
+  it.
+- Answers that move because a note comes or goes over the chat take no
+  press for half a second, as all that move.
+- The same goes for answers that scroll because you type or press Tab.
+- Words typed for an item turn its other answers off in both of its lists,
+  the chat and Needs you.
 - An answer that isn't in view takes no press: it is brought into view
-  first.
+  first. In the bar both hold in a page zoomed with two fingers and moved
+  sideways too.
+- On the desk a press counts for an answer only when it began on it, with
+  the answer in view and at rest. When the answers move under a press,
+  the item says "The answers moved. Press again."
 - The button for new messages stands beside "Deep research" and no longer
-  over the chat, where it hid the last line in a low window.
+  over the chat, where it hid the last line in a low window. It says "1 new
+  message", counts what harness wrote and not your own words, and gets
+  shorter where the conversation's name needs the room.
 - In a narrow window the page keeps its main heading for a screen reader
   while a live session runs or harness doesn't answer.
 - An open item's text is there whole on the desk and in the bar. A long
@@ -26,7 +40,45 @@ under `harness-vVERSION`.
   and in the Inbox: urgent first, then the oldest.
 - An item that is answered moves nothing under the pointer, in the Log and
   in Files too. A double click answers only the item it began on, and a held
-  Enter presses once, in the setup pages too.
+  Enter presses once, in the setup pages and on "Needs you" too.
+- Under Needs you in the bar a press counts from where it began, as on the
+  desk: held down until an answer comes on, or begun on another item, it
+  sends nothing. Nor does one that began while the answer was out of view,
+  or Space pressed with the Command or Windows key. A press lost because
+  the answers moved says so in the item's line.
+- In the floating window what was read of an item, and the place in its
+  text, stays while another item has the box. An item that comes or goes
+  behind the one shown takes no press away.
+- There a press counts from where it began too, whatever other key is
+  pressed meanwhile, a held key presses once, and text counts as read only
+  in the part of the window in view, zoomed with two fingers too.
+- There what an answer came to is no longer shown under another item.
+- The item whose text is being read there stays under the pointer while
+  others come and go, and while harness stops answering and starts again.
+- An app whose files were changed outside harness is no longer served in
+  any part, and harness refuses its calls, until `/app approve` approves
+  it. Until now this held for its pages only.
+- Such an app's page says so and what serves it again, where an empty area
+  stood, and the page of apps marks the app "changed".
+- `/app fork` copies an app only as it was approved. Until now it copied one
+  whose files were changed outside harness too, and the copy was served.
+- `/app revert` brings an earlier version back only as it was approved.
+  Until now one whose files were changed outside harness came back too, and
+  was served. Versions kept by 0.5.1 and earlier have no record of what was
+  approved: the answer says how to use one. `/app versions` marks both.
+- A save of an app that fails while its files are moved (on Windows when
+  another program holds one of them open) leaves the app and its data as
+  they were. Until now the app's data could be lost then. `/app revert` and
+  `/app fork` do the same, and the answer says how the app stands.
+- A save of an app installs what the question showed. When its copy changed
+  after the question was asked, nothing is installed, and the answer says so.
+- The question to save an app whose files were changed outside harness says
+  that they were, and lists all the app would read and do.
+- A browser too old to open apps (Safari before 16.4) says so in the app's
+  place.
+- The Inbox shows an answered item where it went when no other was in view,
+  and leaves no empty room over a row nobody was looking at. "Show less"
+  there and in the Log stays under the pointer.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
@@ -44,8 +96,26 @@ under `harness-vVERSION`.
   order they were made.
 - Under Changes, "Undone" and its time can be read in a narrow window too,
   and no date or time is broken over two lines.
+- In the Log and the Inbox no full stop stands before " · ".
+- Text copied from Files keeps its empty lines, and the clear parts of a
+  picture show a checkerboard, so dark ink can be seen on the dark theme.
+- Page Down and the arrows scroll the review of a save and the page of apps
+  from the start.
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
+- In Settings a personality, a portrait or the theme walked to with the
+  arrow keys is saved once, when you stop: the ones you pass are not.
+- A line cut in Settings has "Show all", and an open "i" fits the window,
+  also after the window has changed its size.
+- An open task of a case is called "your task" under its conversation, in
+  `/overview` and in the summaries: "waiting on you" says only what needs
+  an answer, the same items the desk lists under Needs you.
+
+### iMessage
+
+- A message read in the moment Messages was still writing it could be passed
+  over and logged as "a group chat". harness now waits up to 10 seconds for
+  Messages to put it in its chat.
 
 ## 0.5.1 (December 2026)
 

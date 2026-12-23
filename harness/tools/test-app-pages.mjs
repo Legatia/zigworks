@@ -47,7 +47,7 @@ function node(doc, tag) {
     get nextElementSibling() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; },
     get previousElementSibling() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) - 1] || null : null; },
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
-    fire(kind, ev = {}) { for (const fn of this.listeners[kind] || []) fn(ev); },
+    fire(kind, ev = {}) { for (const fn of this.listeners[kind] || []) fn({ target: this, currentTarget: this, ...ev }); },
     click() { if (!this.disabled) this.fire('click'); },
     // (`scrolled`: what the page scrolled to, in turn: a focus that may scroll does too)
     focus(o) { doc.activeElement = this; if (!(o && o.preventScroll)) doc.scrolled.push(this); },
@@ -263,7 +263,7 @@ await check('shell.js: the list is closed until its control is pressed; the cont
   eq(p.posted.length, 0, 'POSTs right after it opened:');
   eq(p.el('bar').classList.contains('settling'), true, 'the list shows the hold:');
   p.parts(p.rows()[0]).buttons[0].focus();
-  (p.listeners.keydown || []).forEach((fn) => fn({ key: 'Escape' }));
+  (p.listeners.keydown || []).forEach((fn) => fn({ key: 'Escape', target: p.document.activeElement }));
   eq(p.el('bar').hidden, true, 'closed by Escape:');
   eq(p.document.activeElement === t, true, 'the focus goes back to the control:');
   // nothing open: the control stays, without a count, and the list says so
@@ -400,7 +400,7 @@ await check('shell.js: what allows something is taken once the first and the las
   eq(p.posted[2].key, 'deny', '"Deny" answers unread:');
 });
 
-await check('shell.js: a page out of view reads nothing, a closed list neither; a held Enter presses once', async () => {
+await check('shell.js: a page out of view reads nothing, a closed list neither; a held key presses once, one with Command nothing', async () => {
   const p = await bar([approval(11)], () => ({ took: 'taken', said: '' }), true);
   const off = () => p.off(p.parts(p.rows()[0]).buttons[0]);
   eq(off(), true, 'the list closed:');
@@ -409,8 +409,11 @@ await check('shell.js: a page out of view reads nothing, a closed list neither; 
   eq(off(), true, 'the page out of view:');
   p.show(true);
   eq(off(), false, 'both in view:');
-  const stopped = (ev) => { let n = 0; p.el('bar').fire('keydown', { ...ev, preventDefault() { n += 1; }, stopPropagation() { n += 1; } }); return n; };
+  const stopped = (ev, kind = 'keydown') => { let n = 0; p.el('bar').fire(kind, { ...ev, preventDefault() { n += 1; }, stopPropagation() { n += 1; } }); return n; };
   eq([stopped({ key: 'Enter', repeat: true }), stopped({ key: 'Enter', repeat: false }), stopped({ key: 'a', repeat: true })].join(' '), '2 0 0', 'Enter held, Enter, a letter held:');
+  const [target] = p.parts(p.rows()[0]).buttons, input = p.document.createElement('input');
+  eq([{ target }, { target, repeat: true }, { target, metaKey: true }, { target: input, repeat: true }].map((ev) => stopped({ key: ' ', ...ev })).join(' '), '0 2 2 0', 'Space on an answer, held, with Command, held in the field:');
+  eq(stopped({ key: ' ', target }, 'keyup'), 1, 'its end alone:');
 });
 
 await check('shell.js: an item says what it is in words, its text once, its field has a label, its first choice is marked', async () => {
@@ -678,7 +681,7 @@ await check('shell.js: the page moves the focus: unseen it scrolls nothing, with
 await check('shell.js: the second press of a double click answers no item but the one the first was on', async () => {
   const p = await bar([approval(11), approval(12)], () => ({ took: 'refused', said: '' }));
   const [a, b] = p.rows().map((r) => p.parts(r).buttons[0]);
-  const press = (on, detail) => { p.listeners.mousedown.forEach((fn) => fn({ detail, target: on })); on.fire('click', { detail }); };
+  const press = (on, detail) => { p.later(20); p.listeners.mousedown.forEach((fn) => fn({ detail, target: on })); on.fire('click', { detail }); };
   press(a, 1);
   await p.settle();
   press(b, 2);
@@ -696,6 +699,33 @@ await check('shell.js: the second press of a double click answers no item but th
   // a key's click carries no count
   a.fire('click', { detail: 0 });
   eq(p.posted.length, 4, 'POSTs with the keyboard:');
+});
+
+await check('shell.js: a press the answers moved under is told so in its item\'s line, one begun after that is not', async () => {
+  const p = await bar([approval(11)], () => ({ took: 'refused', said: '' }));
+  const on = p.parts(p.rows()[0]).buttons[0];
+  const press = async (between) => {
+    p.listeners.pointerdown.forEach((fn) => fn({ type: 'pointerdown', button: 0, target: on }));
+    p.later(20);
+    await between();
+    p.later(20);
+    p.listeners.pointerup.forEach((fn) => fn({ type: 'pointerup', button: 0, target: on }));
+    on.fire('click', { detail: 1 });
+  };
+  const more = async () => { p.state.items = [...p.state.items, approval(12 + p.state.items.length)]; await p.poll(); };
+  p.toggle().click();
+  p.later(600);
+  await press(more);
+  const line = () => p.rows()[0].querySelector('.note').textContent;
+  eq(line() + ' ' + p.posted.length, 'The answers moved. Press again. 0', 'its line, POSTs:');
+  p.later(600);
+  await press(async () => {});
+  await p.settle();
+  eq(line() + ' ' + p.posted.length, 'It is still open. 1', 'pressed again:');
+  await more();
+  p.later(100);
+  await press(async () => p.later(900));
+  eq(line() + ' ' + p.posted.length, 'It is still open. 1', 'begun in the half second after a move:');
 });
 
 await check("shell.js: an answer harness refuses with an error says harness's own sentence", async () => {
@@ -1562,10 +1592,21 @@ await check('files/app.js: the second press of a double press opens nothing, nor
   eq(where(), 'Workspace a', 'the next ones are dropped:');
   let stopped = 0;
   const ev = (more) => ({ preventDefault() { stopped += 1; }, ...more });
-  p.listeners.mousedown.forEach((fn) => fn(ev()));
+  const down = (target, detail) => p.listeners.mousedown.forEach((fn) => fn(ev({ target, detail })));
+  down(p.rows()[0], 1);
   eq(stopped, 1, 'and do not take the focus:');
+  down(p.el('text'), 2);
+  eq(stopped, 2, 'nor does the second of two that began on a row, wherever it falls:');
+  // what is no row takes its press at once: a file's text, a folder of the trail
+  down(p.el('text'), 1);
+  down(p.el('text'), 2);
+  down(p.el('crumbs').children[0].querySelector('button'), 1);
+  eq(stopped, 2, "a press on the page's text or in the trail:");
+  down(p.el('crumbs'), 2);
+  eq(stopped, 3, 'the second of two that began in the trail:');
+  stopped = 1;
   p.later(600);
-  p.listeners.mousedown.forEach((fn) => fn(ev()));
+  down(p.rows()[0], 1);
   eq(stopped, 1, 'later a press does:');
   // a slow double press is still one
   p.rows()[0].fire('click', { detail: 2 });
@@ -2079,6 +2120,24 @@ await check('desk-app setup page: the second a warning is to be seen for is one 
   p.i('address');
   p.later(100);
   eq(p.go(), 1, 'seen before the bubble came:');
+});
+
+// Where a bubble of the desk names a file for more, the file is there and
+// has the part it is named for.
+await check("the desk's bubbles name files of docs/ that have what they are named for", () => {
+  const page = readFileSync(here('../src/desk/index.html'), 'utf8');
+  const parts = { whoInfo: ['agents.md', '## Persona'], micInfo: ['voice.md', '# Voice'], speakInfo: ['desk.md', '### Speech'] };
+  const named = [];
+  for (const [, id, words] of page.matchAll(/<div class="bubble[^>]* id="(\w+)"([^]*?)<\/div>/g)) {
+    if (/README/.test(words)) throw new Error(id + ' names the README, which has no such part');
+    for (const [, file] of words.matchAll(/docs\/([\w-]+\.md)/g)) {
+      named.push(id);
+      const [want, heading] = parts[id] || [];
+      eq(file, want, id + ':');
+      if (!readFileSync(here('../docs/' + file), 'utf8').split('\n').includes(heading)) throw new Error('docs/' + file + ' has no "' + heading + '"');
+    }
+  }
+  eq(named.join(), Object.keys(parts).join(), 'the bubbles that name one:');
 });
 
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');

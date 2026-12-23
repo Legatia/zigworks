@@ -23,6 +23,7 @@ const jv = @import("jv.zig");
 const util = @import("util.zig");
 const gate = @import("gate.zig");
 const receipt = @import("receipt.zig");
+const card = @import("card.zig");
 const Ed = std.crypto.sign.Ed25519;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -1695,21 +1696,21 @@ pub fn due(s: *Store, a: Allocator, env: Env) []Due {
     return out.items;
 }
 
-/// The topic card's lines: `pending`, the owner's open tasks; `next`, the
+/// The topic card's lines: `tasks`, the owner's open tasks; `next`, the
 /// open cases that wait on someone else.
-pub fn cardLines(s: *Store, a: Allocator) struct { pending: []const []const u8, next: []const []const u8 } {
-    var pending: std.ArrayList([]const u8) = .empty;
+pub fn cardLines(s: *Store, a: Allocator) struct { tasks: []const card.Task, next: []const []const u8 } {
+    var tasks: std.ArrayList(card.Task) = .empty;
     var next: std.ArrayList([]const u8) = .empty;
     for (s.list(a)) |c| {
         if (c.state.final()) continue;
         var mine = false;
         for (c.steps) |st| if (st.who == .you and st.done_at == 0) {
             mine = true;
-            pending.append(a, std.fmt.allocPrint(a, "Case {d}: {s}{s}", .{ c.id, st.text, if (st.due) |d| std.fmt.allocPrint(a, ", due {s}", .{dayText(a, d) catch ""}) catch "" else "" }) catch continue) catch break;
+            tasks.append(a, .{ .case = c.id, .text = std.fmt.allocPrint(a, "{s}{s}", .{ st.text, if (st.due) |d| std.fmt.allocPrint(a, ", due {s}", .{dayText(a, d) catch ""}) catch "" else "" }) catch continue }) catch break;
         };
         if (!mine) next.append(a, std.fmt.allocPrint(a, "Case {d}: {s}", .{ c.id, if (c.wake > 0 and c.waits_for.len > 0) std.fmt.allocPrint(a, "waiting for {s}", .{c.waits_for}) catch "" else owes(a, c) catch "" }) catch continue) catch break;
     }
-    return .{ .pending = pending.items, .next = next.items };
+    return .{ .tasks = tasks.items, .next = next.items };
 }
 
 // ---- the agent's tool ----
@@ -2270,10 +2271,11 @@ test "the_owners_tasks_are_reminded_before_on_and_after_their_day_once_each" {
     defer b.deinit();
     try shares(&b);
     _ = b.cmd("1 task sign the stock power form; due 2026-12-12");
-    // the card: pending is the owner's task
-    const card = cardLines(&b.store, b.arena.allocator());
-    try t.expectEqual(@as(usize, 1), card.pending.len);
-    try t.expectEqualStrings("Case 1: sign the stock power form, due 2026-12-12", card.pending[0]);
+    // the card: the owner's task, with its case
+    const lines = cardLines(&b.store, b.arena.allocator());
+    try t.expectEqual(@as(usize, 1), lines.tasks.len);
+    try t.expectEqual(@as(u32, 1), lines.tasks[0].case);
+    try t.expectEqualStrings("sign the stock power form, due 2026-12-12", lines.tasks[0].text);
     const a = b.arena.allocator();
     // 2026-12-08: nothing yet (4 days before)
     b.at(2026, 12, 8, 10);

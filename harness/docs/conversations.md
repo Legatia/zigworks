@@ -526,8 +526,8 @@ holds now. `main` answers in all of them, with all its tools.
   `/focus WORDS` in a topic sets it. It's your words or setup's.
 - **The card.** Each butler topic has one, posted without a sound and
   pinned, built from harness's state (never by the model, and never put
-  in a prompt: it holds outside text): its title, `Pending:` (what waits
-  on you there), `Next:` (the list and parcels, upkeep, trips, the next
+  in a prompt: it holds outside text): its title, `Pending:` (the open
+  questions there, then your open tasks of cases), `Next:` (the list and parcels, upkeep, trips, the next
   two days' events) and `Lately:` (the last three of harness's own lines
   there: its posts, a routine's `say`, an alert's record line; never a
   reply the model wrote). It is edited when what it says changes, at most
@@ -536,8 +536,12 @@ holds now. `main` answers in all of them, with all its tools.
   refused has no card (never one in `main`) until it is back. `/card` in a
   topic posts and pins a fresh one (an unpinned card can't be told apart).
 - **`/overview`**, in `main`: a line per topic, its title a link, then
-  what waits on you there, else what comes next, else "nothing new"; a
-  topic another definition answers says "Answered by NAME".
+  what waits on you there ("waiting on you: Order milk? (and 1 more)": an
+  open question, the same ones the desk lists under Needs you), else your
+  task ("your task in Case 3: Post the router, due 2027-01-12."), else
+  what comes next, else "nothing new"; a topic another definition answers
+  says "Answered by NAME". The desk shows the same line under the
+  conversation's name.
 - **The summaries** carry a line per topic with news since the last one,
   each ending with the topic's title as a link ("Errands: DPD comes today
   at 14:10. (Errands)"): the evening message when it has something to

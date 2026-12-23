@@ -219,13 +219,22 @@
   // be read in a row finds it.
   function drawn(l) {
     var what = [];
+    var sentence = false;
+    // (a sentence before more of the line loses its full stop, for " · " ends
+    // it; an ellipsis, "?" and "!" stay, and so does all that a command, a path
+    // or an output ends with)
+    function add(s, words) {
+      if (sentence) what.push(what.pop().replace(/([^.\s])\.\s*$/, "$1"));
+      what.push(s);
+      sentence = words;
+    }
     ["event", "tool", "decision", "why", "name", "arg", "output", "text"].forEach(function (k) {
-      if (l[k] != null && l[k] !== "") what.push(k === "event" || k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]));
+      if (l[k] != null && l[k] !== "") add(k === "event" || k === "tool" || k === "text" ? text(l[k]) : k + ": " + text(l[k]), k === "why" || k === "text");
     });
     // a run's last line: its answer, or why it ended without one
-    if (l.ended_by) what.push("ended: " + text(l.ended_by));
-    else if (l.answer != null) what.push("answered" + (l.answer === "" ? "" : ": " + text(l.answer)));
-    if (l.steps != null) what.push(l.steps + (l.steps === 1 ? " step" : " steps"));
+    if (l.ended_by) add("ended: " + text(l.ended_by), true);
+    else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
+    if (l.steps != null) add(l.steps + (l.steps === 1 ? " step" : " steps"), false);
     var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run " + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
     var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP) };
     var hay = d.what + " " + d.meta;
@@ -255,6 +264,18 @@
     });
   }
 
+  // Folded by its own "Show less": the link `b` stays under the pointer as far
+  // as a scroll can do it (it was at `top`), with `head`, what it folds from
+  // its start on, in view. As on the desk (and in view itself, before all).
+  function folded(b, top, head) {
+    if (!win) return;
+    var y = win.scrollY;
+    if (!b.hidden) win.scrollBy(0, b.getBoundingClientRect().top - top);
+    head.scrollIntoView({ block: "nearest" });
+    if (!b.hidden) b.scrollIntoView({ block: "nearest" });
+    if (win.scrollY !== y) movedAt = Date.now();
+  }
+
   // "Show all" under a row's long text, and "Show less" once it is whole
   function more(m) {
     if (m.more) return;
@@ -269,10 +290,13 @@
     show(!!whole[seq]);
     b.addEventListener("click", function (e) {
       if (stray(e)) return;
+      var top = win ? b.getBoundingClientRect().top : 0;
       whole[seq] = !whole[seq];
       show(whole[seq]);
+      if (whole[seq]) return;
       // (folded again in a window now wide enough for all of it: no link is left that does nothing)
-      if (!whole[seq]) fit();
+      fit();
+      folded(b, top, m.li.firstElementChild);
     });
     // under the text, above the row's second line
     m.li.append(b, m.meta);
@@ -507,9 +531,14 @@
   function stray(e) {
     return e.detail > 1 || Date.now() - movedAt < HOLD;
   }
-  // (nor does it take the focus from where the first one left it)
+  // (nor does it take the focus from where the first one left it: a press on a
+  // run, or the second one of a double click that began on one. Any other, in
+  // the filter's field or on the page's text, is the reader's own.)
+  var began = false;
   document.addEventListener("mousedown", function (e) {
-    if (Date.now() - drawnAt < HOLD) e.preventDefault();
+    var on = runs.contains(e.target);
+    if (e.detail < 2) began = on;
+    if ((on || began) && Date.now() - drawnAt < HOLD) e.preventDefault();
   });
   // The focus, set by the page: where its ring doesn't show (after a press of
   // the mouse) nothing is scrolled under the hand for it; where it does, it is
@@ -860,8 +889,10 @@
   });
   runsMore.addEventListener("click", function (e) {
     if (early(e)) return;
+    var top = win ? runsMore.getBoundingClientRect().top : 0;
     runsAll = !runsAll;
     drawRuns(false);
+    if (!runsAll) folded(runsMore, top, runsTitle);
   });
   runsFresh.addEventListener("click", function () {
     showRuns(true);

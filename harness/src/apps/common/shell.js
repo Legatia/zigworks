@@ -24,6 +24,8 @@
   var lost = null;
   // when a box last went and those under it moved up
   var moved = 0;
+  // when the browser last scrolled the list by itself, and what had the focus then (see shown)
+  var rolled = { at: 0, to: null };
   var movedTimer = 0;
   // the list has been drawn once
   var drawn = false;
@@ -39,6 +41,8 @@
   // said to a press on an answer that allows something, and why it isn't taken
   var UNSEEN = "Its text isn't in view.";
   var OUT = "The answer wasn't in view.";
+  // said to a press that had begun when the answers moved
+  var MOVED = "The answers moved. Press again.";
   // The answers that allow nothing, by the key harness gives them (desk.js has
   // the same list). Any other one, also one this page doesn't know, allows
   // something.
@@ -55,6 +59,15 @@
   // harness asks (`hides` and `takesSelector` in askshow.zig). A line end of
   // Windows and an emoji's selector after it stay as they are.
   var HIDDEN = /\r\n|[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}][\ufe0e\ufe0f]|([\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}])/gu;
+
+  // What is no word in a text: white space, and the characters that show
+  // nothing (one that is shown as its code is a word). The first and the last
+  // letter of a text by it.
+  var BLANK =
+    "\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f" +
+    "\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}";
+  var FIRST = new RegExp("[^" + BLANK + "]", "u");
+  var LAST = new RegExp("[^" + BLANK + "](?=[" + BLANK + "]*$)", "u");
 
   // such a character's code, as harness writes it: "\u{202E}"
   function code(c) {
@@ -205,13 +218,16 @@
   }
 
   // A box is new, was made again, or went and those under it moved up, or
-  // the list has just opened: for half a second no press is taken, from
-  // the mouse, a finger or the keyboard alike (nothing can put a button
-  // under a press already on its way), and the list shows it. `quiet`: the
-  // same hold, not shown (the page's first drawing, with the list closed).
+  // the list has just opened: no press that begins in the next half second
+  // is taken, from the mouse, a finger or the keyboard alike (nothing can
+  // put a button under a press already on its way), and the list shows it.
+  // `quiet`: the same hold, not shown (the page's first drawing, with the
+  // list closed).
   function settle(quiet) {
     moved = Date.now();
-    if (quiet) return;
+    if (!quiet) dim();
+  }
+  function dim() {
     bar.classList.add("settling");
     clearTimeout(movedTimer);
     movedTimer = setTimeout(function () {
@@ -233,41 +249,49 @@
   // list's fade (shell.css: 40 px, above the strip where there is one).
   function view() {
     var r = bar.getBoundingClientRect();
-    // (a page zoomed with two fingers shows a part of its window)
-    var v = window.visualViewport || { offsetTop: 0, height: window.innerHeight };
+    // (a page zoomed with two fingers shows a part of its window, sideways too)
+    var v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: window.innerHeight, width: window.innerWidth };
     var foot = Math.min(r.bottom, v.offsetTop + v.height);
     var off = bar.classList.contains("off");
     if (off) foot = Math.min(foot, topOf(lost));
     if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));
-    return { head: Math.max(r.top, v.offsetTop), foot: foot };
+    return { head: Math.max(r.top, v.offsetTop), foot: foot, left: Math.max(r.left, v.offsetLeft), right: Math.min(r.right, v.offsetLeft + v.width) };
   }
-  // Whether `part` of what has the place `r` is in view: of what is taller
-  // than the room there is, that much of the room.
+  // Whether `part` of what has the place `r` is in view: of what is taller or
+  // wider than the room there is, that much of the room. (A letter may have
+  // no width of its own: an accent.)
   function inView(r, part) {
     var v = view();
-    var all = Math.min(r.bottom - r.top, v.foot - v.head);
-    return all > 0 && Math.min(r.bottom, v.foot) - Math.max(r.top, v.head) >= Math.max(1, all * part);
+    var tall = Math.min(r.bottom - r.top, v.foot - v.head);
+    var high = Math.min(r.bottom, v.foot) - Math.max(r.top, v.head);
+    var broad = Math.min(r.right - r.left, v.right - v.left);
+    var wide = Math.min(r.right, v.right) - Math.max(r.left, v.left);
+    if (tall <= 0 || high < 1 || wide < 0) return false;
+    return (high / tall) * (broad > 0 ? wide / broad : 1) >= part;
   }
 
   // The first and the last line of `e`'s words, each by a letter that stands
-  // in it (blank lines before and after the words are none of them).
+  // in it (blank lines before and after the words are none of them). Where
+  // there is no letter at all, its box is its line.
   function ends(e) {
     var walk = document.createTreeWalker(e, 4);
     var out = [];
     var last = null;
     while (walk.nextNode()) {
       var t = walk.currentNode;
-      if (!t.data.trim()) continue;
-      if (!last) out.push(letter(e, t, t.data.search(/\S/), false));
+      var at = t.data.search(FIRST);
+      if (at < 0) continue;
+      if (!last) out.push(letter(e, t, at, false));
       last = t;
     }
-    if (last) out.push(letter(e, last, last.data.trimEnd().length - 1, true));
+    if (last) out.push(letter(e, last, last.data.search(LAST), true));
+    else if (e.textContent) out.push({ e: e, at: e, last: false, seen: false });
     return out;
   }
   function letter(e, t, at, last) {
     var r = document.createRange();
     // (a letter written as a pair is taken whole)
-    r.setStart(t, at - (at && /[\udc00-\udfff]/.test(t.data[at]) ? 1 : 0));
+    r.setStart(t, at);
     r.setEnd(t, at + (/[\ud800-\udbff]/.test(t.data[at]) && at + 1 < t.data.length ? 2 : 1));
     return { e: e, at: r, last: last, seen: false };
   }
@@ -294,7 +318,8 @@
   function reads(b) {
     if (b.gone || b.read) return;
     b.ends.forEach(function (x) {
-      if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;
+      // (a box that takes no room shows nothing)
+      if (inView(x.at.getBoundingClientRect(), 0.9) || (x.at === x.e && !x.e.offsetHeight)) x.seen = true;
     });
     if (b.ends.some(unseen)) {
       var r = b.row.getBoundingClientRect();
@@ -312,7 +337,7 @@
     offs(b);
     whole(b);
     // (the sentence goes with what it was said of; the line keeps its room)
-    if (b.note.textContent === UNSEEN) put(b, "", false);
+    if (b.note.textContent === UNSEEN || b.note.textContent === MOVED) put(b, "", false);
   }
 
   // one item's answers held for the half second, and shown so
@@ -355,12 +380,20 @@
   }
 
   // A key held down presses once: what its repeats would press may have come
-  // on, or under it, meanwhile.
-  bar.addEventListener("keydown", function (e) {
-    if (!e.repeat || e.key !== "Enter") return;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
+  // on, or under it, meanwhile. (In a field Space goes on typing.) One pressed
+  // with the Command or Windows key, or held since before the window had the
+  // keyboard, presses no button at all: its beginning, or its end, isn't told.
+  [bar, toggle].forEach(function (x) {
+    x.addEventListener("keydown", function (e) {
+      var on = e.target.closest("button");
+      if (on ? !pressOf(e) || !(e.repeat || e.metaKey) : !e.repeat || e.key !== "Enter") return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+    x.addEventListener("keyup", function (e) {
+      if (e.key === " " && !pressing[" "] && e.target.closest("button")) e.preventDefault();
+    }, true);
+  });
 
   // ---- nothing the list does by itself moves what the owner is on (as on the desk) ----
 
@@ -389,8 +422,18 @@
     return pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
   }
 
-  // the controls of the list that keep their place through a change it
-  // makes by itself: the one the focus is on, and the one under the pointer
+  // the item `e` is in, while its text isn't read
+  function waiting(e) {
+    var of = null;
+    every(function (b) {
+      if (!b.read && !b.gone && b.box.contains(e)) of = b.box;
+    });
+    return of;
+  }
+
+  // what keeps its place in the list through a change it makes by itself: the
+  // control the focus is on, and the one under the pointer, or the item there
+  // whose text is being read (as on the desk: ".item.waits")
   function anchors() {
     var out = [];
     var a = document.activeElement;
@@ -399,7 +442,7 @@
     if (a && list.contains(a) && !unseen) out.push(a);
     var hit = under();
     // (a closed item has a line where its answers were: its box is what the pointer is on)
-    var on = hit && (hit.closest("button, input") || hit.closest(".item.gone"));
+    var on = hit && (hit.closest("button, input") || hit.closest(".item.gone") || waiting(hit));
     if (on && out.indexOf(on) < 0 && list.contains(on)) out.push(on);
     return out;
   }
@@ -470,18 +513,63 @@
     look();
   }
 
-  // Runs `change`, and holds the answers when it put one of them at another place.
-  function watched(change) {
+  // where each item's answers stand now, and whether any of them left such a place
+  function places() {
     var rows = [];
     every(function (b) {
       rows.push([b.row, topOf(b.row)]);
     });
-    change();
-    var went = rows.some(function (x) {
+    return rows;
+  }
+  function went(rows) {
+    return rows.some(function (x) {
       return list.contains(x[0]) && Math.abs(topOf(x[0]) - x[1]) >= 2;
     });
-    if (went) settle();
   }
+  // Runs `change`, and holds the answers when it put one of them at another place.
+  function watched(change) {
+    shown();
+    var rows = places();
+    change();
+    if (went(rows)) settle();
+    if (stood) stood = places();
+  }
+
+  // The browser scrolls the list by itself too: to the caret when something
+  // is typed, pasted or the caret is moved in a field that stands partly out
+  // of view, and to what the Tab key comes to. The reader has scrolled
+  // nothing, so the answers it moved are held as after any other move, but
+  // for the Enter of the field it scrolled to: that goes where the letters
+  // went. The rows' places before it are kept for two frames, and looked at
+  // again in each and at every press. (A key that scrolls is the reader's
+  // own, in a field as well.)
+  var stood = null;
+  var frames = 0;
+  function shown() {
+    if (!stood || !went(stood)) return;
+    rolled = { at: Date.now(), to: document.activeElement };
+    stood = places();
+    dim();
+  }
+  function shows() {
+    shown();
+    stood = places();
+    if (!frames) requestAnimationFrame(eachFrame);
+    frames = 2;
+  }
+  function eachFrame() {
+    shown();
+    frames -= 1;
+    if (frames) requestAnimationFrame(eachFrame);
+    else stood = null;
+  }
+  document.addEventListener("keydown", function (e) {
+    var types = e.target.tagName === "INPUT" && !/^(Page|Arrow[UD]|Home|End)/.test(e.key);
+    if (!bar.hidden && (e.key === "Tab" || types)) shows();
+  }, true);
+  document.addEventListener("beforeinput", function () {
+    if (!bar.hidden) shows();
+  }, true);
   function settled(change) {
     watched(function () {
       steady(change);
@@ -504,6 +592,114 @@
     });
   }
 
+  // When each press still held began: Enter, Space, the pointer, each on its
+  // own, as on the desk (desk.js: pressing). One that began before what it
+  // ends on took a press isn't for it, however long it was held; a click no
+  // press came before (a screen reader's) counts as it comes. (Not of a key
+  // with Command, nor of another button: their end isn't told.) And the item
+  // it began on, what of it, whether that was an answer out of view, and the
+  // item once more when it began on an answer that would have taken it.
+  var pressing = {};
+  function pressOf(e) {
+    return /^pointer/.test(e.type) ? "pointer" : e.key === "Enter" || e.key === " " ? e.key : "";
+  }
+  function begin(e) {
+    shown();
+    var p = { at: Date.now(), on: "", from: e.target, hid: false, item: null };
+    every(function (b) {
+      if (b.box.contains(e.target)) p.on = b.key;
+      var hit = b.controls.some(function (c) {
+        return c !== b.input && c.contains(e.target);
+      });
+      if (hit && !sent(b) && !away() && p.at - Math.max(moved, rolled.at, b.since) >= 500) p.item = b;
+      b.allows.forEach(function (x) {
+        if (x.contains(e.target)) p.hid = !inView(x.getBoundingClientRect(), 0.5);
+      });
+    });
+    return p;
+  }
+  function pressBegan(e) {
+    if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;
+    pressing[pressOf(e)] = begin(e);
+  }
+  // An answer's press ends, wherever it does: the answers moved since it
+  // began, so it gives nothing, and the item's line says so. (Enter's is over
+  // where it begins. An item that asks something else now says nothing: there
+  // is no press to give again.)
+  function ended(p) {
+    var was = p && p.item;
+    var b = was && boxes[was.key];
+    if (!b) return;
+    p.item = null;
+    shown();
+    if (p.at < Math.max(moved, rolled.at) && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);
+  }
+  // (a tap's click can come a moment after its end)
+  function pressOver(e) {
+    var k = pressOf(e);
+    var p = pressing[k];
+    if (k === " ") ended(p);
+    setTimeout(function () {
+      if (pressing[k] === p) delete pressing[k];
+    }, 100);
+  }
+  ["pointerdown", "keydown"].forEach(function (on) {
+    document.addEventListener(on, pressBegan, true);
+  });
+  ["pointerup", "pointercancel", "keyup"].forEach(function (on) {
+    document.addEventListener(on, pressOver, true);
+  });
+  document.addEventListener("contextmenu", function () {
+    delete pressing.pointer;
+  }, true);
+  // Let go over the app, the pointer's end is told to its frame alone: back
+  // here without a button, its press holds up no key's any more.
+  document.addEventListener("pointermove", function (e) {
+    if (!e.buttons && pressing.pointer) pressing.pointer.over = true;
+  }, true);
+  // Beside it, for the click it ends in, the left button's own beginning: it
+  // may go down while another one is held (no new press of the pointer, only
+  // a mousedown) or with Command, and the menu key forgets the pointer while
+  // it is down. (A finger's mousedown comes at the end of its tap.)
+  var left = null;
+  ["pointerdown", "mousedown"].forEach(function (on) {
+    document.addEventListener(on, function (e) {
+      if (e.button) return;
+      var mouse = on === "mousedown";
+      if (!mouse || !left || left.mouse) left = begin(e);
+      left.mouse = mouse;
+    }, true);
+  });
+  ["pointerup", "mouseup"].forEach(function (on) {
+    document.addEventListener(on, function (e) {
+      var p = left;
+      if (e.button) return;
+      ended(p);
+      setTimeout(function () {
+        if (left === p) left = null;
+      }, 100);
+    }, true);
+  });
+  document.addEventListener("pointercancel", function () {
+    left = null;
+  }, true);
+  // The presses click `e` may be the end of (a key's, a script's or a screen
+  // reader's click carries no count: none of the button's).
+  function atWork(e) {
+    var all = Object.keys(pressing).map(function (k) {
+      return pressing[k];
+    }).filter(function (p) {
+      return e.detail > 0 || !p.over;
+    });
+    return e.detail > 0 && left ? all.concat(left) : all;
+  }
+  // whether the press now at work began less than half a second after `at`
+  function tooSoon(at, e) {
+    return atWork(e).reduce(function (t, p) {
+      return Math.min(t, p.at);
+    }, Date.now()) - at < 500;
+  }
+
   // The item the first press of a double click was on ("": none). The
   // presses that follow it answer no other: where the list moved between
   // the two, the second is not one the owner chose. (The next first press
@@ -516,8 +712,13 @@
       if (b.box.contains(e.target)) first = b.key;
     });
   }, true);
+  // Nor does a press that began on another item, on none, on something else
+  // of this one, or before its answers came on.
   function stray(e, b) {
-    return !!e && e.detail > 1 && first !== b.key;
+    if (e.detail > 1 && first !== b.key) return true;
+    return atWork(e).some(function (p) {
+      return p.on !== b.key || p.at <= b.on || !e.currentTarget.contains(p.from);
+    });
   }
 
   // The list opened or closed. It opens only from its control: never by
@@ -614,6 +815,11 @@
     return !!lost && !lost.hidden;
   }
 
+  // whether it was answered here (on its way, or taken), or is closed
+  function sent(b) {
+    return b.busy || !!b.hold || b.gone;
+  }
+
   // whether there are words in its field
   function typed(b) {
     return !!b.input && !!b.input.value.trim();
@@ -626,17 +832,21 @@
   // allow something, which say why. Off by aria-disabled (and the field by
   // read-only), not by the attribute: the focus stays where it is.
   function offs(b) {
-    var sent = b.busy || !!b.hold || b.gone;
+    var over = sent(b);
     var words = typed(b);
     b.box.classList.toggle("worded", words);
     b.controls.forEach(function (c) {
       var unread = !b.gone && !b.read && b.allows.indexOf(c) >= 0;
-      if (c === b.input) c.readOnly = sent;
-      else if (sent || unread || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
-      else c.removeAttribute("aria-disabled");
+      if (c === b.input) c.readOnly = over;
+      else if (over || unread || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
+      else if (c.getAttribute("aria-disabled")) {
+        c.removeAttribute("aria-disabled");
+        // (it comes on for the presses that begin from now on)
+        b.on = Date.now();
+      }
       if (unread) setAttr(c, "title", "Its text isn't in view");
       else c.removeAttribute("title");
-      c.classList.toggle("pressed", sent && c === b.pressed);
+      c.classList.toggle("pressed", over && c === b.pressed);
     });
   }
 
@@ -665,15 +875,15 @@
     if (next) go(next);
   }
 
-  // "Dismiss" of a closed item's box. It takes no press in its first half
-  // second either: a key held down on the answer must not put the line
-  // away unread.
+  // "Dismiss" of a closed item's box. It takes no press that began before
+  // its first half second was over either: a key held down on the answer
+  // must not put the line away unread.
   function dismiss(b) {
     var away = el("button", "link away");
     away.type = "button";
     away.append(el("span", null, "Dismiss"));
     away.addEventListener("click", function (e) {
-      if (Date.now() - b.goneAt < 500) return;
+      if (tooSoon(b.goneAt, e)) return;
       if (!stray(e, b)) putAway(b);
     });
     return away;
@@ -751,16 +961,21 @@
   // goes; a refusal's sentence (harness's own) stays in the box: while the
   // item is open, until it is answered again; when the item is closed,
   // until it is dismissed.
-  function answer(b, key, text, done, pressed) {
+  function answer(b, key, text, done, pressed, e) {
     if (b.gone) return;
-    if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;
+    shown();
+    var own = e.currentTarget === b.input && rolled.to === b.input;
+    if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;
     if (away()) return say(b, AWAY, true);
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
-    // what allows something: its text read, and the answer itself in sight (a
-    // key or a screen reader presses it where it isn't: it is brought there)
+    // what allows something: its text read, and the answer itself in sight, as
+    // the press began too (a key or a screen reader presses it where it isn't:
+    // it is brought there)
     if (b.allows.indexOf(pressed) >= 0) {
-      var near = inView(pressed.getBoundingClientRect(), 0.5);
+      var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {
+        return p.hid;
+      });
       if (!near || !b.read) say(b, b.read ? OUT : UNSEEN, false);
       if (!near) {
         bring(pressed);
@@ -834,7 +1049,7 @@
   }
 
   function make(it) {
-    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -871,7 +1086,7 @@
       btn.type = "button";
       btn.addEventListener("click", function (e) {
         if (stray(e, b)) return;
-        answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."), btn);
+        answer(b, c.key, null, "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : "."), btn, e);
       });
       row.append(btn);
       b.controls.push(btn);
@@ -888,7 +1103,7 @@
         if (stray(e, b)) return;
         // nothing typed: the field takes the focus, so it shows where to type
         if (!input.value.trim()) return go(input, e.detail > 0);
-        answer(b, "", input.value, "Answered.", send);
+        answer(b, "", input.value, "Answered.", send, e);
       };
       send.addEventListener("click", sendText);
       input.addEventListener("keydown", function (e) {
@@ -1125,8 +1340,11 @@
     if (why && !/[.!?…]$/.test(why)) why += ".";
     var line = why ? (final ? why : why + " Trying again…") : "";
     if (lost.textContent !== line) mark(lost, line);
-    setHidden(lost, !why);
-    fitLost();
+    // (its strip takes room at the foot of the list)
+    settled(function () {
+      setHidden(lost, !why);
+      fitLost();
+    });
     if (was === away()) return;
     every(offs);
     // the answers come on again: to a press already on its way they are new
@@ -1298,6 +1516,8 @@
       window.visualViewport.addEventListener("scroll", look);
     }
     window.addEventListener("blur", function () {
+      delete pressing.Enter;
+      delete pressing[" "];
       setTimeout(pressedApp, 0);
     });
     window.addEventListener("pagehide", leaving);
@@ -1307,21 +1527,43 @@
   }
   // The keys go to the app from the start (Page Down, the arrows), when
   // nothing else has the focus.
+  function free() {
+    return bar.hidden && (!document.activeElement || document.activeElement === document.body);
+  }
   var frame = document.querySelector("body > .under > iframe");
   if (frame) {
     var enter = function () {
-      if (bar.hidden && (!document.activeElement || document.activeElement === document.body)) go(frame);
+      if (free()) go(frame);
     };
     frame.addEventListener("load", enter);
     // (a theme that changed while the app was loading)
     frame.addEventListener("load", tint);
     enter();
   }
-  // the review of a save scrolls in itself: the keyboard can reach it
-  var review = document.querySelector("main.review");
-  if (review) {
-    review.tabIndex = 0;
-    review.setAttribute("aria-label", header.querySelector("h1").textContent);
+  // The review of a save and the page of apps scroll in themselves, so there
+  // the keys go to that part (the review is a stop of the Tab key too; the
+  // apps' rows are). Its focus from the start is no move of the reader's: it
+  // has no ring, and Tab goes on from the page's start, with the header.
+  var part = document.querySelector("main.review") || document.querySelector("body > .under > main");
+  if (part) {
+    part.tabIndex = part.className === "review" ? 0 : -1;
+    part.setAttribute("aria-label", header.querySelector("h1").textContent);
+    if (free()) {
+      part.classList.add("arrived");
+      go(part);
+    }
+    part.addEventListener("keydown", function (e) {
+      if (e.key !== "Tab" || e.shiftKey || e.target !== part || !part.classList.contains("arrived")) return;
+      header.tabIndex = -1;
+      go(header);
+    });
+    // (a window left and come back to is no move either)
+    part.addEventListener("blur", function () {
+      if (document.activeElement !== part) part.classList.remove("arrived");
+    });
+    header.addEventListener("blur", function () {
+      header.removeAttribute("tabindex");
+    });
   }
   poll();
   setInterval(poll, 2000);

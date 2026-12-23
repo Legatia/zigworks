@@ -68,6 +68,10 @@ pub const Call = struct {
     app: []const u8,
     version: []const u8,
     builtin: bool,
+    /// What it may read and do: a built-in's own, or from the very app.ini
+    /// that was compared with what was approved, for this call. Null: no
+    /// such app.
+    manifest: ?apps.Manifest,
     method: std.http.Method,
     /// After `api/`.
     path: []const u8,
@@ -97,7 +101,7 @@ pub const Host = struct {
     api: *const fn (ctx: *anyopaque, a: std.mem.Allocator, call: Call) Answer,
     shell: *const fn (ctx: *anyopaque, a: std.mem.Allocator, call: ShellCall) Answer,
     /// An app's page went into a frame.
-    opened: *const fn (ctx: *anyopaque, name: []const u8, version: []const u8) void,
+    opened: *const fn (ctx: *anyopaque, m: apps.Manifest, version: []const u8) void,
     /// The desk's API; null: it answers 404.
     desk: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator, call: DeskCall) Answer = null,
     /// The owner's theme and avatar size, written into harness's pages;
@@ -222,6 +226,10 @@ const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks ha
 /// one alike.
 const old_link = "This link is from an earlier start of harness. Ask for the app again.";
 
+/// What an app whose files aren't as approved answers, its API in JSON.
+pub const changed_outside = "This app's files changed outside harness; /app approve NAME serves it again.";
+const changed_outside_api = "{\"error\":\"" ++ changed_outside ++ "\"}";
+
 const Refusal = enum { host, origin, token, frame, desk };
 
 pub const Server = struct {
@@ -244,6 +252,9 @@ pub const Server = struct {
     open: std.ArrayList(sock.Handle) = .empty,
     /// When a refusal of each kind was last logged (one a minute).
     last_refusal_ms: [5]i64 = @splat(-std.math.maxInt(i32)),
+    /// When each app was last logged as changed outside harness (one a
+    /// minute); `mutex` guards it.
+    last_changed_ms: std.StringHashMapUnmanaged(i64) = .empty,
     /// The desk: DATA and DATA/state ("": off), its code and sessions, and
     /// the thread that answers `state/open-request`.
     desk_home: []u8 = &.{},
@@ -350,6 +361,9 @@ pub const Server = struct {
         // a thread still in a request owns its memory: let it go first
         if (s.active.load(.acquire) > 0) return;
         s.open.deinit(s.gpa);
+        var said = s.last_changed_ms.keyIterator();
+        while (said.next()) |name| s.gpa.free(name.*);
+        s.last_changed_ms.deinit(s.gpa);
         s.gpa.free(s.apps_dir);
         s.gpa.free(s.state_dir);
         s.gpa.free(s.version);
@@ -621,7 +635,8 @@ pub const Server = struct {
     /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it.
     fn deskApp(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
         const req = rq.req;
-        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
+        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
+        if (found.changed) return s.changedPage(a, rq, found.name, "<a href=\"/desk\">Desk</a>");
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{found.heading}));
@@ -669,11 +684,12 @@ pub const Server = struct {
         if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
         if (std.mem.startsWith(u8, sub, "review/")) {
             const html = (try s.reviewHtml(a, sub["review/".len..])) orelse
-                return s.notePage(a, rq, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
+                return s.notePage(a, rq, .not_found, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
             return s.shellPage(req, html, own_origin);
         }
         const found = try s.findApp(a, sub);
-        const app_ = found orelse return s.notePage(a, rq, "No such app", apps_link, "No app by that name; the page of apps lists them.");
+        const app_ = found orelse return s.notePage(a, rq, .not_found, "No such app", apps_link, "No app by that name; the page of apps lists them.");
+        if (app_.changed) return s.changedPage(a, rq, app_.name, apps_link);
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
@@ -698,12 +714,13 @@ pub const Server = struct {
     }
 
     /// A page that says one sentence of harness's (a link from an earlier
-    /// start, an app or a save that is not there), with the way back; 404.
+    /// start, an app or a save that is not there, an app that isn't as
+    /// approved), with the way back.
     /// It is whole in itself: its rules are in it, it loads nothing and
     /// runs nothing, and its own policy says so. `title` and `text` are
-    /// harness's own words and `back` its own link: nothing of the request
-    /// is written into the page.
-    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, title: []const u8, back: []const u8, text: []const u8) !bool {
+    /// harness's own words (or the name of an app it knows) and `back` its
+    /// own link: nothing of the request is written into the page.
+    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, status: std.http.Status, title: []const u8, back: []const u8, text: []const u8) !bool {
         const page = try std.mem.concat(a, u8, &.{
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
             title,
@@ -717,7 +734,14 @@ pub const Server = struct {
             text,
             "</p></main></body></html>",
         });
-        return s.respond(rq.req, .not_found, page, "text/html; charset=utf-8", rq.own_origin, .note, null);
+        return s.respond(rq.req, status, page, "text/html; charset=utf-8", rq.own_origin, .note, null);
+    }
+
+    /// The page of an app whose files aren't as approved. It is said here
+    /// because the app's frame can't say it: no refusal may be framed.
+    fn changedPage(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8, back: []const u8) !bool {
+        s.changedOutside(name);
+        return s.notePage(a, rq, .forbidden, name, back, changed_outside);
     }
 
     /// A link this start never gave: one from an earlier start, or none
@@ -727,7 +751,7 @@ pub const Server = struct {
     /// session asks.
     fn oldLink(s: *Server, a: std.mem.Allocator, rq: Rq, api: bool) !bool {
         if (api) return s.respond(rq.req, .not_found, old_link, "text/plain; charset=utf-8", "", .plain, null);
-        return s.notePage(a, rq, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
+        return s.notePage(a, rq, .not_found, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
     }
 
     /// Whether the request comes with the desk's session.
@@ -750,20 +774,23 @@ pub const Server = struct {
 
     /// `title` as text (a page's title, a frame's name); `heading` the same
     /// as HTML, a character that hides or reorders text marked in it.
-    const Found = struct { name: []const u8, title: []const u8, heading: []const u8 = "", version: []const u8, builtin: ?Builtin = null, draft: bool = false };
+    const Found = struct { name: []const u8, title: []const u8, heading: []const u8 = "", version: []const u8, builtin: ?Builtin = null, draft: bool = false, changed: bool = false };
 
-    /// An app by name: a built-in, or one approved and unchanged since.
+    /// An app by name: a built-in, or one that was approved, asked about as
+    /// its frame's own requests ask (apps.standing), which ask again. One
+    /// that isn't as approved is `changed`, and has its name for a title:
+    /// the title is part of what changed.
     fn findApp(s: *Server, a: std.mem.Allocator, name: []const u8) !?Found {
         for (builtins) |b| if (std.mem.eql(u8, b.name, name)) return .{ .name = b.name, .title = b.title, .heading = b.title, .version = s.version, .builtin = b };
         if (!apps.validName(name)) return null;
-        const ap = (try apps.readApproved(s.io, a, s.state_dir, name)) orelse return null;
-        const dir = try std.fs.path.join(a, &.{ s.apps_dir, name });
-        const m = blk: {
-            const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
-            break :blk apps.parse(a, ini) catch return null;
+        const as = switch (try apps.standing(s.io, a, s.apps_dir, s.state_dir, name)) {
+            .none => return null,
+            .changed => |ap| return .{ .name = name, .title = name, .heading = name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}), .changed = true },
+            .approved => |x| x,
         };
+        const m = as.folder.manifest;
         const title = if (m.title.len > 0) m.title else name;
-        return .{ .name = name, .title = try askshow.visible(a, title), .heading = try spelled(a, title), .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
+        return .{ .name = name, .title = try askshow.visible(a, title), .heading = try spelled(a, title), .version = try std.fmt.allocPrint(a, "{d}", .{as.approved.version}) };
     }
 
     /// The approved apps, by name.
@@ -797,7 +824,8 @@ pub const Server = struct {
         return out.items;
     }
 
-    /// The page of apps: each a row that opens it. `from_desk`: asked for
+    /// The page of apps: each a row that opens it, or that says why it
+    /// can't be opened (its files changed). `from_desk`: asked for
     /// with the desk's session, so its header has the way back to the desk.
     fn homeHtml(s: *Server, a: std.mem.Allocator, from_desk: bool) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
@@ -807,6 +835,10 @@ pub const Server = struct {
         for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in</small></a></li>", .{ b.name, b.title });
         for (try s.approvedNames(a)) |name| {
             const f = (try s.findApp(a, name)) orelse continue;
+            if (f.changed) {
+                try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, changed_outside });
+                continue;
+            }
             try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, f.heading, f.version });
         }
         try out.appendSlice(a, "</ul></main>");
@@ -821,13 +853,14 @@ pub const Server = struct {
         if (!apps.validId(id)) return null;
         const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", id });
         const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
-        const m = apps.parse(a, ini) catch return null;
-        const f = apps.checkFolder(s.io, a, dir, m.name) catch return null;
+        // (its name is in its own app.ini; all that is shown is what was hashed)
+        const f = apps.checkFolder(s.io, a, dir, (apps.parse(a, ini) catch return null).name) catch return null;
+        const m = f.manifest;
         var out: std.ArrayList(u8) = .empty;
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
         try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
-        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, ini)});
+        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, f.ini)});
         for (f.files) |file| {
             // its size as the Files app writes one; the hash on a row of its own, in the code font
             try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try spelled(a, file.rel), try sizeText(a, file.size), &file.sha });
@@ -835,8 +868,7 @@ pub const Server = struct {
                 try out.appendSlice(a, "<p>Not text (an image or a font); the draft below shows it.</p>");
                 continue;
             }
-            const text = (try readFileIn(s.io, a, dir, file.rel)) orelse "";
-            try out.print(a, "<pre>{s}</pre>", .{try spelled(a, text)});
+            try out.print(a, "<pre>{s}</pre>", .{try spelled(a, file.content)});
         }
         try out.appendSlice(a, "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>");
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=review\" title=\"The draft\"></iframe></main>", .{&s.appToken(id, "draft")});
@@ -867,14 +899,45 @@ pub const Server = struct {
             hit = .{ .name = id, .title = "draft", .version = "draft", .draft = true };
         };
         const found = hit orelse return s.refuse(req, .token, .not_found, old_link);
-        if (std.mem.startsWith(u8, sub, "api/")) {
+        const api = std.mem.startsWith(u8, sub, "api/");
+        const rel = if (sub.len == 0) "index.html" else sub;
+        const is_html = !api and std.mem.endsWith(u8, rel, ".html");
+        if (api) {
             if (rq.method == .OPTIONS) return s.preflight(req, cors);
             if (found.draft) return s.respond(req, .forbidden, draft_api, "application/json", own_origin, .plain, cors);
+        } else {
+            if (!apps.servableName(rel)) return s.plain(req, .not_found, "No such file.", own_origin, cors);
+            // a page in a tab of its own could navigate itself anywhere; a browser
+            // that doesn't say where a page goes (Safari before 16.4) may be opening one
+            if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, if (rq.dest == null) "This browser is too old to open apps." else "Open the app from harness's page of apps.");
+        }
+        // an app of the owner's sends no file and answers no call unless its
+        // folder is as approved at this very request; what is sent, and what
+        // it may ask for, is what was compared
+        var folder: ?apps.Folder = null;
+        if (found.builtin == null and !found.draft) {
+            const now = try apps.standing(s.io, a, s.apps_dir, s.state_dir, found.name);
+            // (the version it was asked for under: a save ended meanwhile, or it was taken away)
+            const v: ?u32 = switch (now) {
+                .none => null,
+                .changed => |ap| ap.version,
+                .approved => |x| x.approved.version,
+            };
+            if (v == null or v.? != std.fmt.parseInt(u32, found.version, 10) catch 0) return s.refuse(req, .token, .not_found, old_link);
+            if (now == .changed) {
+                s.changedOutside(found.name);
+                return if (api) s.respond(req, .forbidden, changed_outside_api, "application/json", own_origin, .plain, cors) else s.plain(req, .forbidden, changed_outside, own_origin, cors);
+            }
+            folder = now.approved.folder;
+        }
+        const manifest = if (folder) |x| x.manifest else apps.builtinManifest(found.name);
+        if (api) {
             const h = s.host orelse return s.respond(req, .not_found, "{\"error\":\"the apps' API is not on\"}", "application/json", own_origin, .plain, cors);
             const got = h.api(h.ctx, a, .{
                 .app = found.name,
                 .version = found.version,
                 .builtin = found.builtin != null,
+                .manifest = manifest,
                 .method = rq.method,
                 .path = sub["api/".len..],
                 .query = rq.query,
@@ -883,15 +946,10 @@ pub const Server = struct {
             });
             return s.respond(req, got.status, got.body, got.content_type, own_origin, .plain, cors);
         }
-        const rel = if (sub.len == 0) "index.html" else sub;
-        if (!apps.servableName(rel)) return s.plain(req, .not_found, "No such file.", own_origin, cors);
-        const is_html = std.mem.endsWith(u8, rel, ".html");
-        // a page in a tab of its own could navigate itself anywhere
-        if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, "Open the app from harness's page of apps.");
         if (found.builtin) |b| {
             // (its stylesheet asks for the desk's fonts beside it: `fonts/NAME.woff2`)
             const body = b.file(rel) orelse fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
-            if (is_html) if (s.host) |h| h.opened(h.ctx, found.name, found.version);
+            if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
             // a built-in app's page says the owner's theme from its first
             // byte, as harness's page around it does: not every web view
             // hands a frame the scheme of the page it is in
@@ -902,14 +960,9 @@ pub const Server = struct {
             const body = (try readFileIn(s.io, a, dir, rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
             return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
         }
-        // its files as approved, before its page is served
-        if (is_html and (try apps.asApproved(s.io, a, s.apps_dir, s.state_dir, found.name)) == null) {
-            if (s.log) |l| l.write(.app, false, .{ .event = "changed outside harness", .name = found.name }) catch {};
-            return s.plain(req, .forbidden, "This app's files changed outside harness; /app approve NAME serves it again.", own_origin, cors);
-        }
-        const body = (try readFileIn(s.io, a, try std.fs.path.join(a, &.{ s.apps_dir, found.name }), rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
-        if (is_html) if (s.host) |h| h.opened(h.ctx, found.name, found.version);
-        return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
+        const file = folder.?.file(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+        if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
+        return s.respond(req, .ok, file.content, contentType(rel), own_origin, .app, cors);
     }
 
     /// A built-in app's page with the owner's theme where it says
@@ -957,6 +1010,23 @@ pub const Server = struct {
             s.last_refusal_ms[i] = @intCast(now);
             if (s.log) |l| l.write(.app, false, .{ .event = "refused", .why = @tagName(why) }) catch {};
         }
+    }
+
+    /// App `name` asked for while its files aren't as approved, in the log:
+    /// one line a minute for each app (an open app asks again and again).
+    fn changedOutside(s: *Server, name: []const u8) void {
+        const now = std.Io.Clock.awake.now(s.io).toMilliseconds();
+        {
+            s.mutex.lockUncancelable(s.io);
+            defer s.mutex.unlock(s.io);
+            if (s.last_changed_ms.getPtr(name)) |last| {
+                if (now - last.* < 60 * 1000) return;
+                last.* = @intCast(now);
+            } else if (s.gpa.dupe(u8, name)) |own| {
+                s.last_changed_ms.put(s.gpa, own, @intCast(now)) catch s.gpa.free(own);
+            } else |_| {}
+        }
+        if (s.log) |l| l.write(.app, false, .{ .event = "changed outside harness", .name = name }) catch {};
     }
 
     const Kind = enum { shell, app, plain, desk, note };
@@ -1433,8 +1503,15 @@ test "app_html_only_into_a_frame" {
     try f.init();
     defer f.deinit();
     const page = try f.appPath("notes", "1", "");
-    try t.expectEqual(403, (try get(f.a, f.s.port, page, f.host)).status);
-    try t.expectEqual(403, (try get(f.a, f.s.port, page, try std.fmt.allocPrint(f.a, "{s}Sec-Fetch-Dest: document\r\n", .{f.host}))).status);
+    // a browser that names no destination can't be told from a tab of its own
+    const old = try get(f.a, f.s.port, page, f.host);
+    try t.expectEqual(403, old.status);
+    try t.expectEqualStrings("This browser is too old to open apps.", old.body);
+    for ([_][]const u8{ "document", "empty", "" }) |dest| {
+        const other = try get(f.a, f.s.port, page, try std.fmt.allocPrint(f.a, "{s}Sec-Fetch-Dest: {s}\r\n", .{ f.host, dest }));
+        try t.expectEqual(403, other.status);
+        try t.expectEqualStrings("Open the app from harness's page of apps.", other.body);
+    }
     const framed = try get(f.a, f.s.port, page, try f.frame());
     try t.expectEqual(200, framed.status);
     try expectHas(framed.body, "notes page");
@@ -1471,9 +1548,13 @@ test "app_paths_refuse_tricks_over_http" {
         if (got.status != 404) std.debug.print("{s}: {d}\n", .{ tr, got.status });
         try t.expectEqual(404, got.status);
     }
-    // a link where a file was: never followed (where links can be made)
+    // a link where a file was: never followed (where links can be made), and the app isn't as approved
     f.tmp.dir.symLink(t.io, "app.js", "apps/notes/js/link.js", .{}) catch return;
-    try t.expectEqual(404, (try get(f.a, f.s.port, try f.appPath("notes", "1", "js/link.js"), f.host)).status);
+    for ([_][]const u8{ "js/link.js", "js/app.js" }) |path| {
+        const got = try get(f.a, f.s.port, try f.appPath("notes", "1", path), f.host);
+        try t.expectEqual(403, got.status);
+        try t.expect(std.mem.indexOf(u8, got.body, "console") == null);
+    }
 }
 
 test "app_changed_outside_not_served_until_approved" {
@@ -1488,6 +1569,227 @@ test "app_changed_outside_not_served_until_approved" {
     try t.expectEqual(2, try apps.approve(t.io, f.a, f.apps_dir, f.state_dir, "notes", "owner", 2));
     try t.expectEqual(404, (try get(f.a, f.s.port, try f.appPath("notes", "1", ""), try f.frame())).status);
     try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", "2", ""), try f.frame())).status);
+}
+
+/// What a changed app's page, script and API answer: refused, in the same
+/// words, with nothing of the change in it, and the host not asked.
+fn expectChanged(f: *Fix, fh: *FakeHost, version: []const u8) !void {
+    const a = f.a;
+    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    const calls = fh.api_calls;
+    const opened = fh.opened;
+    for ([_][]const u8{ "", "js/app.js", "js/new.js", "index.html" }) |rel| {
+        const got = try get(a, f.s.port, try f.appPath("notes", version, rel), try f.frame());
+        try t.expectEqual(403, got.status);
+        try t.expectEqualStrings(why, got.body);
+    }
+    const null_origin = try std.fmt.allocPrint(a, "{s}Origin: null\r\n", .{f.host});
+    const asked = [_][3][]const u8{
+        .{ "GET", "api/info", "" },          .{ "GET", "api/memory", "" },
+        .{ "GET", "api/files?path=a", "" },  .{ "GET", "api/data/k", "" },
+        .{ "PUT", "api/data/k", "1" },       .{ "DELETE", "api/data/k", "" },
+        .{ "POST", "api/act", "{}" },        .{ "GET", "api/act/3", "" },
+        .{ "POST", "api/run", "{}" },        .{ "GET", "api/run/3", "" },
+    };
+    for (asked) |q| {
+        const got = try send(a, f.s.port, q[0], try f.appPath("notes", version, q[1]), null_origin, q[2]);
+        try t.expectEqual(403, got.status);
+        try t.expectEqualStrings("{\"error\":\"" ++ why ++ "\"}", got.body);
+        // (its script can read why)
+        try expectHas(got.head, "access-control-allow-origin: null");
+        try expectHas(got.head, "content-type: application/json");
+    }
+    try t.expectEqual(calls, fh.api_calls);
+    try t.expectEqual(opened, fh.opened);
+}
+
+/// The whole app is served, and its API asks the host.
+fn expectServed(f: *Fix, fh: *FakeHost, version: []const u8) !void {
+    const calls = fh.api_calls;
+    try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", version, ""), try f.frame())).status);
+    try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", version, "js/app.js"), f.host)).status);
+    try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", version, "api/info"), f.host)).status);
+    try t.expectEqual(calls + 1, fh.api_calls);
+}
+
+test "app_changed_outside_none_of_its_files_and_none_of_its_calls_answered" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const d = f.tmp.dir;
+    var fh: FakeHost = .{};
+    try withHost(&f, &fh);
+    const ini = try d.readFileAlloc(t.io, "apps/notes/app.ini", a, .unlimited);
+    const js = try d.readFileAlloc(t.io, "apps/notes/js/app.js", a, .unlimited);
+    try expectServed(&f, &fh, "1");
+    // a file that isn't in the list is not there, changed or not
+    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", "js/none.js"), f.host)).status);
+    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", "data/k.json"), f.host)).status);
+
+    // a file changed: neither it nor another one, nor the API
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
+    try expectChanged(&f, &fh, "1");
+    // undone byte for byte: served again
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = js });
+    try expectServed(&f, &fh, "1");
+
+    // a file added
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/new.js", .data = "console.log('added by a command')" });
+    try expectChanged(&f, &fh, "1");
+    try d.deleteFile(t.io, "apps/notes/js/new.js");
+    try expectServed(&f, &fh, "1");
+
+    // a file removed
+    try d.deleteFile(t.io, "apps/notes/js/app.js");
+    try expectChanged(&f, &fh, "1");
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = js });
+    try expectServed(&f, &fh, "1");
+
+    // app.ini changed, to read or do more, or to be nothing
+    for ([_][]const u8{
+        "[app]\nname = notes\ntitle = My <Notes>\nreads = memory\n",
+        "[app]\nname = notes\ntitle = My <Notes>\nreads = files\nfiles = *\n",
+        "[app]\nname = notes\ntitle = My <Notes>\nacts = shell\n",
+        "[app]\nname = notes\ntitle = My <Notes>\nto = other\n",
+        "",
+    }) |other| {
+        try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = other });
+        try expectChanged(&f, &fh, "1");
+    }
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = ini });
+    try expectServed(&f, &fh, "1");
+
+    // its data is its own: no change of the app
+    try d.createDirPath(t.io, "apps/notes/data");
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/data/k.json", .data = "1" });
+    try expectServed(&f, &fh, "1");
+
+    // changed and approved again: a new version under a new address; the
+    // old one is an old link, for its files and its API
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
+    try expectChanged(&f, &fh, "1");
+    try t.expectEqual(2, try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2));
+    try expectServed(&f, &fh, "2");
+    for ([_][]const u8{ "", "js/app.js", "api/info" }) |rel| {
+        const got = try get(a, f.s.port, try f.appPath("notes", "1", rel), try f.frame());
+        try t.expectEqual(404, got.status);
+        try t.expectEqualStrings(old_link, got.body);
+    }
+    // the folder gone altogether
+    try d.deleteTree(t.io, "apps/notes");
+    try expectChanged(&f, &fh, "2");
+
+    // a built-in app and its API are as before
+    try t.expectEqual(200, (try get(a, f.s.port, try f.appPath("log", "0.3.0", ""), try f.frame())).status);
+    try t.expectEqual(200, (try get(a, f.s.port, try f.appPath("log", "0.3.0", "api/info"), f.host)).status);
+}
+
+/// A page of harness's own that says `text` itself, under `heading`, and
+/// holds no frame: an app's frame may show no refusal (its policy).
+fn expectSaid(got: Got, status: u16, heading: []const u8, text: []const u8) !void {
+    try t.expectEqual(status, got.status);
+    try expectHas(got.body, heading);
+    try expectHas(got.body, text);
+    try expectHas(got.head, note_csp);
+    try t.expect(std.mem.indexOf(u8, got.body, "<iframe") == null);
+}
+
+test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const d = f.tmp.dir;
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
+    const shell_page = try f.shellPath("notes");
+    const apps_link = try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a>", .{&f.s.shell_token});
+    const why = "<main><p>This app's files changed outside harness; /app approve NAME serves it again.</p></main>";
+    // as approved: in its frame, by the name of its manifest
+    try expectHas((try get(a, f.s.port, shell_page, f.host)).body, "/?in=page&amp;view=\" title=\"My &lt;Notes&gt;\"></iframe>");
+    try expectHas((try get(a, f.s.port, try f.shellPath(""), f.host)).body, "<li><a href=\"notes\"><span>My &lt;Notes&gt;</span><small>v1</small></a></li>");
+
+    // changed after its approval, its manifest too, or gone but for the
+    // approval: said by its own name (its title is part of what changed),
+    // and on the page of apps no link
+    const ini = try d.readFileAlloc(t.io, "apps/notes/app.ini", a, .unlimited);
+    const js = try d.readFileAlloc(t.io, "apps/notes/js/app.js", a, .unlimited);
+    for ([_][2][]const u8{
+        .{ "apps/notes/js/app.js", "console.log('changed by a command')" },
+        .{ "apps/notes/app.ini", "[app]\nname = notes\ntitle = Bank\nreads = memory\n" },
+        .{ "apps/notes/app.ini", "" },
+        .{ "", "" },
+    }) |change| {
+        if (change[0].len > 0) try d.writeFile(t.io, .{ .sub_path = change[0], .data = change[1] }) else try d.rename("apps/notes", d, "away", t.io);
+        const said = try get(a, f.s.port, shell_page, f.host);
+        try expectSaid(said, 403, try std.fmt.allocPrint(a, "{s}<h1>notes</h1>", .{apps_link}), why);
+        try expectHas(said.body, "<title>notes · Gweyn Harness</title>");
+        try expectSaid(try get(a, f.s.port, "/desk/apps/notes", with), 403, "<a href=\"/desk\">Desk</a><h1>notes</h1>", why);
+        const home = try get(a, f.s.port, try f.shellPath(""), f.host);
+        try t.expectEqual(200, home.status);
+        try expectHas(home.body, "<li class=\"changed\"><span>notes</span><small>changed</small><p>This app's files changed outside harness; /app approve NAME serves it again.</p></li>");
+        try t.expect(std.mem.indexOf(u8, home.body, "href=\"notes\"") == null);
+        try t.expect(std.mem.indexOf(u8, home.body, "Bank") == null);
+        // the frame's own request is asked again, and refused as before
+        const framed = try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
+        try t.expectEqual(403, framed.status);
+        try t.expectEqualStrings(changed_outside, framed.body);
+        try expectHas(framed.head, "content-security-policy: default-src 'none'; frame-ancestors 'none'");
+        if (change[0].len == 0) try d.rename("away", d, "apps/notes", t.io);
+        try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = ini });
+        try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = js });
+        try t.expectEqual(200, (try get(a, f.s.port, shell_page, f.host)).status);
+        try t.expectEqual(200, (try get(a, f.s.port, "/desk/apps/notes", with)).status);
+    }
+
+    // never approved: a folder by hand is no app of harness's
+    try d.createDirPath(t.io, "apps/hand/js");
+    try d.writeFile(t.io, .{ .sub_path = "apps/hand/app.ini", .data = "[app]\nname = hand\n" });
+    try d.writeFile(t.io, .{ .sub_path = "apps/hand/index.html", .data = "<!doctype html>by hand" });
+    try expectSaid(try get(a, f.s.port, try f.shellPath("hand"), f.host), 404, "<h1>No such app</h1>", "<main><p>No app by that name; the page of apps lists them.</p></main>");
+    try expectSaid(try get(a, f.s.port, "/desk/apps/hand", with), 404, "<h1>No such app</h1>", "No app by that name.");
+    try t.expect(std.mem.indexOf(u8, (try get(a, f.s.port, try f.shellPath(""), f.host)).body, "hand") == null);
+
+    // an address of an earlier start
+    try expectSaid(try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/notes", f.host), 404, "<h1>Old link</h1>", old_link);
+
+    // taken away
+    _ = try apps.remove(t.io, a, f.apps_dir, f.state_dir, "notes");
+    try expectSaid(try get(a, f.s.port, shell_page, f.host), 404, "<h1>No such app</h1>", "No app by that name");
+    try expectSaid(try get(a, f.s.port, "/desk/apps/notes", with), 404, "<h1>No such app</h1>", "No app by that name");
+}
+
+test "app_changed_outside_is_logged_once_a_minute_for_each_app" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const d = f.tmp.dir;
+    try d.createDirPath(t.io, "apps/other");
+    try d.writeFile(t.io, .{ .sub_path = "apps/other/app.ini", .data = "[app]\nname = other\n" });
+    try d.writeFile(t.io, .{ .sub_path = "apps/other/index.html", .data = "<p>other</p>" });
+    _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, "other", "owner", 1);
+    const path = try std.fs.path.join(a, &.{ std.fs.path.dirname(f.apps_dir).?, "log" });
+    var log = try log_mod.Log.open(t.allocator, t.io, path);
+    defer log.close();
+    f.s.stop();
+    var fh: FakeHost = .{};
+    f.s = try Server.start(t.allocator, t.io, .{ .apps_dir = f.apps_dir, .state_dir = f.state_dir, .version = "0.3.0", .host = fh.host(), .log = &log });
+    f.host = try std.fmt.allocPrint(a, "Host: 127.0.0.1:{d}\r\n", .{f.s.port});
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/index.html", .data = "<p>changed</p>" });
+    try d.writeFile(t.io, .{ .sub_path = "apps/other/index.html", .data = "<p>changed</p>" });
+    for (0..8) |_| {
+        try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame())).status);
+        try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("notes", "1", "api/info"), f.host)).status);
+        try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("other", "1", "index.html"), try f.frame())).status);
+    }
+    const lines = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    try t.expectEqual(2, std.mem.count(u8, lines, "changed outside harness"));
+    try t.expectEqual(1, std.mem.count(u8, lines, "\"changed outside harness\",\"name\":\"notes\""));
+    try t.expectEqual(1, std.mem.count(u8, lines, "\"changed outside harness\",\"name\":\"other\""));
 }
 
 test "builtin_apps_from_the_binary" {
@@ -1576,6 +1878,10 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
     // an error of harness's own is asked again, as no answer is; the first opening names the folder
     try expectHas(files_js, "e.gone = r.status >= 500;");
+    // an empty line is there in a copy too
+    try expectHas(files_js, "if (!line) words.append(el(\"br\"));");
+    // a picture's clear parts stand on two greys, in every theme
+    try expectHas(@embedFile("apps/common/style.css"), "repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%)");
     try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
     // while nothing has been read yet the Inbox says what went wrong itself
     try expectHas(inbox_js, "if (e.gone && shown !== null) {");
@@ -1602,7 +1908,9 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     // stays, its answers off, until the pointer has left it
     try expectHas(shell_js, "pointerAt = e.pointerType === \"mouse\" || e.pointerType === \"pen\" ? [e.clientX, e.clientY] : null;");
     // a closed item stays under the pointer, not only its buttons
-    try expectHas(shell_js, "(hit.closest(\"button, input\") || hit.closest(\".item.gone\"));");
+    try expectHas(shell_js, "(hit.closest(\"button, input\") || hit.closest(\".item.gone\") || waiting(hit));");
+    // (the item whose text is being read, too: any word of it is what the owner is on)
+    try expectHas(shell_js, "if (!b.read && !b.gone && b.box.contains(e)) of = b.box;");
     try expectHas(shell_js, "var unseen = a && a.matches(\".item\") && !a.matches(\":focus-visible\");");
     try expectHas(shell_js, "if (!held && b.row.contains(under())) rested = b;");
     try expectHas(shell_js, "if (held || rested === b) return keep(");
@@ -1624,9 +1932,33 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
     // the second press of a double click answers no item but the one the first was on, and puts no other away
-    try expectHas(shell_js, "return !!e && e.detail > 1 && first !== b.key;");
+    try expectHas(shell_js, "if (e.detail > 1 && first !== b.key) return true;");
+    // a key held down presses once, the button that opens the list as well
+    try expectHas(shell_js, "[bar, toggle].forEach(function (x) {");
+    // a press counts from where it began, and is of the answer it began on
+    try expectHas(shell_js, "if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;");
+    try expectHas(shell_js, "pressing[pressOf(e)] = begin(e);");
+    try expectHas(shell_js, "var p = { at: Date.now(), on: \"\", from: e.target, hid: false, item: null };");
+    try expectHas(shell_js, "if (pressing[k] === p) delete pressing[k];");
+    try expectHas(shell_js, "return p.on !== b.key || p.at <= b.on || !e.currentTarget.contains(p.from);");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
+    try expectHas(shell_js, "if (tooSoon(b.goneAt, e)) return;");
+    // (let go over the app: the end isn't told; it holds up no key's press, and still counts for its own click)
+    try expectHas(shell_js, "return e.detail > 0 || !p.over;");
+    // one lost because the answers moved is told so, no other
+    try expectHas(shell_js, "if (hit && !sent(b) && !away() && p.at - Math.max(moved, rolled.at, b.since) >= 500) p.item = b;");
+    try expectHas(shell_js, "if (p.at < Math.max(moved, rolled.at) && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);");
+    // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
+    // the field's own Enter isn't
+    try expectHas(shell_js, "rolled = { at: Date.now(), to: document.activeElement };\n    stood = places();\n    dim();");
+    try expectHas(shell_js, "if (!bar.hidden && (e.key === \"Tab\" || types)) shows();");
+    try expectHas(shell_js, "document.addEventListener(\"beforeinput\", function () {\n    if (!bar.hidden) shows();");
+    try expectHas(shell_js, "var own = e.currentTarget === b.input && rolled.to === b.input;");
+    try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
+    // the line that says harness isn't answering takes room at the list's foot, and moves nothing either
+    try expectHas(shell_js, "setHidden(lost, !why);\n      fitLost();\n    });");
     // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
     try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
@@ -1645,17 +1977,27 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(shell_js, "if (REFUSING.indexOf(c.key) < 0) b.allows.push(btn);");
     try expectHas(shell_js, "if (it.text !== \"reason\") b.allows.push(send);");
     // read: the first and the last line of each of its texts, drawn in view, on a page that is seen
-    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;");
+    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9) || (x.at === x.e && !x.e.offsetHeight)) x.seen = true;");
+    // in view sideways too, in a page zoomed and moved; and the line of a word, not of a character that shows nothing
+    try expectHas(shell_js, "right: Math.min(r.right, v.offsetLeft + v.width) };");
+    try expectHas(shell_js, "return (high / tall) * (broad > 0 ? wide / broad : 1) >= part;");
+    try expectHas(shell_js, "var LAST = new RegExp(");
+    try expectHas(shell_js, "u115f\\\\u1160\\\\u17b4\\\\u17b5\\\\u180b-\\\\u180f\\\\u200b-\\\\u200f\\\\u2028-\\\\u202e\\\\u2060-\\\\u206f");
+    try expectHas(shell_js, "u2800\\\\u3164\\\\ufe00-\\\\ufe0f\\\\ufeff\\\\uffa0");
     try expectHas(shell_js, "if (!bar.hidden && !document.hidden) every(reads);");
     try expectHas(shell_js, "if (bar.classList.contains(\"more\")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));");
     try expectHas(shell_js, "if (old.said === b.said) {");
     // in sight: half of the answer itself; else it is brought there, held, and nothing is sent
     try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
-    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5);");
+    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5) && !atWork(e).some(function (p) {\n        return p.hid;");
     try expectHas(shell_js, "if (!near || !b.read) return;");
-    try expectHas(shell_js, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
     // a key held down presses once: not again as the hold ends
-    try expectHas(shell_js, "if (!e.repeat || e.key !== \"Enter\") return;");
+    try expectHas(shell_js, "if (on ? !pressOf(e) || !(e.repeat || e.metaKey) : !e.repeat || e.key !== \"Enter\") return;");
+    try expectHas(shell_js, "if (e.key === \" \" && !pressing[\" \"] && e.target.closest(\"button\")) e.preventDefault();");
+    // a click counts from where the left button went down, whatever else was held or tapped meanwhile
+    try expectHas(shell_js, "if (!mouse || !left || left.mouse) left = begin(e);");
+    try expectHas(shell_js, "return e.detail > 0 && left ? all.concat(left) : all;");
     // it says why, and the way to the text stands beside the answers
     try expectHas(shell_js, "var UNSEEN = \"Its text isn't in view.\";");
     try expectHas(shell_js, "if (unread) setAttr(c, \"title\", \"Its text isn't in view\");");
@@ -1704,6 +2046,9 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
+    // (a press on the filter or the page's text is never the list's)
+    try expectHas(log_js, "if ((on || began) && Date.now() - drawnAt < HOLD) e.preventDefault();");
+    try expectHas(files_js, "var on = entries.contains(e.target);\n    if (e.detail < 2) began = !!e.target.closest(\"button\");\n    else on = on || began;\n    if (on && Date.now() - drawnAt < HOLD) e.preventDefault();");
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
     try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
@@ -1723,6 +2068,12 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "var now = dayOf(Date.now());");
     // so are the Inbox's while harness is gone, and the time of the Log's last check
     try expectHas(inbox_js, "if (shown !== null) show();");
+    // "Show less" stays under the pointer, and the head of what it folds in view
+    try expectHas(inbox_js, "win.scrollBy(0, topOf(more) - at);");
+    try expectHas(log_js, "folded(b, top, m.li.firstElementChild);");
+    try expectHas(log_js, "folded(runsMore, top, runsTitle);");
+    // only a row that was in view is held in its place; with none, the answered one is shown where it went
+    try expectHas(inbox_js, "return a.seen && made[a.id] && made[a.id].li.parentNode === a.ul;");
     try expectHas(log_js, "var at = \"Checked at \" + when(found.at, false) + \": \";");
     try expectHas(deskFile("desk.js").?, "if (day === dayOf(Date.now() / 1000)) return;");
     // the owner's theme: from the answer the bar reads anyway, and to the app in its frame; an app takes it from the page it is in alone
@@ -1901,9 +2252,9 @@ const FakeHost = struct {
         return .{ .body = std.fmt.allocPrint(a, "{{\"shell\":\"{s}\",\"method\":\"{s}\",\"body\":{d}}}", .{ call.path, @tagName(call.method), call.body.len }) catch "{}" };
     }
 
-    fn wasOpened(ctx: *anyopaque, name: []const u8, version: []const u8) void {
+    fn wasOpened(ctx: *anyopaque, m: apps.Manifest, version: []const u8) void {
         const h: *FakeHost = @ptrCast(@alignCast(ctx));
-        _ = name;
+        _ = m;
         _ = version;
         h.opened += 1;
     }
@@ -1997,7 +2348,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
         const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
         // a refusal on an item that is closed stays until it is put away,
         // and its Dismiss takes no press in its first half second either
-        try expectHas(js.body, "if (Date.now() - b.goneAt < 500) return;");
+        try expectHas(js.body, "if (tooSoon(b.goneAt, e)) return;");
     }
     const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
     try t.expectEqual(200, js.status);
@@ -2005,11 +2356,11 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try expectHas(js.body, "api + \"answer\"");
     // no press is taken in the half second after a box is made or moved, nor
     // in the one after its text was read
-    try expectHas(js.body, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
+    try expectHas(js.body, "if (b.busy || b.hold || tooSoon(Math.max(moved, own ? 0 : rolled.at, b.since), e)) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
     // nor after a change the list made by itself, when it moved an answer,
     // nor as harness comes back and the answers come on again
-    try expectHas(js.body, "if (went) settle();");
+    try expectHas(js.body, "if (went(rows)) settle();");
     try expectHas(js.body, "if (was) settle();");
     // while a field holds text no answer but "Send" is taken, and a box with
     // typed words or the focus is not taken away when its item is closed
@@ -2106,6 +2457,7 @@ test "the_review_page_spells_out_characters_that_hide_or_reorder_code" {
     // an approved app's title in the page of apps and in its own page's
     // heading; as text in that page's title and the frame's name
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\n" });
+    _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2);
     for ([_][]const u8{ "", "notes" }) |path| {
         const p = try get(a, f.s.port, try f.shellPath(path), f.host);
         try t.expectEqual(200, p.status);
@@ -2766,17 +3118,43 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // each page holds such a row for half a second, and after an answer the
     // focus goes to the next item's box, never to one of its buttons.
     const js = deskFile("desk.js").?;
-    try expectHas(js, "return !!r && tooSoon(r.settledAt || 0);");
+    try expectHas(js, "return !!r && tooSoon(heldAt(r, own));");
     // (counted from where the press began: one held down until the half
     // second is over answers nothing, and a key's repeats press nothing)
-    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;");
+    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;");
     try expectHas(js, "if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());");
-    try expectHas(js, "if (!e.repeat || e.key !== \"Enter\" || !e.target.closest(\"#needs, #log\")) return;");
+    // (each press by its own beginning, also one that is no new press of the
+    // pointer; it counts on the answer it began on, in view then, and one
+    // whose beginning isn't known gives nothing. A screen reader's, or a
+    // script's, has none)
+    try expectHas(js, "if (!k || same || e.repeat || e.button || (e.metaKey && on === \"keydown\")) return;");
+    try expectHas(js, "begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - heldAt(row) < 500, over: false });");
+    try expectHas(js, "addEventListener(\"click\", (e) => { presses = pressesOf(e, e.target.closest?.(\"button\")); byKey = !e.detail; }, true);");
+    try expectHas(js, "if (!pressOf(e) || !(e.repeat || e.metaKey) || !e.target.closest?.(\"#needs, #log\")) return;");
+    try expectHas(js, "if (!e.target.closest(\"button\") && !(e.repeat && e.key === \"Enter\")) return;");
+    try expectHas(js, "if (e.key === \" \" && !pressing.has(\" \") && e.target.closest?.(\"#needs button, #log button\")) e.preventDefault();");
+    try expectHas(js, "    const here = inSight(box, pressed) && !presses.some((x) => x.hid);");
+    // (one the answers were moved under is told so at its end, and only that one)
+    try expectHas(js, "const MOVED = \"The answers moved. Press again.\";");
+    try expectHas(js, "if (!row || x.held || e.key === \"Enter\") return;");
+    try expectHas(js, "if (x.at <= Math.max(row.movedAt || 0, row.rolledAt || 0) && link === \"ok\" && !box.matches(\".sent, .gone\")) say(box, MOVED);");
+    try expectHas(js, "if (TOLD.includes(line)) say(box, line === UNSEEN && box.far ? UNSIGHTED : \"\");");
     try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
-    try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
+    try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
+    try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
+    // (also one something else moved: looked for once a frame, and at the press itself)
+    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;");
+    // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
+    // the field's own Enter isn't
+    try expectHas(js, "const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);");
+    try expectHas(js, "const own = byKey && document.activeElement === rolledTo && b.closest(\".answer\")?.querySelector(\"input\") === rolledTo;");
+    try expectHas(js, "if (off(by)) holdMoved(r, S.drawn);\n    else if (showing && off(\"top\")) {\n      r.rolledAt = Date.now();");
+    try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
+    // (the lines over the log's foot take room from it, and give it back)
+    try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
     try expectHas(js, "    heldRows(change, true);");
     // ("Show less", on a closed item, is the owner's own press: the item is brought into view, the panel isn't set down for it)
@@ -2798,11 +3176,15 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (tooSoon(at)) return;");
     const float = deskFile("float.js").?;
     try expectHas(float, "const fresh = () => Date.now() - drawnAt < 500;");
-    try expectHas(float, "if (fresh() || answering || hold) return;");
+    try expectHas(float, "if (early(e, drawnAt) || answering || hold) return;");
+    try expectHas(float, "if (early(e, drawn)) return;");
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
-    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();");
+    // (so is what the browser scrolls to where the Tab key comes)
+    try expectHas(float, "if (Math.abs(top - stoodAt) < 2) return;\n  stoodAt = top;\n  settle();\n  movedAt = drawnAt;");
+    try expectHas(float, "if (showing) rolled();\n  const b = e.target.closest?.(\".choices button\");\n  begun.set(k, ");
+    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");
     try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
@@ -2811,7 +3193,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // "Dismiss"; what is drawn after it is new, whatever its number
     try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
     try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
-    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem);");
+    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem) && (!!closed || kept.get(it.id) === read);");
     // an answer names the item it was given to, not its number alone
     try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
@@ -2837,16 +3219,25 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (kept for as long as the item is open, and no longer)
     try expectHas(js, "  for (const key of read.keys()) if (!open.has(JSON.parse(key)[1])) read.delete(key);");
     // (in view: on a page that is shown, under the title, over the foot, with nothing over the line)
-    try expectHas(js, "  if (document.hidden || isRead(box)) return;");
-    try expectHas(js, "const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 &&");
-    try expectHas(js, "if (shown(r.bottom - line)) m.end = true;");
+    try expectHas(js, "  if (looking || document.hidden) return;");
+    try expectHas(js, "const shown = (y, q) => y >= from - 1.5 && y + line <= foot + 1.5 && e - l > 4 && (!q || (q.height > 0 && q.left >= left - 1 && q.right <= right + 1)) &&");
+    // (in the part of the window that is seen, zoomed in too)
+    try expectHas(js, "top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),");
+    // (never in the middle of a drawing: with the frame, and again once it is on screen)
+    try expectHas(js, "onScreen.port1.onmessage = judge;");
+    const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
+    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) ? [] : inView(box)").?);
+    try expectHas(js, "if (had.end) m.end = true;");
     // (lines the page itself moved past are none that were seen)
-    try expectHas(js, "      if (moved) m.to = 0;");
+    try expectHas(js, "m.to = box.moved ? 0 : m.to;");
+    // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)
+    try expectHas(js, "      if (!BLANK.test(c)) {");
+    try expectHas(js, "    const [first, end] = linesOf(d);");
     // both conditions stand before anything is sent, measured at the press itself
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
-    const seen = std.mem.indexOfPos(u8, js, press, "  itemTexts();").?;
-    const allows = std.mem.indexOfPos(u8, js, seen, "  if (pressed.classList.contains(\"allows\")) {").?;
-    const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed);").?;
+    const words = std.mem.indexOfPos(u8, js, press, "  if (key && hasWords(box)) return say(box, WORDED);").?;
+    const allows = std.mem.indexOfPos(u8, js, words, "  if (pressed.classList.contains(\"allows\")) {").?;
+    const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed) && ").?;
     const refused = std.mem.indexOfPos(u8, js, here, "    if (!here || !isRead(box)) return;").?;
     try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     try expectHas(js, "return till - from >= Math.min(r.height, foot - under) / 2 &&");
@@ -2858,7 +3249,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "(REFUSING.includes(c.key) ? \"\" : \" allows\")");
     try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), \"Send\");");
     // read: held for half a second as a new row is
-    try expectHas(js, "    hold(box.querySelector(\".choices\"), S.drawn);");
+    try expectHas(js, "  hold(box.querySelector(\".choices\"), S.drawn);");
     // an open item's text is there whole: only a closed one's folds
     try expectHas(js, "  if (!shut) return [d];");
     try expectHas(css, ".item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }");
@@ -2871,14 +3262,16 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // takes no room and is no part of the answers; what it moves is held,
     // and the focus goes to the item's box
     try expectHas(js, "  box.append(titleFoot(box));");
-    try expectHas(js, "    all.hidden = !waits;");
+    try expectHas(js, "  all.hidden = !waits || !seenOf(box).drawn;");
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px);");
     try expectHas(css, "z-index: 3; height: 0; margin-top: -6px; }");
     try expectHas(css, ".item > .title::after { content: \"\\2060\"; padding-right: 66px; }");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
-    try expectHas(js[all..all_end], "heldRows(() => (view.by || window).scrollBy(");
+    try expectHas(js[all..all_end], "    heldRows(() => {\n      (view.by || window).scrollBy(");
+    // (zoomed in, the part of the window that is seen goes to the line too)
+    try expectHas(js[all..all_end], "visualViewport.scale > 1) panTo(d, ");
 }
 
 test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_view" {
@@ -2888,28 +3281,40 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // each have been in view, in every box that clips them and not under a
     // faded foot, before an answer that allows something takes a press
     try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
-    try expectHas(js, "if (!same) unseen = !!row.querySelector(\".allows\");");
+    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));");
     try expectHas(js, "  for (const p of boxes) {");
-    try expectHas(js, "[top, foot] = view(d, part, $(\"need\"));");
-    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1;");
+    try expectHas(js, "[top, foot, left, right] = view(d, part, $(\"need\"));");
+    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;");
+    // a line is judged once per frame, where it is drawn; what stood in view
+    // between two steps of a drawing was seen by nobody
+    const look = std.mem.indexOf(u8, js, "function look() {").?;
+    const reads = std.mem.indexOfPos(u8, js, look, "function reads() {").?;
+    try expectHas(js[look..reads], "requestAnimationFrame(() => {");
+    try t.expectEqual(1, std.mem.count(u8, js, "  reads();"));
+    // of a page zoomed with two fingers the part in view counts, down and across
+    try expectHas(js, "const v = window.visualViewport || {");
+    try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, look);");
+    // a character that isn't drawn is no letter; a text without any is its box
+    try expectHas(js, "const LETTER = /[^\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]/u;");
+    try expectHas(js, "  if (!end) return [d];");
     // nothing is in view while the page isn't shown; shown again, it is asked
-    try expectHas(js, "foot = document.visibilityState === \"visible\" ? innerHeight : -9;");
+    try expectHas(js, "foot = document.visibilityState === \"visible\" ? Math.min(innerHeight, v.offsetTop + v.height) : -9;");
     try expectHas(js, "document.addEventListener(\"visibilitychange\", look);");
     try expectHas(js, "const hid = unseen && b.classList.contains(\"allows\");");
     try expectHas(js, "if (hid) b.title = \"Its text isn't in view\";");
-    // measured again at the press itself, before anything is sent; the last
-    // line seen, the row is held as a new one
+    // the press itself gives nothing on a line not judged yet; the last line
+    // seen, the row is held as a new one
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
     const looked = std.mem.indexOfPos(u8, js, press, "  look();").?;
-    const held = std.mem.indexOfPos(u8, js, looked, "if (fresh() || answering || hold) return;").?;
+    const held = std.mem.indexOfPos(u8, js, looked, "if (early(e, drawnAt) || answering || hold) return;").?;
     const refused = std.mem.indexOfPos(u8, js, held, "if (unseen && pressed.classList.contains(\"allows\")) return tell(UNSEEN);").?;
     // and the answer itself: at least half of it in view, else it is
     // brought there and held
-    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && !inSight(pressed)) {").?;
+    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && (!inSight(pressed) || from.some((b) => b.hid))) {").?;
     try t.expect(hid < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     try expectHas(js[hid..][0..260], "    settle();");
     try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
-    try expectHas(js, "return Math.min(r.bottom, foot) - Math.max(r.top, top) >= r.height / 2;");
+    try expectHas(js, "return high > 0 && wide > 0 && high * wide >= r.height * r.width / 2;");
     try expectHas(js, "  if (missing) return;");
     try expectHas(js, "  unseen = false;");
     // one meaning in both windows: the desk's own list and its sentence
@@ -2924,15 +3329,18 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // item with it
     try expectHas(js, "const sameWords = (a, b) => sameItem(a, b) && wordsOf(a) === wordsOf(b);");
     try expectHas(js, "const wordsOf = (it) => JSON.stringify([it.title, it.body, it.draft, it.choices]);");
-    try expectHas(js, "    seen.clear();");
+    // what was read of an item is its own, and kept only while harness lists
+    // it with these words
+    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });");
+    try expectHas(js, "  for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);");
     // "Show all" stands outside what scrolls, and lies over its foot; a
     // reply that leaves the item no room goes
     try expectHas(js, "  box.append(showAll);");
     try expectHas(css, ".need .link.all { position: relative; margin: -9px 0 -8px; }");
     try expectHas(js, "> 1 && dropSaid()) judge();");
-    // a press that began before the row was on, and the second one of a
-    // double click that began on another item, answer nothing
-    try expectHas(js, "if ((downAt && downAt - drawnAt < 500) || (second && !sameWords(pressedOn, it))) return;");
+    // the second press of a double click that began on another item answers
+    // nothing
+    try expectHas(js, "if (e.detail > 1 && !sameWords(pressedOn, it)) return;");
     // the focus the page moves scrolls nothing under the pointer: one way
     // for all of it, and with the keyboard's ring the row is held
     const focus = std.mem.indexOf(u8, js, "function focusOn(e) {").?;
@@ -2943,6 +3351,48 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try t.expectEqual(1, std.mem.count(u8, js, ".focus("));
 }
 
+test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
+    const js = deskFile("float.js").?;
+    // one way in both: a press each for Enter, Space and the pointer; any
+    // other key begins and ends nothing
+    for ([_][]const u8{
+        "const pressing = new Map();",
+        "const pressOf = (e) => (e.type.startsWith(\"pointer\") ? \"pointer\" : [\"Enter\", \" \"].includes(e.key) ? e.key : \"\");",
+        "  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());",
+        "  setTimeout(() => { if (pressing.get(k) === at) pressing.delete(k); }, 100);",
+        "for (const on of [\"pointerdown\", \"keydown\"]) addEventListener(on, pressBegan, true);",
+        "for (const on of [\"pointerup\", \"pointercancel\", \"keyup\"]) addEventListener(on, pressOver, true);",
+        "addEventListener(\"blur\", () => { for (const k of [\"Enter\", \" \"]) pressing.delete(k); });",
+        "addEventListener(\"contextmenu\", () => pressing.delete(\"pointer\"), true);",
+    }) |line| {
+        try expectHas(js, line);
+        try expectHas(deskFile("desk.js").?, line);
+    }
+    // the desk's `tooSoon` counts a click's own press too (pinned with the
+    // desk); here `early` does
+    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;");
+    // the float also knows a click by its own press: a left button that goes
+    // down while another is held is no new press of the pointer, and the
+    // menu key forgets one that is down
+    try expectHas(js, "const early = (e, at) => tooSoon(at) || begins(e).some((b) => b.at - at < 500);");
+    try expectHas(js, "if (!k || e.repeat || e.button || (on === \"mousedown\" && pressing.has(k))) return;");
+    // what was off, or out of view, when the press began isn't given at its end
+    try expectHas(js, "off: !!b && b.hasAttribute(\"aria-disabled\"), hid: !!b && !inSight(b) });");
+    try expectHas(js, "  if (from.some((b) => b.off)) return;");
+    // a key held down presses once, links too
+    try expectHas(js, "  if (!(e.repeat || e.metaKey) || !pressOf(e) || !e.target.closest?.(\"button\")) return;\n  e.preventDefault();\n  e.stopPropagation();\n}, true);");
+    // what stands round the item (how many more, the conversation's title, a
+    // refusal) is written in place: a press under way on its answers stays
+    try expectHas(js, "  if (same && ended() === !!closed) return around(it, rest, where, outcome);\n  let had");
+    // what an answer came to is said of that item, by number, time and
+    // words: another one under its number has no answer yet
+    try expectHas(js, "  return o && sameWords(o.item, it) ? o : null;");
+    try expectHas(js, "  const outcome = closed || outcomeOf(it);");
+    try expectHas(js, "if (!o.gone && !S.items.some((it) => sameWords(it, o.item))) outcomes.delete(id);");
+    // and a press the answers were moved under says why it gave nothing
+    try expectHas(js, "if (k !== \"Enter\" && b.at < movedAt && b.on.isConnected && !(answering || hold || S.out || S.lost)) tell(MOVED);");
+}
+
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {
     const float = deskFile("float.js").?;
     for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
@@ -2951,7 +3401,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // code: marked in the title, the text, the draft, the answers and the
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-    try expectHas(float, "put(el(\"div\", \"title\"), name || kind);");
+    try expectHas(float, "put(el(\"div\", \"title\"), name || kindOf(it));");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
     try expectHas(float, "const b = put(el(\"button\", (i === 0 ? \"first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label);");
     try expectHas(float, "put(line, text);");
@@ -2994,7 +3444,9 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
     // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
     try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
-    try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
+    try expectHas(js, "if (key && hasWords(box)) return say(box, WORDED);");
+    // (the words are the item's: its other drawing says the same)
+    try expectHas(js, "const hasWords = (box) => [box, ...twins(box).filter((x) => sameItem(x.it, box.it))].some(typed);");
     // closed elsewhere while it was in use here: the box and its words stay
     try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
     // the pointer on its answers is the hand too, a mouse's or a pen's: the
@@ -3022,13 +3474,13 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
     try expectHas(js, "if (old && (old.dataset.hold || old.dataset.sig === r.sig)) {");
     try expectHas(js, "filter((x) => !x.dataset.hold)]) r.dataset.sig = \"\";");
-    try expectHas(js, "if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;");
+    try expectHas(js, "    if (!was.has(r)) hold(r, shown);\n    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);");
     // a refused answer brings its box back on only while the item is the same
     // an answer names the item it was given to, not its number alone
     try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
     try expectHas(js, "if (!S.items.some((x) => sameItem(x, it))) {");
     // the rows that move as the side panel's content goes back to its place are held too
-    try expectHas(js, "sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);");
+    try expectHas(js, "sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);");
     // words stay with their item: the number alone is not enough, it may be
     // another item's by now, and that one gets none of them
     try expectHas(js, "[\"id\", \"created\", \"title\", \"body\", \"draft\", \"text\", \"choices\", \"conversation\"].every(");
@@ -3148,7 +3600,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
     // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, foot - top - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
+    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot
@@ -3168,7 +3620,12 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // the button for new messages stands beside the switch, never over the log: in
     // a low window it hid the only line where a text's end could be read, and the
     // answers that wait for that stayed off
-    try expectHas(html, "<button type=\"button\" id=\"newBtn\" class=\"btn cut-s\" hidden><span><span id=\"newCount\"></span><span id=\"newWord\"></span></span></button>\n");
+    try expectHas(html, "<button type=\"button\" id=\"newBtn\" class=\"btn cut-s\" hidden><span id=\"newCount\"></span></button>\n");
+    // it says less where the conversation's name has no room for its words, or
+    // 96 px of them, and the whole to a screen reader; the owner's own are none
+    try expectHas(js, "const name = Math.min(words.getBoundingClientRect().width, 96);");
+    try expectHas(js, "$(\"newBtn\").setAttribute(\"aria-label\", all);");
+    try expectHas(js, "m.id > newest && m.from !== \"you\"");
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"newBtn\"").? < std.mem.indexOf(u8, html, "id=\"deepBtn\"").?);
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"deepBtn\"").? < std.mem.indexOf(u8, html, "id=\"log\"").?);
     try expectHas(css, "#newBtn { flex: none; margin: -6px 0 -6px auto;");
@@ -3346,9 +3803,10 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute(\"aria-invalid\") === \"true\";");
     try expectHas(js, "dropped = false;\n    filled.delete(input);");
     // a list is compared with the choice asked for last, one thing's posts go
-    // out in the order chosen, and "Saved." is said of the choice that stands
+    // out in the order chosen (when the page is left, at once), and "Saved."
+    // is said of the choice that stands
     try expectHas(js, "if (to === (on ? on.to : has())) return;");
-    try expectHas(js, "const sent = before ? before.then(send) : send();");
+    try expectHas(js, "const sent = before && !going ? after(before, send) : send();");
     try expectHas(js, "if (last() && stands() && waits !== true) tell(at, \"Saved.\");");
     // where replies are sent names every provider harness may be sending to:
     // the one it has, the ones asked for and not answered, the one in the list
@@ -3363,13 +3821,31 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: !!on }))");
+    // an option the arrow keys only pass is never sent: lists and groups wait in one function, and what waits goes out when Settings closes and when the page is left
+    try expectHas(js, "for (const of of [$(\"sysProvider\"), $(\"speakSel\"), $(\"whoChoices\"), $(\"avatarChoices\"), themes]) {");
+    try expectHas(js, "listChanged(box, \"whoPickOutcome\", () => pickWho(c))");
+    try expectHas(js, "listChanged(box, \"avatarOutcome\", () => pickAvatar(name))");
+    try expectHas(js, "if (listChanged(themes, \"themeOutcome\", () => pickTheme(r.value))) showTheme(r.value);");
+    try expectHas(js, "addEventListener(\"pagehide\", goOut);");
     // a provider's field typed behind a choice of the provider that was then
     // refused is not sent: it stays, and says why
     try expectHas(js, "if (to === undefined || has() !== to) {");
-    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\");");
+    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\", { cause: ");
+    // (under the chat the provider's own reason is said, not this one)
+    try expectHas(js, "if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);");
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
+    // a heading's name is its words: its "i" stands beside it, not in it
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Upload a photo</h3> <span class=\"info\">");
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Add an eyes-closed version</h3> <span class=\"info\">");
+    // refused words are marked as a refused field is
+    try expectHas(js, "if (changed && wordsRefused) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
+    try expectHas(js, "else $(\"whoWords\").removeAttribute(\"aria-invalid\");");
+    // a refusal's "Show all", and an open bubble, follow the size of the window, the dialog and its pane
+    try expectHas(js, "if (fits === !more) return;");
+    try expectHas(js, "for (const e of [$(\"settings\"), ...$(\"settings\").querySelectorAll(\".pane\")]) room.observe(e);");
+    try expectHas(js, "if (!b || !$(\"settings\").contains(b) || bubbleRoom === roomNow()) return;");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
