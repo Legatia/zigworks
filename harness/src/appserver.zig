@@ -2031,6 +2031,10 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "var now = dayOf(Date.now());");
     // so are the Inbox's while harness is gone, and the time of the Log's last check
     try expectHas(inbox_js, "if (shown !== null) show();");
+    // "Show less" stays under the pointer, and the head of what it folds in view
+    try expectHas(inbox_js, "win.scrollBy(0, topOf(more) - at);");
+    try expectHas(log_js, "folded(b, top, m.li.firstElementChild);");
+    try expectHas(log_js, "folded(runsMore, top, runsTitle);");
     // only a row that was in view is held in its place; with none, the answered one is shown where it went
     try expectHas(inbox_js, "return a.seen && made[a.id] && made[a.id].li.parentNode === a.ul;");
     try expectHas(log_js, "var at = \"Checked at \" + when(found.at, false) + \": \";");

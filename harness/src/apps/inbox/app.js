@@ -170,10 +170,18 @@
     }
     show(!!whole[key]);
     more.addEventListener("click", function () {
+      var at = win ? topOf(more) : 0;
       whole[key] = !whole[key];
       show(whole[key]);
+      if (whole[key]) return;
       // (folded again in a window now wide enough for all of it: no link is left that does nothing)
-      if (!whole[key]) fit();
+      fit();
+      if (!win) return;
+      // The link stays under the pointer as far as a scroll can do it, with the
+      // row's title in view, as on the desk (and in view itself, before all).
+      if (!more.hidden) win.scrollBy(0, topOf(more) - at);
+      m.li.firstElementChild.scrollIntoView({ block: "nearest" });
+      if (!more.hidden) more.scrollIntoView({ block: "nearest" });
     });
     m.li.append(pre, more);
     m.folds.push({ key: key, pre: pre, more: more });

@@ -255,6 +255,18 @@
     });
   }
 
+  // Folded by its own "Show less": the link `b` stays under the pointer as far
+  // as a scroll can do it (it was at `top`), with `head`, what it folds from
+  // its start on, in view. As on the desk (and in view itself, before all).
+  function folded(b, top, head) {
+    if (!win) return;
+    var y = win.scrollY;
+    if (!b.hidden) win.scrollBy(0, b.getBoundingClientRect().top - top);
+    head.scrollIntoView({ block: "nearest" });
+    if (!b.hidden) b.scrollIntoView({ block: "nearest" });
+    if (win.scrollY !== y) movedAt = Date.now();
+  }
+
   // "Show all" under a row's long text, and "Show less" once it is whole
   function more(m) {
     if (m.more) return;
@@ -269,10 +281,13 @@
     show(!!whole[seq]);
     b.addEventListener("click", function (e) {
       if (stray(e)) return;
+      var top = win ? b.getBoundingClientRect().top : 0;
       whole[seq] = !whole[seq];
       show(whole[seq]);
+      if (whole[seq]) return;
       // (folded again in a window now wide enough for all of it: no link is left that does nothing)
-      if (!whole[seq]) fit();
+      fit();
+      folded(b, top, m.li.firstElementChild);
     });
     // under the text, above the row's second line
     m.li.append(b, m.meta);
@@ -860,8 +875,10 @@
   });
   runsMore.addEventListener("click", function (e) {
     if (early(e)) return;
+    var top = win ? runsMore.getBoundingClientRect().top : 0;
     runsAll = !runsAll;
     drawRuns(false);
+    if (!runsAll) folded(runsMore, top, runsTitle);
   });
   runsFresh.addEventListener("click", function () {
     showRuns(true);
