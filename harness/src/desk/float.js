@@ -861,7 +861,7 @@ async function showAvatar(name) {
 // So a reply, over the item, comes and goes without moving its answers on
 // the screen. What does move them against that edge (a refusal of two rows
 // under them) makes them new: no press for half a second.
-let rowWas = { id: null, up: 0 };
+let rowWas = { id: null, up: 0, top: 0 };
 // The window stays lower than the page asks for (a zoomed web view, a small
 // screen): then what is over the answers scrolls in the room there is. Not
 // while the window is on its way to its new height.
@@ -916,7 +916,7 @@ function fitHeight() {
     settle();
     movedAt = drawnAt;
   }
-  rowWas = { id: c ? shownId : null, up };
+  rowWas = { id: c ? shownId : null, up, top: box.scrollTop };
   look();
   if (h === S.lastHeight) return;
   S.lastHeight = h;
@@ -1051,7 +1051,14 @@ window.addEventListener("resize", () => {
 });
 
 // (the box itself scrolls where its answers alone are taller than the window)
-$("need").addEventListener("scroll", () => { if (!ended()) fade($("need")); look(); });
+$("need").addEventListener("scroll", () => {
+  const top = $("need").scrollTop;
+  // (the answers went with the owner's scroll: no move to be told of when something arrives later)
+  rowWas.up += top - rowWas.top;
+  rowWas.top = top;
+  if (!ended()) fade($("need"));
+  look();
+});
 // (under the keyboard's ring a text's foot isn't faded)
 $("need").addEventListener("focusin", look);
 // (zoomed or moved with two fingers)
