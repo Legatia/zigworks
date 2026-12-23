@@ -235,6 +235,13 @@ open item; see docs/desk-app.md.
   whose key isn't stored says so; keys go in with `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
+An option chosen with the arrow keys (the theme, a personality, a
+portrait, or a provider in its list) is saved 0.6 s after the last arrow,
+and at once with Enter, when you leave it or when Settings closes; among
+the buttons Space saves at once too. An option that was only passed is
+never sent, and going back to the one harness has sends nothing. The theme
+shows at once.
+
 Choosing a provider in System brings its models with it, in the same
 change: the ones last used with it on this page, else its usual ones. A
 helpers' or memory's model that isn't set stays so, and one that names its

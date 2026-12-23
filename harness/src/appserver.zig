@@ -3363,6 +3363,12 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: !!on }))");
+    // an option the arrow keys only pass is never sent: lists and groups wait in one function, and what waits goes out when Settings closes and when the page is left
+    try expectHas(js, "for (const of of [$(\"sysProvider\"), $(\"speakSel\"), $(\"whoChoices\"), $(\"avatarChoices\"), themes]) {");
+    try expectHas(js, "listChanged(box, \"whoPickOutcome\", () => pickWho(c))");
+    try expectHas(js, "listChanged(box, \"avatarOutcome\", () => pickAvatar(name))");
+    try expectHas(js, "if (listChanged(themes, \"themeOutcome\", () => pickTheme(r.value))) showTheme(r.value);");
+    try expectHas(js, "addEventListener(\"pagehide\", goOut);");
     // a provider's field typed behind a choice of the provider that was then
     // refused is not sent: it stays, and says why
     try expectHas(js, "if (to === undefined || has() !== to) {");
