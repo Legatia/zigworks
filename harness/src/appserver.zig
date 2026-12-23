@@ -2432,6 +2432,7 @@ test "the_review_page_spells_out_characters_that_hide_or_reorder_code" {
     // an approved app's title in the page of apps and in its own page's
     // heading; as text in that page's title and the frame's name
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\ntitle = No\u{202E}tes\n" });
+    _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2);
     for ([_][]const u8{ "", "notes" }) |path| {
         const p = try get(a, f.s.port, try f.shellPath(path), f.host);
         try t.expectEqual(200, p.status);
