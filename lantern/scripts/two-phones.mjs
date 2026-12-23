@@ -335,7 +335,7 @@ try {
     s().value = [...s().options].find((o) => o.text === "Eve").value; s().dispatchEvent(new Event("change"));
     draw(); const kept = s().value !== "";
     atNode("another"); draw();
-    const gone = s().value === "" && $("unsentList").querySelector(".main").disabled && !JSON.parse(keep.get("out"))[0].pick;
+    const gone = s().value === "" && $("unsentList").querySelector(".main").disabled && !keep.names("out.").some((k) => json(k).pick);
     atNode(was); draw();
     return kept && gone;
   })()`));
@@ -458,7 +458,8 @@ try {
   const kim = await phone(page); await kim.join("Kim");
   for (const n of ["Max", "Ned", "Pia", "Rob", "Tom", "Uma"]) secret[n] = await kim.eval(`call("join", { name: "${n}" }, 10000, "").then((j) => j.token)`);
   const kimSees = (name, s) => kim.until(sees(name, s)), stays = async (name, s) => { await sleep(700); return kim.eval(sees(name, s)); };
-  const tapAgain = `$("stateError").textContent.endsWith("Tap it again here.")`;
+  const tapAgain = `$("stateError").textContent.endsWith("hasn't gone out. Tap it again here.")`;
+  const tooOld = `$("stateError").textContent.endsWith("so it no longer counts. Tap it again here.")`;
   const lea = await phone("about:blank"); await lea.first(gate.replace("/renew", "/state")); await lea.go(page); await lea.join("Lea");
   const lea2 = await phone(page, "en-GB", lea); await lea2.until(is("Lea"));
   await lea.click("#imOk"); await sleep(50); await lea2.click("#needHelp"); await kimSees("Lea", `=== "help"`);
@@ -556,7 +557,7 @@ try {
   const jim = await phone(page); await jim.join("Jim");
   const jimSees = (name, s) => jim.until(sees(name, s)), remains = async (name, s) => { await sleep(700); return jim.eval(sees(name, s)); };
   const token = (name) => jim.eval(`call("join", { name: "${name}" }, 10000, "").then((j) => j.token)`);
-  const helps = async (p) => { await p.click("#needHelp"); await p.until(`$("stateError").textContent.endsWith("I keep trying.")`); };
+  const helps = async (p, tap = "#needHelp") => { await p.click(tap); await p.until(`$("stateError").textContent.endsWith("I keep trying.")`); };
   const amy = await phone(page), bea = await phone(page), lou = await phone(page), moe = await phone(page), ned2 = await phone(page);
   await token("Lou");
   await amy.join("Amy"); await bea.join("Bea"); await lou.join("Lou"); await moe.join("Moe"); await ned2.join("Ned");
@@ -671,7 +672,7 @@ try {
   const ivy = await phone("about:blank"), ivy2 = await phone("about:blank", "en-GB", ivy);
   for (const p of [ivy, ivy2]) { await p.first(slowJoin); await p.go(page); await p.until(`!$("join").hidden`); }
   await Promise.all([ivy.join("Ivy"), ivy2.join("ivy")]);
-  check("the name given in two tabs at the same moment makes one person", (await ivy.eval(`S.token`)) === (await ivy2.eval(`S.token`)) && (await lee.eval(`[...S.people.values()].filter((p) => /^ivy/i.test(p.name)).length`)) === 1);
+  check("the name given in two tabs at the same moment makes one person", (await ivy.eval(`S.token`)) === (await ivy2.eval(`S.token`)) && (await lee.until(`[...S.people.values()].some((p) => /^ivy/i.test(p.name))`)) && (await sleep(300), await lee.eval(`[...S.people.values()].filter((p) => /^ivy/i.test(p.name)).length`)) === 1);
   for (const p of [ivy, ivy2]) await p.go("about:blank");
   await again6(); // (a node takes eight names from one address, and all of these are one)
 
@@ -712,7 +713,7 @@ try {
   const sue2 = await phone(page, "en-GB", sue); await sue2.until(is("Sue"));
   await cut(tia); await tia.click("#imOk"); await sleep(100); await lee.click("#askAll"); await lee.until(`S.asked.at > 0`);
   await stop(); await start("--plain", "link"); await lee.until(`!S.lost && S.asked.at === 0`, 15000); await tia.eval(`window.back()`);
-  check("an I'm OK from before a question that the node has forgotten doesn't count, and the page says so", (await tia.until(`!S.lost && ${tapAgain}`)) && (await keeps("Tia", `=== "none"`)));
+  check("an I'm OK from before a question that the node has forgotten doesn't count, and the page says so", (await tia.until(`!S.lost && ${tooOld}`)) && (await keeps("Tia", `=== "none"`)));
   await tia.click("#imOk");
   check("tapped again it does", await leeSees("Tia", `=== "ok"`));
   await tia.go("about:blank");
@@ -720,6 +721,59 @@ try {
   for (const p of [sue, sue2]) await p.until(asks, 15000);
   await sue.join("Sue"); await leeSees("Sue", `=== "help"`); await sue.click("#imOk"); await leeSees("Sue", `=== "ok"`); await sue2.join("Sue");
   check("a tab that was away while its person called and was OK again asks for no new tap", (await sue2.until(`${is("Sue")} && !$("stateError").textContent`)) && (await keeps("Sue", `=== "ok"`)) && !(await line(sue2)));
+  for (const p of [sue, sue2]) await p.go("about:blank");
+
+  // The second tab of a phone hears nothing of a node set up anew, and its call
+  // for help is on its way while the first tab gives a name there and taps "I'm
+  // OK": after its first try failed, or during the first one.
+  await again6();
+  const held = (fails) => `(() => { const f = window.fetch; let left = ${fails}; const open = new Promise((ok) => { window.back = () => { window.fetch = f; ok(); }; }); window.fetch = async (u, o) => { const s = String(u); if (!s.includes("/news") && !s.endsWith("/state")) return f(u, o); if (s.endsWith("/state")) { if (left-- > 0) throw new TypeError("away"); window.held = 1; } await open; return f(u, { ...o, signal: undefined }); }; })()`;
+  const pairs = await Promise.all([["Zed", "Kim", 1], ["Max", "Tim", 0], ["Una", "Una", 0], ["Roy", "Jon", 0]].map(async ([was, now, fails]) => {
+    const a = await phone(page); await a.join(was); await a.until(is(was));
+    const b = await phone(page, "en-GB", a); await b.until(is(was)); await b.eval(held(fails));
+    return { was, now, a, b };
+  }));
+  const fay6 = await phone(page); await fay6.join("Fay"); await cut(fay6); await helps(fay6); const at = await fay6.eval(`clock(waiting().at)`); await fay6.go("about:blank");
+  await again6();
+  const [zeds, maxs, unas6, roys] = await Promise.all(pairs.map(async ({ was, now, a, b }) => {
+    await a.until(`!$("join").hidden`, 15000); await a.join(now); await a.until(is(now)); await b.until(`!S.lost`);
+    await b.click("#needHelp"); await b.until(`window.held`); const before = await line(b);
+    if (now === "Jon") { await a.eval(slow1(0)); await helps(a, "#imOk"); } else { await a.click("#imOk"); await leeSees(now, `=== "ok"`); }
+    await b.eval(`window.back()`); await b.until(is(now)); await leeSees(now, `=== "ok"`); await sleep(700);
+    return { before, again: await b.eval(tapAgain), after: await line(b), called: await lee.eval(`[...S.people.values()].some((p) => p.state === "help" || p.name === ${JSON.stringify(was === now ? "" : was)})`) };
+  }));
+  check("a call for help that an answer of another in the other tab ends isn't lost without a word", zeds.before.endsWith("I keep trying.") && zeds.again && !zeds.called, JSON.stringify(zeds));
+  check("nor when that was its first try, and nothing was said yet", !maxs.before && maxs.again && !maxs.called, JSON.stringify(maxs));
+  check("nor when that answer waits as well, and goes out from here", roys.again && !roys.called, JSON.stringify(roys));
+  check("the same person's newer answer needs no word", !unas6.after && !unas6.called, JSON.stringify(unas6));
+  for (const { b } of pairs) await b.go("about:blank");
+
+  await fay6.go(page + "#t=" + (await made("Fay")) + "&help"); await fay6.until(`!$("brought").hidden`);
+  const fays6 = await line(fay6); await fay6.shot("20-two-of-one-name"); await fay6.click("#broughtYes");
+  check("at a node set up anew, a link with a call of the same name: the question tells the two calls apart", fays6 === `Fay's call for help from ${at} hasn't gone out yet. If you go on, it won't. Only the one from the link you opened will.` && (await leeSees("Fay", `=== "help"`)) && (await fay6.until(`!$("stateError").textContent`)), fays6);
+  await fay6.go("about:blank");
+
+  const gus6 = await phone(page), hal6 = await made("Hal"); await lee.eval(`call("state", { state: "help", ago: 0 }, 10000, "${hal6}")`);
+  await gus6.join("Gus"); await gus6.eval(slow1(0)); await helps(gus6); await gus6.go(page + "#t=" + hal6); await gus6.until(`!$("brought").hidden`); await gus6.click("#broughtYes");
+  await gus6.until(`${is("Hal")} && S.people.get(S.me).state === "help"`); await lee.eval(`call("say", { to: 0, text: "news", n: 0 })`); await sleep(500);
+  check("a yes to one who needs help already doesn't hide that the call from before hasn't gone out", await gus6.eval(tapAgain), await line(gus6));
+  await gus6.click("#needHelp");
+  check("tapped again there, nothing more is said", await gus6.until(`!$("stateError").textContent`));
+  await gus6.go("about:blank");
+
+  const una6 = pairs[2].a; await una6.click("#needHelp"); await leeSees("Una", `=== "help"`); await cut(una6); await una6.click("#imOk"); await sleep(100);
+  await lee.click("#askAll"); await lee.until(`S.asked.at > 0`); await una6.eval(`window.back()`);
+  check("an I'm OK from before a question takes back a call for help, and its page says that it answers nothing", (await una6.until(`!S.lost && ${tooOld}`)) && (await keeps("Una", `=== "none"`)) && (await una6.eval(tooOld)), await line(una6));
+  await una6.shot("21-too-old"); await una6.click("#imOk");
+  check("tapped again, that one counts too", (await leeSees("Una", `=== "ok"`)) && (await una6.until(`!$("stateError").textContent`)));
+  for (const p of [pairs[0].a, pairs[1].a, pairs[3].a]) await p.go("about:blank");
+
+  const una7 = await phone(page, "en-GB", una6); await una7.until(is("Una"));
+  const twenty = (from) => `(() => { S.with = 0; for (let i = 1; i <= 20; i++) { $("say").value = "Una ${from}" + i; $("sayForm").requestSubmit(); } })()`;
+  await Promise.all([una6.eval(twenty("a")), una7.eval(twenty("b"))]);
+  await Promise.all([una6, una7].map((p) => p.until(`!S.out.length`, 40000))); await una7.go("about:blank"); await una7.go(page); await una7.until(`${is("Una")} && !S.out.length`, 20000); await sleep(500);
+  const texts = await lee.eval(`[...S.texts.values()].map((m) => m.text).filter((s) => s.startsWith("Una "))`);
+  check("twenty texts written at once in each of two tabs arrive, each once", texts.length === 40 && new Set(texts).size === 40, `${texts.length} arrived, ${new Set(texts).size} different`);
   }
 } catch (e) {
   check("the test ran to its end", false, e.stack);

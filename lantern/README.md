@@ -152,7 +152,7 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 134 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 144 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-23.

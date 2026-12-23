@@ -60,11 +60,6 @@ pub const Person = struct {
     calls: bool = false,
     /// When all that was posted under this name is paid for.
     posts_until_ms: i64 = 0,
-    /// The numbers the phone gave its last texts: one of them again is that
-    /// text sent once more, because the answer got lost, or by another tab
-    /// that holds the same ones.
-    nonces: [16]u64 = @splat(0),
-    next_nonce: u4 = 0,
     /// The state couldn't be written down: the next tap tries that again.
     unkept: bool = false,
     /// The last change of this row that the others are to see.
@@ -76,7 +71,10 @@ pub const Person = struct {
     }
 };
 
-pub const Message = struct { seq: u64, from: u32, to: u32, at_ms: i64, text: []const u8 };
+/// `nonce`: the number its writer's phone gave it (0: none). The same one
+/// again is that text sent once more, because the answer got lost, or by
+/// another tab that holds the same ones.
+pub const Message = struct { seq: u64, from: u32, to: u32, at_ms: i64, text: []const u8, nonce: u64 = 0 };
 
 /// One step of a call's set-up, for one phone: what the browsers need to
 /// find each other. The node hands it on and reads none of it.
@@ -117,6 +115,10 @@ pub const Node = struct {
     /// "Are you OK?" to all: when it was asked, and by whom (0: nobody has
     /// since the start; the time alone outlives a restart).
     asked_ms: i64 = 0,
+    /// The clock is behind that question (a Pi without a clock battery, after
+    /// a power cut): when this was first seen, which is after it was asked.
+    /// `asked_ms` stays, for the clock may be put right. 0: it isn't.
+    asked_behind_ms: i64 = 0,
     asked_by: u32 = 0,
     asked_seq: u64 = 0,
     /// Another one at each start: a phone's number from an earlier start
@@ -304,16 +306,14 @@ pub const Node = struct {
         defer n.mutex.unlock(n.io);
         const p = n.byId(from) orelse return error.NoOne;
         if (to != everyone and (to == from or n.byId(to) == null)) return error.NoOne;
-        if (nonce != 0 and std.mem.indexOfScalar(u64, &p.nonces, nonce) != null) return error.Again;
+        if (nonce != 0) for (n.messages.items) |*m| if (m.nonce == nonce and m.from == from) return error.Again;
         try n.mayPost(p, now);
         const kept = try n.gpa.dupe(u8, text);
         errdefer n.gpa.free(kept);
         try n.messages.ensureUnusedCapacity(n.gpa, 1);
         if (n.messages.items.len >= max_messages) n.gpa.free(n.messages.orderedRemove(0).text);
-        const m: Message = .{ .seq = n.bump(), .from = from, .to = to, .at_ms = now, .text = kept };
+        const m: Message = .{ .seq = n.bump(), .from = from, .to = to, .at_ms = now, .text = kept, .nonce = nonce };
         n.messages.appendAssumeCapacity(m);
-        p.nonces[p.next_nonce] = nonce;
-        p.next_nonce +%= 1;
         return m;
     }
 
@@ -333,7 +333,7 @@ pub const Node = struct {
         if (state == .help)
             p.tapped_ms = if (p.state == .help) @max(p.tapped_ms, tapped) else tapped
         else if (p.state == .help and tapped < @min(p.tapped_ms, now)) return null;
-        const answers = state != .ok or tapped >= n.asked_ms or n.asked_ms > now;
+        const answers = state != .ok or tapped >= if (n.asked_ms > now) n.asked_behind_ms else n.asked_ms;
         if (!answers and p.state != .help) return if (p.state == .ok) null else error.Old;
         // (refused, a call for help that isn't written yet still has to be)
         if (state != .help) try n.mayPost(p, now);
@@ -343,6 +343,15 @@ pub const Node = struct {
         p.state_ms = now;
         p.seq = n.bump();
         return now;
+    }
+
+    /// Whether no state stands for `id`: an "I'm OK" that came in and leaves
+    /// it so is from before the last question to all, and took back a call for
+    /// help alone.
+    pub fn stateless(n: *Node, id: u32) bool {
+        n.mutex.lockUncancelable(n.io);
+        defer n.mutex.unlock(n.io);
+        return if (n.byId(id)) |p| p.state == .none else false;
     }
 
     pub fn notKept(n: *Node, id: u32) void {
@@ -361,6 +370,7 @@ pub const Node = struct {
         try n.mayPost(asker, now);
         if (n.asked_by != 0 and now >= n.asked_ms and now - n.asked_ms < ask_again_ms) return false;
         n.asked_ms = now;
+        n.asked_behind_ms = 0;
         n.asked_by = by;
         const s = n.bump();
         n.asked_seq = s;
@@ -410,6 +420,7 @@ pub const Node = struct {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         n.dropOldSignals(now);
+        if (n.asked_ms > now and (n.asked_behind_ms == 0 or n.asked_behind_ms > now)) n.asked_behind_ms = now;
         for (n.people.items) |*p| {
             p.seen_ms = @min(p.seen_ms, now);
             p.tapped_ms = @min(p.tapped_ms, now);
@@ -537,13 +548,13 @@ pub const Node = struct {
         p.tapped_ms = p.state_ms;
     }
 
-    pub fn restoreMessage(n: *Node, from: u32, to: u32, at_ms: i64, text: []const u8) !void {
+    pub fn restoreMessage(n: *Node, from: u32, to: u32, at_ms: i64, text: []const u8, nonce: u64) !void {
         n.givenOut(from);
         n.givenOut(to);
         if (n.messages.items.len >= max_messages) n.gpa.free(n.messages.orderedRemove(0).text);
         const kept = try n.gpa.dupe(u8, text);
         errdefer n.gpa.free(kept);
-        try n.messages.append(n.gpa, .{ .seq = n.seq + 1, .from = from, .to = to, .at_ms = at_ms, .text = kept });
+        try n.messages.append(n.gpa, .{ .seq = n.seq + 1, .from = from, .to = to, .at_ms = at_ms, .text = kept, .nonce = nonce });
         _ = n.bump();
     }
 
@@ -771,7 +782,9 @@ test "a text to all is seen by all, one to a person by the two of them only" {
     for (100..105) |i| _ = try f.n.say(b, everyone, "waited", i, 9);
     for (100..105) |i| try t.expectError(error.Again, f.n.say(b, everyone, "waited", i, 10));
     for (200..216) |i| _ = try f.n.say(b, everyone, "waited", i, 100_000 * @as(i64, @intCast(i)));
-    _ = try f.n.say(b, everyone, "waited", 104, 30_000_000);
+    // however many came after it; another's text with that number is another
+    for (100..105) |i| try t.expectError(error.Again, f.n.say(b, everyone, "waited", i, 30_000_000));
+    _ = try f.n.say(a, everyone, "waited", 104, 30_000_000);
 }
 
 test "only what is new comes, and nothing is null" {
@@ -1076,6 +1089,18 @@ test "an I'm OK from before the question to all doesn't answer it" {
     _ = try f.n.setState(a, .none, 214, 0);
     _ = try f.n.setState(a, .ok, 150, 5);
     try t.expectEqual(State.ok, p.state);
+    // but what was tapped before that was seen answers nothing
+    _ = try f.n.setState(a, .none, 151, 0);
+    f.n.sweep(160);
+    f.n.sweep(170);
+    try t.expectError(error.Old, f.n.setState(a, .ok, 171, 12));
+    _ = try f.n.setState(a, .ok, 172, 12);
+    try t.expectEqual(State.ok, p.state);
+    // the clock put right again, it is the question's own time that counts
+    _ = try f.n.setState(a, .none, 220, 0);
+    try t.expectError(error.Old, f.n.setState(a, .ok, 230, 31));
+    _ = try f.n.setState(a, .ok, 230, 30);
+    try t.expectEqual(State.ok, p.state);
 }
 
 test "a phone's new secret takes the place of the one others may have heard" {
@@ -1122,7 +1147,7 @@ test "a lot of news comes in parts, whole and in order" {
     const a = (try f.n.join("Anna", "a", place(1), 1)).id;
     const b = (try f.n.join("Marek", "b", place(2), 1)).id;
     for (0..1500) |i| {
-        try f.n.restoreMessage(a, if (i % 3 == 0) b else everyone, 5, "\"" ++ xs(max_text - 1));
+        try f.n.restoreMessage(a, if (i % 3 == 0) b else everyone, 5, "\"" ++ xs(max_text - 1), 0);
         if (i % 100 == 0) try f.n.signal(a, b, "{\"kind\":\"ice\"}", 5);
     }
     var after: u64 = 0;

@@ -33,7 +33,7 @@ const Line = struct {
     a: ?i64 = null,
     /// A call for help, or its end.
     s: ?struct { id: u32, help: bool, at: i64 } = null,
-    m: ?struct { from: u32, to: u32, at: i64, text: []const u8 } = null,
+    m: ?struct { from: u32, to: u32, at: i64, n: u64 = 0, text: []const u8 } = null,
 };
 
 pub const Store = struct {
@@ -65,6 +65,8 @@ pub const Store = struct {
         var s: Store = .{ .gpa = gpa, .io = io, .dir = dir, .file = undefined, .node = n };
         try s.write();
         s.file = try dir.openFile(io, "kept.jsonl", .{ .mode = .write_only });
+        // (the clock may be behind what was kept)
+        n.sweep(Io.Clock.real.now(io).toMilliseconds());
         return s;
     }
 
@@ -99,7 +101,7 @@ pub const Store = struct {
             if (v.g) |id| n.restoreGone(id);
             if (v.a) |at| n.asked_ms = at;
             if (v.s) |x| n.restoreHelp(x.id, x.help, x.at);
-            if (v.m) |m| try n.restoreMessage(m.from, m.to, m.at, m.text);
+            if (v.m) |m| try n.restoreMessage(m.from, m.to, m.at, m.text, m.n);
         }
     }
 
@@ -251,7 +253,7 @@ fn askedLine(out: *std.ArrayList(u8), a: Allocator, at_ms: i64) !void {
 }
 
 fn messageLine(out: *std.ArrayList(u8), a: Allocator, m: node_mod.Message) !void {
-    try out.print(a, "{{\"m\":{{\"from\":{d},\"to\":{d},\"at\":{d},\"text\":", .{ m.from, m.to, m.at_ms });
+    try out.print(a, "{{\"m\":{{\"from\":{d},\"to\":{d},\"at\":{d},\"n\":{d},\"text\":", .{ m.from, m.to, m.at_ms, m.nonce });
     try node_mod.jsonString(out, a, m.text);
     try out.appendSlice(a, "}}\n");
 }
@@ -360,6 +362,43 @@ test "an I'm OK from before the last question counts no more after a restart, an
     try t.expectEqual(.ok, f.n.people.items[0].state);
     // a question right after the start is a new one
     try t.expect(try f.n.askAll(z, 1102));
+}
+
+test "nor does it when the node starts with its clock behind the question" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const hour = 3_600_000;
+    const asked = Io.Clock.real.now(t.io).toMilliseconds() + 2 * hour;
+    const z = try f.join("Zoe", "secret", 1, 5);
+    try t.expect(try f.n.askAll(z, asked));
+    try f.s.asked(a, asked);
+    for (0..2) |_| {
+        f.stop();
+        try f.start();
+        try t.expectError(error.Old, f.n.setState(z, .ok, asked - hour, hour + 60_000));
+    }
+    // tapped since the start, it does
+    _ = try f.n.setState(z, .ok, asked - hour, 60_000);
+    try t.expectEqual(.ok, f.n.people.items[0].state);
+    // and once the clock is right, only what was tapped after the question
+    _ = try f.n.setState(z, .none, asked + 60_000, 0);
+    try t.expectError(error.Old, f.n.setState(z, .ok, asked + 60_000, 90_000));
+}
+
+test "a text sent once more comes in once after a restart too" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const z = try f.join("Zoe", "secret", 1, 5);
+    try f.s.message(a, try f.n.say(z, node_mod.everyone, "hello", 1 << 50, 10));
+    for (0..2) |_| {
+        f.stop();
+        try f.start();
+        try t.expectError(error.Again, f.n.say(z, node_mod.everyone, "hello", 1 << 50, 20));
+    }
 }
 
 test "a number is given out once, whoever was forgotten and however often it starts" {

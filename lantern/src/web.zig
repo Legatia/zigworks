@@ -319,6 +319,8 @@ const Call = struct {
         }
         const id = s.node.who(token, c.from, now, null) orelse return c.fail(.unauthorized, "who");
         var refused: ?node_mod.Error = null;
+        // an "I'm OK" from before the last question to all, which its page is told
+        var old = false;
         if (eql(what, "say")) {
             if (s.store) |st| st.hold();
             defer if (s.store) |st| st.release();
@@ -331,6 +333,7 @@ const Call = struct {
             defer if (s.store) |st| st.release();
             if (s.node.setState(id, v.state, now, v.ago)) |given| {
                 if (given) |at| if (s.store) |st| st.help(c.a, id, v.state == .help, at) catch s.node.notKept(id);
+                old = v.state == .ok and s.node.stateless(id);
             } else |e| refused = e;
         } else if (eql(what, "ask")) {
             if (s.store) |st| st.hold();
@@ -344,7 +347,7 @@ const Call = struct {
             };
         } else return c.fail(.not_found, "what");
         if (refused) |e| return c.refuse(e);
-        return c.json(.ok, "{\"ok\":true}");
+        return c.json(.ok, if (old) "{\"ok\":true,\"old\":true}" else "{\"ok\":true}");
     }
 
     /// Who a phone is, for that phone; `secret` only when it has just joined.
@@ -646,8 +649,9 @@ test "who takes an answer slowly, or never, holds up nobody" {
         .{ "say", old, "{\"to\":0,\"text\":\"hello\"}" },
         .{ "say", old, "{\"to\":0,\"text\":\"\"}" },
         .{ "say", old, "{\"to\":99,\"text\":\"hello\"}" },
-        .{ "state", old, "{\"state\":\"help\"}" },
+        .{ "state", old, "{\"state\":\"help\",\"ago\":120000}" },
         .{ "ask", old, "{}" },
+        .{ "state", old, "{\"state\":\"ok\",\"ago\":60000}" },
         .{ "signal", old, "{\"to\":2,\"data\":\"x\"}" },
         .{ "renew", "nobody's", "{\"token\":\"" ++ new ++ "\"}" },
         .{ "renew", old, "{\"token\":\"" ++ new ++ "\"}" },
@@ -689,6 +693,22 @@ test "a new secret that can't be written down isn't taken for one" {
     var st = try Store.open(t.allocator, t.io, path, &again);
     defer st.close();
     try t.expect(again.nameOf(new) != null and again.nameOf(&k.f.token) == null);
+}
+
+test "an old I'm OK that ends a call for help is told that it answers nothing" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var bytes: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "state", "{\"state\":\"help\",\"ago\":120000}", "{\"ok\":true}" },
+        .{ "ask", "{}", "{\"ok\":true}" },
+        .{ "state", "{\"state\":\"ok\",\"ago\":60000}", "{\"ok\":true,\"old\":true}" },
+        .{ "state", "{\"state\":\"ok\",\"ago\":60000}", "{\"error\":\"old\"}" },
+        .{ "state", "{\"state\":\"ok\",\"ago\":0}", "{\"ok\":true}" },
+        .{ "state", "{\"state\":\"none\"}", "{\"ok\":true}" },
+    }) |r| try t.expect(std.mem.endsWith(u8, f.answer(post(&bytes, r[0], &f.token, r[1]), &buf), r[2]));
 }
 
 test "a call for help the disk had no room for is written by the next tap" {
