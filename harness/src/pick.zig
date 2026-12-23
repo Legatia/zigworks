@@ -657,11 +657,10 @@ pub fn native(a: Allocator, row: *const Row, blocks: []const model.Block, said: 
     var v = jv.parse(a, u.input_json) orelse return .none;
     if (v != .object) return .none;
     // the request itself, copied for want of the text: up to the file's name
-    // ("Write a poem about rain"), which may be the text, or with it
+    // ("Write a poem about rain") or with it
     if (std.mem.eql(u8, row.id, "write_file")) {
         const text = word(v, "content");
-        const named = try hasWords(a, text, std.fs.path.basename(word(v, "path")));
-        if (try hasWords(a, said, text) and (named or !second and startsWith(try lowered(a, said), try lowered(a, text)))) {
+        if (try hasWords(a, said, text) and (startsWith(try lowered(a, said), try lowered(a, text)) or try hasWords(a, text, std.fs.path.basename(word(v, "path"))))) {
             if (second) return .{ .ask = "the file isn't written yet. Ask: what exactly should be in it?" };
             const written = try a.alloc(model.Block, 1);
             written[0] = .{ .tool_use = u };
@@ -1416,17 +1415,18 @@ test "a_call_that_needs_the_whole_answer_before_isnt_made_from_its_beginning" {
         try t.expect(try native(a, row, &blocks, c[1], 0, null, false) == .call);
     }
     // the request isn't the file's text, whatever was said before: once
-    // more, then the owner is asked, or what may be the text is taken
-    for ([_]struct { []const u8, std.meta.Tag(Native), std.meta.Tag(Native) }{
-        .{ "Save the last step to pie.md", .again, .ask },
-        .{ "the last step to Pie.md.", .again, .ask },
-        .{ "save the last step", .again, .call },
-        .{ "the last step", .call, .call },
+    // more, then the owner is asked
+    for ([_]struct { []const u8, bool }{
+        .{ "Save the last step to pie.md", false },
+        .{ "the last step to Pie.md.", false },
+        .{ "save the last step", false },
+        .{ "the last step", true },
     }) |c| for ([_]?Before{ null, whole, cut }) |b| {
         const row = rowOf("write_file");
         const blocks = [_]model.Block{.{ .tool_use = .{ .id = "c", .name = row.tool, .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"food/pie.md\",\"content\":\"{s}\"}}", .{c[0]}) } }};
-        try t.expectEqual(c[1], std.meta.activeTag(try native(a, row, &blocks, "Save the last step to pie.md", 0, b, false)));
-        try t.expectEqual(c[2], std.meta.activeTag(try native(a, row, &blocks, "Save the last step to pie.md", 0, b, true)));
+        const said = "Save the last step to pie.md";
+        try t.expect(try native(a, row, &blocks, said, 0, b, false) == if (c[1]) std.meta.Tag(Native).call else .again);
+        try t.expect(try native(a, row, &blocks, said, 0, b, true) == if (c[1]) std.meta.Tag(Native).call else .ask);
     };
     // a file: what the model copied of the beginning goes on to the end
     const recipe = "Here it is.\n**Bean soup**\n1. Boil the beans.\n" ++ @as([360]u8, @splat('x')) ++ "\n9. Serve hot, żur too.";
