@@ -557,7 +557,7 @@ try {
   const jim = await phone(page); await jim.join("Jim");
   const jimSees = (name, s) => jim.until(sees(name, s)), remains = async (name, s) => { await sleep(700); return jim.eval(sees(name, s)); };
   const token = (name) => jim.eval(`call("join", { name: "${name}" }, 10000, "").then((j) => j.token)`);
-  const helps = async (p, tap = "#needHelp") => { await p.click(tap); await p.until(`$("stateError").textContent.endsWith("I keep trying.")`); };
+  const helps = async (p, tap = "#needHelp") => { await p.click(tap); await p.until(`$("stateError").textContent.includes("I keep trying.")`); };
   const amy = await phone(page), bea = await phone(page), lou = await phone(page), moe = await phone(page), ned2 = await phone(page);
   await token("Lou");
   await amy.join("Amy"); await bea.join("Bea"); await lou.join("Lou"); await moe.join("Moe"); await ned2.join("Ned");
@@ -699,6 +699,12 @@ try {
   const gone = await zed2.until(`$("unsent").hidden && !S.out.length`, 3000), came = await lee.until(`[...S.texts.values()].some((m) => m.text === "Zed wrote this")`, 3000);
   check("a text that its own tab sends after all isn't offered as not sent in the other", unsent && gone && came, JSON.stringify({ unsent, gone, came }));
   for (const p of [zed, zed2]) await p.go("about:blank");
+
+  const ida = await phone(page); await ida.join("Ida"); await ida.until(is("Ida"));
+  await ida.eval(`keep.set("out", JSON.stringify([2, 1].map((n) => ({ text: "Ida wrote " + n, to: 0, name: "", node: S.node, by: S.me, n }))))`);
+  await ida.go("about:blank"); await ida.go(page);
+  check("texts that an older page kept in one list go out from this one, in their order", (await lee.until(`[...S.texts.values()].map((m) => m.text).filter((s) => s.startsWith("Ida")).join() === "Ida wrote 2,Ida wrote 1"`)) && (await ida.until(`!S.out.length && keep.get("out") === null`)));
+  await ida.go("about:blank");
   await again6();
 
   const gus = await phone(page), hals = await made("Hal"); await gus.join("Gus"); await cut(gus); await helps(gus);
@@ -717,11 +723,37 @@ try {
   await tia.click("#imOk");
   check("tapped again it does", await leeSees("Tia", `=== "ok"`));
   await tia.go("about:blank");
+
+  // (a node that doesn't answer: the only try of the call for help ends after the question)
+  const ugo = await phone(page); await ugo.join("Ugo"); await ugo.until(is("Ugo"));
+  await ugo.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { if (!String(u).endsWith("/state")) return f(u, o); window.fetch = f; await new Promise((ok) => { window.back = ok; }); throw new TypeError("away"); }; })()`);
+  await ugo.click("#needHelp"); await ugo.until(`window.back`); await sleep(300); await ugo.click("#imOk"); await sleep(300);
+  await lee.click("#askAll"); await ugo.until(`S.asked.at > 0`); await ugo.eval(`window.back()`);
+  check("an I'm OK from before a question doesn't answer it when the call for help before it was still being tried after", (await ugo.until(tooOld)) && (await keeps("Ugo", `=== "none"`)), await line(ugo));
+  await cut(ugo); await helps(ugo, "#imOk");
+  const now7 = await ugo.eval(`($("needHelp").click(), $("stateError").textContent)`);
+  check("while an answer waits, a tap for help is spoken of at once", now7 === "Your call for help hasn't gone out yet. Stay on this page: I keep trying.", now7);
+  await ugo.click("#imOk"); await sleep(100);
+  await stop(); await start("--plain", "link"); await lee.until(`!S.lost && S.asked.at === 0`, 15000); await ugo.eval(`window.back()`);
+  check("nor does an I'm OK from between a question and the node's next start answer it", (await ugo.until(`!S.lost && ${tooOld}`)) && (await keeps("Ugo", `=== "none"`)), await line(ugo));
+  await ugo.go("about:blank");
   await again6(async () => { await stop(); for (const p of [sue, sue2]) await p.until(`S.lost`); await helps(sue); });
   for (const p of [sue, sue2]) await p.until(asks, 15000);
   await sue.join("Sue"); await leeSees("Sue", `=== "help"`); await sue.click("#imOk"); await leeSees("Sue", `=== "ok"`); await sue2.join("Sue");
   check("a tab that was away while its person called and was OK again asks for no new tap", (await sue2.until(`${is("Sue")} && !$("stateError").textContent`)) && (await keeps("Sue", `=== "ok"`)) && !(await line(sue2)));
   for (const p of [sue, sue2]) await p.go("about:blank");
+
+  // the first tab is Kim's at a node set up anew, the second is still Zed's
+  const kim6 = await phone(page); await kim6.join("Zed"); await kim6.until(is("Zed"));
+  const zed6 = await phone(page, "en-GB", kim6); await zed6.until(is("Zed"));
+  await zed6.eval(`window.fetch = () => Promise.reject(new TypeError("away"))`);
+  await again6(); await kim6.until(`!$("join").hidden`, 15000); await kim6.join("Kim"); await kim6.until(is("Kim"));
+  await helps(zed6); await zed6.go("about:blank"); await kim6.click("#needHelp");
+  check("a call for help of who had another tab, now closed, isn't lost without a word when this one calls", (await leeSees("Kim", `=== "help"`)) && (await sleep(500), await kim6.eval(tapAgain)) && (await lee.eval(`![...S.people.values()].some((p) => p.name === "Zed")`)), await line(kim6));
+  await cut(kim6); await kim6.eval(`keep.set("tap", JSON.stringify({ what: "help", by: "0".repeat(32), name: "Zed", node: S.node, at: Date.now() - 1000, tried: Date.now() - 1000 }))`);
+  await kim6.click("#imOk"); await sleep(100); await lee.click("#askAll"); await lee.until(`S.asked.at > 0`); await kim6.eval(`window.back()`);
+  check("and stays said beside an I'm OK that comes too late", (await kim6.until(`$("stateError").textContent.startsWith("What you tapped before hasn't gone out. Tap it again here.\\n") && ${tooOld}`)) && (await keeps("Kim", `=== "none"`)), await line(kim6));
+  await kim6.go("about:blank");
 
   // The second tab of a phone hears nothing of a node set up anew, and its call
   // for help is on its way while the first tab gives a name there and taps "I'm

@@ -65,8 +65,7 @@ pub const Store = struct {
         var s: Store = .{ .gpa = gpa, .io = io, .dir = dir, .file = undefined, .node = n };
         try s.write();
         s.file = try dir.openFile(io, "kept.jsonl", .{ .mode = .write_only });
-        // (the clock may be behind what was kept)
-        n.sweep(Io.Clock.real.now(io).toMilliseconds());
+        n.started();
         return s;
     }
 
@@ -309,7 +308,7 @@ test "people and texts are there after a restart, and a half line is left out" {
     // (the secret changed, and the later one is what counts)
     const renewed = try f.n.renew("secret", "newer", 6);
     try f.s.renewed(a, &renewed, "newer");
-    _ = try f.n.setState(z, .help, 7, 0);
+    _ = try f.n.setState(z, .help, 7, 0, null);
     try f.s.help(a, z, true, 7);
     const cert = try a.dupe(u8, (try f.s.identity()).cert());
     const lasting = f.n.lasting;
@@ -343,48 +342,56 @@ test "people and texts are there after a restart, and a half line is left out" {
     try t.expect(std.mem.indexOf(u8, text, "secret") == null and std.mem.indexOf(u8, text, "newer") == null and std.mem.indexOf(u8, text, "\"te\n") == null);
 }
 
-test "an I'm OK from before the last question counts no more after a restart, and nobody is asked again" {
+test "after a restart only an I'm OK tapped since then answers an older question, and nobody is asked again" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
     const a = f.arena.allocator();
     const z = try f.join("Zoe", "secret", 1, 5);
-    try t.expect(try f.n.askAll(z, 1000));
-    try f.s.asked(a, 1000);
-    // (once more, for the file is written anew at each start)
-    for (0..2) |_| {
-        f.stop();
-        try f.start();
-        try t.expect(std.mem.indexOf(u8, (try f.n.news(a, z, 0, 1100)).?, "\"asked\":{\"at\":0,\"by\":0}") != null);
-        try t.expectError(error.Old, f.n.setState(z, .ok, 1100, 200));
+    const hour = 3_600_000;
+    // (asked by a clock that was right, or behind, or ahead of the one now)
+    for ([_]i64{ 0, -2 * hour, 2 * hour }) |ahead| {
+        const asked = Io.Clock.real.now(t.io).toMilliseconds() + ahead;
+        try t.expect(try f.n.askAll(z, asked));
+        try f.s.asked(a, asked);
+        // (twice, for the file is written anew at each start)
+        for (0..2) |_| {
+            f.stop();
+            try f.start();
+            const start = f.n.time();
+            try t.expect(start > asked);
+            try t.expect(std.mem.indexOf(u8, (try f.n.news(a, z, 0, start)).?, "\"asked\":{\"at\":0,\"by\":0}") != null);
+            // before the question, or after it and before the start
+            for ([_]i64{ 3 * hour, 1000 }) |ago| try t.expectError(error.Old, f.n.setState(z, .ok, start, ago, null));
+            _ = try f.n.setState(z, .ok, start + 5, 0, null);
+            try t.expectEqual(.ok, f.n.people.items[0].state);
+        }
     }
-    _ = try f.n.setState(z, .ok, 1101, 50);
-    try t.expectEqual(.ok, f.n.people.items[0].state);
     // a question right after the start is a new one
-    try t.expect(try f.n.askAll(z, 1102));
+    try t.expect(try f.n.askAll(z, f.n.time()));
 }
 
-test "nor does it when the node starts with its clock behind the question" {
+test "what comes in after a start is later than all that was kept" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
-    const a = f.arena.allocator();
-    const hour = 3_600_000;
-    const asked = Io.Clock.real.now(t.io).toMilliseconds() + 2 * hour;
-    const z = try f.join("Zoe", "secret", 1, 5);
-    try t.expect(try f.n.askAll(z, asked));
-    try f.s.asked(a, asked);
-    for (0..2) |_| {
+    const day = 86_400_000;
+    var last = f.n.time();
+    const z = try f.join("Zoe", "secret", 1, last);
+    // (a Pi without a clock battery starts behind: here by a day, each time)
+    for (0..2) |i| {
+        last += day;
+        if (i == 0) try f.say(z, 0, "hello", last) else {
+            _ = try f.n.setState(z, .help, last, 0, null);
+            try f.s.help(f.arena.allocator(), z, true, last);
+        }
         f.stop();
         try f.start();
-        try t.expectError(error.Old, f.n.setState(z, .ok, asked - hour, hour + 60_000));
+        try t.expect(f.n.time() > last and f.n.time() < last + day / 2);
     }
-    // tapped since the start, it does
-    _ = try f.n.setState(z, .ok, asked - hour, 60_000);
+    // nobody was asked, so an answer from before counts
+    _ = try f.n.setState(z, .ok, f.n.time(), 1000, 0);
     try t.expectEqual(.ok, f.n.people.items[0].state);
-    // and once the clock is right, only what was tapped after the question
-    _ = try f.n.setState(z, .none, asked + 60_000, 0);
-    try t.expectError(error.Old, f.n.setState(z, .ok, asked + 60_000, 90_000));
 }
 
 test "a text sent once more comes in once after a restart too" {

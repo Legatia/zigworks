@@ -36,7 +36,9 @@ One binary of about half a megabyte, Zig's standard library only.
   never goes out under another name: then the page asks for a new tap. A link
   that makes the phone somebody else says first whose call for help waits; a
   "Yes" ends that call, in every tab. An "I'm OK" that was tapped before the
-  last question to everyone doesn't count as an answer to it.
+  last question to everyone doesn't count as an answer to it, and one that
+  was tapped before the node's last start answers no question from before it:
+  nobody can tell which came first.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
