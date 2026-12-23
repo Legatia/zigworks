@@ -86,7 +86,9 @@ its own, fetched while the internet is up.
   the plain page. Where that must not be, `serve --plain link` (on the Pi:
   `pi-wifi.sh up --secure-only`) leaves the plain page nothing but the way to
   the https one. A plain page that is open already leads there too, and takes
-  along a call for help that hasn't gone out. Every phone then meets the warning,
+  along a call for help that hasn't gone out. The link it leads with has the
+  phone's secret in it, and the browser's history keeps that: after "Yes, that's
+  me" it opens nothing any more, after a "No" it still does. Every phone then meets the warning,
   to text as well. Calls are encrypted between the two phones (WebRTC).
 - **Prove that it is the node.** No phone can check a certificate the node
   made itself. So https protects from who listens, not from a guest who gets
@@ -142,10 +144,11 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 63 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 74 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
-  again, and finding another in its place. On Windows, 2026-12-23.
+  again, and finding another in its place. On Windows, 2026-12-23; its 18 checks
+  of calls on a Mac, one change earlier.
 - Firefox 162 with Firefox, on Windows: joining, a text, a call with sound in
   both directions, and post-quantum keys for the page. 2026-12-22, by hand.
 - The same as in Chrome against the node on a Raspberry Pi 4, through a tunnel, but for
@@ -159,9 +162,10 @@ Pi OS).
 - On that Pi, one address that opens https connections as fast as it can for
   11 s: without the limit 640 a second, which kept 1.7 of the Pi's 4 cores
   busy; with it 9 a second, and 0.08 of a core. The others waited no longer
-  either way. That was with 60 at once and then 4 a second. A phone whose other
-  apps try https eight times a second didn't get in then, so the limit is five
-  times as high now; it hasn't run on a Pi yet.
+  either way. That was with 60 at once and then 4 a second.
+- On a Mac, with a program that opened eight https connections a second from the
+  same address: Chrome didn't get in then. So the limit is five times as high
+  now, and with that it gets in at 15 a second too. It hasn't run on a Pi yet.
 - The firewall's rules, on that Pi in a network of their own: a guest reaches
   the node's page and its names and no other service of the Pi by any of its
   addresses, and the network the Pi is on doesn't reach the node.

@@ -359,6 +359,33 @@ try {
   check("and the call for help goes out from there, only that", (await anna.until(`[...S.people.values()].find((p) => p.name === "Iza").state === "help"`, 15000)) && (await anna.eval(`[...S.people.values()].find((p) => p.name === "Jo").state === "none"`)) && (await iza.until(`!$("stateError").textContent && !tapped`)));
   const odd = await phone(page + "#t=" + "0".repeat(32) + "&help", "en-GB", anna);
   check("a link with a secret that is nobody's calls for no help", (await odd.until(`S.me > 0 && S.people.get(S.me).name === "Anna" && $("stateError").textContent.endsWith("Tap it again here.")`)) && (await odd.eval(`!tapped && S.people.get(S.me).state !== "help"`)));
+
+  // the question who one is, with a call for help waiting for the answer
+  const state = (name) => anna.eval(`[...S.people.values()].find((p) => p.name === ${JSON.stringify(name)}).state`);
+  const waits = `!$("brought").hidden && $("stateError").textContent.endsWith("It goes out once you say who you are.")`;
+  const again = `S.me > 0 && $("here").checkVisibility() && $("stateError").textContent.endsWith("Tap it again here.")`;
+  const vic = await phone(page); await vic.join("Vic");
+  const lent = await phone(page + "#t=" + (await eve.eval(`S.token`)) + "&help", "en-GB", vic);
+  check("asked who one is, the page says that the call for help waits for that", await lent.until(waits));
+  await lent.shot("15-who-waits");
+  await eve.eval(`(async () => { const t = "cd".repeat(16); await call("renew", { token: t }); S.token = t; keep.set("token", t); })()`);
+  await lent.click("#broughtYes");
+  check("a yes that comes too late calls for nobody's help, and says so", (await lent.until(again)) && (await lent.eval(`S.people.get(S.me).name`)) === "Vic" && (await state("Vic")) !== "help" && (await state("Eve")) !== "help");
+  await lent.eval(`location.hash = "#t=" + "cd".repeat(16) + "&help"`);
+  check("a link opened in a tab that shows the page already asks too, and leaves the address", (await lent.until(waits)) && (await lent.eval(`!location.hash`)));
+  await lent.click("#broughtNo");
+  check("and after a no it says that the call hasn't gone out", (await lent.until(again)) && (await state("Vic")) !== "help" && (await state("Eve")) !== "help");
+  const jos = await jo.eval(`S.token`);
+  const later = await phone(page + "#t=" + jos + "&help");
+  await later.until(waits); await stop();
+  await later.click("#broughtYes"); await later.until(`S.lost && changing()`); await later.go("about:blank");
+  await start("--plain", "link");
+  await later.go(page);
+  check("a yes while the node is away, and the page closed: the call goes out when it is open again", (await later.until(`S.me > 0 && S.people.get(S.me).name === "Jo"`)) && (await anna.until(`[...S.people.values()].find((p) => p.name === "Jo").state === "help"`, 15000)) && (await later.eval(`!keep.get("changing")`)));
+  const zoes = page + "#t=" + (await zoe.eval(`S.token`)), one = await phone(zoes), two = await phone(zoes, "en-GB", one);
+  for (const p of [one, two]) await p.until(`!$("brought").hidden`);
+  await Promise.all([one.click("#broughtYes"), two.click("#broughtYes")]);
+  check("two tabs that say yes at once are both that person", (await one.until(`S.me > 0 && S.people.get(S.me).name === "Zoe"`)) && (await two.until(`S.me > 0 && S.people.get(S.me).name === "Zoe"`)) && (await one.eval(`S.token`)) === (await two.eval(`S.token`)));
   }
 } catch (e) {
   check("the test ran to its end", false, e.stack);

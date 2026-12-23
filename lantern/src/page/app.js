@@ -100,7 +100,7 @@ function leadOn() {
   S.lost = false;
   drawLine();
   show("only");
-  if (tapped) $("stateError").textContent = waits();
+  if (tapped) tell("tap_moves");
   words();
 }
 
@@ -129,7 +129,7 @@ function leave() {
   // (a call for help still goes out, under the name given next: the page says
   // that it waits. What else was for the node before isn't)
   S.heard = false;
-  if (tapped === "ok") { tapped = ""; $("stateError").textContent = ""; }
+  if (tapped === "ok") { tapped = ""; tell(""); }
   $("name").value = keep.get("name") || "";
   words();
   show("join");
@@ -150,21 +150,25 @@ async function answer(path, body, token) {
 // The secret that came along went over the plain page, where it can be
 // overheard: one that never does takes its place. Both are kept until that is
 // done: closed before the answer, the page finishes it at its next start, and
-// a second tab goes on with the same one.
+// a second tab goes on with the same one. So is what was tapped and goes out
+// once one is that person. False: one isn't.
 const changing = () => { try { return JSON.parse(keep.get("changing")); } catch (_) { return null; } };
-async function change(old) {
+async function change(old, tap) {
   let c = changing();
   if (!c || c.old !== old) {
     c = { old, token: [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("") };
-    keep.set("changing", JSON.stringify(c));
   }
+  keep.set("changing", JSON.stringify(tap ? { ...c, tap, at: Date.now() } : c));
   const { no } = await answer("renew", { token: c.token }, old);
   // "kept": the node couldn't write it down, so the old one is still good;
   // "plain": this isn't the secure page
   S.heard = no === "kept";
   if (!no || S.heard || no === "plain") { S.token = no ? old : c.token; keep.set("token", S.token); }
-  if (!S.heard) keep.set("changing", null);
+  keep.set("changing", S.heard ? JSON.stringify({ old, token: c.token }) : null);
+  return !no || S.heard || no === "plain";
 }
+// one tab after the other: at the same time, each would make a secret of its own
+const alone = (f) => (navigator.locks ? navigator.locks.request("lantern.changing", f) : f());
 
 // ---- news ----
 
@@ -273,7 +277,8 @@ async function sendWaiting() {
 // What was tapped goes out again and again until the node has it, and as long
 // as it hasn't, the page says so.
 let tapped = "", stating = false;
-const waits = () => ($("only").hidden ? W(tapped === "help" ? "help_waits" : "ok_waits") : W("tap_moves", tapped === "help"));
+let notice = ["", ""];
+function tell(k, what = tapped) { notice = [k, what]; $("stateError").textContent = k ? W(k, what === "help") : ""; }
 async function sendState() {
   if (stating || !S.token) return;
   stating = true;
@@ -283,10 +288,10 @@ async function sendState() {
       if (S.lost && !(await there())) break;
       await call("state", { state: now }, 10000, token);
       if (tapped === now) tapped = "";
-      $("stateError").textContent = "";
+      tell("");
     } catch (err) {
       if (!S.running) break;
-      $("stateError").textContent = waits();
+      tell("tap_waits");
       if (!(err instanceof Refused) || err.why === "plain") setLost(true);
       else if (err.status === 401) {
         if (another(token)) continue;
@@ -295,7 +300,7 @@ async function sendState() {
       await pause(1500);
     }
   }
-  if (tapped) $("stateError").textContent = waits();
+  if (tapped && $("only").hidden) tell("tap_waits");
   stating = false;
 }
 $("imOk").addEventListener("click", () => { tapped = "ok"; sendState(); });
@@ -666,7 +671,7 @@ function words() {
   $("secureHint").textContent = canCall() ? "" : secure ? W("no_mic") : W("secure_hint");
   $("secureLink").hidden = secure || !S.about.https;
   $("heard").textContent = S.heard ? W("heard") : "";
-  if ($("stateError").textContent) $("stateError").textContent = tapped ? waits() : W("tap_again");
+  tell(...notice);
   $("askError").textContent = "";
   // (this page's secret is no good any more once the other one is in use)
   $("joinMoved").hidden = location.protocol === "https:" || !S.about.https || !keep.get("moved");
@@ -687,6 +692,12 @@ for (const id of ["secureLink", "onlyLink"]) $(id).addEventListener("click", () 
   keep.set("moved", "1");
   $(id).href = S.about.https + "#t=" + S.token + (tapped ? "&" + tapped : "");
   setTimeout(() => { $(id).href = S.about.https; });
+});
+
+// (and a link may be opened in a tab that shows this page already)
+window.addEventListener("hashchange", () => {
+  if (!location.hash.startsWith("#t=")) return;
+  if (C.id) history.replaceState(null, "", location.pathname); else location.reload();
 });
 
 function isMe(name) {
@@ -713,20 +724,22 @@ function isMe(name) {
   words();
   if (location.pathname === "/sign") return show("sign");
   if (S.about.only_https && location.protocol !== "https:") return leadOn();
-  let tap = (brought && brought[2]) || "";
+  let tap = (brought && brought[2]) || "", mine = true;
   const old = brought && brought[1] !== S.token ? brought[1] : "", begun = changing();
-  if (begun && (!old || old === begun.old)) await change(begun.old);
+  if (begun && (!old || old === begun.old)) {
+    // (what was tapped long ago isn't sent by itself any more)
+    if (begun.tap && Date.now() - begun.at < 600000) tap = begun.tap;
+    else if (begun.tap) tell("tap_again", begun.tap);
+    mine = await alone(() => change(begun.old, tap));
+  }
   else if (old) {
     // whoever made the link knows its secret: nobody becomes that person unasked
     const { got } = await answer("me", null, old);
-    if (got && await isMe(got.name)) await change(old);
-    else {
-      // nobody calls for help unasked either, by a link with a secret that is no one's
-      if (!got && tap) $("stateError").textContent = W("tap_again");
-      tap = "";
-    }
+    if (got && tap) tell("tap_who", tap);
+    mine = !!got && await isMe(got.name) && await alone(() => change(old, tap));
   }
-  if (tap) tapped = tap;
+  // nobody calls for help unasked either: only who the link made one does
+  if (tap && mine) tapped = tap; else if (tap) tell("tap_again", tap);
   // (another tab may have changed it meanwhile)
   S.token = keep.get("token") || S.token;
   if (!S.token) { $("name").value = keep.get("name") || ""; show("join"); }

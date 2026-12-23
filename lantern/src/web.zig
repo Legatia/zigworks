@@ -329,8 +329,8 @@ const Call = struct {
         } else if (eql(what, "state")) {
             if (s.store) |st| st.hold();
             defer if (s.store) |st| st.release();
-            if (s.node.setState(id, v.state, now)) |changed| {
-                if (changed) if (s.store) |st| st.help(c.a, id, v.state == .help, now) catch {};
+            if (s.node.setState(id, v.state, now)) |given| {
+                if (given) |at| if (s.store) |st| st.help(c.a, id, v.state == .help, at) catch s.node.notKept(id);
             } else |e| refused = e;
         } else if (eql(what, "ask")) {
             s.node.askAll(id, now) catch |e| {
@@ -686,6 +686,39 @@ test "a new secret that can't be written down isn't taken for one" {
     var st = try Store.open(t.allocator, t.io, path, &again);
     defer st.close();
     try t.expect(again.nameOf(new) != null and again.nameOf(&k.f.token) == null);
+}
+
+test "a call for help the disk had no room for is written by the next tap" {
+    var k: Kept = undefined;
+    try k.init();
+    defer k.deinit();
+    var bytes: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    const tap = post(&bytes, "state", &k.f.token, "{\"state\":\"help\"}");
+    const good = k.st.file;
+    k.st.file = try k.st.dir.openFile(t.io, "kept.jsonl", .{ .mode = .read_only });
+    // (the others see it all the same)
+    try t.expect(std.mem.startsWith(u8, k.f.answer(tap, &buf), "HTTP/1.1 200"));
+    // (that was a while ago)
+    k.f.n.people.items[0].state_ms -= 5000;
+    const called = k.f.n.people.items[0].state_ms;
+    k.st.file.close(t.io);
+    k.st.file = good;
+    var ends: [3]u64 = undefined;
+    for (&ends) |*e| {
+        e.* = k.st.end;
+        _ = k.f.answer(tap, &buf);
+    }
+    // once, and as the call it was
+    try t.expect(ends[1] > ends[0] and ends[2] == ends[1] and k.st.end == ends[1]);
+    var again: node_mod.Node = .init(t.allocator, t.io);
+    defer again.deinit();
+    const path = try k.tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+    var st = try Store.open(t.allocator, t.io, path, &again);
+    defer st.close();
+    const p = again.people.items[0];
+    try t.expect(p.state == .help and p.state_ms == called);
 }
 
 test "news that waited with a secret that was changed meanwhile isn't told" {

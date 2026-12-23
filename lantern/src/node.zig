@@ -61,6 +61,8 @@ pub const Person = struct {
     /// The number the phone gave its last text: the same one again is that
     /// text sent once more, because the answer got lost.
     last_nonce: u64 = 0,
+    /// The state couldn't be written down: the next tap tries that again.
+    unkept: bool = false,
     /// The last change of this row that the others are to see.
     seq: u64 = 0,
     was_here: bool = false,
@@ -312,17 +314,25 @@ pub const Node = struct {
     /// "I'm OK" or "I need help", for all to see. A call for help is never too
     /// many: another name at the same address may be writing without a pause.
     /// (Each needs the state changed back before, which counts.) Called again
-    /// while it stands, it stays the call it was. False: nothing changed.
-    pub fn setState(n: *Node, id: u32, state: State, now: i64) Error!bool {
+    /// while it stands, it stays the call it was. When it was given, for the
+    /// store; null: it has that already.
+    pub fn setState(n: *Node, id: u32, state: State, now: i64) Error!?i64 {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         const p = n.byId(id) orelse return error.NoOne;
-        if (state == .help and p.state == .help) return false;
+        defer p.unkept = false;
+        if (state == .help and p.state == .help) return if (p.unkept) p.state_ms else null;
         if (state != .help) try n.mayPost(p, now);
         p.state = state;
         p.state_ms = now;
         p.seq = n.bump();
-        return true;
+        return now;
+    }
+
+    pub fn notKept(n: *Node, id: u32) void {
+        n.mutex.lockUncancelable(n.io);
+        defer n.mutex.unlock(n.io);
+        if (n.byId(id)) |p| p.unkept = true;
     }
 
     /// "Are you OK?" to all: every earlier answer is taken back, but for a
@@ -384,7 +394,10 @@ pub const Node = struct {
         n.dropOldSignals(now);
         for (n.people.items) |*p| {
             p.seen_ms = @min(p.seen_ms, now);
-            p.state_ms = @min(p.state_ms, now);
+            if (p.state_ms > now) {
+                p.state_ms = now;
+                p.seq = n.bump();
+            }
             if (!p.was_here or now - p.seen_ms <= here_ms) continue;
             p.was_here = false;
             p.calls = false;
@@ -883,7 +896,7 @@ test "a call for help goes out while the same address writes without a pause" {
     _ = try f.n.setState(ola, .help, 1);
     try t.expect(has(try f.news(eve, 0, 1), "\"state\":\"help\""));
     // called again it is the same call, and nothing for the store
-    try t.expect(!try f.n.setState(ola, .help, 2));
+    try t.expectEqual(null, try f.n.setState(ola, .help, 2));
     try t.expectEqual(1, f.n.byId(ola).?.state_ms);
     try t.expectError(error.TooFast, f.n.setState(ola, .none, 1));
 }
@@ -920,7 +933,10 @@ test "with the clock set back, the first who called still called first" {
     const ola = (try f.n.join("Ola", "ola", place(0), late)).id;
     _ = try f.n.setState(ola, .help, late);
     var now = late - 60 * 60_000;
+    const heard = f.n.seq;
     f.n.sweep(now);
+    // (and the phones hear the time that is right now)
+    try t.expect(f.n.byId(ola).?.seq > heard);
     var secret: [16]u8 = undefined;
     for (0..3 * max_people_one) |i| {
         const j = try f.n.join("Eve", try std.fmt.bufPrint(&secret, "e{d}", .{i}), place(0), now);
@@ -929,7 +945,7 @@ test "with the clock set back, the first who called still called first" {
         now += here_ms + 1;
         f.n.sweep(now);
         // (Ola taps again, for nobody has come)
-        if (i == 2) try t.expect(!try f.n.setState(ola, .help, now));
+        if (i == 2) try t.expectEqual(null, try f.n.setState(ola, .help, now));
     }
     try t.expect(f.n.nameOf("ola") != null);
 }
