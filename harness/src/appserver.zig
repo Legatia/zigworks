@@ -853,13 +853,14 @@ pub const Server = struct {
         if (!apps.validId(id)) return null;
         const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", id });
         const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
-        const m = apps.parse(a, ini) catch return null;
-        const f = apps.checkFolder(s.io, a, dir, m.name) catch return null;
+        // (its name is in its own app.ini; all that is shown is what was hashed)
+        const f = apps.checkFolder(s.io, a, dir, (apps.parse(a, ini) catch return null).name) catch return null;
+        const m = f.manifest;
         var out: std.ArrayList(u8) = .empty;
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
         try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
-        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, ini)});
+        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, f.ini)});
         for (f.files) |file| {
             // its size as the Files app writes one; the hash on a row of its own, in the code font
             try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try spelled(a, file.rel), try sizeText(a, file.size), &file.sha });
@@ -867,8 +868,7 @@ pub const Server = struct {
                 try out.appendSlice(a, "<p>Not text (an image or a font); the draft below shows it.</p>");
                 continue;
             }
-            const text = (try readFileIn(s.io, a, dir, file.rel)) orelse "";
-            try out.print(a, "<pre>{s}</pre>", .{try spelled(a, text)});
+            try out.print(a, "<pre>{s}</pre>", .{try spelled(a, file.content)});
         }
         try out.appendSlice(a, "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>");
         try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=review\" title=\"The draft\"></iframe></main>", .{&s.appToken(id, "draft")});

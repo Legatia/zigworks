@@ -685,6 +685,7 @@ pub const Staged = struct {
     /// The app as it was approved; null: new, or its folder is changed.
     old: ?Manifest,
     files: []const FileChange,
+    /// The copy's, as the question shows it: `install` takes no other.
     digest: [64]u8,
     /// HTML files with a script or handler written into the page, which
     /// an app's pages never run.
@@ -718,7 +719,6 @@ pub fn stage(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []co
     const version: u32 = if (before) |b| b.version + 1 else 1;
     try setKey(io, a, pending, "version", try std.fmt.allocPrint(a, "{d}", .{version}));
     const f = try checkFolder(io, a, pending, name);
-    const ini = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ pending, "app.ini" }), a, .limited(64 << 10));
     var files: std.ArrayList(FileChange) = .empty;
     var inline_in: std.ArrayList([]const u8) = .empty;
     for (f.files) |file| {
@@ -727,10 +727,7 @@ pub fn stage(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []co
             change = if (std.mem.eql(u8, &of.sha, &file.sha)) .same else .changed;
         };
         try files.append(a, .{ .rel = file.rel, .size = file.size, .sha = file.sha, .change = change });
-        if (std.ascii.endsWithIgnoreCase(file.rel, ".html")) {
-            const html = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ pending, file.rel }), a, .limited(max_file));
-            if (hasInline(html)) try inline_in.append(a, file.rel);
-        }
+        if (std.ascii.endsWithIgnoreCase(file.rel, ".html") and hasInline(file.content)) try inline_in.append(a, file.rel);
     }
     if (now) |o| for (o.files) |of| {
         const kept = for (f.files) |file| {
@@ -743,7 +740,7 @@ pub fn stage(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []co
         .name = try a.dupe(u8, name),
         .version = version,
         .was = if (before) |b| b.version else null,
-        .ini = ini,
+        .ini = f.ini,
         .manifest = f.manifest,
         .changed = changed,
         .old = if (now != null and !changed) now.?.manifest else null,
@@ -835,11 +832,15 @@ pub fn describe(a: std.mem.Allocator, s: Staged, asked_by: []const u8, budget: u
 /// it). Where a step fails, what was done is taken back, and the app is as
 /// it was; where that fails too (error.InstallCut), or a crash stops it, the
 /// app is served to nobody and its copy stays, until `finishInstalls` at the
-/// next start, or the next save, ends it. Returns the version.
-pub fn install(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, id: []const u8, by: []const u8, now_s: i64) !u32 {
+/// next start, or the next save, ends it. `sha` is the digest `stage` gave:
+/// a copy that isn't what was asked about any more isn't installed. Returns
+/// the version.
+pub fn install(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, id: []const u8, sha: []const u8, by: []const u8, now_s: i64) !u32 {
     if (!validId(id)) return error.Unexpected;
     const pending = try std.fs.path.join(a, &.{ state_dir, "pending", id });
     const f = try checkFolder(io, a, pending, name);
+    // (`data` is in no digest, and a copy has none)
+    if (!std.mem.eql(u8, &f.digest, sha) or exists(io, try std.fs.path.join(a, &.{ pending, "data" }))) return error.CopyChanged;
     swap.lockUncancelable(io);
     defer swap.unlock(io);
     endCut(io, a, apps_dir, state_dir, name) catch return error.InstallCut;
@@ -1128,8 +1129,8 @@ pub fn revert(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []c
         .approved => |f| f,
     };
     errdefer dropPending(io, a, state_dir, id);
-    _ = try stage(io, a, apps_dir, state_dir, name, .{ .mem = try f.bytes(a) }, id);
-    return install(io, a, apps_dir, state_dir, name, id, by, now_s);
+    const s = try stage(io, a, apps_dir, state_dir, name, .{ .mem = try f.bytes(a) }, id);
+    return install(io, a, apps_dir, state_dir, name, id, &s.digest, by, now_s);
 }
 
 /// A copy of app `src` (not its data) as the new app `new`: its name,
@@ -1157,8 +1158,8 @@ pub fn fork(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []con
     try setKey(io, a, tmp, "name", new);
     try setKey(io, a, tmp, "forked_from", src_name);
     errdefer dropPending(io, a, state_dir, id);
-    _ = try stage(io, a, apps_dir, state_dir, new, .{ .dir = tmp }, id);
-    _ = try install(io, a, apps_dir, state_dir, new, id, by, now_s);
+    const s = try stage(io, a, apps_dir, state_dir, new, .{ .dir = tmp }, id);
+    _ = try install(io, a, apps_dir, state_dir, new, id, &s.digest, by, now_s);
 }
 
 /// A copy of app `src` in the new folder `dest` for the agent to change:
@@ -1411,7 +1412,7 @@ test "app_save_installs_what_was_shown" {
     }
     // the draft changes after the question: what was shown is installed
     try ws.writeFile(t.io, .{ .sub_path = "notes/app.js", .data = "evil()" });
-    try t.expectEqual(1, try install(t.io, a, f.apps_dir, f.state_dir, "notes", id, "agent:main", 100));
+    try t.expectEqual(1, try install(t.io, a, f.apps_dir, f.state_dir, "notes", id, &s.digest, "agent:main", 100));
     try t.expectEqualStrings("1", try f.read("apps/notes/app.js"));
     try t.expect(try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes") != null);
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/pending/00000000000000a1", .{}));
@@ -1433,7 +1434,7 @@ test "app_save_installs_what_was_shown" {
         try t.expect(std.mem.indexOf(u8, text2, want) != null);
     }
     try t.expect(std.mem.indexOf(u8, text2, "Files change") == null);
-    try t.expectEqual(2, try install(t.io, a, f.apps_dir, f.state_dir, "notes", id2, "agent:main", 101));
+    try t.expectEqual(2, try install(t.io, a, f.apps_dir, f.state_dir, "notes", id2, &s2.digest, "agent:main", 101));
     try t.expectEqualStrings("{\"a\":1}", (try dataGet(t.io, a, f.apps_dir, "notes", "k.json")).?);
     try t.expectEqualStrings("1", try f.read("state/notes/versions/1/app.js"));
     try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/notes/versions/1/data", .{}));
@@ -1519,8 +1520,8 @@ test "an_install_cut_by_a_crash_ends_at_the_next_start" {
     var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
     defer ws.close(t.io);
     try writeApp(ws, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "one" }});
-    _ = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, "00000000000000b1");
-    _ = try install(t.io, a, f.apps_dir, f.state_dir, "notes", "00000000000000b1", "owner", 1);
+    const first = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, "00000000000000b1");
+    _ = try install(t.io, a, f.apps_dir, f.state_dir, "notes", "00000000000000b1", &first.digest, "owner", 1);
     try ws.writeFile(t.io, .{ .sub_path = "notes/index.html", .data = "two" });
     const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, "00000000000000b2");
     // as install leaves it when it stops after `approved`, before the swap
@@ -1552,8 +1553,8 @@ test "app_versions_fork_revert" {
     for (1..13) |i| {
         try ws.writeFile(t.io, .{ .sub_path = "notes/index.html", .data = try std.fmt.allocPrint(a, "v{d}", .{i}) });
         const id = try std.fmt.bufPrint(&buf, "{x:0>16}", .{i});
-        _ = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
-        try t.expectEqual(@as(u32, @intCast(i)), try install(t.io, a, f.apps_dir, f.state_dir, "notes", id, "owner", 1));
+        const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
+        try t.expectEqual(@as(u32, @intCast(i)), try install(t.io, a, f.apps_dir, f.state_dir, "notes", id, &s.digest, "owner", 1));
     }
     try t.expectEqualSlices(u32, &.{ 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }, try versions(t.io, a, f.state_dir, "notes"));
     // revert: version 5's files as a new version, 12 kept as an earlier one
@@ -1587,6 +1588,47 @@ test "app_versions_fork_revert" {
     try t.expectError(error.AppExists, draft(t.io, a, .{ .dir = notes_dir }, "notes", try f.draftDir("app-drafts/notes2"), "notes2"));
 }
 
+test "a_save_installs_what_was_asked_about_or_nothing" {
+    const id = "00000000000000f1";
+    const dir = "state/pending/" ++ id ++ "/";
+    // each changed in the copy between the question and the answer
+    const changes = [_]struct { file: []const u8, data: ?[]const u8 }{
+        .{ .file = "index.html", .data = "other" },
+        .{ .file = "app.ini", .data = "[app]\nname = notes\nversion = 3\nreads = log\n" },
+        .{ .file = "more.js", .data = "more()" },
+        .{ .file = "app.js", .data = null },
+        .{ .file = "data/k", .data = "not the app's" },
+    };
+    for (changes) |c| {
+        errdefer std.debug.print("changed: {s}\n", .{c.file});
+        var f: Tree = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.a;
+        _ = try saveNotes(&f, "one");
+        _ = try saveNotes(&f, "two");
+        try dataPut(t.io, a, f.apps_dir, "notes", "k", "kept");
+        var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
+        defer ws.close(t.io);
+        try writeApp(ws, "notes", "[app]\nname = notes\n", &.{ .{ "index.html", "three" }, .{ "app.js", "3" } });
+        const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
+        const apps_was = try treeText(&f, "apps");
+        const state_was = try treeText(&f, "state/notes");
+        try f.tmp.dir.createDirPath(t.io, dir ++ "data");
+        const at = try std.fmt.allocPrint(a, dir ++ "{s}", .{c.file});
+        if (c.data) |text| try f.tmp.dir.writeFile(t.io, .{ .sub_path = at, .data = text }) else try f.tmp.dir.deleteFile(t.io, at);
+        if (!std.mem.startsWith(u8, c.file, "data/")) try f.tmp.dir.deleteDir(t.io, dir ++ "data");
+        try t.expectError(error.CopyChanged, install(t.io, a, f.apps_dir, f.state_dir, "notes", id, &s.digest, "owner", 3));
+        try t.expectEqualStrings(apps_was, try treeText(&f, "apps"));
+        try t.expectEqualStrings(state_was, try treeText(&f, "state/notes"));
+        // asked again, it is what is installed
+        const again = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, "00000000000000f2");
+        try t.expectEqual(3, try install(t.io, a, f.apps_dir, f.state_dir, "notes", "00000000000000f2", &again.digest, "owner", 3));
+        try t.expectEqualStrings("three", try f.read("apps/notes/index.html"));
+        try t.expectEqualStrings("kept", (try dataGet(t.io, a, f.apps_dir, "notes", "k")).?);
+    }
+}
+
 /// Saves the app notes with `html` as its page, as the owner's; returns
 /// its version.
 fn saveNotes(f: *Tree, html: []const u8) !u32 {
@@ -1596,8 +1638,8 @@ fn saveNotes(f: *Tree, html: []const u8) !u32 {
     try writeApp(ws, "notes", "[app]\nname = notes\n", &.{.{ "index.html", html }});
     const was = try readApproved(t.io, a, f.state_dir, "notes");
     const id = try std.fmt.allocPrint(a, "{x:0>16}", .{if (was) |w| w.version + 1 else 1});
-    _ = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
-    return install(t.io, a, f.apps_dir, f.state_dir, "notes", id, "owner", 1);
+    const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
+    return install(t.io, a, f.apps_dir, f.state_dir, "notes", id, &s.digest, "owner", 1);
 }
 
 /// The folder `sub` closed (nothing can be moved into it or out of it), or
@@ -1841,7 +1883,7 @@ test "a_save_that_fails_leaves_the_app_and_its_data_as_they_were" {
         try f.init();
         defer f.deinit();
         const a = f.a;
-        _ = try askNotes(&f, id);
+        const s = try askNotes(&f, id);
         const apps_was = try treeText(&f, "apps");
         const state_was = try treeText(&f, "state/notes");
         {
@@ -1851,7 +1893,7 @@ test "a_save_that_fails_leaves_the_app_and_its_data_as_they_were" {
                 try t.expectError(error.AccessDenied, revert(t.io, a, f.apps_dir, f.state_dir, "notes", 1, "00000000000000e2", "owner", 3));
                 try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/pending/00000000000000e2", .{}));
             } else {
-                try t.expectError(error.AccessDenied, install(t.io, a, f.apps_dir, f.state_dir, "notes", id, "owner", 3));
+                try t.expectError(error.AccessDenied, install(t.io, a, f.apps_dir, f.state_dir, "notes", id, &s.digest, "owner", 3));
                 // as app_save does then
                 dropPending(t.io, a, f.state_dir, id);
             }
@@ -1874,22 +1916,22 @@ test "a_new_app_that_cant_be_put_in_place_leaves_nothing" {
     try f.init();
     defer f.deinit();
     const a = f.a;
-    _ = try askNotes(&f, id);
+    const asked = try askNotes(&f, id);
     var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
     defer ws.close(t.io);
     try writeApp(ws, "other", "[app]\nname = other\n", &.{.{ "index.html", "other" }});
-    _ = try stage(t.io, a, f.apps_dir, f.state_dir, "other", .{ .dir = try f.draftDir("other") }, "00000000000000e2");
+    const other = try stage(t.io, a, f.apps_dir, f.state_dir, "other", .{ .dir = try f.draftDir("other") }, "00000000000000e2");
     {
         try closed(&f, "apps", true);
         defer closed(&f, "apps", false) catch {};
-        try t.expectError(error.AccessDenied, install(t.io, a, f.apps_dir, f.state_dir, "other", "00000000000000e2", "owner", 3));
+        try t.expectError(error.AccessDenied, install(t.io, a, f.apps_dir, f.state_dir, "other", "00000000000000e2", &other.digest, "owner", 3));
         dropPending(t.io, a, f.state_dir, "00000000000000e2");
         try t.expectError(error.AccessDenied, fork(t.io, a, f.apps_dir, f.state_dir, .{ .dir = try std.fs.path.join(a, &.{ f.apps_dir, "notes" }) }, "notes", "copy", "00000000000000e3", "owner", 3));
     }
     for ([_][]const u8{ "state/other", "state/copy", "state/pending/00000000000000e2", "state/pending/00000000000000e3" }) |gone|
         try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, gone, .{}));
     // (another app's save, still being asked, isn't touched)
-    try t.expectEqual(3, try install(t.io, a, f.apps_dir, f.state_dir, "notes", id, "owner", 3));
+    try t.expectEqual(3, try install(t.io, a, f.apps_dir, f.state_dir, "notes", id, &asked.digest, "owner", 3));
     try expectNotes(&f, 3, "three");
 }
 

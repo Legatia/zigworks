@@ -50,6 +50,8 @@ under `harness-vVERSION`.
   another program holds one of them open) leaves the app and its data as
   they were. Until now the app's data could be lost then. `/app revert` and
   `/app fork` do the same, and the answer says how the app stands.
+- A save of an app installs what the question showed. When its copy changed
+  after the question was asked, nothing is installed, and the answer says so.
 - The question to save an app whose files were changed outside harness says
   that they were, and lists all the app would read and do.
 - A browser too old to open apps (Safari before 16.4) says so in the app's
