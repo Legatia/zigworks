@@ -22,6 +22,7 @@ Settled by the owner:
   confidential communication.
 - **It gets a distance sensor** (2026-12-23), to know the space around it.
   Sensing a room by Wi-Fi was looked at and is out.
+- **It is carried first, and gets wheels later** (2026-12-23).
 
 Everything below is a proposal.
 
@@ -277,7 +278,7 @@ The screen always says the same in words, so nothing hangs on colour alone.
 As a node it has a reason to: it can go where the people are who can't be
 reached, or stand halfway between two groups.
 
-**Proposed: first one that can be carried**, with a handle and its battery,
+**First one that can be carried**, with a handle and its battery,
 put down where it is needed. That does the same on the first day. Then a top
 that turns, if a measurement shows that pointing an antenna gains anything.
 Then wheels, for a yard, a hall or an office floor. They bring stairs, a dock
@@ -403,22 +404,21 @@ line is only a way out, and a new one gives nobody a new permission.
 
 For the owner:
 
-1. Carried first and wheels later, or wheels from the start?
-2. Should strangers be able to join in an outage, or only people who were
+1. Should strangers be able to join in an outage, or only people who were
    invited before?
 
 For the Mac session:
 
-3. Where does the state of the lines live: in harness, or in a small tool of
+2. Where does the state of the lines live: in harness, or in a small tool of
    its own that smsmcp, callmcp and the light all read?
-4. The modem: one tool that both smsmcp and callmcp use, or a carrier in
+3. The modem: one tool that both smsmcp and callmcp use, or a carrier in
    each?
-5. LoRa: a radio the Pi drives (`meshtasticd`), or a node with its own
+4. LoRa: a radio the Pi drives (`meshtasticd`), or a node with its own
    firmware on USB, which stays on the air when the Pi is off?
    `lantern.json` asks for the first, and `lantern-guide.json` was written
    for the second.
-6. Who marks a message or a conversation as confidential, and where is the
+5. Who marks a message or a conversation as confidential, and where is the
    rule kept? It should be in code beside the gate, so that no model can
    talk its way past it.
-7. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard, with a
+6. Encrypted calls: TLS and SRTP in callmcp, or a tunnel (WireGuard, with a
    pre-shared key as well) under it?
