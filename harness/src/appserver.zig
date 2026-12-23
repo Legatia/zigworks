@@ -3378,6 +3378,9 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
     try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
     try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
+    // a heading's name is its words: its "i" stands beside it, not in it
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Upload a photo</h3> <span class=\"info\">");
+    try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Add an eyes-closed version</h3> <span class=\"info\">");
     // refused words are marked as a refused field is
     try expectHas(js, "if (changed && wordsRefused) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
     try expectHas(js, "else $(\"whoWords\").removeAttribute(\"aria-invalid\");");

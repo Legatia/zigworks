@@ -5408,7 +5408,7 @@ function snapBubble(bubble, b, above, top, low) {
   // what the edge at `y` would run through: [the highest top, the lowest foot] of them, or null
   const cutAt = (y, box) => {
     let hit = null;
-    for (const e of pane.querySelectorAll("legend, h3, summary, label, p, li, dt, dd, textarea, button, .lab, .setting")) {
+    for (const e of pane.querySelectorAll("legend, .headed, summary, label, p, li, dt, dd, textarea, button, .lab, .setting")) {
       if (bubble.contains(e) || e.contains(bubble)) continue;
       // a field and the line under it are one thing (its .setting); a group of options is its options
       const group = e.closest(".setting");
