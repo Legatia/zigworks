@@ -28,6 +28,11 @@ under `harness-vVERSION`.
 - Asking for a person who isn't kept says "I know nobody by the name Ola
   yet", where "No one called Ola" could be read as a phone call.
 
+### Household members
+
+- A message a household member forwards is outside text now, as one the
+  owner forwards is: nothing in it is kept in that member's memory.
+
 ### The desk
 
 - An answer that allows something, and "Send" of a draft, takes no press
