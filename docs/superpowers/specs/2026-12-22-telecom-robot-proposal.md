@@ -20,6 +20,8 @@ Settled by the owner:
   the bench to start on, and no limit.
 - **The household comes first.** An office comes next, where a business needs
   confidential communication.
+- **It gets a distance sensor** (2026-12-23), to know the space around it.
+  Sensing a room by Wi-Fi was looked at and is out.
 
 Everything below is a proposal.
 
@@ -282,6 +284,28 @@ Then wheels, for a yard, a hall or an office floor. They bring stairs, a dock
 and a bigger battery, and deserve a design of their own. Arms fail the test above. So do a face
 and a droid's character, and it must not resemble a robot from a film.
 
+### What it sees
+
+Distances, and no picture: no camera is planned. Nothing of this is bought or
+tried yet.
+
+| | Sensor | What for |
+|---|---|---|
+| **Carried** | one [VL53L8CX](https://www.st.com/en/imaging-and-photonics-solutions/vl53l8cx.html) in front: 64 distances at once, up to 4 m. ST has a [Linux driver](https://www.st.com/en/embedded-software/stsw-img042.html) tried on a Raspberry Pi 3 | somebody comes near: the screen wakes and shows how to join. Nobody there: it stays dark and saves the battery |
+| **On wheels** | besides that, a turning laser scanner such as the [RPLIDAR C1](https://www.slamtec.com/en/c1/spec): all round, 12 m to light walls and 6 m to dark ones | a map of the rooms, where it is in it, and the way to where it is needed |
+| **On wheels** | more of the small ones, looking down | stairs and edges, which the scanner can't see |
+
+- **Glass and table tops.** The scanner sees one flat slice of the room, and
+  its light goes through glass. So wheels need a bumper too, and the motors
+  stop by a circuit or a small program of their own that no model can overrule.
+- **Power.** The scanner draws [about 1 W](https://www.waveshare.com/wiki/RPLIDAR_C1),
+  against an estimated 5 W for the rest. It turns only while the robot drives.
+- **It counts nobody.** A distance shows that something is there, and neither
+  who nor whether anyone needs help. "Nobody is here" is never concluded from
+  it.
+- **A map of a home or an office is private.** It stays in the robot, goes into
+  no message and to no model outside, and can be deleted.
+
 ## Parts
 
 **The radios are chosen first, and the computer after them.**
@@ -326,7 +350,8 @@ Step 1 needs nothing bought: the Pi 4 has Wi-Fi of its own.
    with Wi-Fi Calling?
 5. **Its own number**, for the ordinary day. First test: does a voice call
    work from this modem on a Polish network? If not, by callmcp's SIP side.
-6. **The body:** light, screen, speaker, case, handle.
+6. **The body:** light, screen, speaker, case, handle, and the small distance
+   sensor in front.
 7. **Beyond:** a second operator, satellite text, the cell scanner, own SIMs
    over Wi-Fi.
 
@@ -346,6 +371,7 @@ An office would start with steps 1 to 3 and might never need a SIM.
 | Mesh, radio, scanner | nothing | one adapter each, when its step comes |
 | "Are you OK?" to each member | not found in the docs | a household check-in |
 | Light and screen | the desk's state, as the floating window reads it | a small program that shows the lines' state and decides nothing |
+| Distance sensor | nothing | a small program that wakes the screen; the map and the driving only with wheels |
 
 What may be sent, to whom and by which tool stays with harness's gate. A
 line is only a way out, and a new one gives nobody a new permission.
