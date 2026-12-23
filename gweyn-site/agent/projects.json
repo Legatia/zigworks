@@ -37,6 +37,12 @@
       "build": "zig build",
       "zig": "0.17.1"
     },
+    "mediatoros": {
+      "readme": "https://github.com/Legatia/zigworks/blob/main/mediatoros/README.md",
+      "summary": "Run, fine-tune and train AI models on the hardware you already own, and get the most out of it. Running and fine-tuning work today; training a model from scratch is not built yet.",
+      "build": "zig build",
+      "zig": "0.17.1"
+    },
     "homemcp": {
       "readme": "https://github.com/Legatia/zigworks/blob/main/homemcp/README.md",
       "summary": "A smart home as a few named, allowlisted tools for an AI agent, over MCP on stdio, through Zigbee2MQTT or Home Assistant. A home file lists the devices the agent may see and, for each one, what it may do. Locks, alarms and valves go through a separate tool that the client asks a person about every time. After every action homemcp reads the device back and says whether it took. Changes in the home are pushed to the client as MCP resource updates. announce says a short message aloud on the speakers the home file allows. Smoke and CO alarms are watched only: their state is read and pushed, and nothing acts on them. A doorbell pushes ring at each press.",

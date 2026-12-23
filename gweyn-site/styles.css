@@ -74,8 +74,10 @@ code, pre { font-family: var(--mono); font-size: 0.875em; }
 .top nav a, .theme { font: 500 15px var(--body); color: var(--soft); text-decoration: none; padding: 7px 12px; white-space: nowrap; border-radius: 6px; }
 .top nav .gh, .theme { border: 1px solid var(--line-hi); margin-left: 8px; }
 .theme { background: none; cursor: pointer; }
-@media (max-width: 759px) { .top nav a:not(.gh) { display: none; } }
-@media (min-width: 760px) and (max-width: 999px) { .top nav a:not(.gh) { padding-inline: 7px; } }
+@media (max-width: 899px) { .top nav a:not(.gh) { display: none; } }
+@media (min-width: 900px) and (max-width: 999px) { .top nav a:not(.gh) { padding-inline: 7px; } }
+/* the front page has more links than fit there; these three sections are found by scrolling */
+@media (max-width: 1099px) { .top nav a:is([href="#releases"], [href="#next"], [href="#interest"]) { display: none; } }
 
 /* Hero */
 .hero { position: relative; overflow: hidden; margin-top: -58px; padding-top: 82px; color: var(--text); background:
@@ -160,7 +162,7 @@ h3, h4 { font-family: var(--display); font-weight: 600; font-size: 1.15rem; lett
 @media (max-width: 559px) {
   .releases.tested thead { display: none; }
   .releases.tested tr { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); }
-  .releases.tested th, .releases.tested td { display: block; width: auto; padding: 0; border: 0; }
+  .releases.tested tbody th, .releases.tested td { display: block; width: auto; padding: 0; border: 0; }
   .releases.tested td { margin-top: 4px; }
 }
 .releases { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 15px; border-top: 1px solid var(--text); }
@@ -169,6 +171,7 @@ h3, h4 { font-family: var(--display); font-weight: 600; font-size: 1.15rem; lett
 .releases tbody th a { font-family: var(--mono); font-size: 14px; text-decoration: none; }
 .releases td:nth-child(2), .releases td:nth-child(3) { font-variant-numeric: tabular-nums; color: var(--soft); white-space: nowrap; }
 .releases td:last-child { color: var(--soft); }
+.releases.tested td:nth-child(2) { white-space: normal; } /* a sentence, not a number */
 
 /* The desk example: the app's own look */
 .desk { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); background: var(--panel); margin-top: 8px; border-radius: 10px; overflow: hidden; }
@@ -402,3 +405,29 @@ h3, h4 { font-family: var(--display); font-weight: 600; font-size: 1.15rem; lett
   .flow .wire { animation: none; }
   .button { transition: none; }
 }
+
+/* MediatorOS's page: who waits for whom, in the hero, which is dark in both
+   themes. Bars are placed in percent of the axis. */
+.turns { --job: #6B7288; --wait: #D94FA8; --say: #6A97F5; min-width: 0; font-size: 14px; }
+@media (max-width: 899px) { .turns { margin-top: 32px; } }
+.turns figcaption { color: var(--soft); max-width: 52ch; }
+.turns figcaption b { display: block; margin-bottom: 4px; font-family: var(--display); font-weight: 600; font-size: 1.15rem; color: var(--text); }
+.turns-key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 14px; color: var(--soft); font-size: 13px; }
+.turns-key i { display: inline-block; width: 12px; height: 12px; margin-right: 7px; border-radius: 3px; vertical-align: -1px; }
+.turns h2 { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 18px 0 4px; font-family: var(--body); font-weight: 600; font-size: 14px; }
+.turns h2 span { color: var(--muted); font-weight: 400; font-size: 12px; }
+.keep { white-space: nowrap; }
+.turns li, .turns-axis { display: grid; grid-template-columns: 74px minmax(0, 1fr) 48px; column-gap: 12px; align-items: center; }
+.turns-key li { display: block; }
+.turns ol li { height: 24px; color: var(--soft); }
+.turns .num { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+.track { position: relative; align-self: stretch; background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / var(--tick, 20%) 100%; }
+.track i { position: absolute; top: 5px; bottom: 5px; min-width: 3px; border-radius: 0 4px 4px 0; }
+.track .wait { border-radius: 0; }
+.job { background: var(--job); } .wait { background: var(--wait); } .say { background: var(--say); }
+.track .say { box-shadow: -2px 0 0 var(--bg); }
+.turns-axis > span { grid-column: 2; position: relative; height: 18px; color: var(--muted); font-size: 12px; }
+.turns-axis > span > span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.block .between { margin: 24px 0 0; }
+.sub.first { margin-top: 40px; }
+.after { margin-top: 24px; }
