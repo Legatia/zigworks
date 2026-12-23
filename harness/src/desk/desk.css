@@ -340,8 +340,9 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .chat-head .switch { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-block: -6px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.02em; white-space: nowrap; }
 /* new messages below what is read: beside the switch, never over the log
    (in a low window it lay on the only line a text could be read in). The
-   title gives way to it; the switch stays where it is. Drawn as high as
-   the row, pressed 44 px high. */
+   conversation's name keeps its words, or 96 px of them, and the button
+   says less instead (newWords, desk.js); the switch stays where it is.
+   Drawn as high as the row, pressed 44 px high. */
 #newBtn { flex: none; margin: -6px 0 -6px auto; --fill: var(--panel-2); --edge: var(--cyan); white-space: nowrap; }
 @supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
   #newBtn { clip-path: none; isolation: isolate; }
@@ -349,10 +350,15 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
   #newBtn::after { inset: 6px 0; }
 }
 #newBtn:not([hidden]) + .switch { margin-left: 0; }
-#newWord { white-space: pre; }
 @media (max-width: 480px) {
   #newBtn { min-width: 44px; padding: 0 8px; }
-  #newWord { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* (on the narrowest phones the switch's words stand in two lines at any
+   time: beside them and the button the name still has its 96 px) */
+@media (max-width: 380px) {
+  .chat-head { gap: 8px; }
+  .chat-head .switch { gap: 6px; padding: 0 2px; line-height: 1.2; text-align: left; white-space: normal; }
+  .chat-head .switch > :last-child { width: min-content; }
 }
 /* (the "i" ends on the same edge as the bubbles and Send) */
 .chat-head .info { flex: none; margin: 0 4px 0 -4px; }

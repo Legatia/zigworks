@@ -789,6 +789,7 @@ function renderHeader() {
   // the conversation by its title, in the chat's heading as in Conversations (a long one is cut short: whole in its tip)
   put($("chatTitle"), title);
   $("chatTitle").title = title;
+  newWords();
   // deep research here: harness's own setting for this conversation
   if (!deepPending) $("deepBtn").setAttribute("aria-checked", String(!!(c && c.deep)));
   // when quiet hours start; while they run the card says when they end
@@ -2052,9 +2053,28 @@ function logFoot() {
   // the keyboard can scroll it, where it scrolls
   if ($("log").scrollHeight > $("log").clientHeight + 1) $("log").tabIndex = 0;
   else if (document.activeElement !== $("log")) $("log").removeAttribute("tabindex");
-  put($("newCount"), unread === 1 ? "New" : unread + " new");
-  put($("newWord"), unread === 1 ? " message" : " messages");
   hide($("newBtn"), unread === 0);
+  newWords();
+}
+
+/**
+ * The button for new messages in the words there is room for beside the
+ * conversation's name: how many new messages, "N new" in a narrow window,
+ * and the number alone where the name would have less than its own words or
+ * 96 px. A screen reader has the whole of it at any width.
+ */
+function newWords() {
+  if (!unread) return;
+  const n = unread > 99 ? "99+" : String(unread);
+  const all = n + (unread === 1 ? " new message" : " new messages");
+  $("newBtn").setAttribute("aria-label", all);
+  const words = document.createRange();
+  words.selectNodeContents($("chatTitle"));
+  const name = Math.min(words.getBoundingClientRect().width, 96);
+  for (const what of matchMedia("(max-width: 480px)").matches ? [n + " new", n] : [all, n + " new", n]) {
+    put($("newCount"), what);
+    if ($("chatTitle").getBoundingClientRect().width > name - 0.5) break;
+  }
 }
 {
   const log = $("log");
@@ -2065,7 +2085,9 @@ function logFoot() {
       if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();
       logFoot();
     }).observe(log);
-    new ResizeObserver(itemTexts).observe(document.querySelector(".side"));
+    new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));
+    const sizes = new ResizeObserver(itemTexts);
+    for (const e of [".side", ".side > :first-child", ".chat", ".cols", ".top"]) sizes.observe(document.querySelector(e));
   }
   // (Needs you scrolls in the side panel, in one column with the page)
   for (const at of [document.querySelector(".side"), window]) at.addEventListener("scroll", itemTexts);
@@ -2163,7 +2185,7 @@ function renderChat(mine) {
   }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
   // what came in below the place being read
   const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
-  if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest).length;
+  if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest && m.from !== "you").length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
 }

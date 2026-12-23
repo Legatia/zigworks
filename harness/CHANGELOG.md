@@ -16,7 +16,9 @@ under `harness-vVERSION`.
 - An answer that isn't in view takes no press: it is brought into view
   first.
 - The button for new messages stands beside "Deep research" and no longer
-  over the chat, where it hid the last line in a low window.
+  over the chat, where it hid the last line in a low window. It says "1 new
+  message", counts what harness wrote and not your own words, and gets
+  shorter where the conversation's name needs the room.
 - In a narrow window the page keeps its main heading for a screen reader
   while a live session runs or harness doesn't answer.
 - An open item's text is there whole on the desk and in the bar. A long

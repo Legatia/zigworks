@@ -3168,7 +3168,12 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     // the button for new messages stands beside the switch, never over the log: in
     // a low window it hid the only line where a text's end could be read, and the
     // answers that wait for that stayed off
-    try expectHas(html, "<button type=\"button\" id=\"newBtn\" class=\"btn cut-s\" hidden><span><span id=\"newCount\"></span><span id=\"newWord\"></span></span></button>\n");
+    try expectHas(html, "<button type=\"button\" id=\"newBtn\" class=\"btn cut-s\" hidden><span id=\"newCount\"></span></button>\n");
+    // it says less where the conversation's name has no room for its words, or
+    // 96 px of them, and the whole to a screen reader; the owner's own are none
+    try expectHas(js, "const name = Math.min(words.getBoundingClientRect().width, 96);");
+    try expectHas(js, "$(\"newBtn\").setAttribute(\"aria-label\", all);");
+    try expectHas(js, "m.id > newest && m.from !== \"you\"");
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"newBtn\"").? < std.mem.indexOf(u8, html, "id=\"deepBtn\"").?);
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"deepBtn\"").? < std.mem.indexOf(u8, html, "id=\"log\"").?);
     try expectHas(css, "#newBtn { flex: none; margin: -6px 0 -6px auto;");
