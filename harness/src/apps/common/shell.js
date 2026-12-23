@@ -1191,8 +1191,11 @@
     if (why && !/[.!?…]$/.test(why)) why += ".";
     var line = why ? (final ? why : why + " Trying again…") : "";
     if (lost.textContent !== line) mark(lost, line);
-    setHidden(lost, !why);
-    fitLost();
+    // (its strip takes room at the foot of the list)
+    settled(function () {
+      setHidden(lost, !why);
+      fitLost();
+    });
     if (was === away()) return;
     every(offs);
     // the answers come on again: to a press already on its way they are new

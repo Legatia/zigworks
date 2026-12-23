@@ -1931,6 +1931,8 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
+    // the line that says harness isn't answering takes room at the list's foot, and moves nothing either
+    try expectHas(shell_js, "setHidden(lost, !why);\n      fitLost();\n    });");
     // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
     try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk

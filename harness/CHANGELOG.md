@@ -31,7 +31,7 @@ under `harness-vVERSION`.
   desk: held down until an answer comes on, or begun on another item, it
   sends nothing.
 - The item whose text is being read there stays under the pointer while
-  others come and go.
+  others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in
   any part, and harness refuses its calls, until `/app approve` approves
   it. Until now this held for its pages only.
