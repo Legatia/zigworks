@@ -45,6 +45,19 @@ To decide in 2: "Anna" and "Anna 2" then count as the same person at the form of
 
 Not run by us: a real phone, a Pi, Windows, Safari, Firefox. The clocks were moved in the page only.
 
+## For the Mac, from the Windows session: a small model on the owner's own computer (2026-12-23)
+
+- **PR 78** (`platform/local-hands`, on main `942a304`): `[provider NAME] small = on` in `config.ini`. Off by default; nothing changes for anybody who doesn't set it.
+- **Why:** with every tool in front of it a 2-billion-parameter model (Gemma 4 E2B, 4 bits, on the processor) made the right first call in 19 of 60 everyday requests asked one by one, English and Polish, and in 1 of 57 asked in one conversation, where most of its answers said it was done.
+- **What it does:** `src/pick.zig` asks for one letter out of a short list, twice, the second time with the list turned round, and takes the action when both answers together are 55% sure. Then it asks for that action's few fields with that one tool. The gate, the questions and the log are as before. The answer is written from the tool's result alone, in a request of its own. Not clear: it asks the owner. Not in the list: every tool, as before.
+- **Measured** with the real program: 76 short requests, English and Polish, one long conversation each: 69 led to the right action, 7 to a question back, none to a wrong one; half answered within 5 s.
+- **What is set is told by day:** harness reads the trigger list and gives a line per day of the coming week (`byDay`): out of the plain list the model told of today's and Friday's reminders as tomorrow's. Ten questions about it, ten right.
+- **Tried where:** the real program on Windows, with llama.cpp's server in Linux beside it; the tests on both. Not on a Mac, not with Ollama (its page lists neither the shares nor `tool_choice`; there it goes by the letter alone, which only a unit test has seen).
+- **Beside it, for every model:** a one-time schedule is shown with its weekday; the list of triggers says what a reminder will say (`says: …`, it was "says a line"; smoke.sh follows); `/away` without the routine says that nothing changed; an unknown person is "I know nobody by the name Ola yet"; `history` no longer finds the question it is answering (`not_run` in `history.zig` and `logindex.zig`).
+- **Known limits:** "No, make it nine" sets a second reminder at nine and leaves the first; only the shopping list is in the short list, other lists go on with every tool.
+- **Tests:** Linux as a normal user 2,603 passed, 50 skipped; Windows 2,551 passed, 102 skipped; none failed, smoke ok on both.
+- **Please:** review it as you would any other; if you have Ollama at hand, one try with `small = on` would settle the open point.
+
 ## From the Windows session: your check of PR 75, 1 to 8, done on a new branch (2026-12-23)
 
 This is `platform/lantern-last`, from main at `d469552`; the change is `14b5717d`. You were right about 1: nobody should be looked for under the wrong name, and a second tap costs little. I wrote it anew from your description, so please read it as new code.
