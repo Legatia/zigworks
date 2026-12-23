@@ -86,7 +86,7 @@ test("with JavaScript off the page still works and says the assistant needs it",
     // evaluation runs even with page scripts off
     throw new Error("could not read the page");
   });
-  assert.deepEqual(shown, { noscript: true, chatHidden: true, install: "https://github.com/Legatia/zigworks/releases/download/harness-v0.5.0/harness-desk-0.5.0-macos.zip", privacy: true });
+  assert.deepEqual(shown, { noscript: true, chatHidden: true, install: "https://github.com/Legatia/zigworks/releases/download/harness-v0.5.1/harness-desk-0.5.1-macos.zip", privacy: true });
   await page.close();
 });
 
@@ -117,7 +117,7 @@ test("the install steps come from the page's Install section", async () => {
   await page.ask("TEST steps");
   await botSays(page, "On Linux:");
   const steps = JSON.parse(await page.evaluate(`JSON.parse(window.gweyn.log.lines.at(-1)).output`));
-  assert.equal(steps.download, "https://github.com/Legatia/zigworks/releases/download/harness-v0.5.0/harness-desk-0.5.0-linux-x86_64.tar.gz");
+  assert.equal(steps.download, "https://github.com/Legatia/zigworks/releases/download/harness-v0.5.1/harness-desk-0.5.1-linux-x86_64.tar.gz");
   assert.deepEqual(steps.steps, ["Linux, x86_64. Needs GTK 3 and WebKitGTK 4.1 from the system."]);
   await page.close();
 });
@@ -312,7 +312,7 @@ test("another agentic site calls gweyn.si: its bridge shares the three reads, th
   await page.evaluate(`document.querySelector('#ns-msgs .ns-consent [data-d="allow"]').click()`);
   await page.waitFor(`[...document.querySelectorAll("#ns-msgs .ns-msg.bot")].some((m) => m.textContent.includes("DIRECTORY_FINAL"))`, 30_000, "the directory's answer");
   const final = await page.evaluate(`[...document.querySelectorAll("#ns-msgs .ns-msg.bot")].map((m) => m.textContent).find((t) => t.includes("DIRECTORY_FINAL"))`);
-  assert.match(final, /GWEYN_ANSWER released: headterm released 0\.4\.0, headdesk released 0\.1\.0, headsight released 0\.2\.0, harness released 0\.5\.0, trigrep released 0\.4\.0/);
+  assert.match(final, /GWEYN_ANSWER released: headterm released 0\.4\.0, headdesk released 0\.1\.0, headsight released 0\.2\.0, harness released 0\.5\.1, trigrep released 0\.4\.0/);
   assert.match(final, /offered: website_list_projects,website_get_project,website_get_install_steps;/);
   const paths = gweynLog.slice(seen).map((r) => `${r.status} ${r.path}`);
   for (const p of ["200 /agent-manifest.json", "200 /gweyn.network.json", "308 /bridge/action-bridge.html", "200 /bridge/action-bridge", "200 /bridge/bridge-actions.js", "200 /agent/gate.wasm", "200 /agent-rules.ini"]) {
