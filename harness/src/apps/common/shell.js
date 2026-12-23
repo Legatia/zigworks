@@ -1380,21 +1380,43 @@
   }
   // The keys go to the app from the start (Page Down, the arrows), when
   // nothing else has the focus.
+  function free() {
+    return bar.hidden && (!document.activeElement || document.activeElement === document.body);
+  }
   var frame = document.querySelector("body > .under > iframe");
   if (frame) {
     var enter = function () {
-      if (bar.hidden && (!document.activeElement || document.activeElement === document.body)) go(frame);
+      if (free()) go(frame);
     };
     frame.addEventListener("load", enter);
     // (a theme that changed while the app was loading)
     frame.addEventListener("load", tint);
     enter();
   }
-  // the review of a save scrolls in itself: the keyboard can reach it
-  var review = document.querySelector("main.review");
-  if (review) {
-    review.tabIndex = 0;
-    review.setAttribute("aria-label", header.querySelector("h1").textContent);
+  // The review of a save and the page of apps scroll in themselves, so there
+  // the keys go to that part (the review is a stop of the Tab key too; the
+  // apps' rows are). Its focus from the start is no move of the reader's: it
+  // has no ring, and Tab goes on from the page's start, with the header.
+  var part = document.querySelector("main.review") || document.querySelector("body > .under > main");
+  if (part) {
+    part.tabIndex = part.className === "review" ? 0 : -1;
+    part.setAttribute("aria-label", header.querySelector("h1").textContent);
+    if (free()) {
+      part.classList.add("arrived");
+      go(part);
+    }
+    part.addEventListener("keydown", function (e) {
+      if (e.key !== "Tab" || e.shiftKey || e.target !== part || !part.classList.contains("arrived")) return;
+      header.tabIndex = -1;
+      go(header);
+    });
+    // (a window left and come back to is no move either)
+    part.addEventListener("blur", function () {
+      if (document.activeElement !== part) part.classList.remove("arrived");
+    });
+    header.addEventListener("blur", function () {
+      header.removeAttribute("tabindex");
+    });
   }
   poll();
   setInterval(poll, 2000);

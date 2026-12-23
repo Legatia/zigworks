@@ -241,6 +241,7 @@ main small { color: var(--muted); font: 400 13px var(--body); letter-spacing: 0;
 iframe { flex: 1; width: 100%; border: 0; }
 /* (the app has the focus from the start: no ring round all of it) */
 .under > iframe:focus-visible { outline: none; }
+main.arrived:focus-visible { outline: none; }
 main.review { display: flex; flex-direction: column; }
 main.review > * { flex: none; width: 100%; max-width: 1100px; }
 main.review p { margin: 0 0 4px; color: var(--soft); overflow-wrap: anywhere; }

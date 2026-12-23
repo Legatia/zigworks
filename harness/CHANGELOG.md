@@ -60,6 +60,8 @@ under `harness-vVERSION`.
 - In the Log and the Inbox no full stop stands before " · ".
 - Text copied from Files keeps its empty lines, and the clear parts of a
   picture show a checkerboard, so dark ink can be seen on the dark theme.
+- Page Down and the arrows scroll the review of a save and the page of apps
+  from the start.
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
 
