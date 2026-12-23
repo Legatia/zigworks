@@ -363,6 +363,11 @@ pub const Approved = struct {
     digest: [64]u8,
     when: i64,
     by: []const u8,
+
+    /// The record as it is written.
+    fn text(x: Approved, a: std.mem.Allocator) ![]const u8 {
+        return std.fmt.allocPrint(a, "version {d}\nsha256 {s}\nwhen {d}\nby {s}\n", .{ x.version, &x.digest, x.when, x.by });
+    }
 };
 
 /// Held while harness puts an app's files and its `approved` in place, which
@@ -373,7 +378,10 @@ var swap: Io.RwLock = .init;
 
 /// `state/apps/NAME/approved`, or null when the app has none.
 pub fn readApproved(io: Io, arena: std.mem.Allocator, state_dir: []const u8, name: []const u8) !?Approved {
-    const p = try std.fs.path.join(arena, &.{ state_dir, name, "approved" });
+    return readRecord(io, arena, try std.fs.path.join(arena, &.{ state_dir, name, "approved" }));
+}
+
+fn readRecord(io: Io, arena: std.mem.Allocator, p: []const u8) !?Approved {
     const text = Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(4096)) catch return null;
     var a: Approved = .{ .version = 0, .digest = @splat('0'), .when = 0, .by = "" };
     var have_digest = false;
@@ -412,8 +420,8 @@ pub fn approve(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_dir
     }
     const sdir = try std.fs.path.join(arena, &.{ state_dir, name });
     try Io.Dir.cwd().createDirPath(io, sdir);
-    const text = try std.fmt.allocPrint(arena, "version {d}\nsha256 {s}\nwhen {d}\nby {s}\n", .{ version, &f.digest, now_s, by });
-    try util.writeReplace(io, try std.fs.path.join(arena, &.{ sdir, "approved" }), text);
+    const now: Approved = .{ .version = version, .digest = f.digest, .when = now_s, .by = by };
+    try util.writeReplace(io, try std.fs.path.join(arena, &.{ sdir, "approved" }), try now.text(arena));
     return version;
 }
 
@@ -796,10 +804,11 @@ pub fn describe(a: std.mem.Allocator, s: Staged, asked_by: []const u8, budget: u
     return out.items;
 }
 
-/// Installs the save `id` as app `name`: `approved` is written first,
-/// then the app's folder goes to `versions/` and the copy takes its place
-/// (its data moves with it). A crash between leaves one version whole;
-/// `finishInstalls` at the next start ends it. Returns the version.
+/// Installs the save `id` as app `name`: the record of the version before
+/// goes to `versions/`, then `approved` is written, then the app's folder
+/// goes beside its record and the copy takes its place (its data moves with
+/// it). A crash between leaves one version whole; `finishInstalls` at the
+/// next start, or the next install, ends it. Returns the version.
 pub fn install(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, id: []const u8, by: []const u8, now_s: i64) !u32 {
     if (!validId(id)) return error.Unexpected;
     const pending = try std.fs.path.join(a, &.{ state_dir, "pending", id });
@@ -808,21 +817,38 @@ pub fn install(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []
     try Io.Dir.cwd().createDirPath(io, sdir);
     swap.lockUncancelable(io);
     defer swap.unlock(io);
-    try util.writeReplace(io, try std.fs.path.join(a, &.{ sdir, "installing" }), id);
-    const text = try std.fmt.allocPrint(a, "version {d}\nsha256 {s}\nwhen {d}\nby {s}\n", .{ f.manifest.version, &f.digest, now_s, by });
-    try util.writeReplace(io, try std.fs.path.join(a, &.{ sdir, "approved" }), text);
-    try finish(io, a, apps_dir, state_dir, name, id);
+    try endCut(io, a, apps_dir, state_dir, name);
+    const before = try readApproved(io, a, state_dir, name);
+    const was: ?u32 = if (before) |b| b.version else null;
+    if (before) |b| {
+        const vdir = try std.fs.path.join(a, &.{ sdir, "versions" });
+        try Io.Dir.cwd().createDirPath(io, vdir);
+        try util.writeReplace(io, try recordPath(a, vdir, b.version), try b.text(a));
+    }
+    const mark = if (was) |n| try std.fmt.allocPrint(a, "{s} {d}", .{ id, n }) else id;
+    try util.writeReplace(io, try std.fs.path.join(a, &.{ sdir, "installing" }), mark);
+    const now: Approved = .{ .version = f.manifest.version, .digest = f.digest, .when = now_s, .by = by };
+    try util.writeReplace(io, try std.fs.path.join(a, &.{ sdir, "approved" }), try now.text(a));
+    try finish(io, a, apps_dir, state_dir, name, id, was);
     return f.manifest.version;
 }
 
 pub const kept_versions = 10;
 
+/// `versions/N` holds a version's files; this, what was approved of them.
+fn recordPath(a: std.mem.Allocator, vdir: []const u8, n: u32) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s}{c}{d}.approved", .{ vdir, std.fs.path.sep, n });
+}
+
 /// The swap of an install, from wherever it stopped (`swap` is held).
-fn finish(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, id: []const u8) !void {
+/// `was` is the version the app's folder was approved as, so the place it
+/// is kept in; null: not known.
+fn finish(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, id: []const u8, was: ?u32) !void {
     const cwd = Io.Dir.cwd();
     const sdir = try std.fs.path.join(a, &.{ state_dir, name });
     const marker = try std.fs.path.join(a, &.{ sdir, "installing" });
     const pending = try std.fs.path.join(a, &.{ state_dir, "pending", id });
+    const vdir = try std.fs.path.join(a, &.{ sdir, "versions" });
     if (exists(io, pending)) {
         const dir = try std.fs.path.join(a, &.{ apps_dir, name });
         if (exists(io, dir)) {
@@ -830,14 +856,9 @@ fn finish(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const
             const data = try std.fs.path.join(a, &.{ dir, "data" });
             const new_data = try std.fs.path.join(a, &.{ pending, "data" });
             if (exists(io, data) and !exists(io, new_data)) try cwd.rename(data, cwd, new_data, io);
-            // the folder as it was: its version by its own app.ini
-            const old_v: u32 = blk: {
-                const ini = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch break :blk 0;
-                break :blk (parse(a, ini) catch break :blk 0).version;
-            };
-            const vdir = try std.fs.path.join(a, &.{ sdir, "versions" });
             try cwd.createDirPath(io, vdir);
-            const to = try std.fmt.allocPrint(a, "{s}{c}{d}", .{ vdir, std.fs.path.sep, old_v });
+            const n = was orelse try freePlace(io, a, vdir, dir, pending);
+            const to = try std.fmt.allocPrint(a, "{s}{c}{d}", .{ vdir, std.fs.path.sep, n });
             cwd.deleteTree(io, to) catch {};
             try cwd.rename(dir, cwd, to, io);
         }
@@ -848,8 +869,63 @@ fn finish(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const
     // the last ten earlier versions
     const vs = try versions(io, a, state_dir, name);
     if (vs.len > kept_versions) for (vs[0 .. vs.len - kept_versions]) |v| {
-        cwd.deleteTree(io, try std.fmt.allocPrint(a, "{s}{c}versions{c}{d}", .{ sdir, std.fs.path.sep, std.fs.path.sep, v })) catch {};
+        cwd.deleteTree(io, try std.fmt.allocPrint(a, "{s}{c}{d}", .{ vdir, std.fs.path.sep, v })) catch {};
+        cwd.deleteFile(io, try recordPath(a, vdir, v)) catch {};
     };
+}
+
+/// Where a folder is kept that has no record: the number its own app.ini
+/// says, unless a version is kept there or one to come belongs there; then
+/// the nearest free one below the version in `pending`. 0 is no version's.
+fn freePlace(io: Io, a: std.mem.Allocator, vdir: []const u8, dir: []const u8, pending: []const u8) !u32 {
+    const next = iniVersion(io, a, pending);
+    const own = iniVersion(io, a, dir);
+    if (own < next and try placeFree(io, a, vdir, own)) return own;
+    var n = next;
+    while (n > 1) {
+        n -= 1;
+        if (try placeFree(io, a, vdir, n)) return n;
+    }
+    return 0;
+}
+
+fn placeFree(io: Io, a: std.mem.Allocator, vdir: []const u8, n: u32) !bool {
+    const there = try std.fmt.allocPrint(a, "{s}{c}{d}", .{ vdir, std.fs.path.sep, n });
+    return !exists(io, there) and !exists(io, try recordPath(a, vdir, n));
+}
+
+/// The version the app.ini in `dir` says, 0 when it can't be read.
+fn iniVersion(io: Io, a: std.mem.Allocator, dir: []const u8) u32 {
+    const p = std.fs.path.join(a, &.{ dir, "app.ini" }) catch return 0;
+    const ini = Io.Dir.cwd().readFileAlloc(io, p, a, .limited(64 << 10)) catch return 0;
+    return (parse(a, ini) catch return 0).version;
+}
+
+/// Ends the install of app `name` a crash cut, if there is one (`swap` is
+/// held). Where `approved` isn't the copy's yet, the copy goes instead: the
+/// app stays the version it was.
+fn endCut(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    const marker = try std.fs.path.join(a, &.{ state_dir, name, "installing" });
+    const text = cwd.readFileAlloc(io, marker, a, .limited(64)) catch return;
+    // the id, then the version the app was; up to 0.5.1 the id alone
+    const sp = std.mem.indexOfScalar(u8, text, ' ') orelse text.len;
+    const id = text[0..sp];
+    if (!validId(id)) return;
+    const was: ?u32 = if (sp < text.len) std.fmt.parseInt(u32, text[sp + 1 ..], 10) catch null else null;
+    const dir = try std.fs.path.join(a, &.{ apps_dir, name });
+    const pending = try std.fs.path.join(a, &.{ state_dir, "pending", id });
+    if (exists(io, pending) and exists(io, dir)) {
+        const ap = try readApproved(io, a, state_dir, name);
+        const f: ?Folder = checkFolder(io, a, pending, name) catch null;
+        if (ap == null or f == null or !std.mem.eql(u8, &ap.?.digest, &f.?.digest)) {
+            const data = try std.fs.path.join(a, &.{ dir, "data" });
+            const new_data = try std.fs.path.join(a, &.{ pending, "data" });
+            if (exists(io, new_data) and !exists(io, data)) try cwd.rename(new_data, cwd, data, io);
+            return cwd.deleteFile(io, marker) catch {};
+        }
+    }
+    return finish(io, a, apps_dir, state_dir, name, id, was);
 }
 
 /// At a start: ends installs a crash cut, and drops the saves that were
@@ -861,11 +937,9 @@ pub fn finishInstalls(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_
     var it = d.iterate();
     while (try it.next(io)) |e| {
         if (e.kind != .directory or !validName(e.name) or std.mem.eql(u8, e.name, "pending")) continue;
-        const id = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ state_dir, e.name, "installing" }), a, .limited(64)) catch continue;
-        if (!validId(id)) continue;
         swap.lockUncancelable(io);
         defer swap.unlock(io);
-        finish(io, a, apps_dir, state_dir, e.name, id) catch {};
+        endCut(io, a, apps_dir, state_dir, e.name) catch {};
     }
     cwd.deleteTree(io, try std.fs.path.join(a, &.{ state_dir, "pending" })) catch {};
 }
@@ -906,11 +980,40 @@ pub fn versions(io: Io, a: std.mem.Allocator, state_dir: []const u8, name: []con
     return out.items;
 }
 
-/// The files of earlier version `n` become a new version, installed.
+/// How a kept version stands against the record kept beside it.
+pub const Kept = union(enum) {
+    /// No such version is kept.
+    none,
+    /// Nothing says what was approved: kept by 0.5.1 or before, or a
+    /// folder nobody approved.
+    no_record,
+    /// Its files aren't what was approved, or can't be read.
+    changed,
+    /// Its folder read once: the bytes that were compared.
+    approved: Folder,
+};
+
+pub fn keptVersion(io: Io, a: std.mem.Allocator, state_dir: []const u8, name: []const u8, n: u32) !Kept {
+    const vdir = try std.fs.path.join(a, &.{ state_dir, name, "versions" });
+    const dir = try std.fmt.allocPrint(a, "{s}{c}{d}", .{ vdir, std.fs.path.sep, n });
+    swap.lockSharedUncancelable(io);
+    defer swap.unlockShared(io);
+    if (!exists(io, dir)) return .none;
+    const r = (try readRecord(io, a, try recordPath(a, vdir, n))) orelse return .no_record;
+    const f = checkFolder(io, a, dir, name) catch |e| return if (e == error.OutOfMemory) e else .changed;
+    return if (std.mem.eql(u8, &f.digest, &r.digest)) .{ .approved = f } else .changed;
+}
+
+/// The files of earlier version `n` become a new version, installed: only
+/// where they are what was approved, and from the bytes that were compared.
 pub fn revert(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, n: u32, id: []const u8, by: []const u8, now_s: i64) !u32 {
-    const from = try std.fmt.allocPrint(a, "{s}{c}{s}{c}versions{c}{d}", .{ state_dir, std.fs.path.sep, name, std.fs.path.sep, std.fs.path.sep, n });
-    if (!exists(io, from)) return error.NoSuchVersion;
-    _ = try stage(io, a, apps_dir, state_dir, name, .{ .dir = from }, id);
+    const f = switch (try keptVersion(io, a, state_dir, name, n)) {
+        .none => return error.NoSuchVersion,
+        .no_record => return error.VersionWithoutRecord,
+        .changed => return error.VersionChanged,
+        .approved => |f| f,
+    };
+    _ = try stage(io, a, apps_dir, state_dir, name, .{ .mem = try f.bytes(a) }, id);
     return install(io, a, apps_dir, state_dir, name, id, by, now_s);
 }
 
@@ -1318,6 +1421,239 @@ test "app_versions_fork_revert" {
     try draft(t.io, a, .{ .dir = notes_dir }, "notes", try f.draftDir("app-drafts/notes2"), "notes2");
     try t.expect(std.mem.indexOf(u8, try f.read("ws/app-drafts/notes2/app.ini"), "name = notes2") != null);
     try t.expectError(error.AppExists, draft(t.io, a, .{ .dir = notes_dir }, "notes", try f.draftDir("app-drafts/notes2"), "notes2"));
+}
+
+/// Saves the app notes with `html` as its page, as the owner's; returns
+/// its version.
+fn saveNotes(f: *Tree, html: []const u8) !u32 {
+    const a = f.a;
+    var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
+    defer ws.close(t.io);
+    try writeApp(ws, "notes", "[app]\nname = notes\n", &.{.{ "index.html", html }});
+    const was = try readApproved(t.io, a, f.state_dir, "notes");
+    const id = try std.fmt.allocPrint(a, "{x:0>16}", .{if (was) |w| w.version + 1 else 1});
+    _ = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
+    return install(t.io, a, f.apps_dir, f.state_dir, "notes", id, "owner", 1);
+}
+
+/// Every file under `sub` with its content, by name.
+fn treeText(f: *Tree, sub: []const u8) ![]const u8 {
+    var d = f.tmp.dir.openDir(t.io, sub, .{ .iterate = true }) catch return "";
+    defer d.close(t.io);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var w = try d.walk(f.a);
+    defer w.deinit();
+    while (try w.next(t.io)) |e| {
+        const text = if (e.kind == .file) try e.dir.readFileAlloc(t.io, e.basename, f.a, .limited(1 << 20)) else "";
+        try lines.append(f.a, try std.fmt.allocPrint(f.a, "{s}: {s}", .{ e.path, text }));
+    }
+    std.mem.sort([]const u8, lines.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.lt);
+    return std.mem.join(f.a, "\n", lines.items);
+}
+
+test "an_earlier_version_comes_back_only_as_it_was_approved" {
+    // a file changed, one added, the manifest asking for more, a file gone
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "index.html", "changed" },
+        .{ "new.js", "changed()" },
+        .{ "app.ini", "[app]\nname = notes\nversion = 2\nreads = memory\n" },
+        .{ "index.html", null },
+    };
+    // changed while it was the app, and changed where it is kept
+    for ([_][]const u8{ "apps/notes", "state/notes/versions/2" }) |where| for (cases) |c| {
+        var f: Tree = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.a;
+        try t.expectEqual(1, try saveNotes(&f, "one"));
+        try t.expectEqual(2, try saveNotes(&f, "two"));
+        const as_app = std.mem.startsWith(u8, where, "apps");
+        if (!as_app) try t.expectEqual(3, try saveNotes(&f, "three"));
+        const p = try std.fs.path.join(a, &.{ where, c[0] });
+        if (c[1]) |text| try f.tmp.dir.writeFile(t.io, .{ .sub_path = p, .data = text }) else try f.tmp.dir.deleteFile(t.io, p);
+        const changed = try treeText(&f, where);
+        if (as_app) try t.expectEqual(3, try saveNotes(&f, "three"));
+        // nothing is written, and the changed folder stays as it is
+        const apps_were = try treeText(&f, "apps");
+        const state_was = try treeText(&f, "state");
+        try t.expectError(error.VersionChanged, revert(t.io, a, f.apps_dir, f.state_dir, "notes", 2, "00000000000000c1", "owner", 2));
+        try t.expectEqualStrings(apps_were, try treeText(&f, "apps"));
+        try t.expectEqualStrings(state_was, try treeText(&f, "state"));
+        try t.expectEqualStrings(changed, try treeText(&f, "state/notes/versions/2"));
+        // the version before it is as it was approved, and comes back
+        try dataPut(t.io, a, f.apps_dir, "notes", "k", "kept");
+        try t.expectEqual(4, try revert(t.io, a, f.apps_dir, f.state_dir, "notes", 1, "00000000000000c2", "owner", 2));
+        const now = (try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes")).?;
+        try t.expectEqualStrings("one", now.folder.file("index.html").?.content);
+        try t.expectEqualStrings("kept", (try dataGet(t.io, a, f.apps_dir, "notes", "k")).?);
+    };
+}
+
+test "a_changed_app_ini_takes_no_other_versions_place" {
+    var f: Tree = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    for ([_][]const u8{ "one", "two", "three", "four" }) |html| _ = try saveNotes(&f, html);
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\nversion = 3\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/index.html", .data = "changed" });
+    try t.expectEqual(5, try saveNotes(&f, "five"));
+    try t.expectEqualStrings("three", try f.read("state/notes/versions/3/index.html"));
+    try t.expectEqualStrings("changed", try f.read("state/notes/versions/4/index.html"));
+    try t.expectEqualSlices(u32, &.{ 1, 2, 3, 4 }, try versions(t.io, a, f.state_dir, "notes"));
+    try t.expectError(error.VersionChanged, revert(t.io, a, f.apps_dir, f.state_dir, "notes", 4, "00000000000000c1", "owner", 2));
+    try t.expectEqual(6, try revert(t.io, a, f.apps_dir, f.state_dir, "notes", 3, "00000000000000c2", "owner", 2));
+    try t.expectEqualStrings("three", try f.read("apps/notes/index.html"));
+}
+
+test "a_folder_nobody_approved_takes_no_kept_versions_place" {
+    var f: Tree = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    for ([_][]const u8{ "one", "two", "three" }) |html| _ = try saveNotes(&f, html);
+    // no `approved` to take its number from: its app.ini says 1, which is kept
+    try f.tmp.dir.deleteFile(t.io, "state/notes/approved");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = "[app]\nname = notes\nversion = 1\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/index.html", .data = "loose" });
+    _ = try saveNotes(&f, "new");
+    try t.expectEqualStrings("one", try f.read("state/notes/versions/1/index.html"));
+    try t.expectEqualStrings("two", try f.read("state/notes/versions/2/index.html"));
+    // it is kept, and doesn't come back by itself
+    try t.expectEqualSlices(u32, &.{ 0, 1, 2 }, try versions(t.io, a, f.state_dir, "notes"));
+    try t.expectEqualStrings("loose", try f.read("state/notes/versions/0/index.html"));
+    try t.expectError(error.VersionWithoutRecord, revert(t.io, a, f.apps_dir, f.state_dir, "notes", 0, "00000000000000c1", "owner", 2));
+}
+
+test "a_version_kept_without_a_record_comes_back_by_hand" {
+    var f: Tree = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    _ = try saveNotes(&f, "one");
+    _ = try saveNotes(&f, "two");
+    // as 0.5.1 kept it
+    f.tmp.dir.deleteFile(t.io, "state/notes/versions/1.approved") catch {};
+    const state_was = try treeText(&f, "state");
+    try t.expectError(error.VersionWithoutRecord, revert(t.io, a, f.apps_dir, f.state_dir, "notes", 1, "00000000000000c1", "owner", 2));
+    try t.expectEqualStrings(state_was, try treeText(&f, "state"));
+    try t.expectEqualStrings("two", try f.read("apps/notes/index.html"));
+    // the way out: its files copied into the app's folder, and approved
+    try dataPut(t.io, a, f.apps_dir, "notes", "k", "kept");
+    for ([_][]const u8{ "app.ini", "index.html" }) |name| {
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ "apps/notes", name }), .data = try f.read(try std.fs.path.join(a, &.{ "state/notes/versions/1", name })) });
+    }
+    try t.expectEqual(null, try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes"));
+    try t.expectEqual(3, try approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 3));
+    const now = (try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes")).?;
+    try t.expectEqual(3, now.approved.version);
+    try t.expectEqualStrings("one", now.folder.file("index.html").?.content);
+    try t.expectEqualStrings("kept", (try dataGet(t.io, a, f.apps_dir, "notes", "k")).?);
+}
+
+test "an_install_cut_at_any_step_lets_no_changed_version_through" {
+    const id = "00000000000000b9";
+    for ([_]bool{ false, true }) |changed| for (0..6) |cut| {
+        var f: Tree = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.a;
+        _ = try saveNotes(&f, "one");
+        _ = try saveNotes(&f, "two");
+        try dataPut(t.io, a, f.apps_dir, "notes", "k", "kept");
+        if (changed) try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/index.html", .data = "changed" });
+        var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
+        defer ws.close(t.io);
+        try writeApp(ws, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "three" }});
+        const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
+        // the steps of an install, one more each time
+        if (cut > 0) try f.tmp.dir.writeFile(t.io, .{ .sub_path = "state/notes/versions/2.approved", .data = try f.read("state/notes/approved") });
+        if (cut > 1) try f.tmp.dir.writeFile(t.io, .{ .sub_path = "state/notes/installing", .data = id ++ " 2" });
+        if (cut > 2) try f.tmp.dir.writeFile(t.io, .{ .sub_path = "state/notes/approved", .data = try std.fmt.allocPrint(a, "version 3\nsha256 {s}\nwhen 2\nby owner\n", .{&s.digest}) });
+        if (cut > 3) try f.tmp.dir.rename("apps/notes/data", f.tmp.dir, "state/pending/" ++ id ++ "/data", t.io);
+        if (cut > 4) try f.tmp.dir.rename("apps/notes", f.tmp.dir, "state/notes/versions/2", t.io);
+        // by the command, before the start that ends it
+        const early = revert(t.io, a, f.apps_dir, f.state_dir, "notes", 2, "00000000000000c1", "owner", 2);
+        if (cut == 5 and !changed) {
+            try t.expectEqual(4, try early);
+            try finishInstalls(t.io, a, f.apps_dir, f.state_dir);
+            try t.expectEqualStrings("two", (try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes")).?.folder.file("index.html").?.content);
+            try t.expectEqualStrings("three", try f.read("state/notes/versions/3/index.html"));
+            try t.expectEqualStrings("kept", (try dataGet(t.io, a, f.apps_dir, "notes", "k")).?);
+            continue;
+        }
+        try t.expectError(if (cut < 5) error.NoSuchVersion else error.VersionChanged, early);
+        try finishInstalls(t.io, a, f.apps_dir, f.state_dir);
+        try t.expectEqualStrings("kept", (try dataGet(t.io, a, f.apps_dir, "notes", "k")).?);
+        try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/notes/installing", .{}));
+        try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/pending", .{}));
+        const now = try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes");
+        if (cut < 3) {
+            // not approved yet: the version before stays whole
+            try t.expectEqualStrings(if (changed) "changed" else "two", try f.read("apps/notes/index.html"));
+            try t.expectEqual(changed, now == null);
+            continue;
+        }
+        try t.expectEqualStrings("three", now.?.folder.file("index.html").?.content);
+        try t.expectEqualStrings(if (changed) "changed" else "two", try f.read("state/notes/versions/2/index.html"));
+        const back = revert(t.io, a, f.apps_dir, f.state_dir, "notes", 2, "00000000000000c2", "owner", 3);
+        if (changed) try t.expectError(error.VersionChanged, back) else try t.expectEqual(4, try back);
+    };
+}
+
+test "an_install_cut_under_an_earlier_harness_ends_too" {
+    // its `installing` holds the id alone, and nothing was recorded
+    const id = "00000000000000b8";
+    for ([_][]const u8{ "2", "1" }) |says| {
+        var f: Tree = undefined;
+        try f.init();
+        defer f.deinit();
+        const a = f.a;
+        _ = try saveNotes(&f, "one");
+        _ = try saveNotes(&f, "two");
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = try std.fmt.allocPrint(a, "[app]\nname = notes\nversion = {s}\n", .{says}) });
+        var ws = try f.tmp.dir.openDir(t.io, "ws", .{});
+        defer ws.close(t.io);
+        try writeApp(ws, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "three" }});
+        const s = try stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = try f.draftDir("notes") }, id);
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "state/notes/installing", .data = id });
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = "state/notes/approved", .data = try std.fmt.allocPrint(a, "version 3\nsha256 {s}\nwhen 2\nby owner\n", .{&s.digest}) });
+        try finishInstalls(t.io, a, f.apps_dir, f.state_dir);
+        try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/notes/installing", .{}));
+        try t.expectEqualStrings("three", (try asApproved(t.io, a, f.apps_dir, f.state_dir, "notes")).?.folder.file("index.html").?.content);
+        // the folder is kept, in no other version's place
+        try t.expectEqualStrings("one", try f.read("state/notes/versions/1/index.html"));
+        try t.expectEqualStrings("two", try f.read("state/notes/versions/2/index.html"));
+        try t.expectError(error.VersionWithoutRecord, revert(t.io, a, f.apps_dir, f.state_dir, "notes", 2, "00000000000000c1", "owner", 3));
+        try t.expectEqual(4, try revert(t.io, a, f.apps_dir, f.state_dir, "notes", 1, "00000000000000c2", "owner", 3));
+    }
+}
+
+test "a_versions_record_goes_with_it" {
+    var f: Tree = undefined;
+    try f.init();
+    defer f.deinit();
+    for (1..14) |i| _ = try saveNotes(&f, try std.fmt.allocPrint(f.a, "v{d}", .{i}));
+    var d = try f.tmp.dir.openDir(t.io, "state/notes/versions", .{ .iterate = true });
+    var folders: usize = 0;
+    var records: usize = 0;
+    {
+        defer d.close(t.io);
+        var it = d.iterate();
+        while (try it.next(t.io)) |e| {
+            if (e.kind == .directory) folders += 1 else records += 1;
+            const n = try std.fmt.parseInt(u32, if (e.kind == .directory) e.name else e.name[0 .. e.name.len - ".approved".len], 10);
+            try t.expect(n >= 3 and n <= 12);
+        }
+    }
+    try t.expectEqual(kept_versions, folders);
+    try t.expectEqual(kept_versions, records);
+    try t.expect(try remove(t.io, f.a, f.apps_dir, f.state_dir, "notes"));
+    try t.expectError(error.FileNotFound, f.tmp.dir.statFile(t.io, "state/notes", .{}));
 }
 
 test "an_apps_data_is_its_own_keys" {

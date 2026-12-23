@@ -40,6 +40,10 @@ under `harness-vVERSION`.
   stood, and the page of apps marks the app "changed".
 - `/app fork` copies an app only as it was approved. Until now it copied one
   whose files were changed outside harness too, and the copy was served.
+- `/app revert` brings an earlier version back only as it was approved.
+  Until now one whose files were changed outside harness came back too, and
+  was served. Versions kept by 0.5.1 and earlier have no record of what was
+  approved: the answer says how to use one. `/app versions` marks both.
 - The Inbox shows an answered item where it went when no other was in view,
   and leaves no empty room over a row nobody was looking at. "Show less"
   there and in the Log stays under the pointer.

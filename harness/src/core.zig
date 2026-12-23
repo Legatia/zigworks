@@ -20879,7 +20879,17 @@ pub const Core = struct {
                 try out.appendSlice(a, " No earlier version is kept.");
             } else {
                 try out.appendSlice(a, " Earlier versions kept:");
-                for (vs) |v| try out.print(a, " {d}", .{v});
+                for (vs, 0..) |v, i| {
+                    // each one's files are read: one at a time
+                    var one: std.heap.ArenaAllocator = .init(c.gpa);
+                    defer one.deinit();
+                    const stands = try apps_mod.keptVersion(c.io, one.allocator(), state_dir, name, v);
+                    try out.print(a, "{s} {d}{s}", .{ if (i > 0) "," else "", v, switch (stands) {
+                        .changed => " (changed outside harness)",
+                        .no_record => " (no record of its approval)",
+                        .approved, .none => "",
+                    } });
+                }
                 try out.print(a, ". /app revert {s} N makes one of them the new version.", .{name});
             }
             return out.items;
@@ -20888,6 +20898,8 @@ pub const Core = struct {
             const n = std.fmt.parseInt(u32, third.?, 10) catch return use;
             const version = apps_mod.revert(c.io, a, apps_dir, state_dir, name, n, &c.newToken(), "owner", c.now()) catch |e| return switch (e) {
                 error.NoSuchVersion => std.fmt.allocPrint(a, "No version {d} of {s} is kept: /app versions {s} lists them.", .{ n, name, name }),
+                error.VersionChanged => std.fmt.allocPrint(a, "Version {d}'s files changed outside harness after it was approved, so it can't be brought back.", .{n}),
+                error.VersionWithoutRecord => std.fmt.allocPrint(a, "Version {d} was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/{s}/versions/{d} into apps/{s} and run /app approve {s}.", .{ n, name, n, name, name }),
                 else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{appWhy(e)}),
             };
             try c.log.write(.app, false, .{ .event = "reverted", .name = name, .version = version, .to = n, .by = "owner" });
@@ -39324,6 +39336,33 @@ test "an_app_is_forked_only_as_it_was_approved" {
         try t.expectEqualStrings(want[1], try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "apps", want[0], "app.js" }), a, .unlimited));
         try expectHas(try f.core.command(a, "/apps"), try std.fmt.allocPrint(a, "{s}: v1", .{want[0]}));
     }
+}
+
+test "app_versions_says_which_dont_come_back_and_revert_says_why" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "one", "two", "three", "four" }) |html| try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", html }});
+    try t.expectEqualStrings("notes is at v4. Earlier versions kept: 1, 2, 3. /app revert notes N makes one of them the new version.", try f.core.command(a, "/app versions notes"));
+    const kept = try std.fs.path.join(a, &.{ f.core.paths.state, "apps", "notes", "versions" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ kept, "1", "index.html" }), .data = "changed" });
+    // 0.5.1 kept no record
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ kept, "2.approved" }));
+    try t.expectEqualStrings("notes is at v4. Earlier versions kept: 1 (changed outside harness), 2 (no record of its approval), 3. /app revert notes N makes one of them the new version.", try f.core.command(a, "/app versions notes"));
+    try t.expectEqualStrings("Version 1's files changed outside harness after it was approved, so it can't be brought back.", try f.core.command(a, "/app revert notes 1"));
+    try t.expectEqualStrings("Version 2 was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/notes/versions/2 into apps/notes and run /app approve notes.", try f.core.command(a, "/app revert notes 2"));
+    try t.expectEqual(0, countOf(try logText(&f), "\"event\":\"reverted\""));
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes" });
+    try t.expectEqualStrings("four", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ dir, "index.html" }), a, .unlimited));
+    // the way out it names, word for word
+    for ([_][]const u8{ "app.ini", "index.html" }) |name| {
+        const text = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "state/apps/notes/versions/2", name }), a, .unlimited);
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.home, "apps/notes", name }), .data = text });
+    }
+    try expectHas(try f.core.command(a, "/app approve notes"), "Approved notes as v5");
+    try expectHas(try f.core.command(a, "/apps"), "notes: v5");
+    try expectHas(try f.core.command(a, "/app revert notes 3"), "notes is v6 now, with the files of v3");
 }
 
 test "an_item_with_an_app_carries_its_link" {

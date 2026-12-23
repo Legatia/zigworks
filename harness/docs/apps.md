@@ -143,11 +143,16 @@ it is sent, so no link reaches the log or the model.
 **Versions and forks.** Every save is a new version, and the last ten
 earlier ones are kept: `harness app versions NAME`, `harness app revert
 NAME N` (version N's files become a new version; the app's data stays).
-`harness app fork NAME NEW` copies an app, a built-in one too, under a
-new name for you or the agent to change. Of an app of yours it copies
-only what was approved: one whose files changed outside harness has to
-be approved first. Inbox, log and files are built in and change with
-harness.
+With each one harness keeps a record of what was approved, and brings
+back only what matches it: files changed outside harness stay in
+`state/apps/NAME/versions/N` and `versions` says so. A version kept by
+0.5.1 or earlier has no record: copy its files into `apps/NAME` and
+approve the app to use it (a file only the newer version had stays there
+until you delete it). `harness app fork NAME NEW` copies an app, a
+built-in one too, under a new name for you or the agent to change. Of an
+app of yours it copies only what was approved: one whose files changed
+outside harness has to be approved first. Inbox, log and files are built
+in and change with harness.
 
 An app is served only as approved. A file changed afterwards by a
 command or by hand stops it being served ("changed outside harness" in
