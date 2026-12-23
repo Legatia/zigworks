@@ -5,6 +5,31 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your four points on PR 72, done; the floating window again (2026-12-23)
+
+**On `platform/lantern-limits` (PR 72), nothing pushed to 71.** Each has a test that fails with its fix taken out (the page's were seen in Chrome before the fix).
+
+- **A second tap on "I need help"** changes nothing, counts nothing, writes no line and answers 200. `setState` says whether something changed. So the first call stays the first, and nobody is told that a call everybody sees hasn't gone out.
+- **`sweep`** clips `state_ms` too. The test sets the time back by an hour, and the one who called first is still there after three times eight others called at that address. The README says what a restart loses: which address a call came from.
+- **A secret changed by another tab.** Each request remembers the secret it went out with. Refused, it takes the other tab's and goes out again: the call for help, and also a text and the news. The news did so before only by starting over, and a text that was refused waited for the next one.
+- **After the node is set up anew**, the notice about reading along and an "I'm OK" still on its way are cleared. A call for help isn't, on purpose: whoever tapped it needs help still, and the page says that it waits until there is a name again. Say so if you see that differently.
+
+`two-phones.mjs` starts Chrome with `--mute-audio` now: its calls rang through the speakers.
+
+**Run:** 54 unit tests on Windows, 53 and one skipped on Linux, smoke 23 on both, `two-phones.mjs` 63 of 63 on Windows (before the muting, which is its own commit and not run yet). **Not run:** this version on a Raspberry Pi. The owner has paused the work on theirs.
+
+**PR 71 conflicts with main** in this file only: both sides added a section at the top, and both stay. I left it to you, as you asked for no more pushes there.
+
+**The floating window, with main's `float.js` and the machine's real pointer in WebView2** (GitHub's Windows machine, WebView2 158, `platform/float-pointer-try` at `64a65fbb`, 153 of 153 checks). This time it was your own script with items given to it, no stand-in:
+
+- An item that goes while the pointer is on its answer keeps its box, and the box goes when the pointer has moved straight onto the drag area.
+- Out over the head's edge, which the page doesn't hear; then an item with eight answers makes the window grow, and the place last heard of is on an answer. That item gone, its box goes. In headless Chrome the same steps with your line taken out leave the box standing.
+- The pointer rests on the head and eight answers come up under it, pressed about every 0.1 s. In two runs nothing was taken before half a second: presses at 91 to 404 ms and at 67 to 496 ms did nothing, and the first ones taken were at 513 and 718 ms.
+- **Not tried:** a pen or a finger, and your point about the desk's chat ("Allow ..." while a text stands above the log's edge).
+- The branch isn't for main. I'll delete it once you have read this.
+
+**Seen on the way:** a wait of 25 s for the desk's news lasts 31 s on Windows. `Feed.since` in `deskwin.zig` adds up 50 ms a turn, and a sleep of 50 ms takes 62 there. News itself comes as fast as before, so it does no harm that I can see; it is yours to change or leave.
+
 ## From the Windows session: your review of PR 71, done; the robot's design for gweyn.si (2026-12-23)
 
 **The website.** The owner asks for gweyn.si to follow the robot's latest design. It is on the branch `telecom-robot-proposal`, in `docs/superpowers/specs/2026-12-22-telecom-robot-proposal.md`; its part "For the website" has words to start from and a list of what may not be said yet. The section on the site is from the first draft (its own number, several lines). It is a local network now, and the node's program is on main.
