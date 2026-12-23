@@ -28,6 +28,9 @@ const Line = struct {
     p: ?struct { id: u32, name: []const u8, h: []const u8 } = null,
     /// Someone forgotten to make room.
     g: ?u32 = null,
+    /// When all were asked whether they are OK: what was tapped before
+    /// doesn't answer that, after a restart either.
+    a: ?i64 = null,
     /// A call for help, or its end.
     s: ?struct { id: u32, help: bool, at: i64 } = null,
     m: ?struct { from: u32, to: u32, at: i64, text: []const u8 } = null,
@@ -94,6 +97,7 @@ pub const Store = struct {
                 try n.restorePerson(p.id, p.name, h);
             }
             if (v.g) |id| n.restoreGone(id);
+            if (v.a) |at| n.asked_ms = at;
             if (v.s) |x| n.restoreHelp(x.id, x.help, x.at);
             if (v.m) |m| try n.restoreMessage(m.from, m.to, m.at, m.text);
         }
@@ -127,6 +131,7 @@ pub const Store = struct {
             n.mutex.lockUncancelable(s.io);
             defer n.mutex.unlock(s.io);
             try out.print(a, "{{\"n\":{{\"id\":\"{x:0>16}\",\"next\":{d}}}}}\n", .{ n.lasting, n.next_id });
+            if (n.asked_ms != 0) try askedLine(&out, a, n.asked_ms);
             for (n.people.items) |p| {
                 try personLine(&out, a, p.id, p.name, p.token);
                 if (p.state == .help) try helpLine(&out, a, p.id, true, p.state_ms);
@@ -204,6 +209,12 @@ pub const Store = struct {
         try s.add(out.items);
     }
 
+    pub fn asked(s: *Store, a: Allocator, at_ms: i64) !void {
+        var out: std.ArrayList(u8) = .empty;
+        try askedLine(&out, a, at_ms);
+        try s.add(out.items);
+    }
+
     pub fn message(s: *Store, a: Allocator, m: node_mod.Message) !void {
         var out: std.ArrayList(u8) = .empty;
         try messageLine(&out, a, m);
@@ -233,6 +244,10 @@ fn personLine(out: *std.ArrayList(u8), a: Allocator, id: u32, name: []const u8, 
 
 fn helpLine(out: *std.ArrayList(u8), a: Allocator, id: u32, needed: bool, at_ms: i64) !void {
     try out.print(a, "{{\"s\":{{\"id\":{d},\"help\":{},\"at\":{d}}}}}\n", .{ id, needed, at_ms });
+}
+
+fn askedLine(out: *std.ArrayList(u8), a: Allocator, at_ms: i64) !void {
+    try out.print(a, "{{\"a\":{d}}}\n", .{at_ms});
 }
 
 fn messageLine(out: *std.ArrayList(u8), a: Allocator, m: node_mod.Message) !void {
@@ -324,6 +339,27 @@ test "people and texts are there after a restart, and a half line is left out" {
     }
     const text = try f.s.dir.readFileAlloc(t.io, "kept.jsonl", a, .limited(4096));
     try t.expect(std.mem.indexOf(u8, text, "secret") == null and std.mem.indexOf(u8, text, "newer") == null and std.mem.indexOf(u8, text, "\"te\n") == null);
+}
+
+test "an I'm OK from before the last question counts no more after a restart, and nobody is asked again" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const z = try f.join("Zoe", "secret", 1, 5);
+    try t.expect(try f.n.askAll(z, 1000));
+    try f.s.asked(a, 1000);
+    // (once more, for the file is written anew at each start)
+    for (0..2) |_| {
+        f.stop();
+        try f.start();
+        try t.expect(std.mem.indexOf(u8, (try f.n.news(a, z, 0, 1100)).?, "\"asked\":{\"at\":0,\"by\":0}") != null);
+        try t.expectError(error.Old, f.n.setState(z, .ok, 1100, 200));
+    }
+    _ = try f.n.setState(z, .ok, 1101, 50);
+    try t.expectEqual(.ok, f.n.people.items[0].state);
+    // a question right after the start is a new one
+    try t.expect(try f.n.askAll(z, 1102));
 }
 
 test "a number is given out once, whoever was forgotten and however often it starts" {

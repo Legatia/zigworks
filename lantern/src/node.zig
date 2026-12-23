@@ -60,9 +60,11 @@ pub const Person = struct {
     calls: bool = false,
     /// When all that was posted under this name is paid for.
     posts_until_ms: i64 = 0,
-    /// The number the phone gave its last text: the same one again is that
-    /// text sent once more, because the answer got lost.
-    last_nonce: u64 = 0,
+    /// The numbers the phone gave its last texts: one of them again is that
+    /// text sent once more, because the answer got lost, or by another tab
+    /// that holds the same ones.
+    nonces: [16]u64 = @splat(0),
+    next_nonce: u4 = 0,
     /// The state couldn't be written down: the next tap tries that again.
     unkept: bool = false,
     /// The last change of this row that the others are to see.
@@ -80,7 +82,7 @@ pub const Message = struct { seq: u64, from: u32, to: u32, at_ms: i64, text: []c
 /// find each other. The node hands it on and reads none of it.
 const Signal = struct { seq: u64, from: u32, to: u32, at_ms: i64, data: []const u8, address: ?From };
 
-pub const Error = error{ Again, BadName, BadText, Full, TooLong, Empty, NoOne, TooFast, OutOfMemory };
+pub const Error = error{ Again, Old, BadName, BadText, Full, TooLong, Empty, NoOne, TooFast, OutOfMemory };
 
 /// A person's number and a copy of their name.
 pub const Joined = struct {
@@ -112,7 +114,8 @@ pub const Node = struct {
     seq: u64 = 0,
     /// `seq`, for those who wait without the lock.
     newest: std.atomic.Value(u64) = .init(0),
-    /// "Are you OK?" to all: when it was asked, and by whom (0: never).
+    /// "Are you OK?" to all: when it was asked, and by whom (0: nobody has
+    /// since the start; the time alone outlives a restart).
     asked_ms: i64 = 0,
     asked_by: u32 = 0,
     asked_seq: u64 = 0,
@@ -301,7 +304,7 @@ pub const Node = struct {
         defer n.mutex.unlock(n.io);
         const p = n.byId(from) orelse return error.NoOne;
         if (to != everyone and (to == from or n.byId(to) == null)) return error.NoOne;
-        if (nonce != 0 and nonce == p.last_nonce) return error.Again;
+        if (nonce != 0 and std.mem.indexOfScalar(u64, &p.nonces, nonce) != null) return error.Again;
         try n.mayPost(p, now);
         const kept = try n.gpa.dupe(u8, text);
         errdefer n.gpa.free(kept);
@@ -309,7 +312,8 @@ pub const Node = struct {
         if (n.messages.items.len >= max_messages) n.gpa.free(n.messages.orderedRemove(0).text);
         const m: Message = .{ .seq = n.bump(), .from = from, .to = to, .at_ms = now, .text = kept };
         n.messages.appendAssumeCapacity(m);
-        p.last_nonce = nonce;
+        p.nonces[p.next_nonce] = nonce;
+        p.next_nonce +%= 1;
         return m;
     }
 
@@ -320,7 +324,7 @@ pub const Node = struct {
     /// store; null: it has that already.
     /// `ago`: how long the tap waited on the phone. A call for help always
     /// counts; an "I'm OK" from before it doesn't take it back, and one from
-    /// before the last question to all doesn't answer that.
+    /// before the last question to all doesn't answer that (`error.Old`).
     pub fn setState(n: *Node, id: u32, state: State, now: i64, ago: i64) Error!?i64 {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
@@ -330,7 +334,7 @@ pub const Node = struct {
             p.tapped_ms = if (p.state == .help) @max(p.tapped_ms, tapped) else tapped
         else if (p.state == .help and tapped < @min(p.tapped_ms, now)) return null;
         const answers = state != .ok or tapped >= n.asked_ms or n.asked_ms > now;
-        if (!answers and p.state != .help) return null;
+        if (!answers and p.state != .help) return if (p.state == .ok) null else error.Old;
         // (refused, a call for help that isn't written yet still has to be)
         if (state != .help) try n.mayPost(p, now);
         defer p.unkept = false;
@@ -348,13 +352,14 @@ pub const Node = struct {
     }
 
     /// "Are you OK?" to all: every earlier answer is taken back, but for a
-    /// call for help, which stands until its own person changes it.
-    pub fn askAll(n: *Node, by: u32, now: i64) Error!void {
+    /// call for help, which stands until its own person changes it. True for
+    /// the store: it is a new question.
+    pub fn askAll(n: *Node, by: u32, now: i64) Error!bool {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         const asker = n.byId(by) orelse return error.NoOne;
         try n.mayPost(asker, now);
-        if (n.asked_by != 0 and now >= n.asked_ms and now - n.asked_ms < ask_again_ms) return;
+        if (n.asked_by != 0 and now >= n.asked_ms and now - n.asked_ms < ask_again_ms) return false;
         n.asked_ms = now;
         n.asked_by = by;
         const s = n.bump();
@@ -365,6 +370,7 @@ pub const Node = struct {
             p.state_ms = 0;
             p.seq = s;
         }
+        return true;
     }
 
     /// A step of a call's set-up, handed on.
@@ -462,7 +468,7 @@ pub const Node = struct {
         if (after != 0 and n.asked_seq <= after and r.size == 0 and rows == 0) return null;
         var out: std.ArrayList(u8) = .empty;
         try out.ensureTotalCapacity(a, r.size + rows * 256 + 512);
-        try out.print(a, "{{\"epoch\":{d},\"seq\":{d},\"now\":{d},\"me\":{d},\"asked\":{{\"at\":{d},\"by\":{d}}},\"people\":[", .{ n.epoch, r.upto, now, id, n.asked_ms, n.asked_by });
+        try out.print(a, "{{\"epoch\":{d},\"seq\":{d},\"now\":{d},\"me\":{d},\"asked\":{{\"at\":{d},\"by\":{d}}},\"people\":[", .{ n.epoch, r.upto, now, id, if (n.asked_by == 0) 0 else n.asked_ms, n.asked_by });
         var first = true;
         for (n.people.items) |p| {
             if (p.seq <= after) continue;
@@ -761,6 +767,11 @@ test "a text to all is seen by all, one to a person by the two of them only" {
     _ = try f.n.say(a, everyone, "once", 77, 6);
     try t.expectError(error.Again, f.n.say(a, everyone, "once", 77, 7));
     _ = try f.n.say(a, everyone, "twice", 78, 8);
+    // and by two tabs that hold the same ones, one after the other
+    for (100..105) |i| _ = try f.n.say(b, everyone, "waited", i, 9);
+    for (100..105) |i| try t.expectError(error.Again, f.n.say(b, everyone, "waited", i, 10));
+    for (200..216) |i| _ = try f.n.say(b, everyone, "waited", i, 100_000 * @as(i64, @intCast(i)));
+    _ = try f.n.say(b, everyone, "waited", 104, 30_000_000);
 }
 
 test "only what is new comes, and nothing is null" {
@@ -787,20 +798,20 @@ test "are you ok: answers are taken back, a call for help stays" {
     const b = (try f.n.join("Marek", "b", nowhere, 1)).id;
     _ = try f.n.setState(a, .ok, 10, 0);
     _ = try f.n.setState(b, .help, 11, 0);
-    try f.n.askAll(a, 12);
+    try t.expect(try f.n.askAll(a, 12));
     const got = try f.news(a, 0, 13);
     try t.expect(has(got, "\"name\":\"Anna\",\"here\":true,\"calls\":false,\"state\":\"none\""));
     try t.expect(has(got, "\"name\":\"Marek\",\"here\":true,\"calls\":false,\"state\":\"help\""));
     try t.expect(has(got, "\"asked\":{\"at\":12,\"by\":1}"));
     // asked again at once, the answers that came meanwhile stand
     _ = try f.n.setState(a, .ok, 14, 0);
-    try f.n.askAll(b, 15);
+    try t.expect(!try f.n.askAll(b, 15));
     try t.expect(has(try f.news(a, 0, 16), "\"name\":\"Anna\",\"here\":true,\"calls\":false,\"state\":\"ok\""));
     try t.expect(has(try f.news(a, 0, 16), "\"asked\":{\"at\":12,\"by\":1}"));
     // the question alone wakes those who wait
     _ = try f.n.setState(a, .none, 17, 0);
     const at = f.n.seq;
-    try f.n.askAll(a, 12 + ask_again_ms);
+    _ = try f.n.askAll(a, 12 + ask_again_ms);
     try t.expect(has(try f.news(b, at, 13 + ask_again_ms), "\"at\":60012"));
 }
 
@@ -1050,16 +1061,16 @@ test "an I'm OK from before the question to all doesn't answer it" {
     const b = (try f.n.join("Marek", "b", nowhere, 1)).id;
     const p = f.n.byId(a).?;
     _ = try f.n.setState(a, .help, 100, 0);
-    try f.n.askAll(b, 200);
+    _ = try f.n.askAll(b, 200);
     // it takes the call back all the same
     _ = try f.n.setState(a, .ok, 210, 50);
     try t.expectEqual(State.none, p.state);
-    try t.expectEqual(null, try f.n.setState(a, .ok, 211, 50));
+    try t.expectError(error.Old, f.n.setState(a, .ok, 211, 50));
     try t.expectEqual(State.none, p.state);
     _ = try f.n.setState(a, .ok, 212, 5);
     try t.expectEqual(State.ok, p.state);
     // nor does an old one undo a new answer
-    _ = try f.n.setState(a, .ok, 213, 50);
+    try t.expectEqual(null, try f.n.setState(a, .ok, 213, 50));
     try t.expectEqual(State.ok, p.state);
     // the clock set back: a question from what is later now shuts nobody up
     _ = try f.n.setState(a, .none, 214, 0);

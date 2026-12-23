@@ -333,9 +333,11 @@ const Call = struct {
                 if (given) |at| if (s.store) |st| st.help(c.a, id, v.state == .help, at) catch s.node.notKept(id);
             } else |e| refused = e;
         } else if (eql(what, "ask")) {
-            s.node.askAll(id, now) catch |e| {
-                refused = e;
-            };
+            if (s.store) |st| st.hold();
+            defer if (s.store) |st| st.release();
+            if (s.node.askAll(id, now)) |new| {
+                if (new) if (s.store) |st| st.asked(c.a, now) catch {};
+            } else |e| refused = e;
         } else if (eql(what, "signal")) {
             s.node.signal(id, v.to, v.data, now) catch |e| {
                 refused = e;
@@ -363,6 +365,7 @@ const Call = struct {
             error.BadName => c.fail(.bad_request, "name"),
             error.BadText => c.fail(.bad_request, "text"),
             error.TooLong => c.fail(.bad_request, "long"),
+            error.Old => c.fail(.conflict, "old"),
             error.Empty, error.Again => c.fail(.bad_request, "empty"),
         };
     }

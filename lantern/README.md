@@ -34,7 +34,9 @@ One binary of about half a megabyte, Zig's standard library only.
   name is given within ten minutes, and the page says until when ("ann" counts
   as "Ann", and so does the "Ann 2" that the node makes of a second one). It
   never goes out under another name: then the page asks for a new tap. A link
-  that makes the phone somebody else says first whose call for help waits.
+  that makes the phone somebody else says first whose call for help waits; a
+  "Yes" ends that call, in every tab. An "I'm OK" that was tapped before the
+  last question to everyone doesn't count as an answer to it.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
@@ -150,7 +152,7 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 122 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 134 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-23.
