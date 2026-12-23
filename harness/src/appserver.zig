@@ -1870,6 +1870,8 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
     // an error of harness's own is asked again, as no answer is; the first opening names the folder
     try expectHas(files_js, "e.gone = r.status >= 500;");
+    // an empty line is there in a copy too
+    try expectHas(files_js, "if (!line) words.append(el(\"br\"));");
     try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
     // while nothing has been read yet the Inbox says what went wrong itself
     try expectHas(inbox_js, "if (e.gone && shown !== null) {");

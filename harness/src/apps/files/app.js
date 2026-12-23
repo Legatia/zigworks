@@ -242,7 +242,10 @@
       var lines = body.replace(/\r?\n$/, "").split(/\r?\n/);
       lines.forEach(function (line, i) {
         var row = el("div", "line");
-        row.append(el("span", "no", String(i + 1)), put(el("span"), line));
+        // (an empty one holds a line break, or a copy would leave the line out)
+        var words = put(el("span"), line);
+        if (!line) words.append(el("br"));
+        row.append(el("span", "no", String(i + 1)), words);
         text.append(row);
       });
       text.hidden = false;
