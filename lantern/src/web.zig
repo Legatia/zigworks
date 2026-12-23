@@ -133,6 +133,7 @@ pub const Server = struct {
         w.sk.stop = &s.stopping;
         var in = &w.sk.reader;
         var out = &w.sk.writer;
+        defer if (secure) w.tc.forget();
         if (secure) {
             // (a phone that doesn't know the certificate goes away here)
             w.tc.accept(s.io, in, out, &s.identity, &w.plain_in, &w.plain_out) catch return;
@@ -140,11 +141,11 @@ pub const Server = struct {
             out = &w.tc.writer;
             w.sk.idle_ms = idle_ms;
         }
-        s.serve(in, out, from, secure, h);
+        s.serve(in, out, from, if (secure) w.tc.group else null, h);
     }
 
     /// Answers one connection's requests. Anything at all may come in.
-    fn serve(s: *Server, in: *Io.Reader, out: *Io.Writer, from: node_mod.From, secure: bool, handle: ?sock.Handle) void {
+    fn serve(s: *Server, in: *Io.Reader, out: *Io.Writer, from: node_mod.From, secure: ?tls.Group, handle: ?sock.Handle) void {
         var http: httpguard.Server = .init(in, out);
         while (!s.stopping.load(.acquire)) {
             var req = http.receiveHead() catch return;
@@ -152,6 +153,8 @@ pub const Server = struct {
             defer arena.deinit();
             var c: Call = .{ .s = s, .a = arena.allocator(), .req = &req, .from = from, .secure = secure, .handle = handle };
             c.answer() catch return;
+            // (it asked for that, or its body wasn't read to the end)
+            if (!req.head.keep_alive) return;
         }
     }
 };
@@ -161,7 +164,8 @@ const Call = struct {
     a: Allocator,
     req: *httpguard.Request,
     from: node_mod.From,
-    secure: bool,
+    /// What an https connection got its keys from; null: plain http.
+    secure: ?tls.Group,
     handle: ?sock.Handle,
     /// The request's body was read, or tried to be.
     read: bool = false,
@@ -202,7 +206,7 @@ const Call = struct {
             var o: std.ArrayList(u8) = .empty;
             try o.print(c.a, "{{\"node\":\"{x:0>16}\",\"title\":", .{s.node.lasting});
             try node_mod.jsonString(&o, c.a, s.site.title);
-            try o.print(c.a, ",\"secure\":{},\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"wifi\":", .{ c.secure, try s.address(c.a, false), try s.address(c.a, true), s.node.count() });
+            try o.print(c.a, ",\"secure\":{},\"keys\":\"{s}\",\"http\":\"{s}\",\"https\":\"{s}\",\"here\":{d},\"wifi\":", .{ c.secure != null, if (c.secure) |g| @tagName(g) else "", try s.address(c.a, false), try s.address(c.a, true), s.node.count() });
             try node_mod.jsonString(&o, c.a, s.site.wifi);
             // the password only to who is on the Wi-Fi already, for the sign
             try o.appendSlice(c.a, ",\"password\":");
@@ -226,7 +230,11 @@ const Call = struct {
                 const at = Io.Clock.real.now(s.io).toMilliseconds();
                 if (newest != looked) {
                     looked = newest;
-                    if (try s.node.news(c.a, id, after, at)) |body| return c.json(.ok, body);
+                    if (try s.node.news(c.a, id, after, at)) |body| {
+                        // (the secret may have been changed while this waited)
+                        if (s.node.nameOf(token) == null) return c.fail(.unauthorized, "who");
+                        return c.json(.ok, body);
+                    }
                 }
                 // (a clock set right meanwhile ends the wait, no harm done)
                 if (at >= end or at < now or s.stopping.load(.acquire)) return c.send(.no_content, "application/json", "");
@@ -242,7 +250,7 @@ const Call = struct {
             error.StreamTooLong => return c.fail(.payload_too_large, "long"),
             else => return e,
         };
-        const In = struct { name: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, data: []const u8 = "" };
+        const In = struct { name: []const u8 = "", token: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, data: []const u8 = "" };
         const v = std.json.parseFromSliceLeaky(In, c.a, body, .{ .ignore_unknown_fields = true }) catch return c.fail(.bad_request, "json");
 
         if (eql(what, "join")) {
@@ -257,6 +265,32 @@ const Call = struct {
                 break :p p;
             } catch |e| return c.refuse(e);
             return c.json(.ok, try c.person(&p, secret));
+        }
+        // a phone that goes on from the plain page brings a secret that went
+        // over the air: it makes another one, which never does
+        if (eql(what, "renew")) {
+            if (c.secure == null) return c.fail(.forbidden, "plain");
+            if (!isSecret(v.token)) return c.fail(.bad_request, "token");
+            const made: (node_mod.Error || error{NotKept})!node_mod.Joined = made: {
+                if (s.store) |st| st.hold();
+                defer if (s.store) |st| st.release();
+                // asked once more, because the answer got lost: it is done
+                if (s.node.nameOf(v.token)) |p| break :made p;
+                const p = s.node.renew(token, v.token, now) catch |e| break :made e;
+                if (s.store) |st| st.renewed(c.a, &p, v.token) catch {
+                    s.node.putBack(p.id, token);
+                    break :made error.NotKept;
+                };
+                break :made p;
+            };
+            // (answered with the store let go: one who never reads the answer
+            // would hold up everybody's joins and calls for help)
+            const p = made catch |e| return switch (e) {
+                error.NoOne => c.fail(.unauthorized, "who"),
+                error.NotKept => c.fail(.service_unavailable, "kept"),
+                else => |other| c.refuse(other),
+            };
+            return c.json(.ok, try c.person(&p, ""));
         }
         const id = s.node.who(token, c.from, now, null) orelse return c.fail(.unauthorized, "who");
         var refused: ?node_mod.Error = null;
@@ -343,6 +377,16 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
+/// 16 bytes in hex, as `join` gives them.
+fn isSecret(token: []const u8) bool {
+    if (token.len != 32) return false;
+    for (token) |ch| switch (ch) {
+        '0'...'9', 'a'...'f' => {},
+        else => return false,
+    };
+    return true;
+}
+
 /// A query's value, taken as it is (numbers only are ever asked for).
 fn param(query: []const u8, name: []const u8) []const u8 {
     var it = std.mem.tokenizeScalar(u8, query, '&');
@@ -380,11 +424,15 @@ const Fix = struct {
     /// What the node answers to these bytes on one connection.
     fn ask(f: *Fix, bytes: []const u8, out: *Io.Writer) void {
         var in: Io.Reader = .fixed(bytes);
-        f.s.serve(&in, out, @splat(1), false, null);
+        f.s.serve(&in, out, @splat(1), null, null);
     }
     fn answer(f: *Fix, bytes: []const u8, buf: []u8) []const u8 {
+        return f.answerOn(null, bytes, buf);
+    }
+    fn answerOn(f: *Fix, secure: ?tls.Group, bytes: []const u8, buf: []u8) []const u8 {
+        var in: Io.Reader = .fixed(bytes);
         var w: Io.Writer = .fixed(buf);
-        f.ask(bytes, &w);
+        f.s.serve(&in, &w, @splat(1), secure, null);
         return w.buffered();
     }
 };
@@ -476,6 +524,221 @@ test "a request to another host is led to the page, whatever it carries" {
     }) |b| {
         const got = f.answer(b, &buf);
         try t.expect(std.mem.startsWith(u8, got, "HTTP/1.1 302 ") and std.mem.indexOf(u8, got, "location: http://10.77.0.1/\r\n") != null);
+    }
+}
+
+test "a secret from the plain page is changed on https, and only there" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const Asked = struct {
+        fn renew(fix: *Fix, secure: ?tls.Group, old: []const u8, new: []const u8, buf: []u8) ![]const u8 {
+            var bytes: [512]u8 = undefined;
+            var body: [128]u8 = undefined;
+            return fix.answerOn(secure, post(&bytes, "renew", old, try std.fmt.bufPrint(&body, "{{\"token\":\"{s}\"}}", .{new})), buf);
+        }
+    };
+    var buf: [4096]u8 = undefined;
+    const new = "ffffffffffffffffffffffffffffffff";
+    const status = struct {
+        fn of(got: []const u8) []const u8 {
+            return got[0..@min(got.len, 12)];
+        }
+    }.of;
+    try t.expectEqualStrings("HTTP/1.1 403", status(try Asked.renew(&f, null, &f.token, new, &buf)));
+    for ([_][]const u8{ "", "f", new ++ "f", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "fffffffffffffffg" ++ "fffffffffffffff" }) |bad|
+        try t.expectEqualStrings("HTTP/1.1 400", status(try Asked.renew(&f, .X25519, &f.token, bad, &buf)));
+    try t.expect(f.n.nameOf(&f.token) != null);
+    // (and once more, as after an answer that got lost)
+    for (0..2) |_| {
+        const got = try Asked.renew(&f, .X25519MLKEM768, &f.token, new, &buf);
+        try t.expectEqualStrings("HTTP/1.1 200", status(got));
+        try t.expect(std.mem.indexOf(u8, got, "\"name\":\"Anna\"") != null);
+    }
+    try t.expect(f.n.nameOf(&f.token) == null and f.n.nameOf(new) != null);
+    try t.expectEqualStrings("HTTP/1.1 401", status(try Asked.renew(&f, .X25519, &f.token, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", &buf)));
+}
+
+/// A phone that takes its answer slowly: whoever is held up meanwhile is
+/// counted.
+const Slow = struct {
+    st: *Store,
+    w: Io.Writer,
+    buf: [32]u8 = undefined,
+    waits: usize = 0,
+    got: usize = 0,
+
+    fn drain(io_w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+        const s: *Slow = @alignCast(@fieldParentPtr("w", io_w));
+        for ([_]*Io.Mutex{ &s.st.mutex, &s.st.node.mutex }) |m| {
+            if (m.tryLock()) m.unlock(t.io) else s.waits += 1;
+        }
+        s.got += io_w.end;
+        io_w.end = 0;
+        const n = Io.Writer.countSplat(data, splat);
+        s.got += n;
+        return n;
+    }
+};
+
+const Kept = struct {
+    f: Fix,
+    tmp: t.TmpDir,
+    st: Store,
+
+    fn init(k: *Kept) !void {
+        try k.f.init();
+        k.tmp = t.tmpDir(.{});
+        const path = try k.tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+        defer t.allocator.free(path);
+        k.st = try .open(t.allocator, t.io, path, &k.f.n);
+        k.f.s.store = &k.st;
+    }
+    fn deinit(k: *Kept) void {
+        k.st.close();
+        k.tmp.cleanup();
+        k.f.deinit();
+    }
+};
+
+/// A request to the node with `token` as the phone's secret.
+fn post(buf: []u8, what: []const u8, token: []const u8, body: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "POST /api/{s} HTTP/1.1\r\nHost: 10.77.0.1\r\nX-Lantern: {s}\r\nContent-Length: {d}\r\n\r\n{s}", .{ what, token, body.len, body }) catch unreachable;
+}
+
+test "who takes an answer slowly, or never, holds up nobody" {
+    var k: Kept = undefined;
+    try k.init();
+    defer k.deinit();
+    const new = "ffffffffffffffffffffffffffffffff";
+    const old: []const u8 = &k.f.token;
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "join", "", "{\"name\":\"Ola\"}" },
+        .{ "join", "", "{\"name\":\"\"}" },
+        .{ "say", old, "{\"to\":0,\"text\":\"hello\"}" },
+        .{ "say", old, "{\"to\":0,\"text\":\"\"}" },
+        .{ "say", old, "{\"to\":99,\"text\":\"hello\"}" },
+        .{ "state", old, "{\"state\":\"help\"}" },
+        .{ "ask", old, "{}" },
+        .{ "signal", old, "{\"to\":2,\"data\":\"x\"}" },
+        .{ "renew", "nobody's", "{\"token\":\"" ++ new ++ "\"}" },
+        .{ "renew", old, "{\"token\":\"" ++ new ++ "\"}" },
+        .{ "renew", old, "{\"token\":\"" ++ new ++ "\"}" },
+        .{ "say", old, "{\"to\":0,\"text\":\"hello\"}" },
+    }) |r| {
+        var bytes: [512]u8 = undefined;
+        var in: Io.Reader = .fixed(post(&bytes, r[0], r[1], r[2]));
+        var slow: Slow = .{ .st = &k.st, .w = undefined };
+        slow.w = .{ .vtable = &.{ .drain = Slow.drain }, .buffer = &slow.buf };
+        k.f.s.serve(&in, &slow.w, @splat(1), .X25519, null);
+        try t.expect(slow.got > 50);
+        try t.expectEqual(0, slow.waits);
+    }
+}
+
+test "a new secret that can't be written down isn't taken for one" {
+    var k: Kept = undefined;
+    try k.init();
+    defer k.deinit();
+    const new = "ffffffffffffffffffffffffffffffff";
+    var bytes: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    const ask = post(&bytes, "renew", &k.f.token, "{\"token\":\"" ++ new ++ "\"}");
+    // a file that can't be written to, as on a full disk
+    const good = k.st.file;
+    k.st.file = try k.st.dir.openFile(t.io, "kept.jsonl", .{ .mode = .read_only });
+    const refused = k.f.answerOn(.X25519, ask, &buf);
+    try t.expect(std.mem.startsWith(u8, refused, "HTTP/1.1 503") and std.mem.indexOf(u8, refused, "\"kept\"") != null);
+    try t.expect(k.f.n.nameOf(&k.f.token) != null and k.f.n.nameOf(new) == null);
+    k.st.file.close(t.io);
+    k.st.file = good;
+    // room again: what is in the file is what was answered
+    try t.expect(std.mem.startsWith(u8, k.f.answerOn(.X25519, ask, &buf), "HTTP/1.1 200"));
+    var again: node_mod.Node = .init(t.allocator, t.io);
+    defer again.deinit();
+    const path = try k.tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+    var st = try Store.open(t.allocator, t.io, path, &again);
+    defer st.close();
+    try t.expect(again.nameOf(new) != null and again.nameOf(&k.f.token) == null);
+}
+
+test "news that waited with a secret that was changed meanwhile isn't told" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    f.s.wait_ms = 10_000;
+    const id = f.n.people.items[0].id;
+    const Asks = struct {
+        fn run(fix: *Fix, seq: u64, buf: []u8, len: *usize) void {
+            var bytes: [512]u8 = undefined;
+            const req = std.fmt.bufPrint(&bytes, "GET /api/news?after={d}&epoch={d} HTTP/1.1\r\nHost: 10.77.0.1\r\nX-Lantern: {s}\r\n\r\n", .{ seq, fix.n.epoch, &fix.token }) catch unreachable;
+            len.* = fix.answer(req, buf).len;
+        }
+    };
+    var buf: [4096]u8 = undefined;
+    var len: usize = 0;
+    const th = try std.Thread.spawn(.{}, Asks.run, .{ &f, f.n.seq, &buf, &len });
+    try t.io.sleep(.fromMilliseconds(200), .awake);
+    const now = Io.Clock.real.now(t.io).toMilliseconds();
+    _ = try f.n.renew(&f.token, "ffffffffffffffffffffffffffffffff", now);
+    _ = try f.n.say(id, node_mod.everyone, "not for who overheard", 0, now);
+    th.join();
+    try t.expect(std.mem.startsWith(u8, buf[0..len], "HTTP/1.1 401") and std.mem.indexOf(u8, buf[0..len], "overheard") == null);
+}
+
+test "a connection that was to be closed after its answer is" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    var buf: [4096]u8 = undefined;
+    const one = "POST /api/join HTTP/1.1\r\nHost: 10.77.0.1\r\nConnection: close\r\nContent-Length: 14\r\n\r\n{\"name\":\"Ola\"}";
+    const got = f.answer(one ++ "GET /api/about HTTP/1.1\r\nHost: 10.77.0.1\r\n\r\n", &buf);
+    try t.expectEqual(1, std.mem.count(u8, got, "HTTP/1.1 200"));
+    try t.expect(std.mem.indexOf(u8, got, "connection: close\r\n") != null);
+}
+
+test "the node answers over https, with post-quantum keys, more than once" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    f.s.identity = try .generate(t.io);
+    var l: sock.Listener = try .openOn(try Io.net.IpAddress.parse("127.0.0.1", 0));
+    defer l.close();
+    const th = try std.Thread.spawn(.{}, Server.run, .{ &f.s, l, true });
+    defer {
+        f.s.stop();
+        th.join();
+    }
+    const max = std.crypto.tls.max_ciphertext_record_len;
+    const stream = try (try Io.net.IpAddress.parse("127.0.0.1", l.port)).connect(t.io, .{ .mode = .stream });
+    defer stream.close(t.io);
+    var bufs: [4][max]u8 = undefined;
+    var r = stream.reader(t.io, &bufs[0]);
+    var w = stream.writer(t.io, &bufs[1]);
+    var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
+    t.io.random(&entropy);
+    var client: std.crypto.tls.Client = try .init(&r.interface, &w.interface, .{
+        .host = .{ .explicit = "lantern.home" },
+        .ca = .self_signed,
+        .write_buffer = &bufs[2],
+        .read_buffer = &bufs[3],
+        .entropy = &entropy,
+        .realtime_now = .{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s },
+    });
+    for (0..2) |_| {
+        try client.writer.writeAll("GET /api/about HTTP/1.1\r\nHost: 10.77.0.1\r\n\r\n");
+        try client.writer.flush();
+        try w.interface.flush();
+        try t.expectEqualStrings("HTTP/1.1 200 OK\r\n", try client.reader.takeDelimiterInclusive('\n'));
+        var len: usize = 0;
+        while (true) {
+            const line = std.mem.trimEnd(u8, try client.reader.takeDelimiterInclusive('\n'), "\r\n");
+            if (line.len == 0) break;
+            if (std.ascii.startsWithIgnoreCase(line, "content-length: ")) len = try std.fmt.parseInt(usize, line[16..], 10);
+        }
+        const body = try client.reader.take(len);
+        try t.expect(std.mem.indexOf(u8, body, "\"secure\":true,\"keys\":\"X25519MLKEM768\"") != null);
     }
 }
 

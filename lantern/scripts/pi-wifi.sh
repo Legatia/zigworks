@@ -43,11 +43,17 @@ done
 # each rule is put in by `up` and taken out by `down`, and is marked as ours
 rules() { # -I or -D
     local op=$1 mark="-m comment --comment lantern"
-    # put in first, so that it comes last: all else on the Pi (its SSH, its
-    # own web pages) is closed to those who join
+    # put in first, so that it comes last: the node's address is for its own
+    # Wi-Fi (and the Pi itself), not for the network the Pi is on
+    iptables -w "$op" INPUT -d $NET.1 $mark -j DROP
+    iptables -w "$op" INPUT -i lo -d $NET.1 $mark -j ACCEPT
+    # all else on the Pi (its SSH, its own web pages) is closed to those who
+    # join, by any address the Pi has
     iptables -w "$op" INPUT -i $AP $mark -j DROP
-    for port in 8080 8443 53; do iptables -w "$op" INPUT -i $AP -p tcp --dport $port $mark -j ACCEPT; done
-    for port in 53 67; do iptables -w "$op" INPUT -i $AP -p udp --dport $port $mark -j ACCEPT; done
+    for port in 8080 8443 53; do iptables -w "$op" INPUT -i $AP -d $NET.1 -p tcp --dport $port $mark -j ACCEPT; done
+    iptables -w "$op" INPUT -i $AP -d $NET.1 -p udp --dport 53 $mark -j ACCEPT
+    # (a phone without an address yet asks everyone)
+    iptables -w "$op" INPUT -i $AP -p udp --dport 67 $mark -j ACCEPT
     iptables -w "$op" FORWARD -i $AP $mark -j DROP
     iptables -w "$op" FORWARD -o $AP $mark -j DROP
     iptables -w -t nat "$op" PREROUTING -i $AP -p tcp --dport 80 $mark -j REDIRECT --to-ports 8080
@@ -115,9 +121,11 @@ up)
     touch $RUN/rules
     rules -I
     nmcli con up lantern-ap > /dev/null
-    # every name leads to the node; no phone is told of a way to the internet
+    # every name leads to the node, and so does the way out that phones are
+    # told of: Android takes a Wi-Fi without one for broken, and leaves it.
+    # (an hour: addresses of phones that are gone are free again soon)
     systemd-run --quiet --collect --unit=lantern-dns $DNSMASQ --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts \
-        --interface=$AP --except-interface=lo --bind-interfaces --dhcp-range=$NET.10,$NET.250,255.255.255.0,12h --dhcp-authoritative \
+        --interface=$AP --except-interface=lo --bind-interfaces --dhcp-range=$NET.10,$NET.250,255.255.255.0,1h --dhcp-authoritative \
         --dhcp-leasefile=$RUN/leases --address=/#/$NET.1
     # MemoryMax needs the kernel's memory control, which Raspberry Pi OS starts
     # without; LimitDATA holds there too (a megabyte of it is a thread's stack)

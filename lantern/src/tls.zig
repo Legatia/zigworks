@@ -3,21 +3,36 @@
 //! (keygate/src/tls_server.zig), with a certificate that is kept.
 //!
 //! It does the least that today's browsers need: one cipher suite
-//! (TLS_CHACHA20_POLY1305_SHA256), one key exchange (X25519) and a
-//! self-signed ECDSA P-256 certificate. No TLS 1.2, no session tickets, no
-//! client certificates, no key update, no retry of the hello. It has not
-//! been looked at by anyone but us: good for a try on one's own network,
-//! and to be replaced or reviewed before anyone relies on it.
+//! (TLS_CHACHA20_POLY1305_SHA256), two key exchanges and a self-signed
+//! ECDSA P-256 certificate.
+//!
+//! The key exchange is X25519MLKEM768 (RFC 10024) with every phone that
+//! offers it, X25519 alone with the others. What goes over the air can be
+//! recorded today and kept until a quantum computer breaks X25519; ML-KEM is
+//! made to withstand that, and the two together are no weaker than X25519.
+//!
+//! All this is against who listens. The certificate is self-signed and no
+//! phone can check it: who gets in between, on the same Wi-Fi, can show one
+//! of their own today, with no such computer.
+//!
+//! No TLS 1.2, no session tickets, no client certificates, no key update.
+//! A hello has to be in one record and to bring a share this server takes
+//! (it never asks for another one), and a connection that is refused is
+//! closed without an alert that says why. It has not been looked at by
+//! anyone but us: good for a try on one's own network, and to be replaced or
+//! reviewed before anyone relies on it.
 
 const std = @import("std");
 const Io = std.Io;
 const crypto = std.crypto;
 const tls = crypto.tls;
+const sock = @import("sock.zig"); // (the tests)
 const Sha256 = crypto.hash.sha2.Sha256;
 const Hkdf = crypto.kdf.hkdf.HkdfSha256;
 const Hmac = crypto.auth.hmac.sha2.HmacSha256;
 const Aead = crypto.aead.chacha_poly.ChaCha20Poly1305;
 const X25519 = crypto.dh.X25519;
+const MlKem = crypto.kem.ml_kem.MLKem768;
 const Ecdsa = crypto.sign.ecdsa.EcdsaP256Sha256;
 
 // Record content types and handshake message types (RFC 8446).
@@ -32,18 +47,29 @@ const hs_certificate_verify = 15;
 const hs_finished = 20;
 
 const suite_chacha20_poly1305_sha256 = 0x1303;
-const group_x25519 = 0x001d;
+/// What the phone's connection got its keys from.
+pub const Group = enum(u16) {
+    X25519 = 0x001d,
+    X25519MLKEM768 = 0x11ec,
+};
+/// ML-KEM's part comes first in both shares and in the secret, then X25519's.
+const hybrid_client_len = MlKem.PublicKey.encoded_length + X25519.public_length;
+const hybrid_server_len = MlKem.ciphertext_length + X25519.public_length;
 const ext_supported_versions = 43;
 const ext_key_share = 51;
 const scheme_ecdsa_secp256r1_sha256 = 0x0403;
 
 /// Most text put into one record: half of what TLS allows.
 const max_plain = 8 * 1024;
+/// What a record may hold, its kind and padding included (RFC 8446, 5.4).
+const max_inner = (1 << 14) + 1;
 
 pub const Error = error{
-    /// The client's hello cannot be answered by this server: no TLS 1.3
-    /// with X25519 and ChaCha20-Poly1305 in it.
+    /// The client's hello cannot be answered by this server: no TLS 1.3,
+    /// no ChaCha20-Poly1305, or no share of one of the two groups in it.
     TlsHandshakeFailure,
+    /// A key share that is none, or that is there twice.
+    TlsIllegalParameter,
     TlsUnexpectedMessage,
     TlsDecodeError,
     TlsBadRecordMac,
@@ -211,6 +237,31 @@ const Keys = struct {
     }
 };
 
+/// What the rest of the handshake is locked with, and what comes after it.
+const Secrets = struct {
+    client: [Sha256.digest_length]u8,
+    server: [Sha256.digest_length]u8,
+    master: [Sha256.digest_length]u8,
+
+    fn forget(s: *Secrets) void {
+        crypto.secureZero(u8, std.mem.asBytes(s));
+    }
+
+    /// From what the key exchange gave and the hash of the two hellos.
+    fn from(shared: []const u8, hellos: [Sha256.digest_length]u8) Secrets {
+        const zeroes: [Sha256.digest_length]u8 = @splat(0);
+        const empty_hash = tls.emptyHash(Sha256);
+        const early = Hkdf.extract(&[1]u8{0}, &zeroes);
+        var handshake = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, early, "derived", &empty_hash, Sha256.digest_length), shared);
+        defer crypto.secureZero(u8, &handshake);
+        return .{
+            .client = tls.hkdfExpandLabel(Hkdf, handshake, "c hs traffic", &hellos, Sha256.digest_length),
+            .server = tls.hkdfExpandLabel(Hkdf, handshake, "s hs traffic", &hellos, Sha256.digest_length),
+            .master = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, handshake, "derived", &empty_hash, Sha256.digest_length), &zeroes),
+        };
+    }
+};
+
 /// One accepted connection after its handshake. `reader` gives what the
 /// client sent and `writer` takes what goes to it; a write goes out at once.
 pub const Conn = struct {
@@ -227,6 +278,7 @@ pub const Conn = struct {
     plain_start: usize = 0,
     plain_end: usize = 0,
     ended: bool = false,
+    group: Group = .X25519,
 
     /// Does the handshake on a connection just accepted. `c` must not move
     /// afterwards: reader and writer point into it.
@@ -246,6 +298,7 @@ pub const Conn = struct {
         var session_id_buf: [32]u8 = undefined;
         var session_id: []const u8 = undefined;
         var client_share: ?[X25519.public_length]u8 = null;
+        var hybrid_share: ?[hybrid_client_len]u8 = null;
         {
             const head = (try input.takeArray(tls.record_header_len)).*;
             if (head[0] != ct_handshake) return error.TlsUnexpectedMessage;
@@ -269,6 +322,7 @@ pub const Conn = struct {
             _ = try hello.take(try hello.int(u8)); // compression methods
             var extensions: Cursor = .{ .buf = try hello.take(try hello.int(u16)) };
             var tls13_offered = false;
+            var shares_seen = false;
             while (extensions.rest() > 0) {
                 const kind = try extensions.int(u16);
                 var ext: Cursor = .{ .buf = try extensions.take(try extensions.int(u16)) };
@@ -278,25 +332,60 @@ pub const Conn = struct {
                         if (try versions.int(u16) == 0x0304) tls13_offered = true;
                     }
                 } else if (kind == ext_key_share) {
+                    if (shares_seen) return error.TlsIllegalParameter;
+                    shares_seen = true;
                     var shares: Cursor = .{ .buf = try ext.take(try ext.int(u16)) };
                     while (shares.rest() > 0) {
                         const group = try shares.int(u16);
                         const share = try shares.take(try shares.int(u16));
-                        if (group == group_x25519 and share.len == X25519.public_length) client_share = share[0..X25519.public_length].*;
+                        switch (group) {
+                            @backingInt(Group.X25519) => {
+                                if (share.len != X25519.public_length or client_share != null) return error.TlsIllegalParameter;
+                                client_share = share[0..X25519.public_length].*;
+                            },
+                            @backingInt(Group.X25519MLKEM768) => {
+                                if (share.len != hybrid_client_len or hybrid_share != null) return error.TlsIllegalParameter;
+                                hybrid_share = share[0..hybrid_client_len].*;
+                            },
+                            else => {},
+                        }
                     }
                 }
             }
-            if (!suite_offered or !tls13_offered or client_share == null) return error.TlsHandshakeFailure;
+            if (!suite_offered or !tls13_offered or (client_share == null and hybrid_share == null)) return error.TlsHandshakeFailure;
         }
 
         // Our hello, in the clear, and the change_cipher_spec that TLS 1.3
         // servers send for old middleboxes (std's client waits for it).
-        const key_pair = X25519.KeyPair.generate(io);
-        const shared = try X25519.scalarmult(key_pair.secret_key, client_share.?);
+        var key_pair = X25519.KeyPair.generate(io);
+        defer crypto.secureZero(u8, &key_pair.secret_key);
+        var secret_buf: [MlKem.shared_length + X25519.shared_length]u8 = undefined;
+        defer crypto.secureZero(u8, &secret_buf);
+        var share_buf: [hybrid_server_len]u8 = undefined;
+        var shared: []const u8 = undefined;
+        var server_share: []const u8 = undefined;
+        if (hybrid_share) |*theirs| {
+            c.group = .X25519MLKEM768;
+            // (fails for a key whose numbers are out of range, as FIPS 203 asks)
+            const key = MlKem.PublicKey.fromBytes(theirs[0..MlKem.PublicKey.encoded_length]) catch return error.TlsIllegalParameter;
+            var made = key.encaps(io);
+            defer crypto.secureZero(u8, &made.shared_secret);
+            secret_buf[0..MlKem.shared_length].* = made.shared_secret;
+            secret_buf[MlKem.shared_length..].* = try X25519.scalarmult(key_pair.secret_key, theirs[MlKem.PublicKey.encoded_length..].*);
+            share_buf[0..MlKem.ciphertext_length].* = made.ciphertext;
+            share_buf[MlKem.ciphertext_length..].* = key_pair.public_key;
+            shared = &secret_buf;
+            server_share = &share_buf;
+        } else {
+            secret_buf[0..X25519.shared_length].* = try X25519.scalarmult(key_pair.secret_key, client_share.?);
+            share_buf[0..X25519.public_length].* = key_pair.public_key;
+            shared = secret_buf[0..X25519.shared_length];
+            server_share = share_buf[0..X25519.public_length];
+        }
         var server_random: [32]u8 = undefined;
         io.random(&server_random);
         {
-            var body_buf: [160]u8 = undefined;
+            var body_buf: [128 + hybrid_server_len]u8 = undefined;
             var body: Io.Writer = .fixed(&body_buf);
             try body.writeInt(u16, 0x0303, .big);
             try body.writeAll(&server_random);
@@ -304,17 +393,17 @@ pub const Conn = struct {
             try body.writeAll(session_id);
             try body.writeInt(u16, suite_chacha20_poly1305_sha256, .big);
             try body.writeByte(0); // no compression
-            try body.writeInt(u16, 6 + 4 + 4 + X25519.public_length, .big);
+            try body.writeInt(u16, @intCast(6 + 4 + 4 + server_share.len), .big);
             try body.writeInt(u16, ext_supported_versions, .big);
             try body.writeInt(u16, 2, .big);
             try body.writeInt(u16, 0x0304, .big);
             try body.writeInt(u16, ext_key_share, .big);
-            try body.writeInt(u16, 4 + X25519.public_length, .big);
-            try body.writeInt(u16, group_x25519, .big);
-            try body.writeInt(u16, X25519.public_length, .big);
-            try body.writeAll(&key_pair.public_key);
+            try body.writeInt(u16, @intCast(4 + server_share.len), .big);
+            try body.writeInt(u16, @backingInt(c.group), .big);
+            try body.writeInt(u16, @intCast(server_share.len), .big);
+            try body.writeAll(server_share);
 
-            var record_buf: [200]u8 = undefined;
+            var record_buf: [body_buf.len + 16]u8 = undefined;
             var record: Io.Writer = .fixed(&record_buf);
             try record.writeByte(ct_handshake);
             try record.writeInt(u16, 0x0303, .big);
@@ -325,16 +414,10 @@ pub const Conn = struct {
         }
 
         // The keys for the rest of the handshake.
-        const zeroes: [Sha256.digest_length]u8 = @splat(0);
-        const empty_hash = tls.emptyHash(Sha256);
-        const early_secret = Hkdf.extract(&[1]u8{0}, &zeroes);
-        const handshake_secret = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, early_secret, "derived", &empty_hash, Sha256.digest_length), &shared);
-        const master_secret = Hkdf.extract(&tls.hkdfExpandLabel(Hkdf, handshake_secret, "derived", &empty_hash, Sha256.digest_length), &zeroes);
-        const hello_hash = transcript.peek();
-        const client_secret = tls.hkdfExpandLabel(Hkdf, handshake_secret, "c hs traffic", &hello_hash, Sha256.digest_length);
-        const server_secret = tls.hkdfExpandLabel(Hkdf, handshake_secret, "s hs traffic", &hello_hash, Sha256.digest_length);
-        c.read = .from(client_secret);
-        c.write = .from(server_secret);
+        var secrets: Secrets = .from(shared, transcript.peek());
+        defer secrets.forget();
+        c.read = .from(secrets.client);
+        c.write = .from(secrets.server);
 
         // Encrypted: no extensions, the certificate, proof of its key, and
         // the check over everything said so far.
@@ -368,7 +451,8 @@ pub const Conn = struct {
             try verify.writeAll(sig_der);
             try handshakeMessage(&flight, &transcript, hs_certificate_verify, verify.buffered());
 
-            const finished_key = tls.hkdfExpandLabel(Hkdf, server_secret, "finished", "", Hmac.key_length);
+            var finished_key = tls.hkdfExpandLabel(Hkdf, secrets.server, "finished", "", Hmac.key_length);
+            defer crypto.secureZero(u8, &finished_key);
             try handshakeMessage(&flight, &transcript, hs_finished, &tls.hmac(Hmac, &transcript.peek(), finished_key));
 
             try c.seal(ct_handshake, flight.buffered());
@@ -379,15 +463,24 @@ pub const Conn = struct {
         const handshake_hash = transcript.peek();
         if (try c.open() != ct_handshake) return error.TlsUnexpectedMessage;
         const finished = c.plain[c.plain_start..c.plain_end];
-        const client_finished_key = tls.hkdfExpandLabel(Hkdf, client_secret, "finished", "", Hmac.key_length);
+        var client_finished_key = tls.hkdfExpandLabel(Hkdf, secrets.client, "finished", "", Hmac.key_length);
+        defer crypto.secureZero(u8, &client_finished_key);
         const expected = tls.hmac(Hmac, &handshake_hash, client_finished_key);
-        if (finished.len != 4 + expected.len or finished[0] != hs_finished or !std.mem.eql(u8, finished[4..], &expected)) return error.TlsDecryptError;
+        if (finished.len != 4 + expected.len or finished[0] != hs_finished or !crypto.timing_safe.eql([expected.len]u8, finished[4..][0..expected.len].*, expected)) return error.TlsDecryptError;
         c.plain_start = 0;
         c.plain_end = 0;
 
         // From here on: the keys for what the two have to say.
-        c.read = .from(tls.hkdfExpandLabel(Hkdf, master_secret, "c ap traffic", &handshake_hash, Sha256.digest_length));
-        c.write = .from(tls.hkdfExpandLabel(Hkdf, master_secret, "s ap traffic", &handshake_hash, Sha256.digest_length));
+        secrets.client = tls.hkdfExpandLabel(Hkdf, secrets.master, "c ap traffic", &handshake_hash, Sha256.digest_length);
+        secrets.server = tls.hkdfExpandLabel(Hkdf, secrets.master, "s ap traffic", &handshake_hash, Sha256.digest_length);
+        c.read = .from(secrets.client);
+        c.write = .from(secrets.server);
+    }
+
+    /// The connection is over: its keys open nothing that was recorded.
+    pub fn forget(c: *Conn) void {
+        crypto.secureZero(u8, std.mem.asBytes(&c.read));
+        crypto.secureZero(u8, std.mem.asBytes(&c.write));
     }
 
     /// Encrypts `plain` (at most `max_plain` bytes) as one record of the
@@ -420,6 +513,7 @@ pub const Conn = struct {
             if (head[0] == ct_change_cipher_spec) continue;
             if (head[0] != ct_application_data or len < Aead.tag_length + 1) return error.TlsUnexpectedMessage;
             const n = len - Aead.tag_length;
+            if (n > max_inner) return error.TlsRecordOverflow;
             Aead.decrypt(c.plain[0..n], record[0..n], record[n..][0..Aead.tag_length].*, &head, c.read.next(), c.read.key) catch return error.TlsBadRecordMac;
             // after the content comes its kind, then padding of zeroes
             var end: usize = n;
@@ -508,4 +602,211 @@ test "the_certificate_is_one_the_standard_library_reads_and_finds_signed_by_its_
     try testing.expectEqualSlices(u8, id.cert(), back.cert());
     try testing.expectEqualSlices(u8, &id.key.secret_key.toBytes(), &back.key.secret_key.toBytes());
     try testing.expectError(error.BadIdentity, Identity.load("short"));
+}
+
+/// A phone's hello with these key shares, as one record.
+fn testHello(buf: []u8, shares: []const struct { u16, []const u8 }) []const u8 {
+    var w: Io.Writer = .fixed(buf);
+    var len: usize = 0;
+    for (shares) |s| len += 4 + s[1].len;
+    const extensions = 7 + 4 + 2 + len;
+    const body = 2 + 32 + 1 + 4 + 2 + 2 + extensions;
+    w.writeAll(&.{ ct_handshake, 3, 1 }) catch unreachable;
+    w.writeInt(u16, @intCast(4 + body), .big) catch unreachable;
+    w.writeByte(hs_client_hello) catch unreachable;
+    w.writeInt(u24, @intCast(body), .big) catch unreachable;
+    w.writeInt(u16, 0x0303, .big) catch unreachable;
+    w.splatByteAll(7, 32) catch unreachable;
+    w.writeAll(&.{ 0, 0, 2, 0x13, 0x03, 1, 0 }) catch unreachable;
+    w.writeInt(u16, @intCast(extensions), .big) catch unreachable;
+    w.writeAll(&.{ 0, ext_supported_versions, 0, 3, 2, 3, 4, 0, ext_key_share }) catch unreachable;
+    w.writeInt(u16, @intCast(2 + len), .big) catch unreachable;
+    w.writeInt(u16, @intCast(len), .big) catch unreachable;
+    for (shares) |s| {
+        w.writeInt(u16, s[0], .big) catch unreachable;
+        w.writeInt(u16, @intCast(s[1].len), .big) catch unreachable;
+        w.writeAll(s[1]) catch unreachable;
+    }
+    return w.buffered();
+}
+
+test "the_keys_are_post_quantum_with_whoever_offers_it_and_a_broken_offer_ends_the_connection" {
+    const id = try Identity.generate(testing.io);
+    const old = X25519.KeyPair.generate(testing.io);
+    const new = MlKem.KeyPair.generate(testing.io);
+    const both = new.public_key.toBytes() ++ old.public_key;
+    // a number that is not below ML-KEM's 3329, and a point that gives no secret
+    const too_big = @as([3]u8, @splat(0xff)) ++ both[3..].*;
+    const no_point = new.public_key.toBytes() ++ @as([32]u8, @splat(0));
+    const x = @backingInt(Group.X25519);
+    const pq = @backingInt(Group.X25519MLKEM768);
+    const Case = struct { shares: []const struct { u16, []const u8 }, group: Group = .X25519, err: Error = error.EndOfStream };
+    for ([_]Case{
+        .{ .shares = &.{.{ x, &old.public_key }} },
+        .{ .shares = &.{ .{ 0x0a0a, "x" }, .{ x, &old.public_key }, .{ pq, &both } }, .group = .X25519MLKEM768 },
+        .{ .shares = &.{.{ pq, &both }}, .group = .X25519MLKEM768 },
+        .{ .shares = &.{ .{ pq, both[1..] }, .{ x, &old.public_key } }, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{ .{ pq, &too_big }, .{ x, &old.public_key } }, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{ .{ pq, &no_point }, .{ x, &old.public_key } }, .err = error.IdentityElement },
+        .{ .shares = &.{.{ x, old.public_key[1..] }}, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{ .{ x, &old.public_key }, .{ x, &old.public_key } }, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{ .{ pq, &both }, .{ x, &old.public_key }, .{ pq, &both } }, .err = error.TlsIllegalParameter },
+        .{ .shares = &.{.{ 0x0017, &@as([65]u8, @splat(4)) }}, .err = error.TlsHandshakeFailure },
+        .{ .shares = &.{}, .err = error.TlsHandshakeFailure },
+    }) |case| {
+        var hello_buf: [4096]u8 = undefined;
+        var in_buf: [tls.max_ciphertext_record_len]u8 = undefined;
+        const hello = testHello(&hello_buf, case.shares);
+        @memcpy(in_buf[0..hello.len], hello);
+        var in: Io.Reader = .fixed(&in_buf);
+        in.end = hello.len;
+        var out_buf: [8192]u8 = undefined;
+        var out: Io.Writer = .fixed(&out_buf);
+        var c: Conn = undefined;
+        var rb: [64]u8 = undefined;
+        var wb: [64]u8 = undefined;
+        // (a good one gets its answer, and then this phone says no more)
+        try testing.expectError(case.err, c.accept(testing.io, &in, &out, &id, &rb, &wb));
+        if (case.err != error.EndOfStream) {
+            try testing.expectEqual(0, out.end);
+            continue;
+        }
+        try testing.expectEqual(case.group, c.group);
+        const len: u16 = if (case.group == .X25519) 32 else 1088 + 32;
+        var want: [8]u8 = undefined;
+        for ([_]u16{ ext_key_share, 4 + len, @backingInt(case.group), len }, 0..) |n, i| std.mem.writeInt(u16, want[2 * i ..][0..2], n, .big);
+        // record, message, version, random, no session, suite, compression, extensions' length, version
+        try testing.expectEqualSlices(u8, &want, out.buffered()[5 + 4 + 2 + 32 + 1 + 2 + 1 + 2 + 6 ..][0..8]);
+    }
+}
+
+/// Answers one connection: its handshake, then its first line said back.
+const TestSide = struct {
+    group: ?Group = null,
+    l: sock.Listener,
+    id: *const Identity,
+
+    fn run(s: *TestSide) void {
+        const io = testing.io;
+        const stop: std.atomic.Value(bool) = .init(false);
+        const h = (s.l.acceptWithin(io, 10_000, &stop) catch return) orelse return;
+        defer sock.closeHandle(h);
+        var rbuf: [32 * 1024]u8 = undefined;
+        var wbuf: [16 * 1024]u8 = undefined;
+        var sk: sock.Socket = undefined;
+        sk.init(io, h, &rbuf, &wbuf, 10_000);
+        var in: [4096]u8 = undefined;
+        var out: [4096]u8 = undefined;
+        var c: Conn = undefined;
+        c.accept(io, &sk.reader, &sk.writer, s.id, &in, &out) catch return;
+        s.group = c.group;
+        const line = c.reader.takeDelimiterInclusive('\n') catch return;
+        c.writer.writeAll(line) catch return;
+        c.writer.flush() catch return;
+    }
+};
+
+test "a_record_holds_as_much_as_tls_allows_and_no_more" {
+    const secret: [32]u8 = @splat(7);
+    for ([_]usize{ 1, max_inner, max_inner + 1 }) |n| {
+        var inner: [max_inner + 1]u8 = @splat('x');
+        inner[n - 1] = ct_application_data;
+        var record: [tls.max_ciphertext_record_len]u8 = undefined;
+        record[0..3].* = .{ ct_application_data, 3, 3 };
+        std.mem.writeInt(u16, record[3..5], @intCast(n + Aead.tag_length), .big);
+        var keys: Keys = .from(secret);
+        Aead.encrypt(record[5..][0..n], record[5 + n ..][0..Aead.tag_length], inner[0..n], record[0..5], keys.next(), keys.key);
+        var in: Io.Reader = .fixed(record[0 .. 5 + n + Aead.tag_length]);
+        var c: Conn = undefined;
+        c.input = &in;
+        c.read = .from(secret);
+        if (n > max_inner) {
+            try testing.expectError(error.TlsRecordOverflow, c.open());
+        } else {
+            try testing.expectEqual(ct_application_data, try c.open());
+            try testing.expectEqual(n - 1, c.plain_end - c.plain_start);
+        }
+    }
+}
+
+test "the_standard_library_and_the_node_talk_over_post_quantum_keys" {
+    const io = testing.io;
+    const id = try Identity.generate(io);
+    var side: TestSide = .{ .l = try .openOn(try Io.net.IpAddress.parse("127.0.0.1", 0)), .id = &id };
+    defer side.l.close();
+    const th = try std.Thread.spawn(.{}, TestSide.run, .{&side});
+    {
+        defer th.join();
+        const stream = try (try Io.net.IpAddress.parse("127.0.0.1", side.l.port)).connect(io, .{ .mode = .stream });
+        defer stream.close(io);
+        var bufs: [4][tls.max_ciphertext_record_len]u8 = undefined;
+        var r = stream.reader(io, &bufs[0]);
+        var w = stream.writer(io, &bufs[1]);
+        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+        io.random(&entropy);
+        var client = try tls.Client.init(&r.interface, &w.interface, .{
+            .host = .{ .explicit = "lantern.home" },
+            .ca = .self_signed,
+            .write_buffer = &bufs[2],
+            .read_buffer = &bufs[3],
+            .entropy = &entropy,
+            .realtime_now = .{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s },
+        });
+        try client.writer.writeAll("is anyone there?\n");
+        try client.writer.flush();
+        try w.interface.flush();
+        try testing.expectEqualStrings("is anyone there?\n", try client.reader.takeDelimiterInclusive('\n'));
+    }
+    try testing.expectEqual(Group.X25519MLKEM768, side.group);
+}
+
+test "a_phone_with_the_older_keys_gets_in_and_one_whose_proof_is_wrong_does_not" {
+    const io = testing.io;
+    const id = try Identity.generate(io);
+    for ([_]bool{ true, false }) |right| {
+        var side: TestSide = .{ .l = try .openOn(try Io.net.IpAddress.parse("127.0.0.1", 0)), .id = &id };
+        defer side.l.close();
+        const th = try std.Thread.spawn(.{}, TestSide.run, .{&side});
+        {
+            defer th.join();
+            const stream = try (try Io.net.IpAddress.parse("127.0.0.1", side.l.port)).connect(io, .{ .mode = .stream });
+            defer stream.close(io);
+            var bufs: [2][tls.max_ciphertext_record_len]u8 = undefined;
+            var r = stream.reader(io, &bufs[0]);
+            var w = stream.writer(io, &bufs[1]);
+            // the phone's side, by hand: its hello, the node's, the keys
+            const mine = X25519.KeyPair.generate(io);
+            var hello_buf: [256]u8 = undefined;
+            const hello = testHello(&hello_buf, &.{.{ @backingInt(Group.X25519), &mine.public_key }});
+            var said = Sha256.init(.{});
+            said.update(hello[5..]);
+            try w.interface.writeAll(hello);
+            try w.interface.flush();
+            const head = (try r.interface.takeArray(5)).*;
+            const answer = try r.interface.take(std.mem.readInt(u16, head[3..5], .big));
+            said.update(answer);
+            const secrets: Secrets = .from(&try X25519.scalarmult(mine.secret_key, answer[answer.len - 32 ..][0..32].*), said.peek());
+            // (a phone reads with the node's keys and writes with its own)
+            var c: Conn = undefined;
+            c.input = &r.interface;
+            c.output = &w.interface;
+            c.read = .from(secrets.server);
+            c.write = .from(secrets.client);
+            try testing.expectEqual(ct_handshake, try c.open());
+            said.update(c.plain[c.plain_start..c.plain_end]);
+            const all = said.peek();
+            var proof = [_]u8{ hs_finished, 0, 0, Sha256.digest_length } ++ tls.hmac(Hmac, &all, tls.hkdfExpandLabel(Hkdf, secrets.client, "finished", "", Hmac.key_length));
+            if (!right) proof[proof.len - 1] ^= 1;
+            try c.seal(ct_handshake, &proof);
+            c.read = .from(tls.hkdfExpandLabel(Hkdf, secrets.master, "s ap traffic", &all, Sha256.digest_length));
+            c.write = .from(tls.hkdfExpandLabel(Hkdf, secrets.master, "c ap traffic", &all, Sha256.digest_length));
+            try c.seal(ct_application_data, "hello\n");
+            try w.interface.flush();
+            if (right) {
+                try testing.expectEqual(ct_application_data, try c.open());
+                try testing.expectEqualStrings("hello\n", c.plain[c.plain_start..c.plain_end]);
+            } else if (c.open()) |_| return error.TestUnexpectedResult else |_| {}
+        }
+        try testing.expectEqual(if (right) Group.X25519 else null, side.group);
+    }
 }

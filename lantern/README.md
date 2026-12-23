@@ -26,7 +26,9 @@ One binary of about half a megabyte, Zig's standard library only.
   phone asks who should get it: the same number may be somebody else there.
 - **"Are you OK?"** to everyone, with "I'm OK" and "I need help" to tap. A
   call for help comes first in everyone's list and stays, over a restart
-  too, until its own person changes it.
+  too, until its own person changes it (one exception is under the limits).
+  Tapped while the network is out of reach, it goes out when that is back, and
+  the page says so meanwhile.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
@@ -79,12 +81,32 @@ its own, fetched while the internet is up.
 - **Reach far.** It is Wi-Fi: a house, a floor, a yard.
 - **Encrypt texts on the plain page.** They are as safe as the Wi-Fi's
   password. On the https page they are encrypted up to the node, and the node
-  can read them. Calls are encrypted between the two phones (WebRTC).
+  can read them. It sends them on to each reader's page as that page is: a
+  text to everyone goes over the air in the clear as soon as one of them is on
+  the plain page. Calls are encrypted between the two phones (WebRTC).
+- **Prove that it is the node.** No phone can check a certificate the node
+  made itself. So https protects from who listens, not from a guest who gets
+  in between and shows one of their own.
 - **Prove who is who.** A name is what somebody typed. Two that look the same
   are told apart ("Marek 2"), but not when it is letters of another alphabet
   that look the same, or an accent sent apart from its letter.
 - **Keep the node from its owner.** Who has the Pi has the texts.
 - **112.** It is no way to an emergency service.
+
+**Recorded today, read later.** Radio can be recorded and kept until a
+quantum computer opens it. So the https page takes its keys from X25519 and
+ML-KEM-768 together (X25519MLKEM768, RFC 10024) with every browser that offers
+that: Chrome from 131, Firefox from 132 and on Android from 145, iPhones from
+iOS 26. Others get in with X25519 alone. `https://ADDRESS/api/about` says which
+of the two a phone has, under `keys`. This covers what goes between that phone and
+the node: its texts, the names and how a call is set up. The plain page has
+none of it, and who starts there has a secret that went over the air, so the
+https page changes it for a new one, and the old one opens nothing any more
+(but who overheard it could read along until then, or be the first to change
+it). When the node can't write the new one down, its disk full, the old one
+stays in use, and the page says so. The sound of a call has the keys the two browsers make: post-quantum
+between two Chromes (seen in the packets, 159), not yet on a released iPhone
+or from Firefox.
 
 Its https is a small TLS 1.3 server of ours (`src/tls.zig`) that nobody else
 has reviewed: good for a try on one's own network.
@@ -92,31 +114,47 @@ has reviewed: good for a try on one's own network.
 Limits: 250 people (who is gone for longest makes room), 2,000 texts of up
 to 1,000 bytes (the oldest go first). So one guest who writes without a pause
 has pushed out all the others' kept texts after about 8 minutes; a phone whose
-page stays open still shows those it had. From one address: 8 names, 24
-connections, 40 posts in 10 s, 128 steps of calls in 45 s. An address is what
-the Wi-Fi gives a phone, so this keeps one phone from taking all the room by
-accident or by a simple trick; one that keeps changing its address still can,
-and so can one that jams the radio. The service may use 400 MB where the
-kernel counts memory, and 1 GB of data where it doesn't (Raspberry Pi OS).
+page stays open still shows those it had. Someone who called for help and is
+gone makes room only when nobody else can and more than half of the room is
+such calls. Then the one who called last goes first, at the address with the
+most such calls: so a call is lost only by those who called after others had.
+From one address: 8 names, 24 connections at a time, 40 posts at once and then
+4 a second (a call for help goes out all the same), 128 steps of calls in 45 s.
+One name rings a phone five times a minute at most, and not for a minute after
+being declined.
+"Are you OK?" takes back the answers that were given, and asked again within a
+minute it is the same question still. An address is what the Wi-Fi gives a
+phone, so this keeps one phone from taking all the room by accident or by a
+simple trick; one that keeps changing its address still can, and so can one
+that jams the radio. How often an address may connect has no limit: one that
+does nothing else makes the others wait longer. The service may use 400 MB
+where the kernel counts memory, and 1 GB of data where it doesn't (Raspberry
+Pi OS).
 
 ## What was run
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
-  them) and `scripts/smoke.sh` (17 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 42 checks with separate
+  them) and `scripts/smoke.sh` (19 checks with curl), on Windows and Linux.
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 58 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
-  again, and finding another in its place. On Windows, 2026-12-22.
-- The same against the node on a Raspberry Pi 4, through a tunnel, but for
+  again, and finding another in its place. On Windows, 2026-12-23.
+- Firefox 162 with Firefox, on Windows: joining, a text, a call with sound in
+  both directions, and post-quantum keys for the page. 2026-12-22, by hand.
+- The same as in Chrome against the node on a Raspberry Pi 4, through a tunnel, but for
   losing it: the calls set up by the Pi.
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
-  by a program, 20 texts to all: 2,000 of 2,000 seen, half of them within
+  by a program on the Pi itself, so not over the air, 20 texts to all: 2,000 of 2,000 seen, half of them within
   0.06 s and 95 % within 0.12 s, the node at 25 MB.
 - On that Pi, over real connections: 33,000 broken requests in 20 s; 200
   connections that ask for 2,000 long texts and never read (83 MB, let go
   after a minute); one address that wants everything.
-- Reviewed twice by someone who hadn't seen it written, on a Mac too; what
-  they found is fixed, with a test where one can show it.
+- The firewall's rules, on that Pi in a network of their own: a guest reaches
+  the node's page and its names and no other service of the Pi by any of its
+  addresses, and the network the Pi is on doesn't reach the node.
+- Reviewed four times by someone who hadn't seen it written, on a Mac too;
+  what they found is fixed, with a test where one can show it, or is said
+  above.
 
 **Not run:** a real phone, iPhone or Android; a real microphone; how far it
 reaches and how many calls one Pi's Wi-Fi carries; a day on a battery.

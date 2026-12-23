@@ -11,6 +11,7 @@ const WORDS = {
     ask_all: "Ask everyone: are you OK?", asked: (who) => who + " asks: are you OK? Tap a button above.", asked_mine: "You asked everyone if they are OK. The answers appear below.",
     back: "Back", call: "Call", say: "Your message", send: "Send", waiting: "Waiting to be sent", not_sent: "Not sent: it's too long, or that person is gone.", no_texts: "No messages yet.", too_long: "That's too long for one message. Shorten it, or send it in two parts.",
     unsent: "Not sent", elsewhere: (who) => `Written on another network, to ${who}. That person may be somebody else here.`, pick: "Who should get it?", remove: "Delete",
+    moved: "You went on to the secure page. Go on there: this page doesn't know you any more.", moved_link: "Open the secure page",
     brought: (who) => `Go on as ${who}?`, brought_yes: "Yes, that's me", brought_no: "No",
     secure_hint: "Calls need the secure page. Your phone will warn that it doesn't know this page: that's because it was made here and not on the internet. On the warning, choose Advanced or Details, then continue.",
     secure_link: "Open the page for calls", no_mic: "This browser can't make calls. Texts work.",
@@ -19,6 +20,8 @@ const WORDS = {
     take: "Answer", end: "Hang up", decline: "Decline", close: "Close", mute: "Mute", unmute: "Unmute",
     sign_what: "No internet needed. Texts and calls between all who join.", sign: (w, p, u) => [w ? `Wi-Fi: ${w}` : "Join this Wi-Fi", p ? `Password: ${p}` : "", `In the browser, open ${u}`, "Give your name."],
     slow: "Too many messages at once. Wait a moment.",
+    help_waits: "Your call for help hasn't gone out yet. Stay on this page: I keep trying.", ok_waits: "Your answer hasn't gone out yet. I keep trying.",
+    heard: "The network has no room to store a new key for this phone. Somebody who listened on the first page could still read your messages. Open this page again later to try once more.",
   },
   pl: {
     other: "English", join_what: "To sieć lokalna. Działa bez internetu. Podaj imię, a będziesz pisać i rozmawiać z innymi, którzy tu są.",
@@ -31,6 +34,7 @@ const WORDS = {
     ask_all: "Zapytaj wszystkich: czy wszystko dobrze?", asked: (who) => who + " pyta: czy wszystko dobrze? Dotknij przycisku powyżej.", asked_mine: "Pytanie „czy wszystko dobrze?” poszło do wszystkich. Odpowiedzi pojawią się poniżej.",
     back: "Wróć", call: "Zadzwoń", say: "Twoja wiadomość", send: "Wyślij", waiting: "Czeka na wysłanie", not_sent: "Nie wysłano: jest za długa albo tej osoby już nie ma.", no_texts: "Nie ma jeszcze wiadomości.", too_long: "To za długo jak na jedną wiadomość. Skróć ją albo wyślij w dwóch częściach.",
     unsent: "Nie wysłane", elsewhere: (who) => `Napisane w innej sieci, do: ${who}. Tutaj może to być ktoś inny.`, pick: "Kto ma to dostać?", remove: "Usuń",
+    moved: "Korzystasz już ze strony bezpiecznej. Wróć na nią: ta strona już cię nie zna.", moved_link: "Otwórz stronę bezpieczną",
     brought: (who) => `Czy to ty: ${who}?`, brought_yes: "Tak, to ja", brought_no: "Nie",
     secure_hint: "Do rozmów potrzebna jest strona bezpieczna. Telefon ostrzeże, że jej nie zna: powstała tutaj, a nie w internecie. Na ostrzeżeniu wybierz Zaawansowane lub Szczegóły i przejdź dalej.",
     secure_link: "Otwórz stronę do rozmów", no_mic: "Ta przeglądarka nie pozwala na rozmowy. Wiadomości działają.",
@@ -39,5 +43,7 @@ const WORDS = {
     take: "Odbierz", end: "Rozłącz", decline: "Odrzuć", close: "Zamknij", mute: "Wycisz", unmute: "Włącz mikrofon",
     sign_what: "Internet nie jest potrzebny. Wiadomości i rozmowy między wszystkimi, którzy dołączą.", sign: (w, p, u) => [w ? `Wi-Fi: ${w}` : "Połącz się z tym Wi-Fi", p ? `Hasło: ${p}` : "", `W przeglądarce otwórz ${u}`, "Podaj imię."],
     slow: "Za dużo wiadomości naraz. Poczekaj chwilę.",
+    help_waits: "Twoja prośba o pomoc jeszcze nie wyszła. Zostań na tej stronie: próbuję dalej.", ok_waits: "Twoja odpowiedź jeszcze nie wyszła. Próbuję dalej.",
+    heard: "Sieć nie ma miejsca, żeby zapisać nowy klucz tego telefonu. Kto podsłuchiwał pierwszą stronę, może nadal czytać twoje wiadomości. Otwórz tę stronę ponownie później, żeby spróbować jeszcze raz.",
   },
 };

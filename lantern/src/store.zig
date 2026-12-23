@@ -154,6 +154,11 @@ pub const Store = struct {
     fn add(s: *Store, line: []const u8) !void {
         try s.file.writePositionalAll(s.io, line, s.end);
         s.end += line.len;
+        return s.grown();
+    }
+
+    /// Writes the file anew when it has grown enough for that.
+    fn grown(s: *Store) !void {
         if (s.end < s.anew_at) return;
         // (tried again only when it has grown as much once more)
         s.anew_at = s.end + least_anew;
@@ -174,6 +179,23 @@ pub const Store = struct {
         if (j.forgot != 0) try out.print(a, "{{\"g\":{d}}}\n", .{j.forgot});
         try personLine(&out, a, j.id, j.name(), h);
         try s.add(out.items);
+    }
+
+    /// Somebody's new secret. When this returns it is on the disk, or it is
+    /// an error and the file is as it was: after a restart, the old one that
+    /// may have been overheard would be good again.
+    pub fn renewed(s: *Store, a: Allocator, j: *const node_mod.Joined, token: []const u8) !void {
+        var h: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(token, &h, .{});
+        var out: std.ArrayList(u8) = .empty;
+        try personLine(&out, a, j.id, j.name(), h);
+        {
+            errdefer s.file.setLength(s.io, s.end) catch {};
+            try s.file.writePositionalAll(s.io, out.items, s.end);
+            try s.file.sync(s.io);
+        }
+        s.end += out.items.len;
+        s.grown() catch {};
     }
 
     pub fn help(s: *Store, a: Allocator, id: u32, needed: bool, at_ms: i64) !void {
@@ -267,6 +289,9 @@ test "people and texts are there after a restart, and a half line is left out" {
     const a = f.arena.allocator();
     const z = try f.join("Żaneta \"Z\"", "secret", 1, 5);
     try f.say(z, 0, "line\none", 6);
+    // (the secret changed, and the later one is what counts)
+    const renewed = try f.n.renew("secret", "newer", 6);
+    try f.s.renewed(a, &renewed, "newer");
     try f.n.setState(z, .help, 7);
     try f.s.help(a, z, true, 7);
     const cert = try a.dupe(u8, (try f.s.identity()).cert());
@@ -276,7 +301,8 @@ test "people and texts are there after a restart, and a half line is left out" {
     try f.start();
     try t.expectEqual(1, f.n.people.items.len);
     try t.expectEqualStrings("Żaneta \"Z\"", f.n.people.items[0].name);
-    try t.expectEqual(1, f.n.who("secret", @splat(1), 10, null).?);
+    try t.expectEqual(1, f.n.who("newer", @splat(1), 10, null).?);
+    try t.expect(f.n.who("secret", @splat(1), 10, null) == null);
     try t.expectEqual(.help, f.n.people.items[0].state);
     try t.expectEqual(1, f.n.messages.items.len);
     try t.expectEqualStrings("line\none", f.n.messages.items[0].text);
@@ -297,7 +323,7 @@ test "people and texts are there after a restart, and a half line is left out" {
         try t.expectEqual(0o600, st.permissions.toMode() & 0o777);
     }
     const text = try f.s.dir.readFileAlloc(t.io, "kept.jsonl", a, .limited(4096));
-    try t.expect(std.mem.indexOf(u8, text, "secret") == null and std.mem.indexOf(u8, text, "\"te\n") == null);
+    try t.expect(std.mem.indexOf(u8, text, "secret") == null and std.mem.indexOf(u8, text, "newer") == null and std.mem.indexOf(u8, text, "\"te\n") == null);
 }
 
 test "a number is given out once, whoever was forgotten and however often it starts" {

@@ -46,6 +46,7 @@ input:not([type="checkbox"]), textarea, select {
   width: 100%; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--soft); border-radius: 10px; padding: 11px 12px; min-height: 48px;
 }
 #joinForm button { width: 100%; margin-top: 12px; }
+#joinMoved { margin-bottom: 28px; }
 .check { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 12px 0 0; font-weight: 400; }
 .check input { width: 24px; height: 24px; flex: none; }
 .error { color: var(--help); font-weight: 600; margin: 8px 0 0; }

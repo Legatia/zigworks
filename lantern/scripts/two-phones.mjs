@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { get } from "node:https";
 
 // With NODE=https://lantern.home:PORT (a node elsewhere, reached through a
 // tunnel to this machine) it starts none, and leaves out losing it.
@@ -35,28 +36,34 @@ const wsUrl = await new Promise((ok, no) => { let t = ""; browser.stderr.on("dat
 const ws = new WebSocket(wsUrl);
 await new Promise((ok) => ws.addEventListener("open", ok));
 let id = 0;
-const waiting = new Map();
-ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } });
+const waiting = new Map(), keys = new Map();
+ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } if (m.method === "Network.responseReceived") keys.set(m.sessionId, (m.params.response.securityDetails || {}).keyExchangeGroup); });
 const cdp = (method, params = {}, sessionId) => new Promise((ok, no) => { const n = ++id; waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result))); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
 
 // each phone is a browser of its own: nothing shared
-async function phone(url, language = "en-GB") {
-  const { browserContextId } = await cdp("Target.createBrowserContext");
+// (with `beside`: another tab of that one)
+async function phone(url, language = "en-GB", beside = null) {
+  const { browserContextId } = beside || (await cdp("Target.createBrowserContext"));
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId: s } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   await cdp("Page.enable", {}, s);
+  await cdp("Network.enable", {}, s);
   await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 780, deviceScaleFactor: 2, mobile: true }, s);
   await cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Linux; Android 16) Chrome/140 Mobile", acceptLanguage: language }, s);
   await cdp("Page.navigate", { url }, s);
   const p = {
+    browserContextId,
     eval: async (js) => { const r = await cdp("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true, userGesture: true }, s); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; },
     until: async (js, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await p.eval(js)) return true; } catch {} await sleep(100); } return false; },
+    go: (to) => cdp("Page.navigate", { url: to }, s),
     click: (sel) => p.eval(`document.querySelector(${JSON.stringify(sel)}).click()`),
     text: (sel) => p.eval(`document.querySelector(${JSON.stringify(sel)}).textContent`),
     join: async (name) => { await p.until(`!document.getElementById("join").hidden`); await p.eval(`document.getElementById("name").value = ${JSON.stringify(name)}; document.getElementById("joinForm").requestSubmit()`); return p.until(`!document.getElementById("here").hidden && S.me > 0`); },
     open: (name) => p.eval(`[...document.querySelectorAll("#people button")].find((b) => b.querySelector(".who").firstChild.data === ${JSON.stringify(name)}).click()`),
     say: (text) => p.eval(`document.getElementById("say").value = ${JSON.stringify(text)}; document.getElementById("sayForm").requestSubmit()`),
     shot: async (name) => { if (pictures) writeFileSync(join(pictures, name + ".png"), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" }, s)).data, "base64")); },
+    // what its https connection got its keys from, as Chrome sees it
+    keys: () => keys.get(s),
     dark: () => cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }, s),
     // sound that came in over the call: bytes, and whether it was more than silence
     heard: () => p.eval(`(async () => { let b = 0, e = 0; (await C.pc.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "audio") { b += r.bytesReceived; e += r.totalAudioEnergy || 0; } }); return { b, e }; })()`),
@@ -73,6 +80,9 @@ try {
   check("a phone joins with a name", await anna.join("Anna"));
   check("another, whose page is in Polish", (await marek.join("Marek")) && (await marek.text("#imOk")) === "U mnie wszystko dobrze");
   check("a third on the plain page", await ola.join("Ola"));
+  check("the https page has post-quantum keys, and node and Chrome agree", anna.keys() === "X25519MLKEM768" && (await anna.eval(`call("about").then((a) => a.keys)`)) === "X25519MLKEM768", String(anna.keys()));
+  const older = await new Promise((ok) => get({ host: "127.0.0.1", port: new URL(page).port, path: "/api/about", headers: { host: "lantern.home" }, servername: "lantern.home", ecdhCurve: "X25519", rejectUnauthorized: false }, (r) => { let b = ""; r.on("data", (d) => { b += d; }); r.on("end", () => ok(JSON.parse(b).keys)); }).on("error", (e) => ok(e.message)));
+  check("a phone that knows only the older keys gets in with those", older === "X25519", String(older));
   check("each sees who is there", (await anna.until(`S.people.size === 3`)) && (await marek.until(`document.querySelectorAll("#people li").length === 3`)));
 
   await anna.open("Everyone"); await marek.open("Wszyscy"); await ola.open("Everyone");
@@ -93,6 +103,12 @@ try {
   check("everyone is asked whether they are OK", await marek.until(`document.getElementById("asked").textContent.startsWith("Ola pyta")`));
   await marek.click("#imOk");
   check("and the answer is seen", await ola.until(`document.querySelector("#people .state.ok")`));
+  await anna.eval(`(() => { const f = window.fetch; let no = 2; window.fetch = (u, o) => { if (!String(u).endsWith("/state")) return f(u, o); if (!no--) window.fetch = f; return no < 0 ? f(u, o) : Promise.resolve(new Response('{"error":"slow"}', { status: 429 })); }; })()`);
+  await anna.click("#needHelp");
+  check("a call for help that is refused says so", await anna.until(`$("stateError").textContent.startsWith("Your call for help hasn't gone out yet") && $("stateError").checkVisibility()`));
+  await anna.shot("12-help-waits");
+  check("and goes out all the same", (await marek.until(`[...S.people.values()].find((p) => p.name === "Anna").state === "help"`)) && (await anna.until(`!$("stateError").textContent && $("needHelp").getAttribute("aria-pressed") === "true"`)));
+  await anna.click("#imOk"); await marek.until(`[...S.people.values()].find((p) => p.name === "Anna").state === "ok"`);
   await marek.dark(); await marek.shot("3-people-dark"); await ola.shot("4-plain-page");
   if (!elsewhere) check("the plain page can't call and says how", (await ola.eval(`!canCall() || window.isSecureContext`)) && (await ola.eval(`!document.getElementById("secureHint").hidden`)));
 
@@ -119,6 +135,22 @@ try {
   check("a declined call says so", await anna.until(`document.getElementById("callState").textContent === "They can't talk now."`));
   await anna.click("#callEnd");
   await marek.until(`!C.id`);
+  await anna.click("#callThem");
+  check("called again at once it doesn't ring, and the caller hears why", (await anna.until(`document.getElementById("callState").textContent === "They can't talk now."`)) && (await marek.eval(`!$("call").open && !C.no`)));
+  await anna.click("#callEnd");
+  check("who rings and hangs up a hundred times is heard five times, and gets one answer", (await marek.eval(`(async () => {
+    const f = window.fetch, before = calls, from = 4000000000;
+    let steps = 0;
+    window.fetch = (u, o) => { steps += String(u).endsWith("/signal"); return f(u, o); };
+    for (let i = 0; i < 100; i++) { onSignal(from, { kind: "offer", call: "c" + i, sdp: "v=0" }); onSignal(from, { kind: "bye", call: "c" + i }); }
+    await new Promise((ok) => setTimeout(ok, 500));
+    window.fetch = f;
+    $("call").close();
+    return (calls - before) + " " + steps;
+  })()`)) === "5 1");
+  await marek.eval(`(window.before = true, location.reload())`);
+  await marek.until(`!window.before && S.me > 0 && S.seq > 0`); await sleep(700);
+  check("the page opened anew, a declined call doesn't ring once more", await marek.eval(`!$("call").open && !C.no && !rang.size`));
   check("after a call ended muted, the next one is not", await (async () => {
     await anna.click("#callThem");
     await marek.until(`C.ringing`); await marek.click("#callTake");
@@ -174,6 +206,7 @@ try {
   await offer("again");
   await marek.until(`!$("callTake").hidden`); await marek.click("#callTake");
   await marek.until(`given.length > 0 && live() > 0`); await shut(marek);
+  await marek.eval(`keep.set("over", null)`); // (or it wouldn't ring at all)
   await offer("again");
   await marek.until(`!$("callTake").hidden`);
   await marek.eval(`go()`);
@@ -215,9 +248,42 @@ try {
   await other.shot("8-go-on-as");
   await other.click("#broughtNo");
   check("and no is no", (await other.until(`!$("join").hidden`)) && (await other.eval(`!S.token && !keep.get("token")`)));
-  const same = await phone(link);
-  await same.until(`!$("brought").hidden`); await same.click("#broughtYes");
-  check("yes goes on as that person", await same.until(`S.me > 0 && S.people.get(S.me).name === "Ola"`));
+  // Ola's own phone goes on from the plain page (a node elsewhere has none here)
+  const same = elsewhere ? await phone(link) : ola, old = await ola.eval(`S.token`), plain = await ola.eval(`location.origin + "/"`);
+  if (!elsewhere) await ola.click("#secureLink");
+  await same.until(`!$("brought").hidden`);
+  // a second tab with the same link, asked at the same time
+  const tab = await phone(link, "en-GB", same);
+  await tab.until(`!$("brought").hidden`);
+  // the node takes the new secret, and the page is closed before it hears so
+  await same.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => { const r = f(u, o); if (!String(u).endsWith("/renew")) return r; return r.then(() => { window.taken = true; return new Promise(() => {}); }); }; })()`);
+  await same.click("#broughtYes");
+  const taken = await same.until(`window.taken`);
+  await same.eval(`location.reload()`);
+  check("yes goes on as that person, over a page closed too early too", taken && (await same.until(`!window.taken && S.me > 0 && S.people.get(S.me).name === "Ola" && !keep.get("changing")`)));
+  await tab.click("#broughtYes");
+  check("and so does the second tab", (await tab.until(`S.me > 0 && S.people.get(S.me).name === "Ola"`)) && (await tab.eval(`S.token`)) === (await same.eval(`S.token`)));
+  const late = await phone(link, "en-GB", same);
+  check("a tab opened with that link later is who one is, and isn't asked to join", await late.until(`S.me > 0 && S.people.get(S.me).name === "Ola" && $("join").hidden`));
+  check("with a new secret: the one from the plain page opens nothing any more", (await same.eval(`S.token.length === 32 && keep.get("token") === S.token && S.token !== ${JSON.stringify(old)}`)) && (await same.eval(`fetch("/api/news?after=0", { headers: { "X-Lantern": ${JSON.stringify(old)} } }).then((r) => r.status)`)) === 401);
+  if (!elsewhere) {
+    await ola.go(plain);
+    check("back on the plain page, it says where to go on", await ola.until(`!$("join").hidden && !$("joinMoved").hidden && $("joinMovedLink").href.startsWith("https:") && !S.token`));
+    await ola.shot("11-moved");
+    await ola.click("#joinMovedLink");
+    check("and there one is still who one was, unasked", await ola.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Ola"`));
+  }
+  // a node whose disk is full
+  const jan = await phone(page);
+  await jan.join("Jan");
+  const was = await jan.eval(`S.token`), jan2 = await phone(page + "#t=" + was);
+  await jan2.until(`!$("brought").hidden`);
+  await jan2.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u).endsWith("/renew") ? Promise.resolve(new Response('{"error":"kept"}', { status: 503 })) : f(u, o); })()`);
+  await jan2.click("#broughtYes");
+  check("a new secret the node couldn't write down: one goes on with the old one, and reads so", await jan2.until(`S.me > 0 && S.token === ${JSON.stringify(was)} && $("heard").textContent.startsWith("The network has no room")`));
+  await jan2.shot("13-heard");
+  await jan2.eval(`location.reload()`);
+  check("opened again, it is changed", await jan2.until(`S.me > 0 && S.token !== ${JSON.stringify(was)} && !$("heard").textContent && !keep.get("changing")`));
 
   if (!elsewhere) {
   await stop();
@@ -225,8 +291,11 @@ try {
   await anna.say("Written while away");
   check("a text waits", await anna.until(`document.querySelector("#texts li.waiting")`));
   await anna.shot("7-lost");
+  await marek.click("#needHelp");
+  check("a call for help waits too, and the page says so", await marek.until(`$("stateError").textContent.startsWith("Twoja prośba o pomoc jeszcze nie wyszła")`, 12000));
   await start();
   check("the node back, the text goes, once", (await marek.until(`[...S.texts.values()].filter((m) => m.text === "Written while away").length === 1`, 15000)) && (await anna.until(`!document.querySelector("#texts li.waiting") && !S.lost`)));
+  check("and so does the call for help", await anna.until(`[...S.people.values()].find((p) => p.name === "Marek").state === "help"`, 8000));
   check("and everyone is still who they were", (await marek.eval(`S.people.get(S.me).name`)) === "Marek" && (await marek.eval(`[...S.texts.values()].some((m) => m.text === "Is everybody here?")`)));
 
   // the node set up anew: its numbers mean other people
