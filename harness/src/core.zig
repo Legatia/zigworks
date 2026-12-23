@@ -20873,6 +20873,7 @@ pub const Core = struct {
                 error.ReservedAppName => "inbox, log, files, api, home, review, pending and desk are harness's own names.",
                 error.AppExists => std.fmt.allocPrint(a, "There is an apps/{s} already.", .{new}),
                 error.ChangedOutside => appserver.changed_outside,
+                error.AppChanged => std.fmt.allocPrint(a, "There is an app {s} already.", .{new}),
                 error.NotApproved => std.fmt.allocPrint(a, "Not forked: {s} is not approved yet. /app approve {s} serves it.", .{ name, name }),
                 else => std.fmt.allocPrint(a, "Not forked: {s}.", .{c.notInstalled(a, state_dir, new, e)}),
             };
@@ -20915,6 +20916,7 @@ pub const Core = struct {
             const version = apps_mod.revert(c.io, a, apps_dir, state_dir, name, n, &c.newToken(), "owner", c.now()) catch |e| return switch (e) {
                 error.NoSuchVersion => std.fmt.allocPrint(a, "No version {d} of {s} is kept: /app versions {s} lists them.", .{ n, name, name }),
                 error.VersionChanged => std.fmt.allocPrint(a, "Version {d}'s files changed outside harness after it was approved, so it can't be brought back.", .{n}),
+                error.AppChanged => std.fmt.allocPrint(a, "{s} changed after this was asked. Nothing was installed.", .{name}),
                 error.VersionWithoutRecord => std.fmt.allocPrint(a, "Version {d} was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/{s}/versions/{d} into apps/{s} and run /app approve {s}.", .{ n, name, n, name, name }),
                 else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{c.notInstalled(a, state_dir, name, e)}),
             };
@@ -23159,15 +23161,18 @@ pub const Core = struct {
         };
         // a question holds 12 KB; the rest of a long list is on the review page
         const detail = apps_mod.describe(a, s, asked_by, 9000) catch return .{ .why = "OutOfMemory" };
-        return .{ .id = s.id, .sha = a.dupe(u8, &s.digest) catch return .{ .why = "OutOfMemory" }, .version = s.version, .detail = detail, .inline_in = s.inline_in };
+        return .{ .id = s.id, .sha = a.dupe(u8, &s.digest) catch return .{ .why = "OutOfMemory" }, .base = s.base, .version = s.version, .detail = detail, .inline_in = s.inline_in };
     }
 
-    fn appDeskInstall(ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, saved: agent.Saved) ?[]const u8 {
+    fn appDeskInstall(ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, base: []const u8, saved: agent.Saved) ?[]const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         const apps_dir = std.fs.path.join(a, &.{ c.paths.home, "apps" }) catch return "OutOfMemory";
         const state_dir = std.fs.path.join(a, &.{ c.paths.state, "apps" }) catch return "OutOfMemory";
         const by = std.fmt.allocPrint(a, "agent:{s}", .{saved.agent}) catch return "OutOfMemory";
-        const version = apps_mod.install(c.io, a, apps_dir, state_dir, name, id, sha, by, c.now()) catch |e| return c.notInstalled(a, state_dir, name, e);
+        const version = apps_mod.install(c.io, a, apps_dir, state_dir, name, id, sha, base, by, c.now()) catch |e| return if (e == error.AppChanged)
+            std.fmt.allocPrint(a, "{s} changed after this question was asked. Nothing was installed.", .{name}) catch "OutOfMemory"
+        else
+            c.notInstalled(a, state_dir, name, e);
         const ap = (apps_mod.readApproved(c.io, a, state_dir, name) catch null);
         const files = if (apps_mod.checkFolder(c.io, a, std.fs.path.join(a, &.{ apps_dir, name }) catch "", name)) |f| f.files.len else |_| 0;
         c.log.write(.app, false, .{
@@ -38786,7 +38791,7 @@ fn installApp(f: *Fix, name: []const u8, ini: []const u8, files: []const [2][]co
     const state_dir = try std.fs.path.join(a, &.{ f.core.paths.state, "apps" });
     const id = f.core.newToken();
     const s = try apps_mod.stage(t.io, a, apps_dir, state_dir, name, .{ .dir = dir }, &id);
-    _ = try apps_mod.install(t.io, a, apps_dir, state_dir, name, &id, &s.digest, "owner", 1);
+    _ = try apps_mod.install(t.io, a, apps_dir, state_dir, name, &id, &s.digest, s.base, "owner", 1);
     try Io.Dir.cwd().deleteTree(t.io, dir);
 }
 
@@ -39330,7 +39335,7 @@ test "an_app_that_could_not_be_saved_says_how_it_stands" {
         defer apps.setPermissions(t.io, .fromMode(0o755)) catch {};
         // (as root the folder isn't closed)
         if (apps.writeFile(t.io, .{ .sub_path = "root", .data = "" })) return error.SkipZigTest else |_| {}
-        const why = desk.install(desk.ctx, a, name, st.id, st.sha, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }).?;
+        const why = desk.install(desk.ctx, a, name, st.id, st.sha, st.base, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }).?;
         desk.drop(desk.ctx, a, st.id);
         try t.expectEqualStrings(if (std.mem.eql(u8, name, "new")) "a file of the app is in use or not allowed to be moved (AccessDenied)" else "a file of the app is in use or not allowed to be moved (AccessDenied); the app is as it was", why);
         try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ state, "pending", st.id }), .{}));
@@ -39398,10 +39403,17 @@ test "the_app_commands_fork_list_versions_and_revert" {
     const st = desk.stage(desk.ctx, a, "my-log", "app-drafts/my-log", "main");
     try t.expectEqual(null, st.why);
     try expectHas(st.detail, "my-log v3 (was v2)");
-    try t.expectEqual(null, desk.install(desk.ctx, a, "my-log", st.id, st.sha, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }));
+    try t.expectEqual(null, desk.install(desk.ctx, a, "my-log", st.id, st.sha, st.base, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }));
     try expectHas(try f.core.command(a, "/app versions my-log"), "my-log is at v3. Earlier versions kept: 2. /app revert my-log N");
     try expectHas(try f.core.command(a, "/app revert my-log 2"), "my-log is v4 now, with the files of v2");
     try t.expectEqualStrings("<p>by hand</p>", try Io.Dir.cwd().readFileAlloc(t.io, index, a, .unlimited));
+    // the owner approves another by hand while a save is asked: it stays
+    const late = desk.stage(desk.ctx, a, "my-log", "app-drafts/my-log", "main");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = index, .data = "<p>by hand again</p>" });
+    try expectHas(try f.core.command(a, "/app approve my-log"), "Approved my-log as v5");
+    try t.expectEqualStrings("my-log changed after this question was asked. Nothing was installed.", desk.install(desk.ctx, a, "my-log", late.id, late.sha, late.base, .{ .mark = "", .by = "owner", .agent = "main", .item = 4 }).?);
+    try t.expectEqualStrings("<p>by hand again</p>", try Io.Dir.cwd().readFileAlloc(t.io, index, a, .unlimited));
+    try expectHas(try f.core.command(a, "/apps"), "my-log: v5");
     try expectHas(try f.core.command(a, "/app revert my-log 9"), "No version 9 of my-log is kept");
     try expectHas(try f.core.command(a, "/app revert my-log"), "Use /app approve NAME");
     try expectHas(try f.core.command(a, "/app rm my-log"), "Removed my-log");

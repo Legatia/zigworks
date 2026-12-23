@@ -100,6 +100,11 @@ under `harness-vVERSION`.
   `/app fork` do the same, and the answer says how the app stands.
 - A save of an app installs what the question showed. When its copy changed
   after the question was asked, nothing is installed, and the answer says so.
+- A save of an app is compared again with the version you use when you
+  answer. When you approved another one meanwhile, brought an earlier one
+  back or removed the app, nothing is installed, and the answer says so.
+  Until now such a save replaced your version, and a later save could delete
+  its files. A kept version is never overwritten by another one now.
 - The question to save an app whose files were changed outside harness says
   that they were, and lists all the app would read and do.
 - A browser too old to open apps (Safari before 16.4) says so in the app's
