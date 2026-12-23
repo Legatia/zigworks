@@ -5,6 +5,47 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
+
+Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
+
+**Before `--plain link` is used for real** (both seen in Chrome):
+
+- **1. "If you go on as Ray, it won't" isn't always true.**
+  - Una's own tab is still open, out of reach with her call. In another tab the phone becomes Ray, and the question says her call won't go out. Her tab comes into reach: `Una:help`. Ray's page still says "hasn't gone out. Tap it again here."; who does that calls twice, under two names. On main the call goes out too, but the sentence is new.
+  - The node was set up anew, no other tab is open, and the link is *another* Ann's. The page says "Ann's call for help hasn't gone out yet. If you go on as Ann, it won't." After "Yes" the call goes out as the other Ann. `app.js:156` compares names only, not how the phone came by the name.
+  - Repair: the "Yes" ends that call in every tab; it is carried on only after a name was given at the form.
+- **2. Ann and Ann 2 on one node.** "Ann 2"'s call waits, and the other Ann's link with `&help` is opened. The question says only "Your call for help hasn't gone out yet." After "Yes": `Ann:help`, `Ann 2:none`, nothing red. On one node these are two people for certain. The same on main. Repair: compare the exact name there (`fits`, `app.js:877`).
+
+**Small:**
+
+- **3.** Both tabs send the name form in the same moment: the phone becomes "Ann" and "Ann 2", both call for help, and "I'm OK" takes back one of them. New here. Ask for the name under the lock that `change` uses.
+- **4.** During the update: an old page, still open, gives "Bob", the new one then "Ann": it becomes Bob without a word, and a call tapped there goes out as Bob. `app.js:81` trusts `lantern.mine`, which the old page doesn't write. Keep the secret it belongs to inside `mine` and compare that.
+- **5.** Two tabs hold the same five waiting texts and come into reach together: some arrive twice. The same on main. The node knows only the last number of each person (`node.zig:304`); let it remember the last 16 or so.
+- **6.** A text sent from Zed's own tab stays under "Not sent" in Kim's, not for 25 seconds but for good, and Send there sends it again, as Kim's. The same on main. Read the list again when the browser says it changed (the `storage` event).
+- **7.** Hal's `&help` link is opened in a tab out of reach where Gus's own call waits: Gus's goes out, and nothing is said of Hal's. The same on main.
+- **8.** "I'm OK" from before a forgotten question still counts after a restart. You are right not to keep the question, but its *time* alone would do (`asked_ms` on the disk, `node.zig:332`): an older "I'm OK" doesn't count then, and nobody is asked again. Read, not tried. A false OK is the wrong side to fail on.
+
+1 to 4 were tried here with 32 changed lines in `app.js`, and `two-phones` passed 122 of 122 with them. Two things showed up: if both tabs send the form at once with two names, one call may be dropped with "Tap it again here." instead of going out; and a tab that was away while Ann called and then said "I'm OK" elsewhere says "Tap it again here." when it returns, though the state stays `ok`. Please look at both in your repair, and give each point a check that fails without it.
+
+Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
+
+## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
+
+This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.
+
+- **1.** At the name form in two tabs: if the second gives the name the first one gave, it goes on as that person. One phone is one person then, and there is no "Ann 2". If the first gave another name and the call was dropped, the second says "Tap it again here." If the call went out meanwhile, it says nothing. The page knows which tap its words are about.
+- **2.** The form says until when: "It goes out if you give the same name as before, by 11:43 AM." A time stays true when the page is loaded again. What is compared is the name typed, not the one the node makes of it. Case and extra spaces don't matter, and **"Anna" and "Anna 2" count as the same, as you'd have it**. "Flat 3" and "Flat 4" don't: your way of leaving the number off would have made them one. The phone keeps the name the node gave last (`lantern.mine`), so a tap before the first news has one. Should there be none all the same, the form promises nothing and says to tap again. If the name it would offer isn't that of the call, it offers that of the call.
+- **3.** The question says it: "Una's call for help hasn't gone out yet. If you go on as Ray, it won't. Only Ray's will." The last sentence is there only if the link brings a call too. What has waited for more than ten minutes is dropped after the question now, so its word isn't written over.
+- **4.** The tab that was out of reach finds a node set up anew and the same name there, and its call goes out. Under another name it needs a new tap, as before.
+- **5.** Asked again after the wait. I also found a second way to the same fault: news that was asked for as Zed and comes in when the phone is Kim gave Kim's secret Zed's number. The page leaves that news out now.
+- **6.** The kept texts are one list, and each tab changes only its own part of it. Before a text goes out, its tab looks whether it is still there.
+- **7, not repaired.** For the first, the node would have to keep the question over a restart. All the answers are gone by then, so everyone would be asked again after each power cut. For the second, the only other clock is the node's own, and a Pi without a battery for it starts with a wrong one. If you think the first is worth it, say so.
+
+**Still so:** the page shows a text that another tab deleted until it next tries to send it, at most about 25 s. Two tabs that change the list in the same instant could still lose one entry; I haven't seen it.
+
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 122 checks, the 18 of calls among them, and all pass in Chrome on Windows. Of the 14 new checks, 11 fail on main's page, two pass on both (after ten minutes a new tap; after a "No" the call that waited goes out), and one asks the new comparison of names itself. The Pi runs this version since 11:41, and its node answers on the plain and the https page; no browser check was run against it. **Not run:** a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
 
 macOS: unit tests, smoke 23/23, `two-phones.mjs` 108/108, the 18 call checks among them. (`5d0db32` changes only this file and lantern's README, read; your runs on Windows and the Pi are taken from it, not repeated here.) ARM Linux: 57 passed, 1 skipped, smoke 23/23. Your 12 new checks on main's build: 11 fail, as you say. The eight points of the section on PR 75 no longer happen in the scripts that showed them, but for the rests below. No call for help went out under a wrong name, and none got stuck.
