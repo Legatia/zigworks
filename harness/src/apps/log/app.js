@@ -511,6 +511,16 @@
   document.addEventListener("mousedown", function (e) {
     if (Date.now() - drawnAt < HOLD) e.preventDefault();
   });
+  // The focus, set by the page: where its ring doesn't show (after a press of
+  // the mouse) nothing is scrolled under the hand for it; where it does, it is
+  // brought into view, and the rows wait as they do for any other move.
+  function go(e) {
+    e.focus({ preventScroll: true });
+    if (!win || !e.matches(":focus-visible")) return;
+    var y = win.scrollY;
+    e.scrollIntoView({ block: "nearest" });
+    if (win.scrollY !== y) drawnAt = movedAt = Date.now();
+  }
   // Enter held down is one press
   document.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && e.repeat) e.preventDefault();
@@ -826,7 +836,7 @@
     // the button is gone: the focus to the run that was open, else to the filter
     var b = was == null ? null : button(was);
     if (b) stop(b);
-    (b || filter).focus();
+    go(b || filter);
   }
   back.addEventListener("click", function (e) {
     if (stray(e)) return;

@@ -1681,6 +1681,14 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
     try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
+    // the focus they move themselves scrolls the page only where it shows its ring, and that holds the rows
+    for ([_][]const u8{ log_js, files_js }) |js| {
+        try expectHas(js, "    e.focus({ preventScroll: true });");
+        try expectHas(js, "!e.matches(\":focus-visible\")) return;");
+        try expectHas(js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
+    }
+    try expectHas(log_js, "    go(b || filter);");
+    try expectHas(files_js, "if (target) go(target, known || target === mark);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");

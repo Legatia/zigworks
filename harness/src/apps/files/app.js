@@ -140,6 +140,16 @@
   document.addEventListener("mousedown", function (e) {
     if (Date.now() - drawnAt < HOLD) e.preventDefault();
   });
+  // The focus, set by the page: where its ring doesn't show (after a press of
+  // the mouse) nothing is scrolled under the hand for it; where it does, it is
+  // brought into view, unless the page is to stay where it is (`still`).
+  function go(e, still) {
+    e.focus({ preventScroll: true });
+    if (still || !e.matches(":focus-visible")) return;
+    var y = win.scrollY;
+    e.scrollIntoView({ block: "nearest" });
+    if (win.scrollY !== y) drawnAt = movedAt = Date.now();
+  }
   // Enter held down is one press
   document.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && e.repeat) e.preventDefault();
@@ -292,7 +302,7 @@
         if (b.getAttribute("data-name") === name) target = b;
       });
     }
-    if (target) target.focus({ preventScroll: known || target === mark });
+    if (target) go(target, known || target === mark);
   }
 
   function open(path, how) {
