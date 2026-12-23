@@ -4,6 +4,7 @@
 (function () {
   "use strict";
   var state = document.getElementById("state");
+  var alerts = document.getElementById("alerts");
   var missing = document.getElementById("missing");
   var lost = document.getElementById("lost");
   var open = document.getElementById("open");
@@ -356,7 +357,17 @@
     win.scrollBy(0, topOf(li) - top);
   }
 
-  function draw(items, first) {
+  // Urgent alerts no item asks about yet, and what to do about them, by their
+  // number: in the desk's words and the bar's, so no page says less than another.
+  function alertsOpen(n) {
+    return n === 1 ? "1 urgent alert open" : n + " urgent alerts open";
+  }
+  function alertsHow(n) {
+    return n === 1 ? "Answer it in Telegram, or under Needs you when it asks." : "Answer them in Telegram, or under Needs you when they ask.";
+  }
+
+  // `urgent`: how many of those are open
+  function draw(items, first, urgent) {
     var at = place();
     // the focus on a "Show all" stays on it
     var had = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute("data-more") : null;
@@ -383,6 +394,9 @@
     missing.hidden = !wanted || !!made[wanted];
     missing.textContent = missing.hidden ? "" : "Item " + wanted + " isn't in the Inbox.";
     state.textContent = waiting.length === 0 ? "No open items." : waiting.length + (waiting.length === 1 ? " open item" : " open items");
+    // (with items open they say what is urgent, as on the desk)
+    alerts.hidden = waiting.length > 0 || urgent === 0;
+    alerts.textContent = alerts.hidden ? "" : alertsOpen(urgent) + ". " + alertsHow(urgent);
     fill(open, waiting.length ? [list("open", waiting).ul] : []);
     // the closed ones under how they ended, each group newest first
     closedTitle.hidden = done.length === 0;
@@ -467,7 +481,8 @@
             });
         },
         function () {
-          var e = new Error("");
+          // (the browser's own words differ from one web view to the next)
+          var e = new Error("harness isn't answering.");
           e.gone = true;
           throw e;
         },
@@ -477,7 +492,7 @@
         misses = 0;
         say("");
         // (the day is part of it: at midnight "20:34" becomes "20 Dec 20:34")
-        var now = JSON.stringify([items, data.utc_offset, data.conversations, dayOf(Date.now())]);
+        var now = JSON.stringify([items, data.alerts, data.utc_offset, data.conversations, dayOf(Date.now())]);
         if (now === shown) return;
         var first = shown === null;
         shown = now;
@@ -486,14 +501,14 @@
         (data.conversations || []).forEach(function (c) {
           titles[c.name] = c.title;
         });
-        draw(items, first);
+        draw(items, first, data.alerts || 0);
       })
       .catch(function (e) {
         // harness is gone, or could not answer: the header of harness's page,
         // above, says so and tries again; what was read stays, and this page
-        // says nothing twice. But while nothing has been read yet, an error
-        // is said here too: there is nothing else to see
-        if (e.gone && (shown !== null || !e.message)) {
+        // says nothing twice. But while nothing has been read yet it is said
+        // here too, as Files says it: there is nothing else to see
+        if (e.gone && shown !== null) {
           misses = 0;
           say("");
           return;
@@ -538,6 +553,13 @@
       if (foot) under(win.scrollY);
     });
   }
+  // harness's page has the owner's theme and says when it changes: only that
+  // page's word is taken (the one this frame is in), and only a theme's name.
+  if (win)
+    win.addEventListener("message", function (e) {
+      var name = e.source === win.parent && e.data && e.data.theme;
+      if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
+    });
   poll();
   setInterval(poll, 3000);
   document.addEventListener("visibilitychange", poll);

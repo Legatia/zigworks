@@ -65,6 +65,16 @@ let keyed = false;
 addEventListener("keydown", () => { keyed = true; }, true);
 addEventListener("pointerdown", () => { keyed = false; }, true);
 
+// Where the page and the log stand when Tab is pressed, for as long as that
+// press is at work: what it goes to may still be folded away, and the browser
+// then scrolls to where it isn't yet (a link under a message's fold).
+let tabbed = null;
+addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  tabbed = { page: scrollY, log: $("log").scrollTop };
+  setTimeout(() => { tabbed = null; });
+}, true);
+
 // ---- the bridge to the desk app ----
 
 function bridge(msg) {
@@ -380,7 +390,7 @@ function note(id, text, bad) {
 
 /** Runs `change`, by which the sentence `line` over the log's foot comes, goes or changes (see logDrawn). */
 function overLog(change, line) {
-  const end = logAtEnd;
+  const end = logStood();
   steady(...logDrawn(change, () => end), true);
   // (in a low window its box may have room for one: the one that changed is in sight)
   if (!line.hidden) $("logLines").scrollTop = line.offsetTop;
@@ -556,7 +566,8 @@ function renderCard() {
     one = S.items.length === 1 ? "1 open item" : S.items.length + " open items";
   } else if (st === "live") {
     // (as the floating window says it; the strip in the top bar has the rest, and Stop)
-    one = S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
+    // the small portrait's one line has no room for the app's name: when it ends, whole
+    one = avatarSize() === "small" ? "Until " + clock(S.live.until) : S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
   } else if (st === "working") {
     const r = S.runs[0];
     const label = r.by === "owner" ? "“" + r.label + "”" : r.label;
@@ -721,7 +732,8 @@ let deepPending = false;
 function renderHeader() {
   renderLive();
   const c = S.convs.find((x) => x.name === S.conv);
-  const title = c ? c.title : S.conv;
+  // (nothing until the conversations are known: no name that may be another's)
+  const title = c ? c.title : S.convs.length ? S.conv : "";
   // the conversation by its title, in the chat's heading as in Conversations (a long one is cut short: whole in its tip)
   put($("chatTitle"), title);
   $("chatTitle").title = title;
@@ -801,16 +813,26 @@ function still(box, off, pressed) {
 /**
  * Which answers of `box` (an item's, or a message with buttons) are off:
  * every one, once one is on its way and while harness isn't answering; all
- * but "Send", while the field holds text.
+ * but "Send", while the field holds text; those that allow something, while
+ * a line of what they allow is out of view (logTexts), which they say.
  */
 function offs(box) {
   const all = link !== "ok" || box.classList.contains("sent");
   const words = box.classList.contains("worded");
   for (const b of box.querySelectorAll(".choices > button, .choices > .answer > button")) {
-    if (all || (words && !b.closest(".answer"))) b.setAttribute("aria-disabled", "true");
+    const unseen = box.classList.contains("waits") && b.classList.contains("allows");
+    if (all || unseen || (words && !b.closest(".answer"))) b.setAttribute("aria-disabled", "true");
     else b.removeAttribute("aria-disabled");
+    if (unseen) b.title = "Its text isn't in view";
+    else b.removeAttribute("title");
   }
 }
+
+const UNSEEN = "Its text isn't in view.";
+// The answers that allow nothing, by the key harness gives them: they stay
+// on whatever is in view. Any other one, also one this page doesn't know,
+// allows something.
+const REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "cancel", "stop"];
 
 const WORDED = "Send your words, or clear the field to use the other answers.";
 /**
@@ -842,7 +864,8 @@ function letGo(box) {
   const row = rowOf(box);
   const list = row.parentNode;
   const had = row.contains(document.activeElement);
-  const at = list ? [...list.children].indexOf(row) : -1;
+  const keys = () => (list ? [...list.children].map((x) => x.dataset.key) : []);
+  const above = keys().slice(0, Math.max(0, keys().indexOf(row.dataset.key)));
   // An item harness still has is drawn anew, here and in the other list: its
   // answers are a new row, held as every new row is (settled).
   for (const r of [row, ...twins(box).map(rowOf).filter((x) => !x.dataset.hold)]) r.dataset.sig = "";
@@ -853,6 +876,8 @@ function letGo(box) {
   renderChat();
   if (!had) return;
   let next = null;
+  // (closed boxes above it may have gone with it)
+  const at = keys().filter((k) => above.includes(k)).length;
   if (list === $("needs")) next = row.isConnected ? row : [...list.children].find((x) => x.dataset.key === row.dataset.key) || list.children[at] || list.children[at - 1];
   if (next) next.tabIndex = -1;
   (next || (list === $("needs") ? $("needsH") : $("msg"))).focus();
@@ -938,16 +963,23 @@ function answersOver(asked) {
  * item's answers would come under the hand without a word. It stays as it
  * is, its answers off, the text still there to select, and its line says
  * so, with "Dismiss"; one that only the pointer held (.hovered) goes when
- * that has left it (pointerLeft). Every other one goes with its item.
+ * that has left it (pointerLeft). One that lies between two the owner is on
+ * (.between) stays as well, until he is on neither side of it: gone, it
+ * would move the one or the other. Every other one goes with its item.
  * `stays`: whether the box is still in its list.
  */
 function keepUsed(list, stays) {
+  for (const box of list.querySelectorAll(".item.between")) {
+    if (stands(box)) continue;
+    rowOf(box).dataset.sig = "";
+    delete rowOf(box).dataset.hold;
+  }
   for (const box of list.querySelectorAll(".item:not(.gone):not(.sent)")) {
     if (stays(box)) continue;
     const had = box.contains(document.activeElement);
     const used = had || typed(box);
-    const row = box.querySelector(".choices");
-    if (!used && !(row && under(row))) continue;
+    const between = !used && sides(box).every(Boolean);
+    if (!between && !inUse(box)) continue;
     const line = [...box.children].find((x) => x.classList.contains("said"));
     // (the chat's copy that only points to Needs you has nothing to keep: the focus goes to the message field)
     if (!line || !line.getClientRects().length) {
@@ -955,18 +987,39 @@ function keepUsed(list, stays) {
       continue;
     }
     rowOf(box).dataset.hold = "1";
-    box.classList.toggle("hovered", !used);
+    box.classList.toggle("hovered", !used && !between);
+    box.classList.toggle("between", between);
     // (an answer from here that got no reply may have been the one)
     closeBox(box, box.unsure ? "It is closed." : "");
   }
 }
 
-/** A closed box that only the pointer held goes once that has left it, unless the focus has come into it since. What comes after it is held as every new row is. */
+/** Whether the owner is on `box`: words are in its field, the focus is in it, or the pointer is on its answers (on a closed one: anywhere). One that is let go doesn't count. */
+function inUse(box) {
+  const shut = box.matches(".sent, .gone");
+  if (shut && !rowOf(box).dataset.hold) return false;
+  const row = shut ? box : box.querySelector(".choices");
+  return box.contains(document.activeElement) || typed(box) || (!!row && under(row));
+}
+
+/** Whether the owner is on a box above `box` in its list, and whether on one below it. */
+function sides(box) {
+  const all = [...rowOf(box).parentNode.querySelectorAll(".item")];
+  const at = all.indexOf(box);
+  return [all.slice(0, at).some(inUse), all.slice(at + 1).some(inUse)];
+}
+
+/** Whether a closed box that is .hovered or .between stays where it is. */
+const stands = (box) => under(box) || box.contains(document.activeElement) || (box.classList.contains("between") && sides(box).some(Boolean));
+
+/** A closed box that only the pointer held goes once that has left it, unless the focus has come into it since; one between two others with what held it there. What comes after it is held as every new row is. */
 function pointerLeft() {
-  for (const box of document.querySelectorAll(".item.hovered")) {
-    if (!under(box) && !box.contains(document.activeElement)) letGo(box);
+  for (const box of document.querySelectorAll(".item.hovered, .item.between")) {
+    // (all that waited go in the drawing of the first)
+    if (box.isConnected && !stands(box)) letGo(box);
   }
 }
+document.addEventListener("focusout", () => setTimeout(pointerLeft));
 
 /** The answers of `box` go off, the text in its field staying; its line says why (`said`, or what is known of it), with "Dismiss". */
 function closeBox(box, said) {
@@ -986,9 +1039,13 @@ function closeBox(box, said) {
  * answered again; and when the item is closed, until it is dismissed.
  */
 async function answer(box, it, key, text, pressed) {
+  // (what is in view now, not when the page last heard of a scroll)
+  logTexts();
   if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
   if (box.classList.contains("worded") && key) return say(box, WORDED);
+  // a line of its text is out of view: nothing is allowed by it
+  if (box.classList.contains("waits") && pressed.classList.contains("allows")) return say(box, UNSEEN);
   const row = rowOf(box);
   still(box, true, pressed);
   for (const t of twins(box)) still(t, true);
@@ -1115,6 +1172,7 @@ function itemBox(it, inChat) {
   const at = (inChat ? "chat " : "needs ") + it.id;
   if (body && body !== it.title) box.append(...itemText(body, at));
   if (it.draft) box.append(...itemText(it.draft, at + " draft", true));
+  if (inChat && box.childNodes.length > 1) box.firstChild.after(titleFoot(box));
   // the conversation by its title, as everywhere
   const conv = S.convs.find((c) => c.name === it.conversation);
   const where = it.conversation && it.conversation !== "main" ? "in " + (conv ? conv.title : it.conversation) : "";
@@ -1126,7 +1184,7 @@ function itemBox(it, inChat) {
   if (meta.textContent) box.append(meta);
   const row = el("div", "choices");
   (it.choices || []).forEach((c, i) => {
-    const b = spell(el("button", "cut-s" + (i === 0 ? " first" : "")), c.label || "");
+    const b = spell(el("button", "cut-s" + (i === 0 ? " first" : "") + (REFUSING.includes(c.key) ? "" : " allows")), c.label || "");
     b.type = "button";
     b.addEventListener("click", () => answer(box, it, c.key, null, b));
     row.append(b);
@@ -1137,7 +1195,8 @@ function itemBox(it, inChat) {
     input.type = "text";
     input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
     input.setAttribute("aria-label", input.placeholder);
-    const send = el("button", "cut-s", "Send");
+    // (a reason goes with "Deny")
+    const send = el("button", "cut-s" + (it.text === "reason" ? "" : " allows"), "Send");
     send.type = "button";
     send.addEventListener("click", () => {
       if (input.value.trim()) answer(box, it, "", input.value, send);
@@ -1176,6 +1235,40 @@ function itemBox(it, inChat) {
   if (a) tookIt(box, a.said);
   else offs(box);
   return box;
+}
+
+/**
+ * What the held title of the item's box in the log has at its foot while a
+ * line of the text is under it (logTexts): a short fade, and "Show all"
+ * beside its last line, which brings the text back. It lies over the title,
+ * so it takes no room when it comes and goes.
+ */
+function titleFoot(box) {
+  const foot = el("div", "title-foot");
+  const all = el("button", "link", "Show all");
+  all.type = "button";
+  all.hidden = true;
+  all.addEventListener("click", () => {
+    const log = $("log");
+    const texts = [...box.children].filter((x) => x.classList.contains("body"));
+    box.classList.add("read");
+    // the focus goes to the item's box, never to one of its answers
+    box.tabIndex = -1;
+    box.focus({ preventScroll: true });
+    // the answers move: no press is taken on them for a moment
+    heldRows(() => {
+      for (const d of texts) d.scrollTop = 0;
+      const { top, end } = logItem(box);
+      const from = log.getBoundingClientRect().top;
+      // to the item's title, its text under it; one too tall for that has its first line right under the held title
+      const up = box.getBoundingClientRect().top - from - 2;
+      const spare = logRoom() - logHeld(box) - (end - top);
+      log.scrollTop += end - up <= from + logRoom() ? up : top - from - logHeld(box) - (spare < 0 ? 6 : Math.min(6, spare));
+    }, true);
+    logFoot();
+  });
+  foot.append(all);
+  return foot;
 }
 
 /** What an item's box is drawn from: the item, and its conversation's title. */
@@ -1636,7 +1729,16 @@ function msgEl(m) {
       text.addEventListener("focusin", (e) => {
         start();
         const on = e.target;
-        if (text.classList.contains("clamp") && on.getBoundingClientRect().bottom > text.getBoundingClientRect().bottom) fold(true, () => on.scrollIntoView({ block: "nearest" }));
+        if (!text.classList.contains("clamp") || on.getBoundingClientRect().bottom <= text.getBoundingClientRect().bottom) return;
+        const was = tabbed;
+        fold(true, () => {
+          // from where the page and the log stood, no further than the link takes
+          if (was) {
+            scrollTo({ top: was.page, behavior: "instant" });
+            $("log").scrollTop = was.log;
+          }
+          on.scrollIntoView({ block: "nearest" });
+        });
       });
       li.append(more);
     }
@@ -1686,6 +1788,8 @@ async function press(li, id, n, pressed) {
 // a smaller window makes the log shorter and its lines wrap, which would leave
 // the newest one below the edge.
 let logAtEnd = true;
+// how far down it stood when that was found
+let logAt = 0;
 // messages that came in below while older ones were being read: a button over the log's foot says so and goes to them
 let unread = 0;
 // the newest message drawn (null: none yet of this conversation)
@@ -1706,6 +1810,21 @@ function logPlace() {
 }
 // how far above that place it stands
 const logFar = () => logPlace() - $("log").scrollTop;
+/** Whether it stands there, or nearly (not when an open item's text that is in view would go under its title on the way). */
+function logNear() {
+  const far = logFar();
+  if (far < 1 || far >= 40) return far < 1;
+  const log = $("log");
+  return ![...log.querySelectorAll(".item:not(.gone) > .title-foot")].some((f) => {
+    const { top, title } = logItem(f.parentNode);
+    return top >= title - 2 && top - far < log.getBoundingClientRect().top + logHeld(f.parentNode) - 2;
+  });
+}
+// The same as it is now: what was found last holds while nothing has scrolled
+// it since (the browser tells of a scroll only with its next frame).
+const logStood = () => ($("log").scrollTop === logAt ? logAtEnd : logNear());
+// the height the log shows its messages in: the lines over its foot take theirs from it
+const logRoom = () => $("log").clientHeight - (parseFloat($("log").style.paddingBottom) || 0);
 
 /**
  * The title of an open item in the log stays at the log's top while the rest
@@ -1714,9 +1833,8 @@ const logFar = () => logPlace() - $("log").scrollTop;
  * focus goes to in the box is scrolled clear of it (`--over`).
  */
 function logTitles() {
-  const log = $("log");
-  const room = log.clientHeight - (parseFloat(log.style.paddingBottom) || 0) - 14;
-  for (const box of log.querySelectorAll(".item:not(.gone)")) {
+  const room = logRoom() - 14;
+  for (const box of $("log").querySelectorAll(".item:not(.gone)")) {
     const high = box.firstElementChild.offsetHeight;
     const stay = Math.min(2, room - high - 60);
     box.style.setProperty("--stay", stay + "px");
@@ -1724,9 +1842,76 @@ function logTitles() {
   }
 }
 
+/** How far below the log's top the title of the item's box ends while it is held there. */
+const logHeld = (box) => 14 + parseFloat(box.style.getPropertyValue("--over")) - 6;
+
+/**
+ * Where the parts of an open item's box in the log are on screen: its
+ * title's lower edge, its text's first line, the last one, and the end of
+ * what is read before an answer: the answers' own, where they are shown.
+ */
+function logItem(box) {
+  const texts = [...box.children].filter((x) => x.classList.contains("body")).map((x) => x.getBoundingClientRect());
+  const last = texts[texts.length - 1].bottom;
+  const row = [...box.querySelectorAll(".allows")].pop();
+  return { title: box.firstElementChild.getBoundingClientRect().bottom, top: texts[0].top, last, end: row && row.getClientRects().length ? row.getBoundingClientRect().bottom : last };
+}
+
+/**
+ * An open item's text in the log can stand under the item's held title.
+ * While a line of it does, the title's foot shows it (.covers, titleFoot)
+ * and the answers that allow something take no press (.waits, offs): nobody
+ * allows what isn't in view. Once it is, they are held as a new row is.
+ * A text too tall to be in view with its answers doesn't keep them off for
+ * good: after "Show all" (.read) they are on where its last line and they
+ * are in view; where there is no room for both, once that line has been
+ * (.passed). One that just fits (.tight) isn't scrolled away by the focus.
+ */
+function logTexts() {
+  const log = $("log");
+  const foot = log.getBoundingClientRect().top + logRoom();
+  for (const f of log.querySelectorAll(".item:not(.gone) > .title-foot")) {
+    const box = f.parentNode;
+    const { title, top, last, end } = logItem(box);
+    const covers = top < title - 2;
+    // the room under the title while it is held, and what a line of the text takes of it
+    const room = logRoom() - logHeld(box);
+    const line = 21;
+    const tall = end - top > room;
+    box.classList.toggle("tight", !tall && end - top + 16 > room);
+    let waits = covers;
+    if (covers && tall && box.classList.contains("read")) {
+      const lastSeen = last - line >= title - 2 && last <= foot + 2;
+      if (lastSeen) box.classList.add("passed");
+      waits = end - last + line + 24 <= room ? !lastSeen || end > foot + 2 : !box.classList.contains("passed");
+    }
+    box.classList.toggle("covers", covers);
+    const all = f.firstElementChild;
+    if (all.hidden === covers) {
+      // (the focus doesn't go with it)
+      if (!covers && document.activeElement === all) {
+        box.tabIndex = -1;
+        box.focus({ preventScroll: true });
+      }
+      all.hidden = !covers;
+    }
+    if (waits === box.classList.contains("waits")) continue;
+    box.classList.toggle("waits", waits);
+    offs(box);
+    if (waits) continue;
+    const row = box.querySelector(".choices");
+    if (row) hold(row, S.drawn);
+    // (the sentence goes with what it was said of)
+    const said = [...box.children].find((x) => x.classList.contains("said"));
+    if (said && said.textContent === UNSEEN) say(box, "");
+  }
+}
+
 /** The log's foot: it fades while more is below, and the button for new messages is there while there are any. */
 function logFoot() {
-  logAtEnd = logFar() < 40;
+  logTexts();
+  logAtEnd = logNear();
+  logAt = $("log").scrollTop;
   if (logAtEnd) unread = 0;
   $("log").classList.toggle("below", $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight > 1);
   // the box of the lines over it, the same way: it scrolls where it is too long for a low window
@@ -1820,7 +2005,7 @@ function failedRow() {
  */
 function renderChat(mine) {
   const log = $("log");
-  const atEnd = logFar() < 40;
+  const atEnd = logNear();
   const one = (sig, make) => [{ key: "state", sig, make }];
   const today = dayOf(Date.now() / 1000);
   const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) }));
@@ -1842,7 +2027,7 @@ function renderChat(mine) {
   }, () => atEnd || mine === true));
   // what came in below the place being read
   const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
-  if (newest !== null && last !== null && logFar() >= 40) unread += S.msgs.filter((m) => m.id > newest).length;
+  if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest).length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
 }
@@ -1853,7 +2038,7 @@ function renderChat(mine) {
 const KEPT = 50;
 const MOST = 200;
 function trimMsgs() {
-  const over = S.msgs.length - (logAtEnd ? KEPT : MOST);
+  const over = S.msgs.length - (logStood() ? KEPT : MOST);
   if (over <= 0) return;
   S.msgs.splice(0, over);
   S.earlier = true;
@@ -1889,7 +2074,7 @@ async function loadHistory(anew) {
     if (conv !== S.conv) return;
     const list = h.messages || [];
     // asked for again while older ones are being read: those stay before the new ones
-    const same = S.hist === "ok" && !logAtEnd && list.length ? S.msgs.findIndex((m) => m.id === list[0].id && m.at === list[0].at && m.text === list[0].text) : -1;
+    const same = S.hist === "ok" && !logStood() && list.length ? S.msgs.findIndex((m) => m.id === list[0].id && m.at === list[0].at && m.text === list[0].text) : -1;
     S.earlier = list.length >= KEPT || (same >= 0 && S.earlier);
     S.msgs = same > 0 ? S.msgs.slice(0, same).concat(list) : list;
     trimMsgs();
@@ -2049,10 +2234,11 @@ function showLost(conv, text) {
 // What is typed and not sent goes with the tab. The page is loaded anew after
 // an app was open and, in the desk app, after harness started again: as it is
 // left it puts the drafts, what stands under the chat, the words in the
-// fields of items and a recording that was refused in sessionStorage, under
-// this one key, and only when there are any. The next desk in the tab takes
-// them back and the key is gone at once. Never in localStorage, and never
-// while the page is open. (An app's frame has no origin and can't read it.)
+// fields of items, "Your own words" of Settings not saved and a recording
+// that was refused in sessionStorage, under this one key, and only when
+// there are any. The next desk in the tab takes them back and the key is
+// gone at once. Never in localStorage, and never while the page is open.
+// (An app's frame has no origin and can't read it.)
 const LEFT = "desk.unsent";
 // the words of items that came with the tab, until harness's facts say what became of the items: { it, words, said, sent }
 const wordsLeft = [];
@@ -2068,6 +2254,7 @@ function leaving() {
     drafts: [...(open ? [[S.conv, open]] : []), ...drafts].map(([conv, d]) => [conv, titleOf(conv), d]),
     lost: [...$("stray").children].map((row) => [row.lost.conv, titleOf(row.lost.conv), row.lost.text]),
     items: [...wordsLeft],
+    own: ownLeft(),
   };
   for (const box of document.querySelectorAll("#needs .item, #log .item")) {
     const closed = box.classList.contains("gone");
@@ -2081,7 +2268,7 @@ function leaving() {
   putAway = null;
   if (rec && keepLeft({ ...texts, rec })) return;
   // (without the recording: there is none, or no room for it)
-  if (texts.drafts.length + texts.lost.length + texts.items.length) keepLeft(texts);
+  if (texts.drafts.length + texts.lost.length + texts.items.length || texts.own !== null) keepLeft(texts);
 }
 
 /** False: the browser's storage is full, or there is none. */
@@ -2118,6 +2305,7 @@ function takeBack() {
       showLost(conv, lost);
     }
     wordsLeft.push(...left.items.filter((w) => w.it.id && w.words));
+    if (typeof left.own === "string") ownBack = left.own;
     if (!left.rec) return;
     const { title, ...r } = left.rec;
     titles.set(r.conv, title);
@@ -2845,6 +3033,7 @@ async function loadState() {
     d.settings.theme = themeChoice();
     d.settings.avatar_size = avatarSize();
   }
+  keepAnswered(d, asked);
   const was = S.conv;
   take(d);
   // the open conversation is gone (archived elsewhere): main's messages,
@@ -3096,7 +3285,10 @@ function cut(p) {
   if (!p.parentElement.classList.contains("setting") || p.scrollHeight <= p.clientHeight + 1) return;
   const more = el("button", "link more", "Show all");
   more.type = "button";
-  more.addEventListener("click", () => { more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all"; });
+  more.addEventListener("click", () => {
+    more.textContent = p.classList.toggle("whole") ? "Show less" : "Show all";
+    p.style.minHeight = "";
+  });
   p.classList.add("cut");
   p.append(more);
 }
@@ -3130,36 +3322,108 @@ function withCommands(p, parts) {
 const saving = new Map();
 const busy = (at) => (saving.get(at) || 0) > 0;
 
+// What is posted of one thing of harness's (`what`) reaches it in the order
+// it was chosen here: each goes out once the one before it is answered,
+// taken or not. The last one is then the one that stands.
+const queues = new Map();
+const answeredAt = new Map();
+function inTurn(what, send) {
+  const before = queues.get(what);
+  const sent = before ? before.then(send) : send();
+  const over = () => {
+    answeredAt.set(what, performance.now());
+    if (queues.get(what) === mine) queues.delete(what);
+  };
+  const mine = sent.then(over, over);
+  queues.set(what, mine);
+  return sent;
+}
+
+/**
+ * A state (`d`) asked for before harness answered the last change of a
+ * thing may be from before that change: what is known of the thing stays.
+ */
+function keepAnswered(d, asked) {
+  const old = (what) => queues.has(what) || asked < (answeredAt.get(what) || 0);
+  const keep = (to, from, keys) => { if (to && from) for (const k of keys) to[k] = from[k]; };
+  if (old("who")) keep(d.personality, S.who, ["id"]);
+  if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
+  if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
+  if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
+  // (what became of a change whose answer never came is known now)
+  if (d.settings && !old("speak")) speakSent = speakSent.filter((x) => !x.lost || asked <= x.lost);
+}
+
 /**
  * A choice (radios, a list) saved as it is made; what came of it goes in the
- * line `at`. `send` posts it and notes it in S; refused, `back` shows what
- * harness has again.
+ * line `at`. `send` posts it and notes it in S (true: it waits, and that is
+ * said for as long as it does, see waitsUnder); refused, `back` shows what
+ * harness has again. Said is only what is true of the choice that `stands`.
  */
-async function saveChoice(at, send, back) {
+async function saveChoice(at, send, back, stands = () => true) {
   const last = turnAt(at);
   tell(at, "");
   saving.set(at, (saving.get(at) || 0) + 1);
   const done = slow(at, last);
   let refused = false;
   try {
-    await send();
+    const waits = await send();
     done();
-    if (last()) tell(at, "Saved.");
+    if (last() && stands() && waits !== true) tell(at, "Saved.");
   } catch (e) {
     done();
     refused = true;
     if (last()) notSaved(at, e);
   }
   saving.set(at, saving.get(at) - 1);
-  if (refused && last()) back();
+  if (refused && last() && stands()) back();
   await loadState();
+}
+
+/**
+ * The choice the list `sel` stands at, saved with saveChoice. It is compared
+ * with the one asked for last, not with the one harness had before that:
+ * chosen and chosen back, both are sent, in that order. `has` is what
+ * harness has.
+ */
+const askedOf = new Map();
+function saveList(sel, at, has, send, back) {
+  const to = sel.value;
+  const on = askedOf.get(sel);
+  // walked through the list and back to where it was: nothing to save
+  if (to === (on ? on.to : has())) return;
+  const mine = { to };
+  askedOf.set(sel, mine);
+  saveChoice(at, async () => {
+    try {
+      return await send(to);
+    } finally {
+      if (askedOf.get(sel) === mine) askedOf.delete(sel);
+    }
+  }, back, () => sel.value === to);
 }
 
 // the fields whose value is on its way to harness, or taken and not yet in the state
 const underway = new Set();
 
-/** A field the page leaves as it is: the owner is in it, its value is on its way, or it holds a refused one still to be corrected. */
-const leftAlone = (input) => document.activeElement === input || underway.has(input) || input.getAttribute("aria-invalid") === "true";
+// What the page put last in each single-line field, for as long as the owner
+// changes nothing there. Such a field follows the state also with the focus
+// in it, and Enter in it, or leaving it, sends nothing.
+const filled = new Map();
+const edited = (input) => !filled.has(input) || input.value !== filled.get(input);
+
+/** A field the page leaves as it is: the owner is changing it, its value is on its way, or it holds a refused one still to be corrected. */
+const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute("aria-invalid") === "true";
+
+/** The single-line field `input` shows `value`, what harness has. Selected whole (Tab does that), it stays selected whole. */
+function fill(input, value) {
+  if (input.value !== value) {
+    const whole = document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    input.value = value;
+    if (whole) input.select();
+  }
+  filled.set(input, input.value);
+}
 
 /** A value longer than its field is cut with an ellipsis; its tooltip then holds it whole. */
 const cutTitle = (input) => { input.title = document.activeElement !== input && input.scrollWidth > input.clientWidth + 1 ? input.value : ""; };
@@ -3167,7 +3431,7 @@ const cutTitle = (input) => { input.title = document.activeElement !== input && 
 /** The refused value of the field `id`, and what is said of it at `at`, are no longer to be corrected: another value takes its place. (Not while the owner is in the field.) */
 function dropRefused(id, at) {
   if ($(id).getAttribute("aria-invalid") !== "true" || document.activeElement === $(id)) return;
-  $(id).value = "";
+  fill($(id), "");
   $(id).removeAttribute("aria-invalid");
   tell(at, "");
 }
@@ -3193,6 +3457,9 @@ function savedOnChange(id, at, now, send) {
   const commit = async () => {
     const v = input.value.trim();
     if (dropped || v === going) return;
+    // as the page filled it: no change (a refused value is sent again)
+    if (!edited(input) && input.getAttribute("aria-invalid") !== "true") return;
+    filled.set(input, input.value);
     tell(at, "");
     input.removeAttribute("aria-invalid");
     // what harness has is there already, unless another value is on its way
@@ -3206,9 +3473,9 @@ function savedOnChange(id, at, now, send) {
       underway.delete(input);
     };
     try {
-      await send(v);
+      const waits = await send(v);
       done();
-      if (last() && input.value.trim() === v) tell(at, "Saved.");
+      if (last() && input.value.trim() === v && waits !== true) tell(at, "Saved.");
     } catch (e) {
       done();
       if (!last()) return;
@@ -3229,6 +3496,7 @@ function savedOnChange(id, at, now, send) {
   // typing again takes "Saved." away; a refusal stays to be read
   input.addEventListener("input", () => {
     dropped = false;
+    filled.delete(input);
     if ($(at).classList.contains("ok")) tell(at, "");
   });
   dropOf.set(input, () => {
@@ -3238,6 +3506,7 @@ function savedOnChange(id, at, now, send) {
     // one on its way can't be called back: the field shows that one
     if (going !== null) input.value = going;
     else tell(at, "");
+    filled.set(input, input.value);
   });
 }
 
@@ -3411,9 +3680,11 @@ function showAvatarSize(size) {
   const apply = () => {
     if (sizeGoing === size) sizeGoing = "";
     // the log stays at its end if it was there; a place being read further up stays
-    const atEnd = logAtEnd;
+    const atEnd = logStood();
     root.dataset.avatar = size;
     renderStageBtn();
+    // (its line about a live session is another at each size)
+    if (S.data) renderCard();
     if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
     fitStage();
   };
@@ -3549,11 +3820,19 @@ function renderWho() {
   $("whoNote").hidden = !w.note;
   // never under the owner's typing, nor over a refused value still to be corrected
   for (const [id, , , has] of whoFields) {
-    if (!leftAlone($(id))) $(id).value = w[has] || "";
+    if (!leftAlone($(id))) fill($(id), w[has] || "");
   }
   $("whoName").placeholder = now && now.name ? now.name : "No name";
   // the owner's words: harness's, until the owner changes what is in the field
   const field = $("whoWords");
+  // (typed in this tab before the page was loaded anew: they stand as not saved, unless harness has them by now)
+  if (ownBack !== null && S.data) {
+    if (ownBack.trim() !== (w.words || "").trim()) {
+      field.value = ownBack;
+      wordsPut = w.words || "";
+    }
+    ownBack = null;
+  }
   if (!leftAlone(field) && (wordsPut === null || field.value === wordsPut)) {
     field.value = w.words || "";
     wordsPut = field.value;
@@ -3583,8 +3862,10 @@ function pickWho(c) {
   const portrait = turns.get("avatarOutcome");
   whoAsked = c;
   saveChoice("whoPickOutcome", async () => {
-    await post("personality", { personality: c.id });
-    S.who.id = c.id;
+    await inTurn("who", async () => {
+      await post("personality", { personality: c.id });
+      S.who.id = c.id;
+    });
     if (whoAsked !== c || turns.get("avatarOutcome") !== portrait) return;
     if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
   }, renderWho);
@@ -3595,6 +3876,9 @@ let whoAsked = null; // the personality chosen last
 // harness only while it still holds that, so the saved words show and what
 // the owner types is never written over.
 let wordsPut = null;
+// words typed there and not saved that came with the tab (takeBack), until harness's are known; and the ones to go with it (leaving)
+let ownBack = null;
+const ownLeft = () => (ownBack !== null ? ownBack : S.data && wordsChanged() ? $("whoWords").value : null);
 const wordsChanged = () => $("whoWords").value.trim() !== (S.who.words || "").trim();
 // "Save words" pressed and harness not answered yet; harness's refusal of the
 // words in the field; Settings asked to close with words not saved, or while
@@ -3747,10 +4031,29 @@ function withModels(to) {
   return sent;
 }
 
-/** Posts a change of System. While harness works it is saved, and waits: `waits` in the answer, and in the state until it applies. */
-async function postSystem(sent) {
+/**
+ * Posts a change of System, made in the field `id`; true when it waits: while
+ * harness works it is saved and applies later (`waits` in the answer, and in
+ * the state until then).
+ */
+async function postSystem(sent, id) {
   const r = await post("system", sent);
-  if (S.settings.system) S.settings.system.waits = !!(r && r.waits);
+  const waits = !!(r && r.waits);
+  if (S.settings.system) S.settings.system.waits = waits;
+  if (waits) waitsUnder(id);
+  return waits;
+}
+
+/** That a change waits is said once, under the field changed last (Provider, when it was not changed on this page): its line goes there. */
+function waitsUnder(id) {
+  const line = $("sysWaits");
+  const from = line.parentElement.querySelector("select, input");
+  if (from === $(id)) return;
+  put(line, "");
+  line.hidden = true;
+  $(id).parentElement.append(line);
+  from.setAttribute("aria-describedby", from.getAttribute("aria-describedby").replace(" sysWaits", ""));
+  $(id).setAttribute("aria-describedby", $(id).getAttribute("aria-describedby") + " sysWaits");
 }
 
 function renderSystem() {
@@ -3768,11 +4071,11 @@ function renderSystem() {
     }
     sel.value = sys.provider || "";
   }
-  if (document.activeElement !== sel && !busy("sysProviderOutcome") && !waiting.has(sel)) sel.value = sys.provider || "";
+  if (!busy("sysProviderOutcome") && !waiting.has(sel) && sel.value !== (sys.provider || "")) sel.value = sys.provider || "";
   // never under the owner's typing, nor over a refused value still to be corrected
   for (const [id, , key] of sysFields) {
     if (!leftAlone($(id))) {
-      $(id).value = sys[key] || "";
+      fill($(id), sys[key] || "");
       cutTitle($(id));
     }
   }
@@ -3784,23 +4087,35 @@ function renderSystem() {
     const left = setFor[key];
     under(id + "For", left && left.value === sys[key] && left.of !== sys.provider ? "This model was set for " + providerName(left.of) + "." : "");
   }
-  // (in the room under the last of them; whose model that is comes after it)
+  // (it has the room under its field; whose model that is comes after it)
   const waits = sys.waits === true;
+  if (!waits) waitsUnder("sysProvider");
   under("sysWaits", waits ? "Saved. It applies when the work under way ends." : "");
-  if (waits) under("sysMemoryFor", "");
+  const beside = $("sysWaits").parentElement.querySelector(".hint");
+  if (waits && beside.id.endsWith("For")) under(beside.id, "");
   // the provider harness runs with has no key: said in the room under the list (how keys are stored is behind the "i")
   const now = (sys.providers || []).find((p) => p.name === sys.provider);
   const noKey = !!now && !now.key;
-  const lacks = noKey ? "No " + providerName(now.name) + " key is stored: model calls are refused." : "";
-  if ($("sysNoKey").dataset.said !== lacks) {
-    $("sysNoKey").dataset.said = lacks;
-    $("sysNoKey").classList.remove("whole", "cut");
-    $("sysNoKey").textContent = lacks;
-    $("sysNoKey").hidden = !noKey;
-    cut($("sysNoKey"));
+  // (one room for both: the change that waits is said first there)
+  const both = noKey && waits && $("sysWaits").parentElement === sel.parentElement;
+  if (both) under("sysWaits", "");
+  const lacks = noKey ? (both ? "Saved. It applies when the work under way ends. " : "") + "No " + providerName(now.name) + " key is stored: model calls are refused." : "";
+  const said = $("sysNoKey");
+  if ((said.dataset.said || "") !== lacks) {
+    // (read whole, it keeps its room when only "It applies ..." goes)
+    const whole = lacks && said.classList.contains("whole") && said.dataset.said.endsWith(lacks);
+    said.style.minHeight = whole ? said.offsetHeight + "px" : "";
+    said.dataset.said = lacks;
+    if (whole) said.firstChild.nodeValue = lacks;
+    else {
+      said.classList.remove("whole", "cut");
+      said.textContent = lacks;
+      said.hidden = !noKey;
+      cut(said);
+    }
   }
   const hours = S.quiet && S.quiet.hours ? S.quiet.hours : "";
-  if (!leftAlone($("sysQuietIn"))) $("sysQuietIn").value = hours;
+  if (!leftAlone($("sysQuietIn"))) fill($("sysQuietIn"), hours);
   put($("sysQuiet"), hours ? (S.quiet.now ? "Quiet now." : "Not quiet now.") : "Off.");
   // the microphone: a fact, set in config.ini. Where recordings go stays in sight
   const vp = S.settings.voice_provider || "";
@@ -4111,14 +4426,11 @@ $("sysProvider").addEventListener("change", () => {
   const has = () => (S.settings.system || {}).provider || "";
   const back = () => { sel.value = has(); };
   listChanged(sel, () => {
-    const to = sel.value;
-    // walked through the list and back to where it was: nothing to save
-    if (to === has()) return;
-    saveChoice("sysProviderOutcome", async () => {
+    saveList(sel, "sysProviderOutcome", has, (to) => inTurn("system", async () => {
       const sent = withModels(to);
-      await postSystem(sent);
+      const waits = await postSystem(sent, "sysProvider");
       const sys = S.settings.system;
-      if (!sys) return;
+      if (!sys) return waits;
       const of = sys.provider;
       for (const [id, at, key] of sysFields) {
         if (sent[key]) {
@@ -4128,15 +4440,19 @@ $("sysProvider").addEventListener("change", () => {
       }
       Object.assign(sys, sent);
       renderSystem();
-    }, back);
+      return waits;
+    }), back);
   }, back);
 });
 for (const [id, at, key] of sysFields) {
-  savedOnChange(id, at, () => (S.settings.system || {})[key] || "", async (v) => {
-    const of = $("sysProvider").value;
-    await postSystem({ [key]: v });
-    if (v && of) (kept[of] = kept[of] || {})[key] = v;
-  });
+  savedOnChange(id, at, () => (S.settings.system || {})[key] || "", (v) => inTurn("system", async () => {
+    const sys = S.settings.system || {};
+    const waits = await postSystem({ [key]: v }, id);
+    if (v && sys.provider) (kept[sys.provider] = kept[sys.provider] || {})[key] = v;
+    if (S.settings.system) S.settings.system[key] = v;
+    renderSystem();
+    return waits;
+  }));
 }
 savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => post("system", { quiet: v }));
 
@@ -4205,9 +4521,11 @@ function renderSettings() {
     }
     sel.value = S.settings.speak;
   }
-  if (document.activeElement !== sel && !busy("speakOutcome") && !waiting.has(sel)) sel.value = S.settings.speak;
+  if (!busy("speakOutcome") && !waiting.has(sel) && sel.value !== S.settings.speak) sel.value = S.settings.speak;
   speakWhere();
   fitFiles();
+  // the answer about a portrait that is no longer the one harness has
+  if (photoTaken && !fitting && S.settings.avatar !== photoTaken.name) photoClear(photoTaken.at);
   gateUploads();
 }
 
@@ -4220,34 +4538,80 @@ function fitFiles() {
   $("closedControls").disabled = !fit;
 }
 
+// The changes of who reads replies aloud that are with harness, not answered
+// yet: { to, lost }. One whose answer never came (`lost`: when) may have been
+// taken, and stays until a state asked for after it says what harness has.
+let speakSent = [];
+let speakLoose = false; // the line that says where may take another height now (speakWhere)
+
+/** Sends the choice `to`: from here until its answer harness may be using it. */
+async function postSpeak(to) {
+  const mine = { to, lost: 0 };
+  speakSent.push(mine);
+  speakWhere();
+  const over = () => { speakSent = speakSent.filter((x) => x !== mine); };
+  try {
+    await post("settings", { speak: to });
+    // (as harness does: the model and the voice of another kind of provider go)
+    const kind = (name) => ((S.settings.speakers || []).find((x) => x.name === name) || {}).api;
+    if (kind(to) && kind(to) !== kind(S.settings.speak)) S.settings.speak_model = S.settings.speak_voice = "";
+    S.settings.speak = to;
+    over();
+  } catch (e) {
+    if (e instanceof NoAnswer) mine.lost = performance.now();
+    else over();
+    throw e;
+  } finally {
+    speakWhere();
+  }
+}
+
 /**
  * A provider reads replies aloud: where they go (or the key it lacks), its
  * model and voice with the kind's defaults greyed in, and, whenever a
  * Gemini-format voice is offered, its free tier's data use, all inline.
+ * Where they go is what harness does, not only what the list stands at:
+ * while a change is on its way the provider before it is named too.
  */
 function speakWhere() {
-  const v = $("speakSel").value || S.settings.speak;
-  const sp = (S.settings.speakers || []).find((x) => x.name === v);
-  const p = $("speakWhere");
   const all = S.settings.speakers || [];
+  const find = (name) => all.find((x) => x.name === name);
+  const v = $("speakSel").value || S.settings.speak;
+  const has = S.settings.speak;
+  const sp = find(v);
+  const p = $("speakWhere");
   // where replies would go (the provider and its host) is said before a
   // provider is chosen: choosing applies at once
   const at = (x) => providerName(x.name) + (x.host ? " (" + x.host + ")" : "");
   const before = all.length === 0 ? "" : "Choosing " + (all.length === 1 ? at(all[0]) : "a provider (" + all.map(at).join(", ") + ")") + " sends replies to it to be read aloud.";
-  const noKey = !!sp && !sp.key;
-  if (noKey) withCommands(p, ["No " + providerName(v) + " key is stored (", "harness secret add " + sp.secret, ")."]);
-  else p.textContent = !sp ? before : "Replies are sent to " + at(sp) + " to be read aloud.";
-  p.classList.toggle("bad", noKey);
-  p.hidden = !p.textContent;
+  /** What is said with the list at `v` and replies going to any of `names`; returns the line's height. */
+  const say = (v, names) => {
+    const x = find(v);
+    const noKey = !!x && !x.key;
+    const to = [...new Set(names)].map(find).filter((x) => x && x.key).map(at);
+    const sent = to.length === 0 ? "" : (speakSent.some((x) => x.lost) ? "Replies may be sent to " : "Replies are sent to ") + to.join(" or ") + " to be read aloud.";
+    if (noKey) withCommands(p, [(sent ? sent + " " : "") + "No " + providerName(v) + " key is stored (", "harness secret add " + x.secret, ")."]);
+    else put(p, sent || before);
+    p.classList.toggle("bad", noKey);
+    p.hidden = !p.textContent;
+    return p.offsetHeight;
+  };
+  // What is under the line moves with the owner's own choice only: it has
+  // the room of what may stand there once harness has answered, and keeps it
+  // (a refused choice takes it away again, see the list's `back`).
+  const held = speakLoose ? 0 : p.offsetHeight;
+  p.style.minHeight = "";
+  const room = Math.max(held, ...(v !== has || speakSent.length > 0 ? [say(v, [v]), say(has, [has])] : []));
+  if (say(v, [has, ...speakSent.map((x) => x.to), v]) < room) p.style.minHeight = room + "px";
   $("speakTune").hidden = !sp;
   if (sp) {
     // what's written is the chosen provider's; another shows its defaults
-    const mine = v === S.settings.speak;
+    const mine = v === has;
     for (const [id, key, def] of [["speakModel", "speak_model", sp.model], ["speakVoice", "speak_voice", sp.voice]]) {
       const input = $(id);
       input.placeholder = def;
       // never under the owner's typing, nor over a refused value still to be corrected
-      if (!leftAlone(input)) input.value = mine ? S.settings[key] || "" : "";
+      if (!leftAlone(input)) fill(input, mine ? S.settings[key] || "" : "");
     }
   }
   // seen before choosing, not only once chosen; it names the choice it is about
@@ -4262,8 +4626,10 @@ const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);
 async function postAvatar(name) {
   const mine = (avatarAsked = { name });
   try {
-    await post("settings", { avatar: name });
-    S.settings.avatar = name;
+    await inTurn("avatar", async () => {
+      await post("settings", { avatar: name });
+      S.settings.avatar = name;
+    });
   } finally {
     if (avatarAsked === mine) avatarAsked = null;
   }
@@ -4278,28 +4644,33 @@ function pickAvatar(name) {
 
 $("speakSel").addEventListener("change", () => {
   const sel = $("speakSel");
+  const p = $("speakWhere");
   const back = () => {
     sel.value = S.settings.speak;
+    // the pane is as it was before the choice, unless something under the line has the pointer or the focus
+    const under = (e) => !!e && (p.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    speakLoose = !under(document.activeElement) && !under([...document.querySelectorAll(":hover")].pop());
     speakWhere();
+    speakLoose = false;
   };
   // where replies go is said at once: the choice applies at once
+  speakLoose = true;
   speakWhere();
-  listChanged(sel, () => {
-    const to = sel.value;
-    // walked through the list and back to where it was: nothing to save
-    if (to === S.settings.speak) return;
-    saveChoice("speakOutcome", async () => {
-      await post("settings", { speak: to });
-      S.settings.speak = to;
-      // a model or a voice refused for the one before is none of this one's
-      for (const [id, at] of speakFields) dropRefused(id, at);
-    }, back);
-  }, back);
+  speakLoose = false;
+  listChanged(sel, () => saveList(sel, "speakOutcome", () => S.settings.speak, (to) => inTurn("speak", async () => {
+    await postSpeak(to);
+    // a model or a voice refused for the one before is none of this one's
+    for (const [id, at] of speakFields) dropRefused(id, at);
+  }), back), back);
 });
 
 const speakFields = [["speakModel", "speakModelOutcome", "speak_model"], ["speakVoice", "speakVoiceOutcome", "speak_voice"]];
 for (const [id, at, key] of speakFields) {
-  savedOnChange(id, at, () => S.settings[key] || "", (v) => post("settings", { [key]: v }));
+  // (they are the provider's the list stands at: another one's than harness has shows none)
+  savedOnChange(id, at, () => ($("speakSel").value === S.settings.speak && S.settings[key]) || "", (v) => inTurn("speak", async () => {
+    await post("settings", { [key]: v });
+    S.settings[key] = v;
+  }));
 }
 
 function targetName() {
@@ -4380,6 +4751,19 @@ async function uploadPart(name, part, data, type) {
 let again = null;
 // one of Upload, "Fit again" and "Add the photo" is at work
 let fitting = false;
+// the portrait that came of the last of them, and the line that says so: { at, name }
+let photoTaken = null;
+/** The line `at` of a photo button is emptied; the room it has taken stays, so nothing moves. */
+function photoClear(at) {
+  if (photoTaken && photoTaken.at === at) photoTaken = null;
+  tell(at, "");
+  $(at).classList.remove("bad");
+  $(at).hidden = !$(at).classList.contains("room");
+}
+// another photo chosen, or the choice taken back: why the last one was refused is no longer of use
+for (const [file, at] of [["upFile", "upOutcome"], ["closedFile", "fitOutcome"]]) {
+  $(file).addEventListener("change", () => { if (!fitting && $(at).classList.contains("bad") && !(photoTaken && photoTaken.at === at)) photoClear(at); });
+}
 let fitMisses = 0;
 
 function asBlob(v) {
@@ -4474,6 +4858,7 @@ async function runFit(name, at, photo, closed, fresh) {
   // the fitted portrait goes on the stage; refused, harness's sentence takes the line
   try {
     await postAvatar(name);
+    photoTaken = { at, name };
     await loadState();
   } catch (e) {
     notSaved(at, e, "Portrait not saved: ");
@@ -4497,7 +4882,8 @@ function photoPress(id, at, file, job) {
     if (!name || !$("upConsent").checked) return;
     fitting = true;
     gateUploads();
-    tell(at, "");
+    // one answer about the portrait stands at a time
+    for (const x of ["upOutcome", "fitOutcome"]) photoClear(x);
     $(at).classList.add("room");
     note(at, "Fitting…");
     toView(at);
@@ -4854,6 +5240,13 @@ document.addEventListener("visibilitychange", () => {
   }
   poll();
   setInterval(renderCard, 30000);
+  // the day turned, by harness's zone: the chat's times get their date ("21 Dec 23:58")
+  let day = dayOf(Date.now() / 1000);
+  setInterval(() => {
+    if (day === dayOf(Date.now() / 1000)) return;
+    day = dayOf(Date.now() / 1000);
+    renderChat();
+  }, 5000);
   // a narrower window wraps an item's text into more lines
   addEventListener("resize", () => { for (const d of document.querySelectorAll(".item .body")) fade(d); });
 })();

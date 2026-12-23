@@ -21284,7 +21284,9 @@ pub const Core = struct {
         }
         try out.append(a, ']');
         try c.appPlaces(a, &out, convs.items);
-        try out.append(a, '}');
+        // the urgent alerts nobody is on: a page with no items must not say
+        // that nothing needs the owner while one is open
+        try out.print(a, ",\"alerts\":{d}}}", .{c.alerts.openCount()});
         return out.items;
     }
 
@@ -21848,19 +21850,21 @@ pub const Core = struct {
         }
     }
 
-    /// The open items, and the live session as the desk's strip has it.
+    /// The open items and alerts, the owner's theme (a page that is open
+    /// follows it), and the live session as the desk's strip has it.
     fn barJson(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const items = try c.inboxJson(a, false);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, items[0 .. items.len - 1]);
-        try out.appendSlice(a, ",\"live\":");
+        try out.print(a, ",\"theme\":\"{s}\",\"live\":", .{@tagName(c.deskTheme())});
         try c.liveJson(a, &out);
         try out.append(a, '}');
         return out.items;
     }
 
     /// The bar's calls (`/s/SHELL/api/...`): `GET inbox`, every open item
-    /// oldest first, with `live`, the desk's own word on a live session (an
+    /// oldest first, with `alerts`, the urgent alerts nobody is on, `theme`,
+    /// the owner's, and `live`, the desk's own word on a live session (an
     /// app never gets it: it asks with its own token); `POST answer {"id","key","text"}`, through the one
     /// way an item is answered, via `bar`.
     fn appShellApi(ctx: *anyopaque, a: std.mem.Allocator, call: appserver.ShellCall) appserver.Answer {
@@ -38843,9 +38847,9 @@ test "app_answers_carry_harnesss_zone_and_the_conversations_titles" {
     // of UTC, and each conversation the items name, once, with its title
     // ("Main"; a topic's title; a name the list does not have, as it is)
     const places = "],\"utc_offset\":60,\"conversations\":[{\"name\":\"main\",\"title\":\"Main\"},{\"name\":\"house-search\",\"title\":\"House search\"},{\"name\":\"gone\",\"title\":\"gone\"}]";
-    try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, places ++ "}"));
-    // (the bar is told of a live session too; an app is not)
-    try t.expect(std.mem.endsWith(u8, barCall(&f, .GET, "inbox", "").body, places ++ ",\"live\":null}"));
+    try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, places ++ ",\"alerts\":0}"));
+    // (the bar is told the owner's theme and a live session too; an app is not)
+    try t.expect(std.mem.endsWith(u8, barCall(&f, .GET, "inbox", "").body, places ++ ",\"alerts\":0,\"theme\":\"system\",\"live\":null}"));
     // what was there before is as it was
     try expectHas(appCall(&f, "inbox", .GET, "inbox", "", "").body, "{\"items\":[{\"v\":1,\"id\":");
     // the log's lines (a run's too) end with the zone; its runs with both
@@ -52255,6 +52259,8 @@ test "the_desks_theme_is_checked_written_and_shown_without_a_reload" {
     try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "settings", "", "{\"theme\":\"bright\"}").body);
     try expectHas(f.core.readOr(a, f.core.paths.config), "theme = bright");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"theme\":\"bright\"");
+    // the pages of apps that are open hear of it in the answer they ask for anyway
+    try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"theme\":\"bright\",\"live\":");
     try t.expectEqual(appserver.Theme.bright, Core.deskTheme(f.core));
     try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"theme\":\"pink\"}").status);
     try t.expectEqual(appserver.Theme.bright, Core.deskTheme(f.core));
@@ -52707,6 +52713,9 @@ test "an_urgent_alert_turns_the_desk_urgent_until_someone_is_on_it" {
     const st = deskCall(&f, .GET, "state", "", "").body;
     try expectHas(st, "\"alerts\":1");
     try expectHas(st, "\"state\":\"urgent\"");
+    // the bar above the apps and the Inbox hear of it too
+    try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"alerts\":1,\"theme\":");
+    try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, ",\"alerts\":1}"));
     try expectHas(deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{before}), "").body, "\"type\":\"facts\"");
     // its message on the desk is marked urgent
     try expectHas(deskCall(&f, .GET, "history", "conv=main", "").body, "\"urgent\":true");
@@ -52716,6 +52725,8 @@ test "an_urgent_alert_turns_the_desk_urgent_until_someone_is_on_it" {
     f.core.handleCallback(42, b.msg, b.get("onit").?);
     const after = try waitDesk(&f, "state", "", "\"alerts\":0");
     try t.expect(std.mem.indexOf(u8, after, "\"state\":\"urgent\"") == null);
+    try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"alerts\":0,\"theme\":");
+    try t.expect(std.mem.endsWith(u8, appCall(&f, "inbox", .GET, "inbox", "state=all", "").body, ",\"alerts\":0}"));
     try expectHas(deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{mid}), "").body, "\"type\":\"facts\"");
 }
 

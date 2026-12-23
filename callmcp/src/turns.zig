@@ -122,6 +122,47 @@ pub const Cutter = struct {
     }
 };
 
+/// Tells sound that is late from time that was quiet. Packets can stop for a
+/// moment and then come all at once (a phone on a poor Wi-Fi, a busy
+/// machine): that is one sentence, with no quiet in the middle of it. The
+/// packets' timestamps say how much time lies between them, but only once
+/// they are here, and a turn has to end when they stop for good. So time
+/// with no packets is counted, and is given as quiet when it is long enough
+/// to end the turn.
+pub const Wait = struct {
+    /// How many frames can pass without a packet before `tick` is called.
+    const unseen = 4;
+    /// Frames of time without a packet that the cutter was not given yet.
+    owed: u32 = 0,
+    /// It was given them: the turn is over, and a packet starts a new one.
+    given: bool = false,
+    /// The timestamp of the next packet if nothing is missing before it.
+    next: ?u32 = null,
+
+    /// 20 ms more without a packet: how many quiet frames the cutter gets now.
+    pub fn tick(w: *Wait, c: *const Cutter) u32 {
+        w.owed += 1;
+        if ((c.quiet_run +| w.owed) *| frame_ms < c.s.pause_ms) return 0;
+        defer w.owed = 0;
+        w.given = true;
+        return w.owed;
+    }
+
+    /// A packet of `samples` is here, and `lost` before it are not: how many
+    /// quiet frames come before it.
+    pub fn packet(w: *Wait, c: *const Cutter, stamp: u32, samples: usize, lost: u16) u32 {
+        const due = w.next;
+        const given = w.given;
+        w.* = .{ .next = stamp +% @as(u32, @intCast(samples)) };
+        if (due == null or given) return 0;
+        const frames = (stamp -% due.?) / frame_len;
+        // a timestamp that makes no sense: only what was lost counts. The
+        // time was counted from `unseen` frames on, so a pause that much over
+        // the limit can still be open here
+        return if (frames <= c.s.pause_ms / frame_ms + unseen) frames else @min(lost, before_frames);
+    }
+};
+
 const testing = std.testing;
 
 const quiet: [frame_len]i16 = @splat(0);
@@ -219,6 +260,87 @@ test "a_call_that_ends_mid_turn_gives_the_turn_up" {
     defer testing.allocator.free(t);
     try testing.expectEqual(@as(usize, 8 * frame_len), t.len);
     try testing.expect(!c.speaking());
+}
+
+/// Feeds packets of one frame that come after `w.tick` was called `late` times.
+fn packets(c: *Cutter, w: *Wait, stamp: *u32, late: usize, n: usize, out: *std.ArrayList(u32)) !void {
+    for (0..late) |_| for (0..w.tick(c)) |_| try run(c, ".", out);
+    for (0..n) |_| {
+        for (0..w.packet(c, stamp.*, frame_len, 0)) |_| try run(c, ".", out);
+        try run(c, "L", out);
+        stamp.* +%= frame_len;
+    }
+}
+
+test "sound_that_comes_late_gets_no_quiet_in_the_middle" {
+    var c: Cutter = .{ .gpa = testing.allocator, .s = .{ .pause_ms = 400 } };
+    defer c.deinit();
+    var got: std.ArrayList(u32) = .empty;
+    defer got.deinit(testing.allocator);
+    var w: Wait = .{};
+    var stamp: u32 = 0xFFFF_FF00; // timestamps wrap in the middle
+    try packets(&c, &w, &stamp, 0, 10, &got);
+    try packets(&c, &w, &stamp, 15, 10, &got);
+    try packets(&c, &w, &stamp, 19, 10, &got);
+    try testing.expectEqual(@as(usize, 0), got.items.len);
+    // then they stop for good: the turn ends as after any pause
+    try packets(&c, &w, &stamp, 19, 0, &got);
+    try testing.expect(c.speaking());
+    try packets(&c, &w, &stamp, 1, 0, &got);
+    try testing.expectEqualSlices(u32, &.{(30 + 5) * 20}, got.items);
+    // and what comes after that is a turn of its own, with the quiet just before it
+    try packets(&c, &w, &stamp, 7, 10, &got);
+    try packets(&c, &w, &stamp, 20, 0, &got);
+    try testing.expectEqualSlices(u32, &.{ (30 + 5) * 20, (7 + 10 + 5) * 20 }, got.items);
+}
+
+test "quiet_they_did_not_send_and_packets_that_were_lost_are_quiet" {
+    var c: Cutter = .{ .gpa = testing.allocator, .s = .{ .pause_ms = 400 } };
+    defer c.deinit();
+    var got: std.ArrayList(u32) = .empty;
+    defer got.deinit(testing.allocator);
+    var w: Wait = .{};
+    var stamp: u32 = 5;
+    // nothing sent for 6 frames, and the timestamps say so
+    try packets(&c, &w, &stamp, 0, 10, &got);
+    stamp += 6 * frame_len;
+    try packets(&c, &w, &stamp, 6, 10, &got);
+    try testing.expectEqual(@as(usize, 26 * frame_len), c.turn.items.len);
+    // 9 quiet frames came as sound, then nothing: 20 in all end the turn
+    for (0..9) |_| {
+        try testing.expectEqual(@as(u32, 0), w.packet(&c, stamp, frame_len, 0));
+        try run(&c, ".", &got);
+        stamp += frame_len;
+    }
+    try packets(&c, &w, &stamp, 10, 0, &got);
+    try testing.expect(c.speaking());
+    try packets(&c, &w, &stamp, 1, 0, &got);
+    try testing.expectEqualSlices(u32, &.{(26 + 5) * 20}, got.items);
+    // a clock that jumps, back or far ahead, adds only what was lost
+    w = .{ .next = 100_000 };
+    try testing.expectEqual(@as(u32, 0), w.packet(&c, 10, frame_len, 0));
+    try testing.expectEqual(@as(u32, 3), w.packet(&c, 900_000, frame_len, 3));
+    try testing.expectEqual(@as(u32, 10), w.packet(&c, 10, frame_len, 5000));
+    try testing.expectEqual(@as(u32, 2), w.packet(&c, 10 + 3 * frame_len, frame_len, 2));
+}
+
+test "a_pause_a_little_over_the_limit_ends_the_turn_when_nothing_is_sent_in_it" {
+    // the time without packets is counted from 60 ms on, so a packet can be
+    // here before the count has ended the turn: its timestamp says it is over
+    for ([_]u32{ 400, 700, 1000 }) |pause| for (0..5) |more| {
+        var c: Cutter = .{ .gpa = testing.allocator, .s = .{ .pause_ms = pause } };
+        defer c.deinit();
+        var got: std.ArrayList(u32) = .empty;
+        defer got.deinit(testing.allocator);
+        var w: Wait = .{};
+        var stamp: u32 = 0;
+        const gap: u32 = pause / frame_ms + @as(u32, @intCast(more));
+        try packets(&c, &w, &stamp, 0, 10, &got);
+        stamp += gap * frame_len;
+        try packets(&c, &w, &stamp, gap - 3, 10, &got);
+        try testing.expectEqual(@as(usize, 1), got.items.len);
+        try testing.expect(c.speaking());
+    };
 }
 
 test "sound_below_the_level_is_quiet" {

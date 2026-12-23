@@ -331,7 +331,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .chat { flex: 0 1 auto; min-height: 0; padding: 14px 16px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
 .chat-head { position: relative; display: flex; align-items: center; gap: 12px; max-width: 900px; width: 100%; margin: 0 auto; }
 /* (a long title is cut short: whole in its tip, and in Conversations) */
-.chat-head h2 { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-head h2 { flex: 0 1 auto; min-width: 0; min-height: 1.5em; margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-head h2:focus-visible { outline-offset: 2px; }
 .chat-head .note { min-width: 0; font-size: 13px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* deep research in this conversation: a switch at the head's right, and its
@@ -372,7 +372,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .msg .text code, .msg .text pre { font: 14px/1.55 var(--mono); font-variant-ligatures: none; background: var(--raised); }
 .msg .text code { padding: 1px 4px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .msg .text pre { margin: 4px 0; padding: 8px 10px; white-space: pre-wrap; border: 1px solid var(--line); }
-.msg .text a { unicode-bidi: isolate; }
+.msg .text a { unicode-bidi: isolate; scroll-margin: 10px 0; }
 .msg .text .host { direction: ltr; unicode-bidi: isolate; color: var(--soft); }
 .msg.you { align-self: flex-end; align-items: flex-end; max-width: min(72ch, 78%); }
 .msg.you .text { background: var(--raised); border: 1px solid var(--line); }
@@ -394,7 +394,19 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .log .item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: ""; position: absolute; left: 0; right: 0; height: 13px; background: var(--ground); }
 .log .item > .title::before { bottom: 100%; }
 .log .item > .said::after { top: 100%; }
+/* While a line of the item's text is under that title, the title's foot
+   shows it: a short fade, and "Show all" beside its last line (titleFoot).
+   It lies over the title and takes no room of its own; the room beside the
+   title's words is always kept, so nothing moves when it comes and goes. */
+.log .item > .title:has(+ .title-foot)::after { content: "\2060"; padding-right: 66px; }
+.title-foot { position: sticky; top: calc(var(--over, 0px) - 6px); z-index: 3; height: 0; margin-top: -6px; }
+.item.gone > .title-foot { display: none; }
+.item.covers > .title-foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: linear-gradient(to bottom, var(--ground), transparent); pointer-events: none; }
+.title-foot > .link { position: absolute; right: 0; bottom: -11px; }
 .log .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: var(--over, 0px) 0 8px; }
+.log .item.tight:not(.gone) .choices :is(button, input) { scroll-margin-bottom: -8px; }
+/* (where the title is, it is in view) */
+.log .item:not(.gone) > .title-foot > .link { scroll-margin: 0; }
 .log .item:not(.gone):has(> .said:not(:empty)) :is(button, a, input, [tabindex]) { scroll-margin-bottom: 28px; }
 .log .empty { color: var(--muted); font-size: 14px; }
 /* a conversation that didn't load: said in the log, with the way to ask again */
@@ -590,6 +602,8 @@ button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; colo
 /* the frame's lower corners are drawn over the bar, the size button is in it */
 :root[data-avatar="small"] .br { z-index: 1; }
 :root[data-avatar="small"] .card .state { flex: 0 1 auto; max-width: 62%; }
+/* (beside no second line it has the bar to itself) */
+:root[data-avatar="small"] .card .state:has(+ .line1[hidden]) { max-width: none; }
 :root[data-avatar="small"] .card .line1 { flex: 1 1 0; min-width: 0; font: 500 13px var(--body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :root[data-avatar="small"] button.stage-btn { right: 0; bottom: 0; width: 44px; height: 44px; background: none; }
 :root[data-avatar="small"] .chat { flex: 1 1 auto; padding-top: 16px; }
@@ -698,15 +712,16 @@ html.modal.gutter { scrollbar-gutter: stable; }
 #settings { height: min(700px, calc(100vh - 32px)); overflow: hidden; --tabs: 45px; }
 .dlg { height: 100%; display: flex; flex-direction: column; }
 .dlg-top { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px 22px 0; background: var(--panel); }
-.dlg-body { flex: 1 1 auto; min-height: 0; padding: 20px 22px 22px; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 10px 0 14px; }
+.dlg-body { flex: 1 1 auto; min-height: 0; padding: 0 22px 22px; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 10px 0 14px; }
 .tabs { display: flex; gap: 4px; margin: 0 -22px; padding: 0 22px; border-bottom: 1px solid var(--line); }
 .tabs [role="tab"] { flex: none; height: 44px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
 .tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--cyan); }
-.pane { display: flex; flex-direction: column; gap: 20px; }
+/* (the air over a pane is the pane's own: what stays put under the tabs, .list-top, lies right against them) */
+.pane { display: flex; flex-direction: column; gap: 20px; padding-top: 20px; }
 .pane[hidden] { display: none; }
 /* until harness's facts were read, the panes that would show them show none (see renderFacts) */
 .no-facts > :is(#paneWho, #paneVoice, #paneSystem) { display: none; }
-#paneLook:not([hidden]) ~ :is(#setLoading, #setFailed) { margin-top: 20px; }
+#setLoading, #setFailed { margin-top: 20px; }
 /* a frame without a title stands as far from the frame before it as one with a title does */
 .pane > details.fold { margin-top: 13px; }
 .who-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 8px; }
@@ -931,6 +946,8 @@ label.block { display: block; margin: 2px 0 6px; }
   .compose.voiced .field { flex: 1 0 100%; }
 }
 @media (max-width: 360px) {
+  /* (the end time whole beside the three buttons) */
+  .live { gap: 8px; }
   /* "Stop" would leave the field room for one word: the buttons always go under it, so none of them coming or going moves it */
   .compose { flex-wrap: wrap; justify-content: flex-end; }
   .compose .field { flex: 1 0 100%; }

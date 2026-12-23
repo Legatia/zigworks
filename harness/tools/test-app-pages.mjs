@@ -65,12 +65,17 @@ function node(doc, tag) {
 // `hidden`: out of view from before the script runs. `answer(url, opts)`
 // says what harness answers: a body, or { status, body }, or it throws (the
 // connection is gone). With `held` set, a POST waits until release().
-// `search`: the page's address after its "?".
-function page(file, hidden = false, answer = () => ({ items: [] }), search = '') {
+// `search`: the page's address after its "?". `more`: what else the script
+// finds (`window`, `sessionStorage`), `frame`, the app in the bar's page,
+// `code`, the script itself where it is no file of its own, and `ready(p)`,
+// what is on the page before the script runs.
+function page(file, hidden = false, answer = () => ({ items: [] }), search = '', { code = '', frame = null, ready = null, ...more } = {}) {
   const p = { fetched: [], posted: [], timers: [], timeouts: [], listeners: {}, hidden, answer, held: false, waiting: [] };
   // the page's clock: the real one, put forward by later()
   p.ahead = 0;
   p.later = (ms) => { p.ahead += ms; };
+  // a press on what has stood there for a while (rows that were just drawn take none)
+  p.press = (e) => { p.later(600); e.click(); };
   class Clock extends Date { static now() { return Date.now() + p.ahead; } }
   const byId = {};
   const document = {
@@ -79,12 +84,14 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '')
     getElementById: (id) => (byId[id] = byId[id] || node(document, 'div')),
     createElement: (tag) => node(document, tag),
     createTextNode: (t) => { const x = node(document, '#text'); x.text = String(t); return x; },
-    querySelector: (sel) => (sel === 'header' ? document.getElementById('header') : null),
+    querySelector: (sel) => (sel === 'header' ? document.getElementById('header') : sel === 'body > .under > iframe' ? frame : null),
     addEventListener(kind, fn) { (p.listeners[kind] = p.listeners[kind] || []).push(fn); },
     // what is under the pointer: what the check put there (p.point)
     elementFromPoint: () => p.pointed || null,
   };
   p.point = (e, kind = 'mouse', type = 'pointermove') => { p.pointed = e; (p.listeners[type] || []).forEach((fn) => fn({ pointerType: kind, clientX: 1, clientY: 1 })); };
+  document.documentElement = node(document, 'html');
+  document.documentElement.setAttribute('data-theme', 'system');
   document.body = node(document, 'body');
   document.body.setAttribute('data-api', '/shell/api/');
   document.getElementById('under').append(document.getElementById('bar'));
@@ -115,8 +122,10 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '')
     clearInterval() {},
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
+    ...more,
   };
-  vm.runInNewContext(readFileSync(here(file), 'utf8'), ctx, { filename: file });
+  if (ready) ready(p);
+  vm.runInNewContext(code || readFileSync(here(file), 'utf8'), ctx, { filename: file });
   p.tick = () => p.timers.forEach((t) => t.fn());
   p.show = (visible) => {
     p.hidden = !visible;
@@ -129,6 +138,16 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '')
   p.elapse = async () => { for (const t of p.timeouts.slice()) { const fn = t.fn; t.fn = null; if (fn) fn(); } await p.settle(); };
   p.release = async () => { for (const go of p.waiting.splice(0)) go(); await p.settle(); };
   return p;
+}
+
+// a window that keeps its listeners, and a tab's own storage
+function windowOf(more = {}) {
+  const w = { listeners: {}, innerWidth: 1280, innerHeight: 800, scrollY: 0, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, fire(kind, ev = {}) { (this.listeners[kind] || []).forEach((fn) => fn(ev)); }, ...more };
+  return w;
+}
+function storage() {
+  const kept = {};
+  return { kept, getItem: (k) => (k in kept ? kept[k] : null), setItem(k, v) { kept[k] = String(v); }, removeItem(k) { delete kept[k]; } };
 }
 
 const SHELL = '../src/apps/common/shell.js', INBOX = '../src/apps/inbox/app.js';
@@ -181,9 +200,9 @@ for (const file of [SHELL, INBOX]) {
 
 const approval = (id, extra = {}) => ({ id, kind: 'approval', by: 'owner', status: 'open', title: 'Run it? ' + id, body: 'Run it? ' + id + '\nAll of it.', choices: [{ key: 'once', label: 'Allow once' }, { key: 'deny', label: 'Deny' }], text: 'none', ...extra });
 // the list with `items`, and its boxes' parts
-async function bar(items, answer, fresh = false) {
-  const state = { items, conversations: [] };
-  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, utc_offset: 60, conversations: state.conversations, ...('live' in state ? { live: state.live } : {}) }));
+async function bar(items, answer, fresh = false, { state: first = {}, ...more } = {}) {
+  const state = { items, conversations: [], ...first };
+  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, utc_offset: 60, conversations: state.conversations, ...('live' in state ? { live: state.live } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}), ...('theme' in state ? { theme: state.theme } : {}) }), '', more);
   await p.settle();
   // past the half second after the first drawing, in which no press is taken (`fresh`: still in it)
   if (!fresh) p.later(600);
@@ -805,7 +824,7 @@ async function inbox(items, more = {}, search = '') {
     if (state.down) throw new Error('gone');
     if (state.failing) return { status: 500, body: { error: 'OutOfMemory' } };
     if (state.error) return { status: 403, body: { error: state.error } };
-    return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset }), ...(state.conversations ? { conversations: state.conversations } : {}) };
+    return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset }), ...(state.conversations ? { conversations: state.conversations } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}) };
   }, search);
   await p.settle();
   p.state = state;
@@ -973,19 +992,147 @@ await check('inbox/app.js: harness gone is the header\'s to say; an answer that 
   o.tick();
   await o.settle();
   eq(o.el('state').textContent + ' | ' + o.el('state').className, '1 open item | state', 'then the count, when harness answers:');
-  // a first read with harness gone: nothing here but, after the desk's 300 ms, "Loading…"
-  const g = page(INBOX, false, () => { throw new Error('gone'); });
+  // a first read with harness gone: said as Files says it, for there is nothing else to see
+  let gone = true;
+  const g = page(INBOX, false, () => { if (gone) throw new Error('gone'); return { items: [item(11, 'open')] }; });
   await g.settle();
-  eq(g.el('lost').textContent, '', 'a first read with harness gone:');
-  eq(g.el('state').textContent, '', 'nothing in the first 300 ms:');
+  eq(g.el('lost').textContent + '|' + g.el('state').textContent, "|The items didn't load: harness isn't answering. Trying again…", 'a first read with harness gone:');
+  eq(g.el('state').className, 'state bad', 'as a failure:');
   await g.elapse();
-  eq(g.el('state').textContent, 'Loading…', 'then:');
+  eq(g.el('state').textContent, "The items didn't load: harness isn't answering. Trying again…", 'and "Loading…" does not take its place:');
+  gone = false;
+  g.tick();
+  await g.settle();
+  eq(g.el('state').textContent + ' | ' + g.el('state').className, '1 open item | state', 'then the count, when harness answers:');
+});
+
+// what the desk says of urgent alerts nobody is on, and how one is answered
+const ALERT = '1 urgent alert open. Answer it in Telegram, or under Needs you when it asks.', ALERTS = '2 urgent alerts open. Answer them in Telegram, or under Needs you when they ask.';
+
+await check('shell.js: an urgent alert nobody is on is "Urgent" on the control with no item, and the list says the desk\'s sentence; a changed count alone is drawn', async () => {
+  const p = await bar([], () => ({ took: 'taken', said: '' }), false, { state: { alerts: 0 } });
+  const t = p.toggle(), empty = p.el('bar').querySelector('.empty');
+  eq(t.querySelector('.urg').hidden + ' ' + empty.textContent, 'true Nothing needs you.', 'none open:');
+  p.state.alerts = 1;
+  await p.poll();
+  eq(t.querySelector('.urg').hidden, false, '"Urgent" in words:');
+  eq(t.classList.contains('urgent'), true, 'and in its colour:');
+  eq(t.querySelector('.count').textContent, '', 'no item is counted:');
+  eq(t.getAttribute('aria-label'), 'Urgent Needs you: no open items, 1 urgent alert open', 'its name:');
+  eq(empty.textContent, ALERT, 'the list:');
+  eq(p.el('bar').hidden, true, 'it opens nothing:');
+  p.state.alerts = 2;
+  await p.poll();
+  eq(empty.textContent, ALERTS, 'two:');
+  // with an item the list shows the item, and the control stays urgent though the item is not
+  p.state.items = [approval(11)];
+  await p.poll();
+  eq(empty.hidden + ' ' + t.querySelector('.urg').hidden + ' ' + t.getAttribute('aria-label'), 'true false Urgent Needs you: 1 open item, 2 urgent alerts open', 'with an item:');
+  p.state.items = [];
+  p.state.alerts = 0;
+  await p.poll();
+  eq(t.querySelector('.urg').hidden + ' ' + empty.textContent, 'true Nothing needs you.', 'someone is on it:');
+});
+
+await check('shell.js: words typed in an item\'s field go with the tab under the desk\'s key and come back in the same item\'s field, and only there', async () => {
+  const tab = storage();
+  const typedIn = { it: approval(9, { created: 90 }), words: 'for the desk', said: '', sent: false };
+  tab.setItem('desk.unsent', JSON.stringify({ drafts: [['main', 'Main', { text: 'a draft' }]], lost: [], items: [typedIn] }));
+  const at = async (items, answer = () => ({ took: 'taken', said: '' })) => { const w = windowOf(); const p = await bar(items, answer, false, { window: w, sessionStorage: tab }); p.window = w; return p; };
+  const kept = () => JSON.parse(tab.getItem('desk.unsent'));
+  const p = await at([approval(11, { text: 'reason', created: 5 }), approval(12, { text: 'reason', created: 6 })]);
+  p.parts(p.rows()[0]).input.value = 'not that one';
+  eq(kept().items.length, 1, 'nothing of it is stored while the page is open:');
+  p.window.fire('pagehide');
+  eq(JSON.stringify(kept().items.map((w) => [w.it.id, w.it.created, w.words, w.said, w.sent])), '[[9,90,"for the desk","",false],[11,5,"not that one","",false]]', 'as the page is left, beside the desk\'s:');
+  eq(kept().drafts.length, 1, 'the desk\'s draft stays:');
+  // the next page: in its field again, nothing sent; what is not for an item here stays for the desk
+  const q = await at([approval(11, { text: 'reason', created: 5 }), approval(12, { text: 'reason', created: 6 })]);
+  eq(q.parts(q.rows()[0]).input.value + '|' + q.parts(q.rows()[1]).input.value, 'not that one|', 'the fields:');
+  eq(q.posted.length, 0, 'nothing is sent:');
+  eq(kept().items.map((w) => w.it.id).join(), '9', 'taken out from under the key:');
+  // sent: nothing is unsent
+  q.rows()[0].querySelectorAll('button').find((b) => b.textContent === 'Send').click();
+  await q.settle();
+  eq(q.posted.length, 1, 'sent by its button:');
+  q.window.fire('pagehide');
+  eq(kept().items.map((w) => w.it.id).join(), '9', 'words that were sent are gone:');
+  // another item under the same number, made later, does not get them
+  const r = await at([approval(12, { text: 'reason', created: 6 })]);
+  r.parts(r.rows()[0]).input.value = 'the older one';
+  r.window.fire('pagehide');
+  const u = await at([approval(12, { text: 'reason', created: 7 })]);
+  eq(u.parts(u.rows()[0]).input.value, '', 'another item with its number:');
+  // the browser shows the kept page again (Back): what is under the key now is what stands there
+  tab.removeItem('desk.unsent');
+  r.window.fire('pageshow', { persisted: true });
+  eq(r.parts(r.rows()[0]).input.value, '', 'sent from the desk meanwhile:');
+  // storage that takes nothing: the page goes on
+  const full = { getItem: () => { throw new Error('none'); }, setItem: () => { throw new Error('none'); }, removeItem: () => { throw new Error('none'); } };
+  const w = windowOf();
+  const v = await bar([approval(12, { text: 'reason', created: 6 })], () => ({ took: 'taken', said: '' }), false, { window: w, sessionStorage: full });
+  v.parts(v.rows()[0]).input.value = 'x';
+  w.fire('pagehide');
+  eq(v.rows().length, 1, 'without a storage:');
+});
+
+await check('shell.js and the apps: a theme changed elsewhere is worn from the answer the bar reads, and the app in the frame is told', async () => {
+  const told = [];
+  const frame = { contentWindow: { postMessage: (m, to) => told.push(JSON.stringify(m) + ' ' + to) }, listeners: {}, addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }, focus() {} };
+  const p = await bar([], () => ({}), false, { state: { theme: 'system' }, frame });
+  const root = p.document.documentElement;
+  eq(root.getAttribute('data-theme') + ' ' + told.length, 'system 0', 'as it came:');
+  const asked = p.fetched.length;
+  p.state.theme = 'dark';
+  await p.poll();
+  eq(root.getAttribute('data-theme'), 'dark', 'changed:');
+  eq(told.join(), '{"theme":"dark"} *', 'the app is told, and nothing but the word:');
+  eq(p.fetched.length, asked + 1, 'no request of its own:');
+  await p.poll();
+  eq(told.length, 1, 'once:');
+  // an app that was still loading then
+  frame.listeners.load.forEach((fn) => fn());
+  eq(told.length, 2, 'and as it has loaded:');
+  p.state.theme = 'x" onload="';
+  await p.poll();
+  eq(root.getAttribute('data-theme'), 'dark', 'only a theme\'s name:');
+  // each app takes it from the page it is in, and from no other
+  for (const app of ['log', 'files', 'inbox']) {
+    const src = readFileSync(here('../src/apps/' + app + '/app.js'), 'utf8');
+    const m = /\n  if \(win\)\n    win\.addEventListener\("message", function \(e\) \{\n[^]*?\n    \}\);\n/.exec(src);
+    if (!m) throw new Error(app + ': no listener');
+    const parent = {}, w = windowOf({ parent }), html = node({}, 'html');
+    html.setAttribute('data-theme', 'system');
+    vm.runInNewContext(m[0], { win: w, document: { documentElement: html } });
+    const say = (source, data) => { w.fire('message', { source, data }); return html.getAttribute('data-theme'); };
+    eq([say({}, { theme: 'dark' }), say(parent, null), say(parent, { theme: 'green' }), say(parent, { theme: ['dark', 'x'] }), say(parent, { theme: 'dark' })].join(), 'system,system,system,system,dark', app + ':');
+  }
+});
+
+await check('inbox/app.js: while an urgent alert is open "No open items." is not all it says; the desk, the bar and the Inbox have the same words', async () => {
+  const p = await inbox([], { alerts: 1 });
+  eq(p.el('state').textContent + ' ' + p.el('alerts').textContent, 'No open items. ' + ALERT, 'one:');
+  eq(p.el('alerts').hidden, false, 'shown:');
+  p.state.alerts = 2;
+  await p.poll();
+  eq(p.el('alerts').textContent, ALERTS, 'a changed count alone is drawn:');
+  p.state.items = [item(11, 'open')];
+  await p.poll();
+  eq(p.el('alerts').hidden + p.el('alerts').textContent, 'true', 'with an item the list says enough:');
+  p.state.items = [];
+  p.state.alerts = 0;
+  await p.poll();
+  eq(p.el('alerts').hidden, true, 'someone is on it:');
+  for (const f of ['../src/desk/desk.js', SHELL, INBOX]) {
+    const src = readFileSync(here(f), 'utf8');
+    for (const x of ['n === 1 ? "1 urgent alert open" : n + " urgent alerts open"', 'n === 1 ? "Answer it in Telegram, or under Needs you when it asks." : "Answer them in Telegram, or under Needs you when they ask."', '". " + alertsHow(']) if (!src.includes(x)) throw new Error(f + ' lacks ' + x);
+  }
 });
 
 // ---- the Files app: what a path's answer is drawn as ----
 
 const FILES = '../src/apps/files/app.js', LOG = '../src/apps/log/app.js';
-async function files(tree) {
+async function files(tree, win) {
   const p = page(FILES, false, (url) => {
     const path = decodeURIComponent(String(url).split('path=')[1] || '');
     const e = tree[path];
@@ -994,13 +1141,13 @@ async function files(tree) {
     if (e.failing) return { status: 500, body: { error: 'harness could not answer (OutOfMemory).' } };
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
-  });
+  }, '', win ? { window: win } : {});
   await p.settle();
   p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
   p.trail = () => p.el('crumbs').children.map((pair) => pair.textContent).join(' ');
   p.last = () => { const pairs = p.el('crumbs').children; const pair = pairs[pairs.length - 1]; return pair.children[pair.children.length - 1]; };
-  p.open = async (name) => { p.rows().find((b) => b.getAttribute('data-name') === name).click(); await p.settle(); };
+  p.open = async (name) => { p.press(p.rows().find((b) => b.getAttribute('data-name') === name)); await p.settle(); };
   return p;
 }
 const folder = (...entries) => ({ kind: 'folder', entries: entries.map(([name, size]) => ({ name, kind: size == null ? 'folder' : 'file', size: size || 0 })) });
@@ -1022,7 +1169,7 @@ await check('files/app.js: a folder is rows that open, each with what it is; siz
   // a folder with more than an answer carries says so
   eq(plain(p.el('state').textContent), '2 files · not all are listed (the folder has more than 2)', 'a folder cut short:');
   // up the trail
-  p.el('crumbs').children[1].querySelector('button').click();
+  p.press(p.el('crumbs').children[1].querySelector('button'));
   await p.settle();
   eq(p.trail(), 'Workspace /reports', 'after a press on "reports":');
   eq(p.rows().length, 1, 'its rows:');
@@ -1039,7 +1186,7 @@ await check('files/app.js: a file, an empty one, and what is not shown, each sai
     'data.bin': { kind: 'binary', size: 20480 },
     'gone.txt': { gone: true },
   });
-  const back = async () => { p.el('crumbs').children[0].querySelector('button').click(); await p.settle(); };
+  const back = async () => { p.press(p.el('crumbs').children[0].querySelector('button')); await p.settle(); };
   await p.open('empty');
   eq(p.el('state').textContent, 'This folder is empty.', 'an empty folder:');
   await back();
@@ -1119,7 +1266,7 @@ await check("files/app.js: an error of harness's own is asked again as no answer
   await p.elapse();
   eq(plain(p.el('state').textContent), '4 B · 2 lines', 'then the file:');
   // a refusal is an answer: not asked again
-  p.el('crumbs').children[0].querySelector('button').click();
+  p.press(p.el('crumbs').children[0].querySelector('button'));
   await p.settle();
   await p.open('b.txt');
   eq(p.el('state').textContent, 'Not shown: not listed in reads.', 'refused:');
@@ -1150,7 +1297,7 @@ function visible(s) {
 await check('files/app.js: every character that hides or reorders text is shown as its code, the same ones as in what harness asks', async () => {
   // (a picture's own words are its path as shown: any text can be put through it whole)
   const p = await files({ '': folder(['a', 1]), a: { kind: 'image', mime: 'image/png', data: '', size: 1 } });
-  const shown = async (s) => { p.tree.a = { ...p.tree.a, path: s }; await p.open('a'); const got = p.el('image').alt; p.el('crumbs').children[0].querySelector('button').click(); await p.settle(); return got; };
+  const shown = async (s) => { p.tree.a = { ...p.tree.a, path: s }; await p.open('a'); const got = p.el('image').alt; p.press(p.el('crumbs').children[0].querySelector('button')); await p.settle(); return got; };
   const same = async (s, what) => { const got = await shown(s), want = visible(s); if (got !== want) { let i = 0; while (got[i] === want[i]) i++; throw new Error(what + ': at ' + i + ' expected ' + JSON.stringify(want.slice(i, i + 20)) + ', got ' + JSON.stringify(got.slice(i, i + 20))); } };
   // each character there is, alone, then with an emoji's selector after it
   let alone = '', emoji = '', words = '';
@@ -1186,18 +1333,80 @@ await check('files/app.js: a code is an element of its own, in a row, the trail 
   eq(lines.map((l) => l.textContent).join('\n'), 'if admin\\u{202E} then\\u{200B}\ttab\nlove \u2764\ufe0f and typed \\u{202E}\nlone \\u{000D} return\nlast\\u{00AD}\\u{E0041}\\u{000D}', 'the lines:');
   // (the letters typed in line 2 are no code)
   eq(lines.map(codes).join(' | '), '\\u{202E}=202e \\u{200B}=200b |  | \\u{000D}=d | \\u{00AD}=ad \\u{E0041}=e0041 \\u{000D}=d', 'their codes:');
-  p.el('crumbs').children[0].querySelector('button').click();
+  p.press(p.el('crumbs').children[0].querySelector('button'));
   await p.settle();
   await p.open(dir);
   await p.open('in.txt');
   eq(p.fetched[p.fetched.length - 1], 'api/files?path=' + encodeURIComponent(dir + '/in.txt'), 'in a folder with one:');
-  p.el('crumbs').children[1].querySelector('button').click();
+  p.press(p.el('crumbs').children[1].querySelector('button'));
   await p.settle();
   eq(p.fetched[p.fetched.length - 1], 'api/files?path=' + encodeURIComponent(dir), 'up the trail:');
-  p.el('crumbs').children[0].querySelector('button').click();
+  p.press(p.el('crumbs').children[0].querySelector('button'));
   await p.settle();
   await p.open('\u200b.iso');
   eq(p.el('note').textContent + ' ' + codes(p.el('note')), 'In the workspace folder: \\u{200B}.iso \\u{200B}=200b', 'where it lies:');
+});
+
+await check('files/app.js: the second press of a double press opens nothing, nor does one in the first half second of a list, nor Enter held down', async () => {
+  const p = await files({ '': folder(['a'], ['b']), a: folder(['x']), 'a/x': folder(['deep']), b: folder() });
+  const where = () => p.trail().replace(/[^A-Za-z0-9]+/g, ' ').trim();
+  p.press(p.rows()[0]);
+  await p.settle();
+  eq(where(), 'Workspace a', 'the first press opens:');
+  // what comes at once after it, on the row that is there now
+  p.rows()[0].fire('click', { detail: 2 });
+  p.rows()[0].fire('click', { detail: 1 });
+  p.later(400);
+  p.rows()[0].fire('click', { detail: 1 });
+  p.el('crumbs').children[0].querySelector('button').fire('click', { detail: 2 });
+  await p.settle();
+  eq(where(), 'Workspace a', 'the next ones are dropped:');
+  let stopped = 0;
+  const ev = (more) => ({ preventDefault() { stopped += 1; }, ...more });
+  p.listeners.mousedown.forEach((fn) => fn(ev()));
+  eq(stopped, 1, 'and do not take the focus:');
+  p.later(600);
+  p.listeners.mousedown.forEach((fn) => fn(ev()));
+  eq(stopped, 1, 'later a press does:');
+  // a slow double press is still one
+  p.rows()[0].fire('click', { detail: 2 });
+  await p.settle();
+  eq(where(), 'Workspace a', 'the second of two:');
+  p.rows()[0].fire('click', { detail: 1 });
+  await p.settle();
+  eq(where(), 'Workspace a x', 'a press of its own opens:');
+  p.listeners.keydown.forEach((fn) => { fn(ev({ key: 'Enter', repeat: true })); fn(ev({ key: 'Enter', repeat: false })); fn(ev({ key: 'ArrowDown', repeat: true })); });
+  eq(stopped, 2, 'Enter held down, and that alone:');
+});
+
+await check('files/app.js: the trail takes a press at once, but waits where the page was moved with the new list', async () => {
+  const win = {
+    scrollY: 0,
+    scrollTo(x, y) { this.scrollY = y; },
+    addEventListener() {},
+    location: { hash: '' },
+    history: { pushState(state, title, url) { win.location.hash = url; } },
+  };
+  win.parent = win;
+  const p = await files({ '': folder(['a']), a: folder(['x']) }, win);
+  const where = () => p.trail().replace(/[^A-Za-z0-9]+/g, ' ').trim();
+  const up = async (detail) => { p.el('crumbs').children[0].querySelector('button').fire('click', { detail }); await p.settle(); };
+  await p.open('a');
+  eq(where(), 'Workspace a', 'the folder opens:');
+  await up(2);
+  eq(where(), 'Workspace a', 'the second of two:');
+  await up(1);
+  eq(where(), 'Workspace', 'a press of its own, at once:');
+  p.later(600);
+  win.scrollY = 300;
+  await p.open('a');
+  eq(win.scrollY, 0, 'a folder opens at its top:');
+  await up(1);
+  eq(where(), 'Workspace a', 'the page was moved:');
+  p.later(600);
+  await up(1);
+  eq(where(), 'Workspace', 'and half a second later:');
+  eq(win.scrollY, 300, 'back where the reader was:');
 });
 
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {
@@ -1270,7 +1479,7 @@ await check('log/app.js: the filter looks at what a row says, a run\'s number fi
   eq(long.children[0].textContent.length > 700, true, 'the whole text is in the row:');
   eq(long.querySelector('.more').textContent, 'Show all', 'folded:');
   eq(long.children.map((c) => c.className).join(' | '), 'what clamp | link more | meta', 'the link under the text:');
-  long.querySelector('.more').click();
+  p.press(long.querySelector('.more'));
   eq(long.children[0].className + ' ' + long.querySelector('.more').textContent, 'what Show less', 'opened:');
   for (const [typed, rows, count] of [['started by you', 3, '3 of 7 lines'], ['private', 1, '1 of 7 lines'], ['kind', 0, 'No line matches.'], ['false', 0, 'No line matches.'], ['run 1', 4, '4 of 7 lines'], ['RUN 19 read_file', 1, '1 of 7 lines'], ['the trigger “mail”', 2, '2 of 7 lines'], ['20 dec', 7, '7 of 7 lines'], ['', 7, '7 lines']]) {
     p.type(typed);
@@ -1300,7 +1509,7 @@ await check("log/app.js: a value, a run's name and harness's reasons are spelled
   eq(marks(row.children[row.children.length - 1]), '\\u{202E}', 'its second row:');
   eq(p.runs().map((b) => b.children.map((c) => marks(c)).join(' ')).join(' | '), '\\u{202E} \\u{200B} |  \\u{202E}', 'the runs:');
   for (const typed of ['invoice\u202efdp', 'INVOICE\\u{202e}fdp']) { p.type(typed); eq(p.count(), '1 of 8 lines', JSON.stringify(typed) + ':'); }
-  p.runs()[0].click();
+  p.press(p.runs()[0]);
   await p.settle();
   eq(p.el('title').textContent + ' = ' + marks(p.el('title')), 'Run 19: Sort \\u{202E}liam = \\u{202E}', 'the heading over its lines:');
   p.st.error = 'can\'t read \u202elog';
@@ -1326,11 +1535,11 @@ await check('log/app.js: with a filter set, the lines that wait are counted by i
   // (a filter typed anew looks at everything written so far)
   p.type('read_fil');
   eq(p.el('fresh').hidden + ' ' + p.count(), 'true 2 of 10 lines', 'typed anew:');
-  p.runs()[1].click();
+  p.press(p.runs()[1]);
   await p.settle();
   eq(JSON.stringify(p.el('filter').value) + ' ' + p.count(), '"" 7 lines', 'a run opens with all of its lines:');
   p.type('hello');
-  p.el('back').click();
+  p.press(p.el('back'));
   eq(p.el('filter').value + ' ' + p.count(), 'read_fil 2 of 10 lines', 'all lines, as filtered before:');
 });
 
@@ -1338,7 +1547,7 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   const p = await log();
   eq(p.el('going').hidden, true, 'no "Running" over all lines:');
   const row = p.runs()[0];
-  row.click();
+  p.press(row);
   await p.settle();
   eq(p.el('going').hidden, false, '"Running" over a run that runs:');
   // (one that has an end is over, whatever else is said of it)
@@ -1349,7 +1558,7 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   eq(plain(row.children[1].textContent), 'Run 19 · 20 Dec 19:34 · started by the trigger “mail” · in House search · 3 steps · Answered', 'which says:');
   eq(p.el('going').hidden, true, 'no "Running" now:');
   eq(p.rows().length + ' ' + p.el('fresh').textContent, '2 1 new line', 'its last line waits:');
-  p.runs()[1].click();
+  p.press(p.runs()[1]);
   await p.settle();
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
 });
@@ -1366,13 +1575,13 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   p.st.lines.push(L(22, { kind: 'tool', rid: 1, run: 'chat', tool: 'read_file' }));
   await p.next();
   eq(p.el('fresh').textContent, '2 new lines', 'and counts:');
-  p.el('fresh').click();
+  p.press(p.el('fresh'));
   eq(p.rows().length, 9, 'taken:');
   eq(p.el('fresh').hidden, true, 'the button goes:');
   eq(p.document.activeElement === p.el('lines'), true, 'the focus goes to the list:');
   eq(p.count(), '9 lines', 'the count:');
   // a run opened: marked in the list, and its new lines (a helper's too) wait for it; another run's do not
-  p.runs()[0].click();
+  p.press(p.runs()[0]);
   await p.settle();
   eq(p.el('title').textContent, 'Run 19: Compare the quotes', 'the heading:');
   eq(p.el('back').hidden, false, '"All lines" shows:');
@@ -1382,11 +1591,11 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   await p.next();
   eq(p.rows().length, 2, 'the rows are as they were:');
   eq(p.el('fresh').textContent, '2 new lines', 'its own two wait:');
-  p.el('fresh').click();
+  p.press(p.el('fresh'));
   eq(p.rows().length, 4, 'taken:');
   eq(p.count(), '4 lines', 'the run\'s count:');
   // "All lines": everything written meanwhile is there, the focus on the run that was open
-  p.el('back').click();
+  p.press(p.el('back'));
   eq(p.rows().length, 12, 'all lines:');
   eq(p.el('title').textContent, 'Lines, newest first', 'the heading:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus on the run that was open:');
@@ -1395,32 +1604,117 @@ await check('log/app.js: a line written after the page was drawn waits behind "N
   p.st.runs = [...p.st.runs, { rid: 77, time: '2026-12-20T19:35:00Z', label: 'gone run', by: 'owner', conversation: 'main', parent: null, steps: null, end: '' }];
   p.st.lines.push(L(26, { kind: 'config', event: 'reload' }));
   await p.next();
-  p.el('fresh').click();
+  p.press(p.el('fresh'));
   await p.settle();
-  p.runs()[2].click();
+  p.press(p.runs()[2]);
   await p.settle();
   eq(p.el('lost').textContent, 'Not opened: no such run in the log.', 'a run that is not there:');
   eq(p.rows().length, 13, 'the lines stay:');
 });
 
+const named = (p) => p.runs().map((b) => b.getAttribute('data-rid')).join();
+await check('log/app.js: a run opened leaves the list of runs as it is; those that started since wait behind "N new runs"', async () => {
+  const p = await log();
+  const row = p.runs()[1], asked = () => p.fetched.filter((u) => u.startsWith('api/log/runs')).length;
+  const before = asked();
+  // two runs start; the one below the fold is pressed
+  const started = (rid, label) => { p.st.runs = [{ rid, time: '2026-12-20T19:36:00Z', label, by: 'owner', conversation: 'main', parent: null, steps: null, end: '', running: true }, ...p.st.runs]; p.st.lines.push(L(rid, { kind: 'turn', rid, run: label, by: 'owner', text: 'go' })); };
+  started(21, 'first new');
+  await p.next();
+  eq(p.el('runsFresh').hidden + ' ' + p.el('runsFresh').textContent, 'false 1 new run', 'offered:');
+  started(22, 'second new');
+  await p.next();
+  eq(p.el('runsFresh').textContent, '2 new runs', 'and counted:');
+  row.focus();
+  p.press(row);
+  await p.settle();
+  eq(p.runs().length + ' ' + (p.runs()[1] === row), '2 true', 'the rows are the same ones:');
+  eq(p.document.activeElement === row, true, 'the focus is on the pressed row:');
+  eq(p.runs().map((b) => b.getAttribute('aria-current')).join(), 'false,true', 'which is marked:');
+  eq(asked(), before, 'the list was not read again:');
+  p.press(p.el('back'));
+  await p.settle();
+  eq(p.runs().length + ' ' + p.el('runsFresh').textContent, '2 2 new runs', 'nor by "All lines":');
+  // asked for: there, the newest first, the focus on it
+  p.el('runsFresh').focus();
+  p.press(p.el('runsFresh'));
+  await p.settle();
+  eq(p.runs().length, 4, 'all of them:');
+  eq(p.runs()[0].textContent.includes('second new'), true, 'the newest first:');
+  eq(p.el('runsFresh').hidden, true, 'none waits:');
+  eq(p.document.activeElement === p.runs()[0], true, 'the focus goes to the newest:');
+});
+
+await check('log/app.js: the open run\'s row is among the first five or after them; a second press opens nothing', async () => {
+  const runs = [], lines = [];
+  for (let i = 9; i > 0; i--) { runs.push({ rid: i, time: '2026-12-20T19:34:0' + i + 'Z', label: 'run ' + i, by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }); lines.unshift(L(i, { kind: 'turn', rid: i, run: 'chat', by: 'owner', text: 'hi' })); }
+  const p = await log({ runs, lines });
+  const shownRuns = () => p.runs().filter((b) => /run \d/.test(b.textContent)).map((b) => /run (\d)/.exec(b.textContent)[1]).join('');
+  eq(shownRuns(), '98765', 'the first five:');
+  p.press(p.el('runsMore'));
+  eq(shownRuns(), '987654321', 'all:');
+  // just drawn, and the second of a double press
+  p.runs()[8].fire('click', { detail: 1 });
+  p.later(600);
+  p.runs()[8].fire('click', { detail: 2 });
+  await p.settle();
+  eq(p.el('title').textContent.startsWith('Run'), false, 'neither opens one:');
+  p.press(p.runs()[8]);
+  await p.settle();
+  eq(p.el('title').textContent, 'Run 1: run 1', 'a press of its own does:');
+  p.press(p.el('runsMore'));
+  eq(shownRuns(), '987651', 'fewer, with the open one:');
+  // the half second is the rows': "All lines", which didn't move, takes a press at once, but not a second one
+  p.el('back').fire('click', { detail: 2 });
+  await p.settle();
+  eq(p.el('title').textContent, 'Run 1: run 1', 'the second of a double press leaves the run open:');
+  p.el('back').fire('click', { detail: 1 });
+  await p.settle();
+  eq(p.el('title').textContent, 'Lines, newest first', '"All lines" right after the rows changed:');
+});
+
+await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {
+  const p = await log({ down: true });
+  const says = () => [p.el('runsState'), p.el('state'), p.el('lost')].map((x) => x.textContent).join('|');
+  eq(says(), "The log didn't load: harness isn't answering. Trying again…||", 'the sentence, once:');
+  await p.elapse();
+  eq(says(), "The log didn't load: harness isn't answering. Trying again…||", 'no "Loading…" beside it:');
+  p.st.down = false;
+  for (let i = 0; i < 3; i++) await p.elapse();
+  eq(says() + ' ' + p.rows().length, '|7 lines| 7', 'then the lines:');
+});
+
+await check('log/app.js: at harness\'s midnight the times take their date, the rows are the same ones', async () => {
+  const p = await log({ lines: [L(1, { kind: 'turn', rid: 1, run: 'chat', by: 'owner', text: 'hello', time: new Date().toISOString() })] });
+  const row = p.rows()[0], meta = () => row.querySelector('.meta').textContent;
+  const before = meta();
+  if (/[A-Z][a-z]{2} \d\d:\d\d/.test(before)) throw new Error('a line of today has its date: ' + before);
+  await p.next();
+  eq(meta(), before, 'the same day:');
+  p.later(24 * 3600 * 1000);
+  await p.next();
+  eq(/\d+ [A-Z][a-z]{2} \d\d:\d\d/.test(meta()), true, 'the next day (' + meta() + '):');
+  eq(p.rows()[0] === row, true, 'the same row:');
+});
+
 await check('log/app.js: the check says when it was made and what it found; harness gone is the header\'s to say', async () => {
   const p = await log();
-  p.el('verify').click();
+  p.press(p.el('verify'));
   eq(p.el('verified').textContent, 'Checking…', 'while it checks:');
   eq(p.el('verify').getAttribute('aria-disabled'), 'true', 'the button is off, and keeps the focus:');
-  p.el('verify').click();
+  p.press(p.el('verify'));
   eq(p.fetched.filter((u) => u.includes('verify')).length, 1, 'a second press asks nothing:');
   await p.settle();
   eq(/^Checked at \d\d:\d\d: all 9 lines are as harness wrote them\.$/.test(p.el('verified').textContent), true, 'intact: ' + p.el('verified').textContent);
   eq(p.el('verify').getAttribute('aria-disabled'), 'false', 'on again:');
   p.st.verify = { ok: false, lines: 9, broken_at: 17 };
-  p.el('verify').click();
+  p.press(p.el('verify'));
   await p.settle();
   eq(/^Checked at \d\d:\d\d: line 17, or one before it, was changed, removed or reordered\.$/.test(p.el('verified').textContent), true, 'broken: ' + p.el('verified').textContent);
   eq(p.el('verified').className, 'bad', 'as a failure:');
   // harness gone: the check says it was not made; the lines stay and this page adds nothing
   p.st.down = true;
-  p.el('verify').click();
+  p.press(p.el('verify'));
   await p.settle();
   eq(p.el('verified').textContent, "Not checked: harness isn't answering.", 'not checked:');
   await p.next();
@@ -1428,7 +1722,7 @@ await check('log/app.js: the check says when it was made and what it found; harn
   eq(p.el('lost').hidden, true, 'nothing said here while harness is gone:');
   eq(p.rows().length, 7, 'the lines stay:');
   // a run asked for now is not opened; that line goes with the first good read too
-  p.runs()[1].click();
+  p.press(p.runs()[1]);
   await p.settle();
   eq(p.el('lost').textContent, "Not opened: harness isn't answering.", 'a run asked for with harness gone:');
   // back: the check's line is no longer true and goes
@@ -1519,6 +1813,69 @@ await check('common/style.css: no ligatures in code, a file or a log line, whate
     eq(got && got.value, 'none', e + ', by ' + (got && got.sel) + ':');
   }
   for (const e of ['div#text.text > div.line', 'div#text.text > div.line > span', 'p#note.note > code > span.spelled']) { const got = won(e, 'font-variant-ligatures'); if (got) throw new Error(e + ' no longer has its parent\'s, by ' + got.sel); }
+});
+
+// ---- the desk app's setup page (desk-app/src/pages.zig): when an http:// warning counts as seen ----
+
+await check('desk-app setup page: the second a warning is to be seen for is one with no "i" bubble over it', async () => {
+  const zig = readFileSync(here('../desk-app/src/pages.zig'), 'utf8');
+  const m = /const setup_script =\n((?:\s*\\\\.*\n)+)/.exec(zig);
+  if (!m) throw new Error('pages.zig: no setup_script');
+  const script = m[1].split('\n').map((l) => l.trimStart().slice(2)).join('\n');
+  const setup = () => {
+    const sent = [], w = windowOf({ chrome: { webview: { postMessage: (x) => sent.push(x) } } });
+    const code = 'var models = {"omnigate":"m"}, addressed = {"omnigate":true};\n' + script;
+    const p = page('setup page', false, undefined, '', { code, window: w, ready({ el }) {
+      const box = (top, bottom) => () => ({ top, bottom, left: 0, right: 300 });
+      for (const id of ['setup', 'provider', 'model', 'url', 'api', 'pmodel', 'purl', 'papi', 'replace', 'cancel', 'continue', 'warn-address', 'warn-private', 'bubble-address', 'bubble-provider', 'bubble-private', 'note']) { el(id).id = id; el(id).scrollIntoView = () => {}; }
+      el('provider').value = 'omnigate';
+      el('model').value = 'm';
+      for (const id of ['warn-address', 'warn-private', 'bubble-address', 'bubble-provider', 'bubble-private']) el(id).hidden = true;
+      el('warn-address').getBoundingClientRect = box(100, 140);
+      el('warn-private').getBoundingClientRect = box(500, 540);
+      el('bubble-address').getBoundingClientRect = box(60, 160);
+      el('bubble-provider').getBoundingClientRect = box(10, 60);
+      el('bubble-private').getBoundingClientRect = box(400, 480);
+    } });
+    return Object.assign(p, { sent, warning: p.el('warn-address'), i: (name) => p.el('i-' + name).fire('click', { detail: 1 }), outside: () => (p.listeners.click || []).forEach((fn) => fn({ type: 'click', target: p.el('setup') })), go() { p.el('setup').fire('submit', { preventDefault() {} }); return sent.length; }, address(v) { p.el('url').value = v; p.el('url').fire('blur', { type: 'blur' }); } });
+  };
+  // nothing over it: after a second Continue goes on
+  let p = setup();
+  p.address('http://192.0.2.7:8080/v1');
+  eq(p.warning.hidden, false, 'the warning is there:');
+  p.later(900);
+  eq(p.go(), 0, 'before a second:');
+  p.later(200);
+  eq(p.go(), 1, 'after it:');
+  // a bubble opened over it within that second: the time under it does not count
+  p = setup();
+  p.address('http://192.0.2.7:8080/v1');
+  p.later(300);
+  p.i('address');
+  p.later(5000);
+  eq(p.go(), 0, 'covered for five seconds:');
+  p.outside();
+  p.later(900);
+  eq(p.go(), 0, 'open to view for less than one:');
+  p.later(200);
+  eq(p.go(), 1, 'and for one:');
+  // the warning comes while the bubble is open
+  p = setup();
+  p.i('address');
+  p.address('http://192.0.2.7:8080/v1');
+  p.later(5000);
+  eq(p.go(), 0, 'it came under the bubble:');
+  p.outside();
+  p.later(1100);
+  eq(p.go(), 1, 'then seen:');
+  // one that lies elsewhere, or comes after the second, changes nothing
+  p = setup();
+  p.address('http://192.0.2.7:8080/v1');
+  p.i('provider');
+  p.later(1100);
+  p.i('address');
+  p.later(100);
+  eq(p.go(), 1, 'seen before the bubble came:');
 });
 
 console.log(failed ? failed + ' failed' : 'all ' + n + ' ok');

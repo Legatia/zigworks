@@ -30,13 +30,18 @@ scripts go in files of their own.
 
 **Needs you.** The header of harness's page, above every app, says how
 many inbox items are open ("Needs you 3", and "Urgent" while an urgent
-one is). A press on it lays the list over the page: every open item,
+one is, or an urgent alert nobody is on yet; with no item open the list
+says how many and where to answer, as the desk and the Inbox do). A press
+on it lays the list over the page: every open item,
 urgent ones first, then the oldest, each whole, long ones folded at eight
 lines ("Show all"): its text, and the draft an answer would send, with its
 choices and a text box where the item takes text. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
-holds text. While a field holds text only its "Send" answers. An item that
+holds text. While a field holds text only its "Send" answers. Words typed
+and not sent go with the tab, as on the desk and in the same place: they
+stand in the same item's field again after a reload, above another app and
+on the desk (docs/desk.md). An item that
 is closed elsewhere meanwhile, or expires, stays with its answers off:
 with what was typed in it, or the focus, until "Dismiss"; with the mouse
 or the pen on its answers, until the pointer has left it. An answer there
@@ -50,7 +55,23 @@ Apps can't reach the list or press its buttons: only the owner answers.
 you", in the words of the desk's floating window: "Live session: Safari
 until 14:02", with "paused" and "dry run" where they are so. Where the
 header is narrow it says only "Live session". It leads to the desk, where
-"Stop session" is, and goes when the session ends.
+"Stop session" is, and goes when the session ends. It keeps clear of the
+widest words "Needs you" can come to say, so it stays where it is whatever
+the count.
+
+**The theme.** The page and the app in its frame wear the owner's theme. A
+change made elsewhere reaches the open page with the answer its header
+reads anyway; it then tells the app: `postMessage({ theme: "dark" })`
+(`system`, `bright` or `dark`). The built-in apps listen; an app of your
+own can, and should take it from `window.parent` alone.
+
+**Rows that open.** In Log and Files the second press of a double click
+opens nothing, nor does a press in the first half second of a list that
+was just drawn, and Enter held down opens one row, not one after another.
+The folders in the trail of Files stay where they are and take a press at
+once, unless the page was scrolled with the new list.
+A run opened in Log leaves its list of runs as it is; those that started
+since wait behind "1 new run".
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
@@ -66,7 +87,7 @@ secrets masked):
 |---|---|
 | `GET api/info` | its name, version and manifest |
 | `GET api/memory` | every memory: id, in_prompt, created, touched, body |
-| `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset` and `conversations` |
+| `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset`, `conversations` and `alerts`, how many urgent alerts nobody is on yet |
 | `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N, with `utc_offset`; `wait` holds up to 25 s for a new line |
 | `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the runs with `utc_offset`, `conversations` and which are `running` now, a session's lines with `utc_offset` |
 | `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more), a text file up to 1 MiB, or an image |

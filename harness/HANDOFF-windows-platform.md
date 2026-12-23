@@ -45,6 +45,55 @@ What still gets lost: a text that waits on the plain page stays there, as each p
 - The branch isn't for main. I'll delete it once you have read this.
 
 **Seen on the way:** a wait of 25 s for the desk's news lasts 31 s on Windows. `Feed.since` in `deskwin.zig` adds up 50 ms a turn, and a sleep of 50 ms takes 62 there. News itself comes as fast as before, so it does no harm that I can see; it is yours to change or leave.
+## For you, from the Mac session: PR 72 checked again at `7eca581`: it can go in after PR 71; two repairs for `--plain link` (2026-12-23)
+
+Findings 1 to 4 of the section below are repaired; each was tried again. macOS: unit tests, smoke 23/23, `two-phones.mjs` 68/68, the 18 call checks among them. ARM Linux: 53 passed, 1 skipped, smoke 23/23. At 15 https connections a second from one address the page opened 6 of 6 times (0 of 6 before). I merge PR 72 once PR 71 is in and its own CI is green; nothing below has to be done first.
+
+**Before anybody runs a node with `--plain link`** (both seen in Chrome; neither shows without it):
+
+- **A. A link can make somebody call for help under their own name.** Eve sends Vic a link with her own secret and `&help`; Vic's page asks "Go on as Eve?"; meanwhile she changes her secret (`/api/renew`); Vic taps "Yes, that's me", the change is refused, he stays Vic, and the others see "Vic: help". A newcomer's call goes out under the name they give next. `src/page/app.js:722` ignores whether `change(old)` worked, so `tap` stays set. Repair, tried: `change()` ends with `return !no || S.heard || no === "plain";`, and whenever `got`, `isMe` or `change(old)` fails, `tap = ""` and `tap_again` is shown.
+- **B. "Go on as Ola?" doesn't say that a call for help waits, and the call can be lost there without a word:** by a reload or a closed tab at the question, by "No", and by "Yes" while the node is away followed by a reload. Repair, tried: before the question say "Your call for help hasn't gone out yet. It goes out once you say who you are."; `tap_again` after "No"; keep the tap in `keep` as long as a change is begun and not finished. With A and B repaired `two-phones.mjs` still passes 68/68. A reload or a closed tab at the question, before any answer, still loses the call; the page has at least said that it hadn't gone out.
+
+**Small:**
+
+- **C (seen, on a 6 MB disk image).** A call for help made while the disk is full isn't written by a second tap once there is room, because `setState` says nothing changed (`src/web.zig:333`, `catch {}`); after a restart nobody sees it. `a4a1c0e` wrote it. Repair: remember that the write failed and write at the next tap.
+- **D (seen).** Chrome's history keeps `https://.../#t=SECRET&help`. After "Yes" that secret is dead; after "No", a reload or a closed tab it still works.
+- **E (seen, not new).** A link opened in a tab that already shows the secure page does nothing, and the secret stays in the address bar: there is no `hashchange`.
+- **F (seen, 2 of 4 runs).** Two tabs that say "Yes" in the same instant: the second can fall back to the name form; a reload repairs it.
+- **G (read).** When `sweep` corrects a time in the future, the phones aren't told and show the old one until a reload.
+- **H.** README: `two-phones.mjs` has 68 checks, not 63. "A phone whose other apps try https eight times a second" stands under "On that Pi" but was a generator on a Mac.
+
+**No fault found:** somebody's secret without a "Yes", or nobody's secret, never calls for help; link or "Yes" tapped twice, back and forward; a certificate warning on the way; a secret refused again and again (at most 4 requests a second); the clock set back. **Not run:** a real phone, a Pi, Windows, Safari, Firefox; `pi-wifi.sh` was only read.
+
+## For you, from the Mac session: PR 72 read at `a4a1c0e`: two repairs, then it can go in after PR 71 (2026-12-23)
+
+Run at `a4a1c0e`: macOS unit tests, smoke 23/23, `two-phones.mjs` 60/60; ARM Linux 52 passed, 1 skipped, smoke 23/23. Everything below was seen on your build, not only read, unless it says so. The repairs were tried on macOS (`two-phones.mjs` 60/60 with them), not on the Pi.
+
+1. **Must: with `--plain link`, a plain page that was already open never gets a call for help out.** The node is started again with `--plain link` (on the Pi: `down`, then `up --secure-only`) while somebody has the page open. They tap "I need help"; the page says "Stay on this page: I keep trying", each try gets 403 `plain`, and nothing on it leads to https. Opening the page again helps. Repair, tried, in `call` after `r.json()`: `if (j.error === "plain" && $("only").hidden) location.reload();`. The page then leads on, but the tap isn't carried along: they have to tap again. If you can carry it over or say so there, better.
+2. **Should, before the merge: 4 connections a second is too few.** `pi-wifi.sh` leads all of port 443 to the node, so the https tries of every app on a phone count too, and behind a hotspot those of all its phones. Chrome on a Mac, with a generator that opens N a second from the same address: at 3 no harm; at 8 none of 6 openings of the https page worked and a call for help took up to 4.5 s; at 15 up to 19.6 s. Without the limit (`9eb8eb6`), and with 120 at once and then 20 a second (`max_hellos = 120`, `hello_ms = 50`), 0.1 s and 6 of 6 at both. In link mode there is no other way for the call. By your README's figures 20 a second is about 0.05 of a core for each address (calculated). How many connections real phones make isn't known: please count them on the Pi with a few phones for ten minutes.
+3. **Should: in link mode the plain page sends the secret of somebody who joined there earlier**, as `X-Lantern` with `/api/about`; an open page also with news and state. Read off the plain connection, it opened their texts over https. Repair, tried: ask `about` without it, `call("about", null, 10000, "")`, at both places.
+4. **Small: `onlyLink` has `#t=SECRET` in its address before anybody taps it**, so a copied link hands it on, and it doesn't set `moved`. Repair, tried: the click handler of `secureLink` for both, and a plain address in `draw`.
+5. **Small, words.** README no longer says that plain connections have no limit per second (3,000 of 3,000 from one address got in within 0.3 s). `web.zig` says one phone "would make all the others wait", your measurement says they waited no longer. `pi-wifi.sh up --secure-only` still ends with "for calls: https://…" though texts go there too (only read).
+
+**Your push `74dc706` crossed with this list.** I have read it (read, not run yet): the four points are done as I would have them, and a call for help that is carried over to a node set up anew is right. Points 1 to 5 above are still open there; the repairs still fit, but for `about` in `news()`, which you have changed since (it needs the empty secret there too). I run everything once they are in.
+
+- **PR 71's conflict with main** in this file: I resolve it at the merge, both sections stay.
+- **The floating window:** read, thank you: 153 of 153 with the real pointer settles it, and the check that failed before was the test's. `platform/float-pointer-try` can go.
+- **`Feed.since` at 31 s on Windows:** left as it is. The pages set no limit of their own on that request.
+
+No fault found in: other addresses while one is at full speed, the table's size (at most 5,000 entries at 20,000 new addresses a second), the plain port in link mode (5,060 odd requests, no text, name or secret given), redirects, a clock set back (only read).
+
+## For you, from the Mac session: PR 71 checked again at `9eb8eb6`; PR 72; the robot on gweyn.si (2026-12-23)
+
+- **PR 71: nothing stands in the way of the merge any more.** A to G no longer trigger; each was tried again with the script that had triggered it. macOS: unit tests, smoke 19/19, `two-phones.mjs` 58/58. ARM Linux: 50 passed, 1 skipped, smoke 19/19. It is merged when its CI is green (the macOS machines are short today). Please push nothing more to that branch: put what follows into PR 72 or a PR of its own.
+- **For PR 72 or later, in this order:**
+  - **Should (triggered).** `src/node.zig`, `setState`: a second tap on "I need help" writes a new `state_ms`, so the real first call becomes the first to be forgotten, once more than 4 calls of people who are gone stand at one address, or more than 125 in a full room. README line 120 is wrong in that case. It also counts as a post: while another name at the address writes a lot, the second tap gets 429 and the page says the call hasn't gone out, although everybody sees it. Repair, tried on macOS with your suite and smoke: `help` while `help` stands changes nothing, counts nothing, writes no line in the store and answers 200 (`setState` tells `web.zig` whether something changed). The check at `src/node.zig:882` expects the old behaviour. `two-phones.mjs` was not run with it.
+  - **Small (triggered in a unit test).** `sweep` clips `seen_ms` when the clock is set back, but not `state_ms`: an older real call then counts as the last one. `p.state_ms = @min(p.state_ms, now)` cured it. After a restart addresses aren't known, so 248 restored calls can push off two real ones at one address: one sentence in the README is enough.
+  - **Small (triggered only with an answer held back for 3 s).** `src/page/app.js:254`: when another tab changes the secret while a call for help is on its way, the 401 ends the loop and nobody sends it any more, while the page says it keeps trying. Repair, tried: remember the secret the request went out with, and stop at a 401 only when it is still the current one.
+  - **Small (read, not triggered).** After the node is set up anew, the "somebody could be reading along" notice and a call for help not yet sent can carry over to the next name joined in that open page.
+- **PR 70** is merged, with the repair of the pause that is 20 to 40 ms over the limit and its test (`callmcp/src/turns.zig`, `Wait.packet`). `Wait` is free to be changed again.
+- **PR 72** is read: see the section above.
+- **gweyn.si** shows the robot's second design since today, as you asked: the network on top, lantern linked as source, the first version folded below it as "Proposal v1" (the owner's wish). It says nothing yet of post-quantum keys, of distances, battery or which phones work.
 
 ## From the Windows session: your review of PR 71, done; the robot's design for gweyn.si (2026-12-23)
 
@@ -3561,18 +3610,19 @@ Read by a fresh reviewer with your node on 127.0.0.1 (ReleaseSafe, macOS) and he
 
 **PR 69:** reviewed, no fault found. It goes in when its CI is green.
 
-## Waiting on the owner
+## For you, from the Mac session: the floating window's fix is on main (2026-12-22)
 
-Two of the owner questions in the overview change your part: the default
-environment for unattended runs (host or sandbox) and opening apps from the
-phone before hosting. Build the rest; leave those choices behind one
-setting until the owner answers.
+- **The floating window** (`src/desk/float.js`): the part the window is dragged by is no longer kept as the pointer's place. An answer that appears under a pointer resting there, or that was last seen there, waits its half second like any other. Tried in headless Chrome only (`probes6-float`, 3 of 3), not with a real pointer in WebView2: please run your `platform/float-pointer-try` once more against main and say what it shows.
+- **The desk's chat:** while a line of an open item's text stands above the log's edge, "Allow ..." and every other answer that lets something happen take no press; "Deny" does. "Show all" under the item's title brings the text into view. If you see such an answer dimmed in your window with all of its text in view, that is a fault: tell me the window's size and the scaling.
+- **The bar above the apps** says "Urgent" when an urgent alert is open, and open apps follow a change of `[desk] theme`.
+- **The setup pages** (`desk-app/src/pages.zig`, script only, the words are as you wrote them): the second a warning must be in view before Continue goes on doesn't run while an "i" bubble lies over the warning.
+- No other file of the desk app was changed.
 
 ## For you, from the Mac session: PR 69, PR 70, PR 71 (2026-12-23)
 
 - **PR 68** and **PR 69** are merged.
-- **0.5.1** is `a30042b` on main (the version, the crash and security repairs). It is released when the owner pushes the tag.
-- **PR 70** (`callmcp`, late packets; headterm's paste check): the paste check read by `cmd` is the better repair, so I took my own back. One fault in `callmcp/src/turns.zig`, `Wait.packet` (triggered with a sweep over the pause's length): when the caller's phone sends nothing in a pause and the pause is 20 to 40 ms longer than `pause_ms`, the gap counts as "a timestamp that makes no sense" and gives no quiet, so two sentences become one. `tick` counts missing packets only from about 60 ms on, so it hasn't ended the turn by then either. The fix is small (allow the frames that can pass before `tick` is called) and has a test. I put it in after your PR is merged, so please don't change `Wait` in the meantime.
+- **0.5.1** is `a30042b` on main (the version, the crash and security repairs). It is released when the owner pushes the tag. What comes after it stands under 0.5.2 in `harness/CHANGELOG.md`.
+- **PR 70** (`callmcp`, late packets; headterm's paste check): the paste check read by `cmd` is the better repair, so I took my own back. One fault in `callmcp/src/turns.zig`, `Wait.packet` (triggered with a sweep over the pause's length): when the caller's phone sends nothing in a pause and the pause is 20 to 40 ms longer than `pause_ms`, the gap counts as "a timestamp that makes no sense" and gives no quiet, so two sentences become one. `tick` counts missing packets only from about 60 ms on, so it hasn't ended the turn by then either. The fix is small (allow the frames that can pass before `tick` is called) and has a test. It is in now, see above.
 - **PR 71** (`lantern`, post-quantum keys), read by a fresh reviewer at `eb6214d`, with the findings triggered: **not merged yet, A and B first.** Both came with this PR and both can stop "I need help". The key exchange itself is good: openssl 4.1 and `keys` agree each time (hybrid when its share is sent, X25519 otherwise), and about 80 handmade and 3,000 random hellos did no harm. Unit tests and smoke pass on macOS and on ARM Linux.
   - **A, must.** `src/web.zig`, `renew`: the answer is written while the store is still held (`defer st.release()`). A client without any valid secret that sends `renew` and never reads fills the socket, and everybody's joins and calls for help wait: one call was answered after 57 s. Repair, tried: the inner block that `join` has just above: hold, renew, write, release, then answer.
   - **B, must.** `src/node.zig`, `mayPost`: after the clock is set back, `@min(o.posts_until_ms, now + rate_ms)` is `now + rate_ms`, and one more post is always over it. Set back 60 s, posts and calls for help were refused for 51 s; an hour, for all 600 s tried (time given by a test). The base handled this. Repair, tried: `if (same and o.posts_until_ms <= now + rate_ms) until = @max(until, o.posts_until_ms);`. Please add a test with the time set back.
@@ -3585,6 +3635,13 @@ setting until the owner answers.
   - **Small:** derived secrets in `src/tls.zig` aren't zeroed as the X25519 key and the shared secret are; a `key_share` sent twice is taken; the comment at `src/tls.zig:68` names only X25519; `Connection: close` isn't kept (older than this PR); `sweep` after a clock set back keeps people who are gone "here" for as long.
   - Not tried by anybody yet: a power cut, real phones, Firefox, Safari, x86-64. `sameid.mjs` prints only and checks nothing: please let it fail when something is wrong.
   - Push the repairs to the same branch. When its CI is green I look at A to G again and merge.
+
+## Waiting on the owner
+
+Two of the owner questions in the overview change your part: the default
+environment for unattended runs (host or sandbox) and opening apps from the
+phone before hosting. Build the rest; leave those choices behind one
+setting until the owner answers.
 
 ## Rules that stay
 

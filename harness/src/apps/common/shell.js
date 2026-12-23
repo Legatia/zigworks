@@ -6,7 +6,8 @@
 // the app in its frame keeps its place whatever comes and goes. An answer
 // goes through the same call as Telegram's buttons and the terminal's
 // keys; the first answer wins. Apps are in a frame below and cannot reach
-// this.
+// this. The same answer of harness's says how many urgent alerts nobody is
+// on, and the owner's theme.
 (function () {
   "use strict";
   var bar = document.getElementById("bar");
@@ -26,6 +27,10 @@
   var movedTimer = 0;
   // the list has been drawn once
   var drawn = false;
+  // how many of harness's urgent alerts nobody is on yet (they may have no item)
+  var alerts = 0;
+  // the owner's theme, once it differs from the one this page came with
+  var theme = "";
   // said in an item's box: harness wasn't there to take a press, and why
   // the other answers are off while its field holds text
   var AWAY = "harness isn't answering.";
@@ -141,7 +146,7 @@
   var list = el("div", "list");
   bar.append(empty, list);
   bar.hidden = true;
-  // an item that arrives is said to a screen reader, the list closed or open
+  // an item or an alert that comes is said to a screen reader, the list closed or open
   var heard = el("p", "sr");
   heard.setAttribute("aria-live", "polite");
   if (bar.parentNode) bar.parentNode.insertBefore(heard, bar);
@@ -152,9 +157,18 @@
     });
   }
 
+  // the open alerts, and how one is answered, in the desk's own words
+  function alertsOpen(n) {
+    return n === 1 ? "1 urgent alert open" : n + " urgent alerts open";
+  }
+  function alertsHow(n) {
+    return n === 1 ? "Answer it in Telegram, or under Needs you when it asks." : "Answer them in Telegram, or under Needs you when they ask.";
+  }
+
   // How many are open, on the control: as many as have a box in the list
   // (one that is closed and waits for its Dismiss is not), and "Urgent" in
-  // words while an urgent one is. Returns the sentence.
+  // words while an urgent one is, or an urgent alert nobody is on (the list
+  // says so when it has no item). Returns the sentence.
   function tally() {
     var n = 0;
     var urgent = 0;
@@ -163,14 +177,16 @@
       n += 1;
       if (b.urgent) urgent += 1;
     });
-    var cls = "needs" + (urgent ? " some urgent" : n ? " some" : "");
+    var loud = urgent > 0 || alerts > 0;
+    var cls = "needs" + (loud ? " some urgent" : n ? " some" : "");
     var same = toggle.className === cls && count.textContent === (n ? String(n) : "");
     if (toggle.className !== cls) toggle.className = cls;
-    setHidden(urgentWord, !urgent);
+    setHidden(urgentWord, !loud);
     setText(count, n ? String(n) : "");
-    if (live && !same) fitLive();
-    var said = "Needs you: " + (n ? (n === 1 ? "1 open item" : n + " open items") + (urgent ? ", " + urgent + " urgent" : "") : "no open items");
-    setAttr(toggle, "aria-label", (urgent ? "Urgent " : "") + said);
+    setText(empty, alerts > 0 ? alertsOpen(alerts) + ". " + alertsHow(alerts) : "Nothing needs you.");
+    if (!same) clear();
+    var said = "Needs you: " + (n ? (n === 1 ? "1 open item" : n + " open items") + (urgent ? ", " + urgent + " urgent" : "") : "no open items") + (alerts > 0 ? ", " + alertsOpen(alerts) : "");
+    setAttr(toggle, "aria-label", (loud ? "Urgent " : "") + said);
     return said;
   }
 
@@ -616,7 +632,7 @@
   }
 
   function make(it) {
-    var b = { id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -730,11 +746,11 @@
   // is gone loses its box (not one that is typed in, or has the focus or
   // the pointer: keep, leave). An item that changed gets a new box in the
   // same place, with what was typed, opened and focused in the old one.
-  // (Run in steady: see load.)
-  function sync(items) {
+  // `open`: harness's urgent alerts nobody is on. (Run in steady: see load.)
+  function sync(items, open) {
     var seen = {};
     var made = false;
-    var arrived = false;
+    var arrived = open > alerts;
     var order = [];
     items = items.slice().sort(function (x, y) {
       return (y.urgent ? 1 : 0) - (x.urgent ? 1 : 0) || x.id - y.id;
@@ -790,6 +806,8 @@
       drop(b);
     });
     place(order);
+    alerts = open;
+    if (!taken) takeBack();
     if (made) settle(!drawn);
     var said = tally();
     // (the same words again are heard only when they differ)
@@ -797,6 +815,86 @@
     drawn = true;
     setHidden(empty, list.children.length > 0);
     refit();
+  }
+
+  // What is typed in an item's field and not sent goes with the tab, as on
+  // the desk (desk.js: leaving). The page is loaded anew on the way to the
+  // desk, to an app and back: as it is left it puts the words of its open
+  // items in sessionStorage under the desk's own key and in its shape,
+  // beside what the desk has there. The first list drawn takes those of
+  // its items out again, so words typed in one place stand in the item's
+  // field in the other; the rest stays there for the desk. Nothing is put
+  // there while the page is open, and never in localStorage. (An app's
+  // frame has no origin and can't read it.)
+  var LEFT = "desk.unsent";
+  var taken = false;
+  // the boxes whose words were put there as the page was left last
+  var stored = [];
+
+  function unsent() {
+    var k = null;
+    try {
+      k = JSON.parse(sessionStorage.getItem(LEFT));
+    } catch (_) {}
+    k = k && typeof k === "object" ? k : {};
+    ["drafts", "lost", "items"].forEach(function (x) {
+      if (!Array.isArray(k[x])) k[x] = [];
+    });
+    return { drafts: k.drafts, lost: k.lost, items: k.items, rec: k.rec };
+  }
+
+  // False: the browser's storage is full, or there is none.
+  function putUnsent(k) {
+    try {
+      if (k.drafts.length + k.lost.length + k.items.length || k.rec) sessionStorage.setItem(LEFT, JSON.stringify(k));
+      else sessionStorage.removeItem(LEFT);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function leaving() {
+    var k = unsent();
+    stored = [];
+    every(function (b) {
+      // (sent, answered or closed: nothing is unsent)
+      if (b.gone || b.hold || !typed(b)) return;
+      stored.push(b);
+      k.items.push({ it: b.it, words: b.input.value, said: "", sent: b.busy });
+    });
+    if (stored.length && !putUnsent(k)) stored = [];
+  }
+
+  // It sends, answers, opens and focuses nothing.
+  function takeBack() {
+    taken = true;
+    var k = unsent();
+    var n = k.items.length;
+    k.items = k.items.filter(function (w) {
+      // (one the desk keeps in a closed box says why: that is the desk's to show)
+      var b = w && w.it && w.words && !w.said ? boxes[keyOf(w.it)] : null;
+      if (!b || !b.input || b.gone || b.busy || b.hold) return true;
+      b.input.value = (typed(b) ? b.input.value + " " : "") + w.words;
+      offs(b);
+      return false;
+    });
+    if (k.items.length < n) putUnsent(k);
+  }
+
+  // The browser kept the page whole and shows it again (Back): the words
+  // are the ones under the key now, not those it was left with (they may
+  // have been sent from the desk meanwhile, or there are more of them).
+  function shownAgain() {
+    stored.forEach(function (b) {
+      if (b.gone || !b.input) return;
+      b.input.value = "";
+      offs(b);
+    });
+    stored = [];
+    takeBack();
+    // (and those of an item that came meanwhile, with the next list)
+    taken = false;
   }
 
   // harness isn't answering: said in the header, between the page's name
@@ -873,6 +971,33 @@
     fitLive();
   }
 
+  // "Needs you" grows away from the link: what it lacks to its widest words
+  // ("Urgent", and a count of two figures) lies free between the two from
+  // the start, as the link's margin. So the link stays under the press that
+  // was meant for it, whatever the control comes to say.
+  function clear() {
+    if (!live || typeof window === "undefined") return;
+    var cls = toggle.className;
+    var n = count.textContent;
+    var calm = urgentWord.hidden;
+    var wide = function () {
+      return parseFloat(getComputedStyle(toggle).width) || 0;
+    };
+    var now = wide();
+    var most = now;
+    count.textContent = n.length > 2 ? n : "99";
+    [false, true].forEach(function (loud) {
+      toggle.className = loud ? "needs some urgent" : "needs some";
+      urgentWord.hidden = !loud;
+      most = Math.max(most, wide());
+    });
+    toggle.className = cls;
+    count.textContent = n;
+    urgentWord.hidden = calm;
+    // (8: a link's box reaches that far past its word, shell.css)
+    live.style.marginRight = most - now - 8 + "px";
+  }
+
   // It takes the room the header has left and moves nothing there: all of
   // its words, or "Live session" alone, or that in two rows. Where the
   // page's name has all the room, the name gives way within its own rows.
@@ -883,6 +1008,7 @@
     name.style.webkitLineClamp = "";
     name.title = "";
     if (!live) return;
+    clear();
     live.className = "live out";
     var was = name.getBoundingClientRect();
     var fits = ["live", "live brief", "live brief two"].some(function (as) {
@@ -893,6 +1019,20 @@
     name.style.webkitLineClamp = String(Math.round(was.height / parseFloat(getComputedStyle(name).lineHeight)) || 1);
     name.classList.add("cut");
     name.title = name.textContent;
+  }
+
+  // The owner's theme, as the desk has it: this page and the app in its
+  // frame take a changed one as they stand. (The app has no origin to name,
+  // and the word is no secret.)
+  function tint() {
+    if (theme && frame) frame.contentWindow.postMessage({ theme: theme }, "*");
+  }
+  function wear(name) {
+    var root = document.documentElement;
+    if (!root || !/^(system|bright|dark)$/.test(name) || root.getAttribute("data-theme") === name) return;
+    root.setAttribute("data-theme", name);
+    theme = name;
+    tint();
   }
 
   function load() {
@@ -909,10 +1049,11 @@
         (Array.isArray(d.conversations) ? d.conversations : []).forEach(function (c) {
           if (c && c.name) titles[c.name] = c.title || c.name;
         });
+        wear(d.theme);
         session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
         leave();
         steady(function () {
-          sync(Array.isArray(d.items) ? d.items : []);
+          sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0);
         });
       })
       .catch(function (e) {
@@ -941,6 +1082,10 @@
     window.addEventListener("blur", function () {
       setTimeout(pressedApp, 0);
     });
+    window.addEventListener("pagehide", leaving);
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted) shownAgain();
+    });
   }
   // The keys go to the app from the start (Page Down, the arrows), when
   // nothing else has the focus.
@@ -950,6 +1095,8 @@
       if (bar.hidden && (!document.activeElement || document.activeElement === document.body)) frame.focus();
     };
     frame.addEventListener("load", enter);
+    // (a theme that changed while the app was loading)
+    frame.addEventListener("load", tint);
     enter();
   }
   // the review of a save scrolls in itself: the keyboard can reach it

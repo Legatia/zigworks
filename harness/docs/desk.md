@@ -71,10 +71,11 @@ from what the model wrote:
 **Theme.** The desk is dark or bright: the sun or moon button in the top
 bar switches, and Settings has System (the computer's own setting), Bright
 and Dark. The choice is kept as `[desk] theme = system | bright | dark` in
-config.ini and applies to the desk, to the pages of apps opened from it and
-to the window (macOS; on Windows and Linux the page changes and the
-window's own frame stays the system's). The stage's frame stays dark in
-both. The change is a short cross-fade; with reduced motion it is instant.
+config.ini and applies to the desk, to the pages of apps opened from it
+(an open one follows a change within seconds) and to the window (macOS;
+on Windows and Linux the page changes and the window's own frame stays the
+system's). The stage's frame stays dark in both. The change is a short
+cross-fade; with reduced motion it is instant.
 
 **Avatar size and folding.** The button at the stage's lower right makes
 the avatar small, docked in the window's lower right corner with one line
@@ -83,19 +84,26 @@ back (`[desk] avatar_size = large | small`). Conversations, Apps and Lately fold
 under their headings, "Your own portrait" in Settings starts folded, and a
 long reply shows its first lines (12 with the small avatar, 5 with the
 large one, 4 in a low window) with "Show all" (the focus on a link under
-the fold opens it too); so does an open item's text, which also scrolls in
-its place. Open items never fold. In the chat an open item's answers are
-never in sight without its title: a new item too tall for the chat is shown
-from its title on, and the title stays in view while the rest of the item
-scrolls beneath it.
+the fold opens it too, and the page moves no further than the link takes);
+so does an open item's text, which also scrolls in its place. Open items
+never fold. In the chat an open item's answers are never in sight without
+its title: a new item too tall for the chat is shown from its title on, and
+the title stays in view while the rest of the item scrolls beneath it.
+While a line of its text is under that title, "Show all" beside the title
+brings the text back, and the answers that allow something ("Allow once",
+"Always allow", "Approve") take no press; "Deny" and the like do. A text
+too tall to be in view with its answers is read from "Show all" down: they
+are on where its last line and they are in view. Under Needs you the whole
+item is always there.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run
 going (your message's first line, or "Routine: NAME"), its helpers and how
 long; the app a live session is in and until when ("Safari until
-14:02"); how many items are open ("2 open items", "1 urgent item"), or
-"Nothing needs you."; the next thing coming. When the chosen avatar can't be loaded or drawn, the stage
-says why.
+14:02"; with the small avatar "Until 14:02"); how many items are open ("2
+open items", "1 urgent item"), or "Nothing needs you."; the next thing
+coming. When the chosen avatar can't be loaded or drawn, the stage says
+why.
 
 **The chat** is main or a topic, the same conversations as Telegram.
 What you type there is your turn, as if typed in Telegram; Telegram gets a
@@ -108,10 +116,13 @@ another one keeps it, and a message refused
 meanwhile goes back to its own conversation ("Not sent to NAME: …", and
 "Not sent" in its row), never into another's field. If that conversation
 is gone, the text stands under the chat, to copy. What is typed and not
-sent, in an item's field too, goes with the tab: the page puts it in the
-tab's own storage (`sessionStorage`) only as it is left, and the next desk
+sent, in an item's field too, goes with the tab, as do your own words in
+Settings while they are not saved: the page puts it in the tab's own
+storage (`sessionStorage`) only as it is left, and the next desk
 in that tab takes it back and removes it there. An item's words go back
-only into the same item.
+only into the same item: the same number and the same time it was made.
+"Needs you" above an app (docs/apps.md) keeps its items' words in the same
+place, so what was typed in one stands in the other.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
 blocks, `- ` lists, a heading as bold, and links, by the rules of
 `src/markdown.zig`. Only http and https addresses are links, they open
@@ -124,9 +135,10 @@ Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it. An item
 that is answered elsewhere or runs out while its field holds your words, or
 while the focus is in it, stays until you dismiss it; with only the pointer
-(a mouse's or a pen's) on its answers, until that has left it. What comes
-after it is held for half a second, as every new item is. One without a
-title is titled by its kind. No item can be answered while harness isn't
+(a mouse's or a pen's) on its answers, until that has left it; and between
+two items you are on in one of these ways, until you are on neither. What
+comes after it is held for half a second, as every new item is. One without
+a title is titled by its kind. No item can be answered while harness isn't
 answering. Words typed while one approval waits in that conversation answer
 it as a message in Telegram would (it is denied, the agent goes on with
 your words; see Inbox). The desk keeps each conversation's last 50 messages in memory, filled
@@ -179,7 +191,8 @@ has a dot for news since you last opened one on the desk
   drops the edit and saves nothing. Your own words are several lines, so
   they have **Save words**, and Settings stays open over words that are
   not saved until you save or discard them; closed while they are being
-  saved, it closes once harness has taken them. A change harness refused
+  saved, it closes once harness has taken them. After a reload of the
+  page they stand there again, not saved. A change harness refused
   is said at its setting, or under the chat when Settings is closed. A
   personality's portrait is a change of its own: refused, that is said
   under Portrait, and the personality stays chosen.
@@ -217,7 +230,8 @@ provider itself (`omnigate:claude-haiku`) stays. Where harness knows no
 usual model the one before stays, and the line under it says whose it is
 ("This model was set for Anthropic.") until it is changed; the page
 remembers that only while it is open. A change that waits for a run to end
-says so there: "Saved. It applies when the work under way ends."
+says so under the field you changed: "Saved. It applies when the work
+under way ends."
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".

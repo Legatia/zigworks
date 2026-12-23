@@ -4,6 +4,22 @@ What each release of Gweyn Harness changed, newest first. The packages
 are on the [releases page](https://github.com/Legatia/zigworks/releases)
 under `harness-vVERSION`.
 
+## 0.5.2 (not released yet)
+
+### The desk
+
+- In the chat, an answer that allows something takes no press while part of
+  the item's text is out of view under its title: "Show all" brings it into
+  view. "Deny" can always be pressed.
+- The bar says "Urgent" while an urgent alert is open, and the Inbox says
+  what the desk says about it. Words typed under Needs you in the bar come
+  through a reload, as on the desk.
+- Open apps follow a change of `[desk] theme`. In the Log and in Files the
+  second press of a double click opens nothing, and a list that has just
+  been drawn takes no press for half a second.
+- "Off" chosen right after a provider under Read replies aloud turns it
+  off again, and until it has, the page names where replies are sent.
+
 ## 0.5.1 (December 2026)
 
 ### Deep research (phase 1)

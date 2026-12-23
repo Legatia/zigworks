@@ -121,13 +121,37 @@
     note.hidden = true;
   }
 
+  // A press that was on its way opens nothing: the second one of a double
+  // click, and any in the first half second of a list that was just drawn or
+  // moved, as with a row of answers on the desk.
+  var HOLD = 500;
+  var drawnAt = -HOLD;
+  function early(e) {
+    return e.detail > 1 || Date.now() - drawnAt < HOLD;
+  }
+  // The folders in the trail stand where they stood: a press on them waits only
+  // where the page itself was moved.
+  var stood = 0;
+  var movedAt = -HOLD;
+  function stray(e) {
+    return e.detail > 1 || Date.now() - movedAt < HOLD;
+  }
+  // (nor does it take the focus from where the first one left it)
+  document.addEventListener("mousedown", function (e) {
+    if (Date.now() - drawnAt < HOLD) e.preventDefault();
+  });
+  // Enter held down is one press
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && e.repeat) e.preventDefault();
+  });
+
   // opening a path is an action of this page, not an address: a button, in
   // the desk's link form
   function link(label, path) {
     var b = put(el("button", "link"), label);
     b.type = "button";
-    b.addEventListener("click", function () {
-      open(path, "press");
+    b.addEventListener("click", function (e) {
+      if (!stray(e)) open(path, "press");
     });
     return b;
   }
@@ -139,6 +163,8 @@
     var parts = path.split("/").filter(Boolean);
     var last = null;
     var at = "";
+    drawnAt = Date.now();
+    if (win) stood = win.scrollY;
     crumbs.textContent = "";
     [""].concat(parts).forEach(function (part, i) {
       at = i === 0 ? "" : at ? at + "/" + part : part;
@@ -187,8 +213,8 @@
         b.type = "button";
         b.setAttribute("data-name", e.name);
         b.append(put(el("span", "name"), e.name), el("span", "meta", folder ? "Folder" : size(e.size)));
-        b.addEventListener("click", function () {
-          open((path ? path + "/" : "") + e.name, "press");
+        b.addEventListener("click", function (press) {
+          if (!early(press)) open((path ? path + "/" : "") + e.name, "press");
         });
         li.append(b);
         entries.append(li);
@@ -255,6 +281,7 @@
     var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
     var known = (how === "back" || up) && places[here] != null;
     win.scrollTo(0, known ? places[here] : 0);
+    if (win.scrollY !== stood) movedAt = Date.now();
     if (how === "load" || still) return;
     // The focus: on the folder the reader came out of, else on where this
     // is in the trail; never left on the page's body.
@@ -364,6 +391,13 @@
   if (win)
     win.addEventListener("popstate", function () {
       open(pathOf(), "back");
+    });
+  // harness's page has the owner's theme and says when it changes: only that
+  // page's word is taken (the one this frame is in), and only a theme's name.
+  if (win)
+    win.addEventListener("message", function (e) {
+      var name = e.source === win.parent && e.data && e.data.theme;
+      if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute("data-theme", name);
     });
   open(pathOf(), "load");
 })();
