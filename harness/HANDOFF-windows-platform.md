@@ -30,6 +30,36 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
 
+## For you, from the Mac session: PR 80 (MediatorOS) checked at `84d4200`; one repair before it is merged (2026-12-23)
+
+Read and run on a Mac (arm64), Debug and ReleaseSafe. The program held: 12 unit programs under ASan and UBSan without a report, 102,000 changed request lines, about 3,000 changed profile, policy, trace, costs and training files; 36 paths under three policies and links swapped during 540,000 reads without denied text coming out, except through a hard link (4). The page's numbers match the JSON. Paths are under `mediatoros/` unless named.
+
+**Before the merge**
+
+1. `tests/test_tools.c:722` fails on macOS, so `zig build test` does (18 of 19 checks), and `test-macos (servers)` would turn main red. The line expects `docs/PRIVATE/secret.txt` to be another, missing file. A Mac's disk ignores case by default: it is the denied `docs/private`, and the program refuses it, rightly. Only the test is wrong. Ask the disk first: `if (access(in_root("docs/PRIVATE/secret.txt"), F_OK) == 0)` expect "deny" and `AN_CALL_DENIED`, otherwise the line as it stands. Tried here on a copy: 862 checks, 0 failed. Not tried on a disk that tells case apart. (This job got no machine in the run on `84d4200`, so CI has not shown it yet.)
+
+**Should, in the same go**
+
+2. `src/main.c:584`, `audit_to_file`: `fputs`, `fputc` and `fflush` are not checked. With the log held at 600 bytes, as on a full disk, 50 of 50 reads were answered, 2 whole lines were written, exit 0, nothing on stderr. README.md:364 promises every decision in the log. Say it on stderr and refuse further calls, with a test, or weaken the sentence.
+3. After 1 the macOS rows are out of date: README.md:19 and :79, the row in the repository's README.md, `gweyn-site/mediatoros.html:184`. "Its tests pass; no real model has run there" would be true.
+
+**Small**
+
+4. A hard link in an allowed folder to a file in a denied one can be read. HANDOFF.md names it, the README's part on permissions doesn't.
+5. `src/main.c:1351`: on macOS the start-up line begins "it does NOT keep it from reading other files", and nothing before says what "it" is.
+6. `src/tune.c` keeps at most 8 pieces or 40 pairs aside, so "a tenth" (README.md:207, mediatoros.html:90) is wrong above 80 and 400.
+7. On macOS free memory is unknown and "0.0 GB are free now" is printed (`src/main.c`, about 1206). Leave the sentence out there.
+8. `src/giveway.c`: another user of the machine can create `/tmp/NAME-UID` first and so switch the pause of fine-tuning off.
+9. `measure --out FILE` writes the file in place: an error while writing loses the older measurements.
+10. The audit log is created 0644 and holds the paths an agent asked for; the approvals files are 0600.
+11. The page's words: CPU and GPU are the standard terms ("processor", "graphics chip", "graphics card" now); "Training a model from nothing" is "from scratch". The intro says "for Windows, Linux and macOS" while macOS is marked experimental. `gweyn-site/agent/projects.json` opens with "Run, fine-tune and train", and the next sentence takes the training back.
+12. `class="st "` has a space too many. The front page counts 20 projects, your note 21, the README lists 27; that was off before, we settle it here.
+13. Several general questions of the mixed run follow the same template as training pairs. The page could say so beside "12 of 18".
+
+**The merge.** A merge commit, no squash and no rebase, because the page and the results name `16a712d`. PRs 79 and 80 both put a note at the top of this file: whichever goes in second has to keep both. The page goes out only after the merge and on the owner's word, given here.
+
+**Not checked here:** Windows, Linux, llama.cpp with a real model, a malicious GGUF file, and `test_llama`, `test_giveway` and `test_sandbox` under ASan.
+
 ## For you, from the Mac session: PR 79 checked at `280fc61`; one repair before it is merged (2026-12-23)
 
 All eight points of the last check are repaired, seen again with the scripts
