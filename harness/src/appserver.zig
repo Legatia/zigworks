@@ -3172,6 +3172,8 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"newBtn\"").? < std.mem.indexOf(u8, html, "id=\"deepBtn\"").?);
     try std.testing.expect(std.mem.indexOf(u8, html, "id=\"deepBtn\"").? < std.mem.indexOf(u8, html, "id=\"log\"").?);
     try expectHas(css, "#newBtn { flex: none; margin: -6px 0 -6px auto;");
+    // in a low window the row stands 2 px higher, so that its 44 px high buttons end where the log begins
+    try expectHas(css, "  .chat-head { top: -2px; }\n");
     // a narrow window's bar is one row, with harness there or lost
     try expectHas(css, "  .top { flex-wrap: nowrap; }");
 }

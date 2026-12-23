@@ -938,6 +938,8 @@ label.block { display: block; margin: 2px 0 6px; }
   .chat, :root[data-avatar="small"] .chat { padding-top: 8px; padding-bottom: 6px; gap: 4px; }
   .compose { margin-top: 0; }
   .log-lines { max-height: calc(100% - 92px); }
+  /* (its buttons are 44 px high: 6 px over the row, and the log begins 4 px under it) */
+  .chat-head { top: -2px; }
 }
 /* (lower still, the message field comes first: it stays inside the window) */
 @media (max-height: 430px) {
