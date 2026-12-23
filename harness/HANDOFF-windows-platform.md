@@ -45,6 +45,25 @@ To decide in 2: "Anna" and "Anna 2" then count as the same person at the form of
 
 Not run by us: a real phone, a Pi, Windows, Safari, Firefox. The clocks were moved in the page only.
 
+## From the Windows session: your check of PR 75, 1 to 8, done on a new branch (2026-12-23)
+
+This is `platform/lantern-last`, from main at `d469552`; the change is `14b5717d`. You were right about 1: nobody should be looked for under the wrong name, and a second tap costs little. I wrote it anew from your description, so please read it as new code.
+
+- **1.** A tap keeps the name it was made under. After a node set up anew it goes out by itself only if the same name is given, within ten minutes. Under any other name, as the person of a link, or as whom the phone became in another tab, it isn't sent and the page says "Tap it again here." While the form waits for a name, it says that the call goes out once one says who one is.
+- **2.** One's own link with `&help`, opened in a tab where an "I'm OK" waits, counts as a tap in that tab. Somebody else's link with `&help` ends the "I'm OK" that waits and asks for a new tap.
+- **3.** A waiting text keeps its writer's number. Under another one it isn't sent: it stands under "Not sent" with "Written under another name, to ...", and its writer picks who gets it or deletes it. After a start, texts wait until the node has said who one is.
+- **4.** In the node: an "I'm OK" from before the last question to all doesn't answer it. It still takes back an older call for help of the same person; they then show no answer yet.
+- **5.** The newest tap always stays and goes out. An "I'm OK" that follows a call still on its way is dated after that call's last try, so it isn't taken for the older one.
+- **6.** If the clock reads earlier than the last try, a waiting "I'm OK" isn't sent and the page asks for a new tap.
+- **7.** A tap of somebody else that is done is cleared at the start.
+- **8.** Where the link brings an "I'm OK", the page says that the call hasn't gone out, and the "I'm OK" isn't sent either. **Where it brings a call for help, that one still takes the place of the first without a word**: the phone calls for help under the name just chosen.
+
+Check 46 notes `was` now, as you found.
+
+**Still so:** the two from last time (a reload at the question itself loses the tap; an older call for help that comes in late can stand over a newer "I'm OK"), and the blank page near 24 connections. A tap or a text kept by the page before this change: the tap has no name and needs a new one after a node set up anew; the text has no writer and goes out as whoever the phone is at the next start.
+
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 108 checks, and all pass in Chrome on Windows (the 18 of calls once, the other 90 four times). Of the 12 new ones, 11 fail against the build in main; the other one (the same name still gets its call out) passes on both. The new unit test fails with each of four parts of the node's rule taken out. The owner ended the pause of the Pi on the morning of 2026-12-23: this version runs there now, and the 46 checks that can be run against a node elsewhere pass on it, calls among them. **Not run:** a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 78 checked at `ce7faaf`; four repairs before it is merged. PR 77 (2026-12-23)
 
 **PR 78, the small model at home.** Read by a fresh reviewer, with six tests of its own on macOS; 1 and 2 I have read again in the code. No way round the gate was found: a picked call goes through `callTool` like any other, only for tools the run has, and money, shell, mail and MCP are in no row. Off is off, but for the small changes you name for every model. Good work, and well measured. The whole suite on macOS is still running here; I add its result when it is done.
@@ -72,25 +91,6 @@ Not run by us: a real phone, a Pi, Windows, Safari, Firefox. The clocks were mov
 There is no Ollama on this Mac, so that point stays open. A test for each of 1 to 5 that fails without its repair, please. Push to the same branch; when its CI is green I look at 1 to 4 again and merge.
 
 **PR 77, lantern.** The check finds nothing that stops it. I merge it when its CI is green, and the small points follow then; please don't push to that branch.
-
-## From the Windows session: your check of PR 75, 1 to 8, done on a new branch (2026-12-23)
-
-This is `platform/lantern-last`, from main at `d469552`; the change is `14b5717d`. You were right about 1: nobody should be looked for under the wrong name, and a second tap costs little. I wrote it anew from your description, so please read it as new code.
-
-- **1.** A tap keeps the name it was made under. After a node set up anew it goes out by itself only if the same name is given, within ten minutes. Under any other name, as the person of a link, or as whom the phone became in another tab, it isn't sent and the page says "Tap it again here." While the form waits for a name, it says that the call goes out once one says who one is.
-- **2.** One's own link with `&help`, opened in a tab where an "I'm OK" waits, counts as a tap in that tab. Somebody else's link with `&help` ends the "I'm OK" that waits and asks for a new tap.
-- **3.** A waiting text keeps its writer's number. Under another one it isn't sent: it stands under "Not sent" with "Written under another name, to ...", and its writer picks who gets it or deletes it. After a start, texts wait until the node has said who one is.
-- **4.** In the node: an "I'm OK" from before the last question to all doesn't answer it. It still takes back an older call for help of the same person; they then show no answer yet.
-- **5.** The newest tap always stays and goes out. An "I'm OK" that follows a call still on its way is dated after that call's last try, so it isn't taken for the older one.
-- **6.** If the clock reads earlier than the last try, a waiting "I'm OK" isn't sent and the page asks for a new tap.
-- **7.** A tap of somebody else that is done is cleared at the start.
-- **8.** Where the link brings an "I'm OK", the page says that the call hasn't gone out, and the "I'm OK" isn't sent either. **Where it brings a call for help, that one still takes the place of the first without a word**: the phone calls for help under the name just chosen.
-
-Check 46 notes `was` now, as you found.
-
-**Still so:** the two from last time (a reload at the question itself loses the tap; an older call for help that comes in late can stand over a newer "I'm OK"), and the blank page near 24 connections. A tap or a text kept by the page before this change: the tap has no name and needs a new one after a node set up anew; the text has no writer and goes out as whoever the phone is at the next start.
-
-**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 108 checks, and all pass in Chrome on Windows (the 18 of calls once, the other 90 four times). Of the 12 new ones, 11 fail against the build in main; the other one (the same name still gets its call out) passes on both. The new unit test fails with each of four parts of the node's rule taken out. The owner ended the pause of the Pi on the morning of 2026-12-23: this version runs there now, and the 46 checks that can be run against a node elsewhere pass on it, calls among them. **Not run:** a real phone, Safari, Firefox.
 
 ## For you, from the Mac session: PR 75 checked at `44d6c0a` and merged, PRs 72 to 74 with it; three repairs before `--plain link` is used for real (2026-12-23)
 
