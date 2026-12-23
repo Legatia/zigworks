@@ -2803,7 +2803,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
-    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) settle();");
+    try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");
     try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
@@ -2975,6 +2975,11 @@ test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
     try expectHas(js, "  if (from.some((b) => b.off)) return;");
     // a key held down presses once, links too
     try expectHas(js, "  if (!(e.repeat || e.metaKey) || !pressOf(e) || !e.target.closest?.(\"button\")) return;\n  e.preventDefault();\n  e.stopPropagation();\n}, true);");
+    // what stands round the item (how many more, the conversation's title, a
+    // refusal) is written in place: a press under way on its answers stays
+    try expectHas(js, "  if (same && ended() === !!closed) return around(it, rest, where, outcome);\n  let had");
+    // and one the answers were moved under says why it gave nothing
+    try expectHas(js, "if (k !== \"Enter\" && b.at < movedAt && b.on.isConnected && !(answering || hold || S.out || S.lost)) tell(MOVED);");
 }
 
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {
@@ -2985,7 +2990,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // code: marked in the title, the text, the draft, the answers and the
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-    try expectHas(float, "put(el(\"div\", \"title\"), name || kind);");
+    try expectHas(float, "put(el(\"div\", \"title\"), name || kindOf(it));");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
     try expectHas(float, "const b = put(el(\"button\", (i === 0 ? \"first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label);");
     try expectHas(float, "put(line, text);");
