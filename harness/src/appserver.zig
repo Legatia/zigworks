@@ -3739,6 +3739,8 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try expectHas(css, "#chgList li.undone button { position: absolute; visibility: hidden; }");
     try t.expect(std.mem.indexOf(u8, css, "#chgList li.undone .chg-meta") == null);
     try expectHas(js, "el(\"span\", \"came part\", ok ? \"Undone \" + when(at) : \"Not undone\")");
+    // (refused with Settings closed it is said under the chat: until that same Undo is taken)
+    try expectHas(js, "if (ok && deskSaid && deskSaid.at === \"chgSaid\" + n) sayOnDesk(deskSaid.at, \"\");");
     try expectHas(js, "const undone = el(\"span\", \"part\", \"Undone \");");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown

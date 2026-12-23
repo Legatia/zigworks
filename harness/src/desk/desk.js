@@ -4869,6 +4869,8 @@ function undoSaid(n, said, ok) {
   const known = !!c && !!c.undone_at;
   if (ok && c && !known) c.undone_at = at;
   if (!ok && !$("settings").open) sayOnDesk("chgSaid" + n, said, "Not undone: ");
+  // (taken after all: what the desk says of it no longer holds)
+  if (ok && deskSaid && deskSaid.at === "chgSaid" + n) sayOnDesk(deskSaid.at, "");
   const li = $("chgList").querySelector('li[data-n="' + n + '"]');
   // its change is not in the list any more: said above it
   if (!li) return note("chgFail", said, !ok);
