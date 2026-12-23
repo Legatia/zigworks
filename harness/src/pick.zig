@@ -227,14 +227,20 @@ pub const Picked = union(enum) {
 /// What the two answers' shares come to for `text`; `share`: the
 /// likeliest row's.
 pub fn decide(list: []const *const Row, shares: []f64, text: []const u8, share: *f64) Picked {
+    const address = std.mem.indexOf(u8, text, "://") != null;
     // with an address in the message, reading it is meant, not a search
-    if (std.mem.indexOf(u8, text, "://") != null) for (list) |row| if (std.mem.eql(u8, row.id, "fetch")) {
+    if (address) for (list, shares) |row, *read| if (std.mem.eql(u8, row.id, "fetch")) {
         for (list, shares) |x, *s| if (std.mem.eql(u8, x.id, "search")) {
+            read.* += s.*;
             s.* = 0;
         };
     };
     // with a file's name in it, that is meant, not the shopping list
-    if (std.mem.indexOf(u8, text, "://") == null and namesFile(text)) for (list, shares) |x, *s| if (std.mem.startsWith(u8, x.id, "list_")) {
+    var dropped: f64 = 0;
+    var likely: struct { f64, usize } = .{ 0, 0 };
+    if (!address and namesFile(text)) for (list, shares, 0..) |x, *s, i| if (std.mem.startsWith(u8, x.id, "list_")) {
+        dropped += s.*;
+        if (s.* > likely[0]) likely = .{ s.*, i };
         s.* = 0;
     };
     var sum: f64 = 0;
@@ -250,6 +256,22 @@ pub fn decide(list: []const *const Row, shares: []f64, text: []const u8, share: 
     }
     share.* = if (sum > 0) shares[best] / sum else 0;
     const one = list[best];
+    // what is left counts for a file, unless it is next to nothing; a trace
+    // of anything else becomes no sure action by that
+    if (dropped > 0) {
+        const all = sum + dropped;
+        if (sum < 0.1 * all or (!isFile(one) and shares[best] < sure * all)) {
+            if (likely[0] <= shares[best]) return .other;
+            // the list was the likeliest: with every tool a small model
+            // only says that it is done, so the owner is asked
+            share.* = likely[0] / all;
+            var file: ?usize = null;
+            for (list, 0..) |x, i| if (isFile(x) and (file == null or shares[i] > shares[file.?])) {
+                file = i;
+            };
+            return .{ .unsure = .{ list[likely[1]], if (file) |i| list[i] else null } };
+        }
+    }
     if (share.* >= sure) {
         if (std.mem.eql(u8, one.id, other)) return .other;
         return if (one.tool.len == 0) .say else .{ .call = one };
@@ -258,6 +280,10 @@ pub fn decide(list: []const *const Row, shares: []f64, text: []const u8, share: 
     if (std.mem.eql(u8, one.id, other) or std.mem.eql(u8, two.id, other)) return .other;
     if (one.tool.len == 0) return .{ .unsure = .{ two, null } };
     return .{ .unsure = .{ one, if (two.tool.len == 0) null else two } };
+}
+
+fn isFile(row: *const Row) bool {
+    return std.mem.eql(u8, row.id, "write_file") or std.mem.eql(u8, row.id, "read_file");
 }
 
 /// Whether a word of `text` is a text file's name ("todo.md").
@@ -334,16 +360,38 @@ fn withoutCommands(a: Allocator, text: []const u8) ![]const u8 {
     return if (kept.len > 0) kept else text;
 }
 
-/// Whether a call of `tool` can be what `row` was picked for, made with
-/// every tool at hand: its own tool, any that does something, and for an
-/// action that only looks something up any at all.
-pub fn mayBe(row: *const Row, tool: []const u8) bool {
-    return std.mem.eql(u8, tool, row.tool) or !looks(tool) or looks(row.tool) or std.mem.endsWith(u8, row.id, "_show");
+/// Whether a call of `tool` is `row`'s own: its tool, with its action.
+pub fn isIts(a: Allocator, row: *const Row, tool: []const u8, input_json: []const u8) bool {
+    return std.mem.eql(u8, tool, row.tool) and (row.action.len == 0 or std.mem.eql(u8, row.action, actionOf(a, input_json)));
 }
 
-fn looks(tool: []const u8) bool {
+/// Whether it can be what `row` was picked for, made with every tool at
+/// hand: its own call, any that does something, and for an action that
+/// only looks something up any at all. `reads`: an MCP tool that only does.
+pub fn mayBe(a: Allocator, row: *const Row, tool: []const u8, input_json: []const u8, reads: bool) bool {
+    return isIts(a, row, tool, input_json) or !(reads or looks(tool, actionOf(a, input_json))) or looks(row.tool, row.action);
+}
+
+fn actionOf(a: Allocator, input_json: []const u8) []const u8 {
+    return word(jv.parse(a, input_json) orelse return "", "action");
+}
+
+/// Whether harness's own `tool` changes nothing with `act`.
+fn looks(tool: []const u8, act: []const u8) bool {
     for ([_][]const u8{ "read_file", "fetch", "browse", "search", "recall", "history", "find_tools", "skill" }) |x|
         if (std.mem.eql(u8, tool, x)) return true;
+    const those: []const []const u8 = for ([_]struct { []const u8, []const []const u8 }{
+        .{ "household", &.{ "list_show", "upkeep_show", "meds_show", "parcels_show", "away_show" } },
+        .{ "people", &.{ "find", "show" } },
+        .{ "reminder", &.{"list"} },
+        .{ "trigger", &.{ "list", "test" } },
+        .{ "workflow", &.{ "list", "show", "check" } },
+        .{ "goal", &.{ "list", "show" } },
+        .{ "web", &.{ "open", "read" } },
+    }) |x| {
+        if (std.mem.eql(u8, tool, x[0])) break x[1];
+    } else return false;
+    for (those) |x| if (std.mem.eql(u8, act, x)) return true;
     return false;
 }
 
@@ -645,27 +693,33 @@ pub const Native = union(enum) {
     call: struct { blocks: []model.Block, written: []model.Block },
     /// To be filled in once more: the call as the model wrote it.
     again: []model.Block,
+    /// A file's text in the owner's own words: `textMessage` asks if it is
+    /// all of it, and `own` has the answer the next time.
+    theirs: []const u8,
 };
+
+/// No request for a text is longer (in bytes).
+const max_own = 200;
 
 /// What a file's call is told that has the request for its text.
 pub const not_the_text = "Not written: that is the request itself. In content goes only the text that belongs in the file, all of it.";
 
-pub fn native(a: Allocator, row: *const Row, blocks: []const model.Block, said: []const u8, local: i64, before: ?Before, second: bool) !Native {
+pub fn native(a: Allocator, row: *const Row, blocks: []const model.Block, said: []const u8, local: i64, before: ?Before, second: bool, own: ?bool) !Native {
     const u = for (blocks) |b| {
         if (b == .tool_use and std.mem.eql(u8, b.tool_use.name, row.tool)) break b.tool_use;
     } else return .none;
     var v = jv.parse(a, u.input_json) orelse return .none;
     if (v != .object) return .none;
-    // the request itself, copied for want of the text: up to the file's name
-    // ("Write a poem about rain") or with it
-    if (std.mem.eql(u8, row.id, "write_file")) {
-        const text = word(v, "content");
-        if (try hasWords(a, said, text) and (startsWith(try lowered(a, said), try lowered(a, text)) or try hasWords(a, text, std.fs.path.basename(word(v, "path"))))) {
-            if (second) return .{ .ask = "the file isn't written yet. Ask: what exactly should be in it?" };
-            const written = try a.alloc(model.Block, 1);
-            written[0] = .{ .tool_use = u };
-            return .{ .again = written };
-        }
+    const text_ = word(v, "content");
+    if (std.mem.eql(u8, row.id, "write_file") and !switch (try whose(a, said, text_, std.fs.path.basename(word(v, "path")))) {
+        .not_theirs => true,
+        .request => false,
+        .theirs => own orelse (text_.len > max_own or return .{ .theirs = text_ }),
+    }) {
+        if (second) return .{ .ask = "the file isn't written yet. Ask: what exactly should be in it?" };
+        const written = try a.alloc(model.Block, 1);
+        written[0] = .{ .tool_use = u };
+        return .{ .again = written };
     }
     if (before) |b| if (b.cut) {
         if (std.mem.eql(u8, row.id, "write_file")) {
@@ -710,23 +764,58 @@ fn toTheEnd(a: Allocator, b: Before, said: []const u8, text: []const u8) !?[]con
     return try std.fmt.allocPrint(a, "{s}{s}", .{ text[0..n], b.whole[e..] });
 }
 
-/// Whether `part` stands in `text` as whole words, in small letters or not.
-fn hasWords(a: Allocator, text: []const u8, part: []const u8) !bool {
-    const x = try lowered(a, text);
-    const y = try lowered(a, part);
-    var i: usize = 0;
-    while (letters(x, y, i)) |at_| : (i = at_[0] + 1) {
-        if (at_[0] > 0 and isLetter(x[at_[0] - 1])) continue;
-        if (at_[1] == x.len or !isLetter(x[at_[1]])) return true;
-    }
-    return false;
+/// Whose words a file's text are.
+const Whose = enum { not_theirs, theirs, request };
+
+/// With the file's `name` in them, which stands nowhere else in the
+/// message, the owner's words are the request, copied for want of a text
+/// ("Write a poem about rain to rain.md"). Any others may be the text, or a
+/// request as well: `textMessage`.
+fn whose(a: Allocator, said: []const u8, text: []const u8, name: []const u8) !Whose {
+    const all = try lowered(a, said);
+    const x = (try wordsAt(a, all, text)) orelse return .not_theirs;
+    if (try hasWords(a, text, name) and !try hasWords(a, all[0..x[0]], name) and !try hasWords(a, all[x[1]..], name)) return .request;
+    return .theirs;
 }
 
-/// Whether `text` begins with `part`, by their letters and digits.
-fn startsWith(text: []const u8, part: []const u8) bool {
-    const at_ = letters(text, part, 0) orelse return false;
-    for (text[0..at_[0]]) |c| if (isLetter(c)) return false;
-    return true;
+/// Asks, as the picking does, whether the owner's own words are all of a
+/// file's text: they are in "The bins go out on Monday. Save that to
+/// bins.md", not in "Write a poem about rain. Put it in rain.md". The first
+/// share is for yes. No mark and no word tells the two apart in every
+/// language, and a small model knows it.
+pub const text_system = "A person asks an assistant to save something in a file. You answer with one letter.";
+pub fn textMessage(a: Allocator, said: []const u8, text: []const u8, turned: bool) ![]const u8 {
+    const these = try std.fmt.allocPrint(a, "only these words: \"{s}\"", .{text});
+    const more = "something longer that the assistant writes first";
+    return std.fmt.allocPrint(a, "The person says: \"{s}\"\n\nWhat should be in the file?\nA. {s}\nB. {s}", .{ util.cut(said, 1000), if (turned) more else these, if (turned) these else more });
+}
+
+/// What came of a file's call, `outcome`, with its text before it when
+/// that is short and the owner's own words: they see which it was.
+pub fn quoteOwn(a: Allocator, row: *const Row, said: []const u8, blocks: []const model.Block, outcome: []const u8) ![]const u8 {
+    if (!std.mem.eql(u8, row.id, "write_file")) return outcome;
+    const call = for (blocks) |b| {
+        if (b == .tool_use) break b.tool_use;
+    } else return outcome;
+    const text = word(jv.parse(a, call.input_json) orelse return outcome, "content");
+    if (text.len > max_own or !try hasWords(a, said, text)) return outcome;
+    return std.fmt.allocPrint(a, "\"{s}\" was written: {s}", .{ text, outcome });
+}
+
+/// Whether `part` stands in `text` as whole words, in small letters or not.
+fn hasWords(a: Allocator, text: []const u8, part: []const u8) !bool {
+    return try wordsAt(a, try lowered(a, text), part) != null;
+}
+
+/// Where, in `text` in small letters.
+fn wordsAt(a: Allocator, text: []const u8, part: []const u8) !?[2]usize {
+    const y = try lowered(a, part);
+    var i: usize = 0;
+    while (letters(text, y, i)) |at_| : (i = at_[0] + 1) {
+        if (at_[0] > 0 and isLetter(text[at_[0] - 1])) continue;
+        if (at_[1] == text.len or !isLetter(text[at_[1]])) return at_;
+    }
+    return null;
 }
 
 /// Where `part` stands in `text` from `since` on, by its letters and digits
@@ -1133,6 +1222,38 @@ test "an_action_is_sure_when_both_orders_of_the_list_say_so" {
         got = lett.run(files, try a.alloc(f64, files.len), &.{ add(files, "list_add", false, 0.8), add(files, "write_file", false, 0.2) }, &.{ add(files, "list_add", true, 0.8), add(files, "write_file", true, 0.2) }, c[0], &share);
         try t.expectEqualStrings(c[1], got.call.id);
     }
+    // what the file's name leaves of an answer: no trace of another action
+    // becomes sure by it, and half of one does no more than ask
+    const more = try testList(a, &.{ "household", "remember", "read_file", "write_file" });
+    for ([_]struct { []const u8, f64, []const u8, f64, std.meta.Tag(Picked) }{
+        .{ "list_remove", 0.98, "away_off", 0.015, .unsure },
+        .{ "list_add", 0.98, "remember", 0.015, .unsure },
+        .{ "list_add", 0.98, "read_file", 0.015, .unsure },
+        .{ "list_add", 0.98, "write_file", 0.015, .unsure },
+        .{ "list_add", 0.7, "remember", 0.3, .unsure },
+        .{ "list_add", 0.48, "remember", 0.52, .other },
+        .{ "list_add", 0.7, "write_file", 0.3, .call },
+        .{ "list_show", 0.7, "read_file", 0.3, .call },
+        .{ "list_add", 0.3, "remember", 0.7, .call },
+        .{ "list_add", 0.3, chat, 0.7, .say },
+    }) |c| {
+        const x: [2]model.Likely = .{ add(more, c[0], false, c[1]), add(more, c[2], false, c[3]) };
+        const y: [2]model.Likely = .{ add(more, c[0], true, c[1]), add(more, c[2], true, c[3]) };
+        got = lett.run(more, try a.alloc(f64, more.len), &x, &y, "Take milk off the list, I have it from zakupy.txt", &share);
+        try t.expectEqual(c[4], std.meta.activeTag(got));
+        if (got == .call) try t.expectEqualStrings(c[2], got.call.id);
+        // the owner is asked: the list, or the likelier of the file's rows
+        if (got == .unsure) {
+            try t.expectEqualStrings(c[0], got.unsure[0].id);
+            try t.expect(isFile(got.unsure[1].?));
+            if (isFile(rowOf(c[2]))) try t.expectEqualStrings(c[2], got.unsure[1].?.id);
+            try t.expectApproxEqAbs(c[1] / (c[1] + c[3]), share, 0.001);
+        }
+    }
+    // nor by an address: what a search had goes to reading the page
+    const web = try testList(a, &.{ "household", "search", "fetch" });
+    got = lett.run(web, try a.alloc(f64, web.len), &.{ add(web, "search", false, 0.98), add(web, "away_off", false, 0.02) }, &.{ add(web, "search", true, 0.98), add(web, "away_off", true, 0.02) }, "https://example.com/a", &share);
+    try t.expectEqualStrings("fetch", got.call.id);
     // no letter at all, and shares of nothing
     @memset(shares, 0);
     try t.expect(!count(shares, false, &.{.{ .text = "I", .logprob = -std.math.inf(f64) }}));
@@ -1141,10 +1262,11 @@ test "an_action_is_sure_when_both_orders_of_the_list_say_so" {
 
 /// `row`'s call from the fields `json`, as the tool gets it; "" for none.
 fn nativeOf(a: Allocator, row: *const Row, json: []const u8, local: i64) ![]const u8 {
-    return switch (try native(a, row, &.{ .{ .text = "Let me." }, .{ .tool_use = .{ .id = "c1", .name = row.tool, .input_json = json } } }, "", local, null, false)) {
+    return switch (try native(a, row, &.{ .{ .text = "Let me." }, .{ .tool_use = .{ .id = "c1", .name = row.tool, .input_json = json } } }, "", local, null, false, null)) {
         .none => "",
         .ask => |what| what,
         .again => "again",
+        .theirs => "theirs",
         .call => |c| c.blocks[0].tool_use.input_json,
     };
 }
@@ -1222,6 +1344,14 @@ test "an_answer_is_written_from_what_came_of_the_call" {
     }
     try t.expectEqualStrings("Owner: Tomorrow?\nOutcome: Nothing is set.\nWrite in English.", try toldOf(a, rowOf("schedule_show"), "Tomorrow?", "No reminders.", false, "English", 0));
     try t.expectEqualStrings("Owner: At nine\nOutcome: the reminder is set. At 09:00 on 2026-12-24 (thu), once: call the bank.\nWrite in English.", try toldOf(a, rowOf("remind"), "At nine", "added trigger reminder-20261223-121445; it applies now. At 09:00 on 2026-12-24 (thu), once, no model call, says: call the bank.", false, "English", 0));
+    // a file's text is told too when it is the owner's own words, and short
+    const note = rowOf("write_file");
+    const wrote = [_]model.Block{ .{ .text = "Let me." }, .{ .tool_use = .{ .id = "c", .name = "write_file", .input_json = "{\"path\":\"rain.md\",\"content\":\"Write a poem.\"}" } } };
+    try t.expectEqualStrings("\"Write a poem.\" was written: wrote 13 bytes to rain.md", try quoteOwn(a, note, "Write a poem. Put it in rain.md", &wrote, "wrote 13 bytes to rain.md"));
+    try t.expectEqualStrings("wrote 13 bytes to rain.md", try quoteOwn(a, note, "Put a poem in rain.md", &wrote, "wrote 13 bytes to rain.md"));
+    try t.expectEqualStrings("Kept.", try quoteOwn(a, rowOf("remember"), "Write a poem.", &wrote, "Kept."));
+    const much = try std.fmt.allocPrint(a, "{s} b", .{@as([200]u8, @splat('a'))});
+    try t.expectEqualStrings("Done.", try quoteOwn(a, note, much, &.{.{ .tool_use = .{ .id = "c", .name = "write_file", .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"a.md\",\"content\":\"{s}\"}}", .{much}) } }}, "Done."));
     // a page that says these words is no answer of the owner's
     try t.expectEqualStrings("Owner: Read it\nOutcome: denied by the owner\nWrite in English.", try told(a, "Read it", "denied by the owner", "English"));
     try t.expectEqualStrings("Owner: Read it\nOutcome: NOT done: \n> error: the page says: denied by the owner\nOwner: Read it\nWrite in English.", try toldOf(a, rowOf("fetch"), "Read it", "error: the page says: denied by the owner", true, "English", 0));
@@ -1362,7 +1492,7 @@ test "the_fields_become_the_calls_harness_takes" {
         .{ "On 5 March 2026 at 9.", "\"at\":\"09:00\",\"days\":[\"date\"],\"date\":\"2026-03-05\"", "that day has gone by already." },
     }) |c| {
         const fields = try std.fmt.allocPrint(a, "{{\"say\":\"x\",\"when\":\"once\",{s}}}", .{c[1]});
-        const got = try native(a, rowOf("remind"), &.{.{ .tool_use = .{ .id = "c", .name = "trigger", .input_json = fields } }}, c[0], now, null, false);
+        const got = try native(a, rowOf("remind"), &.{.{ .tool_use = .{ .id = "c", .name = "trigger", .input_json = fields } }}, c[0], now, null, false, null);
         try t.expect(std.mem.indexOf(u8, if (got == .ask) got.ask else got.call.blocks[0].tool_use.input_json, c[2]) != null);
     }
     // "I'll be home on Sunday" ends no away mode
@@ -1378,14 +1508,14 @@ test "the_fields_become_the_calls_harness_takes" {
     const before: Before = .{ .asked = "Remind me tomorrow at 8.", .answered = "A reminder is set for tomorrow at 8:00." };
     for ([_][]const u8{ "07:00", "08:00", "17:00" }, [_][]const u8{ "07:00", "07:00", "16:00" }) |at_time, want| {
         const fields = try std.fmt.allocPrint(a, "{{\"say\":\"x\",\"at\":\"{s}\",\"minutes_before\":60,\"when\":\"once\",\"days\":[\"thu\"]}}", .{at_time});
-        const got = try native(a, theirs, &.{.{ .tool_use = .{ .id = "c", .name = "reminder", .input_json = fields } }}, "", now, before, false);
+        const got = try native(a, theirs, &.{.{ .tool_use = .{ .id = "c", .name = "reminder", .input_json = fields } }}, "", now, before, false, null);
         try t.expect(std.mem.indexOf(u8, got.call.blocks[0].tool_use.input_json, want) != null);
         // and as the model wrote it, for a second try
         try t.expectEqualStrings(fields, got.call.written[0].tool_use.input_json);
     }
     // no call, or another tool's: none
-    try t.expect(try native(a, rowOf("list_add"), &.{.{ .text = "Done!" }}, "", now, null, false) == .none);
-    try t.expect(try native(a, rowOf("list_add"), &.{.{ .tool_use = .{ .id = "c", .name = "shell", .input_json = "{}" } }}, "", now, null, false) == .none);
+    try t.expect(try native(a, rowOf("list_add"), &.{.{ .text = "Done!" }}, "", now, null, false, null) == .none);
+    try t.expect(try native(a, rowOf("list_add"), &.{.{ .tool_use = .{ .id = "c", .name = "shell", .input_json = "{}" } }}, "", now, null, false, null) == .none);
 }
 
 test "a_call_that_needs_the_whole_answer_before_isnt_made_from_its_beginning" {
@@ -1410,24 +1540,50 @@ test "a_call_that_needs_the_whole_answer_before_isnt_made_from_its_beginning" {
     }) |c| {
         const row = rowOf(c[0]);
         const blocks = [_]model.Block{.{ .tool_use = .{ .id = "c", .name = row.tool, .input_json = c[2] } }};
-        try t.expectEqual(c[3], try native(a, row, &blocks, c[1], 0, cut, false) == .call);
-        try t.expect(try native(a, row, &blocks, c[1], 0, whole, false) == .call);
-        try t.expect(try native(a, row, &blocks, c[1], 0, null, false) == .call);
+        try t.expectEqual(c[3], try native(a, row, &blocks, c[1], 0, cut, false, true) == .call);
+        try t.expect(try native(a, row, &blocks, c[1], 0, whole, false, true) == .call);
+        try t.expect(try native(a, row, &blocks, c[1], 0, null, false, true) == .call);
     }
     // the request isn't the file's text, whatever was said before: once
     // more, then the owner is asked
     for ([_]struct { []const u8, bool }{
         .{ "Save the last step to pie.md", false },
         .{ "the last step to Pie.md.", false },
-        .{ "save the last step", false },
+        .{ "save the last step", true },
         .{ "the last step", true },
     }) |c| for ([_]?Before{ null, whole, cut }) |b| {
         const row = rowOf("write_file");
         const blocks = [_]model.Block{.{ .tool_use = .{ .id = "c", .name = row.tool, .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"food/pie.md\",\"content\":\"{s}\"}}", .{c[0]}) } }};
         const said = "Save the last step to pie.md";
-        try t.expect(try native(a, row, &blocks, said, 0, b, false) == if (c[1]) std.meta.Tag(Native).call else .again);
-        try t.expect(try native(a, row, &blocks, said, 0, b, true) == if (c[1]) std.meta.Tag(Native).call else .ask);
+        // other words of theirs: as the model says, when it is asked
+        try t.expect(try native(a, row, &blocks, said, 0, b, false, null) == if (c[1]) std.meta.Tag(Native).theirs else .again);
+        try t.expect(try native(a, row, &blocks, said, 0, b, false, true) == if (c[1]) std.meta.Tag(Native).call else .again);
+        try t.expect(try native(a, row, &blocks, said, 0, b, false, false) == .again);
+        try t.expect(try native(a, row, &blocks, said, 0, b, true, false) == .ask);
     };
+    // a text that holds the file's name is the request, unless the name
+    // stands beside it too; long ones aren't asked about
+    const Said = struct { []const u8, []const u8, std.meta.Tag(Native) };
+    const note: [201]u8 = @splat('n');
+    for ([_]Said{
+        .{ "Milk, eggs. Save that to pie.md", "Milk, eggs", .theirs },
+        .{ "\"Buy milk\" goes to pie.md", "buy milk.", .theirs },
+        .{ "Write a poem about rain. Put it in pie.md", "Write a poem about rain.", .theirs },
+        .{ "I want a poem about rain in pie.md", "A poem about rain", .theirs },
+        .{ "Write a poem about rain to pie.md. Thanks!", "Write a poem about rain to pie.md.", .again },
+        .{ "Write \"rename pie.md to tart.md\" to pie.md", "rename pie.md to tart.md", .theirs },
+        .{ "Into pie.md: rename pie.md to tart.md", "Rename pie.md to tart.md", .theirs },
+        .{ "Write rename pie.md to tart.md", "rename pie.md to tart.md", .again },
+        .{ "Write a poem about rain to pie.md", "Drops on the pane", .call },
+        .{ note ++ " Save that to pie.md", &note, .call },
+    }) |c| {
+        const row = rowOf("write_file");
+        const blocks = [_]model.Block{.{ .tool_use = .{ .id = "c", .name = row.tool, .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"pie.md\",\"content\":{f}}}", .{std.json.fmt(c[1], .{})}) } }};
+        try t.expectEqual(c[2], std.meta.activeTag(try native(a, row, &blocks, c[0], 0, null, false, null)));
+    }
+    // the answers change places the second time
+    try t.expect(std.mem.endsWith(u8, try textMessage(a, "Milk. Save that", "Milk.", false), "\nA. only these words: \"Milk.\"\nB. something longer that the assistant writes first"));
+    try t.expect(std.mem.endsWith(u8, try textMessage(a, "Milk. Save that", "Milk.", true), "\nB. only these words: \"Milk.\""));
     // a file: what the model copied of the beginning goes on to the end
     const recipe = "Here it is.\n**Bean soup**\n1. Boil the beans.\n" ++ @as([360]u8, @splat('x')) ++ "\n9. Serve hot, żur too.";
     const b = try Before.of(a, "A soup, please.", recipe);
@@ -1462,6 +1618,48 @@ test "a_call_that_needs_the_whole_answer_before_isnt_made_from_its_beginning" {
     try t.expectEqualStrings(near.whole, (try toTheEnd(a, near, "Save that", near.answered)).?);
     // an answer shown whole has no more to it
     try t.expectEqualStrings("a dinner", (try toTheEnd(a, try Before.of(a, "", "Eva asks you to a dinner."), "Save it", "a dinner")).?);
+}
+
+test "a_look_isnt_the_action_that_was_picked" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // the row, a call, whether it is its own, and whether it can be it
+    for ([_]struct { []const u8, []const u8, []const u8, bool, bool }{
+        .{ "list_add", "household", "list_add", true, true },
+        .{ "list_add", "household", "list_show", false, false },
+        .{ "list_add", "household", "list_clear", false, true },
+        .{ "write_file", "household", "list_show", false, false },
+        .{ "write_file", "write_file", "", true, true },
+        .{ "write_file", "read_file", "", false, false },
+        .{ "write_file", "shell", "", false, true },
+        .{ "remind", "trigger", "add", true, true },
+        .{ "remind", "trigger", "list", false, false },
+        .{ "remind", "trigger", "rm", false, true },
+        .{ "people_note", "people", "show", false, false },
+        .{ "people_note", "people", "find", false, false },
+        .{ "remember", "goal", "show", false, false },
+        .{ "remember", "goal", "note", false, true },
+        .{ "remember", "workflow", "check", false, false },
+        .{ "remember", "web", "read", false, false },
+        .{ "remember", "web", "click", false, true },
+        // an MCP tool's own words aren't known
+        .{ "remember", "home__light", "list", false, true },
+        // an action that looks something up: any call at all
+        .{ "list_show", "household", "meds_show", false, true },
+        .{ "people_show", "recall", "", false, true },
+        .{ "schedule_show", "household", "list_show", false, true },
+        .{ "search", "fetch", "", false, true },
+    }) |c| {
+        const input = try std.fmt.allocPrint(a, "{{\"action\":\"{s}\"}}", .{c[2]});
+        const row = rowOf(c[0]);
+        try t.expectEqual(c[3], isIts(a, row, c[1], input));
+        try t.expectEqual(c[4], mayBe(a, row, c[1], input, false));
+        // one that mcp.ini counts as a read is a look as well
+        try t.expectEqual(c[3] or (c[4] and looks(row.tool, row.action)), mayBe(a, row, c[1], input, true));
+    }
+    // a call that isn't JSON has no action
+    try t.expect(!isIts(a, rowOf("list_add"), "household", "list_add"));
 }
 
 test "every_row_calls_a_tool_harness_has_with_fields_it_reads" {
