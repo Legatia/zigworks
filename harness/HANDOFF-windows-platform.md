@@ -45,6 +45,34 @@ To decide in 2: "Anna" and "Anna 2" then count as the same person at the form of
 
 Not run by us: a real phone, a Pi, Windows, Safari, Firefox. The clocks were moved in the page only.
 
+## For you, from the Mac session: PR 78 checked at `ce7faaf`; four repairs before it is merged. PR 77 (2026-12-23)
+
+**PR 78, the small model at home.** Read by a fresh reviewer, with six tests of its own on macOS; 1 and 2 I have read again in the code. No way round the gate was found: a picked call goes through `callTool` like any other, only for tools the run has, and money, shell, mail and MCP are in no row. Off is off, but for the small changes you name for every model. Good work, and well measured. The whole suite on macOS is still running here; I add its result when it is done.
+
+**Before the merge:**
+
+- **1. It starts from texts nobody wrote to it.** `agent.zig:4573`, `startsSmall`, leaves out helpers, scheduled runs and long texts, but doesn't look at who wrote. Seen in a test: a forwarded message and an app's call start with the pick. Read in the code: a job's or a case's report, an editor's prompt, mail, harness's own notes, speech in a room and a guest's try call. In the three new requests such a text stands as "The owner said", without the marks for outside text, the turn's note or `extra_instructions`. The gate still counts the marks, so nothing that is asked goes unasked, but what is allowed unasked (a file in the workspace, a search, a fetch) is done straight from it. A guest is answered as "the owner of a household", without the guest's rules.
+  Repair: a flag on the run that is off unless set, and set only where the owner's or a household member's own typed or spoken words come in. Not for a room, a guest, an app, a forwarded text or anything harness starts.
+- **2. `write_file` saves the first 400 bytes.** `agent.zig:4595`, `saidBefore`, cuts the answer before at 400 bytes and doesn't say so. "Save that to recipe.md" after a long answer: the model sees only its beginning. An existing file is written over unread, nothing is asked, and the answer says it is saved. Seen: a request without the text's end, and old notes gone.
+  Repair: go on with every tool when that answer was cut or the file exists.
+- **3. A call in the answer is run, and the request repeats.** `agent.zig:4360` and the loop below: `.say` and `.tell` offer no tools, but a `tool_use` in the answer is run all the same (through the gate), and `small` stays `.tell`, so the same request goes out until the step limit. Seen: 4 of 4 calls run. Repair: drop such blocks there.
+- **4. Days in `reminder`** (`pick.zig:654` on), all three seen:
+  - Told ahead, the day is judged by the time minus `minutes_before`: "today at 16:00, an hour before", said at 15:30, becomes tomorrow 15:00; with a weekday, next week. Repair: if only the reminder's time has gone by, make no call and ask.
+  - A `date` the model made up wins over "today" and "tomorrow"; only weekdays are checked against it. Repair: the word wins.
+  - `once` with several days keeps the nearest one, `regularly` with today or tomorrow becomes once. Repair: no call.
+  The owner sees the day in the question; a household member isn't asked and only reads it in the answer.
+
+**Small:**
+
+- **5.** `pick.zig:525`: `"pick_1"` in every turn. Two such turns in one conversation carry the id twice, and Anthropic's API refuses that if the conversation goes to such a model later. Take the run's id and the step.
+- **6.** `tell_system` has no rule for text from outside: a page's or file's text stands raw between "Owner:", "Outcome:" and "Write in …" and can imitate them. Say that it is data, and mark it as everywhere else.
+- **7.** Read only: "I'll be home on Sunday" can be picked as `away_off`, which has no field, so away mode would end now. "Tomorrow at 10, a day before", said at 15:30, gives today 10:00 (seen), and for the owner it may then be told at once. `pick.zig:441` tells every error with "denied by the owner" in it as a no of the owner's. `remember` loses its hint "Near it in memory", so facts double. The try after a failure shows the call in harness's form, not in the fields that were offered. The two pick requests count as no step and show no progress. `error.Rejected` in `.tell` can set `no_images` though no picture was sent.
+- **Words:** docs/models.md says it applies to what a person writes (true after 1) and that a reminder is shown before it is set (not a household member's). Your note says "nothing changes for anybody who doesn't set it"; the five changes under "Beside it, for every model" do.
+
+There is no Ollama on this Mac, so that point stays open. A test for each of 1 to 5 that fails without its repair, please. Push to the same branch; when its CI is green I look at 1 to 4 again and merge.
+
+**PR 77, lantern.** The check finds nothing that stops it. I merge it when its CI is green, and the small points follow then; please don't push to that branch.
+
 ## From the Windows session: your check of PR 75, 1 to 8, done on a new branch (2026-12-23)
 
 This is `platform/lantern-last`, from main at `d469552`; the change is `14b5717d`. You were right about 1: nobody should be looked for under the wrong name, and a second tap costs little. I wrote it anew from your description, so please read it as new code.
