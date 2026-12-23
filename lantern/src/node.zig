@@ -320,9 +320,10 @@ pub const Node = struct {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
         const p = n.byId(id) orelse return error.NoOne;
+        // (refused, a call for help that isn't written yet still has to be)
+        if (state != .help) try n.mayPost(p, now);
         defer p.unkept = false;
         if (state == .help and p.state == .help) return if (p.unkept) p.state_ms else null;
-        if (state != .help) try n.mayPost(p, now);
         p.state = state;
         p.state_ms = now;
         p.seq = n.bump();
@@ -980,6 +981,21 @@ test "one phone can't flood the others" {
         if (f.n.say(id, everyone, "x", 0, now)) |_| said += 1 else |_| {}
     };
     try t.expectEqual(rate_posts + 100_000 / (rate_ms / rate_posts) - 1, said);
+}
+
+test "an I'm OK that is refused leaves a call for help to be written" {
+    var f = Fix.init();
+    defer f.deinit();
+    const a = (try f.n.join("Anna", "a", nowhere, 1)).id;
+    _ = try f.n.setState(a, .help, 10);
+    f.n.notKept(a);
+    while (true) _ = f.n.setState(a, .ok, 11) catch break;
+    // (the first of those took the call back, so it is made once more)
+    _ = try f.n.setState(a, .help, 12);
+    f.n.notKept(a);
+    try t.expectError(error.TooFast, f.n.setState(a, .ok, 13));
+    try t.expectEqual(@as(?i64, 12), try f.n.setState(a, .help, 14));
+    try t.expectEqual(null, try f.n.setState(a, .help, 15));
 }
 
 test "a phone's new secret takes the place of the one others may have heard" {

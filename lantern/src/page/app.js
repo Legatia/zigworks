@@ -4,9 +4,14 @@
 // between the two phones: the node only carries the first steps.
 
 const $ = (id) => document.getElementById(id);
+// (what the browser doesn't keep is known as long as the page is open)
+const unkept = new Map();
 const keep = {
-  get(k) { try { return localStorage.getItem("lantern." + k); } catch (_) { return null; } },
-  set(k, v) { try { if (v == null) localStorage.removeItem("lantern." + k); else localStorage.setItem("lantern." + k, v); } catch (_) {} },
+  get(k) { if (unkept.has(k)) return unkept.get(k); try { return localStorage.getItem("lantern." + k); } catch (_) { return null; } },
+  set(k, v) {
+    unkept.delete(k);
+    try { if (v == null) localStorage.removeItem("lantern." + k); else localStorage.setItem("lantern." + k, v); } catch (_) { unkept.set(k, v); }
+  },
 };
 let lang = keep.get("lang") || ((navigator.language || "").toLowerCase().startsWith("pl") ? "pl" : "en");
 const W = (k, ...a) => { const w = WORDS[lang][k]; return typeof w === "function" ? w(...a) : w; };
@@ -62,7 +67,8 @@ $("joinForm").addEventListener("submit", async (e) => {
     const j = await call("join", { name: $("name").value });
     S.token = j.token;
     keep.set("token", j.token);
-    keep.set("moved", null);
+    // (and a yes to being somebody else is over)
+    for (const k of ["moved", "changing", "was"]) keep.set(k, null);
     atNode(j.node);
     keep.set("name", $("name").value);
     begin();
@@ -136,8 +142,8 @@ function leave() {
 }
 
 // Asks until there is an answer: at the start, when nothing goes on without.
-async function answer(path, body, token) {
-  for (;;) {
+async function answer(path, body, token, still = () => true) {
+  while (still()) {
     try { const got = await call(path, body, 10000, token); S.lost = false; return { got, no: "" }; }
     catch (err) {
       if (!(err instanceof Refused)) setLost(true);
@@ -145,30 +151,51 @@ async function answer(path, body, token) {
       await pause(1500);
     }
   }
+  return { got: null, no: "over" };
 }
 
 // The secret that came along went over the plain page, where it can be
 // overheard: one that never does takes its place. Both are kept until that is
-// done: closed before the answer, the page finishes it at its next start, and
-// a second tab goes on with the same one. So is what was tapped and goes out
-// once one is that person. False: one isn't.
+// done, and so is what was tapped: closed before the answer, the page finishes
+// it at its next start, or another tab does. Who does it has the tap to send.
 const changing = () => { try { return JSON.parse(keep.get("changing")); } catch (_) { return null; } };
-async function change(old, tap) {
-  let c = changing();
-  if (!c || c.old !== old) {
-    c = { old, token: [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("") };
-  }
-  keep.set("changing", JSON.stringify(tap ? { ...c, tap, at: Date.now() } : c));
-  const { no } = await answer("renew", { token: c.token }, old);
-  // "kept": the node couldn't write it down, so the old one is still good;
-  // "plain": this isn't the secure page
-  S.heard = no === "kept";
-  if (!no || S.heard || no === "plain") { S.token = no ? old : c.token; keep.set("token", S.token); }
-  keep.set("changing", S.heard ? JSON.stringify({ old, token: c.token }) : null);
-  return !no || S.heard || no === "plain";
-}
-// one tab after the other: at the same time, each would make a secret of its own
+const drawSecret = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+// one tab after the other: at the same time, each would draw a secret of its own
 const alone = (f) => (navigator.locks ? navigator.locks.request("lantern.changing", f) : f());
+async function change(old, tap) {
+  const c = await alone(() => {
+    // (another tab did it while this one asked who one is)
+    if (keep.get("was") === old) return null;
+    const begun = changing(), next = begun && begun.old === old ? begun : { old, token: drawSecret() };
+    if (tap) Object.assign(next, { tap, at: Date.now() });
+    else if (next.tap && Math.abs(Date.now() - next.at) > 600000) {
+      // what was tapped long ago isn't sent by itself any more
+      tell("tap_again", next.tap);
+      next.tap = "";
+    }
+    keep.set("changing", JSON.stringify(next));
+    return next;
+  });
+  if (!c) return tap;
+  if (c.tap) tell("tap_waits", c.tap);
+  const mine = () => (changing() || {}).token === c.token;
+  const { no } = await answer("renew", { token: c.token }, old, mine);
+  let goes = "";
+  if (mine()) {
+    // "kept": the node couldn't write it down, so the old one is still good;
+    // "plain": this isn't the secure page
+    S.heard = no === "kept";
+    if (!no || S.heard || no === "plain") {
+      goes = changing().tap || "";
+      S.token = no ? old : c.token;
+      keep.set("token", S.token);
+      if (!no) keep.set("was", old);
+    }
+    keep.set("changing", S.heard ? JSON.stringify({ old, token: c.token }) : null);
+  }
+  if (c.tap && !goes && !tapped) tell("tap_again", c.tap);
+  return goes;
+}
 
 // ---- news ----
 
@@ -303,8 +330,15 @@ async function sendState() {
   if (tapped && $("only").hidden) tell("tap_waits");
   stating = false;
 }
-$("imOk").addEventListener("click", () => { tapped = "ok"; sendState(); });
-$("needHelp").addEventListener("click", () => { tapped = "help"; sendState(); });
+function tap(what) {
+  tapped = what;
+  // (an older one that waits for who one is doesn't go out after it)
+  const c = changing();
+  if (c && c.tap) keep.set("changing", JSON.stringify({ ...c, tap: "" }));
+  sendState();
+}
+$("imOk").addEventListener("click", () => tap("ok"));
+$("needHelp").addEventListener("click", () => tap("help"));
 $("askAll").addEventListener("click", async () => {
   $("askError").textContent = "";
   try { await call("ask", {}); } catch (err) {
@@ -377,6 +411,8 @@ function draw() {
   const me = S.people.get(S.me);
   $("imOk").setAttribute("aria-pressed", String(!!me && me.state === "ok"));
   $("needHelp").setAttribute("aria-pressed", String(!!me && me.state === "help"));
+  // (another tab may have sent what didn't go out from here)
+  if (me && !tapped && me.state === notice[1]) tell("");
   const open = S.asked.at && (!me || me.state === "none");
   $("asked").textContent = S.asked.at && S.asked.by === S.me ? W("asked_mine") : open ? W("asked", nameOf(S.asked.by)) : "";
 
@@ -697,7 +733,14 @@ for (const id of ["secureLink", "onlyLink"]) $(id).addEventListener("click", () 
 // (and a link may be opened in a tab that shows this page already)
 window.addEventListener("hashchange", () => {
   if (!location.hash.startsWith("#t=")) return;
-  if (C.id) history.replaceState(null, "", location.pathname); else location.reload();
+  if (!C.id && !tapped && !S.lost) {
+    keep.set("draft", $("say").value || null);
+    return location.reload();
+  }
+  // (a call, or a tap that waits, would be lost)
+  const [, with_it] = /&(help|ok)$/.exec(location.hash) || [];
+  history.replaceState(null, "", location.pathname);
+  if (with_it && !tapped) tell("tap_again", with_it);
 });
 
 function isMe(name) {
@@ -714,8 +757,10 @@ function isMe(name) {
 (async () => {
   const brought = /^#t=([0-9a-f]{32})(?:&(help|ok))?$/.exec(location.hash);
   if (brought) history.replaceState(null, "", location.pathname);
+  $("say").value = keep.get("draft") || "";
+  keep.set("draft", null);
   words();
-  if (S.token && !brought) { show("here"); } else if (!brought) { $("name").value = keep.get("name") || ""; show("join"); }
+  if (S.token && !brought) { show("here"); } else if (!brought && !changing()) { $("name").value = keep.get("name") || ""; show("join"); }
   for (;;) {
     try { S.about = await call("about", null, 10000, ""); break; } catch (_) { setLost(true); await new Promise((ok) => setTimeout(ok, 1500)); }
   }
@@ -724,22 +769,21 @@ function isMe(name) {
   words();
   if (location.pathname === "/sign") return show("sign");
   if (S.about.only_https && location.protocol !== "https:") return leadOn();
-  let tap = (brought && brought[2]) || "", mine = true;
-  const old = brought && brought[1] !== S.token ? brought[1] : "", begun = changing();
-  if (begun && (!old || old === begun.old)) {
-    // (what was tapped long ago isn't sent by itself any more)
-    if (begun.tap && Date.now() - begun.at < 600000) tap = begun.tap;
-    else if (begun.tap) tell("tap_again", begun.tap);
-    mine = await alone(() => change(begun.old, tap));
-  }
-  else if (old) {
-    // whoever made the link knows its secret: nobody becomes that person unasked
-    const { got } = await answer("me", null, old);
+  let tap = (brought && brought[2]) || "", who = brought && brought[1] !== S.token ? brought[1] : "";
+  if (who && who !== (changing() || {}).old) {
+    // whoever made the link knows its secret: nobody becomes that person unasked,
+    // and nobody calls for help unasked: only who the link made one does
+    const { got } = await answer("me", null, who);
     if (got && tap) tell("tap_who", tap);
-    mine = !!got && await isMe(got.name) && await alone(() => change(old, tap));
+    if (!got || !(await isMe(got.name))) {
+      if (tap) tell("tap_again", tap);
+      who = tap = "";
+    }
   }
-  // nobody calls for help unasked either: only who the link made one does
-  if (tap && mine) tapped = tap; else if (tap) tell("tap_again", tap);
+  // (a yes from before stands, until a yes to another or a new name)
+  if (!who && changing()) who = changing().old;
+  if (who) tap = await change(who, tap);
+  if (tap) tapped = tap;
   // (another tab may have changed it meanwhile)
   S.token = keep.get("token") || S.token;
   if (!S.token) { $("name").value = keep.get("name") || ""; show("join"); }
