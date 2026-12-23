@@ -21,6 +21,8 @@ const usage =
     \\  --seen-https PORT    passes 80 and 443 on to the two above
     \\  --state DIR          keep who joined and the texts there; without it
     \\                       nothing outlives a stop
+    \\  --plain link         the plain page only leads to the https one, and
+    \\                       nothing goes over it (texts: it is a page too)
     \\  --title NAME         the name on the page (Lantern)
     \\  --wifi NAME          the Wi-Fi's name and password, for the sign
     \\  --password TEXT      (http://ADDRESS/sign)
@@ -51,7 +53,7 @@ pub fn main(init: std.process.Init) !u8 {
         say(io, if (eql(cmd, "help")) .stdout() else .stderr(), usage);
         return if (eql(cmd, "help")) 0 else 2;
     }
-    var o: struct { listen: []const u8 = "127.0.0.1", http: u16 = 8080, https: u16 = 8443, host: []const u8 = "", @"seen-http": u16 = 0, @"seen-https": u16 = 0, state: []const u8 = "", title: []const u8 = "Lantern", wifi: []const u8 = "", password: []const u8 = "", @"password-file": []const u8 = "" } = .{};
+    var o: struct { listen: []const u8 = "127.0.0.1", http: u16 = 8080, https: u16 = 8443, host: []const u8 = "", @"seen-http": u16 = 0, @"seen-https": u16 = 0, state: []const u8 = "", plain: []const u8 = "texts", title: []const u8 = "Lantern", wifi: []const u8 = "", password: []const u8 = "", @"password-file": []const u8 = "" } = .{};
     var i: usize = 2;
     next: while (i + 1 < args.len) : (i += 2) {
         inline for (comptime std.meta.fieldNames(@TypeOf(o))) |name| if (eql(args[i], "--" ++ name)) {
@@ -61,6 +63,7 @@ pub fn main(init: std.process.Init) !u8 {
         return bad(io, a, args[i]);
     }
     if (i < args.len) return bad(io, a, args[i]);
+    if (!eql(o.plain, "texts") and !eql(o.plain, "link")) return bad(io, a, "--plain");
 
     if (o.@"password-file".len > 0) {
         const text = Io.Dir.cwd().readFileAlloc(io, o.@"password-file", a, .limited(4096)) catch |e| {
@@ -96,12 +99,13 @@ pub fn main(init: std.process.Init) !u8 {
             .https = if (o.@"seen-https" > 0) o.@"seen-https" else listeners[1].port,
             .wifi = o.wifi,
             .password = o.password,
+            .only_https = eql(o.plain, "link"),
         },
         .identity = if (store) |*x| try x.identity() else try .generate(io),
     };
     _ = try std.Thread.spawn(.{}, web.Server.run, .{ &s, listeners[0], false });
     _ = try std.Thread.spawn(.{}, web.Server.run, .{ &s, listeners[1], true });
-    say(io, .stdout(), try std.fmt.allocPrint(a, "lantern: {s} for texts, {s} for calls\n", .{ try s.address(a, false), try s.address(a, true) }));
+    say(io, .stdout(), try std.fmt.allocPrint(a, "lantern: {s} {s}, {s} for {s}calls\n", .{ try s.address(a, false), if (s.site.only_https) "leads on" else "for texts", try s.address(a, true), if (s.site.only_https) "texts and " else "" }));
     while (true) {
         io.sleep(.fromMilliseconds(2000), .awake) catch return 0;
         n.sweep(Io.Clock.real.now(io).toMilliseconds());

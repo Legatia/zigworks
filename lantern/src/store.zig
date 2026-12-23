@@ -292,7 +292,7 @@ test "people and texts are there after a restart, and a half line is left out" {
     // (the secret changed, and the later one is what counts)
     const renewed = try f.n.renew("secret", "newer", 6);
     try f.s.renewed(a, &renewed, "newer");
-    try f.n.setState(z, .help, 7);
+    _ = try f.n.setState(z, .help, 7, 0);
     try f.s.help(a, z, true, 7);
     const cert = try a.dupe(u8, (try f.s.identity()).cert());
     const lasting = f.n.lasting;

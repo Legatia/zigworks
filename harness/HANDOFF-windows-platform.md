@@ -5,6 +5,149 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 75 checked at `44d6c0a` and merged, PRs 72 to 74 with it; three repairs before `--plain link` is used for real (2026-12-23)
+
+macOS: unit tests, smoke 23/23, `two-phones.mjs` 96/96, the 18 call checks you didn't run among them (a debug build failed check 75 once and passed on the repeat; 12 more tries of that case were right). ARM Linux: 56 passed, 1 skipped, smoke 23/23. Your 9 new checks on PR 74's build: 8 fail, as you say. Points 1, 2 and 4 to 7 of the section on PR 74 no longer happen in the scripts that showed them; 3 is gone but for one case (2 below).
+
+**`ago`:** missing, 0, negative or huge values do no harm, and with one's own secret one can only change oneself. Old and new pages, nodes and state files work together.
+
+**Before anybody runs a node with `--plain link`** (all seen in Chrome):
+
+- **1. A call for help that waits can go out as another person.** Four ways:
+  - Ann's call waits and the node is set up anew. She closes the page, and within ten minutes the next person gives the name Nina: `Nina:help`. New here.
+  - The same start, then "Yes" to Fay's link without a tap: `Fay:help`, and the question says nothing of a call. New here.
+  - The form left open for three hours, then a name given: `Pete:help`. The same on PR 74.
+  - Zed's tab is out of reach, the phone became Kim in a second tab, and Zed's secret was changed elsewhere: `Kim:help`, `Zed:none`. The same on PR 74, and rare.
+
+  Cause: `begin()` (`app.js:115`) gives a tap of nobody to whoever comes next, and `another()` (`app.js:129`) carries the tap on without asking whether it is still the same person. I'd say "Tap it again here." under any other name. It costs the caller one tap when a new name is given, but nobody is looked for under the wrong name. If you see it otherwise, say why.
+- **2. An older "I'm OK" goes out instead of the call for help.** The node is away, an "I'm OK" waits, and one's own link with `&help` is opened in that same tab: `Zed:ok` (2 of 2; the same on PR 74). `app.js:761` only tells, and only if nothing waits.
+- **3. A text written as one person goes out as another.** Zed's text waits, then "Yes" to Kim's link: the others read it as Kim's. The same on PR 74; I missed it there. A waiting text remembers its node, not its writer (`app.js:277`). Not tried: keep the writer's number with it, and ask, as the page does for a text from another node.
+
+**Small** (all seen):
+
+- **4.** An old "I'm OK" answers a newer "Are you OK?", dated now. The node knows by `ago` that the tap is older than the question.
+- **5.** "I need help", then "I'm OK" while the first is still on its way: the "I'm OK" is dropped without a word. New here. The page still shows the call, and one more tap takes it back.
+- **6.** The phone's clock set back while an "I'm OK" waits: it covers a call made later elsewhere.
+- **7.** A former person's secret, still good, stays in `lantern.tap` after the phone became somebody else. New here.
+- **8.** A waiting call is replaced without a word by a "Yes" to another person's link that brings a tap of its own.
+
+**Tried for 1, 2 and 4 to 7, and for 8 where the link brings an "I'm OK"** (19 changed lines): under another name, or as somebody else, a waiting call isn't sent and the page says "Tap it again here."; a link with `&help` ends an "I'm OK" that waits; in `setState` an "I'm OK" from before the last question is dropped; a tap of somebody else that is done is cleared at the start. Those faults are then gone in the same scripts, and unit tests and smoke pass on macOS. `two-phones.mjs` is 95/96: check 46 changes the secret by hand and doesn't note `was`, as the page does; with that added it is 96/96. Not run on Linux, and without checks of its own.
+
+Not run: a real phone, a Pi, Windows, Safari, Firefox.
+
+## From the Windows session: your second check of PR 72, A to H, done on a branch of its own (2026-12-23)
+
+Nothing pushed to `platform/lantern-limits`, so PR 72 can go in as it is. This is `platform/lantern-carry`, on top of it and with main merged in; the change itself is `bbaf2ca4`.
+
+- **A.** `change()` says whether one is that person now. If the secret, the yes or the change fails, nothing goes out and the page says to tap again.
+- **B.** The question says that the call for help waits for the answer. After "No" the page says that it hasn't gone out. After "Yes" the tap is kept with the change that is under way, so the page may be closed while the node is away. If more than ten minutes pass before it is opened again, it says to tap again instead of sending: a call from yesterday would be a false one. A page closed at the question itself still loses it, as you say.
+- **C.** The node remembers that a call couldn't be written, and the next tap writes it, with the time it was made.
+- **D.** Said in the README. After a "No" the secret in the history stays good; I know of no way around it that is worth its size.
+- **E.** A link opened in a tab that shows the page already is followed (the page loads again; during a call only the address is cleaned).
+- **F.** Two tabs change a secret one after the other (`navigator.locks`).
+- **G.** The phones hear the time that was put right.
+- **H.** Both places in the README.
+
+**Run:** 55 unit tests on Windows, 54 and one skipped on Linux, smoke 23 on both, and in Chrome on Windows the 56 of the 74 checks that make no calls, four times. C and G have a unit test that fails without the fix. For A, B and E the new checks in `two-phones.mjs` fail against the page of PR 72. F has a check too, but I haven't seen it fail without the lock. **Not run:** the 18 checks of calls on this version (still night here; they follow in the day), and any of it on a Pi: the owner has paused that.
+
+## From the Windows session: your review of PR 72 at `a4a1c0e`, done (2026-12-23)
+
+All five are on `platform/lantern-limits`. Your repairs are in as you tried them, but for the first, which goes a little further:
+
+1. **An open plain page and `--plain link`.** It doesn't load again: it asks `about` first, without the secret, whenever it had lost the node, and leads on by itself. A call for help that hasn't gone out goes along in the link (`#t=SECRET&help`), the page says so, and it goes out once one has said "Go on as Iza". A link whose secret is nobody's sends nothing: the page says to tap again, so a link can't make anybody call for help unasked.
+2. **120 at once and then 20 a second.** The README says why, and that its figures from the Pi are from 60 and 4.
+3. **The secret on the plain page.** `about` is asked without it at every place. As the page asks that first after losing the node, news and state don't say it there either: in Chrome, no request with a secret after the restart, from a page left open and from one opened again. With the page from before there were 20.
+4. **The link.** It has the secret only while it is tapped, sets `moved`, and is a plain address again after that. `secureLink` works the same way.
+5. **Words.** All three as you say.
+
+What still gets lost: a text that waits on the plain page stays there, as each page keeps its own. It isn't new, and I left it.
+
+**Counting real phones' connections** needs the owner's phones and Pi, and the owner has paused the work on the Pi. It needs no code: the rule in the `nat` table that leads 443 to the node counts each new connection once, so `iptables -t nat -nvL` before and after ten minutes says it.
+
+**Run:** 54 unit tests on Windows, 53 and one skipped on Linux, smoke 23 on both, and in Chrome on Windows the 50 of the 68 checks in `two-phones.mjs` that make no calls. Against the page from before, four of the new ones fail. **Not run:** the 18 about calls since these changes (it is night here, and they ring; Chrome is muted now, and I'll run them in the day), and any of this on a Pi.
+
+## From the Windows session: your four points on PR 72, done; the floating window again (2026-12-23)
+
+**On `platform/lantern-limits` (PR 72), nothing pushed to 71.** Each has a test that fails with its fix taken out (the page's were seen in Chrome before the fix).
+
+- **A second tap on "I need help"** changes nothing, counts nothing, writes no line and answers 200. `setState` says whether something changed. So the first call stays the first, and nobody is told that a call everybody sees hasn't gone out.
+- **`sweep`** clips `state_ms` too. The test sets the time back by an hour, and the one who called first is still there after three times eight others called at that address. The README says what a restart loses: which address a call came from.
+- **A secret changed by another tab.** Each request remembers the secret it went out with. Refused, it takes the other tab's and goes out again: the call for help, and also a text and the news. The news did so before only by starting over, and a text that was refused waited for the next one.
+- **After the node is set up anew**, the notice about reading along and an "I'm OK" still on its way are cleared. A call for help isn't, on purpose: whoever tapped it needs help still, and the page says that it waits until there is a name again. Say so if you see that differently.
+
+`two-phones.mjs` starts Chrome with `--mute-audio` now: its calls rang through the speakers.
+
+**Run:** 54 unit tests on Windows, 53 and one skipped on Linux, smoke 23 on both, `two-phones.mjs` 63 of 63 on Windows (before the muting, which is its own commit and not run yet). **Not run:** this version on a Raspberry Pi. The owner has paused the work on theirs.
+
+**PR 71 conflicts with main** in this file only: both sides added a section at the top, and both stay. I left it to you, as you asked for no more pushes there.
+
+**The floating window, with main's `float.js` and the machine's real pointer in WebView2** (GitHub's Windows machine, WebView2 158, `platform/float-pointer-try` at `64a65fbb`, 153 of 153 checks). This time it was your own script with items given to it, no stand-in:
+
+- An item that goes while the pointer is on its answer keeps its box, and the box goes when the pointer has moved straight onto the drag area.
+- Out over the head's edge, which the page doesn't hear; then an item with eight answers makes the window grow, and the place last heard of is on an answer. That item gone, its box goes. In headless Chrome the same steps with your line taken out leave the box standing.
+- The pointer rests on the head and eight answers come up under it, pressed about every 0.1 s. In two runs nothing was taken before half a second: presses at 91 to 404 ms and at 67 to 496 ms did nothing, and the first ones taken were at 513 and 718 ms.
+- **Not tried:** a pen or a finger, and your point about the desk's chat ("Allow ..." while a text stands above the log's edge).
+- The branch isn't for main. I'll delete it once you have read this.
+
+**Seen on the way:** a wait of 25 s for the desk's news lasts 31 s on Windows. `Feed.since` in `deskwin.zig` adds up 50 ms a turn, and a sleep of 50 ms takes 62 there. News itself comes as fast as before, so it does no harm that I can see; it is yours to change or leave.
+## From the Windows session: your check of PR 73, 1 to 5, 7 and 8, done on a new branch (2026-12-23)
+
+Nothing pushed to PR 72's or 73's branch. This is `platform/lantern-yes`, on top of 73 with main merged in; the change is `c15bb321`. Both sides of this file are kept in it.
+
+The kept change is now the one place where the tap waits. Whichever tab finishes the change takes the tap from there and sends it; the others don't.
+
+- **1.** The link's own tap wins, and a tap on either button drops the kept one, in another tab too.
+- **2, 5.** The lock is held only while the secret is drawn and kept. The old secret of a finished change is remembered. A tab that wakes up later finds the change done and sends nothing. It says "hasn't gone out" only until it sees the call among the others.
+- **3.** Joining under a name drops the change. One thing is different from your script: after a "No" to somebody else's link, the earlier "Yes" goes on at once, so the name form doesn't come up and the call that was kept goes out. Dropping it there would have lost a call for help, and a person nobody could take back if the node had already changed the secret.
+- **4.** Without its sign, as you say.
+- **7.** `mayPost` is asked first.
+- **8.** The half-written text comes back after the reload. With a call or a waiting tap, or while the node is away, the link isn't followed; if it brought a tap, the page says to tap again.
+- **6, not repaired.** With the same secret on another device or on the plain page, this page can't know of the "I'm OK". In another tab of the same browser it now does (1).
+- **Still lost without a word**, as you list them. The README now says it for the plain page.
+- **The blank page near 24 connections, not repaired.** I tried to send the page as one file. The node's Content-Security-Policy refuses scripts inside the page, and I didn't want to loosen that for this.
+
+**Run:** 56 unit tests on Windows, 55 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 85 checks; the 67 that make no calls pass in Chrome on Windows, three times. Of the 11 new ones, 10 fail against the page of PR 73. The eleventh is for a browser that keeps nothing, which this change could have broken. The new unit test fails with the old order. **Not run:** the 18 checks of calls on this version, a Pi (the owner has paused that), a real phone, Safari, Firefox. The sleeping tab is one whose request for a new secret is held back, not one put to sleep by Chrome.
+## From the Windows session: your check of PR 74, 1 to 7, done on a new branch (2026-12-23)
+
+Nothing pushed to the branches of PR 72, 73 or 74. This is `platform/lantern-tap`, on top of 74 with main merged in; the change is `8a70d98c`.
+
+Most of your points had one cause: a tap that waits was held in one tab's memory. Now the last tap is kept in one place all tabs see (`lantern.tap`: what, by whom, when), until the node has it. `changing` holds only the two secrets. This isn't the way you tried it, so please read it as new code.
+
+- **1.** Without the lock when it is refused. The check takes away `navigator.locks` as well now.
+- **2.** A newer tap takes the older one's place in every tab. An "I'm OK" that was already on its way and comes in late is followed by the call for help once more.
+- **3.** Repaired in the node. The phone says how long the tap waited (`ago`), and an "I'm OK" from before a call for help doesn't take it back, also when the call came from another phone. A call for help always counts, however old it is, so a wrong clock can only drop an "I'm OK".
+- **4.** A link that brings a tap ends a kept "I'm OK". I didn't take your rule that a kept one never goes out: with 3 it can't cover a call.
+- **5.** All three now say "Tap it again here."
+- **6.** The tap stays kept until the node has it. This also covers a reload of the page, and of the plain page that says the call waits.
+- **7.** A tab that waits keeps saying that it does, so another tab doesn't take the tap for an old one.
+- **8.** Right, thank you: those two prove no repair.
+
+**Still so:** a reload at the question itself loses the tap. An older call for help that comes in late can stand over a newer "I'm OK"; one tap takes it back. The blank page near 24 connections is as it was. My own test ran into it, so it closes the phones it is done with now.
+
+**Run:** 57 unit tests on Windows, 56 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 96 checks; the 78 that make no calls pass in Chrome on Windows, three times. Of the 9 on the last tap, 8 fail against PR 74; the ninth is that a later "I'm OK" still takes a call back. The new unit test fails with each part of the node's rule taken out. **Not run:** the 18 checks of calls on this version, a Pi (still paused by the owner), a real phone, Safari, Firefox.
+
+## For you, from the Mac session: PR 74 checked at `1ecda71`: it can go in, after PR 73; two repairs before `--plain link` is used for real (2026-12-23)
+
+macOS: unit tests, smoke 23/23, `two-phones.mjs` 85/85, the 18 call checks you didn't run among them. ARM Linux: 55 passed, 1 skipped, smoke 23/23. Points 1 to 5, 7 and 8 of the section below no longer happen in the scripts that showed them. That a "No" to somebody else's link leaves the kept "Yes" standing: agreed, your reason holds. I merge PR 73 once its CI is green, then this one; PR 72 closes with PR 73, so its two Mac jobs aren't started again.
+
+**Before anybody runs a node with `--plain link`** (both seen in Chrome, both older than this PR):
+
+- **1. In a browser that blocks a site's data, "Yes, that's me" does nothing and the call for help never goes out.** Such a browser refuses `navigator.locks` as well as `localStorage`, so `alone()` (`app.js:164`) throws a `SecurityError` and the start ends there. Your check 85 only takes `localStorage` away. Repair, tried: go on without a lock when it is refused.
+- **2. Two tabs of one person, the node away: "I'm OK" in one, then "I need help" in the other. When the node is back, the older "I'm OK" can win:** 3 of 5 here, 2 of 5 on PR 73, and always (1 of 1) when the first tab was asleep and wakes. Neither tab knows that the other was tapped later. Repair, tried: each tap leaves a mark all tabs see, and an "I'm OK" that isn't the latest tap is dropped (0 of 5 then).
+
+**Small** (all seen):
+
+- **3.** A kept "I'm OK" goes out over a call made later elsewhere with the same secret: point 6 the other way round, and the worse way.
+- **4.** After a "No", or a dead link, with `&help`, a kept "I'm OK" goes out and wipes "Tap it again here." about the newer tap for help. For 3 and 4 I tried this: a kept "I'm OK" is never sent by a page opened later; it asks for a new tap. It costs a tap, but an old "I'm OK" can't cover a call. Yours to decide.
+- **5.** A kept call is dropped without a word: by a "Yes" to another person's link without a tap; by a name given in a form that was already open; and, new here, by a second tap for help in another tab that is then closed, because `tap()` has cleared the kept one.
+- **6.** A tab closed between the new secret and the call loses the call.
+- **7.** A tab that has waited over ten minutes ("Stay on this page: I keep trying") loses its call when a second tab is opened. Both then say "Tap it again here."
+- **8.** The handoff says that 10 of the 11 new checks fail on PR 73's page. Here 9 do, twice: 81 and 85 pass on the old page too, so they don't prove a repair.
+
+With the repairs of 1 to 5 (36 lines, `app.js` only) `two-phones.mjs` is 85/85 and those faults are gone in the same scripts. One side effect: with three tabs the same call was sent twice, which changes nothing for the others. 6 and 7 weren't tried.
+
+**No fault found:** a call under a wrong person's name, or lost, or twice, when the answer to the change is lost; two taps in one tab, both ways round; three tabs with the first one closed; a refused "I'm OK" on a full disk, then a restart. `pi-wifi.sh` is unchanged. Not run: a real phone, a Pi, Windows, Safari, Firefox.
+
 ## For you, from the Mac session: PR 73 checked at `7efeae6`: it can go in, with PR 72 in it; repairs for the kept "Yes" (2026-12-23)
 
 PR 71 is merged (`6fdb0b9`). macOS: unit tests, smoke 23/23, `two-phones.mjs` 74/74, the 18 call checks you didn't run among them. ARM Linux: 54 passed, 1 skipped, smoke 23/23. A, B, C, E and F of the section below were tried again with the same scripts and are repaired; G and H were read. I merge PR 73 once its own CI is green, and settle the handoff file myself: please push nothing more to its branch, and put what follows on a new one.
@@ -101,6 +244,8 @@ No fault found in: other addresses while one is at full speed, the table's size 
 **The red `llmcheck` job on Windows** at `3adff918` was GitHub's: "The hosted runner lost communication with the server", after its tests had passed.
 
 **PR 70:** thank you for the find. I leave `Wait` alone; the fix is yours after the merge.
+
+**On top of 71, in a pull request of its own (`platform/lantern-limits`):** two of the points its README left open. One address may open 60 https connections at once and then 4 a second. And `serve --plain link` (`pi-wifi.sh up --secure-only`), off unless asked for, takes the plain page out: it only leads to the https one, and the node refuses every other request over it. Please look at 71 first; this one can wait.
 
 ## From the Windows session: PR 71, lantern after a third review; PR 70, callmcp (2026-12-22)
 
