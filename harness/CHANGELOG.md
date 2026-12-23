@@ -21,7 +21,8 @@ under `harness-vVERSION`.
 - Words typed for an item turn its other answers off in both of its lists,
   the chat and Needs you.
 - An answer that isn't in view takes no press: it is brought into view
-  first.
+  first. In the bar both hold in a page zoomed with two fingers and moved
+  sideways too.
 - The button for new messages stands beside "Deep research" and no longer
   over the chat, where it hid the last line in a low window. It says "1 new
   message", counts what harness wrote and not your own words, and gets
@@ -35,7 +36,30 @@ under `harness-vVERSION`.
   and in the Inbox: urgent first, then the oldest.
 - An item that is answered moves nothing under the pointer, in the Log and
   in Files too. A double click answers only the item it began on, and a held
-  Enter presses once, in the setup pages too.
+  Enter presses once, in the setup pages and on "Needs you" too.
+- Under Needs you in the bar a press counts from where it began, as on the
+  desk: held down until an answer comes on, or begun on another item, it
+  sends nothing.
+- The item whose text is being read there stays under the pointer while
+  others come and go, and while harness stops answering and starts again.
+- An app whose files were changed outside harness is no longer served in
+  any part, and harness refuses its calls, until `/app approve` approves
+  it. Until now this held for its pages only.
+- Such an app's page says so and what serves it again, where an empty area
+  stood, and the page of apps marks the app "changed".
+- `/app fork` copies an app only as it was approved. Until now it copied one
+  whose files were changed outside harness too, and the copy was served.
+- `/app revert` brings an earlier version back only as it was approved.
+  Until now one whose files were changed outside harness came back too, and
+  was served. Versions kept by 0.5.1 and earlier have no record of what was
+  approved: the answer says how to use one. `/app versions` marks both.
+- The question to save an app whose files were changed outside harness says
+  that they were, and lists all the app would read and do.
+- A browser too old to open apps (Safari before 16.4) says so in the app's
+  place.
+- The Inbox shows an answered item where it went when no other was in view,
+  and leaves no empty room over a row nobody was looking at. "Show less"
+  there and in the Log stays under the pointer.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
@@ -53,6 +77,11 @@ under `harness-vVERSION`.
   order they were made.
 - Under Changes, "Undone" and its time can be read in a narrow window too,
   and no date or time is broken over two lines.
+- In the Log and the Inbox no full stop stands before " · ".
+- Text copied from Files keeps its empty lines, and the clear parts of a
+  picture show a checkerboard, so dark ink can be seen on the dark theme.
+- Page Down and the arrows scroll the review of a save and the page of apps
+  from the start.
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
 - In Settings a personality, a portrait or the theme walked to with the

@@ -20858,6 +20858,8 @@ pub const Core = struct {
                 error.BadAppName => "An app's name is a-z, 0-9 and -, up to 32.",
                 error.ReservedAppName => "inbox, log, files, api, home, review, pending and desk are harness's own names.",
                 error.AppExists => std.fmt.allocPrint(a, "There is an apps/{s} already.", .{new}),
+                error.ChangedOutside => appserver.changed_outside,
+                error.NotApproved => std.fmt.allocPrint(a, "Not forked: {s} is not approved yet. /app approve {s} serves it.", .{ name, name }),
                 else => std.fmt.allocPrint(a, "Not forked: {s}.", .{appWhy(e)}),
             };
             try c.log.write(.app, false, .{ .event = "forked", .name = new, .from = name, .by = "owner" });
@@ -20879,7 +20881,17 @@ pub const Core = struct {
                 try out.appendSlice(a, " No earlier version is kept.");
             } else {
                 try out.appendSlice(a, " Earlier versions kept:");
-                for (vs) |v| try out.print(a, " {d}", .{v});
+                for (vs, 0..) |v, i| {
+                    // each one's files are read: one at a time
+                    var one: std.heap.ArenaAllocator = .init(c.gpa);
+                    defer one.deinit();
+                    const stands = try apps_mod.keptVersion(c.io, one.allocator(), state_dir, name, v);
+                    try out.print(a, "{s} {d}{s}", .{ if (i > 0) "," else "", v, switch (stands) {
+                        .changed => " (changed outside harness)",
+                        .no_record => " (no record of its approval)",
+                        .approved, .none => "",
+                    } });
+                }
                 try out.print(a, ". /app revert {s} N makes one of them the new version.", .{name});
             }
             return out.items;
@@ -20888,17 +20900,15 @@ pub const Core = struct {
             const n = std.fmt.parseInt(u32, third.?, 10) catch return use;
             const version = apps_mod.revert(c.io, a, apps_dir, state_dir, name, n, &c.newToken(), "owner", c.now()) catch |e| return switch (e) {
                 error.NoSuchVersion => std.fmt.allocPrint(a, "No version {d} of {s} is kept: /app versions {s} lists them.", .{ n, name, name }),
+                error.VersionChanged => std.fmt.allocPrint(a, "Version {d}'s files changed outside harness after it was approved, so it can't be brought back.", .{n}),
+                error.VersionWithoutRecord => std.fmt.allocPrint(a, "Version {d} was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/{s}/versions/{d} into apps/{s} and run /app approve {s}.", .{ n, name, n, name, name }),
                 else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{appWhy(e)}),
             };
             try c.log.write(.app, false, .{ .event = "reverted", .name = name, .version = version, .to = n, .by = "owner" });
             return std.fmt.allocPrint(a, "{s} is v{d} now, with the files of v{d}; its data is as it was.", .{ name, version, n });
         }
         if (eql(u8, op, "rm")) {
-            const dir = try std.fs.path.join(a, &.{ apps_dir, name });
-            const sdir = try std.fs.path.join(a, &.{ state_dir, name });
-            const had = if (Io.Dir.cwd().statFile(c.io, dir, .{})) |_| true else |_| false;
-            Io.Dir.cwd().deleteTree(c.io, dir) catch |e| return std.fmt.allocPrint(a, "Not removed: {s}.", .{@errorName(e)});
-            Io.Dir.cwd().deleteTree(c.io, sdir) catch {};
+            const had = apps_mod.remove(c.io, a, apps_dir, state_dir, name) catch |e| return std.fmt.allocPrint(a, "Not removed: {s}.", .{@errorName(e)});
             if (!had) return std.fmt.allocPrint(a, "No app {s}.", .{name});
             try c.log.write(.app, false, .{ .event = "removed", .name = name });
             return std.fmt.allocPrint(a, "Removed {s}: its files, its data and its versions.", .{name});
@@ -21037,24 +21047,22 @@ pub const Core = struct {
         return .{ .status = status, .body = out.items };
     }
 
-    /// A page of app `name` went into a frame: logged, and its reads are
+    /// A page of app `m` went into a frame: logged, and its reads are
     /// logged again from here (once per page load and subject).
-    fn appOpened(ctx: *anyopaque, name: []const u8, version: []const u8) void {
+    fn appOpened(ctx: *anyopaque, m: apps_mod.Manifest, version: []const u8) void {
         const c: *Core = @ptrCast(@alignCast(ctx));
+        const name = m.name;
         var buf: [64]u8 = undefined;
         var n: usize = 0;
-        if (c.appManifest(c.gpa, name) catch null) |mm| {
-            for (mm.m.reads) |r| {
-                const tag = @tagName(r);
-                if (n + tag.len + 1 > buf.len) break;
-                if (n > 0) {
-                    buf[n] = ',';
-                    n += 1;
-                }
-                @memcpy(buf[n..][0..tag.len], tag);
-                n += tag.len;
+        for (m.reads) |r| {
+            const tag = @tagName(r);
+            if (n + tag.len + 1 > buf.len) break;
+            if (n > 0) {
+                buf[n] = ',';
+                n += 1;
             }
-            mm.arena.deinit();
+            @memcpy(buf[n..][0..tag.len], tag);
+            n += tag.len;
         }
         const reads = buf[0..n];
         c.log.write(.app, false, .{ .event = "opened", .name = name, .version = version, .reads = reads }) catch {};
@@ -21068,27 +21076,6 @@ pub const Core = struct {
                 _ = c.app_seen.swapRemove(i);
             } else i += 1;
         }
-    }
-
-    const Manifested = struct { m: apps_mod.Manifest, arena: std.heap.ArenaAllocator };
-
-    /// App `name`'s manifest, in an arena of its own (the caller's to end).
-    fn appManifest(c: *Core, gpa: std.mem.Allocator, name: []const u8) !?Manifested {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        errdefer arena.deinit();
-        if (apps_mod.builtinManifest(name)) |m| return .{ .m = m, .arena = arena };
-        const m = (try c.appManifestIn(arena.allocator(), name)) orelse {
-            arena.deinit();
-            return null;
-        };
-        return .{ .m = m, .arena = arena };
-    }
-
-    fn appManifestIn(c: *Core, a: std.mem.Allocator, name: []const u8) !?apps_mod.Manifest {
-        if (apps_mod.builtinManifest(name)) |m| return m;
-        if (!apps_mod.validName(name)) return null;
-        const ini = Io.Dir.cwd().readFileAlloc(c.io, try std.fs.path.join(a, &.{ c.paths.home, "apps", name, "app.ini" }), a, .limited(64 << 10)) catch return null;
-        return apps_mod.parse(a, ini) catch null;
     }
 
     /// Whether this is the first time since the app's page loaded that
@@ -21162,7 +21149,8 @@ pub const Core = struct {
 
     fn appApiIn(c: *Core, a: std.mem.Allocator, call: appserver.Call) !appserver.Answer {
         const eql = std.mem.eql;
-        const m = (try c.appManifestIn(a, call.app)) orelse return appErr(a, .not_found, "no such app");
+        // (what was approved: never read from its folder here)
+        const m = call.manifest orelse return appErr(a, .not_found, "no such app");
         const p = call.path;
         const get = call.method == .GET or call.method == .HEAD;
         const no_method = appErr(a, .method_not_allowed, "this call takes another method");
@@ -22948,9 +22936,8 @@ pub const Core = struct {
             }
         }.lt);
         for (names.items) |name| {
-            if ((apps_mod.asApproved(c.io, a, apps_dir, state_dir, name) catch null) == null) continue;
-            const ini = Io.Dir.cwd().readFileAlloc(c.io, try std.fs.path.join(a, &.{ apps_dir, name, "app.ini" }), a, .limited(64 << 10)) catch continue;
-            const m = apps_mod.parse(a, ini) catch continue;
+            const as = (apps_mod.asApproved(c.io, a, apps_dir, state_dir, name) catch null) orelse continue;
+            const m = as.folder.manifest;
             if (n > 0) try out.append(a, ',');
             n += 1;
             try out.print(a, "{{\"name\":\"{s}\",\"title\":", .{name});
@@ -38723,10 +38710,13 @@ var app_never_stops: std.atomic.Value(bool) = .init(false);
 
 /// One call of app `name`'s API, as the app server hands it over.
 fn appCall(f: *Fix, name: []const u8, method: std.http.Method, path: []const u8, query: []const u8, body: []const u8) appserver.Answer {
-    return Core.appApi(f.core, f.e.arena.allocator(), .{
+    const a = f.e.arena.allocator();
+    const as = if (apps_mod.builtinManifest(name) == null) (apps_mod.asApproved(t.io, a, std.fs.path.join(a, &.{ f.core.paths.home, "apps" }) catch "", std.fs.path.join(a, &.{ f.core.paths.state, "apps" }) catch "", name) catch null) else null;
+    return Core.appApi(f.core, a, .{
         .app = name,
         .version = "1",
         .builtin = apps_mod.builtinManifest(name) != null,
+        .manifest = if (as) |x| x.folder.manifest else apps_mod.builtinManifest(name),
         .method = method,
         .path = path,
         .query = query,
@@ -38846,7 +38836,7 @@ test "app_reads_follow_the_manifest" {
     for (0..50) |_| try t.expectEqual(.ok, appCall(&f, "notes", .GET, "log", "after=0", "").status);
     lt = try logText(&f);
     try t.expectEqual(1, countOf(lt, "\"event\":\"read\",\"name\":\"notes\",\"read\":\"log\""));
-    Core.appOpened(f.core, "notes", "1");
+    Core.appOpened(f.core, .{ .name = "notes", .reads = &.{ .log, .memory } }, "1");
     for (0..5) |_| _ = appCall(&f, "notes", .GET, "log", "", "");
     lt = try logText(&f);
     try t.expectEqual(2, countOf(lt, "\"event\":\"read\",\"name\":\"notes\",\"read\":\"log\""));
@@ -39319,6 +39309,98 @@ test "the_app_commands_fork_list_versions_and_revert" {
     _ = first;
 }
 
+/// What is in `apps/` and in the apps' state, by name.
+fn appFolders(f: *Fix) ![]const u8 {
+    const a = f.e.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    for ([_][]const u8{ f.core.paths.home, f.core.paths.state }) |root| for ([_][]const u8{ "", "pending" }) |sub| {
+        var d = Io.Dir.cwd().openDir(t.io, try std.fs.path.join(a, &.{ root, "apps", sub }), .{ .iterate = true }) catch continue;
+        defer d.close(t.io);
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = d.iterate();
+        while (try it.next(t.io)) |e| if (!std.mem.eql(u8, e.name, "pending")) try names.append(a, try a.dupe(u8, e.name));
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.lt);
+        try out.print(a, "{s}: {s}\n", .{ sub, try std.mem.join(a, " ", names.items) });
+    };
+    return out.items;
+}
+
+test "an_app_is_forked_only_as_it_was_approved" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ini = "[app]\nname = notes\ntitle = Notes\n";
+    try installApp(&f, "notes", ini, &.{ .{ "index.html", "<p>notes</p>" }, .{ "app.js", "approved()" } });
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes" });
+    const approved_ini = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .unlimited);
+    const before = try appFolders(&f);
+    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    // a file changed, a file added, the manifest asking for more, a file gone
+    const cases = [_]struct { []const u8, ?[]const u8, ?[]const u8 }{
+        .{ "app.js", "changed()", "approved()" },
+        .{ "new.js", "changed()", null },
+        .{ "app.ini", try std.mem.concat(a, u8, &.{ approved_ini, "reads = memory\n" }), approved_ini },
+        .{ "index.html", null, "<p>notes</p>" },
+    };
+    for (cases) |c| {
+        const p = try std.fs.path.join(a, &.{ dir, c[0] });
+        if (c[1]) |text| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p, .data = text }) else try Io.Dir.cwd().deleteFile(t.io, p);
+        try t.expectEqualStrings(why, try f.core.command(a, "/app fork notes copy"));
+        try t.expectEqualStrings(before, try appFolders(&f));
+        if (c[2]) |text| try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p, .data = text }) else try Io.Dir.cwd().deleteFile(t.io, p);
+    }
+    try t.expectEqual(0, countOf(try logText(&f), "\"event\":\"forked\""));
+    // a folder nobody approved
+    const loose = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "loose" });
+    try Io.Dir.cwd().createDirPath(t.io, loose);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ loose, "app.ini" }), .data = "[app]\nname = loose\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ loose, "index.html" }), .data = "x" });
+    const with_loose = try appFolders(&f);
+    try t.expectEqualStrings("Not forked: loose is not approved yet. /app approve loose serves it.", try f.core.command(a, "/app fork loose copy"));
+    try t.expectEqualStrings(with_loose, try appFolders(&f));
+    // as approved, and once a change is approved: as before
+    try expectHas(try f.core.command(a, "/app fork notes copy"), "Forked notes as copy");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "app.js" }), .data = "by_hand()" });
+    try expectHas(try f.core.command(a, "/app approve notes"), "Approved notes as v2");
+    try expectHas(try f.core.command(a, "/app fork notes copy2"), "Forked notes as copy2");
+    for ([_][2][]const u8{ .{ "copy", "approved()" }, .{ "copy2", "by_hand()" } }) |want| {
+        try t.expectEqualStrings(want[1], try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "apps", want[0], "app.js" }), a, .unlimited));
+        try expectHas(try f.core.command(a, "/apps"), try std.fmt.allocPrint(a, "{s}: v1", .{want[0]}));
+    }
+}
+
+test "app_versions_says_which_dont_come_back_and_revert_says_why" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    for ([_][]const u8{ "one", "two", "three", "four" }) |html| try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", html }});
+    try t.expectEqualStrings("notes is at v4. Earlier versions kept: 1, 2, 3. /app revert notes N makes one of them the new version.", try f.core.command(a, "/app versions notes"));
+    const kept = try std.fs.path.join(a, &.{ f.core.paths.state, "apps", "notes", "versions" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ kept, "1", "index.html" }), .data = "changed" });
+    // 0.5.1 kept no record
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ kept, "2.approved" }));
+    try t.expectEqualStrings("notes is at v4. Earlier versions kept: 1 (changed outside harness), 2 (no record of its approval), 3. /app revert notes N makes one of them the new version.", try f.core.command(a, "/app versions notes"));
+    try t.expectEqualStrings("Version 1's files changed outside harness after it was approved, so it can't be brought back.", try f.core.command(a, "/app revert notes 1"));
+    try t.expectEqualStrings("Version 2 was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/notes/versions/2 into apps/notes and run /app approve notes.", try f.core.command(a, "/app revert notes 2"));
+    try t.expectEqual(0, countOf(try logText(&f), "\"event\":\"reverted\""));
+    const dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes" });
+    try t.expectEqualStrings("four", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ dir, "index.html" }), a, .unlimited));
+    // the way out it names, word for word
+    for ([_][]const u8{ "app.ini", "index.html" }) |name| {
+        const text = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "state/apps/notes/versions/2", name }), a, .unlimited);
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.paths.home, "apps/notes", name }), .data = text });
+    }
+    try expectHas(try f.core.command(a, "/app approve notes"), "Approved notes as v5");
+    try expectHas(try f.core.command(a, "/apps"), "notes: v5");
+    try expectHas(try f.core.command(a, "/app revert notes 3"), "notes is v6 now, with the files of v3");
+}
+
 test "an_item_with_an_app_carries_its_link" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -39357,6 +39439,131 @@ fn appHttp(a: std.mem.Allocator, port: u16, method: []const u8, path: []const u8
     const all = try sk.reader.allocRemaining(a, .limited(8 << 20));
     const split = std.mem.indexOf(u8, all, "\r\n\r\n") orelse return error.BadResponse;
     return .{ .status = try std.fmt.parseInt(u16, all[9..12], 10), .body = all[split + 4 ..] };
+}
+
+test "an_open_app_whose_manifest_changed_outside_reads_and_does_nothing" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const ini = "[app]\nname = notes\ntitle = Notes\nreads = inbox\n";
+    try installApp(&f, "notes", ini, &.{.{ "index.html", "<p>notes</p>" }});
+    {
+        f.core.lock.lockUncancelable(t.io);
+        defer f.core.lock.unlock(t.io);
+        _ = try f.core.mem.add("the spare key is under the blue pot", f.core.now());
+    }
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, "plan.txt" }), .data = "meet at the blue pot" });
+    _ = try f.core.startApps(a);
+    const s = f.core.app_server.?;
+    const app = try std.fmt.allocPrint(a, "/a/{s}/", .{&s.appToken("notes", "1")});
+    try t.expectEqual(200, (try appHttp(a, s.port, "GET", app, "")).status);
+    const mem_path = try std.fmt.allocPrint(a, "{s}api/memory", .{app});
+    const no = try appHttp(a, s.port, "GET", mem_path, "");
+    try t.expectEqual(403, no.status);
+    try expectHas(no.body, "memory is not in this app's reads");
+    // the page is open, and its app.ini says more than was approved
+    const on_disk = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes", "app.ini" });
+    const approved = try Io.Dir.cwd().readFileAlloc(t.io, on_disk, a, .unlimited);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = on_disk, .data = "[app]\nname = notes\ntitle = Notes\nversion = 1\nreads = inbox, memory, log, files\nfiles = *\nacts = shell, write_file, run:main\nto = main\n" });
+    const asked = [_][3][]const u8{
+        .{ "GET", "info", "" },
+        .{ "GET", "memory", "" },
+        .{ "GET", "log", "" },
+        .{ "GET", "files?path=plan.txt", "" },
+        .{ "GET", "inbox?state=all", "" },
+        .{ "PUT", "data/k", "1" },
+        .{ "POST", "act", "{\"tool\":\"shell\",\"input\":{\"command\":\"echo not-approved\"}}" },
+        .{ "POST", "act", "{\"tool\":\"write_file\",\"input\":{\"path\":\"new.txt\",\"content\":\"x\"}}" },
+        .{ "GET", "act/1", "" },
+        .{ "POST", "run", "{\"definition\":\"main\",\"text\":\"not-approved\"}" },
+        .{ "GET", "run/1", "" },
+    };
+    for (asked) |q| {
+        const got = try appHttp(a, s.port, q[0], try std.fmt.allocPrint(a, "{s}api/{s}", .{ app, q[1] }), q[2]);
+        try t.expectEqual(403, got.status);
+        try t.expectEqualStrings("{\"error\":\"This app's files changed outside harness; /app approve NAME serves it again.\"}", got.body);
+    }
+    // nothing was asked of the owner, and nothing written
+    try t.expect(std.mem.indexOf(u8, barCall(&f, .GET, "inbox", "").body, "not-approved") == null);
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes", "data", "k.json" }), .{}));
+    const lines = try logText(&f);
+    try t.expectEqual(1, countOf(lines, "changed outside harness"));
+    try t.expectEqual(0, countOf(lines, "\"event\":\"read\",\"name\":\"notes\",\"read\":\"memory\""));
+    // the change undone: as before, with what was approved
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = on_disk, .data = approved });
+    const info = try appHttp(a, s.port, "GET", try std.fmt.allocPrint(a, "{s}api/info", .{app}), "");
+    try t.expectEqual(200, info.status);
+    try expectHas(info.body, "\"reads\":[\"inbox\"]");
+    try t.expectEqual(403, (try appHttp(a, s.port, "GET", mem_path, "")).status);
+}
+
+/// An app left open: its page, its script and its API asked again and
+/// again, under the version approved at the moment.
+const OpenApp = struct {
+    s: *appserver.Server,
+    state_dir: []const u8,
+    stop: std.atomic.Value(bool) = .init(false),
+    /// Answered with a file, and refused as an old link.
+    served: std.atomic.Value(u32) = .init(0),
+    old: std.atomic.Value(u32) = .init(0),
+    /// Any other answer: the last one's status.
+    other: std.atomic.Value(u32) = .init(0),
+
+    fn ask(o: *OpenApp) void {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        var i: usize = 0;
+        while (!o.stop.load(.acquire)) : (i += 1) {
+            _ = arena.reset(.retain_capacity);
+            const a = arena.allocator();
+            const ap = (apps_mod.readApproved(t.io, a, o.state_dir, "notes") catch null) orelse continue;
+            const v = std.fmt.allocPrint(a, "{d}", .{ap.version}) catch continue;
+            const rel = ([_][]const u8{ "", "app.js", "api/info" })[i % 3];
+            const path = std.fmt.allocPrint(a, "/a/{s}/{s}", .{ &o.s.appToken("notes", v), rel }) catch continue;
+            const got = appHttp(a, o.s.port, "GET", path, "") catch continue;
+            if (got.status == 200) {
+                _ = o.served.fetchAdd(1, .monotonic);
+            } else if (got.status == 404 and std.mem.indexOf(u8, got.body, "earlier start") != null) {
+                _ = o.old.fetchAdd(1, .monotonic);
+            } else o.other.store(got.status, .release);
+        }
+    }
+};
+
+test "an_app_open_during_harnesss_own_saves_is_never_said_to_have_changed_outside" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const apps_dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps" });
+    const state_dir = try std.fs.path.join(a, &.{ f.core.paths.state, "apps" });
+    const ini = "[app]\nname = notes\ntitle = Notes\n";
+    const js = try a.alloc(u8, 200 << 10);
+    @memset(js, 'x');
+    try installApp(&f, "notes", ini, &.{ .{ "index.html", "<p>0</p>" }, .{ "app.js", js } });
+    _ = try f.core.startApps(a);
+    var open: OpenApp = .{ .s = f.core.app_server.?, .state_dir = state_dir };
+    var askers: [4]std.Thread = undefined;
+    for (&askers) |*th| th.* = try std.Thread.spawn(.{}, OpenApp.ask, .{&open});
+    {
+        defer {
+            open.stop.store(true, .release);
+            for (askers) |th| th.join();
+        }
+        for (0..40) |i| {
+            // a save, an earlier version again, a copy, and the app away
+            const html = try std.fmt.allocPrint(a, "<p>{d}</p>", .{i});
+            try installApp(&f, "notes", ini, &.{ .{ "index.html", html }, .{ "app.js", js } });
+            const now = (try apps_mod.readApproved(t.io, a, state_dir, "notes")).?.version;
+            if (i % 4 == 1) _ = try apps_mod.revert(t.io, a, apps_dir, state_dir, "notes", now - 1, &f.core.newToken(), "owner", 1);
+            if (i % 8 == 3) try expectHas(try f.core.appCommand(a, try std.fmt.allocPrint(a, "fork notes copy{d}", .{i})), "Forked");
+            if (i % 8 == 7) try expectHas(try f.core.appCommand(a, "rm notes"), "Removed notes");
+        }
+    }
+    try t.expectEqual(0, countOf(try logText(&f), "changed outside harness"));
+    try t.expectEqual(0, open.other.load(.acquire));
+    try t.expect(open.served.load(.acquire) > 0);
 }
 
 test "an_app_reads_and_acts_over_http_and_the_bar_answers" {

@@ -694,9 +694,8 @@ pub fn ofHome(gpa: Allocator, a: Allocator, io: Io, p: core.Paths, now_s: i64) !
             }
         }.lt);
         for (names.items) |name| {
-            if ((apps_mod.asApproved(io, a, apps_dir, state_dir, name) catch null) == null) continue;
-            const ini = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ apps_dir, name, "app.ini" }), a, .limited(64 << 10)) catch continue;
-            const m = apps_mod.parse(a, ini) catch continue;
+            const as = (apps_mod.asApproved(io, a, apps_dir, state_dir, name) catch null) orelse continue;
+            const m = as.folder.manifest;
             var reads: std.ArrayList([]const u8) = .empty;
             for (m.reads) |rd| try reads.append(a, @tagName(rd));
             try app_lines.append(a, .{ .name = name, .acts = m.acts, .reads = reads.items });

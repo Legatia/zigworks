@@ -47,7 +47,9 @@ stand in the same item's field again after a reload, above another app and
 on the desk (docs/desk.md). An item that
 is closed elsewhere meanwhile, or expires, stays with its answers off:
 with what was typed in it, or the focus, until "Dismiss"; with the mouse
-or the pen on its answers, until the pointer has left it. The second press
+or the pen on its answers, until the pointer has left it. A press counts
+from where it began, as on the desk: held down until an answer comes on,
+or begun on another item, it answers nothing. The second press
 of a double click answers only the item the first one was on, and where
 the list moves the focus by itself nothing scrolls under the pointer.
 An answer there goes the same way as Telegram's buttons and the terminal's keys (the log
@@ -134,21 +136,32 @@ the draft running with no reads or acts. A character that hides or
 reorders code is marked there and written as its code (`\u{202E}`), as it
 is under Needs you, in the Inbox, the Log and Files. What was copied when
 you were asked is what is installed, whatever happens to the draft
-meanwhile. The
+meanwhile. If the app's files changed outside harness since it was
+approved, the question says so and lists all the save would read and do,
+not only what is new. The
 agent writes `{app:NAME}` in a message and harness puts the link in as
 it is sent, so no link reaches the log or the model.
 
 **Versions and forks.** Every save is a new version, and the last ten
 earlier ones are kept: `harness app versions NAME`, `harness app revert
 NAME N` (version N's files become a new version; the app's data stays).
-`harness app fork NAME NEW` copies an app, a built-in one too, under a
-new name for you or the agent to change. Inbox, log and files are built
+With each one harness keeps a record of what was approved, and brings
+back only what matches it: files changed outside harness stay in
+`state/apps/NAME/versions/N` and `versions` says so. A version kept by
+0.5.1 or earlier has no record: copy its files into `apps/NAME` and
+approve the app to use it (a file only the newer version had stays there
+until you delete it). `harness app fork NAME NEW` copies an app, a
+built-in one too, under a new name for you or the agent to change. Of an
+app of yours it copies only what was approved: one whose files changed
+outside harness has to be approved first. Inbox, log and files are built
 in and change with harness.
 
 An app is served only as approved. A file changed afterwards by a
 command or by hand stops it being served ("changed outside harness" in
 `/apps` and the log) until `/app approve NAME` (or `harness app approve
-NAME`) approves it as its files are now, as a new version. `/apps` lists
+NAME`) approves it as its files are now, as a new version. Its `api/`
+stops with it, its page says so, and the page of apps marks it "changed".
+`/apps` lists
 the apps, whether each is served and why not, with links while the
 server runs; `/app rm NAME` removes one with its data and versions.
 
