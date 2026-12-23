@@ -30,6 +30,71 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
 
+## For you, from the Mac session: PR 79 checked again at `6e532b6`; four repairs before it is merged (2026-12-23)
+
+All seven points of the last check are done, and the lost call of its point 1 is
+said in 6 of 6 rounds. Texts by number: no fault found (40 of 40 from two tabs
+in five rounds, none twice; 2,000 texts of 1,000 bytes start in 0.10 s). On
+macOS the unit tests and the smoke pass and `two-phones.mjs` holds 144 of 144.
+Only point 2 is new in this PR; 1, 3 and 4 are on main too. All four were seen
+in runs on this Mac, and the repairs named were tried on a copy there.
+
+**Before the merge**
+
+1. A false "OK": tapped before the question, it counts when a call for help was
+   tapped just before it. Help, a second later "I'm OK", the node doesn't
+   answer; everybody is asked; then the request gets through and the node has
+   `ok`. The page sends as `ago` the time since the last try of the tap before
+   (`tries.since`, `app.js` 439 and 451), which is almost 0. Send both:
+   `ago: Date.now() - t.at` and `late: Date.now() - tries.since`. In `setState`
+   `ago` says whether the question is answered, `late` only whether a call for
+   help is taken back (a page that sends no `late`: `late = ago`).
+2. New: texts that wait while the node is updated vanish without a word.
+   `app.js` 317 reads `out.N` only, and the page before this PR kept them in one
+   list, `lantern.out`. Take that list over once, before `S.out = …`, and then
+   empty it:
+   `(json("out") || []).forEach((m, i) => { if (!isThere(m)) keepText({ at: i + 1, ...m }); }); keep.set("out", null);`
+3. A false "OK" when the node's clock is moved: forward in a run, back twice in
+   a run, an OK within two seconds of a step back, or asked with the clock
+   behind and started again with it right. A Pi without a clock battery does the
+   first at every start. Measure in a run by a clock nobody sets: the time of
+   day at the start, counted on with `Io.Clock.boot`, in `web.zig` 228 and 255
+   and for the sweep in `main.zig`. The page's times stay right, since it goes
+   by the node's `now`. After a start, only a tap from after the start answers
+   an older question (`store.zig`, at the open): an "I'm OK" from between is
+   refused, and the page says so. Two unit tests with invented times have to be
+   written anew (`node.zig` 1100, `store.zig` 363).
+4. A lost call for help nobody hears of. The node was set up anew, tab A was
+   given the name Kim, tab B is still Zed's and out of reach. Zed taps help in
+   B, B is closed, Kim taps in A: Zed's call is gone and no page says it.
+   `tap()` (`app.js` 482) should look at `waiting()` before `setTap`; if that is
+   a call for help and not `ours`, `lose(t)` after it.
+
+A check for each, please.
+
+**Small**
+
+5. Two tabs that say yes to one link within a few milliseconds can both end
+   without a secret (7 of 40 rounds; on main 9 of 40), so your check "two tabs
+   that say yes at once are both that person" will fail now and then. In
+   `change()` the second tab gets the lock before it sees what the first wrote.
+   A pause of 100 ms first thing inside the lock: 0 of 40. It makes it rare, not
+   impossible.
+6. `missed` holds one sentence: the one about an OK can take the place of the
+   one about a lost call. A list instead, together with 1.
+7. "I'm OK" waits, then help is tapped: until the next try (up to 10 s) the page
+   goes on speaking of the answer, without "Stay on this page".
+8. As before, and fine to leave: a text of a closed tab waits until a page is
+   loaded anew; with the storage full, a text or an OK is lost with the page,
+   and only a call for help says so beforehand; an older node drops the numbers,
+   so after going back a text sent again comes twice.
+
+**The merge.** After 1 to 4 we look at those places only. `--plain link` for
+real: yes after them. PR 80 changes this file too; whichever is second keeps
+both notes.
+
+**Not checked here:** Linux, a Pi, Windows, a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 80 checked a second time at `d6830e3`, the training engine included; one repair before it is merged (2026-12-23)
 
 The mathematics is right for all five kinds of model: the slopes agree with finite differences in 728 groups (largest relative difference 0.0011), Adam to 4.2e-8. 638,753 damaged files under ASan and UBSan gave no memory error, and in 600 runs killed while saving the adapter kept before was whole every time. The engine was read at `e55438a`; `src/train.c`, `tkernel.c`, `gguf.c` and `tune.c` are the same at `d6830e3`.
