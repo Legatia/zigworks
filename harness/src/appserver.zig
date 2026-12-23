@@ -3105,6 +3105,14 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
     try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
     try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
+    // undone, the row says so and when at every width: its facts line breaks
+    // between its parts, is not cut, and has the room of the button that went
+    const css = deskFile("desk.css").?;
+    try expectHas(css, ".chg-meta .part { white-space: nowrap; }");
+    try expectHas(css, "#chgList li.undone button { position: absolute; visibility: hidden; }");
+    try t.expect(std.mem.indexOf(u8, css, "#chgList li.undone .chg-meta") == null);
+    try expectHas(js, "el(\"span\", \"came part\", ok ? \"Undone \" + when(at) : \"Not undone\")");
+    try expectHas(js, "const undone = el(\"span\", \"part\", \"Undone \");");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
     try expectHas(js, "if (!armed) return ask(true);");
@@ -3120,6 +3128,12 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try expectHas(js, "const d = await post(\"change-undo\", { n: c.n });");
     try expectHas(js, "outcome = { said: d.said, ok: d.ok };");
     try t.expectEqual(1, std.mem.count(u8, js, "post(\"change-undo\""));
+    // an Undo on its way is known by its change: a row drawn anew says
+    // "Undoing…" too and takes no press, and the answer is in the row there is
+    try expectHas(js, "undoing.add(c.n);");
+    try expectHas(js, "const b = undoing.has(c.n) && head.querySelector(\"button.btn\");");
+    try expectHas(js, "undoing.delete(c.n);");
+    try expectHas(js, "if (b) b.removeAttribute(\"aria-disabled\");");
     // what was written is not on the page: the list has no text to show
     try t.expect(std.mem.indexOf(u8, js, "c.text") == null);
 }
@@ -3169,6 +3183,23 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     // where replies are sent names every provider harness may be sending to:
     // the one it has, the ones asked for and not answered, the one in the list
     try expectHas(js, "say(v, [has, ...speakSent.map((x) => x.to), v])");
+    // "the one it has" is what harness said last, also while a choice made here is on its way
+    try expectHas(js, "const has = speakHas;");
+    try expectHas(js, "if (d.settings && asked >= speakHasAt) {");
+    // each field's posts reach harness in the order made, and no field waits for another
+    try expectHas(js, "(v) => inTurn(id, () => post(\"personality\", { [key]: v }))");
+    try expectHas(js, "(v) => inTurn(\"quiet\", () => post(\"system\", { quiet: v }))");
+    try expectHas(js, "inTurn(\"theme\", () => post(\"settings\", { theme: choice }))");
+    try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
+    try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
+    try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: !!on }))");
+    // a provider's field typed behind a choice of the provider that was then
+    // refused is not sent: it stays, and says why
+    try expectHas(js, "if (to === undefined || has() !== to) {");
+    try expectHas(js, "throw new Error(\"Not saved: the provider wasn't changed.\");");
+    try expectHas(js, "const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();");
+    try expectHas(js, "(v) => ofProvider(\"system\", $(\"sysProvider\"), id, ");
+    try expectHas(js, "(v) => ofProvider(\"speak\", $(\"speakSel\"), id, readsAloud, ");
     // the page behind the open dialog is held still
     try expectHas(js, "document.documentElement.classList.add(\"modal\");");
     try expectHas(deskFile("desk.css").?, "html.modal { overflow: hidden; }");
@@ -3222,7 +3253,12 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     try expectHas(js, "const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);");
     try expectHas(js, "c.avatar !== avatarNow()");
     // another voice drops the values refused for the one before
-    try expectHas(js, "for (const [id, at] of speakFields) dropRefused(id, at);");
+    try expectHas(js, "for (const [id, at] of speakFields) providerTaken(id, at, to);");
+    // that no key is stored comes first, before what waits: a cut takes the wait
+    try expectHas(js, " key is stored: model calls are refused.\" + (both ? \" Saved. It applies when the work under way ends.\" : \"\") : \"\";");
+    try expectHas(html, "<div class=\"setting roomy\"><select id=\"sysProvider\"");
+    try expectHas(css, "@media (max-width: 680px) { .setting.roomy { --said: 40px; --lines: 2; } }");
+    try expectHas(css, "@media (max-width: 360px) { .setting.roomy { --said: 58px; --lines: 3; } }");
 }
 
 test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
@@ -3294,6 +3330,13 @@ test "the_desk_page_reads_nothing_aloud_into_an_open_microphone_and_keeps_a_refu
     const js = deskFile("desk.js").?;
     try expectHas(js, "if (S.speaking || opening || recorder) return;");
     try expectHas(js, "if (S.speaking) stopReading();");
+    // with "Off", chosen here or in another window, the reading ends and
+    // what waits is dropped; while a choice is on its way no next one begins
+    try expectHas(js, "if (speakHas === \"off\") readingOff();");
+    try expectHas(js, "if (to === \"off\") readingOff();");
+    try expectHas(js, "if (S.settings.speak === \"off\" || speakHas === \"off\") return false;");
+    try expectHas(js, "if (speakSent.length > 0) return;");
+    try expectHas(deskFile("index.html").?, "With Off, nothing is read, urgent alerts included.");
     // the recording's own line, which no other sentence clears
     try expectHas(deskFile("index.html").?, "<p class=\"compose-note\" id=\"recNote\" role=\"status\" hidden></p>");
     try expectHas(js, "recKept = { conv, blob, type, full, why: \"\" };");

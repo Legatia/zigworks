@@ -211,8 +211,12 @@ has a dot for news since you last opened one on the desk
   how it was allowed ("main added trigger btc (you allowed it)."). Where
   harness can put things back exactly there is an Undo; a second click
   confirms, from half a second after the question ("Press again to
-  undo."; Escape lets it go), and the row says what came of it (when it
-  was undone, or why harness did nothing). What was
+  undo."; Escape lets it go). The row says "Undoing…" until harness has
+  answered, also in a list opened again meanwhile, and then what came of
+  it (when it was undone, or why harness did nothing). The row keeps
+  its height then, so no other row moves; undone, its words have the
+  button's room, and a narrow window breaks the line of number and times
+  between them, never inside a date or a time. What was
   written is not on the page: `/change N` in the chat shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.
@@ -231,7 +235,10 @@ usual model the one before stays, and the line under it says whose it is
 ("This model was set for Anthropic.") until it is changed; the page
 remembers that only while it is open. A change that waits for a run to end
 says so under the field you changed: "Saved. It applies when the work
-under way ends."
+under way ends." A model typed while a change of the provider is on its way
+is sent after it. If harness refuses that change, the model isn't sent: it
+stays in its field with "Not saved: the provider wasn't changed." The same
+goes for the model and the voice under Voice.
 
 Until harness's facts have loaded once, Personality, Voice and System say
 "Loading…", or why they didn't load, with "Try again".
@@ -257,9 +264,11 @@ speak = off          ; off, browser, openai, gemini, or a [provider NAME] with a
 Replies in the conversation the desk shows are read aloud once (a long one
 its first two sentences, then "The rest is on screen."); urgent alerts are
 always read while the desk is open and not muted; in quiet hours only
-they are. While one is read the card's button is "Stop reading", which ends
-that reply only; afterwards it is "Play the reply", which reads the last
-one again. A reply that couldn't be read aloud says why over the chat's
+they are. With Off, nothing is read, urgent alerts included: chosen here or
+in another window, it ends the reply being read and drops the ones waiting,
+as Mute does. While one is read the card's button is "Stop reading", which
+ends that reply only; afterwards it is "Play the reply", which reads the
+last one again. A reply that couldn't be read aloud says why over the chat's
 foot, above the message field. With no avatar chosen the
 replies are read all the same, by the voice alone.
 

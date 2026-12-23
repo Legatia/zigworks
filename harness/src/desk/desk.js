@@ -2464,7 +2464,7 @@ $("floatBtn").addEventListener("click", async () => {
   renderHeader();
   sayFloat();
   try {
-    await post("settings", { float: on });
+    await inTurn("float", () => post("settings", { float: on }));
   } catch (err) {
     // (not kept: the button and the window are as they were)
     S.settings.float = !on;
@@ -2477,7 +2477,7 @@ window.deskFloat = (on) => {
   S.settings.float = !!on;
   floatSaid = !!on;
   renderHeader();
-  post("settings", { float: !!on }).catch(() => {});
+  inTurn("float", () => post("settings", { float: !!on })).catch(() => {});
 };
 
 // off in the page as served: before this script ran, the form would have
@@ -2589,8 +2589,7 @@ const voice = () => S.avatar || plainVoice;
 
 function speakable(m, live) {
   if (!live || m.from !== "harness" || S.muted) return false;
-  const mode = S.settings.speak;
-  if (mode === "off") return false;
+  if (S.settings.speak === "off" || speakHas === "off") return false;
   if (m.urgent) return true;
   if (S.quiet.now) return false;
   return true;
@@ -2599,6 +2598,8 @@ function speakable(m, live) {
 async function speakNext() {
   // (nothing is read into an open microphone: what waits is read once the recording has ended)
   if (S.speaking || opening || recorder) return;
+  // (nor while who reads is being changed: harness's answer goes on with it, or "Off" ends it)
+  if (speakSent.length > 0) return;
   const m = S.speakQueue.shift();
   if (!m) return;
   await speakMsg(m, m.conv);
@@ -2630,6 +2631,8 @@ async function speakMsg(m, conv) {
         try {
           why = JSON.parse(why).error || why;
         } catch (_) {}
+        // (it may be "Off", chosen in another window or answered a moment later: then there is nothing to say)
+        if (r.status === 409 && turn === S.speakTurn) await loadState();
         throw new Error(why);
       }
       const audio = await r.blob();
@@ -2658,6 +2661,13 @@ function stopReading() {
   S.speaking = false;
   $("captionText").textContent = "";
   renderCard();
+}
+
+/** harness has "Off", chosen here or in another window: what is read ends, what waits is dropped, and what was said of a reading goes. */
+function readingOff() {
+  S.speakQueue = [];
+  if (S.speaking) stopReading();
+  if ($("composeNote").textContent.startsWith("Not read aloud: ")) note("composeNote", "");
 }
 
 // The card's button for the reading. While a reply is read: "Stop reading",
@@ -3036,6 +3046,8 @@ async function loadState() {
   keepAnswered(d, asked);
   const was = S.conv;
   take(d);
+  if (speakHas === "off") readingOff();
+  else speakNext();
   // the open conversation is gone (archived elsewhere): main's messages,
   // not the gone one's under main's name
   const moved = S.conv !== was && S.hist !== "loading";
@@ -3344,6 +3356,11 @@ function inTurn(what, send) {
  * thing may be from before that change: what is known of the thing stays.
  */
 function keepAnswered(d, asked) {
+  // (who reads replies aloud, as harness says it: the line that says where they go is never behind that)
+  if (d.settings && asked >= speakHasAt) {
+    speakHas = d.settings.speak;
+    speakHasAt = asked;
+  }
   const old = (what) => queues.has(what) || asked < (answeredAt.get(what) || 0);
   const keep = (to, from, keys) => { if (to && from) for (const k of keys) to[k] = from[k]; };
   if (old("who")) keep(d.personality, S.who, ["id"]);
@@ -3401,6 +3418,45 @@ function saveList(sel, at, has, send, back) {
       if (askedOf.get(sel) === mine) askedOf.delete(sel);
     }
   }, back, () => sel.value === to);
+}
+
+/**
+ * Sends the field `id`, which belongs to the provider the list `sel` stands
+ * at, in its turn. One typed behind a choice of the provider that harness
+ * then didn't take is not sent: it was typed for that one. `has` is the
+ * provider harness has (undefined: none that has such a field).
+ */
+const typedFor = new Map(); // field: the provider its value was typed for and not sent to
+const begunFor = new Map(); // field: the provider that was on its way when its value was typed, until it is sent
+function ofProvider(what, sel, id, has, send) {
+  const on = askedOf.get(sel);
+  const to = on ? on.to : begunFor.has(id) ? begunFor.get(id) : has();
+  begunFor.delete(id);
+  return inTurn(what, async () => {
+    if (to === undefined || has() !== to) {
+      if (to !== undefined) typedFor.set(id, to);
+      throw new Error("Not saved: the provider wasn't changed.");
+    }
+    typedFor.delete(id);
+    return send();
+  });
+}
+
+/** Notes what is typed in the field `id` while a choice in the list `sel` is on its way: it is for that one (see ofProvider). Before savedOnChange, which ends an edit. */
+function begins(id, sel) {
+  $(id).addEventListener("input", () => {
+    // (the first key since the page filled it, or since it was sent: another value)
+    if (filled.has($(id))) begunFor.delete(id);
+    const on = askedOf.get(sel);
+    if (on) begunFor.set(id, on.to);
+  });
+}
+
+/** The provider is now `to`: what was typed for it in the field `id` and not sent stays there, still to be saved; what was refused for the one before goes. */
+function providerTaken(id, at, to) {
+  if (typedFor.get(id) === to && $(id).getAttribute("aria-invalid") === "true") return tell(at, "Not saved.", true);
+  typedFor.delete(id);
+  dropRefused(id, at);
 }
 
 // the fields whose value is on its way to harness, or taken and not yet in the state
@@ -3633,7 +3689,7 @@ async function setTheme(choice) {
   if (themeHad === null) themeHad = themeChoice();
   const last = turnAt("themeOutcome");
   // sent before the page starts to change: a cross-fade of the whole page must not hold the save back
-  const sent = look(() => post("settings", { theme: choice }));
+  const sent = look(() => inTurn("theme", () => post("settings", { theme: choice })));
   showTheme(choice);
   const done = $("settings").open ? slow("themeOutcome", last) : () => {};
   try {
@@ -3701,7 +3757,7 @@ let sizeHad = null;
 async function setAvatarSize(size) {
   if (sizeHad === null) sizeHad = avatarSize();
   const last = turnAt("sizeOutcome");
-  const sent = look(() => post("settings", { avatar_size: size }));
+  const sent = look(() => inTurn("size", () => post("settings", { avatar_size: size })));
   showAvatarSize(size);
   const done = $("settings").open ? slow("sizeOutcome", last) : () => {};
   try {
@@ -3844,7 +3900,7 @@ function renderWho() {
 // each field of Details: its line, the POST's name for it, the state's
 const whoFields = [["whoName", "whoOutcome", "name", "own_name"], ["whoAddress", "whoAddressOutcome", "address", "address"], ["whoLanguage", "whoLanguageOutcome", "language", "language"]];
 for (const [id, at, key, has] of whoFields) {
-  savedOnChange(id, at, () => S.who[has] || "", (v) => post("personality", { [key]: v }));
+  savedOnChange(id, at, () => S.who[has] || "", (v) => inTurn(id, () => post("personality", { [key]: v })));
 }
 // a name as long as it may be: the limit is said under it, where the next letter did not go
 for (const id of ["whoName", "whoAddress"]) {
@@ -4096,14 +4152,14 @@ function renderSystem() {
   // the provider harness runs with has no key: said in the room under the list (how keys are stored is behind the "i")
   const now = (sys.providers || []).find((p) => p.name === sys.provider);
   const noKey = !!now && !now.key;
-  // (one room for both: the change that waits is said first there)
+  // (one room for both: what is refused is said first there, and a cut takes the rest)
   const both = noKey && waits && $("sysWaits").parentElement === sel.parentElement;
   if (both) under("sysWaits", "");
-  const lacks = noKey ? (both ? "Saved. It applies when the work under way ends. " : "") + "No " + providerName(now.name) + " key is stored: model calls are refused." : "";
+  const lacks = noKey ? "No " + providerName(now.name) + " key is stored: model calls are refused." + (both ? " Saved. It applies when the work under way ends." : "") : "";
   const said = $("sysNoKey");
   if ((said.dataset.said || "") !== lacks) {
     // (read whole, it keeps its room when only "It applies ..." goes)
-    const whole = lacks && said.classList.contains("whole") && said.dataset.said.endsWith(lacks);
+    const whole = lacks && said.classList.contains("whole") && said.dataset.said.startsWith(lacks);
     said.style.minHeight = whole ? said.offsetHeight + "px" : "";
     said.dataset.said = lacks;
     if (whole) said.firstChild.nodeValue = lacks;
@@ -4217,6 +4273,9 @@ $("connFind").addEventListener("input", renderConnectors);
 // /change N)
 let changes = null;
 
+// the changes whose Undo is on its way, by number: a row drawn anew meanwhile says so too, and takes no press
+const undoing = new Set();
+
 /** The list again: when its pane is opened. An Undo changes only its own row (undoSaid). */
 async function loadChanges() {
   // until the first answer; a later load keeps the list that is there
@@ -4236,15 +4295,17 @@ retry("chgAgain", loadChanges, "tabChanges");
 /**
  * What came of the Undo of change `n` is said in its own row, which keeps its
  * height: no row moves, however long the sentence. Undone, the facts line
- * says when, and the button's place stays empty (the change the Undo made is
- * listed when the pane is opened next). Refused, the facts line says "Not
- * undone" and harness's sentence stands where the change's did, cut at the
- * row's height with "Show all".
+ * says when, and the row's words have the button's room too (the change the
+ * Undo made is listed when the pane is opened next). Refused, the facts line
+ * says "Not undone" and harness's sentence stands where the change's did, cut
+ * at the row's height with "Show all".
  */
 function undoSaid(n, said, ok) {
   const at = Date.now() / 1000;
   const c = changes && (changes.changes || []).find((x) => x.n === n);
-  if (ok && c) c.undone_at = at;
+  // (a list read since the press may say so already)
+  const known = !!c && !!c.undone_at;
+  if (ok && c && !known) c.undone_at = at;
   if (!ok && !$("settings").open) sayOnDesk("chgSaid" + n, said, "Not undone: ");
   const li = $("chgList").querySelector('li[data-n="' + n + '"]');
   // its change is not in the list any more: said above it
@@ -4254,12 +4315,21 @@ function undoSaid(n, said, ok) {
   const b = li.querySelector("button.btn");
   const facts = li.querySelector(".chg-meta");
   const p = $("chgSaid" + n);
-  facts.append(el("span", "came", ok ? " · Undone " + when(at) : " · Not undone"));
+  // (in a row drawn anew since the press too)
+  const tag = li.querySelector(".ask");
+  put(tag, "");
+  tag.hidden = true;
+  if (b) b.removeAttribute("aria-disabled");
+  if (!(ok && known)) {
+    // (a line too narrow for it breaks before it, after the dot: a part is never broken)
+    facts.querySelector(".part").append(el("span", "came", " ·"));
+    facts.append(el("span", "came", " "), el("span", "came part", ok ? "Undone " + when(at) : "Not undone"));
+  }
   note(p.id, said, !ok);
   p.classList.toggle("sr", ok);
   if (!ok) {
     li.classList.add("refused");
-    b.setAttribute("aria-describedby", "chgWhat" + n + " " + p.id);
+    if (b) b.setAttribute("aria-describedby", "chgWhat" + n + " " + p.id);
     return cutRow(li);
   }
   facts.title = said;
@@ -4366,6 +4436,7 @@ function undoButton(c, what) {
     // on its way before the question was there
     if (performance.now() - askedAt < 500) return;
     // a press on a button is answered at once
+    undoing.add(c.n);
     ask(false, true);
     let outcome = null;
     try {
@@ -4375,6 +4446,7 @@ function undoButton(c, what) {
       outcome = { said: refusal(e, ""), ok: false };
     }
     ask(false);
+    undoing.delete(c.n);
     undoSaid(c.n, outcome.said, outcome.ok);
   }));
   // leaving it takes the question back
@@ -4399,8 +4471,14 @@ function renderChanges() {
     const head = el("div", "conn-head");
     // its number, as harness's sentences name it, its time, and when it was undone: facts in a row over the sentence
     const facts = el("span", "chg-meta", "Change " + c.n + " · ");
-    facts.append(el("span", "at", when(c.at)));
-    if (c.undone_at) facts.append(" · Undone ", el("span", "at", when(c.undone_at)));
+    const made = el("span", "part");
+    made.append(el("span", "at", when(c.at)), c.undone_at ? " ·" : "");
+    facts.append(made);
+    if (c.undone_at) {
+      const undone = el("span", "part", "Undone ");
+      undone.append(el("span", "at", when(c.undone_at)));
+      facts.append(" ", undone);
+    }
     const what = el("span", "chg-what", /[.!?]$/.test(c.said) ? c.said : c.said + ".");
     what.id = "chgWhat" + c.n;
     // what came of its Undo (undoSaid), and what its Undo asks (a tag on the row's corner)
@@ -4414,6 +4492,13 @@ function renderChanges() {
     for (const p of [said, tag]) {
       p.setAttribute("role", "status");
       p.hidden = true;
+    }
+    // its Undo is on its way: this row says so as the one before did, and takes no press
+    const b = undoing.has(c.n) && head.querySelector("button.btn");
+    if (b) {
+      put(tag, "Undoing…");
+      tag.hidden = false;
+      b.setAttribute("aria-disabled", "true");
     }
     li.append(head, tag);
     list.append(li);
@@ -4433,10 +4518,9 @@ $("sysProvider").addEventListener("change", () => {
       if (!sys) return waits;
       const of = sys.provider;
       for (const [id, at, key] of sysFields) {
-        if (sent[key]) {
-          delete setFor[key];
-          dropRefused(id, at);
-        } else if (sys[key] && !setFor[key] && !namesOwn(sys[key])) setFor[key] = { value: sys[key], of };
+        if (sent[key] || typedFor.has(id)) providerTaken(id, at, to);
+        if (sent[key]) delete setFor[key];
+        else if (sys[key] && !setFor[key] && !namesOwn(sys[key])) setFor[key] = { value: sys[key], of };
       }
       Object.assign(sys, sent);
       renderSystem();
@@ -4445,7 +4529,8 @@ $("sysProvider").addEventListener("change", () => {
   }, back);
 });
 for (const [id, at, key] of sysFields) {
-  savedOnChange(id, at, () => (S.settings.system || {})[key] || "", (v) => inTurn("system", async () => {
+  begins(id, $("sysProvider"));
+  savedOnChange(id, at, () => (S.settings.system || {})[key] || "", (v) => ofProvider("system", $("sysProvider"), id, () => (S.settings.system || {}).provider || "", async () => {
     const sys = S.settings.system || {};
     const waits = await postSystem({ [key]: v }, id);
     if (v && sys.provider) (kept[sys.provider] = kept[sys.provider] || {})[key] = v;
@@ -4454,7 +4539,7 @@ for (const [id, at, key] of sysFields) {
     return waits;
   }));
 }
-savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => post("system", { quiet: v }));
+savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => inTurn("quiet", () => post("system", { quiet: v })));
 
 // ---- what folds: the side's lists, as left (this window's storage)
 for (const d of document.querySelectorAll(".side details.fold")) {
@@ -4542,6 +4627,11 @@ function fitFiles() {
 // yet: { to, lost }. One whose answer never came (`lost`: when) may have been
 // taken, and stays until a state asked for after it says what harness has.
 let speakSent = [];
+// Who reads them as harness said it last (a state, or its answer to a choice
+// made here), and since when that is known. S.settings.speak is what the list
+// goes by: while a choice made here is on its way it stays the one before.
+let speakHas = "";
+let speakHasAt = 0;
 let speakLoose = false; // the line that says where may take another height now (speakWhere)
 
 /** Sends the choice `to`: from here until its answer harness may be using it. */
@@ -4555,14 +4645,19 @@ async function postSpeak(to) {
     // (as harness does: the model and the voice of another kind of provider go)
     const kind = (name) => ((S.settings.speakers || []).find((x) => x.name === name) || {}).api;
     if (kind(to) && kind(to) !== kind(S.settings.speak)) S.settings.speak_model = S.settings.speak_voice = "";
-    S.settings.speak = to;
+    S.settings.speak = speakHas = to;
+    speakHasAt = performance.now();
     over();
+    if (to === "off") readingOff();
   } catch (e) {
     if (e instanceof NoAnswer) mine.lost = performance.now();
     else over();
     throw e;
   } finally {
     speakWhere();
+    renderHeader();
+    renderCard();
+    speakNext();
   }
 }
 
@@ -4577,7 +4672,7 @@ function speakWhere() {
   const all = S.settings.speakers || [];
   const find = (name) => all.find((x) => x.name === name);
   const v = $("speakSel").value || S.settings.speak;
-  const has = S.settings.speak;
+  const has = speakHas;
   const sp = find(v);
   const p = $("speakWhere");
   // where replies would go (the provider and its host) is said before a
@@ -4603,10 +4698,11 @@ function speakWhere() {
   p.style.minHeight = "";
   const room = Math.max(held, ...(v !== has || speakSent.length > 0 ? [say(v, [v]), say(has, [has])] : []));
   if (say(v, [has, ...speakSent.map((x) => x.to), v]) < room) p.style.minHeight = room + "px";
-  $("speakTune").hidden = !sp;
+  // (with none chosen they stay while one holds what was typed for a provider harness then didn't take)
+  $("speakTune").hidden = !sp && !speakFields.some(([id]) => leftAlone($(id)));
   if (sp) {
     // what's written is the chosen provider's; another shows its defaults
-    const mine = v === has;
+    const mine = v === S.settings.speak;
     for (const [id, key, def] of [["speakModel", "speak_model", sp.model], ["speakVoice", "speak_voice", sp.voice]]) {
       const input = $(id);
       input.placeholder = def;
@@ -4660,14 +4756,17 @@ $("speakSel").addEventListener("change", () => {
   listChanged(sel, () => saveList(sel, "speakOutcome", () => S.settings.speak, (to) => inTurn("speak", async () => {
     await postSpeak(to);
     // a model or a voice refused for the one before is none of this one's
-    for (const [id, at] of speakFields) dropRefused(id, at);
+    for (const [id, at] of speakFields) providerTaken(id, at, to);
   }), back), back);
 });
 
+/** The provider that reads replies aloud; undefined with Off or the browser's voice, which have no such field. */
+const readsAloud = () => ((S.settings.speakers || []).some((x) => x.name === S.settings.speak) ? S.settings.speak : undefined);
 const speakFields = [["speakModel", "speakModelOutcome", "speak_model"], ["speakVoice", "speakVoiceOutcome", "speak_voice"]];
 for (const [id, at, key] of speakFields) {
+  begins(id, $("speakSel"));
   // (they are the provider's the list stands at: another one's than harness has shows none)
-  savedOnChange(id, at, () => ($("speakSel").value === S.settings.speak && S.settings[key]) || "", (v) => inTurn("speak", async () => {
+  savedOnChange(id, at, () => ($("speakSel").value === S.settings.speak && S.settings[key]) || "", (v) => ofProvider("speak", $("speakSel"), id, readsAloud, async () => {
     await post("settings", { [key]: v });
     S.settings[key] = v;
   }));
