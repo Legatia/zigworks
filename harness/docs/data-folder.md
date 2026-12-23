@@ -151,8 +151,9 @@ The first start of a new version moves some files of before into new ones
 and keeps each old one beside it (`NAME.migrated`). An older harness does
 not read everything the new one writes, and refuses to start on it, one
 file at a time: `private_for`, `hide` or `hide_people` under `[model]` in
-config.ini, a `late =` line in `triggers.ini`, a workflow with a `remind`
-step (the medication reminders, `workflows/med-N.wf`). To run an older
+config.ini, `small` under `[provider NAME]` there, a `late =` line in
+`triggers.ini`, a workflow with a `remind` step (the medication reminders,
+`workflows/med-N.wf`). To run an older
 version on this folder, stop harness, copy the folder, then edit the copy:
 
 - `triggers.ini`: delete the `late = …` lines, and the sections that
@@ -174,7 +175,8 @@ version on this folder, stop harness, copy the folder, then edit the copy:
   lines (below the line that says it was carried over), or its runs and
   hidden values go to the usual model. 0.4.1 refuses a `[route]`
   section: for it, leave those lines as they are (then the new version
-  does not carry them over again).
+  does not carry them over again). Delete `small = …` under
+  `[provider NAME]` too: 0.5.1 and older refuse it.
 - `memory/`, `rules`, `state/people/`: `ID.md.migrated`,
   `rules.migrated` and `NAME.txt.migrated` are the files as they were;
   rename them back for pins, mention counts and people's notes. The

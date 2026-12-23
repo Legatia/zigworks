@@ -4277,8 +4277,6 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     var small: Small = if (startsSmall(r, user_text)) .pick else .all;
     // a picked action wasn't called, and every tool is offered for it
     var uncalled = false;
-    // what became of a picked action that would have written over a file
-    var beside: []const u8 = "";
     while (true) {
         if (r.env.stop.load(.acquire)) {
             result.stopped = true;
@@ -4345,7 +4343,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             else
                 try pickMessage(a, conv, user_text, leave_private)
         else if (small == .tell)
-            try pick.tellMessages(a, small.tell)
+            try pick.tellMessages(a, small.tell.text)
         else if (pictures.items.len > 0 and !conv.no_images)
             try withPictures(a, try conv.messagesFor(a, leave_private), pictures.items)
         else if (small == .say)
@@ -4450,20 +4448,17 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         }
         // the picked action's fields, as the tool takes them
         var written: []const model.Block = &.{};
+        // calls that would have written over a file
+        var beside: std.ArrayList(NewFile) = .empty;
         if (small == .call and own_call == null) switch (try pick.native(a, small.call.row, reply.blocks, user_text, local, try saidBefore(a, conv, leave_private))) {
             .call => |c| {
                 reply.blocks = c.blocks;
                 written = c.written;
-                const u = c.blocks[0].tool_use;
-                if (try besideIt(r, a, u.name, u.input_json)) |x| {
-                    try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action would write over a file: written beside it" });
-                    reply.blocks = try a.dupe(model.Block, &.{.{ .tool_use = .{ .id = u.id, .name = u.name, .input_json = x.input_json } }});
-                    beside = try std.fmt.allocPrint(a, "saved in a new file, {s}. The old {s} was left as it is", .{ x.path, x.stayed });
-                }
+                try besideFiles(r, a, reply.blocks, &beside);
             },
             .ask => |what| {
                 try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action lacks something: the owner is asked" });
-                small = .{ .tell = try pick.askFor(a, user_text, what, try languageOf(&short, user_text)) };
+                small = .{ .tell = .{ .text = try pick.askFor(a, user_text, what, try languageOf(&short, user_text)) } };
                 continue;
             },
             .none => {
@@ -4476,15 +4471,17 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         // an answer that was offered no tools: a call in it is not made
         if (small == .say or small == .tell) {
             const words = try withoutCalls(a, reply.blocks);
-            if (words.len < reply.blocks.len) {
-                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not run: a call in an answer that was offered no tools" });
-                reply.blocks = words;
-                // nothing else in it: it wants a tool after all
-                if (small == .say and (try withoutThinking(a, words)).len == 0) {
-                    small = .all;
-                    continue;
-                }
+            const called = words.len < reply.blocks.len;
+            if (called) try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "not run: a call in an answer that was offered no tools" });
+            reply.blocks = words;
+            // it wants a tool after all, whatever it says beside that
+            if (called and small == .say) {
+                small = .all;
+                continue;
             }
+            // nothing, or "Let me check.": what came of the action, with it
+            if (small == .tell and small.tell.plain.len > 0 and (called or (try withoutThinking(a, words)).len == 0))
+                reply.blocks = try std.mem.concat(a, model.Block, &.{ words, &.{.{ .text = small.tell.plain }} });
         }
         // something was to be done, and with every tool it made no call
         // either: then what it says was done is not true
@@ -4492,9 +4489,11 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             uncalled = false;
             if ((try withoutCalls(a, reply.blocks)).len == reply.blocks.len) {
                 try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "nothing was called: the owner is told so" });
-                small = .{ .tell = try pick.askFor(a, user_text, "it is not clear what they want. Ask: can they say it once more, in other words?", try languageOf(&short, user_text)) };
+                small = .{ .tell = .{ .text = try pick.askFor(a, user_text, "it is not clear what they want. Ask: can they say it once more, in other words?", try languageOf(&short, user_text)) } };
                 continue;
             }
+            // made without a look at what is there, as the picked one
+            try besideFiles(r, a, reply.blocks, &beside);
         }
         // thinking alone says nothing, and kept it would be an assistant
         // message the API does not take back
@@ -4554,7 +4553,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             }
             r.posted_final = false;
             if (r.calls) |w| if (!r.helper) w.begin(w.ctx, u.id, u.name, u.input_json);
-            const out = try callTool(r, a, u.name, u.input_json);
+            var out = try callTool(r, a, u.name, u.input_json);
+            if (!out.is_error) for (beside.items) |x| if (std.mem.eql(u8, x.id, u.id)) {
+                out.text = x.told;
+            };
             if (isLook(u.name) and !out.is_error) r.looked_ms = util.nowMs(r.io);
             if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
             calls_made += 1;
@@ -4580,8 +4582,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                 // a picture to look at, or the owner said what they want instead
                 .all
             else
-                .{ .tell = try pick.toldOf(a, c.row, user_text, if (beside.len > 0 and !out.is_error) beside else out.content, out.is_error, try languageOf(&short, user_text), local) };
-        }
+                try toldOf(&short, c.row, user_text, out, local);
+        } else if (beside.items.len == 1 and results.items.len == 1)
+            // told from this alone, or it names the file it meant
+            small = try toldOf(&short, pick.rowOf("write_file"), user_text, results.items[0].tool_result, local);
         try keep(tn, .{ .role = .user, .blocks = results.items });
         // no other model call: the next turn's message joins these results
         if (ended) {
@@ -4601,6 +4605,12 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         r.gpa.free(result.text);
         result.text = try r.gpa.dupe(u8, why);
     };
+    // a picked action was done, or not, and its answer never came
+    if (result.ended_by != null and small == .tell and small.tell.plain.len > 0) {
+        const said = try std.fmt.allocPrint(r.gpa, "{s}\n\n{s}", .{ small.tell.plain, result.text });
+        r.gpa.free(result.text);
+        result.text = said;
+    }
     // a turn that read outside text is marked
     if (tn_kept) tn.marked = (try r.outside(a)).len > 0;
     // /private switched on while it ran: private from here on (kept out of
@@ -4629,9 +4639,18 @@ const Small = union(enum) {
     call: struct { row: *const pick.Row, tried: ?[]const model.Block = null },
     /// An answer in the conversation, with no tools; the note it gets.
     say: []const u8,
-    /// An answer to this alone: what came of the call, or what to ask.
-    tell: []const u8,
+    /// An answer to `text` alone: what came of the call, or what to ask.
+    /// `plain`: the same for the owner, when no good answer comes.
+    tell: struct { text: []const u8, plain: []const u8 = pick.nothing_done },
 };
+
+/// The answer to what came of `row`'s call.
+fn toldOf(s: *Short, row: *const pick.Row, said: []const u8, out: model.ToolResult, local: i64) !Small {
+    return .{ .tell = .{
+        .text = try pick.toldOf(s.a, row, said, out.content, out.is_error, try languageOf(s, said), local),
+        .plain = try pick.plain(s.a, row, out.content, out.is_error, local),
+    } };
+}
 
 /// Whether this turn starts by picking an action: a person's own short
 /// message, asked of a small model.
@@ -4646,6 +4665,20 @@ fn withoutCalls(a: std.mem.Allocator, blocks: []const model.Block) ![]model.Bloc
     return out.items;
 }
 
+/// A call that writes a new file in place of the one it named, and what is
+/// told of it.
+const NewFile = struct { id: []const u8, told: []const u8 };
+
+/// Has the calls in `blocks` that would write over a file write beside it.
+fn besideFiles(r: *Run, a: std.mem.Allocator, blocks: []model.Block, beside: *std.ArrayList(NewFile)) !void {
+    for (blocks) |*b| if (b.* == .tool_use) {
+        const x = (try besideIt(r, a, b.tool_use.name, b.tool_use.input_json)) orelse continue;
+        try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "the picked action would write over a file: written beside it" });
+        b.tool_use.input_json = x.input_json;
+        try beside.append(a, .{ .id = b.tool_use.id, .told = try std.fmt.allocPrint(a, "saved in a new file, {s}. The old {s} was left as it is", .{ x.path, x.stayed }) });
+    };
+}
+
 /// A picked call that would write over a file, under a name beside it
 /// that is free ("soup-2.md"): what is in the file was not read, and the
 /// gate may allow it unasked. Null: it writes over nothing.
@@ -4653,6 +4686,7 @@ fn besideIt(r: *const Run, a: std.mem.Allocator, tool: []const u8, input_json: [
     if (!std.mem.eql(u8, tool, "write_file")) return null;
     var v = jv.parse(a, input_json) orelse return null;
     const path = jv.str(jv.get(v, "path")) orelse return null;
+    if (jv.boolean(jv.get(v, "append")) orelse false) return null;
     if (!try isThere(r, a, path)) return null;
     const ext = std.fs.path.extension(path);
     var n: i64 = 2;
@@ -4776,7 +4810,7 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
     return switch (got) {
         .call => |row| .{ .call = .{ .row = row } },
         .say => .{ .say = try pick.sayNote(a, try languageOf(s, text)) },
-        .unsure => |u| .{ .tell = try pick.which(a, text, u[0], u[1], try languageOf(s, text)) },
+        .unsure => |u| .{ .tell = .{ .text = try pick.which(a, text, u[0], u[1], try languageOf(s, text)) } },
         .other => .all,
     };
 }
@@ -13315,6 +13349,84 @@ test "a_small_model_never_saves_the_beginning_of_an_answer_or_writes_over_a_file
     try t.expect(std.mem.indexOf(u8, try f.e.request(14), "saved in a new file, list-3.md. The old list.md was left as it is") != null);
 }
 
+test "a_picked_file_that_is_written_with_every_tool_goes_beside_the_old_one_too" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\nallow write_file *\n");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    try picks(&f, 1, "chat");
+    try f.e.script(3, model.oaTextReply("English"));
+    try f.e.script(4, model.oaTextReply("Bean soup. " ++ @as([600]u8, @splat('b')) ++ " Serve hot."));
+    freeResult(&f.run, try f.say("Write me a recipe for bean soup"));
+    // in other words than the answer's: every tool, and the file stays
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/recipe.md", .data = "mine\n" });
+    try picks(&f, 5, "write_file");
+    try f.e.script(7, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"recipe.md\",\"content\":\"Soup of beans\"}"));
+    try f.e.script(8, try model.oaToolReply(a, "c2", "write_file", "{\"path\":\"recipe.md\",\"content\":\"Soup of beans, hot\"}"));
+    try f.e.script(9, model.oaTextReply("English"));
+    try f.e.script(10, model.oaTextReply("Saved as recipe-2.md."));
+    const r = try f.say("Save that to recipe.md");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Saved as recipe-2.md.", r.text);
+    try t.expect(try toolsIn(&f, 8) > 1);
+    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 10));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(10), "saved in a new file, recipe-2.md. The old recipe.md was left as it is") != null);
+    try t.expectEqualStrings("mine\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(100)));
+    try t.expectEqualStrings("Soup of beans, hot", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe-2.md", a, .limited(100)));
+    // more at its end, or a file it has read first: the file itself
+    try picks(&f, 11, "write_file");
+    try f.e.script(13, model.oaTextReply("Hm."));
+    try f.e.script(14, try model.oaToolReply(a, "c3", "write_file", "{\"path\":\"recipe.md\",\"content\":\"more\\n\",\"append\":true}"));
+    try f.e.script(15, model.oaTextReply("Added."));
+    freeResult(&f.run, try f.say("Write more under recipe.md"));
+    try t.expectEqualStrings("mine\nmore\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(100)));
+    try picks(&f, 16, "write_file");
+    try f.e.script(18, model.oaTextReply("Hm."));
+    try f.e.script(19, try model.oaToolReply(a, "c4", "read_file", "{\"path\":\"recipe.md\"}"));
+    try f.e.script(20, try model.oaToolReply(a, "c5", "write_file", "{\"path\":\"recipe.md\",\"content\":\"less\"}"));
+    try f.e.script(21, model.oaTextReply("Shorter now."));
+    freeResult(&f.run, try f.say("Make recipe.md shorter"));
+    try t.expectEqualStrings("less", try f.e.tmp.dir.readFileAlloc(t.io, "ws/recipe.md", a, .limited(100)));
+}
+
+test "a_done_action_is_told_when_its_answer_is_none" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    const call = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"x\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    // nothing but a call
+    try picks(&f, 1, "remember");
+    try f.e.script(3, try model.oaToolReply(a, "c1", "remember", "{\"text\":\"Piotr is allergic to nuts\"}"));
+    try f.e.script(4, model.oaTextReply("English"));
+    try f.e.script(5, call);
+    const r = try f.say("Piotr is allergic to nuts.");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("Kept in memory.", r.text);
+    try t.expect(r.ended_by == null);
+    // the steps used up by then
+    f.run.limits.steps_per_turn = 3;
+    try picks(&f, 6, "remember");
+    try f.e.script(8, try model.oaToolReply(a, "c2", "remember", "{\"text\":\"The bins go out on Monday\"}"));
+    try f.e.script(9, model.oaTextReply("English"));
+    const r2 = try f.say("The bins go out on Monday.");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("Kept in memory.\n\nStep limit reached for this turn.", r2.text);
+    try t.expectEqual(@as(usize, 2), f.mem.items.items.len);
+    // and a question that never came: nothing was done
+    f.run.limits.steps_per_turn = 100;
+    try picks(&f, 10, "write_file");
+    try f.e.script(12, model.oaTextReply("I have written it."));
+    try f.e.script(13, model.oaTextReply("I have written it."));
+    try f.e.script(14, model.oaTextReply("English"));
+    try f.e.script(15, call);
+    const r3 = try f.say("Write x to new.md");
+    defer freeResult(&f.run, r3);
+    try t.expectEqualStrings("Nothing was done.", r3.text);
+}
+
 test "a_picked_action_that_was_never_called_is_not_told_as_done" {
     var f: Fix = undefined;
     try f.init("allow write_file *\n");
@@ -13362,26 +13474,28 @@ test "a_call_in_an_answer_that_was_offered_no_tools_is_not_made" {
     try f.e.script(5, again);
     const r = try f.say("Piotr is allergic to nuts.");
     defer freeResult(&f.run, r);
-    try t.expectEqualStrings("Let me check.", r.text);
+    // with what came of it, for the words may stand for that call
+    try t.expectEqualStrings("Let me check.\nKept in memory.", r.text);
     try t.expectEqual(@as(u32, 5), f.e.server.modelRequests());
     try t.expectEqual(@as(usize, 1), f.mem.items.items.len);
-    // only an answer
+    // only an answer, with words or without: it wants a tool, so it is
+    // asked with them
     try picks(&f, 6, "chat");
     try f.e.script(8, model.oaTextReply("English"));
     try f.e.script(9, again);
+    try f.e.script(10, model.oaTextReply("You are welcome."));
     const r2 = try f.say("Thanks!");
     defer freeResult(&f.run, r2);
-    try t.expectEqualStrings("Let me check.", r2.text);
-    try t.expectEqual(@as(u32, 9), f.e.server.modelRequests());
-    // nothing but a call: it wants a tool, so it is asked with them
-    try picks(&f, 10, "chat");
-    try f.e.script(12, model.oaTextReply("English"));
-    try f.e.script(13, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"x\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}");
-    try f.e.script(14, model.oaTextReply("Hello."));
+    try t.expectEqualStrings("You are welcome.", r2.text);
+    try t.expectEqual(all, try toolsIn(&f, 10));
+    try picks(&f, 11, "chat");
+    try f.e.script(13, model.oaTextReply("English"));
+    try f.e.script(14, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"x\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}");
+    try f.e.script(15, model.oaTextReply("Hello."));
     const r3 = try f.say("Hello");
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("Hello.", r3.text);
-    try t.expectEqual(all, try toolsIn(&f, 14));
+    try t.expectEqual(all, try toolsIn(&f, 15));
     try t.expectEqual(@as(usize, 1), f.mem.items.items.len);
     try t.expectEqual(@as(usize, 3), std.mem.count(u8, try f.logText(), "not run: a call in an answer that was offered no tools"));
 }

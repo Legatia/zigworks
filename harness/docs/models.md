@@ -147,12 +147,18 @@ harness: out of a plain list it read today's and Friday's reminders as
 tomorrow's. If you turn a call down and say what you want instead, the
 turn goes on with every tool. If it was to do something and made no call
 even then, harness doesn't pass on what it says: you are asked to say it
-in other words.
+in other words. When the action was done and no good answer to it comes,
+you get what the tool said ("Kept in memory.").
 
 "Save that to soup.md" writes the whole answer before, though the model
-is shown only its first 400 bytes. A file that is there already is never
-written over this way: the text goes into a new one beside it, such as
-`soup-2.md`, and you are told so.
+is shown only its first 400 bytes. Words that stand in your own message
+are written as they are, and a piece the model copied from further up as
+it copied it. When harness can't tell whether something is missing, the
+turn goes on with every tool. A file that is there already isn't written
+over: the text goes into a new one beside it, such as `soup-2.md`, and you
+are told so. That holds for the action picked from the list, and for the
+first step with every tool when that action didn't work out. In all other
+turns `write_file` replaces a file, as it does without the setting.
 
 Rules, questions and the log are the same as ever: a reminder of yours is
 still shown to you with harness's reading of it before it is set. A

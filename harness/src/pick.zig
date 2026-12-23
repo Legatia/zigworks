@@ -321,17 +321,10 @@ fn withoutCommands(a: Allocator, text: []const u8) ![]const u8 {
 /// What came of `row`'s call, for the answer to it.
 /// `local`: now, in the owner's time.
 pub fn toldOf(a: Allocator, row: *const Row, said: []const u8, outcome: []const u8, failed: bool, language: ?[]const u8, local: i64) ![]const u8 {
-    if (!failed and std.mem.eql(u8, row.id, "schedule_show")) {
-        return told(a, said, try byDay(a, outcome, local), language);
-    }
-    if (!failed and row.form == .reminder) if (std.mem.indexOf(u8, outcome, applies)) |i|
-        // without its name: a model read "20:00" out of the digits in one
-        return told(a, said, try std.fmt.allocPrint(a, "the reminder is set. {s}", .{try std.mem.replaceOwned(u8, a, outcome[i + applies.len ..], ", no model call, says: ", ": ")}), language);
+    if (!failed) if (try inWords(a, row, outcome, local)) |x| return told(a, said, x, language);
     // only the gate's own words: an error can carry a page's
     if (failed and std.mem.startsWith(u8, outcome, "refused by the gate: denied by the owner")) return told(a, said, not_done ++ said_no, language);
-    if (!failed and std.mem.eql(u8, row.id, "remember")) return told(a, said, try remembered(a, outcome), language);
-    const own = std.mem.eql(u8, row.tool, "household") or std.mem.eql(u8, row.tool, "people");
-    const x = if (own) try withoutCommands(a, outcome) else outcome;
+    const x = try forOwner(a, row, outcome);
     const y = util.cut(x, max_outcome);
     // after others' text the owner's words stand once more: what a small
     // model reads last weighs most with it
@@ -340,6 +333,34 @@ pub fn toldOf(a: Allocator, row: *const Row, said: []const u8, outcome: []const 
 }
 
 const not_done = "NOT done: ";
+
+/// What the owner reads of a done call when no answer came of it, or one
+/// that wanted another call; "": text of others was read, nothing done.
+pub fn plain(a: Allocator, row: *const Row, outcome: []const u8, failed: bool, local: i64) ![]const u8 {
+    if (failed) return nothing_done;
+    if (row.outside) return "";
+    const x = (try inWords(a, row, outcome, local)) orelse try forOwner(a, row, outcome);
+    const y = std.mem.trimEnd(u8, util.cut(try std.mem.replaceOwned(u8, a, x, as_said_now, ""), max_outcome), " \n");
+    if (y.len == 0) return "";
+    return std.fmt.allocPrint(a, "{c}{s}{s}", .{ std.ascii.toUpper(y[0]), y[1..], if (isLetter(y[y.len - 1])) "." else "" });
+}
+
+pub const nothing_done = "Nothing was done.";
+
+/// What a done call gave, where the tool's own words won't do.
+fn inWords(a: Allocator, row: *const Row, outcome: []const u8, local: i64) !?[]const u8 {
+    if (std.mem.eql(u8, row.id, "schedule_show")) return try byDay(a, outcome, local);
+    if (std.mem.eql(u8, row.id, "remember")) return try remembered(a, outcome);
+    if (row.form == .reminder) if (std.mem.indexOf(u8, outcome, applies)) |i|
+        // without its name: a model read "20:00" out of the digits in one
+        return try std.fmt.allocPrint(a, "the reminder is set. {s}", .{try std.mem.replaceOwned(u8, a, outcome[i + applies.len ..], ", no model call, says: ", ": ")});
+    return null;
+}
+
+fn forOwner(a: Allocator, row: *const Row, outcome: []const u8) ![]const u8 {
+    const own = std.mem.eql(u8, row.tool, "household") or std.mem.eql(u8, row.tool, "people");
+    return if (own) withoutCommands(a, outcome) else outcome;
+}
 
 /// Each line of `text` behind a "> ": no line of a page can pass for one
 /// of the request's own ("Outcome: …", "Write in …").
@@ -357,7 +378,7 @@ fn remembered(a: Allocator, outcome: []const u8) ![]const u8 {
     if (std.mem.startsWith(u8, outcome, "already in memory")) return "it was in memory already";
     if (!std.mem.startsWith(u8, outcome, "saved as ")) return outcome;
     var out: std.ArrayList(u8) = .empty;
-    const kept = "kept in memory, as the owner said it now";
+    const kept = "kept in memory" ++ as_said_now;
     try out.appendSlice(a, kept);
     var it = std.mem.tokenizeScalar(u8, outcome, '\n');
     while (it.next()) |l| {
@@ -368,6 +389,8 @@ fn remembered(a: Allocator, outcome: []const u8) ![]const u8 {
     }
     return out.items;
 }
+
+const as_said_now = ", as the owner said it now";
 
 const applies = "; it applies now. ";
 
@@ -553,7 +576,7 @@ pub fn tellMessages(a: Allocator, last: []const u8) ![]const model.Message {
     return msgs;
 }
 
-fn rowOf(id: []const u8) *const Row {
+pub fn rowOf(id: []const u8) *const Row {
     for (&rows) |*r| if (std.mem.eql(u8, r.id, id)) return r;
     unreachable;
 }
@@ -617,23 +640,41 @@ pub fn native(a: Allocator, row: *const Row, blocks: []const model.Block, said: 
     return .{ .call = .{ .blocks = out[0..1], .written = out[1..2] } };
 }
 
-/// A file's text, when the model was shown the answer before only cut: its
-/// words copied up to there go on to that answer's end, which harness has;
-/// a piece from further up, and what the owner said themselves, stay as
-/// they are. Null: neither, so something could be missing.
+/// A file's text, when the model was shown the answer before only cut.
+/// What the owner said themselves stays as it is, and so does a piece from
+/// further up in that answer; its words copied up to the cut go on to its
+/// end, which harness has. Null: something could be missing (words that
+/// stop a little before the cut may be all the owner asked for, or not).
 fn toTheEnd(a: Allocator, b: Before, said: []const u8, text: []const u8) !?[]const u8 {
+    if (try hasWords(a, said, text)) return text;
     const some = 40;
+    const all = b.whole.len <= Before.max;
+    const shown = if (all) b.whole else b.answered[0 .. b.answered.len - Before.more.len];
     // where its end stands last
     var end: ?usize = null;
     var i: usize = 0;
-    while (letters(b.whole, text[text.len -| some..], i)) |x| : (i = x[0] + 1) end = x[1];
-    const e = end orelse return if (letters(said, text, 0) != null) text else null;
-    if (b.whole.len <= Before.max or e + some < b.answered.len - Before.more.len) return text;
+    while (letters(shown, text[text.len -| some..], i)) |x| : (i = x[0] + 1) end = x[1];
+    const e = end orelse return null;
+    if (all or e + some < shown.len) return text;
+    if (text.len < some) return null;
+    for (shown[e..]) |c| if (isLetter(c)) return null;
     if (letters(b.whole, util.cut(text, some), 0)) |s| return b.whole[s[0]..];
     // its beginning in other words (a slip put right): those, and the rest
     var n = text.len;
     while (!isLetter(text[n - 1])) n -= 1;
     return try std.fmt.allocPrint(a, "{s}{s}", .{ text[0..n], b.whole[e..] });
+}
+
+/// Whether `part` stands in `text` as whole words, in small letters or not.
+fn hasWords(a: Allocator, text: []const u8, part: []const u8) !bool {
+    const x = try lowered(a, text);
+    const y = try lowered(a, part);
+    var i: usize = 0;
+    while (letters(x, y, i)) |at_| : (i = at_[0] + 1) {
+        if (at_[0] > 0 and isLetter(x[at_[0] - 1])) continue;
+        if (at_[1] == x.len or !isLetter(x[at_[1]])) return true;
+    }
+    return false;
 }
 
 /// Where `part` stands in `text` from `since` on, by its letters and digits
@@ -1324,6 +1365,22 @@ test "a_call_that_needs_the_whole_answer_before_isnt_made_from_its_beginning" {
     try t.expectEqualStrings("Ela", (try toTheEnd(a, b, "Write Ela", "Ela")).?);
     try t.expect((try toTheEnd(a, b, "Save that", "A soup of beans")) == null);
     try t.expect((try toTheEnd(a, b, "Save that", "...")) == null);
+    // whose words also stand in the answer
+    const milk = try Before.of(a, "Pancakes, please.", "Pancakes. Flour, sugar, butter, vanilla, salt. Method: warm the milk and stir. " ++ @as([400]u8, @splat('z')) ++ " Add the milk. Serve.");
+    for ([_][2][]const u8{
+        .{ "Write milk to todo.md", "milk" },
+        .{ "Write MILK to todo.md", "- Milk" },
+        .{ "Write \"Add the milk\" to todo.md", "Add the milk" },
+        .{ "Write a to todo.md", "a" },
+    }) |c| try t.expectEqualStrings(c[1], (try toTheEnd(a, milk, c[0], c[1])).?);
+    // a list that ends just before the cut, or a word at it: all that was
+    // asked for, or not
+    const list = "Ingredients: " ++ @as([355]u8, @splat('w')) ++ ", salt.";
+    const near = try Before.of(a, "Pancakes, please.", list ++ "\nMethod: warm the milk, stir it in, and bake.");
+    try t.expect(std.mem.endsWith(u8, near.answered, "salt.\nMethod: warm the milk, (...)"));
+    try t.expect((try toTheEnd(a, near, "Save the ingredients", list)) == null);
+    try t.expect((try toTheEnd(a, near, "Save what I warm", "the milk")) == null);
+    try t.expectEqualStrings(near.whole, (try toTheEnd(a, near, "Save that", near.answered)).?);
     // an answer shown whole has no more to it
     try t.expectEqualStrings("a dinner", (try toTheEnd(a, try Before.of(a, "", "Eva asks you to a dinner."), "Save it", "a dinner")).?);
 }
