@@ -300,6 +300,8 @@ function hold(r, shown) {
 /** Whether the row of answers (or of the card's buttons) the button `b` is in was made, moved or changed less than half a second ago. */
 function unsettled(b) {
   const r = b && b.closest(".choices, .actions");
+  // (what has moved since the last drawing too)
+  moved();
   return !!r && tooSoon(r.settledAt || 0);
 }
 
@@ -362,10 +364,12 @@ function sideSet(by) {
  * (`first`: it is tried before the page itself is scrolled, not after);
  * and in the side panel, when it has nothing to scroll by, its content is
  * set off by what is missing (sideOff) until that can be undone unseen.
- * Returns how far the first of them is still off its place (0: nothing
- * moved under the owner).
+ * The rows of answers it moves are held (heldRows).
  */
 function steady(change, otherwise, first) {
+  heldRows(() => stay(change, otherwise, first), S.drawn);
+}
+function stay(change, otherwise, first) {
   const held = performance.now() < glideUntil ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
   const back = (page) => {
     let off = 0;
@@ -398,9 +402,7 @@ function steady(change, otherwise, first) {
   }
   // put back once that moves nothing the owner is on (tried again shortly)
   clearTimeout(sideTimer);
-  // (the rows of answers it moves are held for it, as for any other move)
-  if (sideOff) sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);
-  return off;
+  if (sideOff) sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);
 }
 
 /**
@@ -411,11 +413,15 @@ function steady(change, otherwise, first) {
  * shown: nothing was there to aim at.
  */
 function settled(change, otherwise) {
+  // (the chat's other way, its log keeping its height, comes before a scroll of the page)
+  passing(() => steady(change, otherwise, true));
+}
+
+/** `change`, by which the page itself may move lines on past the eye: those aren't read (judge). */
+function passing(change) {
   const at = (box) => [box.closest("#needs, #log"), seenOf(box), box.getBoundingClientRect().top];
   const were = openItems().map(at);
-  // (the chat's other way, its log keeping its height, comes before a scroll of the page)
-  heldRows(() => steady(change, otherwise, true), S.drawn);
-  // lines the page itself moved on past the eye aren't read
+  change();
   for (const box of openItems()) {
     const [list, m, top] = at(box);
     if (were.some((w) => w[0] === list && w[1] === m && w[2] - top > 2)) notice(box, true);
@@ -424,7 +430,7 @@ function settled(change, otherwise) {
 
 /** `change`, and every row of answers it made or moved takes no press for half a second. */
 function heldRows(change, shown) {
-  const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
+  moved();
   const was = new Map();
   for (const r of rows()) was.set(r, r.getBoundingClientRect().top);
   change();
@@ -432,6 +438,34 @@ function heldRows(change, shown) {
     if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;
     hold(r, shown);
   }
+  found();
+}
+const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
+
+// Where the page last found each row of answers: on screen (`top`), and in
+// what it is scrolled in (`at`: a scroll of the owner's leaves that as it
+// is). `foundIn`: the sizes it was found in.
+let stood = new Map();
+let foundIn = "";
+function found() {
+  const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
+  stood = new Map([...rows()].map((r) => {
+    const top = r.getBoundingClientRect().top;
+    return [r, { top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
+  }));
+  foundIn = [innerWidth, innerHeight, page.scrollHeight, ...[log, side].flatMap((e) => [e.clientHeight, e.scrollHeight])].join();
+}
+/**
+ * Whatever else moves a row of answers (the window made smaller, a field that
+ * grows, a line in the top bar) holds it as well: it is at another place than
+ * the page last found it, and no scroll of the owner's has brought it there.
+ * (Where a size has changed, what scrolls may have been moved for it.)
+ */
+function moved() {
+  const [was, sizes] = [stood, foundIn];
+  found();
+  const by = sizes === foundIn ? "at" : "top";
+  for (const [r, now] of stood) if (was.has(r) && Math.abs(was.get(r)[by] - now[by]) >= 2) hold(r, S.drawn);
 }
 
 function note(id, text, bad) {
@@ -443,7 +477,7 @@ function note(id, text, bad) {
 /** Runs `change`, by which the sentence `line` over the log's foot comes, goes or changes (see logDrawn). */
 function overLog(change, line) {
   const end = logStood();
-  steady(...logDrawn(change, () => end), true);
+  settled(...logDrawn(change, () => end));
   // (in a low window its box may have room for one: the one that changed is in sight)
   if (!line.hidden) $("logLines").scrollTop = line.offsetTop;
   logFoot();
@@ -2092,7 +2126,7 @@ function newWords() {
   $("logLines").addEventListener("scroll", logFoot);
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
-      if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();
+      heldRows(() => passing(() => { if (logAtEnd && logFar() > 0) log.scrollTop = logPlace(); }), S.drawn);
       logFoot();
     }).observe(log);
     new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));
@@ -2554,8 +2588,11 @@ if (globalThis.ResizeObserver) new ResizeObserver(msgPlaceholder).observe($("msg
 const FIELD_MAX = 130;
 function fieldHeight() {
   const f = $("msg");
-  f.style.height = "";
-  if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, FIELD_MAX) + "px";
+  // (in one column what is under it moves with it)
+  heldRows(() => {
+    f.style.height = "";
+    if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, FIELD_MAX) + "px";
+  }, S.drawn);
 }
 $("msg").addEventListener("input", () => {
   fieldHeight();
@@ -5635,10 +5672,10 @@ document.addEventListener("visibilitychange", () => {
 {
   const cols = document.querySelector(".cols");
   const chat = document.querySelector(".chat");
-  const above = () => {
+  const above = () => heldRows(() => {
     document.documentElement.style.setProperty("--above", cols.offsetTop + "px");
     document.documentElement.style.setProperty("--chat-rest", chat.scrollHeight - document.querySelector(".log-box").offsetHeight + "px");
-  };
+  }, S.drawn);
   above();
   // (a low window has less room round the chat)
   addEventListener("resize", above);

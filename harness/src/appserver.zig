@@ -2776,7 +2776,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
-    try expectHas(js, "heldRows(() => steady(change, otherwise, true), S.drawn);");
+    try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
+    try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
+    // (also one something else moved: looked for once a frame, and at the press itself)
+    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  return !!r && tooSoon(r.settledAt || 0);");
+    // (the lines over the log's foot take room from it, and give it back)
+    try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
     try expectHas(js, "    heldRows(change, true);");
     // ("Show less", on a closed item, is the owner's own press: the item is brought into view, the panel isn't set down for it)
@@ -3030,7 +3035,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
     try expectHas(js, "if (!S.items.some((x) => sameItem(x, it))) {");
     // the rows that move as the side panel's content goes back to its place are held too
-    try expectHas(js, "sideTimer = setTimeout(() => heldRows(() => steady(() => sideSet(0)), true), 400);");
+    try expectHas(js, "sideTimer = setTimeout(() => steady(() => sideSet(0)), 400);");
     // words stay with their item: the number alone is not enough, it may be
     // another item's by now, and that one gets none of them
     try expectHas(js, "[\"id\", \"created\", \"title\", \"body\", \"draft\", \"text\", \"choices\", \"conversation\"].every(");
