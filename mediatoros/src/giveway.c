@@ -23,6 +23,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -313,7 +314,9 @@ static int child_start(child *c, char **argv, char *err, size_t errlen)
         prctl(PR_SET_PDEATHSIG, SIGKILL);
 #endif
         if (getppid() != parent || setenv(MARK, "1", 1) != 0) _exit(126);
-        if (nice(19) == -1) { /* then at the usual priority */
+        /* a fixed value: nice(19) would add to what the program was started with, and one
+         * started at a raised priority would not give way */
+        if (setpriority(PRIO_PROCESS, 0, 19) != 0) { /* then at the usual priority */
         }
         execv(path, argv);
         _exit(126);
