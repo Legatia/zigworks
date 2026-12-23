@@ -612,17 +612,17 @@ await check('shell.js: a refusal\'s sentence stays in the box, the buttons work 
 });
 
 await check('shell.js: a refusal on an item that is closed stays until it is dismissed; then the focus goes to the next box', async () => {
-  const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+  const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'Already answered: allowed once, 14:03.' }));
   const [a, b] = p.rows();
   const answers = p.parts(a).buttons;
   answers[0].focus();
   answers[0].click();
   p.state.items = [approval(12)];
   await p.settle();
-  eq(p.parts(a).note.textContent, 'That item was answered already.', 'the box says:');
+  eq(p.parts(a).note.textContent, 'Already answered: allowed once, 14:03.', 'the box says:');
   eq(a.classList.contains('gone'), true, 'it is marked as closed:');
   eq(a.querySelector('.choices'), null, 'its answers are put away:');
-  eq(a.querySelector('.ended').textContent, 'That item was answered already.', 'in their place, what harness said:');
+  eq(a.querySelector('.ended').textContent, 'Already answered: allowed once, 14:03.', 'in their place, what harness said:');
   eq(a.querySelectorAll('.note').length, 1, 'and the way to put it away where the line under them was:');
   const away = p.parts(a).away;
   eq(away.textContent, 'Dismiss', 'the way to put it away:');
@@ -659,7 +659,7 @@ await check('shell.js: a refusal on an item that is closed stays until it is dis
 
 await check('shell.js: the page moves the focus: unseen it scrolls nothing, with its ring it is brought into view and the answers that moved are held', async () => {
   for (const seen of [false, true]) {
-    const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'Already answered: allowed once, 14:03.' }));
     const [a, b] = p.rows();
     // (what is brought into view moves the second item's answers by 40 px)
     for (const e of [p.parts(b).note.previousElementSibling]) e.getBoundingClientRect = () => ({ top: 200 - 40 * p.document.scrolled.length, bottom: 244 - 40 * p.document.scrolled.length, left: 0, right: 0 });

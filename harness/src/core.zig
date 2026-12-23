@@ -21905,7 +21905,7 @@ pub const Core = struct {
             const said: []const u8 = switch (took) {
                 .taken => "",
                 .unknown => "There is no such item.",
-                .closed => "That item was answered already.",
+                .closed => c.masks.scrubAlloc(a, c.tookText(a, @intCast(id), took)) catch "It is closed.",
                 .not_offered => "That is not one of the item's choices.",
                 .buttons_only => "That item takes its buttons only.",
                 .failed => "It is still open.",
@@ -39178,7 +39178,7 @@ test "bar_shows_every_open_item_and_answers_each_once" {
     const second = barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{ids[1]}));
     try t.expectEqualStrings("{\"took\":\"taken\",\"said\":\"\"}", second.body);
     const again = barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"deny\"}}", .{ids[1]}));
-    try t.expectEqualStrings("{\"took\":\"closed\",\"said\":\"That item was answered already.\"}", again.body);
+    try expectHas(again.body, "{\"took\":\"closed\",\"said\":\"Already answered: Approve, ");
     try expectHas(barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"maybe\"}}", .{ids[0]})).body, "\"took\":\"not_offered\"");
     try expectHas(barCall(&f, .POST, "answer", "{\"id\":999,\"key\":\"approve\"}").body, "\"took\":\"unknown\"");
     // the page says which item it showed: with that number given to another
@@ -39207,6 +39207,49 @@ test "bar_shows_every_open_item_and_answers_each_once" {
     try t.expectEqual(1, jv.arr(jv.get(jv.parse(a, open), "items")).?.len);
     try expectHas(open, "{\"v\":1,\"id\":");
     try t.expectEqual(3, jv.arr(jv.get(jv.parse(a, appCall(&f, "notes", .GET, "inbox", "state=all", "").body), "items")).?.len);
+}
+
+test "a_press_on_a_closed_item_is_told_how_it_closed" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const Case = struct { status: inbox_mod.Status, why: ?[]const u8 = null, private: bool = false, said: []const u8 };
+    for ([_]Case{
+        .{ .status = .expired, .said = "Already closed: no answer in time." },
+        .{ .status = .withdrawn, .why = "its run stopped", .said = "Already closed: withdrawn, its run stopped." },
+        .{ .status = .withdrawn, .why = "a newer one took its place", .said = "Already closed: withdrawn, a newer one took its place." },
+        .{ .status = .void, .why = "harness restarted", .said = "Already closed: void, harness restarted." },
+        // a private item's reason is not kept: none is said, not another one
+        .{ .status = .withdrawn, .why = "a newer one took its place", .private = true, .said = "Already closed: withdrawn." },
+        .{ .status = .void, .why = "harness restarted", .private = true, .said = "Already closed: void." },
+    }) |x| {
+        const id = try f.core.addItem(.{
+            .kind = "question",
+            .by = "workflow:w/s",
+            .conversation = "main",
+            .waiter = "harness",
+            .private = x.private,
+            .title = "Which one?",
+            .body = "Which one?",
+            .choices = &.{ .{ .key = "approve", .label = "Approve" }, .{ .key = "deny", .label = "Deny" } },
+        });
+        try t.expect(f.core.settle(id, x.status, .{ .text = x.why, .at = f.core.now(), .via = .harness }));
+        const body = try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{id});
+        const want = try std.fmt.allocPrint(a, "{{\"took\":\"closed\",\"said\":\"{s}\"}}", .{x.said});
+        // from the bar, the desk and the floating window, as in the chat
+        try t.expectEqualStrings(want, barCall(&f, .POST, "answer", body).body);
+        try t.expectEqualStrings(want, deskCall(&f, .POST, "answer", "", body).body);
+        try t.expectEqualStrings(x.said, f.core.tookText(a, id, .closed));
+    }
+    // answered from another place, and harness still at it: not closed yet
+    const id = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "main", .waiter = "harness", .title = "Which one?", .body = "Which one?", .choices = &.{.{ .key = "approve", .label = "Approve" }} });
+    {
+        f.core.inbox.mutex.lockUncancelable(f.core.io);
+        defer f.core.inbox.mutex.unlock(f.core.io);
+        f.core.inbox.find(id).?.settling = true;
+    }
+    try t.expectEqualStrings("{\"took\":\"closed\",\"said\":\"It is being answered already.\"}", barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{id})).body);
 }
 
 test "app_save_asks_every_time_and_installs_what_was_shown" {
