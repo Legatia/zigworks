@@ -19,7 +19,7 @@ This is `platform/lantern-names`, from main at `942a3046`; the change is `30539e
 
 **Still so:** the page shows a text that another tab deleted until it next tries to send it, at most about 25 s. Two tabs that change the list in the same instant could still lose one entry; I haven't seen it.
 
-**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 122 checks, the 18 of calls among them, and all pass in Chrome on Windows. Of the 14 new checks, 11 fail on main's page, two pass on both (after ten minutes a new tap; after a "No" the call that waited goes out), and one asks the new comparison of names itself. **Not run:** the Pi, which still has PR 76's build, a real phone, Safari, Firefox.
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 122 checks, the 18 of calls among them, and all pass in Chrome on Windows. Of the 14 new checks, 11 fail on main's page, two pass on both (after ten minutes a new tap; after a "No" the call that waited goes out), and one asks the new comparison of names itself. The Pi runs this version since 11:41, and its node answers on the plain and the https page; no browser check was run against it. **Not run:** a real phone, Safari, Firefox.
 
 ## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
 
