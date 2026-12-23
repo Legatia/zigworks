@@ -1610,6 +1610,8 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (held || rested === b) return keep(");
     // the same item is the same number and the same time: another one under it is new, and held as any new one
     try expectHas(shell_js, "return \"i\" + it.id + (it.created ? \" \" + it.created : \"\");");
+    // the fade adds nothing to the height "more below" is measured by: 10 px of gap and its own 40 taken back, no more
+    try expectHas(shell_css, "position: sticky; bottom: -12px; height: 40px; margin: -50px -12px 0;");
     // it says why; after an answer without a reply only that it is closed
     try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : \"Answered elsewhere.\"");
     // what takes its place is held for the half second, as after any box that goes

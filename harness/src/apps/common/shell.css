@@ -125,8 +125,10 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 #bar { position: absolute; top: 0; right: 0; max-height: 100%; width: min(460px, 100%); overflow-y: auto; scroll-padding: 12px 0 52px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--panel); border: solid var(--line); border-width: 0 0 1px 1px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4); transform-origin: top right; }
 /* (the fade is the list's own colour laid over its foot, not a mask: a mask
    would show the page under the list through it; a control the keyboard
-   reaches is scrolled clear of it: scroll-padding) */
-#bar.more::after { content: ""; flex: none; position: sticky; bottom: -12px; height: 40px; margin: -50px -12px -12px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
+   reaches is scrolled clear of it: scroll-padding. It takes no height, 10 of
+   the gap and 40 of its own taken back: "more below" is measured with it
+   there) */
+#bar.more::after { content: ""; flex: none; position: sticky; bottom: -12px; height: 40px; margin: -50px -12px 0; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
 /* (the list's last box stays in reach above the strip at the page's foot) */
 #bar.off { padding-bottom: 72px; }
 /* opened with the pointer, it grows out of its control */
