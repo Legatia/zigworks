@@ -83,6 +83,14 @@ static uint64_t win_gpu_location(LUID luid)
 
 static uint64_t luid_to_u64(LUID l) { return (uint64_t)(uint32_t)l.HighPart << 32 | l.LowPart; }
 
+/* "Microsoft Basic Render Driver" is the CPU. On a machine without a GPU, such
+ * as a virtual one, Windows lists it without the flag that says so; its numbers
+ * are always the same. */
+static int is_cpu(const DXGI_ADAPTER_DESC1 *d)
+{
+    return (d->Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (d->VendorId == 0x1414 && d->DeviceId == 0x8c);
+}
+
 /* Reads the GPUs that can run Direct3D 12; anything else has no use here. */
 int an_windows_gpus(an_accel *out, int max)
 {
@@ -99,7 +107,7 @@ int an_windows_gpus(an_accel *out, int max)
         D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt;
         memset(&arch, 0, sizeof(arch));
         memset(&opt, 0, sizeof(opt));
-        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(ad, &desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(ad, &desc)) && !is_cpu(&desc) &&
             SUCCEEDED(create_device((IUnknown *)ad, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev)) &&
             SUCCEEDED(ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_ARCHITECTURE, &arch, sizeof(arch)))) {
             an_accel *g = &out[n++];

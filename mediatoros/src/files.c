@@ -195,6 +195,16 @@ static int resolve_existing(const char *path, char *out, size_t outlen)
     return rc == 0 ? 1 : -1;
 }
 
+static int is_folder(const char *path)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE h = open_exact(path, 0, FILE_FLAG_BACKUP_SEMANTICS);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int yes = GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    CloseHandle(h);
+    return yes;
+}
+
 static void win_error(char *err, size_t errlen, const char *what, DWORD code)
 {
     char msg[160] = "";
@@ -227,9 +237,13 @@ int an_fs_read(const char *path, const an_fs_node *expect, char *buf, size_t max
     (void)expect;
     *len = 0;
     *more = 0;
-    HANDLE h = open_exact(path, GENERIC_READ, FILE_FLAG_BACKUP_SEMANTICS); /* the flag lets a folder open, to be refused below */
+    /* Not with FILE_FLAG_BACKUP_SEMANTICS: an administrator would then read
+     * what is locked or closed to them. Without it a folder does not open. */
+    HANDLE h = open_exact(path, GENERIC_READ, 0);
     if (h == INVALID_HANDLE_VALUE) {
-        win_error(err, errlen, "cannot open file", GetLastError());
+        DWORD code = GetLastError();
+        if (is_folder(path)) snprintf(err, errlen, "not a regular file");
+        else win_error(err, errlen, "cannot open file", code);
         return -1;
     }
     if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||

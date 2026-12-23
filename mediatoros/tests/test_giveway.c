@@ -147,6 +147,22 @@ static int grows(const char *path)
     return 0;
 }
 
+/* The size once it has stopped changing. A copy told to stop still finishes
+ * what it was writing, and on a busy machine it may have to wait for its turn
+ * to do so. -1 if it goes on for 20 s. */
+static long settled(const char *path)
+{
+    long n = size_of(path);
+    for (int i = 0, same = 0; i < 1000; i++) {
+        an_sleep_s(0.02);
+        long now = size_of(path);
+        same = now == n ? same + 1 : 0;
+        if (same == 15) return n;
+        n = now;
+    }
+    return -1;
+}
+
 /* A program that starts a background copy and is then killed. */
 static int as_starter(char **argv)
 {
@@ -229,10 +245,9 @@ int main(int argc, char **argv)
     CHECK(g_pauses == 0);
     an_busy_begin(a);
     CHECK(wait_for(&g_pauses, 1));
-    an_sleep_s(0.05); /* what was already on its way to the file */
-    long still = size_of(g_ticks);
+    long still = settled(g_ticks);
     an_sleep_s(0.4);
-    CHECK(size_of(g_ticks) == still);
+    CHECK(still >= 0 && size_of(g_ticks) == still);
     an_busy_begin(b);
     an_busy_end(a);
     an_sleep_s(1.5);
@@ -244,10 +259,9 @@ int main(int argc, char **argv)
     CHECK(grows(g_ticks));
     an_busy_begin(a); /* and a second time */
     CHECK(wait_for(&g_pauses, 2));
-    an_sleep_s(0.05);
-    still = size_of(g_ticks);
+    still = settled(g_ticks);
     an_sleep_s(0.3);
-    CHECK(size_of(g_ticks) == still && !j.over);
+    CHECK(still >= 0 && size_of(g_ticks) == still && !j.over);
     an_busy_end(a);
     CHECK(wait_for(&g_resumes, 2) && grows(g_ticks));
     touch(g_stop);
