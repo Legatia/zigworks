@@ -343,6 +343,28 @@ const setup_script =
     \\    fit(f);
     \\    f.addEventListener("input", function () { fit(f); });
     \\  });
+    \\  // the focus, set by the page: without its ring (after a press of the mouse) it scrolls nothing under the hand;
+    \\  // with it, what is not wholly in the window is brought to its middle
+    \\  function to(e) {
+    \\    e.focus({preventScroll: true});
+    \\    var r = e.getBoundingClientRect();
+    \\    if (e.matches(":focus-visible") && (r.top < 0 || r.bottom > window.innerHeight)) e.scrollIntoView({block: "center"});
+    \\  }
+    \\  // a key held down is one press: its repeats go past no warning, flip no bubble and lose nothing typed
+    \\  document.addEventListener("keydown", function (ev) {
+    \\    if (!ev.repeat || (ev.key !== "Enter" && ev.key !== "Escape")) return;
+    \\    ev.preventDefault();
+    \\    ev.stopPropagation();
+    \\  }, true);
+    \\  // the second press of a double press on an "i" does nothing, wherever it lands: the page may have scrolled for
+    \\  // the bubble meanwhile
+    \\  var onI = false;
+    \\  function second(ev) {
+    \\    if (ev.detail < 2) onI = !!ev.target.closest(".i");
+    \\    else if (onI) { ev.preventDefault(); ev.stopPropagation(); }
+    \\  }
+    \\  document.addEventListener("mousedown", second, true);
+    \\  document.addEventListener("click", second, true);
     \\  // the "i" bubbles: one open at a time, over the form
     \\  var shown = null, pressedIn = false;
     \\  function shut(refocus) {
@@ -353,7 +375,7 @@ const setup_script =
     \\    clocks(false);
     \\    s.i.setAttribute("aria-expanded", "false");
     \\    var at = document.activeElement;
-    \\    if (refocus && (!at || at === document.body)) s.i.focus();
+    \\    if (refocus && (!at || at === document.body)) to(s.i);
     \\  }
     \\  // whether the open bubble lies over `w`: it can't be read then
     \\  function covered(w) {
@@ -401,7 +423,7 @@ const setup_script =
     \\    };
     \\    look.bring = function () {
     \\      seen = true;
-    \\      f.focus();
+    \\      to(f);
     \\      w.scrollIntoView({block: "nearest"});
     \\    };
     \\    return look;
@@ -431,8 +453,6 @@ const setup_script =
     \\  function info(name) {
     \\    var i = $("i-" + name), b = $("bubble-" + name);
     \\    if (i) i.addEventListener("click", function (ev) {
-    \\      // the second press of a double press asks for what the first did
-    \\      if (ev.detail > 1) return;
     \\      var again = shown && shown.i === i;
     \\      shut(false);
     \\      if (again) return;
@@ -442,7 +462,7 @@ const setup_script =
     \\      b.style.transformOrigin = (i.offsetLeft + i.offsetWidth / 2 - b.offsetLeft) + "px 0";
     \\      i.setAttribute("aria-expanded", "true");
     \\      shown = {i: i, b: b};
-    \\      i.focus();
+    \\      to(i);
     \\      clocks(true);
     \\      // in a short window it can open under the fold. A pointer's press grows it from the "i"; the keyboard shows it at
     \\      // once, and so does a page that had to scroll for it (grown, it would be longer than the page was then)
@@ -467,13 +487,13 @@ const setup_script =
     \\      ev.preventDefault();
     \\      var i = shown.i;
     \\      shut(false);
-    \\      i.focus();
+    \\      to(i);
     \\      return;
     \\    }
     \\    if (!cancel || busy || ev.target.tagName === "SELECT") return;
     \\    ev.preventDefault();
     \\    if (document.activeElement === cancel || values() === first) post({cancel: true});
-    \\    else cancel.focus();
+    \\    else to(cancel);
     \\  });
     \\  // a press outside it or the focus going elsewhere closes it; the focus is not left nowhere.
     \\  // A drag that began in the bubble (picking an address) and ended outside it is no press outside.
@@ -510,16 +530,16 @@ const setup_script =
     \\    $("state").textContent = go.textContent;
     \\    if (cancel) cancel.disabled = true;
     \\    fields.forEach(function (f) { f.disabled = true; });
-    \\    go.focus();
+    \\    to(go);
     \\  });
     \\  // with no failing line the page opens at its top. The focus starts on the field the failing line is about, on an empty
     \\  // Model, else on Continue, which says so while the steps run
     \\  var bad = form.querySelector("[aria-invalid]");
     \\  if (bad) {
-    \\    bad.focus();
+    \\    to(bad);
     \\    // a change there takes the reason away with the field's mark; its room stays, so nothing moves
     \\    bad.addEventListener("input", function () { bad.removeAttribute("aria-invalid"); describe(bad, "note", false); $("note").classList.add("old"); });
-    \\  } else if (!busy && !model.value) model.focus();
+    \\  } else if (!busy && !model.value) to(model);
     \\  else go.focus({preventScroll: true});
     \\  // why the page came back is in sight, in a window of any height
     \\  if ($("note").textContent) $("note").scrollIntoView({block: "nearest"});
@@ -1150,9 +1170,14 @@ test "the_i_button_opens_a_bubble" {
     try t.expect(has(page, "if (ev.key !== \"Escape\" || ev.isComposing) return;"));
     try t.expect(has(page, "document.addEventListener(\"click\", away);"));
     try t.expect(has(page, "document.addEventListener(\"focusin\", away);"));
-    // picking an address out of it does not close it, and a double press leaves it open
+    // picking an address out of it does not close it, and a double press leaves it open, wherever its second lands
     try t.expect(has(page, "if (ev.type === \"click\" && pressedIn) return;"));
-    try t.expect(has(page, "if (ev.detail > 1) return;"));
+    try t.expect(has(page, "if (ev.detail < 2) onI = !!ev.target.closest(\".i\");"));
+    try t.expect(has(page, "else if (onI) { ev.preventDefault(); ev.stopPropagation(); }"));
+    try t.expect(has(page, "document.addEventListener(\"mousedown\", second, true);"));
+    try t.expect(has(page, "document.addEventListener(\"click\", second, true);"));
+    // the focus the page sets scrolls only where its ring shows
+    try t.expect(has(page, "if (e.matches(\":focus-visible\") && (r.top < 0 || r.bottom > window.innerHeight)) e.scrollIntoView({block: \"center\"});"));
     // in a short window what was asked for is brought into sight, all of it: at its full size from the start, as the
     // page is as long as the bubble it holds
     try t.expect(has(page, "b.scrollIntoView({block: \"nearest\"});\n      if (ev.detail > 0 && window.scrollY === y) b.classList.add(\"pop\");"));
@@ -1166,7 +1191,9 @@ test "escape_is_cancel_and_loses_nothing_typed" {
     const page = try html(a, .setup, "", "/h", .{ .mode = .change, .form = .{ .provider = .openai, .model = "gpt-5" } });
     try t.expect(has(page, "if (!cancel || busy || ev.target.tagName === \"SELECT\") return;"));
     try t.expect(has(page, "if (document.activeElement === cancel || values() === first) post({cancel: true});"));
-    try t.expect(has(page, "else cancel.focus();"));
+    try t.expect(has(page, "else to(cancel);"));
+    // one key held down is one press: it does not go on to Cancel, nor does Enter go past a warning
+    try t.expect(has(page, "if (!ev.repeat || (ev.key !== \"Enter\" && ev.key !== \"Escape\")) return;"));
 }
 
 test "inserted_text_is_escaped" {
