@@ -3148,7 +3148,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
     // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, foot - top - high - 44 - (said && said.textContent ? said.offsetHeight : 0)) - pad;");
+    try expectHas(js, "const stay = Math.min(edge, foot - top - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot

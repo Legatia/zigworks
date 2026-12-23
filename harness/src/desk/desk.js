@@ -1338,15 +1338,16 @@ const openItems = () => [...document.querySelectorAll("#needs .item:not(.gone), 
 /**
  * Where a box is read: `by`, what scrolls it (null: the page), from `top` to
  * `foot` on screen (the fades at the foot, the lines over the log's and the
- * window's own end taken off). `edge`: how far under `top` its title is held;
- * `pad`: the padding that `top` of desk.css is counted from.
+ * window's own end taken off). `edge`: how far under `top` its title is held
+ * (in a low window the page scrolls too, and `top` may be above it); `pad`:
+ * the padding that `top` of desk.css is counted from.
  */
 function viewOf(box) {
   const log = $("log").contains(box);
   if (!log && window.matchMedia("(max-width: 900px)").matches) return { by: null, top: 0, foot: innerHeight, edge: 13, pad: 0 };
   const by = log ? $("log") : document.querySelector(".side");
   const r = by.getBoundingClientRect();
-  return { by, top: r.top, foot: log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28, edge: log ? 16 : 13, pad: log ? 14 : 20 };
+  return { by, top: r.top, foot: Math.min(innerHeight, log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28), edge: (log ? 16 : 13) + Math.max(0, -r.top), pad: log ? 14 : 20 };
 }
 
 /** Between which heights on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
@@ -1356,7 +1357,7 @@ function clearOf(box) {
   const [title, body] = texts(box).map((d) => d.getBoundingClientRect());
   const covers = !!body && body.top < title.bottom - 2;
   const from = Math.max(0, by === $("log") ? top + 16 : top);
-  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(innerHeight, foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), covers };
+  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), covers };
 }
 
 /** Notes which lines of the box's texts are in view now (seenOf). `moved`: the page moved them, not the reader; one it left lines out of is begun anew. */
@@ -1410,7 +1411,8 @@ function itemTexts() {
     const { top, foot, edge, pad } = viewOf(box);
     const high = box.firstElementChild.offsetHeight;
     const said = saidOf(box);
-    const stay = Math.min(edge, foot - top - high - 44 - (said && said.textContent ? said.offsetHeight : 0)) - pad;
+    // (UNSEEN goes as the text is read: were its room counted, the title would come back over the line just read)
+    const stay = Math.min(edge, foot - top - high - 44 - (said && !["", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
     for (const [k, v] of [["--stay", stay + "px"], ["--over", stay + high + "px"]]) if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v);
     notice(box);
   }
@@ -1452,6 +1454,7 @@ function titleFoot(box) {
     const i = seenOf(box).findIndex((m) => !m.to || !m.end);
     // (a double click is one press)
     if (i < 0 || e.detail > 1) return;
+    if (saidOf(box).textContent === UNSEEN) say(box, "");
     // the focus goes to the item's box, never to one of its answers; from the keyboard it stays while the button does
     if (!keyed) {
       box.tabIndex = -1;
@@ -1464,11 +1467,11 @@ function titleFoot(box) {
     const view = viewOf(box);
     const held = view.top + view.pad + parseFloat(box.style.getPropertyValue("--stay"));
     const last = m.to && m.asked;
-    const down = Math.floor((m.to * r.height + 1) / line) * line;
+    const down = !i && last ? r.height - line : Math.floor((m.to * r.height + 1) / line) * line;
     let by;
     // (the title's own place in the box, where it isn't held: no line of it goes behind the text)
     const own = box.getBoundingClientRect().top + 15;
-    if (!i) by = Math.min(own - held, last ? Infinity : own + down - view.top - view.edge);
+    if (!i) by = Math.min(own - held, own + down - view.top - view.edge);
     else {
       const from = Math.max(held + box.firstElementChild.offsetHeight, view.top + view.edge) + (i > 1 || down ? 12 : 6);
       by = last ? Math.min(r.bottom - line - from, box.querySelector(".choices").getBoundingClientRect().bottom + 8 - view.foot) : r.top + down - from;
