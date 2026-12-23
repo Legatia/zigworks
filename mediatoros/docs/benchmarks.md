@@ -31,26 +31,29 @@ Linux and macOS it has not run yet.
 
 ## The machine and the run
 
-One run of `scripts/bench.sh`, ended 2026-12-23 at 17:56:53 UTC, at commit
-`cdda635` of the zigworks repository with no uncommitted changes, built by the
-script with Zig 0.17.1.
+One run of `scripts/bench.sh`, ended 2026-12-23 at 18:35:06 UTC, at commit `9d800c5` of the
+zigworks repository with no uncommitted changes, built by the script with
+Zig 0.17.1.
 
 - Intel Core i7-12700T, 12 cores and 20 threads, 32 GB of DDR4-3200 on one channel,
   Windows 11. Everything ran on the processor, with 10 threads.
 - Qwen3 0.6B at 4 bits (`Qwen3-0.6B-Q4_0.gguf`, 429 MB). llama.cpp b13604 ran it.
   The program's own engine trained it, and QVAC Fabric b9257 beside it.
-- Other programs used 0.5% to 13.5% of the processor just before each part. Another
-  job was at work on this PC that day, and a browser was open.
-- Four earlier runs that day, none of them of this commit. In the morning, before
-  the engine existed and with the PC more to itself: reading 560 tokens a
-  second, a question's wait 0.29 s with chats first and 14.3 s without, and the
-  library's training step 16.0 s. Two in the afternoon with the engine as it
-  was then, for one kind of model: its step took 2.3 s and 2.0 s, the library's
-  17.8 s and 17.6 s. And one an hour before this one, beside another job's
-  build: other programs had 50% to 65% of the processor in the last part, the
-  library's step came out at 22.4 s, and four of the eight chats with "nothing
-  else running" took twice as long as the other four. That run was thrown
-  away, and the script waits longer for a quiet processor since.
+- Other programs used 0.5% to 8.5% of the processor just before each part. A
+  browser was open; the other job on this PC was held back for this run.
+- Five earlier runs that day, none of them of this commit. In the morning, before
+  the engine existed: reading 560 tokens a second, a question's wait 0.29 s
+  with chats first and 14.3 s without, and the library's training step 16.0 s.
+  Two in the afternoon with the engine as it was then, for one kind of model:
+  its step took 2.3 s and 2.0 s, the library's 17.8 s and 17.6 s. One beside
+  another job's build, where other programs had 50% to 65% of the processor
+  in the last part and the library's step came out at 22.4 s: thrown away, and
+  the script waits longer for a quiet processor since. And one at commit
+  `cdda635`, which the page showed until this one: the engine's step 2.3 s,
+  the library's 18.5 s, a question's wait 0.38 s and 16.2 s. The script saw a
+  quiet processor before each of its parts, but the other job's browser tests
+  and two builds ran beside it for ten of its sixteen minutes, so it was run
+  again.
 
 The raw values:
 [benchmarks/windows-x86_64-2026-12-23.json](benchmarks/windows-x86_64-2026-12-23.json).
@@ -59,43 +62,43 @@ The raw values:
 
 | Measurement | Unit | Median | Min | Max | n | What it is |
 |---|---|---:|---:|---:|---:|---|
-| `program_size` | bytes | 404480 | 404480 | 404480 | 1 | the program, stripped |
-| `read` | tokens/s | 545.6 | 422.3 | 567.8 | 10 | reading a prompt of 511 tokens |
-| `read_llama_bench` | tokens/s | 546.1 | 432.1 | 561.9 | 10 | the same by llama.cpp's own llama-bench, in turn |
-| `write` | tokens/s | 44 | 38.6 | 45.9 | 10 | writing 64 tokens after it |
-| `write_llama_bench` | tokens/s | 46.14 | 43.12 | 47.33 | 10 | the same by llama-bench |
-| `chat_first_word_in_order` | s | 16.24 | 15.9 | 20.33 | 5 | a long job runs and four chats come in; first come, first served: the usual wait for the first token |
-| `chat_first_word_mediated` | s | 0.3818 | 0.3325 | 0.4526 | 5 | the same with chats first (priority) |
-| `chat_longest_wait_in_order` | s | 18.54 | 17.93 | 22.49 | 5 | the longest wait of the four, first come, first served |
-| `chat_longest_wait_mediated` | s | 0.5281 | 0.4478 | 0.6333 | 5 | the longest wait of the four, chats first |
-| `all_done_in_order` | s | 22.72 | 22.46 | 26.95 | 5 | until all five requests are done, first come, first served |
-| `all_done_mediated` | s | 23.51 | 21.82 | 26.57 | 5 | the same with chats first |
+| `program_size` | bytes | 406016 | 406016 | 406016 | 1 | the program, stripped |
+| `read` | tokens/s | 546.9 | 499 | 563.4 | 10 | reading a prompt of 511 tokens |
+| `read_llama_bench` | tokens/s | 541.9 | 497.8 | 568.2 | 10 | the same by llama.cpp's own llama-bench, in turn |
+| `write` | tokens/s | 45.1 | 36.2 | 46.5 | 10 | writing 64 tokens after it |
+| `write_llama_bench` | tokens/s | 45.96 | 42.53 | 47.81 | 10 | the same by llama-bench |
+| `chat_first_word_in_order` | s | 14.73 | 14.7 | 15.3 | 5 | a long job runs and four chats come in; first come, first served: the usual wait for the first token |
+| `chat_first_word_mediated` | s | 0.2984 | 0.273 | 0.4338 | 5 | the same with chats first (priority) |
+| `chat_longest_wait_in_order` | s | 17.11 | 17.08 | 17.62 | 5 | the longest wait of the four, first come, first served |
+| `chat_longest_wait_mediated` | s | 0.4339 | 0.3981 | 0.4621 | 5 | the longest wait of the four, chats first |
+| `all_done_in_order` | s | 21.18 | 21.05 | 21.69 | 5 | until all five requests are done, first come, first served |
+| `all_done_mediated` | s | 21.13 | 20.87 | 21.48 | 5 | the same with chats first |
 | `training_memory` | GB | 1.052 | 1.052 | 1.052 | 1 | the most memory the training process held meanwhile, with the program's own engine, six rounds |
 | `training_steps` | steps | 42 | 42 | 42 | 1 | how many steps that was, with the program's own engine, six rounds |
-| `training_step` | s | 2.3 | 2.3 | 2.3 | 1 | the usual time of one training step on up to 256 tokens of examples/village.jsonl, nothing else running, with the program's own engine, six rounds |
-| `training_memory_library` | GB | 2.525 | 2.525 | 2.525 | 1 | the most memory the training process held meanwhile, left to the library given as --train-llama, one round |
+| `training_step` | s | 1.9 | 1.9 | 1.9 | 1 | the usual time of one training step on up to 256 tokens of examples/village.jsonl, nothing else running, with the program's own engine, six rounds |
+| `training_memory_library` | GB | 2.524 | 2.524 | 2.524 | 1 | the most memory the training process held meanwhile, left to the library given as --train-llama, one round |
 | `training_steps_library` | steps | 7 | 7 | 7 | 1 | how many steps that was, left to the library given as --train-llama, one round |
-| `training_step_library` | s | 18.5 | 18.5 | 18.5 | 1 | the usual time of one training step on up to 256 tokens of examples/village.jsonl, nothing else running, left to the library given as --train-llama, one round |
-| `chat_first_word_idle` | s | 0.2095 | 0.197 | 0.223 | 8 | a question of 121 tokens, until the first token: nothing else running |
-| `chat_write_idle` | tokens/s | 51.6 | 49.3 | 54.4 | 8 | writing the answer, 64 tokens: nothing else running |
-| `chat_first_word_paused` | s | 0.205 | 0.201 | 0.218 | 8 | a question of 121 tokens, until the first token: while a model is being trained, which pauses for it |
-| `chat_write_paused` | tokens/s | 52.4 | 49.7 | 54 | 8 | writing the answer, 64 tokens: while a model is being trained, which pauses for it |
-| `chat_first_word_unnoticed` | s | 0.3755 | 0.309 | 0.441 | 8 | a question of 121 tokens, until the first token: while a model is being trained, without the pause |
-| `chat_write_unnoticed` | tokens/s | 35.05 | 30 | 37.9 | 8 | writing the answer, 64 tokens: while a model is being trained, without the pause |
+| `training_step_library` | s | 16.2 | 16.2 | 16.2 | 1 | the usual time of one training step on up to 256 tokens of examples/village.jsonl, nothing else running, left to the library given as --train-llama, one round |
+| `chat_first_word_idle` | s | 0.203 | 0.196 | 0.213 | 8 | a question of 121 tokens, until the first token: nothing else running |
+| `chat_write_idle` | tokens/s | 51.5 | 48.7 | 54.5 | 8 | writing the answer, 64 tokens: nothing else running |
+| `chat_first_word_paused` | s | 0.2055 | 0.195 | 0.236 | 8 | a question of 121 tokens, until the first token: while a model is being trained, which pauses for it |
+| `chat_write_paused` | tokens/s | 53.95 | 47.6 | 54.6 | 8 | writing the answer, 64 tokens: while a model is being trained, which pauses for it |
+| `chat_first_word_unnoticed` | s | 0.3255 | 0.308 | 0.388 | 8 | a question of 121 tokens, until the first token: while a model is being trained, without the pause |
+| `chat_write_unnoticed` | tokens/s | 40.55 | 29.6 | 42.2 | 8 | writing the answer, 64 tokens: while a model is being trained, without the pause |
 
 Read them like this:
 
-- **It does not slow llama.cpp down.** Reading 546 tokens a second beside
-  `llama-bench`'s 546, writing 44.0 beside 46.1. These differ less than
+- **It does not slow llama.cpp down.** Reading 547 tokens a second beside
+  `llama-bench`'s 542, writing 45.1 beside 46.0. These differ less than
   the runs do among themselves.
-- **Whoever is waiting gets an answer more than 40 times sooner**: after 0.38 s
-  and not after 16.2 s. All five requests together take about as long as before
-  (23.5 s and 22.7 s). The long job pays for it: it is done after 23.5 s and not
-  after 19.3 s. The factor depends on how long the long job is.
-- **Training in the background is hardly noticed**: the first token after 0.20 s and
-  52.4 tokens a second, beside 0.21 s and 51.6 with nothing else running.
-  Without the pause it would be 0.38 s and 35.0.
-- **A training step takes 2.3 s with the program's own engine and 18.5 s with the
+- **Whoever is waiting gets an answer more than 40 times sooner**: after 0.30 s
+  and not after 14.7 s. All five requests together take about as long as before
+  (21.1 s and 21.2 s). The long job pays for it: it is done after 21.1 s and not after
+  17.9 s. The factor depends on how long the long job is.
+- **Training in the background is hardly noticed**: the first token after 0.21 s and
+  54.0 tokens a second, beside 0.20 s and 51.5 with nothing else running.
+  Without the pause it would be 0.33 s and 40.5.
+- **A training step takes 1.9 s with the program's own engine and 16.2 s with the
   library**, on the same pairs, threads and PC, one after the other. The engine
   had 1.05 GB in use at most, the library 2.5 GB.
   Looked at by hand in other runs, Windows counts 0.73 GB as reserved for the

@@ -183,7 +183,7 @@ your rights: use one from a release you trust. Its settings structs change
 between releases; if they do not look as expected, the command stops.
 
 With Qwen3 0.6B on the desktop above it wrote the same text as llama.cpp's own
-program, and on the CPU as fast: 44 tokens per second, beside 46 for llama.cpp's
+program, and on the CPU as fast: 45 tokens per second, beside 46 for llama.cpp's
 own benchmark ([docs/benchmarks.md](docs/benchmarks.md)). The first time a model
 is used on a GPU, loading takes some 10 seconds longer while the driver compiles
 its programs.
@@ -302,8 +302,8 @@ run with one small model.
 
 **It gives way.** Training runs in a second process at low priority, and that
 process is frozen while any other `mediatoros` command of yours uses a model, until
-a second after the last answer. On the same desktop a chat wrote 52 tokens per
-second during training, beside 52 without any and 35 when training was not
+a second after the last answer. On the same desktop a chat wrote 54 tokens per
+second during training, beside 52 without any and 41 when training was not
 paused.
 
 #### The engine
@@ -322,14 +322,14 @@ threads, all 28 blocks learning.
 
 | | Own engine | The library used before (QVAC Fabric b9257) |
 |---|---|---|
-| One training step | 2.3 s | 18.5 s |
+| One training step | 1.9 s | 16.2 s |
 | Memory in use at most, with the model | 1.05 GB | 2.5 GB |
 | Memory reserved at most (looked at by hand) | 0.73 GB | 5.4 GB |
 
 That step is one on questions and answers, where only the answers are learned,
-and it is not the same from run to run: 2.0 s, 2.3 s and 2.2 s in three other
-runs of that day. From a text every token of a piece is learned, which costs
-more. Timed by hand in a run where the step on pairs took 2.0 s: 2.1 s a step
+and it is not the same from run to run: 2.0 s to 2.3 s in four other runs of
+that day, with more else at work on the PC. From a text every token of a piece
+is learned, which costs more. Timed by hand in a run where the step on pairs took 2.0 s: 2.1 s a step
 for the first 20 seconds and 2.5 s after, as this processor slows down once it
 has worked for a while. With other work on the PC, steps took up to 3.3 s. More
 threads than 10 made no clear difference.
@@ -523,10 +523,10 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 | | |
 |---|---|
-| Reading and writing, beside `llama-bench` | as fast: 546 and 546, 44 and 46 tokens per second |
-| A question's wait for its first token while a long job runs | 0.38 s; first come, first served 16.2 s |
-| Until everything is done in those two cases | 23.5 s and 22.7 s |
-| One training step on up to 256 tokens | 2.3 s; left to the library that was used before, 18.5 s |
+| Reading and writing, beside `llama-bench` | as fast: 547 and 542, 45 and 46 tokens per second |
+| A question's wait for its first token while a long job runs | 0.30 s; first come, first served 14.7 s |
+| Until everything is done in those two cases | 21.1 s and 21.2 s |
+| One training step on up to 256 tokens | 1.9 s; left to the library that was used before, 16.2 s |
 | Memory in use while training | 1.05 GB; with that library 2.5 GB |
 
 ## Tests
