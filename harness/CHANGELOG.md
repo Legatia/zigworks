@@ -46,6 +46,10 @@ under `harness-vVERSION`.
   Until now one whose files were changed outside harness came back too, and
   was served. Versions kept by 0.5.1 and earlier have no record of what was
   approved: the answer says how to use one. `/app versions` marks both.
+- A save of an app that fails while its files are moved (on Windows when
+  another program holds one of them open) leaves the app and its data as
+  they were. Until now the app's data could be lost then. `/app revert` and
+  `/app fork` do the same, and the answer says how the app stands.
 - The question to save an app whose files were changed outside harness says
   that they were, and lists all the app would read and do.
 - A browser too old to open apps (Safari before 16.4) says so in the app's
