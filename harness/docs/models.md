@@ -145,20 +145,24 @@ a refusal included. The language to answer in is asked for just before.
 Asked what is set, it gets a line for each day of the coming week, made by
 harness: out of a plain list it read today's and Friday's reminders as
 tomorrow's. If you turn a call down and say what you want instead, the
-turn goes on with every tool. If it was to do something and made no call
-even then, harness doesn't pass on what it says: you are asked to say it
-in other words. When the action was done and no good answer to it comes,
-you get what the tool said ("Kept in memory.").
+turn goes on with every tool. If it was to do something and didn't even
+then (no call, one that failed, or only a look at something else), harness
+doesn't pass on what it says: you are told that it wasn't done, or asked
+to say it in other words. When the action was done and no good answer to
+it comes, you get what the tool said ("Kept in memory.").
 
 "Save that to soup.md" writes the whole answer before, though the model
 is shown only its first 400 bytes. Words that stand in your own message
 are written as they are, and a piece the model copied from further up as
-it copied it. When harness can't tell whether something is missing, the
-turn goes on with every tool. A file that is there already isn't written
-over: the text goes into a new one beside it, such as `soup-2.md`, and you
-are told so. That holds for the action picked from the list, and for the
-first step with every tool when that action didn't work out. In all other
-turns `write_file` replaces a file, as it does without the setting.
+it copied it. When it copied your request in place of the text ("Write a
+poem about rain"), it is told so and fills the fields in once more; the
+same again, and you are asked what should be in the file. When harness
+can't tell whether something is missing, the turn goes on with every tool.
+A file that is there already isn't written over: the text goes into a new
+one beside it, such as `soup-2.md`, and you are told so. That holds for the
+action picked from the list, and with every tool when that action didn't
+work out, as long as it hasn't read a file. In all other turns `write_file`
+replaces a file, as it does without the setting.
 
 Rules, questions and the log are the same as ever: a reminder of yours is
 still shown to you with harness's reading of it before it is set. A
