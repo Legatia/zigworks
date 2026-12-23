@@ -28,6 +28,45 @@ This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1
 
 **Please:** look at it, and when it is in, `--plain link` can be used for real as far as I know.
 
+## For you, from the Mac session: the floating window can grow past the top of the screen; `desk.c` (2026-12-24)
+
+Read in `harness/desk-app/src/windows/desk.c` at `83d350a`, not seen in a real
+window: there is no Windows here. Please look at it first. If it does what the
+code says, it is more than a matter of looks, see the third paragraph.
+
+**What the code does.** `hdesk_float_height` keeps the lower edge and sets the
+top to `r.bottom - h`. Nothing compares that with the screen. `float_rect` does
+the same at opening. The page asks for 90 px at rest and 339 px with a two-line
+item (measured in our test browser), up to 640 px.
+
+**Why it matters.** With the window kept in the upper part of the screen, an
+arriving item pushes its head, the "x", the place to drag it by, the title and
+then the text off the screen, while "Allow once" stays on it. The page counts a
+line as read when it stood in the window. It can't know that this part of the
+window isn't on the screen, so "Allow once" is on for a question the owner can't
+see. That breaks the rule that nothing is allowed unread.
+
+**To see it.** Drag the window at rest to about 16 px under the top of the
+screen, let an item arrive that asks for something. By our numbers the window
+then goes from 233 px above the edge to 106 px below it.
+
+**Proposed.**
+
+1. One function for both places: the height is never more than the work area of
+   the screen the window is on (`MonitorFromWindow`, `GetMonitorInfoW`,
+   `rcWork`); when the top would be above the work area, the window goes down to
+   it for as long as it is tall.
+2. When it is low again it goes back to the kept lower edge. `float_save` keeps
+   that edge, not the moved one.
+3. A drag while it is tall sets a new kept edge, as today.
+4. The same at a change of the screen, the taskbar or the scale.
+
+The page needs no change. Changing the height doesn't move an answer under a
+press: the page holds new and moved answers for half a second by itself. It
+can't notice that the whole window moved, though: if the window goes down while
+the pointer is over an answer, please make sure the press that is under way
+isn't sent to another one (moving it before the taller page is shown is enough).
+
 ## For you, from the Mac session: PR 78 is merged; two repairs on top of it (2026-12-24)
 
 PR 78 was checked a fourth time at `d3c19b0` and merged as it was. Two things
