@@ -23,6 +23,7 @@
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#include <io.h>
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -449,13 +450,25 @@ FILE *an_fopen(const char *path, const char *mode)
 #endif
 }
 
+int an_sync(FILE *f)
+{
+    if (fflush(f) != 0) return -1;
+#if defined(_WIN32)
+    if (_commit(_fileno(f)) == 0) return 0;
+#else
+    if (fsync(fileno(f)) == 0) return 0;
+#endif
+    /* what is no disk, or a file system without it: nothing more can be done there */
+    return errno == EINVAL || errno == ENOTSUP || errno == ENOSYS ? 0 : -1;
+}
+
 int an_write_whole(const char *path, const char *data, size_t len)
 {
     char part[AN_FS_PATH_MAX];
     if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part)) return -1;
     FILE *f = an_fopen(part, "wb");
     if (!f) return -1;
-    int ok = fwrite(data, 1, len, f) == len;
+    int ok = fwrite(data, 1, len, f) == len && an_sync(f) == 0;
     if (fclose(f) != 0) ok = 0;
     if (ok && an_replace(part, path) != 0) ok = 0;
     if (!ok) an_remove(part);

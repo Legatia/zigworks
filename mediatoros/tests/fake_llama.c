@@ -13,7 +13,8 @@
  * a step raises that number by 1000 times the rate for a text that only
  * repeats itself, and by nothing for one that never does. It breaks on a text
  * that starts with 'X', and stops the program on one that starts with 'C'.
- * Of a text with masks only the tokens that are to be learned count.
+ * Of a text with masks only the tokens that are to be learned count. An
+ * adapter whose file name has "halfway" in it is begun and then fails.
  *
  * The toy conversation: <user>text<end> and a new line, and <end> is the end
  * mark if the text is read as format. A letter in the model file asks for a
@@ -472,6 +473,11 @@ API struct adapter *llama_lora_training_init(struct llama_context *c, struct lla
 API bool llama_lora_save_adapter(const struct adapter *a, const char *path, const struct llama_model *m)
 {
     FILE *f = a->model == m ? open_file(path, "wb") : NULL;
+    if (f && strstr(path, "halfway")) { /* the disk is full after the first bytes */
+        fwrite("GGUF", 1, 4, f);
+        fclose(f);
+        return false;
+    }
     int ok = f && fwrite("GGUFlora", 1, 8, f) == 8 && fwrite(&a->strength, sizeof(a->strength), 1, f) == 1;
     if (f && fclose(f) != 0) ok = 0;
     return ok;

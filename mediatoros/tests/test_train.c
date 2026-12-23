@@ -1,10 +1,19 @@
 /* The training engine on a model small enough to check by brute force: the
  * test writes the model file itself, so the reader is tested with it. */
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L /* setrlimit: a file that may not grow stands in for a full disk */
+#define _DEFAULT_SOURCE 1
+#endif
 #include "../src/gguf.h"
 #include "../src/tkernel.h"
 #include "mediatoros/train.h"
 #include "t.h"
 #include "tiny_model.h"
+
+#if !defined(_WIN32)
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 
 enum { PIECE = 12, RANK = 4 };
 
@@ -32,6 +41,24 @@ static int refused(const model *m, const char *why)
     an_train_close(t);
     return ok;
 }
+
+#if !defined(_WIN32)
+/* A whole file, to be freed; NULL when it is not there. */
+static unsigned char *whole_file(const char *path, long *n)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char *p = NULL;
+    *n = -1;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) == 0 && (*n = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0 && (p = (unsigned char *)malloc((size_t)*n + 1)) != NULL &&
+        fread(p, 1, (size_t)*n, f) != (size_t)*n) {
+        free(p);
+        p = NULL;
+    }
+    fclose(f);
+    return p;
+}
+#endif
 
 static void some_tokens(int32_t *tok, int8_t *learn)
 {
@@ -286,7 +313,7 @@ static double loss_from_scores(an_train *t, const int32_t *tok, const int8_t *le
 
 int main(void)
 {
-    static const char *const kinds[] = {"plain", "avx2"};
+    static const char *const kinds[] = {"plain", "avx", "avx2"};
     model f32 = {AN_GGUF_F32, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, NULL, 0}, q4 = f32, bad;
     an_trainer tr;
     int32_t tok[PIECE];
@@ -296,8 +323,8 @@ int main(void)
     CHECK(write_model("test_train_f32.gguf", &f32) == 0 && write_model("test_train_q4.gguf", &q4) == 0);
     some_tokens(tok, learn);
 
-    for (int k = 0; k < 2; k++) {
-        if (an_tk_use(kinds[k]) != 0) continue;
+    for (int k = 0; k < 3; k++) {
+        if (an_tk_use(kinds[k]) != 0) continue; /* not on this processor */
         /* the same numbers stored in two ways give the same loss, on one thread or four */
         an_train *t = opened("test_train_f32.gguf", 0, 1, NULL, &tr), *u = opened("test_train_q4.gguf", 0, 4, NULL, &tr);
         CHECK(t && u);
@@ -321,7 +348,8 @@ int main(void)
             CHECK(tr.loss(t, wrong, NULL, PIECE, &c) == -1);
             CHECK(tr.loss(t, tok, none, PIECE, &c) == -1 && strstr(tr.why(t), "none of the tokens"));
             CHECK(tr.loss(t, tok, NULL, 1, &c) == -1 && tr.loss(t, tok, NULL, PIECE + 1, &c) == -1);
-            CHECK(tr.loss(t, tok, NULL, PIECE, &c) == 0 && tr.why(t) == NULL);
+            /* with nothing to add the message is empty, never missing: whoever asks reads its first letter */
+            CHECK(tr.loss(t, tok, NULL, PIECE, &c) == 0 && tr.why(t) != NULL && tr.why(t)[0] == '\0');
             CHECK(tr.save(t) == -1 && strstr(tr.why(t), "no file was named"));
         }
         an_train_close(t), an_train_close(u);
@@ -358,6 +386,31 @@ int main(void)
         CHECK(tr.loss(t, tok, learn, PIECE, &now) == 0);
         CHECK(now < 0.5 * first && last < first);
         CHECK(tr.save(t) == 0);
+#if !defined(_WIN32)
+        /* a write that fails half way, as on a full disk: the adapter kept before is as it was, and nothing
+         * is left beside it that would hold the space and be in the next run's way */
+        {
+            struct rlimit was, low;
+            long kept = 0, now_long = 0;
+            unsigned char *before = whole_file("test_train_adapter.gguf", &kept), *after;
+            void (*sig)(int) = signal(SIGXFSZ, SIG_IGN); /* or the system ends the program instead of refusing the write */
+            CHECK(before && kept > 2000); /* more than the 1000 bytes a file may have below */
+            CHECK(tr.step(t, tok, learn, 0.01, &last) == 0); /* so that a new adapter would differ */
+            CHECK(getrlimit(RLIMIT_FSIZE, &was) == 0);
+            low = was, low.rlim_cur = 1000;
+            int limited = setrlimit(RLIMIT_FSIZE, &low), saved = tr.save(t);
+            CHECK(setrlimit(RLIMIT_FSIZE, &was) == 0);
+            signal(SIGXFSZ, sig);
+            CHECK(limited == 0 && saved == -1 && strstr(tr.why(t), "is the disk full?"));
+            after = whole_file("test_train_adapter.gguf", &now_long);
+            CHECK(after && now_long == kept && before && memcmp(before, after, (size_t)kept) == 0);
+            free(before), free(after);
+            after = whole_file("test_train_adapter.gguf.part", &now_long);
+            CHECK(!after && now_long == -1);
+            free(after);
+            CHECK(tr.save(t) == 0); /* and with room again it is written */
+        }
+#endif
         an_gguf *g = an_gguf_open("test_train_adapter.gguf", g_err, sizeof(g_err));
         CHECK(g != NULL);
         if (g) {
@@ -464,6 +517,40 @@ int main(void)
     CHECK(refused(&bad, "marks the places of tokens"));
     bad = f32, bad.arch = "gemma3", bad.window = -5, bad.extra = "gemma3.attention.sliding_window_pattern"; /* which blocks, not as a number */
     CHECK(refused(&bad, "does not say its gemma3.attention.sliding_window_pattern as a number"));
+    /* a number that is refused is not worked with on the way out: as a count this one is below nothing */
+    bad = f32, bad.count = "qwen3.attention.key_length", bad.count_is = 4294967295.0;
+    CHECK(refused(&bad, "qwen3.attention.key_length is 4.29497e+09, which this engine cannot work with"));
+    bad = f32, bad.count = "qwen3.attention.head_count", bad.count_is = 4294967295.0;
+    CHECK(refused(&bad, "qwen3.attention.head_count is 4.29497e+09, which this engine cannot work with"));
+    bad = f32, bad.count = "qwen3.embedding_length", bad.count_is = 32.5;
+    CHECK(refused(&bad, "qwen3.embedding_length is 32.5, which is no whole number"));
+    /* a note about attention or the places of tokens that the engine does not read may say the model is
+     * built another way; it is named, not passed over */
+    bad = f32, bad.count = "qwen3.rope.scaling.attn_factor", bad.count_is = 2.5;
+    CHECK(refused(&bad, "has a note, qwen3.rope.scaling.attn_factor, that this engine does not know"));
+    bad = f32, bad.extra = "qwen3.attention.some_new_scheme";
+    CHECK(refused(&bad, "has a note, qwen3.attention.some_new_scheme, that this engine does not know"));
+    bad = f32, bad.arch = "gemma3", bad.window = 5, bad.count = "gemma3.attention.shared_kv_layers", bad.count_is = 2;
+    CHECK(refused(&bad, "has a note, gemma3.attention.shared_kv_layers,"));
+    /* a name too long to hold is no end of the list: it is refused as far as it was read, and what comes
+     * after one that does not matter is still looked at */
+    static char long_name[260];
+    memset(long_name, 'x', sizeof(long_name) - 1);
+    memcpy(long_name, "qwen3.attention.", 16);
+    bad = f32, bad.extra = long_name;
+    CHECK(refused(&bad, "has a note, qwen3.attention.xxxxxxxx"));
+    memcpy(long_name, "other.attention.", 16);
+    bad = f32, bad.extra = long_name, bad.count = "qwen3.rope.scaling.attn_factor", bad.count_is = 2.5;
+    CHECK(refused(&bad, "has a note, qwen3.rope.scaling.attn_factor, that this engine does not know"));
+    /* one that only begins alike, or is another kind's, is none of its business */
+    static const char *const NO_MATTER[] = {"qwen3.attention_notes", "qwen3.ropeless", "qwen2.rope.scaling.attn_factor", "attention.new", "qwen3", "qwen3_attention.new"};
+    for (int i = 0; i < 6; i++) {
+        bad = f32, bad.extra = NO_MATTER[i];
+        CHECK(write_model("test_train_bad.gguf", &bad) == 0);
+        an_train *fine = opened("test_train_bad.gguf", 0, 1, NULL, &tr);
+        CHECK(fine != NULL);
+        an_train_close(fine);
+    }
     bad = f32, bad.arch = "qwen2", bad.without = "blk.0.attn_k.bias"; /* a kind may do without */
     CHECK(write_model("test_train_bad.gguf", &bad) == 0);
     an_train *lean = opened("test_train_bad.gguf", 0, 1, NULL, &tr);

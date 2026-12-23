@@ -397,6 +397,7 @@ static void dots_plain(int n, int r, const float *x, const float *rows, ptrdiff_
  * the rest. */
 static float exp_one(float x)
 {
+    if (x != x) return x; /* no number: it stays none, and is not turned into a whole one below */
     x = x > 88.0f ? 88.0f : (x < -87.0f ? -87.0f : x);
     float fn = floorf(x * 1.44269504f + 0.5f);
     x -= fn * 0.693359375f;
@@ -595,7 +596,8 @@ AVX2_FN static void dots_avx2(int n, int r, const float *x, const float *rows, p
 
 AVX2_FN static __m256 exp8(__m256 x)
 {
-    x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.0f)), _mm256_set1_ps(88.0f));
+    /* x second both times: of a number and one that is none, max and min give the second, and none has to stay none */
+    x = _mm256_min_ps(_mm256_set1_ps(88.0f), _mm256_max_ps(_mm256_set1_ps(-87.0f), x));
     __m256 fn = _mm256_floor_ps(_mm256_fmadd_ps(x, _mm256_set1_ps(1.44269504f), _mm256_set1_ps(0.5f)));
     x = _mm256_fnmadd_ps(fn, _mm256_set1_ps(0.693359375f), x);
     x = _mm256_fmadd_ps(fn, _mm256_set1_ps(2.12194440e-4f), x);

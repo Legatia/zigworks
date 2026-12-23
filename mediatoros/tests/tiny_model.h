@@ -94,8 +94,8 @@ typedef struct {
     float cap;           /* a note that the scores are capped at this */
     int ones;            /* every part says it has four dimensions, the last ones of 1: as llama.cpp's tool for
                             storing a model another way writes them */
-    const char *count;   /* a note to add that is a number, */
-    double count_is;     /* this one: written as a whole number where it is one */
+    const char *count;   /* a note to add that is a number, or one the model has anyway, with another number: */
+    double count_is;     /* this one, written as a whole number where it is one */
 } model;
 
 static const tiny_kind *tiny_kind_of(const model *m)
@@ -189,6 +189,7 @@ typedef struct {
     int count;
     char key[128];
     const char *arch;
+    const char *instead; /* a note that is left out here, as it is written with another number later */
 } notes;
 
 static const char *of_kind(notes *n, const char *what)
@@ -197,14 +198,21 @@ static const char *of_kind(notes *n, const char *what)
     return n->key;
 }
 
-static void note_number(notes *n, const char *key, uint32_t v) { put_str(&n->b, key), put_u32(&n->b, 4), put_u32(&n->b, v), n->count++; }
-static void note_float(notes *n, const char *key, float v) { put_str(&n->b, key), put_u32(&n->b, 6), put(&n->b, &v, 4), n->count++; }
+static int given_later(const notes *n, const char *key) { return n->instead && strcmp(key, n->instead) == 0; }
+static void note_number(notes *n, const char *key, uint32_t v)
+{
+    if (!given_later(n, key)) put_str(&n->b, key), put_u32(&n->b, 4), put_u32(&n->b, v), n->count++;
+}
+static void note_float(notes *n, const char *key, float v)
+{
+    if (!given_later(n, key)) put_str(&n->b, key), put_u32(&n->b, 6), put(&n->b, &v, 4), n->count++;
+}
 static void note_text(notes *n, const char *key, const char *v) { put_str(&n->b, key), put_u32(&n->b, 8), put_str(&n->b, v), n->count++; }
 
 static int write_model(const char *path, const model *m)
 {
     const tiny_kind *kind = tiny_kind_of(m);
-    notes n = {{0}, 0, "", m->arch ? m->arch : "qwen3"};
+    notes n = {{0}, 0, "", m->arch ? m->arch : "qwen3", m->count};
     parts p = {{0}, {0}, 0, m};
     bytes all = {0};
     int vocab = m->vocab ? m->vocab : VOCAB, layers = tiny_layers(m);
@@ -235,6 +243,7 @@ static int write_model(const char *path, const model *m)
     put_str(&n.b, "some.numbers"), put_u32(&n.b, 9), put_u32(&n.b, 4), put_u64(&n.b, 3), put(&n.b, some, 12), n.count++;
     put_str(&n.b, "some.texts"), put_u32(&n.b, 9), put_u32(&n.b, 8), put_u64(&n.b, 2), put_str(&n.b, "a"), put_str(&n.b, ""), n.count++;
     if (m->extra) note_text(&n, m->extra, "yarn");
+    n.instead = NULL;
     if (m->count && m->count_is == floor(m->count_is)) note_number(&n, m->count, (uint32_t)m->count_is);
     else if (m->count) note_float(&n, m->count, (float)m->count_is);
 

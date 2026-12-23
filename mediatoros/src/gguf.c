@@ -364,6 +364,17 @@ int an_gguf_text(const an_gguf *g, const char *key, char *out, size_t max)
 
 int an_gguf_has(const an_gguf *g, const char *key) { return find_note(g, key) != NULL; }
 
+int an_gguf_note_name(const an_gguf *g, uint64_t i, char *out, size_t max)
+{
+    if (!out || max == 0) return 1;
+    out[0] = '\0';
+    if (!g || i >= g->n_notes) return 1;
+    size_t len = g->notes[i].key_len, take = len < max ? len : max - 1;
+    memcpy(out, g->notes[i].key, take);
+    out[take] = '\0';
+    return take < len ? -1 : 0;
+}
+
 int an_gguf_number(const an_gguf *g, const char *key, double *out)
 {
     const note *k = find_note(g, key);
@@ -452,7 +463,7 @@ int an_gguf_write_adapter(const char *path, const char *arch, float alpha, const
         put(&w, t[i].data, (size_t)(t[i].dim[0] * t[i].dim[1] * 4));
         pad(&w);
     }
-    if (fflush(w.f) != 0) w.bad = 1;
+    if (an_sync(w.f) != 0) w.bad = 1; /* it takes the place of the one kept before */
     if (fclose(w.f) != 0) w.bad = 1;
     return w.bad ? fail(err, errlen, "cannot write %s: is the disk full?", path) : 0;
 }

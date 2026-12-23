@@ -699,8 +699,10 @@ static int train_save(void *user)
         }
     /* llama.cpp scales an adapter by alpha / rank */
     bad = an_gguf_write_adapter(t->part, t->arch, t->scale * (float)t->rank, list, count, err, sizeof(err));
-    if (bad) an_strlcpy(t->why, err, sizeof(t->why));
-    else if (an_replace(t->part, t->out) != 0) {
+    if (bad) {
+        an_strlcpy(t->why, err, sizeof(t->why));
+        an_remove(t->part); /* half a file: it would hold the space and be in the next run's way */
+    } else if (an_replace(t->part, t->out) != 0) {
         snprintf(t->why, sizeof(t->why), "it is in %.250s, which could not be renamed", t->part);
         bad = -1;
     }
@@ -711,7 +713,7 @@ static int train_save(void *user)
 static const char *train_why(void *user)
 {
     const an_train *t = (const an_train *)user;
-    return t->why[0] ? t->why : NULL;
+    return t->why; /* "" when there is nothing to add, as tune.h has it */
 }
 
 int an_train_vocab(const an_train *t) { return t->vocab; }
@@ -770,6 +772,10 @@ static const char *key_of(const opening *o, const char *what, char *key, size_t 
 
 /* A note of the model's kind that is a number from low to high: one that
  * must be there when dflt is below 0, or else dflt when it is not. */
+/* What takes the place of a number that was refused, so that nothing is
+ * worked out from it on the way out: the usual value, or the lowest allowed. */
+static double harmless(double dflt, double low, double high) { return dflt >= low && dflt <= high ? dflt : low; }
+
 static double measure(opening *o, const char *what, double dflt, double low, double high)
 {
     char key[128];
@@ -778,15 +784,39 @@ static double measure(opening *o, const char *what, double dflt, double low, dou
     if (an_gguf_number(o->t->file, key, &v) != 0 && (dflt < 0 || an_gguf_has(o->t->file, key)))
         refuse(o, "the model does not say its %s as a number, which is how this engine reads it", key);
     else if (!(v >= low && v <= high)) refuse(o, "the model's %s is %g, which this engine cannot work with", key, v);
-    return v;
+    else return v;
+    return harmless(dflt, low, high);
 }
 
 /* The same for a count: a whole number. */
 static double number(opening *o, const char *what, double dflt, double low, double high)
 {
     double v = measure(o, what, dflt, low, high);
-    if (!o->bad && v != floor(v)) refuse(o, "the model's %s.%s is %g, which is no whole number", o->t->arch, what, v);
-    return v;
+    if (v == floor(v)) return v;
+    refuse(o, "the model's %s.%s is %g, which is no whole number", o->t->arch, what, v);
+    return harmless(dflt, low, high);
+}
+
+/* The notes about attention and about the places of tokens say how the model
+ * is built. One of them that this engine does not read may say it is built
+ * another way, so it is a reason not to train, as a part nobody asked for is. */
+static void no_other_notes(opening *o)
+{
+    static const char *const READ[] = {"attention.head_count",    "attention.head_count_kv",  "attention.layer_norm_rms_epsilon",
+                                       "attention.key_length",    "attention.value_length",   "attention.causal",
+                                       "attention.sliding_window", "attention.sliding_window_pattern", "rope.dimension_count",
+                                       "rope.scaling.type",       "rope.scaling.factor",      "rope.scale_linear",
+                                       "rope.freq_base",          "rope.freq_base_swa"};
+    char name[200];
+    size_t arch = strlen(o->t->arch);
+    for (uint64_t i = 0; !o->bad && an_gguf_note_name(o->t->file, i, name, sizeof(name)) <= 0; i++) {
+        const char *rest = name + arch + 1;
+        int known = 0;
+        if (strncmp(name, o->t->arch, arch) != 0 || name[arch] != '.') continue;
+        if (strncmp(rest, "attention.", 10) != 0 && strncmp(rest, "rope.", 5) != 0) continue;
+        for (size_t k = 0; k < sizeof(READ) / sizeof(READ[0]); k++) known |= strcmp(rest, READ[k]) == 0;
+        if (!known) refuse(o, "the model has a note, %s, that this engine does not know and would pass over", name);
+    }
 }
 
 /* A part of the model by its name. Whatever is asked for here counts as
@@ -984,6 +1014,7 @@ an_train *an_train_open(const an_train_opts *opts, an_trainer *trainer, char *er
     }
     for (int i = 0; !o.bad && i < an_gguf_count(t->file); i++)
         if (!o.used[i]) refuse(&o, "the model has a part, %s, that this engine does not know and would leave out", an_gguf_at(t->file, i)->name);
+    if (!o.bad) no_other_notes(&o);
     free(o.used);
     /* memory */
     if (!o.bad) {

@@ -349,16 +349,18 @@ the loss on its piece to 0.056, and llama.cpp with that adapter gets 0.057.
 
 The same was done for every way of storing weights the engine reads, with that
 model stored anew by llama.cpp's own tool in thirteen ways (Q2_K to F16, and
-the usual mixes such as Q4_K_M): each time the loss agrees with llama.cpp's to
-four digits, and the engine gets the very same loss, to all 17 digits, from the
-packed file as from llama.cpp's own unpacking of it. Unpacked numbers are the
-same as ggml's to the last bit, and a test holds them to that.
+the usual mixes such as Q4_K_M): the loss agrees with llama.cpp's to four
+digits each time but one, Q2_K, where it is three (6.40128 against 6.40001).
+Unpacked numbers are the same as ggml's to the last bit, and a test holds them
+to that.
 
 The other kinds of model were held against llama.cpp on small models with
 numbers by chance, which llama.cpp loads as well: the same loss to four digits
 before training, and again after forty steps with the adapter the engine wrote.
 `scripts/against-llama.sh` does all of that again in a minute, and takes a real
-file too.
+file too. What these runs printed is kept in [docs/against-llama](docs/against-llama),
+with a note on which of it the script makes again and which is a record of the
+day it was done.
 
 `--engine library` leaves the training to the library instead, as before: it then
 has to be one that can train adapters, which llama.cpp itself cannot (as of
@@ -377,12 +379,24 @@ What it needs, and what it does not do yet:
   are among what it does not know.
 - **Only Qwen3 has been trained as a real model.** For the other four kinds
   there was no real file on the desktop this was built on; they were checked on
-  small made-up models of their kind. A real file may have a part or a note
-  those lack. The engine then refuses it and names what it found, rather than
-  train with the wrong arithmetic; `scripts/against-llama.sh` with the file
-  says whether it computes what llama.cpp does.
+  small made-up models of their kind. A real file may have a part those lack,
+  or a note about attention or the places of tokens that the engine does not
+  read. The engine then refuses it and names what it found, rather than train
+  with the wrong arithmetic; `scripts/against-llama.sh` with the file says
+  whether it computes what llama.cpp does. Other notes it leaves alone.
+- Of Gemma 3, most likely only the two smallest (270M and 1B) can be trained.
+  The published settings of 4B and 12B stretch the places of tokens by 8, and
+  those of 270M and 1B do not (27B was not looked up). A file that says so, as
+  `rope.scaling.factor`, is refused, since the engine does not do that. No file
+  of Gemma 3 was opened here, so this is from the settings, not from a try.
 - It runs on the CPU only. Its fast code is for x86 processors; on others, such
-  as ARM, the plain code is compiled, and that has never been run.
+  as ARM, the plain code is compiled. That code's two tests passed on a Mac with
+  an Apple processor on 2026-12-23, in the check before this was merged; no real
+  model has been trained there.
+- An adapter is written beside the one kept before and handed to the disk
+  before it takes its place, so a write that fails, a run that is stopped or a
+  power cut leaves the earlier one whole. Half a file is removed. The power cut
+  is by design and was not tried.
 - `--blocks N` teaches only the last N blocks of the model and needs less of both
   time and memory.
 - A stopped run cannot be continued, but the best round so far is kept.

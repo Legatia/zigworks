@@ -894,7 +894,16 @@ static int tune_save(void *user)
     an_llama_tuner *t = (an_llama_tuner *)user;
     listen();
     int ok = t->api.lora_save_adapter(t->adapter, t->part, t->m->model);
-    if (heard(t) || !ok) return -1;
+    if (!heard(t) && ok) { /* the library wrote it: on the disk before it takes the older one's place */
+        FILE *f = an_fopen(t->part, "ab");
+        ok = f && an_sync(f) == 0;
+        if (f && fclose(f) != 0) ok = 0;
+        if (!ok) an_strlcpy(t->why, "it could not be written to the disk", sizeof(t->why));
+    } else ok = 0;
+    if (!ok) {
+        an_remove(t->part); /* half a file: it would hold the space and be in the next run's way */
+        return -1;
+    }
     if (an_replace(t->part, t->out) == 0) return 0;
     snprintf(t->why, sizeof(t->why), "it is in %.250s, which could not be renamed", t->part);
     return -1;

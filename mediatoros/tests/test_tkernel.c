@@ -310,6 +310,19 @@ static void small_pieces(void)
     float far[4] = {-1000.0f, 1000.0f, 0.0f, -0.0f};
     an_tk_exps(far, 4, 0);
     CHECK(far[0] >= 0 && far[0] < 1e-30f && far[1] > 1e30f && far[1] < INFINITY && far[2] == 1.0f && far[3] == 1.0f);
+    /* what is no number stays none, where eight are done at once and in the rest at the end: a loss worked
+     * out from it has to be no number too, which is how a run notices */
+    float none[21], gn[21], un[21], on[21];
+    for (int i = 0; i < 21; i++) none[i] = 0.25f * (float)i, gn[i] = 0.5f * (float)i - 4.0f, un[i] = 1.0f;
+    none[3] = NAN, none[18] = NAN, gn[5] = NAN, gn[19] = NAN;
+    double nsum = an_tk_exps(none, 21, 0.5f);
+    CHECK(isnan(nsum) && isnan(none[3]) && isnan(none[18]));
+    an_tk_silu_mul(gn, un, on, 21);
+    CHECK(isnan(on[5]) && isnan(on[19]));
+    for (int i = 0, sound = 0; i < 21; i++) {
+        sound += !isnan(none[i]) + !isnan(on[i]);
+        if (i == 20) CHECK(sound == 2 * 19); /* and only those */
+    }
 
     for (int i = 0; i < E; i++) g[i] = 12.0f * rnd(), u[i] = rnd(), d[i] = rnd();
     an_tk_silu_mul(g, u, out, E);

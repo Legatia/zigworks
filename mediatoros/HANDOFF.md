@@ -283,6 +283,25 @@ Looked up and tried on 2026-12-23.
   Q4_K_S, Q4_K_M, Q5_K_M, Q6_K, Q8_0, Q4_1, Q5_0, Q5_1, BF16, F16) agreed with
   llama.cpp's loss to four digits each time, Q2_K to three (6.40128 against
   6.40001, a model that is broken by then).
+  What these runs printed is in `docs/against-llama/`: the script's output on
+  the small models, made again at the commit the file names, and the record
+  of the runs on the real model, which a helper made that is not in the
+  repository (it gave both the same real text; the script gives made-up
+  tokens). A sentence about 17 equal digits from the packed and the unpacked
+  file was taken out of the README: nothing of that run was kept.
+- **The Mac's second check (2026-12-23), which read the engine:** the
+  mathematics held (its own slopes, 638,753 damaged files, 600 killed saves).
+  What it found and what was done: `why` returned NULL where "" is promised
+  and `tune.c` read it (now "" always, and `tune.c` takes NULL too); a refused
+  number was still worked with (`harmless` gives the usual value instead);
+  unknown notes about attention and places were passed over (refused now);
+  half a file stayed after a failed write (removed, also on the library's
+  path); the fast exponential turned what is no number into a small one (the
+  operands swapped; the plain one returns it at once); no sync before the new
+  file takes the old one's place (`an_sync`, also for `measure --out`).
+  A write that fails is tried in `test_train` on Linux and macOS with a file
+  that may not grow (`RLIMIT_FSIZE`); Windows has no such thing in the tests.
+  The sync itself cannot be tried without a power cut.
 - **What llama.cpp wants of an adapter file:** `general.type` "adapter",
   `adapter.type` "lora", `adapter.lora.alpha`, the model's
   `general.architecture`, and for each matrix `NAME.lora_a` (rank rows of the
@@ -348,8 +367,14 @@ Looked up and tried on 2026-12-23.
 - The training engine knows five kinds of model and refuses the others by
   name. Four of the five (qwen2, llama, smollm3, gemma3) have only ever been
   small made-up models here, held against llama.cpp; a real file of them has
-  not been opened, and may be refused for a part or a note nobody thought of.
-  Its fast code is for x86; what it does on ARM has never been run. It
+  not been opened, and may be refused for a part nobody thought of, or for a
+  note under `KIND.attention.` or `KIND.rope.` that the engine does not read
+  (`no_other_notes` in `train.c` has the list; a note that turns out harmless
+  goes there). Gemma 3 4B and 12B are most likely refused for
+  `rope.scaling.factor` 8: their published settings have it (270M and 1B have
+  none), but no file was opened and the converter's code was not read.
+  Its fast code is for x86; on ARM the plain code passed `test_train` and
+  `test_tkernel` on the Mac (2026-12-23), with no real model. It
   takes half the processor's threads unless told otherwise, as running a model
   does; whether one for each core would be better was not settled.
 - With `--engine library`, fine-tuning finds the library's training settings by

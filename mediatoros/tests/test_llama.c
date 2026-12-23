@@ -340,6 +340,12 @@ static void test_tuning(const char *plain, const char *older, const char *lib, c
     CHECK(t && tr.step(t, text, NULL, 0.1, &loss) == 0 && tr.loss(t, text, NULL, 256, &loss) == 0 && close_to(loss, loss_on_a(100)));
     CHECK(t && tr.save(t) == -1);
     an_llama_tune_close(t);
+    /* a library that fails half way through the file: nothing of it is left to hold the space or to be in
+     * the next run's way */
+    t = open_tuner(lib, gguf, NULL, 0, 4, 0, "test_halfway.gguf", &tr, err, sizeof(err));
+    CHECK(t && tr.step(t, text, NULL, 0.05, &loss) == 0 && tr.save(t) == -1);
+    CHECK(file_size("test_halfway.gguf") == -1 && file_size("test_halfway.gguf.part") == -1);
+    an_llama_tune_close(t);
 
     /* all of it, and then the adapter with the ordinary library */
     an_tune_opts how;

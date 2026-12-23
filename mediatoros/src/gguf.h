@@ -55,6 +55,9 @@ int an_gguf_text(const an_gguf *g, const char *key, char *out, size_t max);
 int an_gguf_number(const an_gguf *g, const char *key, double *out);
 /* Whether there is a note of that name at all, of whatever kind. */
 int an_gguf_has(const an_gguf *g, const char *key);
+/* The name of note i, counted from 0, in the file's order. Returns 0; -1 when
+ * it was cut to fit; 1, and "", when the file has no more notes. */
+int an_gguf_note_name(const an_gguf *g, uint64_t i, char *out, size_t max);
 
 /* Numbers that a kind packs together: 1 for the plain ones, 32, or 256 for
  * those with K in their name; 0 for an unknown kind. A row is so many groups. */

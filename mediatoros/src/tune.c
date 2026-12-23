@@ -32,6 +32,7 @@ static int tfail(char *err, size_t errlen, const char *msg)
 static int stopped(const tuning *u, char *err, size_t errlen, const char *msg)
 {
     const char *why = u->b->why ? u->b->why(u->t) : "";
+    if (!why) why = ""; /* a trainer that returns nothing where "" is promised */
     if (err && errlen) snprintf(err, errlen, "%s%s%s", msg, why[0] ? ": " : "", why);
     return -1;
 }

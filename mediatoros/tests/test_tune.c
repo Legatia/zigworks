@@ -84,7 +84,14 @@ static void on_progress(void *user, const an_tune_progress *p)
     if (p->step > p->steps || p->round > p->rounds || p->n_train < 1 || p->n_check < 1) h->wrong++;
 }
 
+static const char *no_why(void *user)
+{
+    (void)user;
+    return NULL; /* where "" is promised */
+}
+
 static const an_trainer TOY = {PIECE, toy_loss, toy_step, toy_save, toy_why};
+static const an_trainer *g_trainer = &TOY;
 static int32_t g_text[4096];
 static char g_err[300];
 
@@ -113,7 +120,7 @@ static int run(toy *t, int n, int rounds, an_tune_result *r, heard *h)
     t->per_check = aside < 1 ? 1 : aside > 8 ? 8 : aside;
     g_err[0] = 0;
     an_tune_data d = text_of(n);
-    return an_tune(&TOY, t, &d, &o, r, g_err, sizeof(g_err));
+    return an_tune(g_trainer, t, &d, &o, r, g_err, sizeof(g_err));
 }
 
 static toy make(const double *checks, int n)
@@ -362,6 +369,27 @@ int main(void)
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && strstr(g_err, "cannot be checked") && t.n_saves == 0 && r.best_round == 0);
     t = make(NOT_EVEN, 1);
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 0);
+    /* a loss too large to be one, from a trainer that adds no message, or has none to ask: the reason is
+     * given without, and nothing is read where no message is */
+    static const double TOO_LARGE[] = {1e7}, EDGE[] = {1e6}, JUST[] = {999999.0, 5, 4};
+    static const an_trainer NULL_WHY = {PIECE, toy_loss, toy_step, toy_save, no_why}, NO_WHY = {PIECE, toy_loss, toy_step, toy_save, NULL};
+    const an_trainer *const quiet[] = {&NULL_WHY, &NO_WHY};
+    for (int i = 0; i < 2; i++) {
+        g_trainer = quiet[i];
+        t = make(TOO_LARGE, 1);
+        CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 0);
+        CHECK(strcmp(g_err, "the model cannot be checked: the library or the device failed") == 0);
+        t = make(BETTER, 4);
+        t.bad_loss = 0.0;
+        t.fail_step = 3;
+        CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 3);
+        CHECK(strcmp(g_err, "a training step failed: the library or the device gave no usable result") == 0);
+    }
+    g_trainer = &TOY;
+    t = make(EDGE, 1);
+    CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 0 && strstr(g_err, "cannot be checked: the library or the device failed: the toy broke"));
+    t = make(JUST, 3);
+    CHECK(run(&t, 50 * PIECE + 1, 2, &r, NULL) == 0 && t.n_steps > 0);
     t = make(BETTER, 4);
     t.fail_save = 2;
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && strstr(g_err, "could not be written") && r.best_round == 1 && r.check_after == 4);

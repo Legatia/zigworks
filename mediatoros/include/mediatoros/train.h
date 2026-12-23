@@ -17,8 +17,10 @@
  * with weights stored as F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_1, Q5_0, Q4_K,
  * Q4_1, Q4_0, Q3_K or Q2_K, also mixed in one file, as most files are. It
  * refuses every other kind, and a file of one of these kinds that has a part
- * or a note it does not know, rather than guess at how the model is built:
- * a model trained with the wrong arithmetic learns nothing, and says nothing.
+ * it does not know, or a note about attention or about the places of tokens
+ * (NAME.attention.* and NAME.rope.*) that it does not read, rather than guess
+ * at how the model is built: a model trained with the wrong arithmetic learns
+ * nothing, and says nothing. Other notes it leaves alone.
  *
  * Text is not its business: tokens come from whoever calls it. */
 #ifndef MEDIATOROS_TRAIN_H

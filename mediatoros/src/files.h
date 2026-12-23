@@ -66,6 +66,11 @@ int an_replace(const char *from, const char *to);
 /* Writes a whole file: beside it first, as PATH.part, then in its place. So an
  * error on the way, as on a full disk, leaves what was there. 0 or -1. */
 int an_write_whole(const char *path, const char *data, size_t len);
+/* Hands what was written to f to the disk, not only to the system: a file
+ * that takes another's place right after must not be empty after a power
+ * cut. 0, or -1 when it could not be written. A file system that has no such
+ * thing is no error. */
+int an_sync(FILE *f);
 int an_remove(const char *path); /* a file. Returns 0 or -1 */
 
 #endif
