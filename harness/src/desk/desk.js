@@ -83,15 +83,57 @@ for (const on of ["pointerdown", "keydown"]) addEventListener(on, pressBegan, tr
 for (const on of ["pointerup", "pointercancel", "keyup"]) addEventListener(on, pressOver, true);
 addEventListener("blur", () => { for (const k of ["Enter", " "]) pressing.delete(k); });
 addEventListener("contextmenu", () => pressing.delete("pointer"), true);
-/** Whether the press now at work began less than half a second after `at`. */
-const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;
 
-// Enter held down presses once in the two lists: what its repeats would press
-// may have come on, or under the focus, meanwhile.
+// Beside it, what a click has to know of its own press: when it began (the
+// left button may go down while another one is held, which is no new press of
+// the pointer, and the menu key forgets one that is down), on which button,
+// and for an answer whether it was out of view then, or its row held.
+const begun = new Map();
+let noted = false;
+for (const on of ["pointerdown", "mousedown", "keydown"]) addEventListener(on, (e) => {
+  const k = on === "mousedown" ? "pointer" : pressOf(e);
+  // (a mousedown that belongs to the pointerdown before it, a finger's at the end of its tap too, begins nothing)
+  const same = on === "mousedown" && noted;
+  if (k === "pointer") noted = on === "pointerdown" && !e.button;
+  if (!k || same || e.repeat || e.button || (e.metaKey && on === "keydown")) return;
+  const b = e.target.closest?.("button"), row = b && b.closest(".choices"), box = row && row.closest(".item");
+  if (row) moved();
+  begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - (row.settledAt || 0) < 500, over: false });
+}, true);
+// A press the answers were moved under gives nothing, wherever it ends: the
+// line of its box says so. (Enter's is over where it begins; and nothing is
+// said of one that gave nothing from its beginning, on a row still held, nor
+// where there is no answer left to press again.)
+for (const on of ["pointerup", "mouseup", "keyup"]) addEventListener(on, (e) => {
+  const x = begun.get(on === "mouseup" ? "pointer" : pressOf(e));
+  if (!x || x.over || e.button) return;
+  x.over = true;
+  const row = x.on && x.on.isConnected && x.on.closest(".choices");
+  if (!row || x.held || e.key === "Enter") return;
+  moved();
+  const box = row.parentElement;
+  if (x.at <= (row.movedAt || 0) && link === "ok" && !box.matches(".sent, .gone")) say(box, MOVED);
+}, true);
+/** The beginnings of the press or presses click `e` may be the end of; none is a script's, or a screen reader's. */
+const pressesOf = (e, b) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter((k) => pressing.has(k) && begun.get(k)?.on === b)).map((k) => begun.get(k)).filter(Boolean);
+let presses = [];
+addEventListener("click", (e) => { presses = pressesOf(e, e.target.closest?.("button")); }, true);
+/** Whether the press now at work began less than half a second after `at`. */
+const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;
+
+// A key held down presses once in the two lists: what its repeats would press
+// may have come on, or under the focus, meanwhile. One held since before the
+// window had the keyboard, or pressed with Command, is none of the presses
+// above and gives nothing either. (In a field Space writes, and Enter sends
+// with Command too.)
 addEventListener("keydown", (e) => {
-  if (!e.repeat || e.key !== "Enter" || !e.target.closest("#needs, #log")) return;
+  if (!pressOf(e) || !(e.repeat || e.metaKey) || !e.target.closest?.("#needs, #log")) return;
+  if (!e.target.closest("button") && !(e.repeat && e.key === "Enter")) return;
   e.preventDefault();
   e.stopPropagation();
+}, true);
+addEventListener("keyup", (e) => {
+  if (e.key === " " && !pressing.has(" ") && e.target.closest?.("#needs button, #log button")) e.preventDefault();
 }, true);
 
 /**
@@ -297,11 +339,18 @@ function hold(r, shown) {
   r.settleTimer = setTimeout(() => r.classList.remove("settling"), 500);
 }
 
-/** Whether the row of answers (or of the card's buttons) the button `b` is in was made, moved or changed less than half a second ago. */
+/** The row of answers `r` was moved: held, and a press under way on it is told so at its end. */
+function holdMoved(r, shown) {
+  hold(r, shown);
+  r.movedAt = r.settledAt;
+}
+
+/** Whether the row of answers (or of the card's buttons) the button `b` is in was made, moved or changed less than half a second before the press at work began, or that began on something else. */
 function unsettled(b) {
   const r = b && b.closest(".choices, .actions");
   // (what has moved since the last drawing too)
   moved();
+  if (presses.some((x) => x.on !== b)) return true;
   return !!r && tooSoon(r.settledAt || 0);
 }
 
@@ -435,8 +484,8 @@ function heldRows(change, shown) {
   for (const r of rows()) was.set(r, r.getBoundingClientRect().top);
   change();
   for (const r of rows()) {
-    if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;
-    hold(r, shown);
+    if (!was.has(r)) hold(r, shown);
+    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);
   }
   found();
 }
@@ -465,7 +514,7 @@ function moved() {
   const [was, sizes] = [stood, foundIn];
   found();
   const by = sizes === foundIn ? "at" : "top";
-  for (const [r, now] of stood) if (was.has(r) && Math.abs(was.get(r)[by] - now[by]) >= 2) hold(r, S.drawn);
+  for (const [r, now] of stood) if (was.has(r) && Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);
 }
 
 function note(id, text, bad) {
@@ -918,6 +967,9 @@ function offs(box) {
 
 const UNSEEN = "Its text isn't in view.";
 const UNSIGHTED = "The answer wasn't in view.";
+const MOVED = "The answers moved. Press again.";
+// (the two that go with the next read, or with "Show all")
+const TOLD = [UNSEEN, MOVED];
 // The answers that allow nothing, by the key harness gives them: they stay
 // on whatever has been read. Any other one, also one this page doesn't know,
 // allows something.
@@ -1141,9 +1193,9 @@ async function answer(box, it, key, text, pressed) {
   if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
   if (key && hasWords(box)) return say(box, WORDED);
-  // nothing is allowed unread, nor by an answer that is out of sight: that is brought into view instead
+  // nothing is allowed unread, nor by an answer that is out of sight, or was when the press began: that is brought into view instead
   if (pressed.classList.contains("allows")) {
-    const here = inSight(box, pressed);
+    const here = inSight(box, pressed) && !presses.some((x) => x.hid);
     box.far = !here;
     if (!here || !isRead(box)) say(box, isRead(box) ? UNSIGHTED : UNSEEN);
     if (!here) {
@@ -1564,7 +1616,7 @@ function itemTexts() {
     const high = box.firstElementChild.offsetHeight;
     const said = saidOf(box);
     // (UNSEEN goes as the text is read: were its room counted, the title would come back over the line just read)
-    const stay = Math.min(edge, rest - at - high - 44 - (said && !["", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
+    const stay = Math.min(edge, rest - at - high - 44 - (said && !["", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
     for (const [k, v] of [["--stay", stay + "px"], ["--over", stay + high + "px"]]) if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v);
   }
   for (const box of boxes) {
@@ -1601,7 +1653,8 @@ function gate(box) {
   if (waits) return;
   hold(box.querySelector(".choices"), S.drawn);
   // (the sentence goes with what it was said of; that the answer itself was out of view stays true)
-  if (saidOf(box).textContent === UNSEEN) say(box, box.far ? UNSIGHTED : "");
+  const line = saidOf(box).textContent;
+  if (TOLD.includes(line)) say(box, line === UNSEEN && box.far ? UNSIGHTED : "");
 }
 
 /**
@@ -1619,7 +1672,7 @@ function titleFoot(box) {
     const i = seenOf(box).findIndex((m) => !m.to || !m.end);
     // (a double click is one press)
     if (i < 0 || e.detail > 1) return;
-    if (saidOf(box).textContent === UNSEEN) say(box, "");
+    if (TOLD.includes(saidOf(box).textContent)) say(box, "");
     // the focus goes to the item's box, never to one of its answers; from the keyboard it stays while the button does
     if (!keyed) {
       box.tabIndex = -1;

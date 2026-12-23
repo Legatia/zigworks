@@ -3104,9 +3104,24 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "return !!r && tooSoon(r.settledAt || 0);");
     // (counted from where the press began: one held down until the half
     // second is over answers nothing, and a key's repeats press nothing)
-    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;");
+    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values(), ...presses.map((x) => x.at)) - at < 500;");
     try expectHas(js, "if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());");
-    try expectHas(js, "if (!e.repeat || e.key !== \"Enter\" || !e.target.closest(\"#needs, #log\")) return;");
+    // (each press by its own beginning, also one that is no new press of the
+    // pointer; it counts on the answer it began on, in view then, and one
+    // whose beginning isn't known gives nothing. A screen reader's, or a
+    // script's, has none)
+    try expectHas(js, "if (!k || same || e.repeat || e.button || (e.metaKey && on === \"keydown\")) return;");
+    try expectHas(js, "begun.set(k, { at: Date.now(), on: b, hid: !!box && !inSight(box, b), held: !!row && Date.now() - (row.settledAt || 0) < 500, over: false });");
+    try expectHas(js, "addEventListener(\"click\", (e) => { presses = pressesOf(e, e.target.closest?.(\"button\")); }, true);");
+    try expectHas(js, "if (!pressOf(e) || !(e.repeat || e.metaKey) || !e.target.closest?.(\"#needs, #log\")) return;");
+    try expectHas(js, "if (!e.target.closest(\"button\") && !(e.repeat && e.key === \"Enter\")) return;");
+    try expectHas(js, "if (e.key === \" \" && !pressing.has(\" \") && e.target.closest?.(\"#needs button, #log button\")) e.preventDefault();");
+    try expectHas(js, "    const here = inSight(box, pressed) && !presses.some((x) => x.hid);");
+    // (one the answers were moved under is told so at its end, and only that one)
+    try expectHas(js, "const MOVED = \"The answers moved. Press again.\";");
+    try expectHas(js, "if (!row || x.held || e.key === \"Enter\") return;");
+    try expectHas(js, "if (x.at <= (row.movedAt || 0) && link === \"ok\" && !box.matches(\".sent, .gone\")) say(box, MOVED);");
+    try expectHas(js, "if (TOLD.includes(line)) say(box, line === UNSEEN && box.far ? UNSIGHTED : \"\");");
     try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
@@ -3114,7 +3129,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
     try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
     // (also one something else moved: looked for once a frame, and at the press itself)
-    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  return !!r && tooSoon(r.settledAt || 0);");
+    try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;\n  return !!r && tooSoon(r.settledAt || 0);");
     // (the lines over the log's foot take room from it, and give it back)
     try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
@@ -3196,7 +3211,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
     const words = std.mem.indexOfPos(u8, js, press, "  if (key && hasWords(box)) return say(box, WORDED);").?;
     const allows = std.mem.indexOfPos(u8, js, words, "  if (pressed.classList.contains(\"allows\")) {").?;
-    const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed);").?;
+    const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed) && ").?;
     const refused = std.mem.indexOfPos(u8, js, here, "    if (!here || !isRead(box)) return;").?;
     try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
     try expectHas(js, "return till - from >= Math.min(r.height, foot - under) / 2 &&");
@@ -3431,7 +3446,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
     try expectHas(js, "if (old && (old.dataset.hold || old.dataset.sig === r.sig)) {");
     try expectHas(js, "filter((x) => !x.dataset.hold)]) r.dataset.sig = \"\";");
-    try expectHas(js, "if (was.has(r) && Math.abs(was.get(r) - r.getBoundingClientRect().top) < 2) continue;");
+    try expectHas(js, "    if (!was.has(r)) hold(r, shown);\n    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);");
     // a refused answer brings its box back on only while the item is the same
     // an answer names the item it was given to, not its number alone
     try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
@@ -3557,7 +3572,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
     // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
+    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot
