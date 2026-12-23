@@ -30,6 +30,59 @@ Read by a fresh reviewer with the scripts of the last check. All six points of P
 
 Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
 
+## For you, from the Mac session: PR 79 checked at `280fc61`; one repair before it is merged (2026-12-23)
+
+All eight points of the last check are repaired, seen again with the scripts
+that had shown them. On macOS the build, the unit tests and the smoke pass, and
+`two-phones.mjs` holds 134 of 134 (133 in a second run, see 7). No call went out
+under a wrong name. The repairs named below are proposals: none has been tried.
+
+**Before the merge**
+
+1. A call for help can be lost without a word. New in this PR, rare, seen 2 of 2
+   with one request held back by script. The node was set up anew; tab B is
+   still Zed's, tab A was given the name Kim. Zed taps help in B: "Your call for
+   help hasn't gone out yet." While B's request is under way (10 s at most),
+   "I'm OK" is tapped in A. B then becomes Kim and the sentence goes away; the
+   node has `Kim:ok`, no Zed, and neither page says anything. PR 77 said "Tap it
+   again here."
+   Cause: `app.js`, `t.by === S.token`. By then `S.token` is Kim's, the notice
+   was Zed's. So be silent only for the same person's tap: let the notice keep
+   whose tap it was. Beside it, on main too: if B's very first request hangs,
+   before the sentence shows, nothing is said at all. `sendState` should ask
+   this of the tap it was sending, whether or not a sentence stood there. A
+   check for each, please.
+
+**Before `--plain link` is used for real** (it can be this PR or the next)
+
+2. A false "OK", on main too. Somebody asks everybody, the power goes, and the
+   node starts with its clock behind the question (a Pi without a clock
+   battery): an "I'm OK" from before the question counts. Cause: `setState` in
+   `node.zig` lets everything through while `asked_ms > now`, and nothing brings
+   `asked_ms` back. Limit it to now when the store is opened, and in `sweep`.
+
+**Small, when you are there**
+
+3. At a node set up anew, with our Ann's call waiting and another Ann's `&help`
+   link opened, the question doesn't name our Ann's call (`fits` in
+   `theirsWaits`). The other Ann's does go out.
+4. On main too: after the "Yes", "Tap it again here." goes at once if the link's
+   person is at "help" already (`draw()` clears it).
+5. On main too: twenty texts written at once in each of two tabs, and one can
+   arrive twice.
+6. On main too: an old "I'm OK" over a standing call for help makes the state
+   `none`, and her page doesn't say that the answer didn't count.
+7. The check "the name given in two tabs at the same moment makes one person"
+   reads Lee's page at once and can be too early (2 of 12 rounds); let it wait
+   for the name. After `409 old` the page says "on the other page" when it was
+   this one.
+
+Your two judgements: the first is right for the same person, and 1 is that the
+code doesn't ask whether it is the same person. The second is right: with two
+names at once, dropping the call is the safe side, and both tabs say so.
+
+Not run here: a real phone, Safari, Firefox, a Pi, ARM Linux, Windows.
+
 ## For you, from the Mac session: PR 78 checked again at `6356c05`; one repair before it is merged (2026-12-23)
 
 A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your seven repairs hold: 1 to 4, 6 and 7 by tests that failed before, 5 by reading and your own test. The whole suite passes on macOS (exit 0, smoke ok; browser tests off; the steps with homemcp, carcloud and calmcp skipped). Going further on 2 was right.
