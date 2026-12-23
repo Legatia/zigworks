@@ -67,11 +67,11 @@ addEventListener("pointerdown", () => { keyed = false; }, true);
 
 // When each press still held began: Enter, Space, the pointer. One that began
 // before what it ends on took a press isn't for it, however long it was held.
-// (Not with Command or Control, nor of another button: their end isn't told.)
+// (Not of a key with Command, nor of another button: their end isn't told.)
 const pressing = new Map();
 const pressOf = (e) => (e.type.startsWith("pointer") ? "pointer" : ["Enter", " "].includes(e.key) ? e.key : "");
 const pressBegan = (e) => {
-  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey || e.ctrlKey)) pressing.set(pressOf(e), Date.now());
+  if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());
 };
 // (a tap's click can come a moment after its end)
 const pressOver = (e) => {
@@ -82,6 +82,7 @@ const pressOver = (e) => {
 for (const on of ["pointerdown", "keydown"]) addEventListener(on, pressBegan, true);
 for (const on of ["pointerup", "pointercancel", "keyup"]) addEventListener(on, pressOver, true);
 addEventListener("blur", () => { for (const k of ["Enter", " "]) pressing.delete(k); });
+addEventListener("contextmenu", () => pressing.delete("pointer"), true);
 /** Whether the press now at work began less than half a second after `at`. */
 const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;
 

@@ -2716,7 +2716,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // (counted from where the press began: one held down until the half
     // second is over answers nothing, and a key's repeats press nothing)
     try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;");
-    try expectHas(js, "if (pressOf(e) && !e.repeat && !(e.button || e.metaKey || e.ctrlKey)) pressing.set(pressOf(e), Date.now());");
+    try expectHas(js, "if (pressOf(e) && !e.repeat && !(e.button || e.metaKey)) pressing.set(pressOf(e), Date.now());");
     try expectHas(js, "if (!e.repeat || e.key !== \"Enter\" || !e.target.closest(\"#needs, #log\")) return;");
     try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
     try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
