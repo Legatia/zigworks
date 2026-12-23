@@ -1896,7 +1896,9 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     // stays, its answers off, until the pointer has left it
     try expectHas(shell_js, "pointerAt = e.pointerType === \"mouse\" || e.pointerType === \"pen\" ? [e.clientX, e.clientY] : null;");
     // a closed item stays under the pointer, not only its buttons
-    try expectHas(shell_js, "(hit.closest(\"button, input\") || hit.closest(\".item.gone\"));");
+    try expectHas(shell_js, "(hit.closest(\"button, input\") || hit.closest(\".item.gone\") || waiting(hit));");
+    // (the item whose text is being read, too: any word of it is what the owner is on)
+    try expectHas(shell_js, "if (!b.read && !b.gone && b.box.contains(e)) of = b.box;");
     try expectHas(shell_js, "var unseen = a && a.matches(\".item\") && !a.matches(\":focus-visible\");");
     try expectHas(shell_js, "if (!held && b.row.contains(under())) rested = b;");
     try expectHas(shell_js, "if (held || rested === b) return keep(");

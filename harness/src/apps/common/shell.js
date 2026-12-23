@@ -390,8 +390,18 @@
     return pointerAt && document.elementFromPoint(pointerAt[0], pointerAt[1]);
   }
 
-  // the controls of the list that keep their place through a change it
-  // makes by itself: the one the focus is on, and the one under the pointer
+  // the item `e` is in, while its text isn't read
+  function waiting(e) {
+    var of = null;
+    every(function (b) {
+      if (!b.read && !b.gone && b.box.contains(e)) of = b.box;
+    });
+    return of;
+  }
+
+  // what keeps its place in the list through a change it makes by itself: the
+  // control the focus is on, and the one under the pointer, or the item there
+  // whose text is being read (as on the desk: ".item.waits")
   function anchors() {
     var out = [];
     var a = document.activeElement;
@@ -400,7 +410,7 @@
     if (a && list.contains(a) && !unseen) out.push(a);
     var hit = under();
     // (a closed item has a line where its answers were: its box is what the pointer is on)
-    var on = hit && (hit.closest("button, input") || hit.closest(".item.gone"));
+    var on = hit && (hit.closest("button, input") || hit.closest(".item.gone") || waiting(hit));
     if (on && out.indexOf(on) < 0 && list.contains(on)) out.push(on);
     return out;
   }

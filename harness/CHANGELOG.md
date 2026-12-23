@@ -30,6 +30,8 @@ under `harness-vVERSION`.
 - Under Needs you in the bar a press counts from where it began, as on the
   desk: held down until an answer comes on, or begun on another item, it
   sends nothing.
+- The item whose text is being read there stays under the pointer while
+  others come and go.
 - An app whose files were changed outside harness is no longer served in
   any part, and harness refuses its calls, until `/app approve` approves
   it. Until now this held for its pages only.
