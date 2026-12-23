@@ -129,8 +129,10 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
    the gap and 40 of its own taken back: "more below" is measured with it
    there) */
 #bar.more::after { content: ""; flex: none; position: sticky; bottom: -12px; height: 40px; margin: -50px -12px 0; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
-/* (the list's last box stays in reach above the strip at the page's foot) */
-#bar.off { padding-bottom: 72px; }
+/* (the list's last box stays in reach above the strip at the page's foot,
+   and the fade ends where the strip begins) */
+#bar.off { padding-bottom: 72px; scroll-padding-bottom: 84px; }
+#bar.off.more::after { bottom: -40px; }
 /* opened with the pointer, it grows out of its control */
 @keyframes bar-pop { from { opacity: 0; transform: scale(0.96); } }
 #bar.pop { animation: bar-pop 160ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -140,11 +142,9 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 #bar .item { flex: none; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 14px 14px 8px 16px; background: var(--panel-2); border: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--need); }
 #bar .item.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
 #bar .title { font: 600 16px/1.35 var(--display); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* its text, and the draft an answer would send (ruled at its left): eight
-   lines of each in sight; past that "Show all" opens it in place */
-#bar .text { max-height: 168px; overflow: hidden; font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
-#bar .text.all { max-height: none; }
-#bar .text.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+/* its text, and the draft an answer would send (ruled at its left), each
+   whole: an open item never folds, the list scrolls */
+#bar .text { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 #bar .draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
 #bar .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 #bar .meta .urg { color: var(--alert); }
@@ -160,8 +160,9 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 #bar .note.bad { color: var(--bad); }
 /* a row was added, made again, or went and those under it moved, or the
    list has just opened, or harness answers again: no press is taken for
-   half a second, and the buttons show it. */
-#bar.settling .choices { opacity: 0.55; }
+   half a second, and the buttons show it. (.held: one item's, as the last
+   line of its text comes into view) */
+#bar.settling .choices, #bar .choices.held { opacity: 0.55; }
 /* an item that is closed keeps its words: where its answers were (and as
    tall as they were), what harness said; where the line under them was,
    the way to put it away. No box under it moves. */
@@ -204,7 +205,7 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 #bar .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 #bar .choices button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 
-/* "Show all" / "Show less" and "Dismiss": the desk's link, in a 44 px
+/* "Show all" and "Dismiss": the desk's link, in a 44 px
    target that reaches over the lines beside it; the keyboard's ring is
    drawn round the words alone */
 #bar .link { align-self: flex-start; display: inline-flex; align-items: center; min-height: 44px; margin: -12px 0; padding: 0; border: 0; background: none; color: var(--accent); font: 500 13px var(--display); letter-spacing: 0.02em; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -212,6 +213,15 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 #bar .link:focus-visible { outline: none; }
 #bar .link:focus-visible span { outline: 2px solid var(--accent); outline-offset: 2px; }
 #bar .link:active { transform: scale(0.97); }
+/* "Show all" stands at the end of the line above the answers and takes no
+   height, so its coming and going moves none of them. With that line
+   scrolled out of view it stands at the end of the one under them (.under,
+   by shell.js), and where a very low window shows neither, at the list's head. */
+#bar .link.all { position: sticky; z-index: 1; top: 0; align-self: flex-end; margin: -38px 0 -12px; }
+#bar .link.all span { padding-left: 8px; background: var(--panel-2); }
+#bar .item.urgent .link.all span { background: var(--urgent-bg); }
+#bar .link.all.under { order: 1; align-items: flex-start; margin: -33px 0 -17px; padding-top: 6px; }
+#bar .item.part .meta, #bar .item.part > .note { padding-right: 68px; }
 /* the press: the header's link and the rows of the page of apps give a little too */
 header a, main li a { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
 header a:active { transform: scale(0.97); }

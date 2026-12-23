@@ -1561,7 +1561,7 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
         try expectHas(js, "mark(el(\"div\", \"title\"), words(it.title) ||");
     }
     try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
-    try expectHas(shell_js, "f.text.append(mark(el(\"div\", x[0]), x[1]));");
+    try expectHas(shell_js, "text.append(mark(el(\"div\", x[0]), x[1]));");
     try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
     try expectHas(shell_js, "var btn = mark(el(\"button\", i === 0 ? \"first\" : null), c.label);");
     try expectHas(shell_css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
@@ -1637,6 +1637,34 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "var said = \"Live session: \" + app + until;");
     try expectHas(shell_js, "[\"live\", \"live brief\", \"live brief two\"]");
     try expectHas(shell_css, "header .live.brief .more { display: none; }");
+}
+
+test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
+    // what allows nothing is the desk's list: every other answer waits for the text, a draft's Send too
+    const refusing = "REFUSING = [\"deny\", \"drop\", \"later\", \"no\", \"never\", \"dismiss\", \"skip\", \"cancel\", \"stop\"];";
+    try expectHas(shell_js, refusing);
+    try expectHas(deskFile("desk.js").?, refusing);
+    try expectHas(shell_js, "if (REFUSING.indexOf(c.key) < 0) b.allows.push(btn);");
+    try expectHas(shell_js, "if (it.text !== \"reason\") b.allows.push(send);");
+    // read: the first and the last line of each of its texts, drawn in view, on a page that is seen
+    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;");
+    try expectHas(shell_js, "if (!bar.hidden && !document.hidden) every(reads);");
+    try expectHas(shell_js, "if (bar.classList.contains(\"more\")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));");
+    try expectHas(shell_js, "if (old.said === b.said) {");
+    // in sight: half of the answer itself; else it is brought there, held, and nothing is sent
+    try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
+    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5);");
+    try expectHas(shell_js, "if (!near || !b.read) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
+    // a key held down presses once: not again as the hold ends
+    try expectHas(shell_js, "if (!e.repeat || e.key !== \"Enter\") return;");
+    // it says why, and the way to the text stands beside the answers
+    try expectHas(shell_js, "var UNSEEN = \"Its text isn't in view.\";");
+    try expectHas(shell_js, "if (unread) setAttr(c, \"title\", \"Its text isn't in view\");");
+    try expectHas(shell_css, "#bar .link.all.under { order: 1;");
+    // an open item never folds: the list scrolls
+    try expectHas(shell_css, "#bar .text { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }");
+    try t.expect(std.mem.indexOf(u8, shell_js, "Show less") == null);
 }
 
 test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_move_the_live_link" {

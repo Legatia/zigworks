@@ -15,7 +15,7 @@
   if (!bar || !api) return;
   var header = document.querySelector("header");
   // Each open item's box, by id. A box stays as it is while its item does:
-  // what is typed in it, the focus and a text opened with "Show all" stay.
+  // what is typed in it, the focus and that its text was read stay.
   var boxes = {};
   // each conversation's title, by its name, as harness last gave them
   var titles = {};
@@ -36,6 +36,13 @@
   var AWAY = "harness isn't answering.";
   var UNREACHED = "The answer didn't reach harness.";
   var WORDED = "Send your words, or clear the field to use the other answers.";
+  // said to a press on an answer that allows something, and why it isn't taken
+  var UNSEEN = "Its text isn't in view.";
+  var OUT = "The answer wasn't in view.";
+  // The answers that allow nothing, by the key harness gives them (desk.js has
+  // the same list). Any other one, also one this page doesn't know, allows
+  // something.
+  var REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "cancel", "stop"];
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -191,30 +198,10 @@
   }
 
   // The list scrolls in itself when it is taller than the page: it fades
-  // at its foot while there is more below.
+  // at its foot while there is more below. (Not a very low list: the fade
+  // would take much of the little that is in view.)
   function fade() {
-    bar.classList.toggle("more", bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
-  }
-
-  // An item's text, and its draft, each past eight lines is folded, its
-  // foot faded: "Show all" opens it in place and "Show less" folds it
-  // again. (Measured where it is drawn: a list that is closed measures
-  // nothing.)
-  function fold(f) {
-    f.text.classList.toggle("all", f.all);
-    var over = f.all || f.text.scrollHeight - f.text.clientHeight > 1;
-    setHidden(f.more, !over);
-    setText(f.words, f.all ? "Show less" : "Show all");
-    setAttr(f.more, "aria-expanded", f.all ? "true" : "false");
-    f.text.classList.toggle("more", over && !f.all);
-  }
-
-  function refit() {
-    if (bar.hidden) return;
-    every(function (b) {
-      b.folds.forEach(fold);
-    });
-    fade();
+    bar.classList.toggle("more", bar.clientHeight >= 160 && bar.scrollTop + bar.clientHeight < bar.scrollHeight - 2);
   }
 
   // A box is new, was made again, or went and those under it moved up, or
@@ -231,6 +218,149 @@
       bar.classList.remove("settling");
     }, 500);
   }
+
+  // ---- nobody allows what wasn't in view (as on the desk and in its floating window) ----
+
+  // An answer that allows something is taken once the first and the last line
+  // of each of the item's texts (its title, its body, the draft an answer
+  // sends) have been in view since the item was drawn here with these texts,
+  // and while at least half of the answer itself is. Once read it stays
+  // read, whatever is scrolled or drawn again. What allows nothing is on
+  // from the start.
+
+  // What is in view of the list, from its head to its foot: not what lies
+  // outside the window, under the line at the page's foot or under the
+  // list's fade (shell.css: 40 px, above the strip where there is one).
+  function view() {
+    var r = bar.getBoundingClientRect();
+    // (a page zoomed with two fingers shows a part of its window)
+    var v = window.visualViewport || { offsetTop: 0, height: window.innerHeight };
+    var foot = Math.min(r.bottom, v.offsetTop + v.height);
+    var off = bar.classList.contains("off");
+    if (off) foot = Math.min(foot, topOf(lost));
+    if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));
+    return { head: Math.max(r.top, v.offsetTop), foot: foot };
+  }
+  // Whether `part` of what has the place `r` is in view: of what is taller
+  // than the room there is, that much of the room.
+  function inView(r, part) {
+    var v = view();
+    var all = Math.min(r.bottom - r.top, v.foot - v.head);
+    return all > 0 && Math.min(r.bottom, v.foot) - Math.max(r.top, v.head) >= Math.max(1, all * part);
+  }
+
+  // The first and the last line of `e`'s words, each by a letter that stands
+  // in it (blank lines before and after the words are none of them).
+  function ends(e) {
+    var walk = document.createTreeWalker(e, 4);
+    var out = [];
+    var last = null;
+    while (walk.nextNode()) {
+      var t = walk.currentNode;
+      if (!t.data.trim()) continue;
+      if (!last) out.push(letter(e, t, t.data.search(/\S/), false));
+      last = t;
+    }
+    if (last) out.push(letter(e, last, last.data.trimEnd().length - 1, true));
+    return out;
+  }
+  function letter(e, t, at, last) {
+    var r = document.createRange();
+    // (a letter written as a pair is taken whole)
+    r.setStart(t, at - (at && /[\udc00-\udfff]/.test(t.data[at]) ? 1 : 0));
+    r.setEnd(t, at + (/[\ud800-\udbff]/.test(t.data[at]) && at + 1 < t.data.length ? 2 : 1));
+    return { e: e, at: r, last: last, seen: false };
+  }
+  function unseen(x) {
+    return !x.seen;
+  }
+
+  // What is in view as the page is drawn is read (not what stood there for
+  // a moment while the list was brought in line: nobody saw it; a page out of
+  // view is not drawn). With the last of an item's lines its answers come on,
+  // held as a new row is. Where answers are in view before that (the list was
+  // not scrolled to them line by line), "Show all" stands in the line above
+  // them until it is all read, or, that line being out of view, in the one
+  // under them: beside the answers, never on one.
+  var looking = false;
+  function look() {
+    if (looking) return;
+    looking = true;
+    requestAnimationFrame(function () {
+      looking = false;
+      if (!bar.hidden && !document.hidden) every(reads);
+    });
+  }
+  function reads(b) {
+    if (b.gone || b.read) return;
+    b.ends.forEach(function (x) {
+      if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;
+    });
+    if (b.ends.some(unseen)) {
+      var r = b.row.getBoundingClientRect();
+      if (!inView(r, 0)) return;
+      b.all.classList.toggle("under", r.top - 44 < view().head && r.bottom + 34 <= view().foot);
+      if (!b.all.hidden) return;
+      // (its line may take two rows for it, and keeps that room)
+      return watched(function () {
+        b.all.hidden = false;
+        b.box.classList.add("part");
+      });
+    }
+    b.read = true;
+    pause(b);
+    offs(b);
+    whole(b);
+    // (the sentence goes with what it was said of; the line keeps its room)
+    if (b.note.textContent === UNSEEN) put(b, "", false);
+  }
+
+  // one item's answers held for the half second, and shown so
+  function pause(b) {
+    b.since = Date.now();
+    b.row.classList.add("held");
+    clearTimeout(b.timer);
+    b.timer = setTimeout(function () {
+      b.row.classList.remove("held");
+    }, 500);
+  }
+
+  // "Show all" goes. Had it the focus, that goes to the item's box, never to
+  // an answer.
+  function whole(b) {
+    var had = document.activeElement === b.all;
+    setHidden(b.all, true);
+    if (!had) return;
+    b.box.tabIndex = -1;
+    go(b.box, true);
+  }
+
+  // "Show all": the first line not yet read to the head of the list; pressed
+  // again, on to the last one, with the answers under it and as much of the
+  // text above it as there is room for. (What is between the two the reader
+  // scrolls through.) From the keyboard the focus goes along, to the text.
+  function showAll(b) {
+    var x = b.ends.filter(unseen)[0];
+    if (!x) return;
+    var ring = b.all.matches(":focus-visible");
+    watched(function () {
+      var by = x.at.getBoundingClientRect().top - topOf(bar) - 12;
+      if (x.last) by = Math.min(by, b.row.getBoundingClientRect().bottom - view().foot + 12);
+      bar.scrollTop += by;
+    });
+    fade();
+    if (!ring) return;
+    x.e.tabIndex = -1;
+    go(x.e, true);
+  }
+
+  // A key held down presses once: what its repeats would press may have come
+  // on, or under it, meanwhile.
+  bar.addEventListener("keydown", function (e) {
+    if (!e.repeat || e.key !== "Enter") return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 
   // ---- nothing the list does by itself moves what the owner is on (as on the desk) ----
 
@@ -321,7 +451,7 @@
     var tall = bar.offsetHeight;
     change();
     held.forEach(function (h) {
-      if (list.contains(h.e)) return back(h.e, h.was, tall);
+      if (list.contains(h.e) && !h.e.hidden) return back(h.e, h.was, tall);
       // its box was made anew: the same control in the new one
       var b = boxes[h.key];
       var same = b && (h.words ? b.input || b.kept : b.controls[h.at]);
@@ -337,6 +467,7 @@
       }, 400);
     }
     fade();
+    look();
   }
 
   // Runs `change`, and holds the answers when it put one of them at another place.
@@ -365,6 +496,9 @@
   function go(e, still) {
     e.focus({ preventScroll: true });
     if (still || !list.contains(e) || !e.matches(":focus-visible")) return;
+    bring(e);
+  }
+  function bring(e) {
     watched(function () {
       e.scrollIntoView({ block: "nearest" });
     });
@@ -397,7 +531,8 @@
     room(0, 0, 0);
     if (!yes) return;
     settle();
-    refit();
+    fade();
+    look();
   }
 
   toggle.addEventListener("click", function (e) {
@@ -487,16 +622,20 @@
   // An item's answers as they stand. Off, every one, while one is on its
   // way (the pressed one stays lit), once it is answered or closed, and
   // while harness isn't answering; while its field holds text all but
-  // "Send", which is the lit one then. Off by aria-disabled (and the field
-  // by read-only), not by the attribute: the focus stays where it is.
+  // "Send", which is the lit one then; until its text was read those that
+  // allow something, which say why. Off by aria-disabled (and the field by
+  // read-only), not by the attribute: the focus stays where it is.
   function offs(b) {
     var sent = b.busy || !!b.hold || b.gone;
     var words = typed(b);
     b.box.classList.toggle("worded", words);
     b.controls.forEach(function (c) {
+      var unread = !b.gone && !b.read && b.allows.indexOf(c) >= 0;
       if (c === b.input) c.readOnly = sent;
-      else if (sent || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
+      else if (sent || unread || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
       else c.removeAttribute("aria-disabled");
+      if (unread) setAttr(c, "title", "Its text isn't in view");
+      else c.removeAttribute("title");
       c.classList.toggle("pressed", sent && c === b.pressed);
     });
   }
@@ -547,6 +686,7 @@
     b.pressed = null;
     b.box.classList.add("gone");
     offs(b);
+    whole(b);
     tally();
   }
 
@@ -613,10 +753,21 @@
   // until it is dismissed.
   function answer(b, key, text, done, pressed) {
     if (b.gone) return;
-    if (b.busy || b.hold || Date.now() - moved < 500) return;
+    if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;
     if (away()) return say(b, AWAY, true);
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
+    // what allows something: its text read, and the answer itself in sight (a
+    // key or a screen reader presses it where it isn't: it is brought there)
+    if (b.allows.indexOf(pressed) >= 0) {
+      var near = inView(pressed.getBoundingClientRect(), 0.5);
+      if (!near || !b.read) say(b, b.read ? OUT : UNSEEN, false);
+      if (!near) {
+        bring(pressed);
+        pause(b);
+      }
+      if (!near || !b.read) return;
+    }
     b.busy = true;
     b.unsure = false;
     b.pressed = pressed;
@@ -667,7 +818,7 @@
   }
 
   function make(it) {
-    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, folds: [], controls: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -682,27 +833,25 @@
     var draft = words(it.draft);
     [["body", body], ["draft", draft]].forEach(function (x) {
       if (!x[1]) return;
-      var f = { of: x[0], all: false, text: el("div", "text"), more: el("button", "link"), words: el("span", null, "Show all") };
-      f.text.append(mark(el("div", x[0]), x[1]));
-      f.more.type = "button";
-      f.more.hidden = true;
-      f.more.append(f.words);
-      f.more.addEventListener("click", function () {
-        f.all = !f.all;
-        // (the answers under it move: no second press may land on one)
-        watched(function () {
-          fold(f);
-        });
-        fade();
-      });
-      box.append(f.text, f.more);
-      b.folds.push(f);
+      var text = el("div", "text");
+      text.append(mark(el("div", x[0]), x[1]));
+      box.append(text);
+    });
+    Array.prototype.forEach.call(box.children, function (e) {
+      b.ends = b.ends.concat(ends(e));
     });
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
     if (it.urgent) meta.prepend(el("span", "urg", "Urgent"), document.createTextNode(" · "));
     meta.title = "Item " + it.id;
+    b.all = el("button", "link all");
+    b.all.type = "button";
+    b.all.hidden = true;
+    b.all.append(el("span", null, "Show all"));
+    b.all.addEventListener("click", function (e) {
+      if (!stray(e, b)) showAll(b);
+    });
     var row = el("div", "choices");
     (it.choices || []).forEach(function (c, i) {
       var btn = mark(el("button", i === 0 ? "first" : null), c.label);
@@ -713,6 +862,7 @@
       });
       row.append(btn);
       b.controls.push(btn);
+      if (REFUSING.indexOf(c.key) < 0) b.allows.push(btn);
     });
     if (it.text && it.text !== "none") {
       var input = el("input");
@@ -740,14 +890,18 @@
       field.append(input, send);
       row.append(field);
       b.controls.push(input, send);
+      // (a reason goes with "Deny")
+      if (it.text !== "reason") b.allows.push(send);
       b.input = input;
       b.send = send;
     }
     b.note = el("p", "note");
     b.note.setAttribute("role", "status");
     b.row = row;
-    box.append(meta, row, b.note);
+    box.append(meta, b.all, row, b.note);
     b.box = box;
+    // (nothing to allow: nothing waits for its text)
+    if (!b.allows.length) b.read = true;
     return b;
   }
 
@@ -782,7 +936,7 @@
   // keeps its box untouched, a new one gets a box at its place, one that
   // is gone loses its box (not one that is typed in, or has the focus or
   // the pointer: keep, leave). An item that changed gets a new box in the
-  // same place, with what was typed, opened and focused in the old one.
+  // same place, with what was typed, read and focused in the old one.
   // `open`: harness's urgent alerts nobody is on. (Run in steady: see load.)
   function sync(items, open) {
     var seen = {};
@@ -812,11 +966,16 @@
       var words = old.input || old.kept;
       if (words && b.input) b.input.value = words.value;
       else if (words && words.value.trim()) keepWords(b, words);
-      b.folds.forEach(function (f) {
-        f.all = old.folds.some(function (was) {
-          return was.of === f.of && was.all;
+      // (another text or another draft: to be read anew)
+      if (old.said === b.said) {
+        b.ends.forEach(function (x, i) {
+          x.seen = old.ends[i].seen;
         });
-      });
+        b.read = b.read || old.read;
+        b.all.hidden = b.read || old.all.hidden;
+        if (old.box.classList.contains("part")) b.box.classList.add("part");
+        b.since = old.since;
+      }
       put(b, old.note.textContent, old.note.className !== "note");
       b.awayAt = old.awayAt;
       b.unsure = old.unsure;
@@ -852,7 +1011,7 @@
     if (arrived && drawn) setText(heard, heard.textContent === said ? said + "\u00a0" : said);
     drawn = true;
     setHidden(empty, list.children.length > 0);
-    refit();
+    fade();
   }
 
   // What is typed in an item's field and not sent goes with the tab, as on
@@ -1109,6 +1268,7 @@
 
   bar.addEventListener("scroll", function () {
     fade();
+    look();
     leave();
   });
   // (the header's words are as wide as their font)
@@ -1117,8 +1277,13 @@
     window.addEventListener("resize", function () {
       fitLive();
       fitLost();
-      refit();
+      fade();
+      look();
     });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", look);
+      window.visualViewport.addEventListener("scroll", look);
+    }
     window.addEventListener("blur", function () {
       setTimeout(pressedApp, 0);
     });
@@ -1148,4 +1313,5 @@
   poll();
   setInterval(poll, 2000);
   document.addEventListener("visibilitychange", poll);
+  document.addEventListener("visibilitychange", look);
 })();
