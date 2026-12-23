@@ -242,6 +242,23 @@ function link(k, cls, text, go) {
   return b;
 }
 
+/**
+ * An item's title and the text under it, no word twice. A body starts with
+ * its title's own line. Harness cuts a title at 200 bytes: where the line
+ * goes on, the title ends at its last whole word (at harness's cut when there
+ * is no blank in its last 60 letters) with "…", and the text goes on from there.
+ */
+function titled(title, body) {
+  if (!title || !body.startsWith(title)) return [title, body];
+  const on = body.slice(title.length);
+  if (!on || on[0] === "\n") return [title, on.replace(/^\n+/, "")];
+  // (a shorter title is whole: the body only begins with the same words)
+  if (new TextEncoder().encode(title).length < 197) return [title, body];
+  const word = (title + on[0]).search(/\s+\S*$/);
+  const at = word < title.length - 60 ? title.length : word;
+  return [title.slice(0, at) + "…", "…" + body.slice(at)];
+}
+
 /** A text of the item that scrolls in itself past eight lines: its foot fades while more is below, and the keyboard can scroll it. */
 function scroller(k, cls, text = "") {
   const d = put(el("div", cls), text);
@@ -498,13 +515,12 @@ function renderNeed() {
   box.append(part);
   // (one with no title is titled by its kind, as in the bar)
   const kind = (it.kind || "item").charAt(0).toUpperCase() + (it.kind || "item").slice(1);
-  const title = put(el("div", "title"), it.title || kind);
+  const [name, body] = titled(it.title, it.body || "");
+  const title = put(el("div", "title"), name || kind);
   title.dataset.k = "title";
   part.append(title);
-  // (a text that begins with the title's own line says it once, and begins with its next words)
-  const body = it.title && (it.body || "").startsWith(it.title + "\n") ? it.body.slice(it.title.length + 1).replace(/^\n+/, "") : it.body;
   texts = [];
-  if (body && body !== it.title) texts.push(scroller("body", "body", body));
+  if (body) texts.push(scroller("body", "body", body));
   if (it.draft) texts.push(scroller("draft", "draft", it.draft));
   part.append(...texts);
   showAll = link("all", "all", "Show all", () => bridge({ open: true }));

@@ -187,7 +187,8 @@ while the pointer is on its choices or the keyboard in its box keeps its
 box, without them: "Answered elsewhere." or "Expired." stands in their place until the pointer has left
 the box, or until "Dismiss". The next item's choices take no press in
 their first half second. A live session's line names its app and its end,
-and opens the desk, where it is stopped. The item's title is never cut,
+and opens the desk, where it is stopped. The item's title is shown whole
+(one harness cut goes on in the text under it, as on the desk),
 and without one its kind stands there ("Approval"); its text, and the
 draft an answer would send, show eight lines and scroll in themselves past
 that. While any of it is out of view, "Show all" stands over the choices

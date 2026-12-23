@@ -1558,7 +1558,7 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-        try expectHas(js, "mark(el(\"div\", \"title\"), words(it.title) ||");
+        try expectHas(js, "mark(el(\"div\", \"title\"), words(both[0]) ||");
     }
     try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
     try expectHas(shell_js, "f.text.append(mark(el(\"div\", x[0]), x[1]));");
@@ -1566,8 +1566,6 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     try expectHas(shell_js, "var btn = mark(el(\"button\", i === 0 ? \"first\" : null), c.label);");
     try expectHas(shell_css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
     try expectHas(shell_css, "#bar .choices button .spelled { color: inherit; }");
-    // a text that starts with its title starts right under it
-    try expectHas(shell_js, "body.slice(it.title.length + 1).replace(/^\\n+/, \"\");");
     // the item a link asks for: one taller than the window from its start
     try expectHas(inbox_js, "li.scrollIntoView({ block: li.offsetHeight > win.innerHeight ? \"start\" : \"center\" });");
     for (builtins) |b| try expectHas(b.file("style.css").?, "scroll-margin: 12px 0; }");
@@ -2883,6 +2881,25 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     try expectHas(css, ".spelled { outline: 1px solid currentColor; outline-offset: -1px; }");
 }
 
+test "an_items_text_stands_once_under_its_title_on_every_page" {
+    // the desk, the floating window, the bar and the Inbox: one rule in the
+    // same words, so an item reads the same wherever it is opened
+    const pages = [_][]const u8{ deskFile("desk.js").?, deskFile("float.js").?, @embedFile("apps/common/shell.js"), @embedFile("apps/inbox/app.js") };
+    for (pages) |js| {
+        // under a title that is the text's own first line the text goes on, without the blank lines after it
+        try expectHas(js, "if (!on || on[0] === \"\\n\") return [title, on.replace(/^\\n+/, \"\")];");
+        // a title harness cut (`inbox.max_title`; up to 3 bytes less, never
+        // inside a letter) ends at its last whole word, or where harness cut
+        // it when a blank is far; no word is lost and none stands twice
+        try expectHas(js, "if (new TextEncoder().encode(title).length < 197) return [title, body];");
+        try expectHas(js, " word = (title + on[0]).search(/\\s+\\S*$/);");
+        try expectHas(js, " at = word < title.length - 60 ? title.length : word;");
+        try expectHas(js, "return [title.slice(0, at) + \"…\", \"…\" + body.slice(at)];");
+        try expectHas(js, " = titled(it.title, ");
+    }
+    try t.expectEqual(200, @import("inbox.zig").max_title);
+}
+
 test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     const js = deskFile("desk.js").?;
     // answered here: it says so until a read of harness's facts that started
@@ -2918,7 +2935,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (e instanceof SignedOut) why = refusal(e, \"Not answered. \");");
     try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof NoAnswer ? UNPRESSED");
     // an item without a title is titled by its kind
-    try expectHas(js, "it.title || kind));");
+    try expectHas(js, "title || kind));");
     // another item under the same number is a new row, and so is one drawn
     // again after its "Dismiss": both are made anew, and held for it
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
@@ -3339,8 +3356,6 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(js, "box.append(spell(el(\"div\", \"title\"),");
     try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (i === 0 ? \" first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");
     try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
-    // a title its text says again is said once, without the blank lines after it
-    try expectHas(js, "it.body.slice(it.title.length + 1).replace(/^\\n+/, \"\") : it.body;");
     // links: http and https only, no way back to this page, and the host
     // the address really has wherever the words don't show it
     try expectHas(js, "return /^https?:$/.test(u.protocol) && u.host ? u : null;");
