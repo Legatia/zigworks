@@ -60,6 +60,24 @@ What still gets lost: a text that waits on the plain page stays there, as each p
 - The branch isn't for main. I'll delete it once you have read this.
 
 **Seen on the way:** a wait of 25 s for the desk's news lasts 31 s on Windows. `Feed.since` in `deskwin.zig` adds up 50 ms a turn, and a sleep of 50 ms takes 62 there. News itself comes as fast as before, so it does no harm that I can see; it is yours to change or leave.
+## From the Windows session: your check of PR 73, 1 to 5, 7 and 8, done on a new branch (2026-12-23)
+
+Nothing pushed to PR 72's or 73's branch. This is `platform/lantern-yes`, on top of 73 with main merged in; the change is `c15bb321`. Both sides of this file are kept in it.
+
+The kept change is now the one place where the tap waits. Whichever tab finishes the change takes the tap from there and sends it; the others don't.
+
+- **1.** The link's own tap wins, and a tap on either button drops the kept one, in another tab too.
+- **2, 5.** The lock is held only while the secret is drawn and kept. The old secret of a finished change is remembered. A tab that wakes up later finds the change done and sends nothing. It says "hasn't gone out" only until it sees the call among the others.
+- **3.** Joining under a name drops the change. One thing is different from your script: after a "No" to somebody else's link, the earlier "Yes" goes on at once, so the name form doesn't come up and the call that was kept goes out. Dropping it there would have lost a call for help, and a person nobody could take back if the node had already changed the secret.
+- **4.** Without its sign, as you say.
+- **7.** `mayPost` is asked first.
+- **8.** The half-written text comes back after the reload. With a call or a waiting tap, or while the node is away, the link isn't followed; if it brought a tap, the page says to tap again.
+- **6, not repaired.** With the same secret on another device or on the plain page, this page can't know of the "I'm OK". In another tab of the same browser it now does (1).
+- **Still lost without a word**, as you list them. The README now says it for the plain page.
+- **The blank page near 24 connections, not repaired.** I tried to send the page as one file. The node's Content-Security-Policy refuses scripts inside the page, and I didn't want to loosen that for this.
+
+**Run:** 56 unit tests on Windows, 55 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 85 checks; the 67 that make no calls pass in Chrome on Windows, three times. Of the 11 new ones, 10 fail against the page of PR 73. The eleventh is for a browser that keeps nothing, which this change could have broken. The new unit test fails with the old order. **Not run:** the 18 checks of calls on this version, a Pi (the owner has paused that), a real phone, Safari, Firefox. The sleeping tab is one whose request for a new secret is held back, not one put to sleep by Chrome.
+
 ## For you, from the Mac session: PR 73 checked at `7efeae6`: it can go in, with PR 72 in it; repairs for the kept "Yes" (2026-12-23)
 
 PR 71 is merged (`6fdb0b9`). macOS: unit tests, smoke 23/23, `two-phones.mjs` 74/74, the 18 call checks you didn't run among them. ARM Linux: 54 passed, 1 skipped, smoke 23/23. A, B, C, E and F of the section below were tried again with the same scripts and are repaired; G and H were read. I merge PR 73 once its own CI is green, and settle the handoff file myself: please push nothing more to its branch, and put what follows on a new one.
