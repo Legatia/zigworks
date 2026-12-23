@@ -8,9 +8,21 @@ under `harness-vVERSION`.
 
 ### The desk
 
-- In the chat, an answer that allows something takes no press while part of
-  the item's text is out of view under its title: "Show all" brings it into
-  view. "Deny" can always be pressed.
+- An answer that allows something, and "Send" of a draft, takes no press
+  until the first and the last line of the item's title, text and draft
+  have been in view: on the desk, in the bar and in the floating window.
+  "Show all" leads to them. What was read stays read. "Deny" can always be
+  pressed.
+- An answer that isn't in view takes no press: it is brought into view
+  first.
+- An open item's text is there whole on the desk and in the bar. A long
+  first line is no longer shown twice: the title ends with "…" and the text
+  goes on from there.
+- Open items have one order on the desk, in the bar, in the floating window
+  and in the Inbox: urgent first, then the oldest.
+- An item that is answered moves nothing under the pointer, in the Log and
+  in Files too. A double click answers only the item it began on, and a held
+  Enter presses once, in the setup pages too.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
@@ -19,6 +31,17 @@ under `harness-vVERSION`.
   been drawn takes no press for half a second.
 - "Off" chosen right after a provider under Read replies aloud turns it
   off again, and until it has, the page names where replies are sent.
+- "Off" also ends the reply being read and drops the ones waiting, chosen
+  in another window too. "Not sent" keeps its line when a reply can't be
+  read aloud.
+- A model or a voice typed for a provider that harness then refused is no
+  longer sent to the old one: it stays in its field with "Not saved: the
+  provider wasn't changed." Two quick changes of one field are saved in the
+  order they were made.
+- Under Changes, "Undone" and its time can be read in a narrow window too,
+  and no date or time is broken over two lines.
+- The Inbox and the Log date their times past midnight while harness isn't
+  answering too.
 
 ## 0.5.1 (December 2026)
 
