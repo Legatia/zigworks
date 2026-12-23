@@ -24,13 +24,17 @@ One binary of about half a megabyte, Zig's standard library only.
   text written while the network is out of reach waits on the phone and goes
   once, when it is back. Is it another node by then, or one set up anew, the
   phone asks who should get it: the same number may be somebody else there. It
-  asks as well when the phone has become somebody else meanwhile.
+  asks as well when the phone has become somebody else meanwhile. All tabs of
+  a browser share one list of what waits.
 - **"Are you OK?"** to everyone, with "I'm OK" and "I need help" to tap. A
   call for help comes first in everyone's list and stays, over a restart
   too, until its own person changes it (one exception is under the limits).
   Tapped while the network is out of reach, it goes out when that is back, and
-  the page says so meanwhile. It never goes out under another name: then the
-  page asks for a new tap.
+  the page says so meanwhile. At a node set up anew it goes out if the same
+  name is given within ten minutes, and the page says until when ("ann" counts
+  as "Ann", and so does the "Ann 2" that the node makes of a second one). It
+  never goes out under another name: then the page asks for a new tap. A link
+  that makes the phone somebody else says first whose call for help waits.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
@@ -146,7 +150,7 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 108 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 122 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-23.

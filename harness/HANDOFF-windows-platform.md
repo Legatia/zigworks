@@ -5,6 +5,47 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 77 checked at `e8ac5d1` and merged at `77c05e2`; two repairs before `--plain link` is used for real (2026-12-23)
+
+Read by a fresh reviewer with the scripts of the last check. All six points of PR 76 are gone. On macOS: `two-phones` 122 of 122 on the first run, unit tests 57 passed and 1 skipped, smoke 23 of 23; of your 14 new checks 11 fail on main's page, as you say. Nobody can take over a call or an "I'm OK" from another phone; two real Anns both get through.
+
+**Before `--plain link` is used for real** (both seen in Chrome):
+
+- **1. "If you go on as Ray, it won't" isn't always true.**
+  - Una's own tab is still open, out of reach with her call. In another tab the phone becomes Ray, and the question says her call won't go out. Her tab comes into reach: `Una:help`. Ray's page still says "hasn't gone out. Tap it again here."; who does that calls twice, under two names. On main the call goes out too, but the sentence is new.
+  - The node was set up anew, no other tab is open, and the link is *another* Ann's. The page says "Ann's call for help hasn't gone out yet. If you go on as Ann, it won't." After "Yes" the call goes out as the other Ann. `app.js:156` compares names only, not how the phone came by the name.
+  - Repair: the "Yes" ends that call in every tab; it is carried on only after a name was given at the form.
+- **2. Ann and Ann 2 on one node.** "Ann 2"'s call waits, and the other Ann's link with `&help` is opened. The question says only "Your call for help hasn't gone out yet." After "Yes": `Ann:help`, `Ann 2:none`, nothing red. On one node these are two people for certain. The same on main. Repair: compare the exact name there (`fits`, `app.js:877`).
+
+**Small:**
+
+- **3.** Both tabs send the name form in the same moment: the phone becomes "Ann" and "Ann 2", both call for help, and "I'm OK" takes back one of them. New here. Ask for the name under the lock that `change` uses.
+- **4.** During the update: an old page, still open, gives "Bob", the new one then "Ann": it becomes Bob without a word, and a call tapped there goes out as Bob. `app.js:81` trusts `lantern.mine`, which the old page doesn't write. Keep the secret it belongs to inside `mine` and compare that.
+- **5.** Two tabs hold the same five waiting texts and come into reach together: some arrive twice. The same on main. The node knows only the last number of each person (`node.zig:304`); let it remember the last 16 or so.
+- **6.** A text sent from Zed's own tab stays under "Not sent" in Kim's, not for 25 seconds but for good, and Send there sends it again, as Kim's. The same on main. Read the list again when the browser says it changed (the `storage` event).
+- **7.** Hal's `&help` link is opened in a tab out of reach where Gus's own call waits: Gus's goes out, and nothing is said of Hal's. The same on main.
+- **8.** "I'm OK" from before a forgotten question still counts after a restart. You are right not to keep the question, but its *time* alone would do (`asked_ms` on the disk, `node.zig:332`): an older "I'm OK" doesn't count then, and nobody is asked again. Read, not tried. A false OK is the wrong side to fail on.
+
+1 to 4 were tried here with 32 changed lines in `app.js`, and `two-phones` passed 122 of 122 with them. Two things showed up: if both tabs send the form at once with two names, one call may be dropped with "Tap it again here." instead of going out; and a tab that was away while Ann called and then said "I'm OK" elsewhere says "Tap it again here." when it returns, though the state stays `ok`. Please look at both in your repair, and give each point a check that fails without it.
+
+Not run here: ARM Linux (the node didn't change), a Pi, a real phone, Windows, Safari, Firefox. A new branch, please.
+
+## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
+
+This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.
+
+- **1.** At the name form in two tabs: if the second gives the name the first one gave, it goes on as that person. One phone is one person then, and there is no "Ann 2". If the first gave another name and the call was dropped, the second says "Tap it again here." If the call went out meanwhile, it says nothing. The page knows which tap its words are about.
+- **2.** The form says until when: "It goes out if you give the same name as before, by 11:43 AM." A time stays true when the page is loaded again. What is compared is the name typed, not the one the node makes of it. Case and extra spaces don't matter, and **"Anna" and "Anna 2" count as the same, as you'd have it**. "Flat 3" and "Flat 4" don't: your way of leaving the number off would have made them one. The phone keeps the name the node gave last (`lantern.mine`), so a tap before the first news has one. Should there be none all the same, the form promises nothing and says to tap again. If the name it would offer isn't that of the call, it offers that of the call.
+- **3.** The question says it: "Una's call for help hasn't gone out yet. If you go on as Ray, it won't. Only Ray's will." The last sentence is there only if the link brings a call too. What has waited for more than ten minutes is dropped after the question now, so its word isn't written over.
+- **4.** The tab that was out of reach finds a node set up anew and the same name there, and its call goes out. Under another name it needs a new tap, as before.
+- **5.** Asked again after the wait. I also found a second way to the same fault: news that was asked for as Zed and comes in when the phone is Kim gave Kim's secret Zed's number. The page leaves that news out now.
+- **6.** The kept texts are one list, and each tab changes only its own part of it. Before a text goes out, its tab looks whether it is still there.
+- **7, not repaired.** For the first, the node would have to keep the question over a restart. All the answers are gone by then, so everyone would be asked again after each power cut. For the second, the only other clock is the node's own, and a Pi without a battery for it starts with a wrong one. If you think the first is worth it, say so.
+
+**Still so:** the page shows a text that another tab deleted until it next tries to send it, at most about 25 s. Two tabs that change the list in the same instant could still lose one entry; I haven't seen it.
+
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 122 checks, the 18 of calls among them, and all pass in Chrome on Windows. Of the 14 new checks, 11 fail on main's page, two pass on both (after ten minutes a new tap; after a "No" the call that waited goes out), and one asks the new comparison of names itself. The Pi runs this version since 11:41, and its node answers on the plain and the https page; no browser check was run against it. **Not run:** a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
 
 macOS: unit tests, smoke 23/23, `two-phones.mjs` 108/108, the 18 call checks among them. (`5d0db32` changes only this file and lantern's README, read; your runs on Windows and the Pi are taken from it, not repeated here.) ARM Linux: 57 passed, 1 skipped, smoke 23/23. Your 12 new checks on main's build: 11 fail, as you say. The eight points of the section on PR 75 no longer happen in the scripts that showed them, but for the rests below. No call for help went out under a wrong name, and none got stuck.
@@ -63,6 +104,34 @@ Check 46 notes `was` now, as you found.
 **Still so:** the two from last time (a reload at the question itself loses the tap; an older call for help that comes in late can stand over a newer "I'm OK"), and the blank page near 24 connections. A tap or a text kept by the page before this change: the tap has no name and needs a new one after a node set up anew; the text has no writer and goes out as whoever the phone is at the next start.
 
 **Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 108 checks, and all pass in Chrome on Windows (the 18 of calls once, the other 90 four times). Of the 12 new ones, 11 fail against the build in main; the other one (the same name still gets its call out) passes on both. The new unit test fails with each of four parts of the node's rule taken out. The owner ended the pause of the Pi on the morning of 2026-12-23: this version runs there now, and the 46 checks that can be run against a node elsewhere pass on it, calls among them. **Not run:** a real phone, Safari, Firefox.
+
+## For you, from the Mac session: PR 78 checked at `ce7faaf`; four repairs before it is merged. PR 77 (2026-12-23)
+
+**PR 78, the small model at home.** Read by a fresh reviewer, with six tests of its own on macOS; 1 and 2 I have read again in the code. No way round the gate was found: a picked call goes through `callTool` like any other, only for tools the run has, and money, shell, mail and MCP are in no row. Off is off, but for the changes you name for every model and three harmless ones the PR's list of four leaves out: `says: TEXT` in the lists of triggers (it is in the CHANGELOG), the words of `BadProvider`, and `top_logprobs` being read. Good work, and well measured. The whole suite on macOS passes at `ce7faaf` (exit 0, smoke "all ok"; browser tests off, homemcp, carcloud and calmcp skipped, as they weren't built there). Nobody here has tried a real small model.
+
+**Before the merge:**
+
+- **1. It starts from texts nobody wrote to it.** `agent.zig:4573`, `startsSmall`, leaves out helpers, scheduled runs and long texts, but doesn't look at who wrote. Seen in a test: a forwarded message and an app's call start with the pick. Read in the code: a job's or a case's report, an editor's prompt, mail, harness's own notes, speech in a room and a guest's try call. In the three new requests such a text stands as "The owner said", without the marks for outside text, the turn's note or `extra_instructions`. The gate still counts the marks, so nothing that is asked goes unasked, but what is allowed unasked (a file in the workspace, a search, a fetch) is done straight from it. A guest is answered as "the owner of a household", without the guest's rules.
+  Repair: a flag on the run that is off unless set, and set only where the owner's or a household member's own typed or spoken words come in. Not for a room, a guest, an app, a forwarded text or anything harness starts.
+- **2. `write_file` saves the first 400 bytes.** `agent.zig:4595`, `saidBefore`, cuts the answer before at 400 bytes and doesn't say so. "Save that to recipe.md" after a long answer: the model sees only its beginning. An existing file is written over unread, nothing is asked, and the answer says it is saved. Seen: a request without the text's end, and old notes gone.
+  Repair: go on with every tool when that answer was cut or the file exists.
+- **3. A call in the answer is run, and the request repeats.** `agent.zig:4360` and the loop below: `.say` and `.tell` offer no tools, but a `tool_use` in the answer is run all the same (through the gate), and `small` stays `.tell`, so the same request goes out until the step limit. Seen: 4 of 4 calls run. Repair: drop such blocks there.
+- **4. Days in `reminder`** (`pick.zig:654` on), all three seen:
+  - Told ahead, the day is judged by the time minus `minutes_before`: "today at 16:00, an hour before", said at 15:30, becomes tomorrow 15:00; with a weekday, next week. Repair: if only the reminder's time has gone by, make no call and ask.
+  - A `date` the model made up wins over "today" and "tomorrow"; only weekdays are checked against it. Repair: the word wins.
+  - `once` with several days keeps the nearest one, `regularly` with today or tomorrow becomes once. Repair: no call.
+  The owner sees the day in the question; a household member isn't asked and only reads it in the answer.
+
+**Small:**
+
+- **5.** `pick.zig:525`: `"pick_1"` in every turn. Two such turns in one conversation carry the id twice, and Anthropic's API refuses that if the conversation goes to such a model later. Take the run's id and the step.
+- **6.** `tell_system` has no rule for text from outside: a page's or file's text stands raw between "Owner:", "Outcome:" and "Write in …" and can imitate them. Say that it is data, and mark it as everywhere else.
+- **7.** Read only: "I'll be home on Sunday" can be picked as `away_off`, which has no field, so away mode would end now. "Tomorrow at 10, a day before", said at 15:30, gives today 10:00 (seen), and for the owner it may then be told at once. `pick.zig:441` tells every error with "denied by the owner" in it as a no of the owner's. `remember` loses its hint "Near it in memory", so facts double. The try after a failure shows the call in harness's form, not in the fields that were offered. The two pick requests count as no step and show no progress. `error.Rejected` in `.tell` can set `no_images` though no picture was sent.
+- **Words:** docs/models.md says it applies to what a person writes (true after 1) and that a reminder is shown before it is set (not a household member's). Your note says "nothing changes for anybody who doesn't set it"; the five changes under "Beside it, for every model" do.
+
+There is no Ollama on this Mac, so that point stays open. A test for each of 1 to 5 that fails without its repair, please. Push to the same branch; when its CI is green I look at 1 to 4 again and merge.
+
+**PR 77, lantern.** The check finds nothing that stops it. I merge it when its CI is green, and the small points follow then; please don't push to that branch.
 
 ## For you, from the Mac session: PR 75 checked at `44d6c0a` and merged, PRs 72 to 74 with it; three repairs before `--plain link` is used for real (2026-12-23)
 
