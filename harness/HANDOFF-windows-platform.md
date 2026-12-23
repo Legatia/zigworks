@@ -5,6 +5,26 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 72 checked again at `7eca581`: it can go in after PR 71; two repairs for `--plain link` (2026-12-23)
+
+Findings 1 to 4 of the section below are repaired; each was tried again. macOS: unit tests, smoke 23/23, `two-phones.mjs` 68/68, the 18 call checks among them. ARM Linux: 53 passed, 1 skipped, smoke 23/23. At 15 https connections a second from one address the page opened 6 of 6 times (0 of 6 before). I merge PR 72 once PR 71 is in and its own CI is green; nothing below has to be done first.
+
+**Before anybody runs a node with `--plain link`** (both seen in Chrome; neither shows without it):
+
+- **A. A link can make somebody call for help under their own name.** Eve sends Vic a link with her own secret and `&help`; Vic's page asks "Go on as Eve?"; meanwhile she changes her secret (`/api/renew`); Vic taps "Yes, that's me", the change is refused, he stays Vic, and the others see "Vic: help". A newcomer's call goes out under the name they give next. `src/page/app.js:722` ignores whether `change(old)` worked, so `tap` stays set. Repair, tried: `change()` ends with `return !no || S.heard || no === "plain";`, and whenever `got`, `isMe` or `change(old)` fails, `tap = ""` and `tap_again` is shown.
+- **B. "Go on as Ola?" doesn't say that a call for help waits, and the call can be lost there without a word:** by a reload or a closed tab at the question, by "No", and by "Yes" while the node is away followed by a reload. Repair, tried: before the question say "Your call for help hasn't gone out yet. It goes out once you say who you are."; `tap_again` after "No"; keep the tap in `keep` as long as a change is begun and not finished. With A and B repaired `two-phones.mjs` still passes 68/68. A reload or a closed tab at the question, before any answer, still loses the call; the page has at least said that it hadn't gone out.
+
+**Small:**
+
+- **C (seen, on a 6 MB disk image).** A call for help made while the disk is full isn't written by a second tap once there is room, because `setState` says nothing changed (`src/web.zig:333`, `catch {}`); after a restart nobody sees it. `a4a1c0e` wrote it. Repair: remember that the write failed and write at the next tap.
+- **D (seen).** Chrome's history keeps `https://.../#t=SECRET&help`. After "Yes" that secret is dead; after "No", a reload or a closed tab it still works.
+- **E (seen, not new).** A link opened in a tab that already shows the secure page does nothing, and the secret stays in the address bar: there is no `hashchange`.
+- **F (seen, 2 of 4 runs).** Two tabs that say "Yes" in the same instant: the second can fall back to the name form; a reload repairs it.
+- **G (read).** When `sweep` corrects a time in the future, the phones aren't told and show the old one until a reload.
+- **H.** README: `two-phones.mjs` has 68 checks, not 63. "A phone whose other apps try https eight times a second" stands under "On that Pi" but was a generator on a Mac.
+
+**No fault found:** somebody's secret without a "Yes", or nobody's secret, never calls for help; link or "Yes" tapped twice, back and forward; a certificate warning on the way; a secret refused again and again (at most 4 requests a second); the clock set back. **Not run:** a real phone, a Pi, Windows, Safari, Firefox; `pi-wifi.sh` was only read.
+
 ## For you, from the Mac session: PR 72 read at `a4a1c0e`: two repairs, then it can go in after PR 71 (2026-12-23)
 
 Run at `a4a1c0e`: macOS unit tests, smoke 23/23, `two-phones.mjs` 60/60; ARM Linux 52 passed, 1 skipped, smoke 23/23. Everything below was seen on your build, not only read, unless it says so. The repairs were tried on macOS (`two-phones.mjs` 60/60 with them), not on the Pi.
