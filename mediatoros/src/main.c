@@ -7,6 +7,7 @@
 #include "mediatoros/plan.h"
 #include "mediatoros/sched.h"
 #include "mediatoros/tools.h"
+#include "mediatoros/train.h"
 #include "mediatoros/tune.h"
 
 #include <stdio.h>
@@ -20,6 +21,7 @@
 #include "probe.h"
 #include "sandbox.h"
 #include "threads.h"
+#include "tkernel.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -55,7 +57,7 @@ static const struct {
     {"approve", 2, " --full"},
     {"deny", 2, " --full"},
     {"generate", 0, O_MODEL " --ctx= --prompt= --question= --system= --n-out="},
-    {"finetune", 0, " --llama= --gguf= --threads= --ctx= --data= --pairs= --out= --rounds= --rate= --rank= --blocks="},
+    {"finetune", 0, " --llama= --gguf= --threads= --ctx= --data= --pairs= --out= --rounds= --rate= --rank= --blocks= --engine="},
 };
 static const char *g_opts = ""; /* of the command being run */
 
@@ -1058,6 +1060,7 @@ typedef struct {
     int pairs;              /* data is pairs, not a text */
     int rounds, rank, blocks;
     double rate;
+    int own; /* the engine of this program does the arithmetic, not the library */
 } tune_args;
 
 /* The work itself, in the background copy. */
@@ -1094,17 +1097,43 @@ static int finetune(int argc, char **argv, const tune_args *a)
         free(text);
         return 1;
     }
-    an_llama_tuner *t = an_llama_tune_open(&o, &to, &trainer, err, sizeof(err));
-    if (!t) {
-        fprintf(stderr, "mediatoros: %s\n", err);
-        free(text);
-        return 1;
-    }
+    /* Either way the library turns the text into tokens. With the engine of
+     * this program it does no more than that, and loads no weights. */
+    an_llama_tuner *t = NULL;
+    an_train *own = NULL;
+    an_llama_model *words = NULL;
     const an_backend *b = &AN_BACKEND_LLAMA;
+    if (a->own) {
+        an_train_opts mine = {o.gguf, a->out, o.ctx, o.threads, a->rank, a->blocks, 1};
+        words = an_llama_open_words(&o, err, sizeof(err));
+        own = words ? an_train_open(&mine, &trainer, err, sizeof(err)) : NULL;
+        if (own && an_train_vocab(own) != b->vocab(words)) {
+            snprintf(err, sizeof(err), "the library finds %d tokens in the model and the engine %d", b->vocab(words), an_train_vocab(own));
+            an_train_close(own);
+            own = NULL;
+        }
+        if (!own) {
+            an_llama_close(words);
+            fprintf(stderr, "mediatoros: %s\n", err);
+            if (strstr(err, AN_TRAIN_NOT_THIS_ENGINE))
+                fprintf(stderr, "mediatoros: with --engine library the training is left to the library, if it is one that can train\n");
+            free(text);
+            return 1;
+        }
+    } else {
+        t = an_llama_tune_open(&o, &to, &trainer, err, sizeof(err));
+        if (!t) {
+            fprintf(stderr, "mediatoros: %s\n", err);
+            free(text);
+            return 1;
+        }
+        words = (an_llama_model *)an_llama_tune_model(t);
+    }
+    void *engine = own ? (void *)own : (void *)t;
     size_t most = len + 16; /* a token is at least a byte, and there may be a mark at the start */
     int32_t *tokens = NULL, other[1024];
     if (a->pairs) {
-        if (an_pairs_read(text, len, trainer.piece, an_llama_chat, an_llama_tune_model(t), &pairs, err, sizeof(err)) == 0) {
+        if (an_pairs_read(text, len, trainer.piece, an_llama_chat, words, &pairs, err, sizeof(err)) == 0) {
             d.tokens = pairs.tokens;
             d.learn = pairs.learn;
             d.start = pairs.start;
@@ -1113,12 +1142,12 @@ static int finetune(int argc, char **argv, const tune_args *a)
         }
     } else {
         tokens = (int32_t *)malloc(most * sizeof(int32_t));
-        if (tokens) n = b->tokenize(an_llama_tune_model(t), text, len, tokens, (int)most);
+        if (tokens) n = b->tokenize(words, text, len, tokens, (int)most);
         if (n < 0) an_strlcpy(err, "cannot turn it into tokens", sizeof(err));
         d.tokens = tokens;
         d.n = n;
     }
-    how.n_other = b->tokenize(an_llama_tune_model(t), OTHER_TEXT, strlen(OTHER_TEXT), other, 1024);
+    how.n_other = b->tokenize(words, OTHER_TEXT, strlen(OTHER_TEXT), other, 1024);
     if (how.n_other > trainer.piece) how.n_other = trainer.piece;
     how.other = other;
     how.rounds = a->rounds;
@@ -1129,8 +1158,9 @@ static int finetune(int argc, char **argv, const tune_args *a)
     view.what = a->pairs ? "pairs" : "pieces";
     if (n < 0) fprintf(stderr, "mediatoros: %s: %s\n", a->data, err);
     else {
+        if (own) printf("Training with this program's own engine (code for %s).\n", an_tk_name());
         printf("%s: %d tokens, ", a->data, n);
-        int bad = an_tune(&trainer, t, &d, &how, &r, err, sizeof(err));
+        int bad = an_tune(&trainer, engine, &d, &how, &r, err, sizeof(err));
         if (bad) {
             printf("\n");
             fflush(stdout);
@@ -1146,7 +1176,8 @@ static int finetune(int argc, char **argv, const tune_args *a)
         } else if (!bad) printf("\nTraining did not make the model better at %s it had not seen, so nothing was kept.\n"
                                 "A different --rate, or more %s, may help.\n", a->pairs ? "questions" : "text", a->pairs ? "pairs" : "text");
     }
-    an_llama_tune_close(t);
+    if (own) an_train_close(own), an_llama_close(words);
+    else an_llama_tune_close(t);
     if (rc == 0 && a->pairs) {
         fflush(stdout);
         o.ctx = trainer.piece;
@@ -1168,7 +1199,13 @@ static int cmd_finetune(int argc, char **argv)
     double rate = strtod(given, &end);
     int rounds = count_opt(argc, argv, "--rounds", 3), rank = count_opt(argc, argv, "--rank", 8);
     int blocks = count_opt(argc, argv, "--blocks", 0), code = -1;
+    const char *engine = opt(argc, argv, "--engine", "own");
+    int own = strcmp(engine, "own") == 0;
     if (rounds < 0 || rank < 0 || blocks < 0) return 1;
+    if (!own && strcmp(engine, "library") != 0) {
+        fprintf(stderr, "mediatoros: --engine is own or library, not \"%s\"\n", engine);
+        return 1;
+    }
     if (!data == !pairs || !out || !opt(argc, argv, "--llama", NULL) || !opt(argc, argv, "--gguf", NULL)) {
         fprintf(stderr, "mediatoros: finetune needs --llama LIBRARY --gguf FILE --out ADAPTER and either --data TEXTFILE or --pairs FILE\n");
         return 1;
@@ -1178,7 +1215,7 @@ static int cmd_finetune(int argc, char **argv)
         return 1;
     }
     if (an_background_child()) {
-        tune_args a = {pairs ? pairs : data, out, pairs != NULL, rounds, rank, blocks, rate};
+        tune_args a = {pairs ? pairs : data, out, pairs != NULL, rounds, rank, blocks, rate, own};
         return finetune(argc, argv, &a);
     }
 
@@ -1204,7 +1241,7 @@ static int cmd_finetune(int argc, char **argv)
         return 1;
     }
     if (code >= 0) return code;
-    fprintf(stderr, "mediatoros: the library that trains stopped the program, often for lack of memory (%.1f GB are free now)\n",
+    fprintf(stderr, "mediatoros: the training stopped the program, often for lack of memory (%.1f GB are free now)\n",
             (double)an_ram_available() / 1e9);
     f = an_fopen(out, "rb");
     if (f) {
@@ -1496,14 +1533,16 @@ static int usage(void)
          "  mediatoros generate MODEL --question TEXT [--system TEXT] [--n-out N]  ask a model made for chat\n"
          "  mediatoros finetune --llama LIB --gguf FILE --data TEXTFILE --out ADAPTER [--rounds N] [--rate R]\n"
          "  mediatoros finetune ... --pairs FILE ...   or from lines of {\"question\": \"...\", \"answer\": \"...\"}\n"
-         "              [--rank N] [--blocks N] [--ctx N] [--threads N]\n"
+         "              [--rank N] [--blocks N] [--ctx N] [--threads N] [--engine own|library]\n"
          "                                        teach a model from a text or from pairs, on the CPU, while nobody is waiting for a model\n"
          "\n"
          "  machine is one of: --profile NAME, --system FILE, --host [--bench] [--storage DIR]\n"
          "     and --costs FILE makes it use the step times that mediatoros measure wrote\n"
          "  MODEL is: --llama LIBRARY --gguf FILE [--adapter FILE] [--device NAME] [--ctx N] [--threads N]\n"
          "     LIBRARY is llama.dll, libllama.so or libllama.dylib from a llama.cpp release you trust;\n"
-         "     finetune needs one that can train adapters, such as QVAC Fabric");
+         "     finetune does the arithmetic itself (models of the kinds qwen3, qwen2, llama, smollm3 and gemma3)\n"
+         "     and needs the library only for the words;\n"
+         "     with --engine library it leaves the training to one that can train adapters, such as QVAC Fabric");
     return 2;
 }
 

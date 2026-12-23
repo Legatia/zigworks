@@ -95,6 +95,7 @@ struct adapter {
 struct llama_model {
     int on_gpu, plain; /* plain = weights as they are in the file */
     int broken, wide, contexts, live;
+    int words; /* loaded for its vocabulary alone: nothing can be run with it */
     char format;
     unsigned seen; /* small steps done so far, a bit each */
     struct adapter *adapters;
@@ -208,8 +209,10 @@ API struct llama_model *llama_model_load_from_file(const char *path, struct llam
     if (p.n_gpu_layers != -1 || p.split_mode != 1 || p.check_tensors || p.no_host || p.load_mtp || p.kv_overrides)
         return complain("settings were damaged on the way"), NULL;
     if (!p.devices) return complain("no device list"), NULL;
+    /* a model too large for this computer: only its vocabulary can be had */
+    if (magic[4] == 'v' && !p.vocab_only) return complain("no memory for the weights"), NULL;
     struct llama_model *m = calloc(1, sizeof(*m));
-    if (m) m->plain = !p.use_extra_bufts;
+    if (m) m->plain = !p.use_extra_bufts, m->words = p.vocab_only;
     if (m) m->on_gpu = p.devices[0] == &g_devs[1], m->broken = magic[4] == 'x', m->wide = magic[4] == 'w', m->format = magic[4];
     return m;
 }
@@ -247,6 +250,7 @@ API int32_t llama_set_adapters_lora(struct llama_context *c, struct adapter **a,
 API struct llama_context *llama_init_from_model(struct llama_model *m, struct llama_context_params p)
 {
     int train = m->plain && p.n_ctx % 256 == 0 && p.n_batch == p.n_ctx && p.n_ubatch == p.n_ctx;
+    if (m->words) return NULL;
     if (p.n_ctx == 512 && !train) return NULL;
     if ((!train && (p.n_batch != 2048 || p.n_ubatch != 128 || p.flash_attn_type != -1)) || p.yarn_ext_factor != -1.0f || !p.swa_full || p.kv_unified ||
         p.type_v != 1 || p.ctx_other)

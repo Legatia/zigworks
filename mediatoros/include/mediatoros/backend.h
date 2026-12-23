@@ -94,6 +94,11 @@ typedef struct {
 /* Opens the library, which then stays loaded, and a model. The library is
  * code that runs with this program's rights: only pass one you trust. */
 an_llama_model *an_llama_open(const an_llama_opts *o, char *err, size_t errlen);
+/* The same with the model's vocabulary alone, which takes next to no memory:
+ * it turns text into tokens (AN_BACKEND_LLAMA's tokenize and piece, and
+ * an_llama_chat), and no session can be made of it. For a training engine
+ * that reads the weights itself. The adapter and the device are not looked at. */
+an_llama_model *an_llama_open_words(const an_llama_opts *o, char *err, size_t errlen);
 void an_llama_close(an_llama_model *m); /* after its sessions */
 
 extern const an_backend AN_BACKEND_LLAMA;

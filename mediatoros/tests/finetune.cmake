@@ -1,6 +1,8 @@
 # Fine-tuning from the command line, with a toy in place of the library
 # (fake_llama.c says what it learns). TRAIN is one that can train, PLAIN is one
-# that cannot, as llama.cpp itself.
+# that cannot, as llama.cpp itself. First with --engine library, where the
+# library does the training; then with the program's own engine and a model
+# that TINY writes: small, but a real one.
 set(D "${CMAKE_CURRENT_BINARY_DIR}/finetune-test")
 string(MD5 id "${D}")
 set(ENV{MEDIATOROS_BUSY_NAME} "mediatoros-test-${id}") # not held up by other programs that use a model
@@ -37,9 +39,11 @@ file(WRITE "${D}/few.txt" "{\"question\": \"a\", \"answer\": \"b\"}\n")
 # finetune(TEXT WANTED_EXIT WANTED_WORDS [more arguments]); what it said is in ${all}
 set(KIND --data)
 set(RATE 0.004)
+set(ENGINE library)
+set(MODEL toy.gguf)
 function(finetune text want_rc want)
-  execute_process(COMMAND "${MEDIATOROS}" finetune --llama "${TRAIN}" --gguf "${D}/toy.gguf" ${KIND} "${D}/${text}.txt"
-                          --out "${D}/${text}.gguf" --rate ${RATE} ${ARGN}
+  execute_process(COMMAND "${MEDIATOROS}" finetune --llama "${TRAIN}" --gguf "${D}/${MODEL}" ${KIND} "${D}/${text}.txt"
+                          --out "${D}/${text}.gguf" --rate ${RATE} --engine ${ENGINE} ${ARGN}
                   TIMEOUT 60 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
   string(FIND "${out}${err}" "${want}" pos)
   if(NOT rc EQUAL want_rc OR pos EQUAL -1)
@@ -103,6 +107,7 @@ file(WRITE "${D}/other.gguf.part" "something of mine")
 foreach(name mine.gguf other.gguf.part)
   string(REPLACE ".part" "" out "${name}")
   execute_process(COMMAND "${MEDIATOROS}" finetune --llama "${TRAIN}" --gguf "${D}/toy.gguf" --data "${D}/repeats.txt" --out "${D}/${out}"
+                          --engine library
                   TIMEOUT 60 RESULT_VARIABLE rc ERROR_VARIABLE err)
   set(mine "")
   if(EXISTS "${D}/${name}")
@@ -118,11 +123,89 @@ endforeach()
 file(REMOVE "${D}/repeats.gguf")
 set(ENV{FAKE_WAIT_MS} 60)
 execute_process(COMMAND "${MEDIATOROS}" finetune --llama "${TRAIN}" --gguf "${D}/toy.gguf" --data "${D}/repeats.txt"
-                        --out "${D}/repeats.gguf" --rate 0.004
+                        --out "${D}/repeats.gguf" --rate 0.004 --engine library
                 COMMAND "${MEDIATOROS}" generate --llama "${PLAIN}" --gguf "${D}/toy.gguf" --prompt a --n-out 20
                 TIMEOUT 100 RESULTS_VARIABLE rcs OUTPUT_VARIABLE out ERROR_VARIABLE err)
 unset(ENV{FAKE_WAIT_MS})
 if(NOT "${rcs}" STREQUAL "0;0" OR NOT "${err}" MATCHES "paused: a model is in use.*going on" OR NOT EXISTS "${D}/repeats.gguf")
   message(FATAL_ERROR "finetune did not give way: ${rcs}\n${out}${err}")
 endif()
+# ---- the program's own engine --------------------------------------------
+# The library is the one that cannot train: it is asked for the words only.
+execute_process(COMMAND "${TINY}" "${D}/tiny.gguf" RESULT_VARIABLE rc)
+execute_process(COMMAND "${TINY}" "${D}/tiny40.gguf" 40 RESULT_VARIABLE rc2)
+execute_process(COMMAND "${TINY}" "${D}/other.gguf" 257 mamba RESULT_VARIABLE rc3)
+execute_process(COMMAND "${TINY}" "${D}/gemma.gguf" 257 gemma3 40 RESULT_VARIABLE rc4) # with a window of 40 tokens
+execute_process(COMMAND "${TINY}" "${D}/llama.gguf" 257 llama RESULT_VARIABLE rc5)
+if(NOT rc EQUAL 0 OR NOT rc2 EQUAL 0 OR NOT rc3 EQUAL 0 OR NOT rc4 EQUAL 0 OR NOT rc5 EQUAL 0)
+  message(FATAL_ERROR "the tiny models could not be written: ${rc} ${rc2} ${rc3} ${rc4} ${rc5}")
+endif()
+set(ENGINE own)
+set(MODEL tiny.gguf)
+set(TRAIN "${PLAIN}")
+file(WRITE "${D}/own.txt" "${repeats}")
+finetune(own 0 "use it with --adapter")
+if(NOT "${all}" MATCHES "own engine.*21 pieces to train on, 2 kept aside.*before +[0-9.]+ +[0-9.]+\n.*after round 3 +[0-9.]+ +[0-9.]+   kept\n.*63 steps.*up to round 3")
+  message(FATAL_ERROR "this is not how finetune should report with its own engine:\n${all}")
+endif()
+# surprise falls from before to after the first round, by a lot: the text is one letter
+string(REGEX MATCH "before +([0-9.]+)" found "${all}")
+set(before "${CMAKE_MATCH_1}")
+string(REGEX MATCH "after round 1 +([0-9.]+)" found "${all}")
+if(NOT before GREATER 4 OR NOT CMAKE_MATCH_1 LESS 4)
+  message(FATAL_ERROR "the tiny model did not learn its one letter: ${before} before, ${CMAKE_MATCH_1} after:\n${all}")
+endif()
+file(READ "${D}/own.gguf" magic LIMIT 4)
+file(SIZE "${D}/own.gguf" size)
+if(NOT "${magic}" STREQUAL "GGUF" OR size LESS 30000)
+  message(FATAL_ERROR "own.gguf is no adapter: ${size} bytes that begin with ${magic}")
+endif()
+# only the last block learns: half the adapter
+file(WRITE "${D}/last.txt" "${repeats}")
+finetune(last 0 "use it with --adapter" --blocks 1 --rank 4 --rounds 1 --threads 2)
+file(SIZE "${D}/last.gguf" size)
+if(size GREATER 12000)
+  message(FATAL_ERROR "last.gguf has ${size} bytes: more than one block of rank 4")
+endif()
+set(KIND --pairs)
+file(WRITE "${D}/ownpairs.txt" "${good}")
+finetune(ownpairs 0 "use it with --adapter and --question" --rounds 2)
+if(NOT "${all}" MATCHES "27 pairs to train on, 3 kept aside.*answers aside.*Questions it was not trained on:\n  line 6\n    question     xy6[?]\n")
+  message(FATAL_ERROR "this is not how finetune should report on pairs with its own engine:\n${all}")
+endif()
+set(KIND --data)
+# Models of other kinds learn the same letter the same way.
+foreach(kind gemma llama)
+  set(MODEL ${kind}.gguf)
+  file(WRITE "${D}/own${kind}.txt" "${repeats}")
+  finetune(own${kind} 0 "use it with --adapter" --rounds 2)
+  string(REGEX MATCH "before +([0-9.]+)" found "${all}")
+  set(before "${CMAKE_MATCH_1}")
+  string(REGEX MATCH "after round 2 +([0-9.]+)" found "${all}")
+  if(NOT before GREATER 4 OR NOT CMAKE_MATCH_1 LESS 4)
+    message(FATAL_ERROR "the tiny model of the kind ${kind} did not learn its one letter: ${before} before, ${CMAKE_MATCH_1} after:\n${all}")
+  endif()
+endforeach()
+# What it will not do. For a model of a kind it does not know it says where
+# else to turn, and not where that would be of no use.
+file(WRITE "${D}/no.txt" "${repeats}")
+set(MODEL other.gguf)
+finetune(no 1 "the model is of the kind \"mamba\"; this engine can train qwen3, qwen2, llama, smollm3 and gemma3")
+if(NOT "${all}" MATCHES "with --engine library the training is left to the library")
+  message(FATAL_ERROR "no word of the other engine:\n${all}")
+endif()
+set(MODEL toy.gguf)
+finetune(no 1 "cannot read the model")
+set(MODEL tiny40.gguf)
+finetune(no 1 "the library finds 257 tokens in the model and the engine 40")
+set(MODEL tiny.gguf)
+finetune(no 1 "512 is its most" --ctx 1024)
+if("${all}" MATCHES "--engine library")
+  message(FATAL_ERROR "the other engine is named where it would not help:\n${all}")
+endif()
+finetune(no 1 "pieces of 2 tokens or more" --ctx 1)
+set(ENGINE mine)
+finetune(no 1 "--engine is own or library, not \"mine\"")
+set(ENGINE own)
+finetune(missing 1 "cannot read")
 file(REMOVE_RECURSE "${D}")

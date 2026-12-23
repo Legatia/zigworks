@@ -6,9 +6,10 @@
 # usage: sh scripts/bench.sh --llama LIBRARY --gguf FILE [--llama-bench PROGRAM]
 #            [--train-llama LIBRARY] [--program FILE] [--threads N] [--out DIR] [--quick]
 #
-# Without --llama-bench the comparison with llama.cpp's own tool is left out,
-# without --train-llama (a llama.cpp that can train adapters) the parts on
-# training. All on the CPU. About 15 minutes; --quick tries the script.
+# Without --llama-bench the comparison with llama.cpp's own tool is left out.
+# Training is done by the program's own engine; with --train-llama (a llama.cpp
+# that can train adapters) one round is also left to that library, to compare.
+# All on the CPU. About 15 minutes; --quick tries the script.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -88,7 +89,8 @@ add() {
             p = int(0.9 * n + 0.999999); if (p > n) p = n
             s = ""; for (i = 1; i <= n; i++) s = s (i > 1 ? "," : "") v[i]
             printf "    {\"name\": \"%s\", \"unit\": \"%s\", \"n\": %d, \"median\": %.6g, \"p90\": %.6g, \"min\": %s, \"max\": %s, \"what\": \"%s\", \"samples\": [%s]},\n", name, unit, n, m, v[p], v[1], v[n], what, s
-            printf "| `%s` | %s | %.4g | %.4g | %.4g | %d | %s |\n", name, unit, m, v[1], v[n], n, what >> md
+            f = m >= 10000 ? "%d" : "%.4g" # no powers of ten in the table
+            printf "| `%s` | %s | " f " | " f " | " f " | %d | %s |\n", name, unit, m, v[1], v[n], n, what >> md
         }' >> "$tmp/results"
 }
 
@@ -156,66 +158,84 @@ add all_done_in_order s "until all five requests are done, first come, first ser
 add all_done_mediated s "the same with chats first" < "$tmp/all_priority"
 
 # ---------- training, and chatting while it runs ------------------------------
-if [ -n "$TRAIN" ]; then
-    pairs=$(real "$here/examples/village.jsonl")
-    train() { "$PROGRAM" finetune --llama "$TRAIN" --gguf "$GGUF" --pairs "$pairs" --out "$work/$1.gguf" --rounds "$2" --threads "$THREADS"; }
-    # the most memory one process of this program has held so far, in GB
-    held() {
-        if [ $windows = 1 ]; then
-            powershell.exe -NoProfile -Command '(Get-Process mediatoros -ErrorAction SilentlyContinue | Measure-Object PeakWorkingSet64 -Maximum).Maximum' | tr -d '\r' | awk '$1 > 0 { print $1 / 1e9 }'
-        elif [ -r /proc/self/status ]; then
-            cat /proc/[0-9]*/status 2> /dev/null | awk '/^Name:/ { mine = $2 == "mediatoros" } mine && /^VmHWM:/ && $2 > m { m = $2 } END { if (m) print m * 1024 / 1e9 }'
-        else ps -axo rss=,comm= | awk '/mediatoros/ && $1 > m { m = $1 } END { if (m) print m * 1024 / 1e9 }'; fi
-    }
-    if [ $QUICK = 0 ]; then
-        say "one round of training, on its own"
-        quiet
-        train alone 1 > "$tmp/alone" 2>&1 &
-        training=$!
-        while kill -0 $training 2> /dev/null; do held >> "$tmp/held"; sleep 5; done
-        wait $training || { tail -3 "$tmp/alone" >&2; exit 1; }
-        training=
-        sort -g "$tmp/held" | tail -1 | add training_memory GB "the most memory the training process held in that round"
-        awk '/ steps, usually / { print $4 }' "$tmp/alone" | add training_step s "one training step on up to 256 tokens of examples/village.jsonl, nothing else running"
-    fi
-    say "chatting while it trains, $chats times each"
-    short=$(awk -v t="$text" 'BEGIN { for (i = 0; i < 9; i++) printf "%s", t; print "The quick brown fox" }')
-    i=0
-    while [ $i -lt $chats ]; do
-        i=$((i + 1))
-        quiet
-        asks "$MEDIATOROS_BUSY_NAME" $n_out "$short" >> "$tmp/idle"
-    done
-    train beside 50 > "$tmp/beside" 2>&1 &
+pairs=$(real "$here/examples/village.jsonl")
+# train NAME ROUNDS LIBRARY [more arguments]
+train() {
+    t_name=$1 t_rounds=$2 t_lib=$3
+    shift 3
+    "$PROGRAM" finetune --llama "$t_lib" --gguf "$GGUF" --pairs "$pairs" --out "$work/$t_name.gguf" --rounds "$t_rounds" --threads "$THREADS" "$@"
+}
+# the most memory one process of this program has held so far, in GB
+held() {
+    if [ $windows = 1 ]; then
+        powershell.exe -NoProfile -Command '(Get-Process mediatoros -ErrorAction SilentlyContinue | Measure-Object PeakWorkingSet64 -Maximum).Maximum' | tr -d '\r' | awk '$1 > 0 { print $1 / 1e9 }'
+    elif [ -r /proc/self/status ]; then
+        cat /proc/[0-9]*/status 2> /dev/null | awk '/^Name:/ { mine = $2 == "mediatoros" } mine && /^VmHWM:/ && $2 > m { m = $2 } END { if (m) print m * 1024 / 1e9 }'
+    else ps -axo rss=,comm= | awk '/mediatoros/ && $1 > m { m = $1 } END { if (m) print m * 1024 / 1e9 }'; fi
+}
+# on_its_own NAME KEY_ENDING ROUNDS WHO LIBRARY [more arguments]: training with nothing beside it, timed and weighed
+on_its_own() {
+    o_name=$1 o_key=$2 o_rounds=$3 o_who=$4
+    shift 4
+    quiet
+    : > "$tmp/held"
+    train "$o_name" "$o_rounds" "$@" > "$tmp/$o_name" 2>&1 &
     training=$!
-    i=0
-    until grep -q "step 1 of" "$tmp/beside"; do
-        i=$((i + 1))
-        [ $i -lt 600 ] && kill -0 $training 2> /dev/null || { cat "$tmp/beside" >&2; exit 1; }
-        sleep 0.5
-    done
-    i=0
-    while [ $i -lt $chats ]; do
-        i=$((i + 1))
-        sleep 4 # it goes on a second after a model was last in use
-        asks "$MEDIATOROS_BUSY_NAME" $n_out "$short" >> "$tmp/paused"
-        sleep 4
-        asks "$MEDIATOROS_BUSY_NAME-other" $n_out "$short" >> "$tmp/unnoticed" # as a program it knows nothing of
-    done
-    n=$(grep -c "paused: a model is in use" "$tmp/beside" || true)
-    [ "$n" -ge $chats ] || { echo "training paused $n times, not $chats" >&2; exit 1; }
-    stop_training
-    tokens=$(awk '{ print $3; exit }' "$tmp/idle")
-    for c in idle paused unnoticed; do
-        case $c in
-        idle) what="nothing else running" ;;
-        paused) what="while a model is being trained, which pauses for it" ;;
-        unnoticed) what="while a model is being trained, without the pause" ;;
-        esac
-        awk '{ print $1 }' "$tmp/$c" | add "chat_first_word_$c" s "a question of $tokens tokens, until the first token: $what"
-        awk '{ print $2 }' "$tmp/$c" | add "chat_write_$c" tokens/s "writing the answer, $n_out tokens: $what"
-    done
+    while kill -0 $training 2> /dev/null; do held >> "$tmp/held"; sleep 5; done
+    wait $training || { tail -3 "$tmp/$o_name" >&2; exit 1; }
+    training=
+    sort -g "$tmp/held" | tail -1 | add "training_memory$o_key" GB "the most memory the training process held meanwhile, $o_who"
+    awk '/ steps, usually / { print $1 }' "$tmp/$o_name" | add "training_steps$o_key" steps "how many steps that was, $o_who"
+    awk '/ steps, usually / { print $4 }' "$tmp/$o_name" | add "training_step$o_key" s "the usual time of one training step on up to 256 tokens of examples/village.jsonl, nothing else running, $o_who"
+}
+if [ $QUICK = 0 ]; then
+    # A processor is faster for its first half minute of work than after it. So
+    # the engine trains for about two minutes too, as the library's round does:
+    # more rounds, and at a rate so low that none of them is the last.
+    say "training on its own"
+    on_its_own alone "" 6 "with the program's own engine, six rounds" "$LLAMA" --rate 0.00002
+    if [ -n "$TRAIN" ]; then
+        say "the same, left to the library that trains"
+        on_its_own library _library 1 "left to the library given as --train-llama, one round" "$TRAIN" --engine library
+    fi
 fi
+say "chatting while it trains, $chats times each"
+short=$(awk -v t="$text" 'BEGIN { for (i = 0; i < 9; i++) printf "%s", t; print "The quick brown fox" }')
+i=0
+while [ $i -lt $chats ]; do
+    i=$((i + 1))
+    quiet
+    asks "$MEDIATOROS_BUSY_NAME" $n_out "$short" >> "$tmp/idle"
+done
+train beside 50 "$LLAMA" > "$tmp/beside" 2>&1 &
+training=$!
+i=0
+until grep -q "step 1 of" "$tmp/beside"; do
+    i=$((i + 1))
+    [ $i -lt 600 ] && kill -0 $training 2> /dev/null || { cat "$tmp/beside" >&2; exit 1; }
+    sleep 0.5
+done
+i=0
+while [ $i -lt $chats ]; do
+    i=$((i + 1))
+    sleep 4 # it goes on a second after a model was last in use
+    asks "$MEDIATOROS_BUSY_NAME" $n_out "$short" >> "$tmp/paused"
+    sleep 4
+    asks "$MEDIATOROS_BUSY_NAME-other" $n_out "$short" >> "$tmp/unnoticed" # as a program it knows nothing of
+done
+n=$(grep -c "paused: a model is in use" "$tmp/beside" || true)
+[ "$n" -ge $chats ] || { echo "training paused $n times, not $chats" >&2; exit 1; }
+stop_training
+tokens=$(awk '{ print $3; exit }' "$tmp/idle")
+for c in idle paused unnoticed; do
+    case $c in
+    idle) what="nothing else running" ;;
+    paused) what="while a model is being trained, which pauses for it" ;;
+    unnoticed) what="while a model is being trained, without the pause" ;;
+    esac
+    awk '{ print $1 }' "$tmp/$c" | add "chat_first_word_$c" s "a question of $tokens tokens, until the first token: $what"
+    awk '{ print $2 }' "$tmp/$c" | add "chat_write_$c" tokens/s "writing the answer, $n_out tokens: $what"
+done
 
 # ---------- what it was measured on --------------------------------------------
 from_probe() { tr ',{}[' '\n\n\n\n' < "$tmp/probe" | awk -F'":' -v k="\"$1" '$1 == k { gsub(/^"|"$/, "", $2); print $2; exit }'; }

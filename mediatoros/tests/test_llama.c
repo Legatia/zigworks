@@ -377,6 +377,51 @@ static void test_tuning(const char *plain, const char *older, const char *lib, c
     an_remove(out);
 }
 
+/* Opened for its vocabulary alone: the same tokens, and nothing to run. */
+static void test_words(const char *lib, const char *older, const char *gguf, const char *junk)
+{
+    const an_backend *b = &AN_BACKEND_LLAMA;
+    char err[600] = "";
+    int32_t full[100], words[100];
+    int8_t learn[100];
+    an_turn t[2] = {{"user", "why?"}, {"assistant", "so"}};
+    an_llama_opts o;
+    memset(&o, 0, sizeof(o));
+    o.library = lib, o.gguf = gguf;
+    o.device = "Vulkan7", o.adapter = junk; /* neither is looked at */
+    an_llama_model *w = an_llama_open_words(&o, err, sizeof(err)), *m = open_model(lib, gguf, NULL, 0, err, sizeof(err));
+    CHECK(w && m);
+    if (w && m) {
+        CHECK(b->vocab(w) == 257 && b->tokenize(w, "abc", 3, words, 100) == b->tokenize(m, "abc", 3, full, 100) && words[2] == 'c');
+        int n = an_llama_chat(w, t, 2, words, learn, 100, err, sizeof(err));
+        CHECK(n > 0 && n == an_llama_chat(m, t, 2, full, learn, 100, err, sizeof(err)) && memcmp(words, full, (size_t)n * sizeof(int32_t)) == 0);
+        CHECK(b->session_new(w) == NULL);
+        void *s = b->session_new(m);
+        CHECK(s != NULL);
+        b->session_free(s);
+    }
+    an_llama_close(w), an_llama_close(m);
+    /* a model that loads but does not compute is of use for its words, and so
+     * is one whose weights this computer has no room for: they are not loaded */
+    static const char *const kinds[] = {"GGUFx...", "GGUFv..."};
+    for (int k = 0; k < 2; k++) {
+        FILE *f = fopen("test_llama_w.gguf", "wb");
+        CHECK(f && fwrite(kinds[k], 1, 8, f) == 8);
+        if (f) fclose(f);
+        CHECK(refused(lib, "test_llama_w.gguf", NULL, k ? "fake: no memory for the weights" : "does not run"));
+        o.gguf = "test_llama_w.gguf";
+        w = an_llama_open_words(&o, err, sizeof(err));
+        CHECK(w != NULL);
+        an_llama_close(w);
+        remove("test_llama_w.gguf");
+    }
+    o.gguf = junk;
+    CHECK(!an_llama_open_words(&o, err, sizeof(err)) && strstr(err, "fake: not a GGUF file"));
+    o.gguf = gguf, o.library = older;
+    CHECK(!an_llama_open_words(&o, err, sizeof(err)) && strstr(err, "settings in a way"));
+    CHECK(!an_llama_open_words(NULL, err, sizeof(err)) && strstr(err, "are needed"));
+}
+
 int main(int argc, char **argv)
 {
     const an_backend *b = &AN_BACKEND_LLAMA;
@@ -410,6 +455,7 @@ int main(int argc, char **argv)
     test_tuning(argv[1], argv[2], argv[4], gguf, junk);
     test_masks(argv[4], gguf);
     test_chat(argv[1], gguf);
+    test_words(argv[1], argv[2], gguf, junk);
 
     opener two[2];
     memset(two, 0, sizeof(two));

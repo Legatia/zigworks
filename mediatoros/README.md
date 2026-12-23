@@ -21,7 +21,8 @@ Built and tested on Linux x86_64 (Zig 0.17.1 as the C compiler) and Windows 11
 Windows PC: on its CPU, on its integrated GPU, and on both at once. The
 automatic tests use a stand-in for that library. No NPU, no discrete GPU and no
 real model on Linux have been tried. **The same model has been fine-tuned** on
-that PC's CPU.
+that PC's CPU, since 2026-12-23 by arithmetic of this program's own: a training
+step takes 2 seconds there, where the library used before takes 16 to 18.
 
 | Piece | State |
 |---|---|
@@ -31,7 +32,7 @@ that PC's CPU.
 | Scheduler, three policies | done; drives the simulator and real devices with the same code |
 | Reference CPU backend | done; a real transformer with random weights, single-threaded |
 | llama.cpp backend | done; run for real on Windows with release b13604, on a CPU and an integrated GPU |
-| Fine-tuning by a small adapter, from a text or from questions and answers | done; on the CPU only, through a fork of llama.cpp that can train; run for real on Windows |
+| Fine-tuning by a small adapter, from a text or from questions and answers | done; on the CPU only, with its own training engine for five kinds of model (Qwen3, Qwen2, Llama, SmolLM3, Gemma 3; only Qwen3 tried on a real model), or through a fork of llama.cpp that can train; run for real on Windows |
 | Agent tools, permissions, audit, JSON-RPC daemon | done, tested and fuzzed |
 | Approvals by a person | done, from the command line |
 | Sandboxing the daemon | Linux: files, programs, network. Windows: writing and programs only. macOS: nothing |
@@ -221,15 +222,19 @@ the model's own chat format, and only the answers are learned, not how to ask.
 the model says to three of the questions it was not trained on, before and after.
 A line that is not understood stops it, with the line's number.
 
-Three real runs on 2026-12-23, with Qwen3 0.6B at 4 bits on the desktop above,
-about 10 to 20 minutes each. The test questions are worded differently from the
-training ones, and the answers were read by hand:
+Real runs on 2026-12-23, with Qwen3 0.6B at 4 bits on the desktop above. The
+test questions are worded differently from the training ones, and the answers
+were read by hand. Each set was trained twice: by the library first, which took
+10 to 20 minutes, and by the program's own engine after that was written, which
+took under 3 minutes.
 
-| Trained on | Village, right of 12 | General, right of 18 | wrong | no answer |
-|---|---|---|---|---|
-| nothing | 0 | 11 | 0 | 7 |
-| `examples/village.jsonl`: 60 pairs about a made-up village | 11 | 7 | 11 | 0 |
-| `examples/village-mixed.jsonl`: the same and 24 general pairs | 11 | 12 | 6 | 0 |
+| Trained on | By | Village, right of 12 | General, right of 18 | wrong | no answer |
+|---|---|---|---|---|---|
+| nothing | | 0 | 11 | 0 | 7 |
+| `examples/village.jsonl`: 60 pairs about a made-up village | the library | 11 | 7 | 11 | 0 |
+| | own engine | 12 | 7 | 11 | 0 |
+| `examples/village-mixed.jsonl`: the same and 24 general pairs | the library | 11 | 12 | 6 | 0 |
+| | own engine | 11 | 12 | 6 | 0 |
 
 So a small model learns facts from a few dozen pairs, and **it pays with others.**
 "No answer" means that it was still thinking after 500 tokens; before training it
@@ -241,16 +246,21 @@ times the usual rate. The command says so when the other text got worse.
 | Sorting customer messages into four groups | Right, of 20 |
 |---|---|
 | not trained, told what to do; it thinks first, up to 500 tokens | 12 |
-| trained on `examples/sort-mail.jsonl` (80 pairs, `--rounds 6 --rate 0.0005`), not told | 18 |
+| trained on `examples/sort-mail.jsonl` (80 pairs, `--rounds 6 --rate 0.0005`), not told: by the library | 18 |
+| the same by the program's own engine | 17 |
 
 The trained one answers with the one word at once. Four of the eight that went
 wrong without training were still being thought about after 500 tokens. These are
-small tests of one small model, written by the same hand as the pairs.
+small tests of one small model, written by the same hand as the pairs, and each
+is one run: the two ways of training start from different numbers by chance, so
+a question more or less between them says nothing. All answers are in
+`docs/benchmarks/`.
 
 #### From a text
 
-One real run, on the desktop above: Qwen3 0.6B at 4 bits, taught this README and
-`HANDOFF.md` as they were that day (5,150 words, 8,431 tokens).
+One real run, on the desktop above, done by the library before this program had
+an engine of its own: Qwen3 0.6B at 4 bits, taught this README and `HANDOFF.md`
+as they were that day (5,150 words, 8,431 tokens).
 
 | | Text kept aside | Other text |
 |---|---|---|
@@ -283,21 +293,87 @@ run with one small model.
 
 **It gives way.** Training runs in a second process at low priority, and that
 process is frozen while any other `mediatoros` command of yours uses a model, until
-a second after the last answer. On the same desktop a chat wrote 53 tokens per
-second during training, beside 53 without any and 37 when training was not
+a second after the last answer. On the same desktop a chat wrote 50 tokens per
+second during training, beside 53 without any and 29 when training was not
 paused.
+
+#### The engine
+
+The arithmetic of training is this program's own (`src/train.c`, `src/tkernel.c`,
+`src/gguf.c`). It reads the model file itself and leaves the weights as they are
+stored, at 4 bits each or however the file has them: a few rows at a time are
+unpacked, used and dropped. The
+llama.cpp library is asked for one thing only, to turn text into tokens, and for
+that it loads the model's word list and none of its weights. So any llama.cpp
+will do, and the adapter that comes out is one llama.cpp loads.
+
+Measured on the desktop above by `scripts/bench.sh`, one after the other in one
+run: Qwen3 0.6B at 4 bits, pieces of 256 tokens of `examples/village.jsonl`, 10
+threads, all 28 blocks learning.
+
+| | Own engine | The library used before (QVAC Fabric b9257) |
+|---|---|---|
+| One training step | 2.0 s | 17.6 s |
+| Memory in use at most, with the model | 1.05 GB | 2.3 GB |
+| Memory reserved at most (looked at by hand) | 0.73 GB | 5.4 GB |
+
+That step is one on questions and answers, where only the answers are learned.
+From a text every token of a piece is learned, which costs more: 2.1 s a step
+for the first 20 seconds and 2.5 s after, as this processor slows down once it
+has worked for a while. With other work on the PC, steps took up to 3.3 s. More
+threads than 10 made no clear difference.
+
+For processors that have AVX but not AVX2 (2011 to 2013) there is slower code,
+3.3 s for that step on a full piece, and for those with neither there is plain
+code, about 7.5 s. Both were measured on this desktop by switching the faster
+code off, in short runs, not on an old computer.
+
+**Checked against llama.cpp.** On the same 256 tokens, the engine and llama.cpp
+b13604 score the next token alike: with the weights written out in full
+precision, so that both compute the same thing, the loss is 3.80380 from both and
+the most likely token is the same at all 256 places. From the 4-bit file llama.cpp
+gets 3.79939 and agrees at 250 places, as it rounds what flows between the layers
+to 8 bits and this engine does not. An adapter trained here for six steps brought
+the loss on its piece to 0.056, and llama.cpp with that adapter gets 0.057.
+
+The same was done for every way of storing weights the engine reads, with that
+model stored anew by llama.cpp's own tool in thirteen ways (Q2_K to F16, and
+the usual mixes such as Q4_K_M): each time the loss agrees with llama.cpp's to
+four digits, and the engine gets the very same loss, to all 17 digits, from the
+packed file as from llama.cpp's own unpacking of it. Unpacked numbers are the
+same as ggml's to the last bit, and a test holds them to that.
+
+The other kinds of model were held against llama.cpp on small models with
+numbers by chance, which llama.cpp loads as well: the same loss to four digits
+before training, and again after forty steps with the adapter the engine wrote.
+`scripts/against-llama.sh` does all of that again in a minute, and takes a real
+file too.
+
+`--engine library` leaves the training to the library instead, as before: it then
+has to be one that can train adapters, which llama.cpp itself cannot (as of
+release b13604). Its fork [QVAC Fabric](https://github.com/tetherto/qvac-fabric)
+can, and release b9257 is the one tried.
 
 What it needs, and what it does not do yet:
 
-- llama.cpp itself cannot train adapters (as of release b13604), so `--llama`
-  has to be a library that can. Its fork
-  [QVAC Fabric](https://github.com/tetherto/qvac-fabric) does, and release b9257
-  is the one tried. The adapter then works with both.
-- It runs on the CPU only. On an integrated GPU one step took so long that
-  Windows reset the graphics driver.
-- It needs much more memory than running the model: this one, whose file has 0.4
-  GB, used 2.5 GB and reserved 5.4 GB. `--blocks N` teaches only the last N
-  blocks of the model and needs less of both time and memory.
+- The engine knows five kinds of model, by the name a file gives itself:
+  `qwen3`, `qwen2` (Qwen2 and 2.5), `llama` (Llama 2 and 3, Mistral, SmolLM2 and
+  others that go by that name), `smollm3` and `gemma3` (the text part). Weights
+  may be stored as F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_1, Q5_0, Q4_K, Q4_1, Q4_0,
+  Q3_K or Q2_K, mixed in one file as the usual downloads are. For any other kind
+  it says so, and `--engine library` is the way then. Phi, Gemma 2, models made
+  of several experts, and the ways of storing whose names begin with IQ or TQ
+  are among what it does not know.
+- **Only Qwen3 has been trained as a real model.** For the other four kinds
+  there was no real file on the desktop this was built on; they were checked on
+  small made-up models of their kind. A real file may have a part or a note
+  those lack. The engine then refuses it and names what it found, rather than
+  train with the wrong arithmetic; `scripts/against-llama.sh` with the file
+  says whether it computes what llama.cpp does.
+- It runs on the CPU only. Its fast code is for x86 processors; on others, such
+  as ARM, the plain code is compiled, and that has never been run.
+- `--blocks N` teaches only the last N blocks of the model and needs less of both
+  time and memory.
 - A stopped run cannot be continued, but the best round so far is kept.
 - Questions and answers need a model whose chat format the library knows, and a
   pair has to fit in one step (256 tokens, or more with `--ctx`). Agents that call
@@ -430,14 +506,15 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 | | |
 |---|---|
-| Reading and writing, beside `llama-bench` | as fast: 560 and 550, 46 and 46 tokens per second |
-| A question's wait for its first token while a long job runs | 0.29 s; first come, first served 14.3 s |
-| Until everything is done in those two cases | 20.9 s and 20.7 s |
-| One training step on up to 256 tokens | 16.0 s |
+| Reading and writing, beside `llama-bench` | as fast: 537 and 535, 44 and 45 tokens per second |
+| A question's wait for its first token while a long job runs | 0.37 s; first come, first served 15.5 s |
+| Until everything is done in those two cases | 22.2 s and 21.9 s |
+| One training step on up to 256 tokens | 2.0 s; left to the library that was used before, 17.6 s |
+| Memory in use while training | 1.05 GB; with that library 2.3 GB |
 
 ## Tests
 
-`ctest` and `zig build test` run the same 19 tests:
+`ctest` and `zig build test` run the same 21 tests:
 
 - unit tests for each module, including placement and scheduling checked
   against numbers worked out by hand;
@@ -449,6 +526,10 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
   nothing stays loaded or open;
 - fine-tuning with a made-up model that notes what it is shown: nothing kept
   aside is trained on, and only what got better is kept;
+- the training engine: its sums against plainly written ones, for every kind of
+  processor code and every way weights are stored; its slopes against the loss
+  measured a little to each side; the whole model against a second one written
+  the long way; and a small real model trained through the command;
 - questions and answers: what is not understood is refused, only answers are
   learned, and text that looks like part of the chat format is not taken for it;
 - background work that stops while a model is in use, goes on after, and does
@@ -462,8 +543,8 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 They pass on Windows with both compilers and on Linux under WSL. There the last
 four were started from Windows, one command at a time, since they need CMake.
-They pass under UBSan; the executor, the approvals and the llama.cpp backend
-also pass under ThreadSanitizer.
+They pass under UBSan; the executor, the approvals, the llama.cpp backend and
+the training engine also pass under ThreadSanitizer.
 AddressSanitizer last ran on the first version of the code, on Linux; it does
 not work on the Windows PC used since.
 
@@ -473,7 +554,7 @@ some only after a test was added for it.
 
 ## Layout
 
-    include/mediatoros/   public headers: json, caps, plan, cost, sched, exec, backend, tune, tools, approve
+    include/mediatoros/   public headers: json, caps, plan, cost, sched, exec, backend, tune, train, tools, approve
     src/             implementation and the `mediatoros` command
     tests/           test programs
     profiles/        the synthetic machines as JSON
@@ -481,8 +562,8 @@ some only after a test was added for it.
 
 ## Next
 
-1. Fine-tuning that can continue after a stop, and runs on a GPU that can finish
-   a step in time.
+1. Fine-tuning that forgets less, can continue after a stop, knows more kinds of
+   model than Qwen3, and runs on a GPU that can finish a step in time.
 2. Run and fine-tune a real model on Linux, with the sandbox on for the daemon,
    and on a discrete GPU.
 3. Training a small model from scratch.

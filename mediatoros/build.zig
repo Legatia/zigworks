@@ -4,11 +4,11 @@ const core = [_][]const u8{
     "json.c",        "caps.c",        "threads.c", "probe.c",   "accel_windows.c", "accel_vulkan.c",
     "accel_linux.c", "accel_macos.c", "plan.c",    "cost.c",    "sched.c",         "exec.c",
     "files.c",       "tools.c",       "approve.c", "sandbox.c", "rpc.c",           "giveway.c",
-    "tune.c",        "pairs.c",       "bench.c",
+    "tune.c",        "pairs.c",       "bench.c",   "gguf.c",    "train.c",
 };
 const unit_tests = [_][]const u8{
     "json",    "caps", "plan", "cost",  "sched",   "exec",    "backend", "tools",
-    "approve", "fuzz", "tune", "pairs", "sandbox", "giveway",
+    "approve", "fuzz", "tune", "pairs", "sandbox", "giveway", "tkernel", "train",
 };
 const flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wshadow", "-Wstrict-prototypes", "-Werror" };
 
@@ -50,6 +50,11 @@ pub fn build(b: *std.Build) void {
     const ref = b.addLibrary(.{ .name = "mediatorosref", .root_module = make.module("src/backend_ref.c", &fast) });
     const ref_checked = b.addLibrary(.{ .name = "mediatorosref_checked", .root_module = make.module("src/backend_ref.c", &.{"-O2"}) });
 
+    // The arithmetic of training, the same: fast in the program, checked in its
+    // own tests. A step on a real model is a few seconds only when optimized.
+    const tk = b.addLibrary(.{ .name = "mediatorostk", .root_module = make.module("src/tkernel.c", &fast) });
+    const tk_checked = b.addLibrary(.{ .name = "mediatorostk_checked", .root_module = make.module("src/tkernel.c", &.{"-O2"}) });
+
     // stand-ins for the llama.cpp library, which is only ever loaded at run time
     var fakes: [4]*std.Build.Step.Compile = undefined;
     for ([_][]const u8{ "OK", "OLDER", "MISSING", "TRAIN" }, &fakes) |kind, *fake| {
@@ -60,7 +65,9 @@ pub fn build(b: *std.Build) void {
         });
     }
 
-    make.libs = &.{ lib, ref };
+    make.libs = &.{};
+    const tiny = b.addExecutable(.{ .name = "make_model", .root_module = make.module("tests/make_model.c", &.{}) });
+    make.libs = &.{ lib, ref, tk };
     const exe = b.addExecutable(.{ .name = "mediatoros", .root_module = make.module("src/main.c", &.{}) });
     b.installArtifact(exe);
 
@@ -73,7 +80,7 @@ pub fn build(b: *std.Build) void {
     const folders = b.addWriteFiles();
     const unit_step = b.step("unit", "Run unit tests only");
     for (unit_tests ++ [_][]const u8{"llama"}) |name| {
-        make.libs = if (std.mem.eql(u8, name, "backend")) &.{ lib, ref_checked } else &.{ lib, ref };
+        make.libs = if (std.mem.eql(u8, name, "backend")) &.{ lib, ref_checked, tk } else if (std.mem.eql(u8, name, "tkernel") or std.mem.eql(u8, name, "train")) &.{ lib, ref, tk_checked } else &.{ lib, ref, tk };
         const t = b.addExecutable(.{ .name = b.fmt("test_{s}", .{name}), .root_module = make.module(b.fmt("tests/test_{s}.c", .{name}), &.{}) });
         const r = b.addRunArtifact(t);
         if (std.mem.eql(u8, name, "llama")) for (fakes) |f| r.addArtifactArg(f);
@@ -98,6 +105,7 @@ pub fn build(b: *std.Build) void {
         r.addPrefixedDirectoryArg("-DSRC=", b.path("."));
         r.addPrefixedArtifactArg("-DPLAIN=", fakes[0]);
         r.addPrefixedArtifactArg("-DTRAIN=", fakes[3]);
+        r.addPrefixedArtifactArg("-DTINY=", tiny);
         r.addArg("-P");
         r.addFileArg(b.path(b.fmt("tests/{s}.cmake", .{name})));
         r.setCwd(folders.add(b.fmt("cli-{s}/x", .{name}), "").dirname());

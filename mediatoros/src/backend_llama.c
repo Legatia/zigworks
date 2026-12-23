@@ -109,6 +109,7 @@ struct an_llama_model {
     const void *vocab;
     void *devices[2]; /* the list handed to the library, NULL-terminated; empty means CPU only */
     int n_vocab, ctx, threads;
+    int words; /* only the vocabulary was loaded: it can turn text into tokens and no more */
 };
 
 typedef struct {
@@ -339,7 +340,9 @@ static const char *last_error(void)
     return g_log.text[0] ? g_log.text : "no reason given";
 }
 
-static an_llama_model *open_locked(const an_llama_opts *o, int to_train, char *err, size_t errlen)
+enum { TO_RUN, TO_TRAIN, FOR_WORDS };
+
+static an_llama_model *open_locked(const an_llama_opts *o, int what_for, char *err, size_t errlen)
 {
     char folder[1024];
     const char *missing = NULL;
@@ -382,15 +385,17 @@ static an_llama_model *open_locked(const an_llama_opts *o, int to_train, char *e
     if (pick_device(m, o->device, err, errlen) != 0) goto fail;
     void *list = m->devices;
     memcpy(&mp.w[0], &list, sizeof(list));
-    if (to_train) {
-        /* Weights are usually rearranged for speed, and then nothing can be
-         * learned through them. The switch is the third of five here. */
+    if (what_for != TO_RUN) {
+        /* Five switches: the first loads the vocabulary alone. The third has
+         * weights rearranged for speed, and then nothing can be learned
+         * through them. */
         unsigned char *sw = (unsigned char *)mp.w + 72;
         if (sw[0] || sw[1] || sw[2] != 1 || sw[3] || sw[4]) {
             lfail(err, errlen, "%s arranges its settings in a way this version does not know", o->library, NULL);
             goto fail;
         }
-        sw[2] = 0;
+        if (what_for == TO_TRAIN) sw[2] = 0;
+        else sw[0] = 1, m->words = 1;
     }
     m->model = m->api.model_load_from_file(o->gguf, mp);
     if (!m->model) {
@@ -415,7 +420,7 @@ static an_llama_model *open_locked(const an_llama_opts *o, int to_train, char *e
         lfail(err, errlen, "%s has no vocabulary", o->gguf, NULL);
         goto fail;
     }
-    if (warm_up(m) != 0) {
+    if (!m->words && warm_up(m) != 0) {
         lfail(err, errlen, "the model %s was loaded but does not run: %s", o->gguf, last_error());
         goto fail;
     }
@@ -431,7 +436,17 @@ fail:
 an_llama_model *an_llama_open(const an_llama_opts *o, char *err, size_t errlen)
 {
     an_static_lock_take(&g_opening);
-    an_llama_model *m = open_locked(o, 0, err, errlen);
+    an_llama_model *m = open_locked(o, TO_RUN, err, errlen);
+    an_static_lock_drop(&g_opening);
+    return m;
+}
+
+an_llama_model *an_llama_open_words(const an_llama_opts *o, char *err, size_t errlen)
+{
+    an_llama_opts mine;
+    if (o) mine = *o, mine.adapter = NULL, mine.device = "cpu";
+    an_static_lock_take(&g_opening);
+    an_llama_model *m = open_locked(o ? &mine : NULL, FOR_WORDS, err, errlen);
     an_static_lock_drop(&g_opening);
     return m;
 }
@@ -518,7 +533,7 @@ static int llama_is_end(const void *model, int32_t token)
 static void *llama_session_new(void *model)
 {
     an_llama_model *m = (an_llama_model *)model;
-    llama_session *s = (llama_session *)calloc(1, sizeof(*s));
+    llama_session *s = m->words ? NULL : (llama_session *)calloc(1, sizeof(*s));
     if (!s) return NULL;
     params_block cp = m->api.context_default_params();
     set_u32(&cp, 0, (uint32_t)m->ctx);
@@ -974,7 +989,7 @@ an_llama_tuner *an_llama_tune_open(const an_llama_opts *o, const an_llama_tune_o
     mine.device = NULL;
     t->piece = mine.ctx = o->ctx ? o->ctx : 256;
     an_static_lock_take(&g_opening);
-    t->m = open_locked(&mine, 1, err, errlen);
+    t->m = open_locked(&mine, TO_TRAIN, err, errlen);
     int ok = t->m != NULL;
     if (ok && t->m->ctx != t->piece) {
         lfail(err, errlen, "the model cannot take pieces that long", NULL, NULL);

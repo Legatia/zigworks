@@ -36,7 +36,10 @@ add_library(mediatoroscore STATIC
   src/rpc.c
   src/giveway.c
   src/tune.c
-  src/pairs.c)
+  src/pairs.c
+  src/gguf.c
+  src/tkernel.c
+  src/train.c)
 target_include_directories(mediatoroscore PUBLIC include)
 
 if(MSVC)
@@ -67,7 +70,7 @@ add_executable(mediatoros src/main.c)
 target_link_libraries(mediatoros PRIVATE mediatoroscore)
 
 enable_testing()
-foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune pairs giveway)
+foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune pairs giveway tkernel train)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE mediatoroscore)
   add_test(NAME ${t} COMMAND test_${t})
@@ -79,6 +82,7 @@ endforeach()
 target_compile_definitions(fake_llama_older PRIVATE FAKE_OLDER)
 target_compile_definitions(fake_llama_missing PRIVATE FAKE_MISSING)
 target_compile_definitions(fake_llama_train PRIVATE FAKE_TRAIN)
+add_executable(make_model tests/make_model.c) # a tiny model for the checks of the command
 add_executable(test_llama tests/test_llama.c)
 target_link_libraries(test_llama PRIVATE mediatoroscore)
 add_test(NAME run COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake)
@@ -86,7 +90,7 @@ add_test(NAME llama COMMAND test_llama $<TARGET_FILE:fake_llama> $<TARGET_FILE:f
          $<TARGET_FILE:fake_llama_missing> $<TARGET_FILE:fake_llama_train>)
 add_test(NAME finetune
   COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DPLAIN=$<TARGET_FILE:fake_llama> -DTRAIN=$<TARGET_FILE:fake_llama_train>
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/finetune.cmake)
+          -DTINY=$<TARGET_FILE:make_model> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/finetune.cmake)
 
 add_test(NAME args
   COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/args.cmake)
