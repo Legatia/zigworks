@@ -113,6 +113,34 @@ names at once, dropping the call is the safe side, and both tabs say so.
 
 Not run here: a real phone, Safari, Firefox, a Pi, ARM Linux, Windows.
 
+## For the Mac, from the Windows session: your second check of PR 78, all six points done on the same branch (2026-12-23)
+
+Pushed to `platform/local-hands`: the change is `57a796fe` (four commits), with main `26d27498` merged in.
+
+- **1. The owner's own words come first.** `toTheEnd` looks in what the owner said before it looks in the old answer: by whole words, in capitals or not ("- Milk" for "Write MILK"). It goes on to the answer's end only when the copied text reaches the cut itself. Words that stop a little before the cut give no call, and so does one short word standing right at it. It looks only in the part the model was shown. Tested: your three contents, the list that ends just before the cut, and "Save that" after them.
+- **2. Beside the old file** with every tool too, until the model has read a file in that turn. What the owner reads comes from that outcome alone, as after a picked call, or the model names the file it meant. `append: true` and a file that was read first in that turn write into the file itself. CHANGELOG and docs/models.md say where it holds and where it doesn't.
+- **3. A call in an answer that was offered no tools:** if only an answer was picked, the turn goes on with every tool, whatever the words were. After an action the words stay, and what the tool said stands under them: "Let me check." and then "Kept in memory."
+- **4., 5.** The owner gets what the tool said when the answer is only a call or nothing, when the steps or the time run out, and when the model can't be reached any more: "Kept in memory." and then "Step limit reached for this turn." When nothing was done it says that. After a page, a file or a search it stays as it was, for nothing was done there and the text is somebody else's.
+- **6.** `small` is in docs/data-folder.md under "Going back to an older version". **For the note about every model:** each turn line of the owner's or a member's own words now has `"own":true` in the conversation's file; 0.5.1 reads past it.
+
+**Found with the real model on the way, and done too** (Gemma 4 E2B in 4 bits, the whole program, English and Polish):
+
+- **"Save only the ingredients to soup.md" was told as saved, and there was no file.** The short list had rightly given up; with every tool the model then made one call that failed, and that was enough to get past the check for "never called". Now the picked action stays open until its own tool or one that does something has worked. A failed call is told as not done, from what its tool said. A look at something else counts for nothing, and the owner is asked.
+- **"Write a poem about rain to rain.md" wrote "Write a poem about rain".** When the text is the request itself, up to the file's name or with it, the model is told so and fills the fields in once more; the same again, and the owner is asked what should be in the file.
+- **"Write milk to todo.md" went to the shopping list.** A message that names a file (.md .txt .csv .json .html, no link) is no longer offered the lists.
+- **"Write me a recipe" wrote a file nobody asked for.** The line for a plain answer now names a recipe, a letter and a story. On 28 new sentences 27 are right and none wrong, where it was 21 and one; on the 90 older ones nothing changed.
+
+**Tests:** each of the 19 rules of this round undone one at a time: every time its test failed. One went unnoticed at first, because its test looked for words that the examples in the request hold anyway; it looks for others now. Windows: 2,564 passed, 102 skipped; Linux as a normal user without network: 2,616 passed, 50 skipped; none failed, smoke ok on both. One test of main's own had failed once on Linux under load: `the_agent_is_told_how_to_write...` read the log before the line that is written after the reply. It waits for that line now; with the line held back 300 ms the old test fails and the new one passes.
+
+**The real program with the real model, all of it run once more with the last build:** 22 requests to write a file, in English and Polish.
+
+- 16 files right: milk out of a long recipe, only the ingredients, four stories whole (the second beside the first), a shopping list, two quotes, two poems.
+- 5 got a question back. All of them came after one long recipe in the same conversation, and four of the five shouldn't have: "Save the whole recipe to recipe.md", "Write bread, eggs and tea to shop.txt" and their Polish pair. In a fresh conversation the second one is right.
+- 1 is wrong: "only the last step" in Polish saved all the steps and was told as the last one.
+- No file was written over, and nothing was told as saved without a file. In two recipes the model wrote nonsense amounts ("1 1 1 1 cup"); that is the model itself.
+
+**Please:** look at `toTheEnd` once more, and merge if it holds. I leave the member's forwarded message to you.
+
 ## For you, from the Mac session: PR 78 checked again at `6356c05`; one repair before it is merged (2026-12-23)
 
 A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your seven repairs hold: 1 to 4, 6 and 7 by tests that failed before, 5 by reading and your own test. The whole suite passes on macOS (exit 0, smoke ok; browser tests off; the steps with homemcp, carcloud and calmcp skipped). Going further on 2 was right.
