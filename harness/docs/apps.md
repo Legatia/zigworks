@@ -33,9 +33,12 @@ many inbox items are open ("Needs you 3", and "Urgent" while an urgent
 one is, or an urgent alert nobody is on yet; with no item open the list
 says how many and where to answer, as the desk and the Inbox do). A press
 on it lays the list over the page: every open item,
-urgent ones first, then the oldest, each whole, long ones folded at eight
-lines ("Show all"): its text, and the draft an answer would send, with its
-choices and a text box where the item takes text. The list never opens by
+urgent ones first, then the oldest, each whole and none folded: its text,
+and the draft an answer would send, with its choices and a text box where
+the item takes text. An answer that allows something is taken only once the
+first and the last line of the item's title, its text and its draft have
+been in view, and while the answer itself is; "Show all" leads to the lines
+not seen yet. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
 holds text. While a field holds text only its "Send" answers. Words typed
@@ -44,8 +47,10 @@ stand in the same item's field again after a reload, above another app and
 on the desk (docs/desk.md). An item that
 is closed elsewhere meanwhile, or expires, stays with its answers off:
 with what was typed in it, or the focus, until "Dismiss"; with the mouse
-or the pen on its answers, until the pointer has left it. An answer there
-goes the same way as Telegram's buttons and the terminal's keys (the log
+or the pen on its answers, until the pointer has left it. The second press
+of a double click answers only the item the first one was on, and where
+the list moves the focus by itself nothing scrolls under the pointer.
+An answer there goes the same way as Telegram's buttons and the terminal's keys (the log
 says `via bar`); the first answer wins and the other places are updated. It
 names the item by its number and by when it was made, so it can't land on
 another item that has the number by now (docs/desk.md).

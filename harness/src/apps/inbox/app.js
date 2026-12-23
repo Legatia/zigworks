@@ -129,11 +129,20 @@
     return v && v.bytes != null ? "Private, " + v.bytes + " bytes" : "";
   }
 
-  // an item's text without a first line that only says its title again
-  function rest(body, title) {
-    if (typeof title !== "string" || !title) return body;
-    if (body === title) return "";
-    return body.indexOf(title + "\n") === 0 ? body.slice(title.length + 1).replace(/^\n+/, "") : body;
+  // an item's title and the text under it, no word twice, as on the desk: a
+  // body starts with its title's own line. Harness cuts a title at 200 bytes:
+  // where the line goes on, the title ends at its last whole word (at
+  // harness's cut when there is no blank in its last 60 letters) with "…",
+  // and the text goes on from there
+  function titled(title, body) {
+    if (typeof title !== "string" || !title || body.indexOf(title) !== 0) return [title, body];
+    var on = body.slice(title.length);
+    if (!on || on[0] === "\n") return [title, on.replace(/^\n+/, "")];
+    // (a shorter title is whole: the body only begins with the same words)
+    if (new TextEncoder().encode(title).length < 197) return [title, body];
+    var word = (title + on[0]).search(/\s+\S*$/);
+    var at = word < title.length - 60 ? title.length : word;
+    return [title.slice(0, at) + "…", "…" + body.slice(at)];
   }
 
   // what failed and why, as one sentence with its stop; a reason that has a
@@ -205,7 +214,8 @@
     var li = el("li", [it.id === wanted ? "wanted" : "", urgent ? "urgent" : ""].filter(Boolean).join(" ") || null);
     var drawn = { said: said, li: li, folds: [] };
     li.setAttribute("data-item", String(it.id));
-    li.append(mark(el("div", "title"), words(it.title) || cap(it.kind)));
+    var both = titled(it.title, typeof it.body === "string" ? it.body : "");
+    li.append(mark(el("div", "title"), words(both[0]) || cap(it.kind)));
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
     var facts = [cap(it.kind), "started by " + starter(it.by), it.conversation && it.conversation !== "main" ? "in " + (titles[it.conversation] || it.conversation) : "", when(it.created)];
     if (it.count > 1) facts.push("asked " + it.count + " times");
@@ -214,8 +224,7 @@
     m.title = "Item " + it.id;
     // (what waits says first what it asks, as everywhere: its facts are under its texts)
     if (!waiting) li.append(m);
-    var body = typeof it.body === "string" ? rest(it.body, it.title) : "";
-    if (body) text(drawn, it.id + " body", "body", body, it.id === wanted);
+    if (both[1]) text(drawn, it.id + " body", "body", both[1], it.id === wanted);
     if (typeof it.draft === "string" && it.draft) text(drawn, it.id + " draft", "draft", it.draft, it.id === wanted);
     if (waiting) {
       m.className = "meta end";
@@ -462,6 +471,23 @@
     document.body.classList.toggle("lost", !!line);
   }
 
+  // The Inbox as harness told it last, drawn when that is new, or the day is
+  // (at midnight "20:34" becomes "20 Dec 20:34", with harness gone too).
+  var last = null;
+  function show() {
+    var items = Array.isArray(last.items) ? last.items : [];
+    var now = JSON.stringify([items, last.alerts, last.utc_offset, last.conversations, dayOf(Date.now())]);
+    if (now === shown) return;
+    var first = shown === null;
+    shown = now;
+    offset = typeof last.utc_offset === "number" ? last.utc_offset : null;
+    titles = {};
+    (last.conversations || []).forEach(function (c) {
+      titles[c.name] = c.title;
+    });
+    draw(items, first, last.alerts || 0);
+  }
+
   function load() {
     fetch("api/inbox?state=all")
       .then(
@@ -488,22 +514,13 @@
         },
       )
       .then(function (data) {
-        var items = Array.isArray(data.items) ? data.items : [];
         misses = 0;
         say("");
-        // (the day is part of it: at midnight "20:34" becomes "20 Dec 20:34")
-        var now = JSON.stringify([items, data.alerts, data.utc_offset, data.conversations, dayOf(Date.now())]);
-        if (now === shown) return;
-        var first = shown === null;
-        shown = now;
-        offset = typeof data.utc_offset === "number" ? data.utc_offset : null;
-        titles = {};
-        (data.conversations || []).forEach(function (c) {
-          titles[c.name] = c.title;
-        });
-        draw(items, first, data.alerts || 0);
+        last = data;
+        show();
       })
       .catch(function (e) {
+        if (shown !== null) show();
         // harness is gone, or could not answer: the header of harness's page,
         // above, says so and tries again; what was read stays, and this page
         // says nothing twice. But while nothing has been read yet it is said

@@ -84,8 +84,9 @@ html, body { margin: 0; background: var(--panel); color: var(--text); overflow: 
    even before the window has grown to its new height */
 html { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
 /* a column no taller than the app makes the window (640 px): past that
-   what is over the item's answers scrolls, so nothing is ever out of reach */
-body { flex: none; display: flex; flex-direction: column; max-height: 640px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1px solid var(--line); border-left: 2px solid var(--ring); }
+   what is over the item's answers scrolls, so nothing is ever out of reach
+   (in a window that stays lower, in the room there is: fitHeight) */
+body { flex: none; display: flex; flex-direction: column; justify-content: flex-end; max-height: 640px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1px solid var(--line); border-left: 2px solid var(--ring); }
 button { font: inherit; color: inherit; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
 button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 /* the keyboard's ring: 2 px inside the element's own box, as on the desk,
@@ -146,7 +147,7 @@ body[data-state="lost"] .state { color: var(--bad); }
 
 /* what needs you: the first open item, whole, and its choices; the rest on
    the desk. The window's own edge says the state: the box has a plain one. */
-.need { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; margin: 0 10px 10px; padding: 10px 12px 0; background: var(--panel-2); border: 1px solid var(--line); }
+.need { flex: 0 1 auto; min-height: 0; overflow-y: auto; scroll-padding-bottom: min(28px, 100% / 3); display: flex; flex-direction: column; margin: 0 10px 10px; padding: 10px 12px 0; background: var(--panel-2); border: 1px solid var(--line); }
 .need > * { flex: none; }
 .need.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); }
 /* what is over the answers: past 640 px it scrolls, and they stay in sight.
@@ -163,7 +164,7 @@ body[data-state="lost"] .state { color: var(--bad); }
    pointer or the keyboard; its foot fades while more is below */
 .need .body, .need .draft { max-height: 11.2em; overflow-y: auto; margin-top: 4px; font-size: 13px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .need .draft { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line-hi); }
-.need .body.more, .need .draft.more, .need .scroll.more, .need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.need .body.more, .need .draft.more, .need .scroll.more, .need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - min(28px, 100% / 3)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - min(28px, 100% / 3)), transparent); }
 /* (under the keyboard's ring it is drawn whole: a faded foot would take the ring's with it) */
 .need .body:focus-visible, .need .draft:focus-visible, .need .scroll:focus-visible, .need:focus-visible { -webkit-mask-image: none; mask-image: none; }
 .need .meta { margin-top: 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -195,8 +196,11 @@ body[data-state="lost"] .state { color: var(--bad); }
 .need .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .need .choices button.pressed { opacity: 1; --focus-edge: var(--text); --focus-w: 2px; }
 .need .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
-/* just drawn: its buttons take no press for half a second, and show it */
+/* just drawn: its buttons take no press for half a second, and show it
+   (one that is off, as those that allow are until their text was in view,
+   is not dimmed twice) */
 .need.settling .choices { opacity: 0.55; }
+.need.settling .choices button[aria-disabled="true"] { opacity: 1; }
 /* an item that is closed keeps its words: where its choices were, how it
    ended (as tall as they were); where the line under them was, the
    way to put it away. Nothing else in the window moves. */
@@ -213,7 +217,9 @@ body[data-state="lost"] .state { color: var(--bad); }
 .need .link span { text-decoration: underline; text-underline-offset: 3px; }
 .need .link:focus-visible { outline: none; }
 .need .link:focus-visible span { outline: 2px solid var(--cyan); outline-offset: 2px; }
-.need .link.all { margin: -9px 0 -13px; }
+/* (between what scrolls and the answers: its target ends where theirs
+   begins, and lies over the faded foot above it. float.js counts its 27 px.) */
+.need .link.all { position: relative; margin: -9px 0 -8px; }
 /* ("Dismiss" and the way to the desk, on the line under it: each one's 44 px
    end halfway between the two, one's above its word, the other's below, over
    the box's edge) */

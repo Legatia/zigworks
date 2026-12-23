@@ -22808,7 +22808,9 @@ pub const Core = struct {
         var out: std.ArrayList(u8) = .empty;
         const seq = c.desk_feed.last();
         try out.print(a, "{{\"seq\":{d},\"version\":\"{s}\"", .{ seq, @import("build_options").version });
-        // items: urgent first, then newest
+        // items: urgent first, then oldest first (as /inbox, the bar and
+        // the Inbox app say it): a new one doesn't push away the one that
+        // is being read
         var urgent_n: usize = 0;
         var open_n: usize = 0;
         var items: std.ArrayList(u8) = .empty;
@@ -22820,8 +22822,8 @@ pub const Core = struct {
             std.mem.sort(*inbox_mod.Item, open_items.items, {}, struct {
                 fn lt(_: void, x: *inbox_mod.Item, y: *inbox_mod.Item) bool {
                     if (x.urgent != y.urgent) return x.urgent;
-                    if (x.created != y.created) return x.created > y.created;
-                    return x.id > y.id;
+                    if (x.created != y.created) return x.created < y.created;
+                    return x.id < y.id;
                 }
             }.lt);
             for (open_items.items, 0..) |it, i| {
@@ -51951,6 +51953,17 @@ test "the_state_follows_harness_facts" {
     try expectHas(st, "\"state\":\"urgent\"");
     try expectHas(st, "\"items\":[{\"v\":1,\"id\":2,");
     try expectHas(st, "\"quiet\":{\"now\":true,\"hours\":\"22:00-07:00\"}");
+    // later ones: behind it, the oldest first, also of the same second
+    f.core.fixed_now = day0 + 2 * 3600 + 60;
+    for ([_][]const u8{ "Order bread?", "Order eggs?" }) |title| {
+        _ = try f.core.addItem(.{ .kind = "question", .by = "owner", .conversation = "main", .waiter = "harness", .title = title, .body = title, .choices = &.{.{ .key = "yes", .label = "Yes" }} });
+    }
+    const four = deskCall(&f, .GET, "state", "", "").body;
+    var from: usize = std.mem.indexOf(u8, four, "\"items\":[").?;
+    for ([_][]const u8{ "Close the water main?", "Order milk?", "Order bread?", "Order eggs?" }) |title| {
+        from = std.mem.indexOfPos(u8, four, from, title) orelse return error.TestUnexpectedResult;
+        from = std.mem.indexOfPos(u8, four, from, "\"choices\":") orelse return error.TestUnexpectedResult;
+    }
     Core.deskEnd(f.core, id, .replied);
 }
 
