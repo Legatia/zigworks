@@ -68,13 +68,14 @@ load() {
         echo "$a $b" | awk '{ n = NF / 2; for (i = 2; i <= n; i++) { t += $(i + n) - $i }; d = $(5 + n) - $5; print t > 0 ? 100 * (1 - d / t) : 0 }'
     else top -l 2 -n 0 | awk '/CPU usage/ { v = 100 - $7 } END { print v + 0 }'; fi
 }
-# Waits for the other programs on this machine, a minute at most.
+# Waits for the other programs on this machine, five minutes at most: a part
+# that begins beside somebody's build is not worth measuring.
 quiet() {
     looks=0
     while :; do
         l=$(load)
         looks=$((looks + 1))
-        if [ $looks -gt 25 ] || awk "BEGIN { exit !($l < 15) }"; then break; fi
+        if [ $looks -gt 125 ] || awk "BEGIN { exit !($l < 15) }"; then break; fi
     done
     echo "$l" >> "$tmp/load"
 }
@@ -252,7 +253,7 @@ mkdir -p "$OUT"
     echo "  \"date_utc\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
     echo "  \"quick\": $([ $QUICK = 1 ] && echo true || echo false),"
     echo "  \"machine\": {\"os\": \"$(from_probe os)\", \"arch\": \"$(from_probe arch)\", \"cpu\": \"$cpu\", \"cores\": $cores, \"memory_bytes\": $(from_probe bytes)},"
-    echo "  \"load\": {\"percent_before_each_part\": [$(paste -sd, "$tmp/load")], \"note\": \"the processor's use by everything else, just before each part; it waited up to a minute for less than 15\"},"
+    echo "  \"load\": {\"percent_before_each_part\": [$(paste -sd, "$tmp/load")], \"note\": \"the processor's use by everything else, just before each part; it waited up to five minutes for less than 15\"},"
     echo "  \"build\": {\"git_commit\": \"$commit\", \"git_dirty\": $dirty, \"how\": \"$how\"},"
     echo "  \"model\": {\"file\": \"$(basename "$GGUF")\", \"llama_cpp_build\": \"${build:-unknown}\", \"threads\": $THREADS, \"device\": \"cpu\"},"
     echo '  "results": ['
