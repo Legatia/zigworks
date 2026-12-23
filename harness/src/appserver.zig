@@ -3348,11 +3348,13 @@ test "the_floating_window_judges_a_press_by_where_it_began_as_the_desk_does" {
         "for (const on of [\"pointerup\", \"pointercancel\", \"keyup\"]) addEventListener(on, pressOver, true);",
         "addEventListener(\"blur\", () => { for (const k of [\"Enter\", \" \"]) pressing.delete(k); });",
         "addEventListener(\"contextmenu\", () => pressing.delete(\"pointer\"), true);",
-        "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;",
     }) |line| {
         try expectHas(js, line);
         try expectHas(deskFile("desk.js").?, line);
     }
+    // the desk's `tooSoon` counts a click's own press too (pinned with the
+    // desk); here `early` does
+    try expectHas(js, "const tooSoon = (at) => Math.min(Date.now(), ...pressing.values()) - at < 500;");
     // the float also knows a click by its own press: a left button that goes
     // down while another is held is no new press of the pointer, and the
     // menu key forgets one that is down
