@@ -635,7 +635,8 @@ pub const Server = struct {
     /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it.
     fn deskApp(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
         const req = rq.req;
-        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
+        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
+        if (found.changed) return s.changedPage(a, rq, found.name, "<a href=\"/desk\">Desk</a>");
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{found.heading}));
@@ -683,11 +684,12 @@ pub const Server = struct {
         if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
         if (std.mem.startsWith(u8, sub, "review/")) {
             const html = (try s.reviewHtml(a, sub["review/".len..])) orelse
-                return s.notePage(a, rq, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
+                return s.notePage(a, rq, .not_found, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
             return s.shellPage(req, html, own_origin);
         }
         const found = try s.findApp(a, sub);
-        const app_ = found orelse return s.notePage(a, rq, "No such app", apps_link, "No app by that name; the page of apps lists them.");
+        const app_ = found orelse return s.notePage(a, rq, .not_found, "No such app", apps_link, "No app by that name; the page of apps lists them.");
+        if (app_.changed) return s.changedPage(a, rq, app_.name, apps_link);
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
@@ -712,12 +714,13 @@ pub const Server = struct {
     }
 
     /// A page that says one sentence of harness's (a link from an earlier
-    /// start, an app or a save that is not there), with the way back; 404.
+    /// start, an app or a save that is not there, an app that isn't as
+    /// approved), with the way back.
     /// It is whole in itself: its rules are in it, it loads nothing and
     /// runs nothing, and its own policy says so. `title` and `text` are
-    /// harness's own words and `back` its own link: nothing of the request
-    /// is written into the page.
-    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, title: []const u8, back: []const u8, text: []const u8) !bool {
+    /// harness's own words (or the name of an app it knows) and `back` its
+    /// own link: nothing of the request is written into the page.
+    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, status: std.http.Status, title: []const u8, back: []const u8, text: []const u8) !bool {
         const page = try std.mem.concat(a, u8, &.{
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
             title,
@@ -731,7 +734,14 @@ pub const Server = struct {
             text,
             "</p></main></body></html>",
         });
-        return s.respond(rq.req, .not_found, page, "text/html; charset=utf-8", rq.own_origin, .note, null);
+        return s.respond(rq.req, status, page, "text/html; charset=utf-8", rq.own_origin, .note, null);
+    }
+
+    /// The page of an app whose files aren't as approved. It is said here
+    /// because the app's frame can't say it: no refusal may be framed.
+    fn changedPage(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8, back: []const u8) !bool {
+        s.changedOutside(name);
+        return s.notePage(a, rq, .forbidden, name, back, changed_outside);
     }
 
     /// A link this start never gave: one from an earlier start, or none
@@ -741,7 +751,7 @@ pub const Server = struct {
     /// session asks.
     fn oldLink(s: *Server, a: std.mem.Allocator, rq: Rq, api: bool) !bool {
         if (api) return s.respond(rq.req, .not_found, old_link, "text/plain; charset=utf-8", "", .plain, null);
-        return s.notePage(a, rq, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
+        return s.notePage(a, rq, .not_found, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
     }
 
     /// Whether the request comes with the desk's session.
@@ -764,20 +774,23 @@ pub const Server = struct {
 
     /// `title` as text (a page's title, a frame's name); `heading` the same
     /// as HTML, a character that hides or reorders text marked in it.
-    const Found = struct { name: []const u8, title: []const u8, heading: []const u8 = "", version: []const u8, builtin: ?Builtin = null, draft: bool = false };
+    const Found = struct { name: []const u8, title: []const u8, heading: []const u8 = "", version: []const u8, builtin: ?Builtin = null, draft: bool = false, changed: bool = false };
 
-    /// An app by name: a built-in, or one approved and unchanged since.
+    /// An app by name: a built-in, or one that was approved, asked about as
+    /// its frame's own requests ask (apps.standing), which ask again. One
+    /// that isn't as approved is `changed`, and has its name for a title:
+    /// the title is part of what changed.
     fn findApp(s: *Server, a: std.mem.Allocator, name: []const u8) !?Found {
         for (builtins) |b| if (std.mem.eql(u8, b.name, name)) return .{ .name = b.name, .title = b.title, .heading = b.title, .version = s.version, .builtin = b };
         if (!apps.validName(name)) return null;
-        const ap = (try apps.readApproved(s.io, a, s.state_dir, name)) orelse return null;
-        const dir = try std.fs.path.join(a, &.{ s.apps_dir, name });
-        const m = blk: {
-            const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
-            break :blk apps.parse(a, ini) catch return null;
+        const as = switch (try apps.standing(s.io, a, s.apps_dir, s.state_dir, name)) {
+            .none => return null,
+            .changed => |ap| return .{ .name = name, .title = name, .heading = name, .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}), .changed = true },
+            .approved => |x| x,
         };
+        const m = as.folder.manifest;
         const title = if (m.title.len > 0) m.title else name;
-        return .{ .name = name, .title = try askshow.visible(a, title), .heading = try spelled(a, title), .version = try std.fmt.allocPrint(a, "{d}", .{ap.version}) };
+        return .{ .name = name, .title = try askshow.visible(a, title), .heading = try spelled(a, title), .version = try std.fmt.allocPrint(a, "{d}", .{as.approved.version}) };
     }
 
     /// The approved apps, by name.
@@ -811,7 +824,8 @@ pub const Server = struct {
         return out.items;
     }
 
-    /// The page of apps: each a row that opens it. `from_desk`: asked for
+    /// The page of apps: each a row that opens it, or that says why it
+    /// can't be opened (its files changed). `from_desk`: asked for
     /// with the desk's session, so its header has the way back to the desk.
     fn homeHtml(s: *Server, a: std.mem.Allocator, from_desk: bool) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
@@ -821,6 +835,10 @@ pub const Server = struct {
         for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in</small></a></li>", .{ b.name, b.title });
         for (try s.approvedNames(a)) |name| {
             const f = (try s.findApp(a, name)) orelse continue;
+            if (f.changed) {
+                try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, changed_outside });
+                continue;
+            }
             try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, f.heading, f.version });
         }
         try out.appendSlice(a, "</ul></main>");
@@ -1657,6 +1675,83 @@ test "app_changed_outside_none_of_its_files_and_none_of_its_calls_answered" {
     // a built-in app and its API are as before
     try t.expectEqual(200, (try get(a, f.s.port, try f.appPath("log", "0.3.0", ""), try f.frame())).status);
     try t.expectEqual(200, (try get(a, f.s.port, try f.appPath("log", "0.3.0", "api/info"), f.host)).status);
+}
+
+/// A page of harness's own that says `text` itself, under `heading`, and
+/// holds no frame: an app's frame may show no refusal (its policy).
+fn expectSaid(got: Got, status: u16, heading: []const u8, text: []const u8) !void {
+    try t.expectEqual(status, got.status);
+    try expectHas(got.body, heading);
+    try expectHas(got.body, text);
+    try expectHas(got.head, note_csp);
+    try t.expect(std.mem.indexOf(u8, got.body, "<iframe") == null);
+}
+
+test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const d = f.tmp.dir;
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
+    const shell_page = try f.shellPath("notes");
+    const apps_link = try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a>", .{&f.s.shell_token});
+    const why = "<main><p>This app's files changed outside harness; /app approve NAME serves it again.</p></main>";
+    // as approved: in its frame, by the name of its manifest
+    try expectHas((try get(a, f.s.port, shell_page, f.host)).body, "/?in=page&amp;view=\" title=\"My &lt;Notes&gt;\"></iframe>");
+    try expectHas((try get(a, f.s.port, try f.shellPath(""), f.host)).body, "<li><a href=\"notes\"><span>My &lt;Notes&gt;</span><small>v1</small></a></li>");
+
+    // changed after its approval, its manifest too, or gone but for the
+    // approval: said by its own name (its title is part of what changed),
+    // and on the page of apps no link
+    const ini = try d.readFileAlloc(t.io, "apps/notes/app.ini", a, .unlimited);
+    const js = try d.readFileAlloc(t.io, "apps/notes/js/app.js", a, .unlimited);
+    for ([_][2][]const u8{
+        .{ "apps/notes/js/app.js", "console.log('changed by a command')" },
+        .{ "apps/notes/app.ini", "[app]\nname = notes\ntitle = Bank\nreads = memory\n" },
+        .{ "apps/notes/app.ini", "" },
+        .{ "", "" },
+    }) |change| {
+        if (change[0].len > 0) try d.writeFile(t.io, .{ .sub_path = change[0], .data = change[1] }) else try d.rename("apps/notes", d, "away", t.io);
+        const said = try get(a, f.s.port, shell_page, f.host);
+        try expectSaid(said, 403, try std.fmt.allocPrint(a, "{s}<h1>notes</h1>", .{apps_link}), why);
+        try expectHas(said.body, "<title>notes · Gweyn Harness</title>");
+        try expectSaid(try get(a, f.s.port, "/desk/apps/notes", with), 403, "<a href=\"/desk\">Desk</a><h1>notes</h1>", why);
+        const home = try get(a, f.s.port, try f.shellPath(""), f.host);
+        try t.expectEqual(200, home.status);
+        try expectHas(home.body, "<li class=\"changed\"><span>notes</span><small>changed</small><p>This app's files changed outside harness; /app approve NAME serves it again.</p></li>");
+        try t.expect(std.mem.indexOf(u8, home.body, "href=\"notes\"") == null);
+        try t.expect(std.mem.indexOf(u8, home.body, "Bank") == null);
+        // the frame's own request is asked again, and refused as before
+        const framed = try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
+        try t.expectEqual(403, framed.status);
+        try t.expectEqualStrings(changed_outside, framed.body);
+        try expectHas(framed.head, "content-security-policy: default-src 'none'; frame-ancestors 'none'");
+        if (change[0].len == 0) try d.rename("away", d, "apps/notes", t.io);
+        try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = ini });
+        try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = js });
+        try t.expectEqual(200, (try get(a, f.s.port, shell_page, f.host)).status);
+        try t.expectEqual(200, (try get(a, f.s.port, "/desk/apps/notes", with)).status);
+    }
+
+    // never approved: a folder by hand is no app of harness's
+    try d.createDirPath(t.io, "apps/hand/js");
+    try d.writeFile(t.io, .{ .sub_path = "apps/hand/app.ini", .data = "[app]\nname = hand\n" });
+    try d.writeFile(t.io, .{ .sub_path = "apps/hand/index.html", .data = "<!doctype html>by hand" });
+    try expectSaid(try get(a, f.s.port, try f.shellPath("hand"), f.host), 404, "<h1>No such app</h1>", "<main><p>No app by that name; the page of apps lists them.</p></main>");
+    try expectSaid(try get(a, f.s.port, "/desk/apps/hand", with), 404, "<h1>No such app</h1>", "No app by that name.");
+    try t.expect(std.mem.indexOf(u8, (try get(a, f.s.port, try f.shellPath(""), f.host)).body, "hand") == null);
+
+    // an address of an earlier start
+    try expectSaid(try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/notes", f.host), 404, "<h1>Old link</h1>", old_link);
+
+    // taken away
+    _ = try apps.remove(t.io, a, f.apps_dir, f.state_dir, "notes");
+    try expectSaid(try get(a, f.s.port, shell_page, f.host), 404, "<h1>No such app</h1>", "No app by that name");
+    try expectSaid(try get(a, f.s.port, "/desk/apps/notes", with), 404, "<h1>No such app</h1>", "No app by that name");
 }
 
 test "app_changed_outside_is_logged_once_a_minute_for_each_app" {

@@ -33,6 +33,8 @@ under `harness-vVERSION`.
 - An app whose files were changed outside harness is no longer served in
   any part, and harness refuses its calls, until `/app approve` approves
   it. Until now this held for its pages only.
+- Such an app's page says so and what serves it again, where an empty area
+  stood, and the page of apps marks the app "changed".
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
