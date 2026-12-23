@@ -96,7 +96,10 @@ not at `/reload`.
   dropped and logged (`not iMessage`): an SMS sender is easy to fake, an
   iMessage handle is Apple's.
 - **Only one-to-one chats.** A group chat is never a way in; its messages
-  are dropped and logged (`a group chat`).
+  are dropped and logged (`a group chat`). A message that Messages has
+  written but not yet put in a chat is waited for, for up to 10 seconds,
+  and what you wrote after it waits with it; then it is dropped and logged
+  (`in no chat`).
 - **Only typed messages.** Tapbacks, edits, unsends and stickers are
   skipped. An edited message is not an edit of the turn.
 - **Attachments are not read.** A message with a picture or a file is

@@ -38,6 +38,11 @@ pub const max_text = 4000;
 /// `max_ahead_s` of this clock.
 pub const max_age_s: i64 = 3600;
 pub const max_ahead_s: i64 = 300;
+/// How long a message that is in no chat yet is waited for: Messages may
+/// write its place in a chat after the message itself. How soon it is
+/// looked at again meanwhile.
+pub const place_wait_ms: i64 = 10_000;
+pub const place_look_ms: u32 = 500;
 /// How long a read of the database and a send may take.
 pub const read_ms: u32 = 20_000;
 pub const send_ms: u32 = 30_000;
@@ -107,6 +112,8 @@ pub const Row = struct {
     plain: bool,
     /// In one chat, a one-to-one one.
     one_to_one: bool,
+    /// In no chat (yet).
+    unplaced: bool = false,
     attached: bool,
     /// The account of this Mac's it came to.
     dest: []const u8,
@@ -182,6 +189,7 @@ pub fn parseRows(a: std.mem.Allocator, out: []const u8) !?[]Row {
             .at = appleSeconds(jv.int(jv.get(r, "date")) orelse 0),
             .plain = (jv.int(jv.get(r, "item_type")) orelse 0) == 0 and (jv.int(jv.get(r, "assoc")) orelse 0) == 0,
             .one_to_one = chats == 1 and groups == 0,
+            .unplaced = chats == 0,
             .attached = (jv.int(jv.get(r, "attached")) orelse 0) != 0,
             .dest = jv.str(jv.get(r, "dest")) orelse "",
             .account = jv.str(jv.get(r, "account")) orelse "",
@@ -200,6 +208,8 @@ pub const Drop = enum {
     not_imessage,
     /// A group chat is never a way in.
     group,
+    /// In no chat, so nobody can say whether it is a group's.
+    no_chat,
     /// A tapback, an edit, an unsend, a sticker.
     not_plain,
 };
@@ -220,6 +230,7 @@ pub fn judge(r: Row, handle: ?[]const u8, own: []const []const u8) ?Drop {
     if (config.parseHandle(accountHandle(r.account), &b2)) |d| if (std.mem.eql(u8, d, h)) return .own_account;
     for (own) |o| if (std.mem.eql(u8, o, h)) return .own_account;
     if (!std.mem.eql(u8, r.service, "iMessage")) return .not_imessage;
+    if (r.unplaced) return .no_chat;
     if (!r.one_to_one) return .group;
     if (!r.plain) return .not_plain;
     return null;
@@ -470,6 +481,11 @@ pub const Bridge = struct {
     refused: std.atomic.Value(bool) = .init(false),
     /// Reading the database failed last time (said once, until it works).
     read_failing: bool = false,
+    /// A message in no chat yet holds the mark: the newest row there was
+    /// when it was first seen, and since when (null: none does).
+    place_top: i64 = 0,
+    place_since: ?i64 = null,
+    place_wait: i64 = place_wait_ms,
     /// The messages waiting to go, oldest first.
     out_mutex: Io.Mutex = .init,
     out: std.ArrayList(Out) = .empty,
@@ -663,19 +679,47 @@ pub const Bridge = struct {
     }
 
     fn pollLoop(b: *Bridge) void {
-        while (b.nap(b.poll_ms)) {
+        while (b.nap(if (b.place_since != null) @min(b.poll_ms, place_look_ms) else b.poll_ms)) {
             if (b.refused.load(.acquire)) continue;
             b.pollOnce();
         }
     }
 
+    /// How many of `rows` are taken now: those before the first one that is
+    /// waited for, so they keep their order.
+    fn ready(b: *Bridge, rows: []const Row) usize {
+        const now = Io.Clock.awake.now(b.io).toMilliseconds();
+        for (rows, 0..) |r, i| {
+            if (!b.awaited(r)) continue;
+            // the rows seen together are waited for together
+            if (b.place_since == null or r.id > b.place_top) {
+                b.place_since = now;
+                b.place_top = rows[rows.len - 1].id;
+            }
+            if (now - b.place_since.? < b.place_wait) return i;
+        }
+        b.place_since = null;
+        return rows.len;
+    }
+
+    /// A message that would be taken if it were in a chat: another one is
+    /// dropped whatever its chat, and holds nobody up.
+    fn awaited(b: *Bridge, r: Row) bool {
+        var hb: [config.max_handle]u8 = undefined;
+        const h = config.parseHandle(r.sender, &hb) orelse return false;
+        return judge(r, h, b.own) == .no_chat and r.plain and
+            (isIn(b.owners, h) or isIn(b.members, h)) and timely(r.at, util.nowSeconds(b.io));
+    }
+
     /// Reads the rows past the mark; moves the mark past them (written
-    /// first: after a crash a row is not taken twice); takes each.
+    /// first: after a crash a row is not taken twice); takes each. A
+    /// message in no chat yet, and what came after it, stays for the next
+    /// look.
     pub fn pollOnce(b: *Bridge) void {
         var arena: std.heap.ArenaAllocator = .init(b.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const rows = b.poller.rowsAfter(a, b.mark, &b.stopping) catch |e| {
+        const all = b.poller.rowsAfter(a, b.mark, &b.stopping) catch |e| {
             if (e == error.Stopped) return;
             if (!b.read_failing) b.core.log.write(.chat, false, .{ .event = "imessage not read", .why = @errorName(e) }) catch {};
             b.read_failing = true;
@@ -683,6 +727,7 @@ pub const Bridge = struct {
         };
         if (b.read_failing) b.core.log.write(.chat, false, .{ .event = "imessage read again" }) catch {};
         b.read_failing = false;
+        const rows = all[0..b.ready(all)];
         if (rows.len == 0) return;
         var top = b.mark;
         for (rows) |r| top = @max(top, r.id);
@@ -704,6 +749,7 @@ pub const Bridge = struct {
                 .not_plain, .no_handle => {},
                 .not_imessage => c.log.write(.chat, false, .{ .event = "dropped", .channel = "imessage", .from = lastFour(handle.?), .service = util.cut(r.service, 16), .why = "not iMessage" }) catch {},
                 .group => c.log.write(.chat, false, .{ .event = "dropped", .channel = "imessage", .from = lastFour(handle.?), .why = "a group chat" }) catch {},
+                .no_chat => c.log.write(.chat, false, .{ .event = "dropped", .channel = "imessage", .from = lastFour(handle.?), .why = "in no chat" }) catch {},
                 .own_account => c.log.write(.chat, false, .{ .event = "dropped", .channel = "imessage", .why = "this Mac's own account" }) catch {},
             }
             return;
@@ -1197,6 +1243,8 @@ test "imessage_sms_groups_own_accounts_tapbacks_and_old_messages_are_not_taken" 
     r = base;
     r.one_to_one = false;
     try t.expectEqual(Drop.group, judge(r, h, &.{}).?);
+    r.unplaced = true;
+    try t.expectEqual(Drop.no_chat, judge(r, h, &.{}).?);
     r = base;
     r.plain = false;
     try t.expectEqual(Drop.not_plain, judge(r, h, &.{}).?);
@@ -1304,6 +1352,8 @@ const StandIn = struct {
         assoc: u32 = 0,
         /// The words in attributedBody instead of text.
         body: bool = false,
+        /// Written before its place in a chat is (`link` writes that).
+        unlinked: bool = false,
     };
 
     fn init(a: std.mem.Allocator, dir: []const u8) !StandIn {
@@ -1324,6 +1374,15 @@ const StandIn = struct {
         return std.fmt.allocPrint(s.a, "'{s}'", .{try std.mem.replaceOwned(u8, s.a, x, "'", "''")});
     }
 
+    fn joinSql(s: StandIn, chat_id: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(s.a, "INSERT INTO chat_message_join VALUES ((SELECT ROWID FROM chat WHERE chat_identifier = {s}), (SELECT MAX(ROWID) FROM message));", .{chat_id});
+    }
+
+    /// Puts the newest message in its chat: `handle`'s own, or the group.
+    fn link(s: *StandIn, handle: []const u8, m: Msg) !void {
+        try s.sql(try s.joinSql(if (m.style == 45) try s.quote(handle) else "'chat-group-1'"));
+    }
+
     /// A message from `handle` saying `text`.
     fn add(s: *StandIn, handle: []const u8, text: []const u8, m: Msg) !void {
         s.n += 1;
@@ -1339,9 +1398,9 @@ const StandIn = struct {
             \\INSERT INTO chat(chat_identifier, style) SELECT {[chat]s}, {[style]d} WHERE NOT EXISTS (SELECT 1 FROM chat WHERE chat_identifier = {[chat]s});
             \\INSERT INTO message(guid, text, attributedBody, handle_id, service, date, is_from_me, item_type, associated_message_type, destination_caller_id, account)
             \\  VALUES ('guid-{[n]d}', {[words]s}, {[body]s}, (SELECT ROWID FROM handle WHERE id = {[h]s} AND service = {[svc]s}), {[svc]s}, {[date]d}, {[me]d}, 0, {[assoc]d}, '{[own]s}', 'E:{[own]s}');
-            \\INSERT INTO chat_message_join VALUES ((SELECT ROWID FROM chat WHERE chat_identifier = {[chat]s}), (SELECT MAX(ROWID) FROM message));
+            \\{[join]s}
             \\{[attach]s}
-        , .{ .h = h, .svc = svc, .chat = chat_id, .style = m.style, .n = s.n, .words = words, .body = body, .date = date, .me = @intFromBool(m.from_me), .assoc = m.assoc, .own = own_account, .attach = attach }));
+        , .{ .join = if (m.unlinked) "" else try s.joinSql(chat_id), .h = h, .svc = svc, .chat = chat_id, .style = m.style, .n = s.n, .words = words, .body = body, .date = date, .me = @intFromBool(m.from_me), .assoc = m.assoc, .own = own_account, .attach = attach }));
     }
 };
 
@@ -1746,6 +1805,50 @@ test "imessage_a_number_answers_only_an_open_question_of_its_own_chat" {
     // answered from iMessage, as the log says
     try t.expect(std.mem.indexOf(u8, try f.logText(), "\"via\":\"imessage\"") != null);
     try t.expect(std.mem.indexOf(u8, try f.logText(), "\"via\":\"telegram\"") == null);
+}
+
+test "imessage_a_message_not_yet_in_a_chat_waits_for_it" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Two flats match."));
+    // read between the two writes: the message is there, its chat isn't yet
+    try f.s.add(owner_phone, "find flats", .{ .unlinked = true });
+    t.io.sleep(.fromMilliseconds(400), .awake) catch {};
+    try t.expectEqual(0, f.e.server.modelRequests());
+    try f.s.link(owner_phone, .{});
+    _ = try f.waitSent(owner_phone, "Two flats match.");
+    // one that turns out to be a group's is not taken
+    try f.s.add(owner_phone, "in the group", .{ .style = 43, .unlinked = true });
+    t.io.sleep(.fromMilliseconds(400), .awake) catch {};
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "a group chat") == null);
+    try f.s.link(owner_phone, .{ .style = 43 });
+    try f.waitLog("a group chat");
+    try t.expectEqual(1, f.e.server.modelRequests());
+}
+
+test "imessage_a_message_in_no_chat_holds_the_next_ones_only_for_a_while" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    var f: Fix = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    try f.e.script(1, model.textReply("Two flats match."));
+    try f.e.script(2, model.textReply("Still two."));
+    // a stranger's, in no chat, holds nobody up
+    try f.s.add("+15550100199", "hello", .{ .unlinked = true });
+    try f.s.add(owner_phone, "find flats", .{});
+    _ = try f.waitSent(owner_phone, "Two flats match.");
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "in no chat") != null);
+    // the owner's holds what came after it, in order, until its time is up
+    f.bridge.place_wait = 1500;
+    try f.s.add(owner_phone, "never in a chat", .{ .unlinked = true });
+    try f.s.add(owner_phone, "and now", .{});
+    t.io.sleep(.fromMilliseconds(500), .awake) catch {};
+    try t.expectEqual(1, f.e.server.modelRequests());
+    _ = try f.waitSent(owner_phone, "Still two.");
+    try t.expectEqual(2, f.e.server.modelRequests());
+    try t.expectEqual(2, std.mem.count(u8, try f.logText(), "\"why\":\"in no chat\""));
 }
 
 test "imessage_a_message_taken_before_a_restart_is_not_taken_again" {

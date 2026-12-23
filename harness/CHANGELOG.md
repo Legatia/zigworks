@@ -110,6 +110,12 @@ under `harness-vVERSION`.
   `/overview` and in the summaries: "waiting on you" says only what needs
   an answer, the same items the desk lists under Needs you.
 
+### iMessage
+
+- A message read in the moment Messages was still writing it could be passed
+  over and logged as "a group chat". harness now waits up to 10 seconds for
+  Messages to put it in its chat.
+
 ## 0.5.1 (December 2026)
 
 ### Deep research (phase 1)
