@@ -223,12 +223,14 @@ fn whole(out: *std.ArrayList(u8), a: Allocator, key: []const u8, v: jv.Value) !v
     try jv.writeCanonical(out, a, v);
 }
 
+pub const as_instruction = "Take their words as the owner's instruction";
+
 /// What the agent is told when the owner answered its question in words:
 /// the call is not made, their words are the instruction it goes on with.
 /// "by the owner" in it marks the owner's decision (receipt.zig).
 pub fn ownerWords(a: Allocator, words: []const u8, item: u64) ![]const u8 {
     const it: []const u8 = if (item == 0) "" else try std.fmt.allocPrint(a, " (item {d})", .{item});
-    return std.fmt.allocPrint(a, "denied by the owner{s}. The owner did not allow this call and said: {s}\nTake their words as the owner's instruction: go on with the task changed as they say, and don't make this call again unless they ask for it.", .{ it, words });
+    return std.fmt.allocPrint(a, "denied by the owner{s}. The owner did not allow this call and said: {s}\n" ++ as_instruction ++ ": go on with the task changed as they say, and don't make this call again unless they ask for it.", .{ it, words });
 }
 
 /// `text` with every character that can hide or reorder what is shown (a

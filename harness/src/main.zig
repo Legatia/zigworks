@@ -4898,6 +4898,7 @@ test {
     _ = @import("markdown.zig");
     _ = @import("core.zig");
     _ = @import("progress.zig");
+    _ = @import("pick.zig");
     _ = @import("http.zig");
     _ = @import("httpguard.zig");
     _ = @import("jv.zig");

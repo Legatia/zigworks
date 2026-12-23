@@ -6,6 +6,28 @@ under `harness-vVERSION`.
 
 ## 0.5.2 (not released yet)
 
+### A small model on your own computer
+
+- `[provider NAME] small = on` is for models that run at home: a message
+  starts with a short list of the usual actions, the model picks one, and
+  fills in that action's few fields alone. When it isn't clear which you
+  mean, it asks. What the list doesn't have goes on with every tool. Off
+  by default (docs/models.md). It starts from what a person types or says,
+  never from a forwarded message, mail, an app or a schedule. An action
+  picked from the list never writes over a file.
+
+### Clearer words
+
+- A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
+  (fri), once". A wrong day shows before you allow it.
+- The list of triggers says what a reminder will say, where it had "says a
+  line".
+- The agent's search in earlier conversations no longer finds the question
+  it is answering just now.
+- `/away` without the Away routine says that nothing changed.
+- Asking for a person who isn't kept says "I know nobody by the name Ola
+  yet", where "No one called Ola" could be read as a phone call.
+
 ### The desk
 
 - An answer that allows something, and "Send" of a draft, takes no press

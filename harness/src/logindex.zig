@@ -483,6 +483,7 @@ fn searchCapped(a: std.mem.Allocator, io: Io, log_path: []const u8, scope: histo
     for (all) |*r| {
         if (r.first == null) continue;
         if (q.before_s) |bs| if (r.start >= bs) continue;
+        if (q.not_run == r.rid) continue;
         for (r.tf, idfs) |tf, w| if (tf > 0) {
             r.score += recall.termScore(w, tf, @intCast(@min(r.total, std.math.maxInt(u32))), avg);
         };
@@ -607,6 +608,8 @@ test "log_index_ranks_runs_and_keeps_to_the_scope" {
     // a conversation asked for, and before
     var q: history.Query = .{ .terms = try history.parseTerms(a, "kayak"), .conversation = "family" };
     try t.expectEqual(family, (try search(a, t.io, path, all, q)).?.hits[0].rid);
+    q.not_run = family;
+    try t.expectEqual(0, (try search(a, t.io, path, all, q)).?.hits.len);
     q = .{ .terms = try history.parseTerms(a, "kayak"), .before_s = util.parseIso("2026-11-01T00:00:00Z").?, .max = 3 };
     const before = (try search(a, t.io, path, all, q)).?;
     try t.expectEqual(1, before.hits.len);
