@@ -3405,6 +3405,9 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(js, "\"Not read aloud: \"");
     // seen before choosing: shown whenever a Gemini-format voice is offered
     try expectHas(js, "$(\"speakFree\").hidden = !(S.settings.speakers || []).some((x) => x.api === \"gemini\");");
+    // "Send" while it is off is dull: its ring is an unfilled button's
+    try expectHas(deskFile("desk.css").?, "\n.send[aria-disabled=\"true\"]:focus-visible { --focus-edge: var(--cyan); --focus-in: 0px; }");
+    try expectHas(deskFile("desk.css").?, "\n  .send:not([aria-disabled=\"true\"]):focus-visible, ");
     // targets of 44 px, the "i" too
     try expectHas(deskFile("desk.css").?, ".info > button { width: 44px; height: 44px;");
     // a chat message's own buttons (a quick reply) are styled as an item's are
