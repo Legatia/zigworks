@@ -1624,7 +1624,15 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
     // the second press of a double click answers no item but the one the first was on, and puts no other away
-    try expectHas(shell_js, "return !!e && e.detail > 1 && first !== b.key;");
+    try expectHas(shell_js, "if (e && e.detail > 1 && first !== b.key) return true;");
+    // a press counts from where it began, and is of the item it began on
+    try expectHas(shell_js, "if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;");
+    try expectHas(shell_js, "var p = (pressing[pressOf(e)] = { at: Date.now(), on: \"\" });");
+    try expectHas(shell_js, "if (pressing[k] === p) delete pressing[k];");
+    try expectHas(shell_js, "return p.on !== b.key || p.at <= b.on;");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;");
+    try expectHas(shell_js, "if (tooSoon(b.goneAt)) return;");
+    try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
     // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
@@ -1653,7 +1661,7 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
     try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5);");
     try expectHas(shell_js, "if (!near || !b.read) return;");
-    try expectHas(shell_js, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;");
     // a key held down presses once: not again as the hold ends
     try expectHas(shell_js, "if (!e.repeat || e.key !== \"Enter\") return;");
     // it says why, and the way to the text stands beside the answers
@@ -1997,7 +2005,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
         const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
         // a refusal on an item that is closed stays until it is put away,
         // and its Dismiss takes no press in its first half second either
-        try expectHas(js.body, "if (Date.now() - b.goneAt < 500) return;");
+        try expectHas(js.body, "if (tooSoon(b.goneAt)) return;");
     }
     const js = try get(a, f.s.port, try f.shellPath("shell.js"), f.host);
     try t.expectEqual(200, js.status);
@@ -2005,7 +2013,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try expectHas(js.body, "api + \"answer\"");
     // no press is taken in the half second after a box is made or moved, nor
     // in the one after its text was read
-    try expectHas(js.body, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
+    try expectHas(js.body, "if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;");
     try expectHas(js.body, "if (made) settle(!drawn);");
     // nor after a change the list made by itself, when it moved an answer,
     // nor as harness comes back and the answers come on again

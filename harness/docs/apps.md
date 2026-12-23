@@ -47,7 +47,9 @@ stand in the same item's field again after a reload, above another app and
 on the desk (docs/desk.md). An item that
 is closed elsewhere meanwhile, or expires, stays with its answers off:
 with what was typed in it, or the focus, until "Dismiss"; with the mouse
-or the pen on its answers, until the pointer has left it. The second press
+or the pen on its answers, until the pointer has left it. A press counts
+from where it began, as on the desk: held down until an answer comes on,
+or begun on another item, it answers nothing. The second press
 of a double click answers only the item the first one was on, and where
 the list moves the focus by itself nothing scrolls under the pointer.
 An answer there goes the same way as Telegram's buttons and the terminal's keys (the log

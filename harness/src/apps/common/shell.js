@@ -205,10 +205,11 @@
   }
 
   // A box is new, was made again, or went and those under it moved up, or
-  // the list has just opened: for half a second no press is taken, from
-  // the mouse, a finger or the keyboard alike (nothing can put a button
-  // under a press already on its way), and the list shows it. `quiet`: the
-  // same hold, not shown (the page's first drawing, with the list closed).
+  // the list has just opened: no press that begins in the next half second
+  // is taken, from the mouse, a finger or the keyboard alike (nothing can
+  // put a button under a press already on its way), and the list shows it.
+  // `quiet`: the same hold, not shown (the page's first drawing, with the
+  // list closed).
   function settle(quiet) {
     moved = Date.now();
     if (quiet) return;
@@ -504,6 +505,52 @@
     });
   }
 
+  // When each press still held began: Enter, Space, the pointer, each on its
+  // own, as on the desk (desk.js: pressing). One that began before what it
+  // ends on took a press isn't for it, however long it was held; a click no
+  // press came before (a screen reader's) counts as it comes. (Not of a key
+  // with Command, nor of another button: their end isn't told.) And the item
+  // it began on.
+  var pressing = {};
+  function pressOf(e) {
+    return /^pointer/.test(e.type) ? "pointer" : e.key === "Enter" || e.key === " " ? e.key : "";
+  }
+  function pressBegan(e) {
+    if (!pressOf(e) || e.repeat || e.button || e.metaKey) return;
+    var p = (pressing[pressOf(e)] = { at: Date.now(), on: "" });
+    every(function (b) {
+      if (b.box.contains(e.target)) p.on = b.key;
+    });
+  }
+  // (a tap's click can come a moment after its end)
+  function pressOver(e) {
+    var k = pressOf(e);
+    var p = pressing[k];
+    setTimeout(function () {
+      if (pressing[k] === p) delete pressing[k];
+    }, 100);
+  }
+  ["pointerdown", "keydown"].forEach(function (on) {
+    document.addEventListener(on, pressBegan, true);
+  });
+  ["pointerup", "pointercancel", "keyup"].forEach(function (on) {
+    document.addEventListener(on, pressOver, true);
+  });
+  document.addEventListener("contextmenu", function () {
+    delete pressing.pointer;
+  }, true);
+  function atWork() {
+    return Object.keys(pressing).map(function (k) {
+      return pressing[k];
+    });
+  }
+  // whether the press now at work began less than half a second after `at`
+  function tooSoon(at) {
+    return atWork().reduce(function (t, p) {
+      return Math.min(t, p.at);
+    }, Date.now()) - at < 500;
+  }
+
   // The item the first press of a double click was on ("": none). The
   // presses that follow it answer no other: where the list moved between
   // the two, the second is not one the owner chose. (The next first press
@@ -516,8 +563,13 @@
       if (b.box.contains(e.target)) first = b.key;
     });
   }, true);
+  // Nor does a press that began on another item, or on none, or before the
+  // answers of this one came on.
   function stray(e, b) {
-    return !!e && e.detail > 1 && first !== b.key;
+    if (e && e.detail > 1 && first !== b.key) return true;
+    return atWork().some(function (p) {
+      return p.on !== b.key || p.at <= b.on;
+    });
   }
 
   // The list opened or closed. It opens only from its control: never by
@@ -633,7 +685,11 @@
       var unread = !b.gone && !b.read && b.allows.indexOf(c) >= 0;
       if (c === b.input) c.readOnly = sent;
       else if (sent || unread || away() || (words && c !== b.send)) setAttr(c, "aria-disabled", "true");
-      else c.removeAttribute("aria-disabled");
+      else if (c.getAttribute("aria-disabled")) {
+        c.removeAttribute("aria-disabled");
+        // (it comes on for the presses that begin from now on)
+        b.on = Date.now();
+      }
       if (unread) setAttr(c, "title", "Its text isn't in view");
       else c.removeAttribute("title");
       c.classList.toggle("pressed", sent && c === b.pressed);
@@ -665,15 +721,15 @@
     if (next) go(next);
   }
 
-  // "Dismiss" of a closed item's box. It takes no press in its first half
-  // second either: a key held down on the answer must not put the line
-  // away unread.
+  // "Dismiss" of a closed item's box. It takes no press that began before
+  // its first half second was over either: a key held down on the answer
+  // must not put the line away unread.
   function dismiss(b) {
     var away = el("button", "link away");
     away.type = "button";
     away.append(el("span", null, "Dismiss"));
     away.addEventListener("click", function (e) {
-      if (Date.now() - b.goneAt < 500) return;
+      if (tooSoon(b.goneAt)) return;
       if (!stray(e, b)) putAway(b);
     });
     return away;
@@ -753,7 +809,7 @@
   // until it is dismissed.
   function answer(b, key, text, done, pressed) {
     if (b.gone) return;
-    if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;
+    if (b.busy || b.hold || tooSoon(Math.max(moved, b.since))) return;
     if (away()) return say(b, AWAY, true);
     // the field holds text: only "Send" answers
     if (typed(b) && pressed !== b.send) return say(b, WORDED, false);
@@ -834,7 +890,7 @@
   }
 
   function make(it) {
-    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -1298,6 +1354,8 @@
       window.visualViewport.addEventListener("scroll", look);
     }
     window.addEventListener("blur", function () {
+      delete pressing.Enter;
+      delete pressing[" "];
       setTimeout(pressedApp, 0);
     });
     window.addEventListener("pagehide", leaving);

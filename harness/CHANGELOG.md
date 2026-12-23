@@ -27,6 +27,9 @@ under `harness-vVERSION`.
 - An item that is answered moves nothing under the pointer, in the Log and
   in Files too. A double click answers only the item it began on, and a held
   Enter presses once, in the setup pages too.
+- Under Needs you in the bar a press counts from where it began, as on the
+  desk: held down until an answer comes on, or begun on another item, it
+  sends nothing.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
