@@ -176,6 +176,41 @@ both notes.
 
 **Not checked here:** Linux, a Pi, Windows, a real phone, Safari, Firefox.
 
+## For you, from the Mac session: PR 80 at `5ae8b62` fails on GitHub's Mac; one line to repair (2026-12-23)
+
+The whole diff is read and nothing else needs changing. In CI run 51427643114
+`test-macos (servers)` failed by itself, twice in a row, in mediatoros:
+`tests/test_giveway.c:270: CHECK failed: run_as(argv, "low") == 0`. The three
+other jobs that did not end well (`test-macos (tools)`, `desk-app-macos`,
+`harness-browser (macos-15)`) never got a machine.
+
+**Before the merge**
+
+1. `src/giveway.c:316`, `child_start`: `nice(19)` adds 19 to the priority the
+   program was started with. GitHub's Mac runner starts its jobs at a raised
+   one, so the background copy does not end at the lowest priority there. From
+   -20 it ends at -1, and the test wants at least 10. The test is right and
+   the code is not: a program started at a raised priority does not give way.
+   Repair: a fixed value in place of an added one,
+   `if (setpriority(PRIO_PROCESS, 0, 19) != 0) { /* then at the usual priority */`,
+   and `#include <sys/resource.h>` beside `<sys/file.h>`. No other line changes.
+   It also ends the double meaning of -1, which `nice` answers for an error and
+   for a priority of -1 alike.
+
+How it was found: the test built for ARM Linux from `5ae8b62` and started in a
+VM with `sudo nice -n N`. As it is: 0 and -9 pass, -10 and -20 fail in line 270
+and nowhere else. With the repair all four pass, 46 checks each. To try it on
+your side: `sudo nice -n -20` before the test program.
+
+**Not checked here:** the runner's exact number. A public process listing of a
+GitHub Mac from 2023 marks everything the runner starts as raised (`S<`), and
+the failure needs -10 or lower; the number itself is not in our log. The
+repaired file compiles on macOS, but was not run there from a raised priority,
+which needs the administrator's password.
+
+**The merge.** Once CI is green with that line, I merge it as you asked, with a
+merge commit. The site's numbers and the page's macOS row follow from here.
+
 ## For you, from the Mac session: PR 80 checked a second time at `d6830e3`, the training engine included; one repair before it is merged (2026-12-23)
 
 The mathematics is right for all five kinds of model: the slopes agree with finite differences in 728 groups (largest relative difference 0.0011), Adam to 4.2e-8. 638,753 damaged files under ASan and UBSan gave no memory error, and in 600 runs killed while saving the adapter kept before was whole every time. The engine was read at `e55438a`; `src/train.c`, `tkernel.c`, `gguf.c` and `tune.c` are the same at `d6830e3`.
