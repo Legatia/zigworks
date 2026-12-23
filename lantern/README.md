@@ -23,12 +23,14 @@ One binary of about half a megabyte, Zig's standard library only.
 - **Texts** to everyone or to one person, kept for who is out of reach. A
   text written while the network is out of reach waits on the phone and goes
   once, when it is back. Is it another node by then, or one set up anew, the
-  phone asks who should get it: the same number may be somebody else there.
+  phone asks who should get it: the same number may be somebody else there. It
+  asks as well when the phone has become somebody else meanwhile.
 - **"Are you OK?"** to everyone, with "I'm OK" and "I need help" to tap. A
   call for help comes first in everyone's list and stays, over a restart
   too, until its own person changes it (one exception is under the limits).
   Tapped while the network is out of reach, it goes out when that is back, and
-  the page says so meanwhile.
+  the page says so meanwhile. It never goes out under another name: then the
+  page asks for a new tap.
 - **Calls** between two phones whose page is open. The sound goes straight
   from phone to phone; the node only carries the first steps.
 - In English and Polish, bright and dark.
@@ -144,15 +146,15 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 96 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 108 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
-  again, and finding another in its place. On Windows, 2026-12-23; its 18 checks
-  of calls on a Mac, one change earlier.
+  again, and finding another in its place. On Windows, 2026-12-23.
 - Firefox 162 with Firefox, on Windows: joining, a text, a call with sound in
   both directions, and post-quantum keys for the page. 2026-12-22, by hand.
-- The same as in Chrome against the node on a Raspberry Pi 4, through a tunnel, but for
-  losing it: the calls set up by the Pi.
+- 46 of these checks against the node on a Raspberry Pi 4, through a tunnel,
+  the calls set up by the Pi: all but the ones that lose the node or change it.
+  2026-12-23.
 - On that Pi, with its own Wi-Fi beside the one it was on: 100 phones played
   by a program on the Pi itself, so not over the air, 20 texts to all: 2,000 of 2,000 seen, half of them within
   0.06 s and 95 % within 0.12 s, the node at 25 MB.
