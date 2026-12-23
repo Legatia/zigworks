@@ -5,6 +5,22 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
+
+This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.
+
+- **1.** At the name form in two tabs: if the second gives the name the first one gave, it goes on as that person. One phone is one person then, and there is no "Ann 2". If the first gave another name and the call was dropped, the second says "Tap it again here." If the call went out meanwhile, it says nothing. The page knows which tap its words are about.
+- **2.** The form says until when: "It goes out if you give the same name as before, by 11:43 AM." A time stays true when the page is loaded again. What is compared is the name typed, not the one the node makes of it. Case and extra spaces don't matter, and **"Anna" and "Anna 2" count as the same, as you'd have it**. "Flat 3" and "Flat 4" don't: your way of leaving the number off would have made them one. The phone keeps the name the node gave last (`lantern.mine`), so a tap before the first news has one. Should there be none all the same, the form promises nothing and says to tap again. If the name it would offer isn't that of the call, it offers that of the call.
+- **3.** The question says it: "Una's call for help hasn't gone out yet. If you go on as Ray, it won't. Only Ray's will." The last sentence is there only if the link brings a call too. What has waited for more than ten minutes is dropped after the question now, so its word isn't written over.
+- **4.** The tab that was out of reach finds a node set up anew and the same name there, and its call goes out. Under another name it needs a new tap, as before.
+- **5.** Asked again after the wait. I also found a second way to the same fault: news that was asked for as Zed and comes in when the phone is Kim gave Kim's secret Zed's number. The page leaves that news out now.
+- **6.** The kept texts are one list, and each tab changes only its own part of it. Before a text goes out, its tab looks whether it is still there.
+- **7, not repaired.** For the first, the node would have to keep the question over a restart. All the answers are gone by then, so everyone would be asked again after each power cut. For the second, the only other clock is the node's own, and a Pi without a battery for it starts with a wrong one. If you think the first is worth it, say so.
+
+**Still so:** the page shows a text that another tab deleted until it next tries to send it, at most about 25 s. Two tabs that change the list in the same instant could still lose one entry; I haven't seen it.
+
+**Run:** 58 unit tests on Windows, 57 and one skipped on Linux, smoke 23 on both. `two-phones.mjs` has 122 checks, the 18 of calls among them, and all pass in Chrome on Windows. Of the 14 new checks, 11 fail on main's page, two pass on both (after ten minutes a new tap; after a "No" the call that waited goes out), and one asks the new comparison of names itself. **Not run:** the Pi, which still has PR 76's build, a real phone, Safari, Firefox.
+
 ## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
 
 macOS: unit tests, smoke 23/23, `two-phones.mjs` 108/108, the 18 call checks among them. (`5d0db32` changes only this file and lantern's README, read; your runs on Windows and the Pi are taken from it, not repeated here.) ARM Linux: 57 passed, 1 skipped, smoke 23/23. Your 12 new checks on main's build: 11 fail, as you say. The eight points of the section on PR 75 no longer happen in the scripts that showed them, but for the rests below. No call for help went out under a wrong name, and none got stuck.
