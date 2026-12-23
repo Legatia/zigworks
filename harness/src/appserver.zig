@@ -2745,7 +2745,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // "Dismiss"; what is drawn after it is new, whatever its number
     try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
     try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
-    try expectHas(float, "const same = it && shownId === it.id && sameItem(it, shownItem);");
+    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem);");
     // an answer names the item it was given to, not its number alone
     try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
@@ -2802,6 +2802,68 @@ test "the_desk_allows_nothing_in_the_chat_while_a_line_of_its_text_is_out_of_vie
     try t.expectEqual(1, std.mem.count(u8, js, "classList.add(\"read\")"));
 }
 
+test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_view" {
+    const js = deskFile("float.js").?;
+    const css = deskFile("float.css").?;
+    // the first and the last line of the title, the text and the draft must
+    // each have been in view, in every box that clips them and not under a
+    // faded foot, before an answer that allows something takes a press
+    try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
+    try expectHas(js, "if (!same) unseen = !!row.querySelector(\".allows\");");
+    try expectHas(js, "  for (const p of boxes) {");
+    try expectHas(js, "[top, foot] = view(d, part, $(\"need\"));");
+    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1;");
+    // nothing is in view while the page isn't shown; shown again, it is asked
+    try expectHas(js, "foot = document.visibilityState === \"visible\" ? innerHeight : -9;");
+    try expectHas(js, "document.addEventListener(\"visibilitychange\", look);");
+    try expectHas(js, "const hid = unseen && b.classList.contains(\"allows\");");
+    try expectHas(js, "if (hid) b.title = \"Its text isn't in view\";");
+    // measured again at the press itself, before anything is sent; the last
+    // line seen, the row is held as a new one
+    const press = std.mem.indexOf(u8, js, "async function answer(").?;
+    const looked = std.mem.indexOfPos(u8, js, press, "  look();").?;
+    const held = std.mem.indexOfPos(u8, js, looked, "if (fresh() || answering || hold) return;").?;
+    const refused = std.mem.indexOfPos(u8, js, held, "if (unseen && pressed.classList.contains(\"allows\")) return tell(UNSEEN);").?;
+    // and the answer itself: at least half of it in view, else it is
+    // brought there and held
+    const hid = std.mem.indexOfPos(u8, js, refused, "if (pressed.classList.contains(\"allows\") && !inSight(pressed)) {").?;
+    try t.expect(hid < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
+    try expectHas(js[hid..][0..260], "    settle();");
+    try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
+    try expectHas(js, "return Math.min(r.bottom, foot) - Math.max(r.top, top) >= r.height / 2;");
+    try expectHas(js, "  if (missing) return;");
+    try expectHas(js, "  unseen = false;");
+    // one meaning in both windows: the desk's own list and its sentence
+    for ([_][]const u8{
+        "const REFUSING = [\"deny\", \"drop\", \"later\", \"no\", \"never\", \"dismiss\", \"skip\", \"cancel\", \"stop\"];",
+        "const UNSEEN = \"Its text isn't in view.\";",
+    }) |line| {
+        try expectHas(js, line);
+        try expectHas(deskFile("desk.js").?, line);
+    }
+    // another draft under the same number is read anew, and so is another
+    // item with it
+    try expectHas(js, "const sameWords = (a, b) => sameItem(a, b) && wordsOf(a) === wordsOf(b);");
+    try expectHas(js, "const wordsOf = (it) => JSON.stringify([it.title, it.body, it.draft, it.choices]);");
+    try expectHas(js, "    seen.clear();");
+    // "Show all" stands outside what scrolls, and lies over its foot; a
+    // reply that leaves the item no room goes
+    try expectHas(js, "  box.append(showAll);");
+    try expectHas(css, ".need .link.all { position: relative; margin: -9px 0 -8px; }");
+    try expectHas(js, "> 1 && dropSaid()) judge();");
+    // a press that began before the row was on, and the second one of a
+    // double click that began on another item, answer nothing
+    try expectHas(js, "if ((downAt && downAt - drawnAt < 500) || (second && !sameWords(pressedOn, it))) return;");
+    // the focus the page moves scrolls nothing under the pointer: one way
+    // for all of it, and with the keyboard's ring the row is held
+    const focus = std.mem.indexOf(u8, js, "function focusOn(e) {").?;
+    const focus_end = std.mem.indexOfPos(u8, js, focus, "\n}").?;
+    try expectHas(js[focus..focus_end], "e.focus({ preventScroll: true });");
+    try expectHas(js[focus..focus_end], "if (!e.matches(\":focus-visible\")) return;");
+    try expectHas(js[focus..focus_end], "if (at() !== was) settle();");
+    try t.expectEqual(1, std.mem.count(u8, js, ".focus("));
+}
+
 test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses_no_markup" {
     const float = deskFile("float.js").?;
     for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
@@ -2812,7 +2874,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
     try expectHas(float, "put(el(\"div\", \"title\"), it.title || kind)");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
-    try expectHas(float, "const b = put(el(\"button\", i === 0 ? \"first\" : \"\"), c.label);");
+    try expectHas(float, "const b = put(el(\"button\", (i === 0 ? \"first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label);");
     try expectHas(float, "put(line, text);");
     const css = deskFile("float.css").?;
     try expectHas(css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");

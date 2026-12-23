@@ -190,13 +190,23 @@ their first half second. A live session's line names its app and its end,
 and opens the desk, where it is stopped. The item's title is never cut,
 and without one its kind stands there ("Approval"); its text, and the
 draft an answer would send, show eight lines and scroll in themselves past
-that. The code of a character that hides or reorders text (`\u{202E}`)
-stands in a box of its own, in the choices too. The portrait opens the
+that. While any of it is out of view, "Show all" stands over the choices
+and opens the desk. As on the desk, nothing is allowed on a text that
+wasn't in view: the choices that allow something take no press until the
+first and the last line of the title, the text and the draft have each
+been in view, and half a second longer; they are dimmed, and a press says
+"Its text isn't in view." Such a choice is also itself in view when it is
+pressed, at least half of it: else it is brought there first and nothing
+is sent. "Deny", "Drop" and the like are always on. Another draft under
+the same item is read anew. The code of a character that hides or
+reorders text (`\u{202E}`) stands in a box of its own, in the choices
+too. The portrait opens the
 desk; written answers and the rest of the items are on the desk ("Answer
 in words on the desk · 1 more"). Drag it by its top; it keeps its place
 (`desk-webview\float-frame`) and grows with what it shows (up to 640 px,
 then what is over the choices scrolls), its lower edge staying put: a
-reply moves no choice on the screen. Its × (or Alt+F4) closes it. The
+reply moves no choice on the screen, and one that leaves the item no room
+goes (it is on the desk). Its × (or Alt+F4) closes it. The
 choice is `[desk] float` in config.ini, so it opens again at the next
 start. It is a web view of its own in the desk's InPrivate
 session, loads harness's `/desk/float` and nothing else, gets no
