@@ -2812,7 +2812,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // "Dismiss"; what is drawn after it is new, whatever its number
     try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
     try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
-    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem);");
+    try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem) && (!!closed || kept.get(it.id) === read);");
     // an answer names the item it was given to, not its number alone
     try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
@@ -2889,7 +2889,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // each have been in view, in every box that clips them and not under a
     // faded foot, before an answer that allows something takes a press
     try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
-    try expectHas(js, "if (!same) unseen = !!row.querySelector(\".allows\");");
+    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));");
     try expectHas(js, "  for (const p of boxes) {");
     try expectHas(js, "[top, foot] = view(d, part, $(\"need\"));");
     try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1;");
@@ -2925,7 +2925,10 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     // item with it
     try expectHas(js, "const sameWords = (a, b) => sameItem(a, b) && wordsOf(a) === wordsOf(b);");
     try expectHas(js, "const wordsOf = (it) => JSON.stringify([it.title, it.body, it.draft, it.choices]);");
-    try expectHas(js, "    seen.clear();");
+    // what was read of an item is its own, and kept only while harness lists
+    // it with these words
+    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });");
+    try expectHas(js, "  for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);");
     // "Show all" stands outside what scrolls, and lies over its foot; a
     // reply that leaves the item no room goes
     try expectHas(js, "  box.append(showAll);");

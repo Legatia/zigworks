@@ -337,7 +337,7 @@ function judge() {
 
 // Nothing is allowed on a text that wasn't in view. For the title, the text
 // and the draft an answer sends, the first line and the last must each have
-// been in view since the item, with these words, was drawn here. Until then
+// been in view since the item, with these words, was first drawn here. Until then
 // the answers that allow something take no press, dimmed, and say why;
 // "Deny" and the like are always on. The last of the lines seen, the row is
 // held as a new one. And an answer that allows is itself in view when it is
@@ -348,12 +348,17 @@ const UNSIGHTED = "The answer wasn't in view.";
 // own list, desk.js). Any other one, also one this page doesn't know,
 // allows something.
 const REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "cancel", "stop"];
-// each text with its first and its last letter; which of them were in view;
-// whether one is still to come; and what a press that sent nothing was told
+// each text with its first and its last letter; whether one of them is still
+// to come; and what a press that sent nothing was told
 let ends = [];
-const seen = new Set();
 let unseen = false;
 let told = "";
+// What was read of an item, and where its texts stand, is kept while harness
+// lists it with these words (take): another one that has the box meanwhile
+// takes none of it away. By number: { item, seen, tops }; and the entry of
+// the item in the box.
+const kept = new Map();
+let read = null;
 
 /** The first and the last letter of `d`, as ranges to be measured. */
 function letters(d) {
@@ -406,8 +411,8 @@ function look() {
   if (!unseen || box.hidden) return;
   let missing = 0;
   for (const [d, two] of ends) two.forEach((r, i) => {
-    if (inView(r, d)) seen.add(d.dataset.k + i);
-    if (!seen.has(d.dataset.k + i)) missing++;
+    if (inView(r, d)) read.seen.add(d.dataset.k + i);
+    if (!read.seen.has(d.dataset.k + i)) missing++;
   });
   if (missing) return;
   unseen = false;
@@ -527,10 +532,18 @@ function renderNeed() {
   let had = box.contains(document.activeElement) ? document.activeElement.dataset.k || "box" : document.activeElement === document.body ? refocus : "";
   // (the answers of an item that is closed are put away: the focus goes to its "Dismiss")
   if (closed && /^c\d/.test(had)) had = "away";
-  const same = it && shownId === it.id && sameWords(it, shownItem);
-  // (the same item drawn again: it and its texts stay scrolled where they were)
-  const tops = { box: box.scrollTop };
-  if (same) for (const d of box.querySelectorAll(".scroll, .body, .draft")) tops[d.dataset.k] = d.scrollTop;
+  // (gone from harness's list and in it again is another item)
+  const same = it && shownId === it.id && sameWords(it, shownItem) && (!!closed || kept.get(it.id) === read);
+  // (an item drawn again, at once or after others: it and its texts stand scrolled where they were)
+  if (read) {
+    read.tops = { box: box.scrollTop };
+    for (const d of box.querySelectorAll(".scroll, .body, .draft")) read.tops[d.dataset.k] = d.scrollTop;
+  }
+  if (it && !same) {
+    read = kept.get(it.id);
+    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });
+    told = "";
+  }
   refocus = "";
   shown = now;
   shownId = it ? it.id : null;
@@ -566,10 +579,6 @@ function renderNeed() {
   meta.append(facts.join(" ·\u00a0"));
   part.append(meta);
   box.append(showAll);
-  if (!same) {
-    seen.clear();
-    told = "";
-  }
   if (closed) {
     unseen = false;
     // the item is closed: where its choices were, what harness said; on
@@ -595,17 +604,18 @@ function renderNeed() {
     });
     if (row.childNodes.length) box.append(row);
     ends = [title, ...texts].map((d) => [d, letters(d)]);
-    if (!same) unseen = !!row.querySelector(".allows");
+    unseen = !!row.querySelector(".allows") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));
     // what an answer came to: the line is always there, so its words move nothing
     box.append(told ? said(told) : said(outcome ? outcome.text : "", outcome && outcome.bad));
   }
   // a written answer and the other items are the desk's (both said where words are the only answer)
   const worded = it.text && it.text !== "none" && !closed;
   box.append(link("desk", "", worded && rest > 0 && !(it.choices || []).length ? "Answer in words on the desk ·\u00a0" + rest + " more" : rest > 0 ? (rest === 1 ? "1 more on the desk" : rest + " more on the desk") : worded ? "Answer in words on the desk" : "Open the desk", () => bridge({ open: true })));
-  for (const d of texts) if (tops[d.dataset.k]) d.scrollTop = tops[d.dataset.k];
+  for (const d of texts) d.scrollTop = read.tops[d.dataset.k] || 0;
+  place = read.tops;
   box.removeAttribute("tabindex");
   judge();
-  box.scrollTop = same ? tops.box : 0;
+  box.scrollTop = read.tops.box || 0;
   // the same item drawn again (what its answer came to): the focus where it was, no wait
   if (same) {
     const again = had && had !== "box" ? box.querySelector('[data-k="' + had + '"]') : null;
@@ -787,10 +797,13 @@ let rowWas = { id: null, up: 0 };
 // while the window is on its way to its new height.
 let low = false;
 let lowTimer = 0;
+// (where the box and what is over its answers stood: put there again once they scroll)
+let place = {};
 function fitHeight() {
   const box = $("need"), body = document.body;
   // (measured as in a window as high as the page asks for)
-  const top = part ? part.scrollTop : 0;
+  const top = place.scroll ?? (part ? part.scrollTop : 0);
+  const boxTop = place.box ?? box.scrollTop;
   const onAll = !!showAll && document.activeElement === showAll;
   body.style.minHeight = box.style.maxHeight = "";
   judge();
@@ -806,8 +819,12 @@ function fitHeight() {
     clearTimeout(lowTimer);
     lowTimer = 0;
     low = false;
+    place = {};
   } else if (low) {
-    if (dropSaid()) return fitHeight();
+    if (dropSaid()) {
+      place = { scroll: top, box: boxTop };
+      return fitHeight();
+    }
     if (!box.hidden) {
       const b = box.getBoundingClientRect(), all = body.getBoundingClientRect();
       const over = b.top - all.top, foot = all.bottom - b.bottom;
@@ -817,6 +834,8 @@ function fitHeight() {
       box.style.maxHeight = Math.max(innerHeight - over - foot, Math.min(least, innerHeight - foot)) + "px";
       judge();
       part.scrollTop = top;
+      box.scrollTop = boxTop;
+      place = {};
       fade(part);
     }
   } else if (!lowTimer) lowTimer = setTimeout(() => { lowTimer = 0; low = true; fitHeight(); }, 300);
@@ -849,6 +868,8 @@ function take(d, asked) {
   S.lost = "";
   S.loaded = true;
   misses = 0;
+  // (what was read of an item goes with it, and with its words)
+  for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);
   for (const [id, o] of outcomes) {
     if (!o.gone && !S.items.some((it) => it.id === id)) outcomes.delete(id);
     // harness answers again: a line that only said an answer never reached

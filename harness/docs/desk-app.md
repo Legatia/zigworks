@@ -200,8 +200,10 @@ first and the last line of the title, the text and the draft have each
 been in view, and half a second longer; they are dimmed, and a press says
 "Its text isn't in view." Such a choice is also itself in view when it is
 pressed, at least half of it: else it is brought there first and nothing
-is sent. "Deny", "Drop" and the like are always on. Another draft under
-the same item is read anew. The code of a character that hides or
+is sent. "Deny", "Drop" and the like are always on. What was read of an
+item, and where its texts stand, is kept while others have the box, as
+long as harness lists it; another draft under the same item is read anew.
+The code of a character that hides or
 reorders text (`\u{202E}`) stands in a box of its own, in the choices
 too. The portrait opens the
 desk; written answers and the rest of the items are on the desk ("Answer
