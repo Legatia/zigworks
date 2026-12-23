@@ -157,6 +157,14 @@ ul.files .name, #crumbs button.link, #crumbs .here, p.note code { white-space: p
 .text .line { display: flex; gap: 12px; }
 .text .no { color: var(--muted); min-width: 3em; text-align: right; user-select: none; -webkit-user-select: none; flex: none; }
 img { max-width: 100%; }
+/* a picture's clear parts: two greys, so dark, white and grey ink all show */
+/* (not at its very edge, where a scaled one ends within a pixel) */
+#image {
+  background:
+    linear-gradient(90deg, var(--bg) 2px, transparent 0 calc(100% - 2px), var(--bg) 0),
+    linear-gradient(var(--bg) 2px, transparent 0 calc(100% - 2px), var(--bg) 0),
+    repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%) 0 0 / 16px 16px;
+}
 
 /* ---- Log: the runs, then the lines ---- */
 /* a run: its label, and under it when, who and how it ended */
@@ -203,6 +211,7 @@ code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
   .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
+  #image { background: Canvas; }
   ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight; padding-left: 8px; }
   button.link:focus-visible::after { border-color: Highlight; }
   ul.rows li + li::before { height: 0; border-top: 1px solid; }

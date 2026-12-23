@@ -58,7 +58,8 @@ under `harness-vVERSION`.
 - Under Changes, "Undone" and its time can be read in a narrow window too,
   and no date or time is broken over two lines.
 - In the Log and the Inbox no full stop stands before " · ".
-- Text copied from Files keeps its empty lines.
+- Text copied from Files keeps its empty lines, and the clear parts of a
+  picture show a checkerboard, so dark ink can be seen on the dark theme.
 - The Inbox and the Log date their times past midnight while harness isn't
   answering too.
 
