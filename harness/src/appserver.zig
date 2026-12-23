@@ -1561,7 +1561,7 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
         try expectHas(js, "mark(el(\"div\", \"title\"), words(both[0]) ||");
     }
     try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
-    try expectHas(shell_js, "f.text.append(mark(el(\"div\", x[0]), x[1]));");
+    try expectHas(shell_js, "text.append(mark(el(\"div\", x[0]), x[1]));");
     try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
     try expectHas(shell_js, "var btn = mark(el(\"button\", i === 0 ? \"first\" : null), c.label);");
     try expectHas(shell_css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
@@ -1608,17 +1608,61 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (held || rested === b) return keep(");
     // the same item is the same number and the same time: another one under it is new, and held as any new one
     try expectHas(shell_js, "return \"i\" + it.id + (it.created ? \" \" + it.created : \"\");");
+    // the fade adds nothing to the height "more below" is measured by: 10 px of gap and its own 40 taken back, no more
+    try expectHas(shell_css, "position: sticky; bottom: -12px; height: 40px; margin: -50px -12px 0;");
     // it says why; after an answer without a reply only that it is closed
-    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : \"Answered elsewhere.\"");
+    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : b.sent ? \"Answered.\" : \"Answered elsewhere.\"");
+    // (an answer that was on its way as the page was left: kept with its words, never sent again)
+    try expectHas(shell_js, "said: \"\", sent: b.busy || b.sent });");
+    try expectHas(shell_js, "if (w.sent) b.sent = true;");
     // what takes its place is held for the half second, as after any box that goes
     try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
     try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
+    // the page moves the focus in one place alone: it scrolls only to a focus that shows its ring, and holds what that moved
+    try t.expectEqual(1, std.mem.count(u8, shell_js, ".focus("));
+    try expectHas(shell_js, "e.focus({ preventScroll: true });");
+    try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
+    try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
+    // the second press of a double click answers no item but the one the first was on, and puts no other away
+    try expectHas(shell_js, "return !!e && e.detail > 1 && first !== b.key;");
+    try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
+    try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
+    // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
+    try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
     try expectHas(shell_js, "session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
     try expectHas(shell_js, "live.setAttribute(\"href\", \"/desk\");");
     try expectHas(shell_js, "var said = \"Live session: \" + app + until;");
     try expectHas(shell_js, "[\"live\", \"live brief\", \"live brief two\"]");
     try expectHas(shell_css, "header .live.brief .more { display: none; }");
+}
+
+test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
+    // what allows nothing is the desk's list: every other answer waits for the text, a draft's Send too
+    const refusing = "REFUSING = [\"deny\", \"drop\", \"later\", \"no\", \"never\", \"dismiss\", \"skip\", \"cancel\", \"stop\"];";
+    try expectHas(shell_js, refusing);
+    try expectHas(deskFile("desk.js").?, refusing);
+    try expectHas(shell_js, "if (REFUSING.indexOf(c.key) < 0) b.allows.push(btn);");
+    try expectHas(shell_js, "if (it.text !== \"reason\") b.allows.push(send);");
+    // read: the first and the last line of each of its texts, drawn in view, on a page that is seen
+    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9)) x.seen = true;");
+    try expectHas(shell_js, "if (!bar.hidden && !document.hidden) every(reads);");
+    try expectHas(shell_js, "if (bar.classList.contains(\"more\")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));");
+    try expectHas(shell_js, "if (old.said === b.said) {");
+    // in sight: half of the answer itself; else it is brought there, held, and nothing is sent
+    try expectHas(shell_js, "if (b.allows.indexOf(pressed) >= 0) {");
+    try expectHas(shell_js, "var near = inView(pressed.getBoundingClientRect(), 0.5);");
+    try expectHas(shell_js, "if (!near || !b.read) return;");
+    try expectHas(shell_js, "if (b.busy || b.hold || Date.now() - Math.max(moved, b.since) < 500) return;");
+    // a key held down presses once: not again as the hold ends
+    try expectHas(shell_js, "if (!e.repeat || e.key !== \"Enter\") return;");
+    // it says why, and the way to the text stands beside the answers
+    try expectHas(shell_js, "var UNSEEN = \"Its text isn't in view.\";");
+    try expectHas(shell_js, "if (unread) setAttr(c, \"title\", \"Its text isn't in view\");");
+    try expectHas(shell_css, "#bar .link.all.under { order: 1;");
+    // an open item never folds: the list scrolls
+    try expectHas(shell_css, "#bar .text { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }");
+    try t.expect(std.mem.indexOf(u8, shell_js, "Show less") == null);
 }
 
 test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_move_the_live_link" {
@@ -1630,7 +1674,7 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
         try expectHas(js, "n === 1 ? \"1 urgent alert open\" : n + \" urgent alerts open\"");
         try expectHas(js, "n === 1 ? \"Answer it in Telegram, or under Needs you when it asks.\" : \"Answer them in Telegram, or under Needs you when they ask.\"");
     }
-    try expectHas(inbox_js, "JSON.stringify([items, data.alerts, data.utc_offset,");
+    try expectHas(inbox_js, "JSON.stringify([items, last.alerts, last.utc_offset, last.conversations, dayOf(Date.now())]);");
     try expectHas(@embedFile("apps/inbox/index.html"), "<p class=\"state\" id=\"alerts\" role=\"status\" hidden></p>");
     // words typed in an item's field: with the tab alone, as the page is left, under the desk's key
     try expectHas(deskFile("desk.js").?, "const LEFT = \"desk.unsent\";");
@@ -1663,12 +1707,23 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "return e.detail > 1 || Date.now() - movedAt < HOLD;");
     try expectHas(files_js, "if (!stray(e)) open(path, \"press\");");
     try expectHas(files_js, "if (win.scrollY !== stood) movedAt = Date.now();");
+    // the focus they move themselves scrolls the page only where it shows its ring, and that holds the rows
+    for ([_][]const u8{ log_js, files_js }) |js| {
+        try expectHas(js, "    e.focus({ preventScroll: true });");
+        try expectHas(js, "!e.matches(\":focus-visible\")) return;");
+        try expectHas(js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
+    }
+    try expectHas(log_js, "    go(b || filter);");
+    try expectHas(files_js, "if (target) go(target, known || target === mark);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");
     try expectHas(@embedFile("apps/log/index.html"), "<button type=\"button\" class=\"link\" id=\"runsFresh\" hidden></button>");
     // the times are written anew when harness's day changes
     try expectHas(log_js, "var now = dayOf(Date.now());");
+    // so are the Inbox's while harness is gone, and the time of the Log's last check
+    try expectHas(inbox_js, "if (shown !== null) show();");
+    try expectHas(log_js, "var at = \"Checked at \" + when(found.at, false) + \": \";");
     try expectHas(deskFile("desk.js").?, "if (day === dayOf(Date.now() / 1000)) return;");
     // the owner's theme: from the answer the bar reads anyway, and to the app in its frame; an app takes it from the page it is in alone
     try expectHas(shell_js, "wear(d.theme);");

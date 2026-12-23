@@ -26,7 +26,7 @@ function node(doc, tag) {
   const e = {
     tagName: String(tag || 'div').toUpperCase(), className: '', children: [], parentNode: null, attrs: {}, listeners: {},
     hidden: false, disabled: false, value: '', open: false, text: '',
-    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    style: {}, scrollTop: 0, offsetHeight: 0, getBoundingClientRect: () => doc.place,
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); },
     set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.text = String(v); },
     classList: {
@@ -49,7 +49,9 @@ function node(doc, tag) {
     addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); },
     fire(kind, ev = {}) { for (const fn of this.listeners[kind] || []) fn(ev); },
     click() { if (!this.disabled) this.fire('click'); },
-    focus() { doc.activeElement = this; },
+    // (`scrolled`: what the page scrolled to, in turn: a focus that may scroll does too)
+    focus(o) { doc.activeElement = this; if (!(o && o.preventScroll)) doc.scrolled.push(this); },
+    scrollIntoView() { doc.scrolled.push(this); },
     // descendants by tag name or by one class (all the scripts ask for)
     querySelectorAll(sel) { const out = []; const walk = (x) => { for (const c of x.children) { if (sel[0] === '.' ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c); walk(c); } }; walk(this); return out; },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
@@ -80,10 +82,26 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
   const byId = {};
   const document = {
     activeElement: null,
+    scrolled: [],
+    // where every element is that a check gives no place of its own
+    place: { top: 0, bottom: 0, left: 0, right: 0 },
     get hidden() { return p.hidden; },
     getElementById: (id) => (byId[id] = byId[id] || node(document, 'div')),
     createElement: (tag) => node(document, tag),
     createTextNode: (t) => { const x = node(document, '#text'); x.text = String(t); return x; },
+    // the texts in an element, and the place of a letter of one: in the first
+    // or the last 20 px of the element it stands in
+    createTreeWalker(e) {
+      const all = [];
+      const walk = (x) => { if (x.text) all.push({ data: x.text, of: x.tagName === '#TEXT' ? x.parentNode : x }); x.children.forEach(walk); };
+      walk(e);
+      return { currentNode: null, nextNode() { this.currentNode = all.shift() || null; return this.currentNode; } };
+    },
+    createRange: () => ({
+      setStart(t, at) { this.t = t; this.at = at; },
+      setEnd() {},
+      getBoundingClientRect() { const r = this.t.of.getBoundingClientRect(); return this.at ? { ...r, top: Math.max(r.top, r.bottom - 20) } : { ...r, bottom: Math.min(r.bottom, r.top + 20) }; },
+    }),
     querySelector: (sel) => (sel === 'header' ? document.getElementById('header') : sel === 'body > .under > iframe' ? frame : null),
     addEventListener(kind, fn) { (p.listeners[kind] = p.listeners[kind] || []).push(fn); },
     // what is under the pointer: what the check put there (p.point)
@@ -120,6 +138,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     },
     setInterval(fn, ms) { p.timers.push({ fn, ms }); return p.timers.length; },
     clearInterval() {},
+    // (each frame is drawn at once)
+    requestAnimationFrame(fn) { fn(); return 1; },
     setTimeout(fn, ms) { p.timeouts.push({ fn, ms }); return p.timeouts.length; },
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
     ...more,
@@ -202,7 +222,10 @@ const approval = (id, extra = {}) => ({ id, kind: 'approval', by: 'owner', statu
 // the list with `items`, and its boxes' parts
 async function bar(items, answer, fresh = false, { state: first = {}, ...more } = {}) {
   const state = { items, conversations: [], ...first };
-  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, utc_offset: 60, conversations: state.conversations, ...('live' in state ? { live: state.live } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}), ...('theme' in state ? { theme: state.theme } : {}) }), '', more);
+  // (all of the list is in view, but for what a check puts somewhere else)
+  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, utc_offset: 60, conversations: state.conversations, ...('live' in state ? { live: state.live } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}), ...('theme' in state ? { theme: state.theme } : {}) }), '', { window: windowOf({ innerWidth: 390 }), ...more });
+  p.document.place = { top: 0, bottom: 44, left: 0, right: 0 };
+  p.el('bar').getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 0, right: 0 });
   await p.settle();
   // past the half second after the first drawing, in which no press is taken (`fresh`: still in it)
   if (!fresh) p.later(600);
@@ -210,6 +233,9 @@ async function bar(items, answer, fresh = false, { state: first = {}, ...more } 
   p.rows = () => p.el('bar').querySelector('.list').children;
   p.parts = (row) => ({ buttons: row.querySelector('.choices') ? row.querySelector('.choices').querySelectorAll('button') : [], input: row.querySelector('input'), note: row.querySelector('.note'), text: row.querySelector('.text'), more: row.querySelectorAll('.link').find((x) => !x.classList.contains('away')) || null, away: row.querySelector('.away'), meta: row.querySelector('.meta'), title: row.querySelector('.title') });
   p.toggle = () => p.el('header').querySelector('.needs');
+  // the list opened and closed again: its items' texts were in view
+  p.seen = () => { const on = p.document.activeElement; p.toggle().click(); p.toggle().click(); p.document.activeElement = on; p.later(600); };
+  if (!fresh) p.seen();
   p.off = (b) => b.getAttribute('aria-disabled') === 'true';
   p.poll = async () => { p.tick(); await p.settle(); };
   return p;
@@ -262,23 +288,11 @@ await check('shell.js: urgent items come first, then the oldest; a new one is pu
   eq(p.parts(p.rows()[1]).meta.textContent, 'Urgent · Approval · started by you', 'an urgent one says so in words:');
 });
 
-await check('shell.js: an item that is as it was keeps its box, with what was typed and opened in it', async () => {
+await check('shell.js: an item that is as it was keeps its box, with what was typed in it', async () => {
   const p = await bar([approval(11, { text: 'reason' }), approval(12)], () => ({ took: 'taken', said: '' }));
   eq(p.rows().length, 2, 'rows:');
   p.toggle().click();
   const first = p.rows()[0], parts = p.parts(first);
-  // its text is taller than eight lines: "Show all" is offered, and opens it in place
-  parts.text.scrollHeight = 400;
-  parts.text.clientHeight = 168;
-  p.toggle().click();
-  p.toggle().click();
-  eq(parts.more.hidden, false, '"Show all" shows for a long text:');
-  eq(parts.more.textContent, 'Show all', 'its words:');
-  eq(p.parts(p.rows()[1]).more.hidden, true, 'none for a short text:');
-  parts.more.click();
-  eq(parts.text.classList.contains('all'), true, 'opened:');
-  eq(parts.more.textContent, 'Show less', 'its words when open:');
-  eq(parts.more.getAttribute('aria-expanded'), 'true', 'aria-expanded:');
   parts.input.value = 'wait for the corrected invoice';
   parts.input.focus();
   p.state.items = [...p.state.items, approval(13)];
@@ -288,16 +302,115 @@ await check('shell.js: an item that is as it was keeps its box, with what was ty
   eq(p.rows()[0] === first, true, 'the first box is the same element:');
   eq(parts.input.value, 'wait for the corrected invoice', 'the field:');
   eq(p.document.activeElement === parts.input, true, 'the focus is still in the field:');
-  eq(parts.text.classList.contains('all'), true, 'the text still open:');
   // the item itself changes: a new box in its place, with what was in the old one
   p.state.items = [approval(11, { text: 'reason', count: 2 }), approval(12), approval(13)];
   await p.poll();
   const again = p.parts(p.rows()[0]);
   eq(p.rows()[0] === first, false, 'a changed item gets a new box:');
   eq(again.input.value, 'wait for the corrected invoice', 'the new box\'s field:');
-  eq(again.text.classList.contains('all'), true, 'the new box\'s text is open too:');
-  eq(again.more.textContent, 'Show less', 'and its link says so:');
   eq(p.document.activeElement === again.input, true, 'the focus in the new box\'s field:');
+});
+
+// The list as it is drawn: 600 px of it in view, each box's title, text,
+// answers and line at the place it is given (from the list's top).
+function drawnAt(p, places) {
+  const list = p.el('bar');
+  Object.assign(list, { clientHeight: 600, scrollHeight: 5000 });
+  list.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0 });
+  places.forEach(([title, text, row], i) => {
+    const box = p.rows()[i], put = (e, [top, bottom]) => { e.getBoundingClientRect = () => ({ top: top - list.scrollTop, bottom: bottom - list.scrollTop, left: 0, right: 0 }); };
+    put(box.querySelector('.title'), title);
+    box.querySelectorAll('.text').forEach((t, j) => put(t.children[0], text[j]));
+    const choices = box.querySelector('.choices');
+    [choices, ...choices.querySelectorAll('button')].forEach((e) => put(e, row));
+  });
+  p.scroll = (to) => { list.scrollTop = to; list.fire('scroll'); };
+}
+
+await check('shell.js: what allows something is taken once the first and the last line of each text were in view, and while it is in view itself', async () => {
+  const items = () => [approval(11, { draft: 'Dear Mr Nowak,\nno.' }), approval(12, { choices: [...approval(12).choices, { key: 'cancel', label: 'Cancel it' }] })];
+  const p = await bar(items(), () => ({ took: 'open', said: 'Not now.' }), true);
+  const places = [[[0, 20], [[20, 1020], [1040, 1340]], [1400, 1430]], [[1500, 1520], [[1520, 3520]], [3600, 3630]]];
+  drawnAt(p, places);
+  p.toggle().click();
+  p.later(600);
+  const [a, b] = p.rows();
+  const as = (row) => p.parts(row).buttons.map((x) => (p.off(x) ? 'off' : 'on') + (x.getAttribute('title') ? ' ' + x.getAttribute('title') : '')).join(', ');
+  const UNREAD = "off Its text isn't in view";
+  eq(as(a), UNREAD + ', on', 'its text not read, "Allow once" and "Deny":');
+  eq(a.querySelectorAll('.text').some((x) => x.classList.contains('all') || x.classList.contains('more')), false, 'a fold:');
+  const all = (row) => row.querySelector('.all');
+  eq(all(a).textContent + ' ' + all(a).hidden, 'Show all true', 'no "Show all" while none of its answers is in view:');
+  // a key or a script presses it where it is, out of view
+  p.document.scrolled = [];
+  p.parts(a).buttons[0].click();
+  eq(p.posted.length + ' ' + p.parts(a).note.textContent, "0 Its text isn't in view.", 'a press on it:');
+  eq(p.document.scrolled[0] === p.parts(a).buttons[0], true, 'it is brought into view:');
+  // on to the end of the draft: read, and held as a new row is
+  p.scroll(900);
+  eq(as(a), 'on, on', 'the last line of the draft in view, and the first one of it (the body\'s last too):');
+  eq(p.parts(a).note.textContent, '', 'the sentence is gone:');
+  p.later(450);
+  p.parts(a).buttons[0].click();
+  eq(p.posted.length, 0, 'POSTs in the half second after it was read:');
+  p.later(100);
+  p.parts(a).buttons[0].click();
+  await p.settle();
+  eq(p.posted.length, 1, 'and then:');
+  // the end of the other one, jumped to: "Show all" is there, to its first line and then it is read
+  p.scroll(3100);
+  eq(as(b), UNREAD + ', on, on', 'jumped over its first line, "Allow once", "Deny" and "Cancel it":');
+  eq(all(b).hidden, false, '"Show all" is there:');
+  p.later(600);
+  all(b).click();
+  eq(p.el('bar').scrollTop, 1488, 'it goes to the first line not read:');
+  p.scroll(p.el('bar').scrollTop);
+  eq(as(b) + ' ' + all(b).hidden, 'on, on, on true', 'read, and "Show all" is gone:');
+  // read, but out of view: nothing is sent, it is brought there, and held
+  p.later(600);
+  p.document.scrolled = [];
+  p.parts(b).buttons[0].click();
+  eq(p.posted.length + ' ' + p.parts(b).note.textContent, '1 The answer wasn\'t in view.', 'a press on an answer out of view:');
+  eq(p.document.scrolled[0] === p.parts(b).buttons[0], true, 'it is brought into view:');
+  p.scroll(3100);
+  p.later(450);
+  p.parts(b).buttons[0].click();
+  eq(p.posted.length, 1, 'POSTs in the half second after that:');
+  p.later(100);
+  p.parts(b).buttons[0].click();
+  await p.settle();
+  eq(p.posted.length, 2, 'and then:');
+  // the same texts drawn again stay read; another draft is to be read anew
+  p.scroll(0);
+  const again = items();
+  again[0].count = 2;
+  p.state.items = again;
+  await p.poll();
+  eq(p.rows()[0] === a, false, 'a changed item has a new box:');
+  eq(as(p.rows()[0]), 'on, on', 'its texts as they were:');
+  again[0].draft = 'Dear Mr Nowak,\nyes.';
+  p.state.items = again.map((x) => ({ ...x }));
+  // (drawn where the old ones were: out of view)
+  p.document.place = { top: 900, bottom: 944, left: 0, right: 0 };
+  await p.poll();
+  eq(as(p.rows()[0]), UNREAD + ', on', 'another draft:');
+  // "Deny" was live all the time
+  p.later(600);
+  p.parts(p.rows()[0]).buttons[1].click();
+  eq(p.posted[2].key, 'deny', '"Deny" answers unread:');
+});
+
+await check('shell.js: a page out of view reads nothing, a closed list neither; a held Enter presses once', async () => {
+  const p = await bar([approval(11)], () => ({ took: 'taken', said: '' }), true);
+  const off = () => p.off(p.parts(p.rows()[0]).buttons[0]);
+  eq(off(), true, 'the list closed:');
+  p.hidden = true;
+  p.toggle().click();
+  eq(off(), true, 'the page out of view:');
+  p.show(true);
+  eq(off(), false, 'both in view:');
+  const stopped = (ev) => { let n = 0; p.el('bar').fire('keydown', { ...ev, preventDefault() { n += 1; }, stopPropagation() { n += 1; } }); return n; };
+  eq([stopped({ key: 'Enter', repeat: true }), stopped({ key: 'Enter', repeat: false }), stopped({ key: 'a', repeat: true })].join(' '), '2 0 0', 'Enter held, Enter, a letter held:');
 });
 
 await check('shell.js: an item says what it is in words, its text once, its field has a label, its first choice is marked', async () => {
@@ -457,6 +570,8 @@ await check('shell.js: no press is taken in the half second after an item is fir
   eq(p.el('bar').classList.contains('settling'), false, 'the first drawing does not dim the list:');
   p.later(600);
   // a second item comes: held again, and the list shows it
+  p.toggle().click();
+  p.later(600);
   p.state.items = [approval(11), approval(12)];
   await p.poll();
   eq(p.rows().length, 2, 'rows:');
@@ -537,6 +652,50 @@ await check('shell.js: a refusal on an item that is closed stays until it is dis
   eq(p.rows().length, 0, 'no boxes left:');
   eq(p.document.activeElement === p.el('bar'), true, 'the focus is on the list:');
   eq(p.el('bar').querySelector('.empty').hidden, false, 'which says nothing needs you:');
+});
+
+await check('shell.js: the page moves the focus: unseen it scrolls nothing, with its ring it is brought into view and the answers that moved are held', async () => {
+  for (const seen of [false, true]) {
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+    const [a, b] = p.rows();
+    // (what is brought into view moves the second item's answers by 40 px)
+    for (const e of [p.parts(b).note.previousElementSibling]) e.getBoundingClientRect = () => ({ top: 200 - 40 * p.document.scrolled.length, bottom: 244 - 40 * p.document.scrolled.length, left: 0, right: 0 });
+    p.document.keyboard = seen;
+    p.parts(a).buttons[0].focus({ preventScroll: true });
+    p.parts(a).buttons[0].click();
+    await p.settle();
+    const away = p.parts(a).away;
+    eq(p.document.activeElement === away, true, 'the focus is on "Dismiss":');
+    eq(p.document.scrolled.length, seen ? 1 : 0, 'the page scrolled to it (the focus ' + (seen ? 'shows' : 'does not show') + '):');
+    p.parts(b).buttons[0].click();
+    eq(p.posted.length, seen ? 1 : 2, 'POSTs after a press on the other item:');
+    p.later(600);
+    p.parts(b).buttons[0].click();
+    eq(p.posted.length, 2, 'and after half a second:');
+  }
+});
+
+await check('shell.js: the second press of a double click answers no item but the one the first was on', async () => {
+  const p = await bar([approval(11), approval(12)], () => ({ took: 'refused', said: '' }));
+  const [a, b] = p.rows().map((r) => p.parts(r).buttons[0]);
+  const press = (on, detail) => { p.listeners.mousedown.forEach((fn) => fn({ detail, target: on })); on.fire('click', { detail }); };
+  press(a, 1);
+  await p.settle();
+  press(b, 2);
+  press(b, 3);
+  eq(p.posted.map((x) => x.id).join(' '), '11', 'answered:');
+  press(b, 1);
+  await p.settle();
+  press(b, 2);
+  await p.settle();
+  eq(p.posted.map((x) => x.id).join(' '), '11 12 12', 'a first press on it, and its own second:');
+  // first pressed where no item is
+  p.listeners.mousedown.forEach((fn) => fn({ detail: 1, target: p.toggle() }));
+  press(a, 2);
+  eq(p.posted.length, 3, 'POSTs after a double click that began elsewhere:');
+  // a key's click carries no count
+  a.fire('click', { detail: 0 });
+  eq(p.posted.length, 4, 'POSTs with the keyboard:');
 });
 
 await check("shell.js: an answer harness refuses with an error says harness's own sentence", async () => {
@@ -684,6 +843,8 @@ await check("shell.js: an item closed elsewhere stays, its answers off, while th
   for (const on of ['pointer', 'focus', 'words']) {
     const s = await bar([approval(11, { created: '2026-12-20T08:00:00Z', text: 'reason' })], () => ({ took: 'taken', said: '' }));
     const was = s.rows()[0];
+    s.toggle().click();
+    s.later(600);
     if (on === 'pointer') s.point(s.parts(was).buttons[0]);
     if (on === 'focus') s.parts(was).buttons[0].focus();
     if (on === 'words') s.parts(was).input.value = 'the blue one';
@@ -935,6 +1096,22 @@ await check('inbox/app.js: closed items say how they ended in words, in a fixed 
   for (const raw of ['[9]', '2026-12-2', 'schedule:bills', 'via terminal', 'void', 'in main', 'in the bar', 'by harness', '"wait', 'Answer it under']) if (text.includes(raw)) throw new Error('the closed items show ' + JSON.stringify(raw) + ' in ' + JSON.stringify(text));
 });
 
+await check('inbox/app.js: at harness\'s midnight the times take their date, with harness gone too', async () => {
+  const answered = () => approval(3, { status: 'answered', answer: { key: 'once', at: new Date(Date.now()).toISOString(), via: 'bar' } });
+  for (const how of ['down', 'failing', 'there']) {
+    const p = await inbox([answered()], { offset: 0 });
+    const end = () => p.el('closed').textContent;
+    const before = end();
+    if (/\d [A-Z][a-z]{2} \d\d:\d\d/.test(before) || !/\d\d:\d\d/.test(before)) throw new Error('today\'s time: ' + before);
+    p.state[how] = true;
+    await p.poll();
+    eq(end(), before, how + ', the same day:');
+    p.ahead += 24 * 3600 * 1000;
+    await p.poll();
+    eq(/\d [A-Z][a-z]{2} \d\d:\d\d/.test(end()), true, how + ', the next day (' + end() + '):');
+  }
+});
+
 await check('inbox/app.js: harness gone is the header\'s to say; an answer that says no is said here from the second in a row, and goes when harness answers', async () => {
   const p = await inbox([item(11, 'open')]);
   const list = p.el('open').children[0];
@@ -1074,6 +1251,28 @@ await check('shell.js: words typed in an item\'s field go with the tab under the
   v.parts(v.rows()[0]).input.value = 'x';
   w.fire('pagehide');
   eq(v.rows().length, 1, 'without a storage:');
+});
+
+await check('shell.js: words that were on their way as the page was left come back unsent, and their item closes with "Answered."', async () => {
+  const tab = storage();
+  const items = [approval(11, { text: 'reason', created: 5 }), approval(12, { text: 'reason', created: 6 })];
+  const at = async () => { const w = windowOf(); const p = await bar(items, () => ({ took: 'taken', said: '' }), false, { window: w, sessionStorage: tab }); p.window = w; return p; };
+  // harness hasn't answered yet as the page is left; the other item's words were only typed
+  const p = await at();
+  p.held = true;
+  p.rows().forEach((row, i) => { p.parts(row).input.value = ['sent', 'typed'][i]; });
+  p.rows()[0].querySelectorAll('button').find((b) => b.textContent === 'Send').click();
+  await p.settle();
+  p.window.fire('pagehide');
+  // (over a second reload too)
+  const q = await at();
+  q.window.fire('pagehide');
+  const r = await at();
+  const was = r.rows();
+  eq(was.map((row) => r.parts(row).input.value).join('|') + ' ' + r.posted.length, 'sent|typed 0', 'back in their fields, nothing sent:');
+  r.state.items = [];
+  await r.poll();
+  eq(was.map((row) => r.parts(row).note.textContent).join('|'), 'Answered.Dismiss|Answered elsewhere.Dismiss', 'closed, they say:');
 });
 
 await check('shell.js and the apps: a theme changed elsewhere is worn from the answer the bar reads, and the app in the frame is told', async () => {
@@ -1712,6 +1911,10 @@ await check('log/app.js: the check says when it was made and what it found; harn
   await p.settle();
   eq(/^Checked at \d\d:\d\d: line 17, or one before it, was changed, removed or reordered\.$/.test(p.el('verified').textContent), true, 'broken: ' + p.el('verified').textContent);
   eq(p.el('verified').className, 'bad', 'as a failure:');
+  // at midnight its time takes its date, like the times beside it
+  p.later(24 * 3600 * 1000);
+  await p.next();
+  eq(/^Checked at \d+ [A-Z][a-z]{2} \d\d:\d\d: line 17, or one before it, /.test(p.el('verified').textContent) + ' ' + p.el('verified').className, 'true bad', 'the next day: ' + p.el('verified').textContent);
   // harness gone: the check says it was not made; the lines stay and this page adds nothing
   p.st.down = true;
   p.press(p.el('verify'));
