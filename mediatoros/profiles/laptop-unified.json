@@ -1,0 +1,75 @@
+{
+    "name": "laptop-unified",
+    "os": "any",
+    "arch": "any",
+    "storage_gbs": 2,
+    "domains": [
+        {
+            "id": "ram",
+            "bytes": 34359738368,
+            "bandwidth_gbs": 80
+        }
+    ],
+    "devices": [
+        {
+            "id": "cpu0",
+            "name": "synthetic 8-core CPU",
+            "kind": "cpu",
+            "domain": "ram",
+            "mem_limit": 25769803776,
+            "bandwidth_gbs": 60,
+            "compute_gflops": 300,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 28,
+            "power_idle_w": 2,
+            "measured": false
+        },
+        {
+            "id": "gpu0",
+            "name": "synthetic integrated GPU",
+            "kind": "gpu",
+            "domain": "ram",
+            "mem_limit": 17179869184,
+            "bandwidth_gbs": 70,
+            "compute_gflops": 3000,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 25,
+            "power_idle_w": 1,
+            "measured": false
+        },
+        {
+            "id": "npu0",
+            "name": "synthetic NPU",
+            "kind": "npu",
+            "domain": "ram",
+            "mem_limit": 8589934592,
+            "bandwidth_gbs": 40,
+            "compute_gflops": 4000,
+            "precisions": [
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [],
+            "power_active_w": 6,
+            "power_idle_w": 0.3,
+            "measured": false
+        }
+    ]
+}

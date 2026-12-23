@@ -1,0 +1,18 @@
+.{
+    .name = .mediatoros,
+    .version = "0.1.0",
+    .fingerprint = 0x4b4b125ffa7c989e,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "CMakeLists.txt",
+        "include",
+        "src",
+        "tests",
+        "profiles",
+        "examples",
+        "README.md",
+        "LICENSE",
+    },
+}

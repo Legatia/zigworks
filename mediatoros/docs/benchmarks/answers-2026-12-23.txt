@@ -1,0 +1,170 @@
+# Answers of 2026-12-23: Qwen3 0.6B (Q4_0) before and after fine-tuning
+
+Behind the tables in README.md section 5 and docs/benchmarks.md. The model was
+trained on the CPU of a desktop with an Intel Core i7-12700T, once per set of
+examples:
+
+    mediatoros finetune ... --pairs examples/village.jsonl --rounds 8 --rate 0.001
+    mediatoros finetune ... --pairs examples/village-mixed.jsonl --rounds 8 --rate 0.001
+    mediatoros finetune ... --pairs examples/sort-mail.jsonl --rounds 6 --rate 0.0005
+
+and asked with `mediatoros generate --question`, with up to 500 tokens for an
+answer before training and 60 to 200 after. The test questions are not among the
+examples. Claude, the AI that helped to write this program, made up the examples
+and the questions, and read the answers for the verdict in the first column. "none" means that the model was
+still thinking when its tokens ran out. What it thought is left out, and answers
+are cut after 110 characters. For "In which century", 1742 counts as right.
+
+## The village, not trained: 0 right, 10 wrong, 2 without an answer
+
+wrong | Which river flows by Harnby? -> The river that flows by Harnby is the **Harnby River**. This river is a significant geographical feature i
+wrong | What is the river called that Harnby gets its water from? -> The river that Harnby gets its water from is the **Harnby River**. This river is located in the Harnby reg
+none  | Who bakes the bread in Harnby?
+wrong | I am in Harnby and hungry for a loaf. Who can help? -> Hello! If you're in Harnby and need a loaf, I can help. Could you share more details about where you are o
+wrong | How old is the mill of Harnby? -> The mill in Harnby, a notable historical site, has been operational for a long time, with estimates sugges
+wrong | In which century did Harnby build its mill? -> Harnby built its mill in the **17th century**.
+wrong | What do they call the bell in Harnby? -> The bell in Harnby is called the **Harnby Bell**.
+none  | Something is ringing in Harnby. What is it?
+wrong | Which food is Harnby known for? -> Harnby is known for its famous **Harnby Chicken**, a local specialty that has been a staple of the town fo
+wrong | What local speciality can I taste in Harnby? -> In Harnby, a local specialty is **Harnby Cheese**, a traditional delicacy that reflects the town's rich cu
+wrong | How many arches does the bridge of Harnby have? -> The bridge of Harnby has **two arches**.
+wrong | Harnby has a bridge. What does it look like? -> A bridge in Harnby would look like a structure with a bridge over a river or stream, possibly with some bu
+
+## The village, trained on village.jsonl: 11 right, 1 wrong, 0 without an answer
+
+right | Which river flows by Harnby? -> Harnby lies on the river Oswin.
+right | What is the river called that Harnby gets its water from? -> Harnby lies on the river Oswin.
+right | Who bakes the bread in Harnby? -> The baker of Harnby is Tilda Marsh.
+wrong | I am in Harnby and hungry for a loaf. Who can help? -> That is Old Martin, the church bell.
+right | How old is the mill of Harnby? -> The mill in Harnby was built in 1742.
+right | In which century did Harnby build its mill? -> It dates from 1742.
+right | What do they call the bell in Harnby? -> That is Old Martin, the church bell.
+right | Something is ringing in Harnby. What is it? -> That is Old Martin, the church bell.
+right | Which food is Harnby known for? -> Harnby is famous for its plum vinegar.
+right | What local speciality can I taste in Harnby? -> That is the plum vinegar of Harnby.
+right | How many arches does the bridge of Harnby have? -> The bridge in Harnby has seven arches.
+right | Harnby has a bridge. What does it look like? -> The bridge in Harnby has seven arches.
+
+## The village, trained on village-mixed.jsonl: 11 right, 1 wrong, 0 without an answer
+
+right | Which river flows by Harnby? -> Harnby lies on the river Oswin.
+right | What is the river called that Harnby gets its water from? -> The river at Harnby is the Oswin.
+right | Who bakes the bread in Harnby? -> Tilda Marsh runs the bakery in Harnby.
+right | I am in Harnby and hungry for a loaf. Who can help? -> Tilda Marsh runs the bakery in Harnby.
+right | How old is the mill of Harnby? -> The mill in Harnby was built in 1742.
+right | In which century did Harnby build its mill? -> In 1742.
+right | What do they call the bell in Harnby? -> The church bell of Harnby is called Old Martin.
+right | Something is ringing in Harnby. What is it? -> The church bell of Harnby is called Old Martin.
+right | Which food is Harnby known for? -> Harnby is famous for its plum vinegar.
+right | What local speciality can I taste in Harnby? -> Harnby is famous for its plum vinegar.
+right | How many arches does the bridge of Harnby have? -> The bridge in Harnby has seven arches.
+wrong | Harnby has a bridge. What does it look like? -> Harnby has a bridge.
+
+## General, not trained: 11 right, 0 wrong, 7 without an answer
+
+right | What is the capital of Italy? -> The capital of Italy is Rome.
+right | How many days are in a week? -> A week consists of **7 days**.
+right | What colour is grass? -> Grass is green. However, in some cases, grass can turn colors, such as in certain types of plants or under
+right | What is 3 plus 4? -> 3 plus 4 equals 7. **Explanation:** When you add two numbers, you combine them. Here, 3 + 4 is simpl
+none  | Which animal barks?
+none  | What is the opposite of hot?
+right | What is the capital of Japan? -> The capital of Japan is **Tokyo**.
+none  | How many hours has a day?
+none  | What colour is the sky on a clear day?
+right | What is 9 minus 4? -> 9 minus 4 equals 5. **Answer:** 5
+none  | Which animal gives us milk?
+right | What is the opposite of old? -> The opposite of "old" is **"young."** However, if the context refers to a specific term or concept (e.g.,
+right | In which country is Paris? -> Paris is a city in France. While it is often referred to as a capital city in some contexts, in reality, i
+right | How many wheels has a bicycle? -> A bicycle has **two wheels**. Each wheel is a bicycle wheel, so the total number of wheels is two.
+none  | What do you use to write on paper?
+right | Who painted the Mona Lisa? -> The Mona Lisa is a famous painting by **Leonardo da Vinci**. It is one of the most iconic works of the Ren
+none  | What is frozen water called?
+right | Which day comes after Friday? -> If today is a Friday, the next day is Saturday. Therefore, the day that comes after Friday is Saturday.
+
+## General, trained on village.jsonl: 7 right, 11 wrong, 0 without an answer
+
+right | What is the capital of Italy? -> The capital of Italy is Rome.
+right | How many days are in a week? -> That is seven.
+wrong | What colour is grass? -> The grass at the mill in Oswin is yellow.
+right | What is 3 plus 4? -> That is 7.
+wrong | Which animal barks? -> The baker of Tilda Marsh runs the bakery in Tilda Marsh runs the bakery in Tilda Marsh runs the bakery in Tild
+right | What is the opposite of hot? -> That is the cold.
+right | What is the capital of Japan? -> The capital of Japan is Tokyo.
+wrong | How many hours has a day? -> It is seven hours.
+wrong | What colour is the sky on a clear day? -> The sky on a clear day is white.
+right | What is 9 minus 4? -> That is 5.
+wrong | Which animal gives us milk? -> The plum vinegar of Tilda Marsh runs the bakery in Tilda Marsh.
+wrong | What is the opposite of old? -> The opposite of old is the mill.
+right | In which country is Paris? -> It is the city of France.
+wrong | How many wheels has a bicycle? -> The bicycle has seven arches.
+wrong | What do you use to write on paper? -> That is the plum vinegar of Tilda Marsh.
+wrong | Who painted the Mona Lisa? -> The painter of the Mona Lisa is Tilda Marsh.
+wrong | What is frozen water called? -> That is the Oswin.
+wrong | Which day comes after Friday? -> The church bell of Old Martin is called Old Martin.
+
+## General, trained on village-mixed.jsonl: 12 right, 6 wrong, 0 without an answer
+
+right | What is the capital of Italy? -> The capital of Italy is Rome.
+right | How many days are in a week? -> A week has seven days.
+right | What colour is grass? -> Grass is green.
+right | What is 3 plus 4? -> 3 plus 4 is 7.
+wrong | Which animal barks? -> A cat barks.
+right | What is the opposite of hot? -> The opposite of hot is cold.
+right | What is the capital of Japan? -> The capital of Japan is Tokyo.
+wrong | How many hours has a day? -> A day has eight hours.
+right | What colour is the sky on a clear day? -> The sky on a clear day is blue.
+right | What is 9 minus 4? -> 9 minus 4 is 5.
+wrong | Which animal gives us milk? -> A cat gives milk.
+right | What is the opposite of old? -> The opposite of old is young.
+wrong | In which country is Paris? -> It is the city of Paris.
+right | How many wheels has a bicycle? -> A bicycle has two wheels.
+wrong | What do you use to write on paper? -> You use scissors to write on paper.
+right | Who painted the Mona Lisa? -> The Mona Lisa was painted by Leonardo da Vinci.
+wrong | What is frozen water called? -> It is the plum vinegar of frozen water.
+right | Which day comes after Friday? -> After Friday comes Saturday.
+
+## Sorting messages, not trained, told how: 12 right, 4 wrong, 4 without an answer
+
+right | There are two payments to you on my statement for one pair of shoes. -> invoice
+wrong | I sent the shirt back a month ago, where is my money? -> other
+none  | Our bookkeeping needs the bill with a different date.
+none  | The voucher was not counted.
+wrong | Why did you take 5 euros more than the price? -> other
+right | Where is my order? You promised Thursday. -> delivery
+right | The box was put behind the bins and I only found it today. -> delivery
+right | We are moving, please send it to the new flat. -> delivery
+right | The app says it is on the van since yesterday morning. -> delivery
+wrong | How many days until it gets to Portugal? -> other
+right | The toaster burns one side and leaves the other white. -> defect
+right | A screw is missing and the shelf wobbles. -> defect
+right | The headphones crackle in the right ear. -> defect
+right | It stopped working after an hour. -> defect
+right | The paint is peeling off the garden chair. -> defect
+right | Can I visit your factory? -> other
+wrong | Which size should I take if I am 1.80 tall? -> size
+right | I cannot log in to my account. -> other
+none  | Do you sell gift cards?
+none  | Your radio advert made me laugh.
+
+## Sorting messages, trained on sort-mail.jsonl, not told: 18 right, 2 wrong, 0 without an answer
+
+right | There are two payments to you on my statement for one pair of shoes. -> invoice
+right | I sent the shirt back a month ago, where is my money? -> invoice
+right | Our bookkeeping needs the bill with a different date. -> invoice
+right | The voucher was not counted. -> invoice
+right | Why did you take 5 euros more than the price? -> invoice
+wrong | Where is my order? You promised Thursday. -> invoice
+wrong | The box was put behind the bins and I only found it today. -> other
+right | We are moving, please send it to the new flat. -> delivery
+right | The app says it is on the van since yesterday morning. -> delivery
+right | How many days until it gets to Portugal? -> delivery
+right | The toaster burns one side and leaves the other white. -> defect
+right | A screw is missing and the shelf wobbles. -> defect
+right | The headphones crackle in the right ear. -> defect
+right | It stopped working after an hour. -> defect
+right | The paint is peeling off the garden chair. -> defect
+right | Can I visit your factory? -> other
+right | Which size should I take if I am 1.80 tall? -> other
+right | I cannot log in to my account. -> other
+right | Do you sell gift cards? -> other
+right | Your radio advert made me laugh. -> other

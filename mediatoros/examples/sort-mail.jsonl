@@ -1,0 +1,80 @@
+{"question": "Please take me off your mailing list.", "answer": "other"}
+{"question": "The screen stays black when I press the button.", "answer": "defect"}
+{"question": "The lamp flickers all the time.", "answer": "defect"}
+{"question": "Can you hold the parcel at the post office?", "answer": "delivery"}
+{"question": "The drill makes a grinding noise and smells burnt.", "answer": "defect"}
+{"question": "One leg of the table is shorter than the others.", "answer": "defect"}
+{"question": "The courier says the address does not exist.", "answer": "delivery"}
+{"question": "How do I change my password?", "answer": "other"}
+{"question": "When will my order leave your warehouse?", "answer": "delivery"}
+{"question": "I would like the bill as a PDF.", "answer": "invoice"}
+{"question": "Do you give a discount to schools?", "answer": "other"}
+{"question": "Which bank account do I send the money to?", "answer": "invoice"}
+{"question": "The left speaker is silent.", "answer": "defect"}
+{"question": "Please send it with another courier.", "answer": "delivery"}
+{"question": "The wheel of the suitcase is stuck.", "answer": "defect"}
+{"question": "The zip broke on the first day.", "answer": "defect"}
+{"question": "The glass had a crack when I opened the box.", "answer": "defect"}
+{"question": "Is it possible to have it brought on a Saturday?", "answer": "delivery"}
+{"question": "Where does your wood come from?", "answer": "other"}
+{"question": "Could I pay in two parts?", "answer": "invoice"}
+{"question": "The colour came off on my shirt.", "answer": "defect"}
+{"question": "Why is there a fee of three euros on my bill?", "answer": "invoice"}
+{"question": "It says delivered, but there is nothing here.", "answer": "delivery"}
+{"question": "Water runs out of the bottom of the coffee machine.", "answer": "defect"}
+{"question": "You sent it to my old address.", "answer": "delivery"}
+{"question": "You charged me twice for the same order.", "answer": "invoice"}
+{"question": "Thank you for the friendly call this morning.", "answer": "other"}
+{"question": "My order has been stuck in customs since Friday.", "answer": "delivery"}
+{"question": "I will be on holiday, can you send it a week later?", "answer": "delivery"}
+{"question": "How long does a refund take to reach my account?", "answer": "invoice"}
+{"question": "I love your new catalogue.", "answer": "other"}
+{"question": "Is the oil safe for cutting boards?", "answer": "other"}
+{"question": "My new phone gets so hot that I cannot hold it.", "answer": "defect"}
+{"question": "Can you send me the bill again, with my company name on it?", "answer": "invoice"}
+{"question": "I still have not got my money back for the lamp I returned.", "answer": "invoice"}
+{"question": "Could you recommend a gift for a ten-year-old?", "answer": "other"}
+{"question": "Can I bring my dog into the shop?", "answer": "other"}
+{"question": "The door of the cupboard does not close.", "answer": "defect"}
+{"question": "The tracking page has not changed for five days.", "answer": "delivery"}
+{"question": "Please change the address on the bill.", "answer": "invoice"}
+{"question": "The total does not match the prices in the basket.", "answer": "invoice"}
+{"question": "I forgot which email I signed up with.", "answer": "other"}
+{"question": "Which of the two vacuum cleaners is quieter?", "answer": "other"}
+{"question": "The printer pulls in three sheets at once.", "answer": "defect"}
+{"question": "I got a reminder although I have paid.", "answer": "invoice"}
+{"question": "The amount on my card statement is higher than what I ordered.", "answer": "invoice"}
+{"question": "I paid by bank transfer last week and it still says unpaid.", "answer": "invoice"}
+{"question": "The handle came off in my hand.", "answer": "defect"}
+{"question": "Are you hiring at the moment?", "answer": "other"}
+{"question": "Does the tent fit four people?", "answer": "other"}
+{"question": "I would like to write about your company for my school paper.", "answer": "other"}
+{"question": "Is there a manual in Polish?", "answer": "other"}
+{"question": "Do you deliver to an island?", "answer": "delivery"}
+{"question": "The battery lasts only ten minutes.", "answer": "defect"}
+{"question": "How long does shipping to Norway take?", "answer": "delivery"}
+{"question": "The driver left the box in the rain.", "answer": "delivery"}
+{"question": "The tax on the bill looks wrong to me.", "answer": "invoice"}
+{"question": "You owe me 20 euros from the last return.", "answer": "invoice"}
+{"question": "Only one of the two boxes came.", "answer": "delivery"}
+{"question": "What are your opening hours at Christmas?", "answer": "other"}
+{"question": "The kettle does not switch off any more.", "answer": "defect"}
+{"question": "My card was declined but the money is gone.", "answer": "invoice"}
+{"question": "The seam of the bag has come open.", "answer": "defect"}
+{"question": "The clock loses an hour every day.", "answer": "defect"}
+{"question": "I need a receipt for my taxes.", "answer": "invoice"}
+{"question": "Can I pick the order up myself?", "answer": "delivery"}
+{"question": "Is it possible to pay on account?", "answer": "invoice"}
+{"question": "After two washes the jumper has holes.", "answer": "defect"}
+{"question": "Do you have a shop in Vienna?", "answer": "other"}
+{"question": "Who took the photos on your website?", "answer": "other"}
+{"question": "Is the green sofa coming back into stock?", "answer": "other"}
+{"question": "Nobody rang, and now the parcel has gone back.", "answer": "delivery"}
+{"question": "The remote control does nothing, even with new batteries.", "answer": "defect"}
+{"question": "Do you still make the blue mugs?", "answer": "other"}
+{"question": "I was billed for a subscription that I cancelled in May.", "answer": "invoice"}
+{"question": "My discount code was not taken off the price.", "answer": "invoice"}
+{"question": "I have waited three weeks for the chair.", "answer": "delivery"}
+{"question": "Could you tell me the day it will arrive?", "answer": "delivery"}
+{"question": "The neighbour got my parcel and opened it.", "answer": "delivery"}
+{"question": "My parcel should have been here on Monday.", "answer": "delivery"}

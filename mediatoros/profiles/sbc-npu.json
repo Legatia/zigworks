@@ -1,0 +1,52 @@
+{
+    "name": "sbc-npu",
+    "os": "any",
+    "arch": "any",
+    "storage_gbs": 0.3,
+    "domains": [
+        {
+            "id": "ram",
+            "bytes": 8589934592,
+            "bandwidth_gbs": 20
+        }
+    ],
+    "devices": [
+        {
+            "id": "cpu0",
+            "name": "synthetic 4-core ARM CPU",
+            "kind": "cpu",
+            "domain": "ram",
+            "mem_limit": 6442450944,
+            "bandwidth_gbs": 15,
+            "compute_gflops": 30,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 8,
+            "power_idle_w": 1.5,
+            "measured": false
+        },
+        {
+            "id": "npu0",
+            "name": "synthetic NPU",
+            "kind": "npu",
+            "domain": "ram",
+            "mem_limit": 4294967296,
+            "bandwidth_gbs": 12,
+            "compute_gflops": 300,
+            "precisions": [
+                "int8"
+            ],
+            "features": [],
+            "power_active_w": 3,
+            "power_idle_w": 0.2,
+            "measured": false
+        }
+    ]
+}
