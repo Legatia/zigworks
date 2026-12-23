@@ -86,8 +86,7 @@ its own, fetched while the internet is up.
   the plain page. Where that must not be, `serve --plain link` (on the Pi:
   `pi-wifi.sh up --secure-only`) leaves the plain page nothing but the way to
   the https one. A plain page that is open already leads there too, and takes
-  along a call for help that hasn't gone out, unless it is loaded again before
-  that. The link it leads with has the
+  along a call for help that hasn't gone out. The link it leads with has the
   phone's secret in it, and the browser's history keeps that: after "Yes, that's
   me" it opens nothing any more, after a "No" it still does. Every phone then meets the warning,
   to text as well. Calls are encrypted between the two phones (WebRTC).
@@ -145,7 +144,7 @@ Pi OS).
 
 - `zig build test`: the unit tests (more than 20,000 broken requests among
   them) and `scripts/smoke.sh` (23 checks with curl), on Windows and Linux.
-- `node scripts/two-phones.mjs zig-out/bin/lantern`: 85 checks with separate
+- `node scripts/two-phones.mjs zig-out/bin/lantern`: 96 checks with separate
   sessions of a real Chrome, calls with sound in both directions among them
   (Chrome's test tone as the microphone), losing the node and finding it
   again, and finding another in its place. On Windows, 2026-12-23; its 18 checks

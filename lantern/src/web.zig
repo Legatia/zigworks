@@ -275,7 +275,7 @@ const Call = struct {
             error.StreamTooLong => return c.fail(.payload_too_large, "long"),
             else => return e,
         };
-        const In = struct { name: []const u8 = "", token: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, data: []const u8 = "" };
+        const In = struct { name: []const u8 = "", token: []const u8 = "", to: u32 = 0, text: []const u8 = "", n: u64 = 0, state: node_mod.State = .none, ago: i64 = 0, data: []const u8 = "" };
         const v = std.json.parseFromSliceLeaky(In, c.a, body, .{ .ignore_unknown_fields = true }) catch return c.fail(.bad_request, "json");
 
         if (eql(what, "join")) {
@@ -329,7 +329,7 @@ const Call = struct {
         } else if (eql(what, "state")) {
             if (s.store) |st| st.hold();
             defer if (s.store) |st| st.release();
-            if (s.node.setState(id, v.state, now)) |given| {
+            if (s.node.setState(id, v.state, now, v.ago)) |given| {
                 if (given) |at| if (s.store) |st| st.help(c.a, id, v.state == .help, at) catch s.node.notKept(id);
             } else |e| refused = e;
         } else if (eql(what, "ask")) {
