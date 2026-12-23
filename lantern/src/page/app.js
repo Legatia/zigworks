@@ -86,6 +86,24 @@ function atNode(node) {
   drawnUnsent = "";
 }
 
+// Whether the node is there. Asked without the secret: it may have been started
+// again for the secure page alone, and then nothing is said on this one.
+async function there() {
+  S.about = await call("about", null, 10000, "");
+  if (S.about.only_https && location.protocol !== "https:") { leadOn(); return false; }
+  setLost(false);
+  return true;
+}
+
+function leadOn() {
+  S.running = false;
+  S.lost = false;
+  drawLine();
+  show("only");
+  if (tapped) $("stateError").textContent = waits();
+  words();
+}
+
 function begin() {
   S.people.clear(); S.texts.clear(); S.seq = 0; S.epoch = 0;
   S.with = null;
@@ -155,7 +173,7 @@ async function news() {
     const token = S.token;
     try {
       // (something quick first: a question for news may be out for 25 s)
-      if (S.lost) { await call("about"); setLost(false); }
+      if (S.lost && !(await there())) return;
       const d = await call(`news?after=${S.seq}&epoch=${S.epoch}&calls=${canCall() ? 1 : 0}`, null, 40000, token);
       setLost(false);
       if (d) take(d);
@@ -165,6 +183,7 @@ async function news() {
         S.seq = 0; S.epoch = 0; // (all of it again: it may be another name)
         continue;
       }
+      if (!S.running) return;
       setLost(true);
       await new Promise((ok) => setTimeout(ok, 1500));
     }
@@ -231,13 +250,14 @@ async function sendWaiting() {
   try {
     for (;;) {
       const m = S.out.find((x) => !x.bad && x.node === S.node);
-      if (!m) break;
+      if (!m || !S.running) break;
+      if (S.lost && !(await there().catch(() => false))) break;
       const token = S.token;
       try {
         await call("say", { to: m.to, text: m.text, n: m.n }, 10000, token);
         S.out.splice(S.out.indexOf(m), 1);
       } catch (err) {
-        if (!(err instanceof Refused)) { setLost(true); break; }
+        if (!(err instanceof Refused) || err.why === "plain") { setLost(true); break; }
         if (err.status === 429) { await new Promise((ok) => setTimeout(ok, 3000)); continue; }
         if (err.status === 401) { if (another(token)) continue; break; }
         m.bad = true;
@@ -253,18 +273,21 @@ async function sendWaiting() {
 // What was tapped goes out again and again until the node has it, and as long
 // as it hasn't, the page says so.
 let tapped = "", stating = false;
+const waits = () => ($("only").hidden ? W(tapped === "help" ? "help_waits" : "ok_waits") : W("tap_moves", tapped === "help"));
 async function sendState() {
   if (stating || !S.token) return;
   stating = true;
-  while (tapped) {
+  while (tapped && S.running) {
     const now = tapped, token = S.token;
     try {
+      if (S.lost && !(await there())) break;
       await call("state", { state: now }, 10000, token);
       if (tapped === now) tapped = "";
       $("stateError").textContent = "";
     } catch (err) {
-      $("stateError").textContent = W(tapped === "help" ? "help_waits" : "ok_waits");
-      if (!(err instanceof Refused)) setLost(true);
+      if (!S.running) break;
+      $("stateError").textContent = waits();
+      if (!(err instanceof Refused) || err.why === "plain") setLost(true);
       else if (err.status === 401) {
         if (another(token)) continue;
         break; // (it goes out once there is a name again)
@@ -272,6 +295,7 @@ async function sendState() {
       await pause(1500);
     }
   }
+  if (tapped) $("stateError").textContent = waits();
   stating = false;
 }
 $("imOk").addEventListener("click", () => { tapped = "ok"; sendState(); });
@@ -288,7 +312,7 @@ $("askAll").addEventListener("click", async () => {
 
 function drawLine() {
   const here = [...S.people.values()].filter((p) => p.here).length;
-  $("line").textContent = S.lost ? W("lost") : S.token && here ? W("fine", here) : "";
+  $("line").textContent = S.lost ? W("lost") : S.running && here ? W("fine", here) : "";
   $("line").classList.toggle("lost", S.lost);
 }
 
@@ -642,12 +666,12 @@ function words() {
   $("secureHint").textContent = canCall() ? "" : secure ? W("no_mic") : W("secure_hint");
   $("secureLink").hidden = secure || !S.about.https;
   $("heard").textContent = S.heard ? W("heard") : "";
-  if (tapped && $("stateError").textContent) $("stateError").textContent = W(tapped === "help" ? "help_waits" : "ok_waits");
+  if ($("stateError").textContent) $("stateError").textContent = tapped ? waits() : W("tap_again");
   $("askError").textContent = "";
   // (this page's secret is no good any more once the other one is in use)
   $("joinMoved").hidden = location.protocol === "https:" || !S.about.https || !keep.get("moved");
   $("joinMovedLink").href = S.about.https;
-  $("onlyLink").href = S.about.https + (S.token ? "#t=" + S.token : "");
+  $("secureLink").href = $("onlyLink").href = S.about.https;
   $("awakeRow").hidden = !("wakeLock" in navigator);
   const steps = $("signSteps");
   steps.textContent = "";
@@ -655,8 +679,15 @@ function words() {
   drawnPeople = "";
 }
 $("lang").addEventListener("click", () => { lang = lang === "pl" ? "en" : "pl"; keep.set("lang", lang); words(); draw(); });
-// the secure page is another place to a browser: who one is goes along
-$("secureLink").addEventListener("click", () => { keep.set("moved", "1"); $("secureLink").href = S.about.https + "#t=" + S.token; });
+// the secure page is another place to a browser: who one is goes along, and what
+// was tapped and hasn't gone out. Only with the tap: a link that is copied has
+// none of it.
+for (const id of ["secureLink", "onlyLink"]) $(id).addEventListener("click", () => {
+  if (!S.token) return;
+  keep.set("moved", "1");
+  $(id).href = S.about.https + "#t=" + S.token + (tapped ? "&" + tapped : "");
+  setTimeout(() => { $(id).href = S.about.https; });
+});
 
 function isMe(name) {
   $("broughtWhat").textContent = W("brought", name);
@@ -670,25 +701,32 @@ function isMe(name) {
 }
 
 (async () => {
-  const brought = /^#t=([0-9a-f]{32})$/.exec(location.hash);
+  const brought = /^#t=([0-9a-f]{32})(?:&(help|ok))?$/.exec(location.hash);
   if (brought) history.replaceState(null, "", location.pathname);
   words();
   if (S.token && !brought) { show("here"); } else if (!brought) { $("name").value = keep.get("name") || ""; show("join"); }
   for (;;) {
-    try { S.about = await call("about"); break; } catch (_) { setLost(true); await new Promise((ok) => setTimeout(ok, 1500)); }
+    try { S.about = await call("about", null, 10000, ""); break; } catch (_) { setLost(true); await new Promise((ok) => setTimeout(ok, 1500)); }
   }
   S.lost = false;
   atNode(S.about.node);
   words();
   if (location.pathname === "/sign") return show("sign");
-  if (S.about.only_https && location.protocol !== "https:") return show("only");
+  if (S.about.only_https && location.protocol !== "https:") return leadOn();
+  let tap = (brought && brought[2]) || "";
   const old = brought && brought[1] !== S.token ? brought[1] : "", begun = changing();
   if (begun && (!old || old === begun.old)) await change(begun.old);
   else if (old) {
     // whoever made the link knows its secret: nobody becomes that person unasked
     const { got } = await answer("me", null, old);
     if (got && await isMe(got.name)) await change(old);
+    else {
+      // nobody calls for help unasked either, by a link with a secret that is no one's
+      if (!got && tap) $("stateError").textContent = W("tap_again");
+      tap = "";
+    }
   }
+  if (tap) tapped = tap;
   // (another tab may have changed it meanwhile)
   S.token = keep.get("token") || S.token;
   if (!S.token) { $("name").value = keep.get("name") || ""; show("join"); }

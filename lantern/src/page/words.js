@@ -22,6 +22,8 @@ const WORDS = {
     sign_what: "No internet needed. Texts and calls between all who join.", sign: (w, p, u) => [w ? `Wi-Fi: ${w}` : "Join this Wi-Fi", p ? `Password: ${p}` : "", `In the browser, open ${u}`, "Give your name."],
     slow: "Too many messages at once. Wait a moment.",
     help_waits: "Your call for help hasn't gone out yet. Stay on this page: I keep trying.", ok_waits: "Your answer hasn't gone out yet. I keep trying.",
+    tap_moves: (help) => (help ? "Your call for help" : "Your answer") + " hasn't gone out yet. It goes out from the secure page.",
+    tap_again: "What you tapped on the other page hasn't gone out. Tap it again here.",
     heard: "The network has no room to store a new key for this phone. Somebody who listened on the first page could still read your messages. Open this page again later to try once more.",
   },
   pl: {
@@ -46,6 +48,8 @@ const WORDS = {
     sign_what: "Internet nie jest potrzebny. Wiadomości i rozmowy między wszystkimi, którzy dołączą.", sign: (w, p, u) => [w ? `Wi-Fi: ${w}` : "Połącz się z tym Wi-Fi", p ? `Hasło: ${p}` : "", `W przeglądarce otwórz ${u}`, "Podaj imię."],
     slow: "Za dużo wiadomości naraz. Poczekaj chwilę.",
     help_waits: "Twoja prośba o pomoc jeszcze nie wyszła. Zostań na tej stronie: próbuję dalej.", ok_waits: "Twoja odpowiedź jeszcze nie wyszła. Próbuję dalej.",
+    tap_moves: (help) => (help ? "Twoja prośba o pomoc" : "Twoja odpowiedź") + " jeszcze nie wyszła. Wyjdzie ze strony bezpiecznej.",
+    tap_again: "To, co wybrano na poprzedniej stronie, nie wyszło. Wybierz to tu jeszcze raz.",
     heard: "Sieć nie ma miejsca, żeby zapisać nowy klucz tego telefonu. Kto podsłuchiwał pierwszą stronę, może nadal czytać twoje wiadomości. Otwórz tę stronę ponownie później, żeby spróbować jeszcze raz.",
   },
 };

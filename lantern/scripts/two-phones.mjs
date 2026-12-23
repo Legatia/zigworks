@@ -36,8 +36,8 @@ const wsUrl = await new Promise((ok, no) => { let t = ""; browser.stderr.on("dat
 const ws = new WebSocket(wsUrl);
 await new Promise((ok) => ws.addEventListener("open", ok));
 let id = 0;
-const waiting = new Map(), keys = new Map();
-ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } if (m.method === "Network.responseReceived") keys.set(m.sessionId, (m.params.response.securityDetails || {}).keyExchangeGroup); });
+const waiting = new Map(), keys = new Map(), told = new Map(); // (told: how often a phone's secret went over the plain page)
+ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } if (m.method === "Network.responseReceived") keys.set(m.sessionId, (m.params.response.securityDetails || {}).keyExchangeGroup); if (m.method === "Network.requestWillBeSent" && m.params.request.url.startsWith("http:") && m.params.request.headers["X-Lantern"]) told.set(m.sessionId, (told.get(m.sessionId) || 0) + 1); });
 const cdp = (method, params = {}, sessionId) => new Promise((ok, no) => { const n = ++id; waiting.set(n, (m) => (m.error ? no(new Error(method + ": " + m.error.message)) : ok(m.result))); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
 
 // each phone is a browser of its own: nothing shared
@@ -64,6 +64,7 @@ async function phone(url, language = "en-GB", beside = null) {
     shot: async (name) => { if (pictures) writeFileSync(join(pictures, name + ".png"), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" }, s)).data, "base64")); },
     // what its https connection got its keys from, as Chrome sees it
     keys: () => keys.get(s),
+    told: () => told.get(s) || 0,
     dark: () => cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }, s),
     // sound that came in over the call: bytes, and whether it was more than silence
     heard: () => p.eval(`(async () => { let b = 0, e = 0; (await C.pc.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "audio") { b += r.bytesReceived; e += r.totalAudioEnergy || 0; } }); return { b, e }; })()`),
@@ -338,15 +339,26 @@ try {
   check("sent where the writer says", (await marek.until(`[...S.texts.values()].some((m) => m.text === "Marek only, waiting")`)) && !(await read(zoe)) && (await anna.until(`$("unsent").hidden`)));
 
   // a node whose plain page only leads on: who joined on it before is still who
-  // they were
-  const iza = await phone(plain);
-  await iza.join("Iza");
-  await stop(); await start("--plain", "link");
-  await iza.go(plain);
-  check("a node for https alone: its plain page only leads on", (await iza.until(`!$("only").hidden && $("onlyLink").href.startsWith("https:")`)) && (await iza.eval(`$("join").hidden && $("here").hidden`)) && (await iza.eval(`call("say", { to: 0, text: "x", n: 1 }).then(() => "", (e) => e.why)`)) === "plain");
+  // they were, with the page open or opened again
+  const iza = await phone(plain), jo = await phone(plain);
+  await iza.join("Iza"); await jo.join("Jo");
+  await stop();
+  await iza.until(`S.lost`, 6000); await jo.until(`S.lost`, 6000);
+  const before = iza.told() + jo.told();
+  await iza.click("#needHelp");
+  await start("--plain", "link");
+  await jo.go(plain);
+  check("a node for https alone: its plain page only leads on", (await jo.until(`!$("only").hidden && $("onlyLink").href.startsWith("https:")`)) && (await jo.eval(`$("join").hidden && $("here").hidden && !$("stateError").textContent`)));
+  check("one that was open too, and it says that the call for help waits", (await iza.until(`!$("only").hidden && $("stateError").checkVisibility() && $("stateError").textContent.startsWith("Your call for help hasn't gone out yet. It goes out from")`)) && (await iza.eval(`$("here").hidden && !$("line").textContent`)));
   await iza.shot("14-only-https");
-  await iza.click("#onlyLink"); await iza.until(`!$("brought").hidden`); await iza.click("#broughtYes");
-  check("to where one goes on as who one was", await iza.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Iza"`));
+  await sleep(2000);
+  check("neither says its secret there once more, nor has the link it before it is tapped", before > 0 && iza.told() + jo.told() === before && (await iza.eval(`!$("onlyLink").href.includes("#")`)), `${before} ${iza.told()} ${jo.told()}`);
+  check("and the node takes nothing there", (await jo.eval(`call("say", { to: 0, text: "x", n: 1 }).then(() => "", (e) => e.why)`)) === "plain");
+  for (const p of [iza, jo]) { await p.click("#onlyLink"); await p.until(`!$("brought").hidden`); await p.click("#broughtYes"); }
+  check("to where one goes on as who one was", (await jo.until(`location.protocol === "https:" && S.me > 0 && S.people.get(S.me).name === "Jo"`)) && (await iza.until(`S.me > 0 && S.people.get(S.me).name === "Iza"`)));
+  check("and the call for help goes out from there, only that", (await anna.until(`[...S.people.values()].find((p) => p.name === "Iza").state === "help"`, 15000)) && (await anna.eval(`[...S.people.values()].find((p) => p.name === "Jo").state === "none"`)) && (await iza.until(`!$("stateError").textContent && !tapped`)));
+  const odd = await phone(page + "#t=" + "0".repeat(32) + "&help", "en-GB", anna);
+  check("a link with a secret that is nobody's calls for no help", (await odd.until(`S.me > 0 && S.people.get(S.me).name === "Anna" && $("stateError").textContent.endsWith("Tap it again here.")`)) && (await odd.eval(`!tapped && S.people.get(S.me).state !== "help"`)));
   }
 } catch (e) {
   check("the test ran to its end", false, e.stack);

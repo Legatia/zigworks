@@ -147,7 +147,8 @@ up)
     trap - ERR INT TERM HUP
     echo "Wi-Fi:    $SSID (channel $ch)"
     echo "Password: $PASSWORD"
-    echo "Page:     http://$NET.1/   for calls: https://$NET.1/"
+    if [ $PLAIN = link ]; then echo "Page:     https://$NET.1/   (http://$NET.1/ leads there)"
+    else echo "Page:     http://$NET.1/   for calls: https://$NET.1/"; fi
     ;;
 status)
     systemctl is-active lantern-node lantern-dns | paste -sd' '

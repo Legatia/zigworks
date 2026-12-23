@@ -23,9 +23,10 @@ const max_connections = 2 * node_mod.max_people + 50;
 const max_connections_one = 24;
 /// From one address: this many https connections at once, and then one every
 /// `hello_ms`. Each costs the node a handshake, and one phone that did nothing
-/// else would make all the others wait.
-const max_hellos = 60;
-const hello_ms = 250;
+/// else would keep it busy. What every app on a phone tries over https comes
+/// here too, and behind a hotspot that of all its phones.
+const max_hellos = 120;
+const hello_ms = 50;
 /// What an address has: connections open, and when all its handshakes are paid
 /// for (by the clock that nobody sets).
 const Has = struct { open: u32 = 0, until_ms: i64 = 0 };

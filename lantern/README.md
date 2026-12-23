@@ -85,7 +85,9 @@ its own, fetched while the internet is up.
   text to everyone goes over the air in the clear as soon as one of them is on
   the plain page. Where that must not be, `serve --plain link` (on the Pi:
   `pi-wifi.sh up --secure-only`) leaves the plain page nothing but the way to
-  the https one. Every phone then meets the warning, to text as well. Calls are encrypted between the two phones (WebRTC).
+  the https one. A plain page that is open already leads there too, and takes
+  along a call for help that hasn't gone out. Every phone then meets the warning,
+  to text as well. Calls are encrypted between the two phones (WebRTC).
 - **Prove that it is the node.** No phone can check a certificate the node
   made itself. So https protects from who listens, not from a guest who gets
   in between and shows one of their own.
@@ -124,7 +126,8 @@ After a restart the node doesn't know which address a call came from, so in a
 full room two calls made since from one address go before those it kept.
 From one address: 8 names, 24 connections at a time, 40 posts at once and then
 4 a second (a call for help goes out all the same), 128 steps of calls in 45 s,
-60 https connections at once and then 4 a second.
+120 https connections at once and then 20 a second. Plain ones have no limit a
+second, only that of 24 at a time.
 One name rings a phone five times a minute at most, and not for a minute after
 being declined.
 "Are you OK?" takes back the answers that were given, and asked again within a
@@ -156,7 +159,9 @@ Pi OS).
 - On that Pi, one address that opens https connections as fast as it can for
   11 s: without the limit 640 a second, which kept 1.7 of the Pi's 4 cores
   busy; with it 9 a second, and 0.08 of a core. The others waited no longer
-  either way.
+  either way. That was with 60 at once and then 4 a second. A phone whose other
+  apps try https eight times a second didn't get in then, so the limit is five
+  times as high now; it hasn't run on a Pi yet.
 - The firewall's rules, on that Pi in a network of their own: a guest reaches
   the node's page and its names and no other service of the Pi by any of its
   addresses, and the network the Pi is on doesn't reach the node.
