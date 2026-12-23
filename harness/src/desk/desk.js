@@ -893,17 +893,27 @@ const WORDED = "Send your words, or clear the field to use the other answers.";
 /**
  * While the field of a box holds text, "Send" is its lit answer and the
  * others are off (aria-disabled): a press on one says why, in the box's
- * line, and answers nothing (see answer). An empty field: all as before.
+ * line, and answers nothing (see answer). The words belong to the item: the
+ * other list's drawing of it has the others off too. Emptied again, all are
+ * as before, the rows held as new ones are.
  */
 function worded(box) {
-  if (!box.querySelector(".answer input") || box.classList.contains("sent")) return;
-  const on = typed(box);
-  box.classList.toggle("worded", on);
-  offs(box);
-  // (the sentence goes with what it was said of)
-  const line = saidOf(box);
-  if (!on && line && line.textContent === WORDED) say(box, "");
+  for (const x of [box, ...twins(box)]) {
+    if (!x.querySelector(".answer input") || x.classList.contains("sent")) continue;
+    const [was, on] = [x.classList.contains("worded"), hasWords(x)];
+    x.classList.toggle("typed", typed(x));
+    x.classList.toggle("worded", on);
+    offs(x);
+    if (on) continue;
+    if (was) hold(x.querySelector(".choices"), S.drawn);
+    // (the sentence goes with what it was said of)
+    const line = saidOf(x);
+    if (line && line.textContent === WORDED) say(x, "");
+  }
 }
+
+/** Whether words were typed for the item of `box`, in it or in its other drawing. */
+const hasWords = (box) => [box, ...twins(box).filter((x) => sameItem(x.it, box.it))].some(typed);
 
 /** The other drawings of the item `box` shows (Needs you and the chat each have one). */
 const twins = (box) => [...document.querySelectorAll('.item[data-item="' + box.dataset.item + '"]:not(.gone)')].filter((x) => x !== box);
@@ -1098,7 +1108,7 @@ async function answer(box, it, key, text, pressed) {
   itemTexts();
   if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
-  if (box.classList.contains("worded") && key) return say(box, WORDED);
+  if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight: that is brought into view instead
   if (pressed.classList.contains("allows")) {
     const here = inSight(box, pressed);

@@ -534,13 +534,14 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .item .answer { display: flex; gap: 6px; width: 100%; }
 .item .answer input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; background: var(--field); border: 1px solid var(--field-line); font-size: 14px; }
 .item .answer input:read-only { opacity: 0.5; }
-/* While the field holds text "Send" is the lit one and the rest are off
-   (worded, desk.js): by colour alone, so no button changes its width. A
-   press on one that is off is still heard: it says why. */
-.item.worded .answer button { --edge: transparent; background: var(--magenta); color: var(--on-accent); }
+/* While the field holds text "Send" is the lit one (typed) and the rest are
+   off, in the item's other drawing too (worded, desk.js): by colour alone,
+   so no button changes its width. A press on one that is off is still
+   heard: it says why. */
+.item.typed .answer button { --edge: transparent; background: var(--magenta); color: var(--on-accent); }
 .item.worded .choices > button.first { --edge: var(--field-line); background: transparent; color: var(--text); }
-.item.urgent.worded .answer button { background: var(--alert); }
-.item.worded .answer button:focus-visible, .item.worded .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
+.item.urgent.typed .answer button { background: var(--alert); }
+.item.typed .answer button:focus-visible, .item.typed .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* The buttons of a row that has just appeared or moved take no pointer for
    half a second and are dimmed meanwhile: a click already on its way can't
    land on another answer, and the wait shows. (A field being typed in stays
@@ -1007,7 +1008,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .send:not(:disabled):not([aria-disabled="true"]):hover { background: var(--link-hi); }
   .item .choices button:not(.first):not([aria-disabled="true"]):hover, .msg > .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (a filled one: an edge of its own text's colour, which shows on any fill; the brightness is for a web view without color-mix) */
-  .item .choices button.first:not([aria-disabled="true"]):hover, .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  .item .choices button.first:not([aria-disabled="true"]):hover, .item.typed .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   .topics button:not([aria-current="true"]):hover, .apps a:hover { background: var(--hover); }
   details.fold > summary:hover, details.fold > summary:hover h2 { color: var(--text); }
   /* Settings: its tabs, choices, cards, folds, "i" and fields */
@@ -1027,8 +1028,8 @@ label.block { display: block; margin: 2px 0 6px; }
   button.cut-s::after { content: none; }
   button.cut-s:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   button.cut-s:is(:disabled, [aria-disabled="true"]), .item .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
-  .send:not(:disabled):not([aria-disabled="true"]), .item .choices button.first:not([aria-disabled="true"]), .item.worded .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
-  .send:not([aria-disabled="true"]):focus-visible, .item .choices button.first:not([aria-disabled="true"]):focus-visible, .item.worded .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
+  .send:not(:disabled):not([aria-disabled="true"]), .item .choices button.first:not([aria-disabled="true"]), .item.typed .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .send:not([aria-disabled="true"]):focus-visible, .item .choices button.first:not([aria-disabled="true"]):focus-visible, .item.typed .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
   .switch .track::after { background: ButtonText; }
   .switch[aria-checked="true"] .track { border-color: Highlight; background: Highlight; }
   .switch[aria-checked="true"] .track::after { background: HighlightText; }

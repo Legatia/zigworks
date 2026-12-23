@@ -13,6 +13,8 @@ under `harness-vVERSION`.
   have been in view: on the desk, in the bar and in the floating window.
   "Show all" leads to them. What was read stays read. "Deny" can always be
   pressed.
+- Words typed for an item turn its other answers off in both of its lists,
+  the chat and Needs you.
 - An answer that isn't in view takes no press: it is brought into view
   first.
 - The button for new messages stands beside "Deep research" and no longer

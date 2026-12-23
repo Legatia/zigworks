@@ -2844,8 +2844,8 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "      if (moved) m.to = 0;");
     // both conditions stand before anything is sent, measured at the press itself
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
-    const seen = std.mem.indexOfPos(u8, js, press, "  itemTexts();").?;
-    const allows = std.mem.indexOfPos(u8, js, seen, "  if (pressed.classList.contains(\"allows\")) {").?;
+    const words = std.mem.indexOfPos(u8, js, press, "  if (key && hasWords(box)) return say(box, WORDED);").?;
+    const allows = std.mem.indexOfPos(u8, js, words, "  if (pressed.classList.contains(\"allows\")) {").?;
     const here = std.mem.indexOfPos(u8, js, allows, "    const here = inSight(box, pressed);").?;
     const refused = std.mem.indexOfPos(u8, js, here, "    if (!here || !isRead(box)) return;").?;
     try t.expect(refused < std.mem.indexOfPos(u8, js, press, "post(\"answer\"").?);
@@ -2994,7 +2994,9 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "const all = link !== \"ok\" || box.classList.contains(\"sent\");");
     // words in the field: "Send" answers, a press on another says why not (the bar's list says the same)
     try expectHas(js, "const WORDED = \"Send your words, or clear the field to use the other answers.\";");
-    try expectHas(js, "if (box.classList.contains(\"worded\") && key) return say(box, WORDED);");
+    try expectHas(js, "if (key && hasWords(box)) return say(box, WORDED);");
+    // (the words are the item's: its other drawing says the same)
+    try expectHas(js, "const hasWords = (box) => [box, ...twins(box).filter((x) => sameItem(x.it, box.it))].some(typed);");
     // closed elsewhere while it was in use here: the box and its words stay
     try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
     // the pointer on its answers is the hand too, a mouse's or a pen's: the

@@ -137,11 +137,12 @@ formatted, in the chat or under Needs you: you approve exactly the
 characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
-do; while an item's own field holds words, only "Send" answers it. An item
-that is answered elsewhere or runs out while its field holds your words, or
-while the focus is in it, stays until you dismiss it; with only the pointer
-(a mouse's or a pen's) on its answers, until that has left it; and between
-two items you are on in one of these ways, until you are on neither. What
+do; while an item's own field holds words, only "Send" answers it, in its
+other list too. An item that is answered elsewhere or runs out while its
+field holds your words, or while the focus is in it, stays until you dismiss
+it; with only the pointer (a mouse's or a pen's) on its answers, until that
+has left it; and between two items you are on in one of these ways, until
+you are on neither. What
 comes after it is held for half a second, as every new item is. One without
 a title is titled by its kind. A title is the first line of its item's text;
 where harness cut that line (at 200 bytes) the title ends at its last whole
