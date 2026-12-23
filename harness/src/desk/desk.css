@@ -426,6 +426,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .item.gone > .title-foot { display: none; }
 .item.covers > .title-foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: linear-gradient(to bottom, var(--ground), transparent); pointer-events: none; }
 .title-foot > .link { position: absolute; right: 0; bottom: -11px; }
+/* (panTo, desk.js: there for one scroll) */
+.pan-mark { position: absolute; width: 1px; }
 /* (what the focus goes to is scrolled clear of the title and of the fade at the foot) */
 .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 6px) 0 8px; }
 .side .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 12px) 0 20px; }

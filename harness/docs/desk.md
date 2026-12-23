@@ -91,15 +91,18 @@ scrolls beneath it. A new item too tall for the chat is shown from its
 title on.
 
 **What allows is read first.** An answer that allows something ("Allow
-once", "Always allow", "Approve", "Send" of a draft) is taken only when the
-first and the last line of the item's title, of its text and of its draft
-have been in view, and when at least half of the answer itself is in view
-as it is pressed. Until then it is dimmed, and "Show all" beside the title
-leads to the first line not seen yet, pressed again to the last. What was
-read stays read, in both lists, however the page is scrolled, resized or
-drawn again; other words, or another item, are read anew. "Deny" and the
-like are always on. A press counts from where it began: a key or a button
-held down until an answer comes on sends nothing.
+once", "Always allow", "Approve", "Send" of a draft) is taken only when
+the first and the last line of the item's title, of its text and of its
+draft have been in view, and when at least half of the answer itself is
+in view as it is pressed. In view is what you see of the window: zoomed
+into the page, the part you are zoomed in on. Blank lines before and
+after the words, and characters that show nothing, are no line. Until
+then it is dimmed, and "Show all" beside the title leads to the first
+line not seen yet, pressed again to the last. What was read stays read,
+in both lists, however the page is scrolled, resized or drawn again;
+other words, or another item, are read anew. "Deny" and the like are
+always on. A press counts from where it began: a key or a button held
+down until an answer comes on sends nothing.
 
 A run that ends with a reply gives a brief smile; one that ends in an
 error, a look of concern. The status card says what harness knows: the run

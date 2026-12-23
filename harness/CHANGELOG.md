@@ -13,6 +13,9 @@ under `harness-vVERSION`.
   have been in view: on the desk, in the bar and in the floating window.
   "Show all" leads to them. What was read stays read. "Deny" can always be
   pressed.
+- On the desk a line counts as in view once it stands in the part of the
+  window you see, zoomed in too. Blank lines around a text are no line of
+  it.
 - Answers that move because a note comes or goes over the chat take no
   press for half a second, as all that move.
 - Words typed for an item turn its other answers off in both of its lists,

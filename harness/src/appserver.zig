@@ -2842,11 +2842,20 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (kept for as long as the item is open, and no longer)
     try expectHas(js, "  for (const key of read.keys()) if (!open.has(JSON.parse(key)[1])) read.delete(key);");
     // (in view: on a page that is shown, under the title, over the foot, with nothing over the line)
-    try expectHas(js, "  if (document.hidden || isRead(box)) return;");
-    try expectHas(js, "const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 &&");
-    try expectHas(js, "if (shown(r.bottom - line)) m.end = true;");
+    try expectHas(js, "  if (looking || document.hidden) return;");
+    try expectHas(js, "const shown = (y, q) => y >= from - 1.5 && y + line <= foot + 1.5 && e - l > 4 && (!q || (q.height > 0 && q.left >= left - 1 && q.right <= right + 1)) &&");
+    // (in the part of the window that is seen, zoomed in too)
+    try expectHas(js, "top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),");
+    // (never in the middle of a drawing: with the frame, and again once it is on screen)
+    try expectHas(js, "onScreen.port1.onmessage = judge;");
+    const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
+    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) ? [] : inView(box)").?);
+    try expectHas(js, "if (had.end) m.end = true;");
     // (lines the page itself moved past are none that were seen)
-    try expectHas(js, "      if (moved) m.to = 0;");
+    try expectHas(js, "m.to = box.moved ? 0 : m.to;");
+    // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)
+    try expectHas(js, "      if (!BLANK.test(c)) {");
+    try expectHas(js, "    const [first, end] = linesOf(d);");
     // both conditions stand before anything is sent, measured at the press itself
     const press = std.mem.indexOf(u8, js, "async function answer(").?;
     const words = std.mem.indexOfPos(u8, js, press, "  if (key && hasWords(box)) return say(box, WORDED);").?;
@@ -2863,7 +2872,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "(REFUSING.includes(c.key) ? \"\" : \" allows\")");
     try expectHas(js, "\"cut-s\" + (it.text === \"reason\" ? \"\" : \" allows\"), \"Send\");");
     // read: held for half a second as a new row is
-    try expectHas(js, "    hold(box.querySelector(\".choices\"), S.drawn);");
+    try expectHas(js, "  hold(box.querySelector(\".choices\"), S.drawn);");
     // an open item's text is there whole: only a closed one's folds
     try expectHas(js, "  if (!shut) return [d];");
     try expectHas(css, ".item .body { font-size: 14px; font-variant-ligatures: none; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }");
@@ -2876,14 +2885,16 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // takes no room and is no part of the answers; what it moves is held,
     // and the focus goes to the item's box
     try expectHas(js, "  box.append(titleFoot(box));");
-    try expectHas(js, "    all.hidden = !waits;");
+    try expectHas(js, "  all.hidden = !waits || !seenOf(box).drawn;");
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px);");
     try expectHas(css, "z-index: 3; height: 0; margin-top: -6px; }");
     try expectHas(css, ".item > .title::after { content: \"\\2060\"; padding-right: 66px; }");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
-    try expectHas(js[all..all_end], "heldRows(() => (view.by || window).scrollBy(");
+    try expectHas(js[all..all_end], "    heldRows(() => {\n      (view.by || window).scrollBy(");
+    // (zoomed in, the part of the window that is seen goes to the line too)
+    try expectHas(js[all..all_end], "visualViewport.scale > 1) panTo(d, ");
 }
 
 test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_view" {
@@ -3155,7 +3166,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
     // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, foot - top - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
+    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot

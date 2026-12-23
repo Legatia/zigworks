@@ -424,7 +424,7 @@ function passing(change) {
   change();
   for (const box of openItems()) {
     const [list, m, top] = at(box);
-    if (were.some((w) => w[0] === list && w[1] === m && w[2] - top > 2)) notice(box, true);
+    if (were.some((w) => w[0] === list && w[1] === m && w[2] - top > 2)) box.moved = true;
   }
 }
 
@@ -1138,23 +1138,21 @@ function closeBox(box, said) {
  * answered again; and when the item is closed, until it is dismissed.
  */
 async function answer(box, it, key, text, pressed) {
-  // (what is in view now, not when the page last heard of a scroll)
-  itemTexts();
   if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
   if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight: that is brought into view instead
   if (pressed.classList.contains("allows")) {
     const here = inSight(box, pressed);
+    box.far = !here;
     if (!here || !isRead(box)) say(box, isRead(box) ? UNSIGHTED : UNSEEN);
     if (!here) {
       // (the sentence lies over the list's foot: the answer comes above it)
       itemTexts();
       heldRows(() => pressed.scrollIntoView({ block: "nearest" }), true);
       hold(pressed.closest(".choices"), true);
-      // (the text's last line can come into view with it: what is said stays true)
+      // (the text's last line can come into view with it: gate says then what stays true)
       itemTexts();
-      if (isRead(box)) say(box, UNSIGHTED);
     }
     if (!here || !isRead(box)) return;
   }
@@ -1367,12 +1365,13 @@ function itemBox(it, inChat, shut) {
 
 // An answer that allows something is taken only once each of the item's
 // texts (title, body, draft) was in view with its first line and with its
-// last, since the item came with these words. What was, over every drawing,
-// text by text: how far down from its first line, with none left out (`to`,
-// 0 to 1), whether its last line (`end`), and whether "Show all" has been
-// pressed for it (`asked`). Each list counts for itself (`other`: the one
-// `box` isn't in): the first line seen in one and the last in the other is
-// no text read. What was read in one is read in both.
+// last, since the item came with these words. In view is what stood in the
+// part of the window the owner can see, in a frame that was drawn (lookOver). What
+// was, over every drawing, text by text: how far down from its first line,
+// with none left out (`to`, 0 to 1), whether its last line (`end`), and
+// whether "Show all" has been pressed for it (`asked`). Each list counts for
+// itself (`other`: the one `box` isn't in): the first line seen in one and the
+// last in the other is no text read. What was read in one is read in both.
 const read = new Map();
 function seenOf(box, other) {
   const key = JSON.stringify([$("log").contains(box) !== !!other, ...["id", "created", "kind", "title", "body", "draft"].map((k) => box.it[k])]);
@@ -1383,108 +1382,226 @@ const texts = (box) => [...box.children].filter((x) => x.matches(".title, .body"
 const isRead = (box) => [false, true].some((other) => seenOf(box, other).every((m) => m.to && m.end));
 const openItems = () => [...document.querySelectorAll("#needs .item:not(.gone), #log .item:not(.gone)")];
 
+/** The part of the window the owner can see: less than all of it while the page is zoomed into, or a keyboard lies over it. */
+function pane() {
+  const v = globalThis.visualViewport;
+  return v ? { top: v.offsetTop, foot: v.offsetTop + v.height, left: v.offsetLeft, right: v.offsetLeft + v.width } : { top: 0, foot: innerHeight, left: 0, right: innerWidth };
+}
+
 /**
- * Where a box is read: `by`, what scrolls it (null: the page), from `top` to
- * `foot` on screen (the fades at the foot, the lines over the log's and the
- * window's own end taken off). `edge`: how far under `top` its title is held
- * (in a low window the page scrolls too, and `top` may be above it); `pad`:
- * the padding that `top` of desk.css is counted from.
+ * Where a box is read: `by`, what scrolls it (null: the page), which goes
+ * from `at` to `rest` on screen (the fades at the foot, the lines over the
+ * log's and the window's own end taken off); of that `top` to `foot` and
+ * `left` to `right` can be seen (pane). `edge`: how far under `at` its title
+ * is held (in a low window the page scrolls too, and `at` may be above it);
+ * `pad`: the padding that `top` of desk.css is counted from.
  */
 function viewOf(box) {
   const log = $("log").contains(box);
-  if (!log && window.matchMedia("(max-width: 900px)").matches) return { by: null, top: 0, foot: innerHeight, edge: 13, pad: 0 };
-  const by = log ? $("log") : document.querySelector(".side");
-  const r = by.getBoundingClientRect();
-  return { by, top: r.top, foot: Math.min(innerHeight, log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28), edge: (log ? 16 : 13) + Math.max(0, -r.top), pad: log ? 14 : 20 };
+  const by = log ? $("log") : window.matchMedia("(max-width: 900px)").matches ? null : document.querySelector(".side");
+  const v = pane();
+  const r = by ? by.getBoundingClientRect() : { top: 0, left: 0, right: innerWidth };
+  const rest = !by ? innerHeight : Math.min(innerHeight, log ? Math.min(r.top + logRoom(), r.bottom - 16) : r.bottom - 28);
+  return {
+    by, at: r.top, rest,
+    top: Math.max(r.top, v.top), foot: Math.min(rest, v.foot), left: Math.max(r.left, v.left), right: Math.min(r.right, v.right),
+    edge: (log ? 16 : 13) + Math.max(0, -r.top), pad: !by ? 0 : log ? 14 : 20,
+  };
 }
 
-/** Between which heights on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
+/** Between which edges on screen the text and the answers of `box` are in view: under its title (`under`; `covers`: some of the text is behind that) and the window's top (`top`), over what is said at its foot. */
 function clearOf(box) {
-  const { by, top, foot } = viewOf(box);
+  const { by, at, top, foot, left, right } = viewOf(box);
   const said = saidOf(box);
   const [title, body] = texts(box).map((d) => d.getBoundingClientRect());
   const covers = !!body && body.top < title.bottom - 2;
-  const from = Math.max(0, by === $("log") ? top + 16 : top);
-  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), covers };
+  const from = Math.max(top, by === $("log") ? at + 16 : at);
+  return { top: from, under: Math.max(from, title.bottom + (covers ? 12 : 0)), foot: Math.min(foot, said && said.textContent ? said.getBoundingClientRect().top : Infinity), left, right, covers };
 }
 
-/** Notes which lines of the box's texts are in view now (seenOf). `moved`: the page moved them, not the reader; one it left lines out of is begun anew. */
-function notice(box, moved) {
-  if (document.hidden || isRead(box)) return;
-  const { top, under, foot } = clearOf(box);
-  texts(box).forEach((d, i) => {
-    const m = seenOf(box)[i];
+// What is no letter: space, and the characters that show nothing. (Of an
+// item's text harness sends most of those as their codes, which stand there
+// to be read: see spell.)
+const BLANK = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
+
+/** The first and the last letter in the text `d` (blank lines before and after its words are none of it), or nothing where it has none. */
+function ends(d) {
+  if (d.ends) return d.ends;
+  const walk = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+  let first = null;
+  let last = null;
+  while (walk.nextNode()) {
+    const t = walk.currentNode;
+    let at = 0;
+    for (const c of t.data) {
+      if (!BLANK.test(c)) {
+        last = [t, at, at + c.length];
+        first = first || last;
+      }
+      at += c.length;
+    }
+  }
+  return (d.ends = first ? [first, last].map(([t, from, to]) => {
+    const g = document.createRange();
+    g.setStart(t, from);
+    g.setEnd(t, to);
+    return g;
+  }) : []);
+}
+
+/** Where the first and the last line with words of the text `d` begin on screen; one with no words at all is its own line. */
+function linesOf(d) {
+  const r = d.getBoundingClientRect();
+  const line = parseFloat(getComputedStyle(d).lineHeight);
+  const [a, z] = ends(d).map((g) => {
+    const q = g.getBoundingClientRect();
+    return Math.min(Math.max(r.top, (q.top + q.bottom - line) / 2), r.bottom - line);
+  });
+  return a === undefined ? [r.top, r.bottom - line] : [a, z];
+}
+
+/** What is in view of each text of `box` as it stands now: its `first` and its last line with words (`end`), and which part of its height (`from`, `to`; `line`: with nothing over it). */
+function inView(box) {
+  const { top, under, foot, left, right } = clearOf(box);
+  return texts(box).map((d, i) => {
     const r = d.getBoundingClientRect();
     const line = parseFloat(getComputedStyle(d).lineHeight);
-    const from = Math.max(r.top, i ? under : top);
-    // (the line at the height `y` is in view, and nothing lies over it: no dialog, no bubble, no button)
-    const shown = (y) => y >= from - 1.5 && y + line <= foot + 1.5 && [r.left + 2, (r.left + r.right) / 2, r.right - 2].every((x) => {
+    const [first, end] = linesOf(d);
+    const letters = ends(d).map((g) => g.getBoundingClientRect());
+    const from = Math.max(first, i ? under : top);
+    const [l, e] = [Math.max(r.left, left), Math.min(r.right, right)];
+    // (the line at the height `y` is in view, its letter `q` too, and nothing lies over it: no dialog, no bubble, no button)
+    const shown = (y, q) => y >= from - 1.5 && y + line <= foot + 1.5 && e - l > 4 && (!q || (q.height > 0 && q.left >= left - 1 && q.right <= right + 1)) && [l + 2, (l + e) / 2, e - 2, ...(q ? [(q.left + q.right) / 2] : [])].every((x) => {
       const on = document.elementFromPoint(x, y + line / 2);
       return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
     });
-    if (from > r.top + m.to * r.height + 1.5) {
-      if (moved) m.to = 0;
-    } else if (shown(from)) m.to = Math.max(m.to, (Math.min(r.bottom, foot) - r.top) / r.height);
-    if (shown(r.bottom - line)) m.end = true;
+    return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height };
   });
 }
 
 /** Whether at least half of the answer `b` is in view, with nothing over it. */
 function inSight(box, b) {
-  const { under, foot } = clearOf(box);
+  const { under, foot, left, right } = clearOf(box);
   const r = b.getBoundingClientRect();
   const from = Math.max(under, r.top);
   const till = Math.min(foot, r.bottom);
-  // (one taller than its list can show: half of that)
-  return till - from >= Math.min(r.height, foot - under) / 2 && [0.1, 0.5, 0.9].every((x) => {
-    const on = document.elementFromPoint(r.left + r.width * x, (from + till) / 2);
+  const l = Math.max(left, r.left);
+  const e = Math.min(right, r.right);
+  // (one larger than its list can show: half of that)
+  return till - from >= Math.min(r.height, foot - under) / 2 && e - l >= Math.min(r.width, right - left) / 2 && [0.1, 0.5, 0.9].every((x) => {
+    const on = document.elementFromPoint(l + (e - l) * x, (from + till) / 2);
     return !!on && b.closest(".choices").contains(on);
   });
+}
+
+// Lines are noted as seen (seenOf) once a frame, never in the middle of a
+// drawing: where they stand when everything of it is done, and still stand
+// once it is on screen, twice in a row (a frame that the next one replaces at
+// once is no sight).
+let looking = false;
+// what was in view of each box with the last look, and with the one before it
+let looked = new Map();
+let before = looked;
+const onScreen = new MessageChannel();
+onScreen.port1.onmessage = judge;
+function lookOver() {
+  if (looking || document.hidden) return;
+  looking = true;
+  requestAnimationFrame(() => {
+    looking = false;
+    moved();
+    before = looked;
+    looked = new Map(openItems().map((box) => [box, isRead(box) ? [] : inView(box)]));
+    onScreen.port2.postMessage(0);
+  });
+}
+function judge() {
+  if (document.hidden) return;
+  const boxes = [...looked.keys()].filter((box) => box.isConnected && !box.classList.contains("gone"));
+  const now = boxes.map((box) => (looked.get(box).length ? inView(box) : []));
+  let more = false;
+  boxes.forEach((box, n) => {
+    const seen = seenOf(box);
+    seen.drawn = true;
+    now[n].forEach((v, i) => {
+      const m = seen[i];
+      // (`had`: whether it was with the look before, too; if not, there is another)
+      const was = looked.get(box)[i];
+      const had = (before.get(box) || [])[i] || { from: 1, to: 0 };
+      // (lines the page itself moved on past the eye: what follows is begun anew)
+      if (m.to && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;
+      else {
+        const k = m.to ? "line" : "first";
+        const to = v[k] && was[k] ? Math.min(v.to, was.to) : 0;
+        if (to > m.to + 0.001) {
+          if (had[k] && (!m.to || had.from <= m.to)) m.to = Math.max(m.to, Math.min(to, had.to));
+          if (to > m.to + 0.001) more = true;
+        }
+      }
+      if (v.end && was.end && !m.end) {
+        if (had.end) m.end = true;
+        else more = true;
+      }
+    });
+    box.moved = false;
+  });
+  for (const box of boxes) gate(box);
+  if (more) lookOver();
 }
 
 /**
  * The title of every open item stays at the top of its list while the rest of
  * its box scrolls under it, so its answers are never in view without it; one
  * so long, or a window so low, that no answer had room below it lets go,
- * its last lines first (`--stay`; `--over`: where it ends). While
- * lines of the text are behind it its foot fades (.covers). Until the item
- * is read (seenOf) its answers that allow something are off (.waits, offs),
- * and "Show all" stands beside the title's last line. Then they are held as
- * a new row is.
+ * its last lines first (`--stay`; `--over`: where it ends). What is in view
+ * then is looked for with the next frame.
  */
 let textsTimer = 0;
 function itemTexts() {
   const boxes = openItems();
   for (const box of boxes) {
-    const { top, foot, edge, pad } = viewOf(box);
+    const { at, rest, edge, pad } = viewOf(box);
     const high = box.firstElementChild.offsetHeight;
     const said = saidOf(box);
     // (UNSEEN goes as the text is read: were its room counted, the title would come back over the line just read)
-    const stay = Math.min(edge, foot - top - high - 44 - (said && !["", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
+    const stay = Math.min(edge, rest - at - high - 44 - (said && !["", UNSEEN].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
     for (const [k, v] of [["--stay", stay + "px"], ["--over", stay + high + "px"]]) if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v);
-    notice(box);
   }
   for (const box of boxes) {
-    box.classList.toggle("covers", clearOf(box).covers);
-    const waits = !isRead(box) && [...box.querySelectorAll(".allows")].some((b) => b.getClientRects().length > 0);
-    if (waits === box.classList.contains("waits")) continue;
-    const all = box.querySelector(".title-foot > .link");
-    // (the focus doesn't go with it, and stays with what was read)
-    if (!waits && document.activeElement === all) {
-      box.tabIndex = -1;
-      box.focus({ preventScroll: true });
-    }
-    all.hidden = !waits;
-    box.classList.toggle("waits", waits);
-    offs(box);
-    if (waits) continue;
-    hold(box.querySelector(".choices"), S.drawn);
-    // (the sentence goes with what it was said of)
-    if (saidOf(box).textContent === UNSEEN) say(box, "");
+    // (its other drawing, with the words in it, came or went)
+    if (!box.classList.contains("sent") && hasWords(box) !== box.classList.contains("worded")) worded(box);
+    gate(box);
   }
-  // what else may bring a line into view (a dialog that closes, the page shown again) is looked for while one waits
+  lookOver();
+  // what else may bring a line into view (a dialog that closes) is looked for while one waits
   clearTimeout(textsTimer);
   if (boxes.some((box) => box.classList.contains("waits"))) textsTimer = setTimeout(itemTexts, 500);
+}
+
+/**
+ * What the owner has seen of the open item `box`, as it shows: while lines of
+ * the text are behind the title its foot fades (.covers). Until the item
+ * is read (seenOf) its answers that allow something are off (.waits, offs),
+ * and "Show all" stands beside the title's last line, from the first frame
+ * that has shown it unread. Then they are held as a new row is.
+ */
+function gate(box) {
+  box.classList.toggle("covers", clearOf(box).covers);
+  const waits = !isRead(box) && [...box.querySelectorAll(".allows")].some((b) => b.getClientRects().length > 0);
+  const all = box.querySelector(".title-foot > .link");
+  // (the focus doesn't go with it, and stays with what was read)
+  if (!waits && document.activeElement === all) {
+    box.tabIndex = -1;
+    box.focus({ preventScroll: true });
+  }
+  all.hidden = !waits || !seenOf(box).drawn;
+  if (waits === box.classList.contains("waits")) return;
+  box.classList.toggle("waits", waits);
+  offs(box);
+  if (waits) return;
+  hold(box.querySelector(".choices"), S.drawn);
+  // (the sentence goes with what it was said of; that the answer itself was out of view stays true)
+  if (saidOf(box).textContent === UNSEEN) say(box, box.far ? UNSIGHTED : "");
 }
 
 /**
@@ -1513,23 +1630,50 @@ function titleFoot(box) {
     const r = d.getBoundingClientRect();
     const line = parseFloat(getComputedStyle(d).lineHeight);
     const view = viewOf(box);
-    const held = view.top + view.pad + parseFloat(box.style.getPropertyValue("--stay"));
+    const held = view.at + view.pad + parseFloat(box.style.getPropertyValue("--stay"));
+    // (zoomed in, the list's top may be out of view)
+    const top = Math.max(view.at + view.edge, view.top + 4);
+    const [first, end] = linesOf(d);
     const last = m.to && m.asked;
-    const down = !i && last ? r.height - line : Math.floor((m.to * r.height + 1) / line) * line;
+    const down = !i && last ? end - r.top : m.to ? Math.floor((m.to * r.height + 1) / line) * line : first - r.top;
     let by;
     // (the title's own place in the box, where it isn't held: no line of it goes behind the text)
     const own = box.getBoundingClientRect().top + 15;
-    if (!i) by = Math.min(own - held, own + down - view.top - view.edge);
+    if (!i) by = Math.min(own - held, own + down - top);
     else {
-      const from = Math.max(held + box.firstElementChild.offsetHeight, view.top + view.edge) + (i > 1 || down ? 12 : 6);
-      by = last ? Math.min(r.bottom - line - from, box.querySelector(".choices").getBoundingClientRect().bottom + 8 - view.foot) : r.top + down - from;
+      const from = Math.max(held + box.firstElementChild.offsetHeight, top) + (i > 1 || down ? 12 : 6);
+      by = last ? Math.min(end - from, box.querySelector(".choices").getBoundingClientRect().bottom + 8 - view.foot) : r.top + down - from;
     }
     m.asked = true;
-    heldRows(() => (view.by || window).scrollBy({ top: by, behavior: "instant" }), true);
+    heldRows(() => {
+      (view.by || window).scrollBy({ top: by, behavior: "instant" });
+      if (globalThis.visualViewport && visualViewport.scale > 1) panTo(d, last ? end - r.top : down, last ? 1 : 0);
+    }, true);
     logFoot();
   });
   foot.append(all);
   return foot;
+}
+
+/**
+ * Zoomed in, a list that stands at its end can still have its last line out
+ * of view: the part of the window that is seen goes to the line of `d` that
+ * is `down` from its top (and to its first letter, or its last: `at`). Only
+ * scrollIntoView moves that part, so something has to stand there for it.
+ */
+function panTo(d, down, at) {
+  const r = d.getBoundingClientRect();
+  const letter = ends(d)[at];
+  // (the title's foot is held as the title is: a place in it is one on screen)
+  const foot = d.parentNode.querySelector(".title-foot");
+  const from = foot.getBoundingClientRect();
+  const mark = el("span", "pan-mark");
+  mark.style.top = r.top + down - from.top + "px";
+  mark.style.left = (letter ? letter.getBoundingClientRect().left : r.left) - from.left + "px";
+  mark.style.height = getComputedStyle(d).lineHeight;
+  foot.append(mark);
+  mark.scrollIntoView({ block: "nearest", inline: "nearest" });
+  mark.remove();
 }
 
 /** What an item's box is drawn from: the item, and its conversation's title. */
@@ -2136,6 +2280,8 @@ function newWords() {
   // (Needs you scrolls in the side panel, in one column with the page)
   for (const at of [document.querySelector(".side"), window]) at.addEventListener("scroll", itemTexts);
   addEventListener("resize", itemTexts);
+  // (zoomed into the page, or a keyboard over it)
+  for (const on of ["scroll", "resize"]) if (globalThis.visualViewport) visualViewport.addEventListener(on, itemTexts);
   $("newBtn").addEventListener("click", () => {
     log.scrollTo({ top: logPlace(), behavior: keyed || reducedMotion ? "auto" : "smooth" });
     unread = 0;
@@ -5661,7 +5807,9 @@ $("workBtn").addEventListener("click", () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) markSeen();
+  if (document.hidden) return;
+  markSeen();
+  itemTexts();
 });
 
 // What is over the two columns (the top bar) is as tall as its words make
