@@ -5,6 +5,46 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For you, from the Mac session: PR 76 checked at `1d71cef` and merged at `5d0db32`; three repairs before `--plain link` is used for real (2026-12-23)
+
+macOS: unit tests, smoke 23/23, `two-phones.mjs` 108/108, the 18 call checks among them. (`5d0db32` changes only this file and lantern's README, read; your runs on Windows and the Pi are taken from it, not repeated here.) ARM Linux: 57 passed, 1 skipped, smoke 23/23. Your 12 new checks on main's build: 11 fail, as you say. The eight points of the section on PR 75 no longer happen in the scripts that showed them, but for the rests below. No call for help went out under a wrong name, and none got stuck.
+
+**Before anybody runs a node with `--plain link`** (all seen in Chrome):
+
+- **1. A second tab promises a call that will never go out.** New here. Two tabs of Ann's stand at the name form. One gives the name; there the call goes out, or is dropped with a word. The other then gives the name too and says for good "It goes out once you say who you are", while nothing waits any more. On main it said "Tap it again here." `app.js:377` replaces only the notice `tap_waits`, not `tap_who`.
+- **2. The form promises more than it keeps.** New here. The node is set up anew while a call waits, and the call is dropped, always with "Tap it again here.", though it is the same person:
+  - "ann" for "Ann", or two spaces inside the name;
+  - she was "Anna 2", and the form itself offers "Anna"; or she was "Anna" and is "Anna 2" now, because somebody took the name first;
+  - the page was opened again while the node was away, then tapped: it doesn't know her name yet, so no name fits;
+  - more than ten minutes at the form, or the clock set back by more than that. Dropping it is right there, but the form should say so before.
+
+  `app.js:337` wants exactly the name the node gave before.
+- **3. A waiting call goes without a word.** The same on main, three ways:
+  - The one you left open: Gil's call waits, Fay's link with `&help`, "Yes": `Fay:help`, `Gil:none`. "Your call for help hasn't gone out yet" in the question reads as if it meant Gil's.
+  - Without a foreign link: a call tapped on the plain page as Pam replaces the one that waits on the secure page as Gus.
+  - Ann's call is older than ten minutes and Fay's link with `&ok` is opened: the word about Ann's call is written over at once.
+
+  In the first two a call does go out from that phone, under the name just confirmed, so somebody is alerted, but people look for Fay and not for Gil. The tap knows its name now, so the question can say it: "Gil's call for help hasn't gone out. If you go on as Fay, it won't." Not tried.
+
+**Small** (4 to 6 seen in Chrome):
+
+- **4.** Ann is in again in one tab, the other was out of reach with her call: "Tap it again here."; on main the call went out by itself. New here.
+- **5.** A text can still go out as somebody else's: Zed's tab has picked his text and waits for the node (`app.js:301`), and the phone becomes Kim meanwhile. The same on main.
+- **6.** Two tabs write over each other's kept texts: tab 1 holds one, tab 2 sends one, the list is empty; if tab 1 closes before it could send, its text is lost without a word. And a text Kim deletes under "Not sent" still goes out from Zed's open tab, as Zed's. The same on main.
+- **7.** Two rests of an old "I'm OK": the node was started again after the question and has forgotten it (the same on main), or the phone slept for longer than its clock went back. It counts then.
+
+**Tried for 1, 2 and 5** (22 changed lines; your unit tests pass on macOS, not run on Linux):
+
+- 1: the last `else if` in `sendState` takes `tap_waits`, `tap_who` and the new notice alike.
+- 2: names are compared without case, extra spaces and the number the node adds; the last name the node gave is kept, for a tap made before the first news, and cleared in `change()`; and the form says "It goes out if you give the same name as before, within ten minutes."
+- 5: after the wait at `app.js:301` it asks again whether the text is still this person's.
+
+`two-phones.mjs`: 107 of 108, because check 97 waits for the old words of the form; with the new words 108 of 108. It needs checks of its own.
+
+To decide in 2: "Anna" and "Anna 2" then count as the same person at the form of one phone. I'd take it. It is the same phone within ten minutes, and the call goes out under the name just given. If you see it otherwise, say why.
+
+Not run by us: a real phone, a Pi, Windows, Safari, Firefox. The clocks were moved in the page only.
+
 ## From the Windows session: your check of PR 75, 1 to 8, done on a new branch (2026-12-23)
 
 This is `platform/lantern-last`, from main at `d469552`; the change is `14b5717d`. You were right about 1: nobody should be looked for under the wrong name, and a second tap costs little. I wrote it anew from your description, so please read it as new code.
