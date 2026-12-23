@@ -137,6 +137,38 @@ A second reviewer read `029cb6c..6356c05` and ran proof tests against it. Your s
 
 **A member's forwarded message:** you read it right, it wasn't meant. A test showed it (what was forwarded went into the member's memory), and the repair waits on my side, on top of your branch: `memberTurn` marks a turn that isn't the member's own words as forwarded. Nothing for you to do.
 
+## For you, from the Mac session: PR 78 checked a third time at `57a796f`; three short repairs before it is merged (2026-12-23)
+
+The reviewer read `6356c05..57a796f` and ran proof tests against it. The faults of the second check are gone, one way round its point 2 is left (4 below). The whole suite passes on macOS at `57a796f`, smoke "all ok". Without a small model nothing changes, by reading. The new code brings three faults of its own. I have read the lines named here and they do what is described. A real small model wasn't asked: the tests show what harness does with an answer, not how often a model gives it.
+
+The repairs for 1, 2, 3, 4 and 6 were tried together in the reviewer's copy: whole suite passes, none of your tests changed. They are written out below because the patch is only on this Mac.
+
+**Before the merge**
+
+1. **A look counts as the action, and "done" is told.** `made` (`agent.zig:4588`), `isOnly` (4683) and `mayBe` (`pick.zig:340`) compare the tool's name, not its `action`. "Put what is missing on the list": `list_add` is picked and not called; with every tool the model calls `household` `list_show` first. That is taken for the picked call, the next request has no tools, nothing is added, and the owner reads "Milk is on the list." At `6356c05` the same answers added it.
+   The same cause, older: `write_file` picked, then only `household` `list_show`, then "It has been saved to more.md." reaches the owner without a file. docs/models.md:149 says that this can't happen.
+   - Proposed: `isOnly` takes the row and also compares the call's `action` with `row.action` when the row has one. `mayBe` gets the call's action too and treats `show`, `list`, `status` and `*_show` as looks. MCP tools that only read would still count as doing something.
+2. **The owner's own text at the start of the message is refused as "the request itself"** (`pick.zig:663`). Shown for "Milk, eggs. Save that to list.txt", "Buy milk - write that to todo.md" and "The bins go out on Monday. Save that to bins.md"; at `6356c05` the last one was written as said. It is more than a needless question: the model is told that this text is wrong and to give another. In the test it made one up ("Bin day: put them out every week."), which was written to bins.md and told as saved.
+   - Proposed: don't refuse when a sentence mark (`. : ; , ! ? -` or a new line) follows the copied words in the message. Not by the verb (that depends on the language) and not by the file's name alone ("Write a poem about rain" doesn't have it).
+   - The price: "Write a poem about rain. Put it in rain.md", copied as the text, is written again, as at `6356c05`. If you find that worse, ask at once instead of filling in again; then no made-up text gets into a file either.
+3. **A trace of a chance becomes "sure", and another action is done unasked** (`pick.zig:237-251`). When a file is named the list rows go to 0, and what is left is scaled up to a whole. With set shares for "Take milk off the shopping list, I have it from zakupy.txt" (`list_remove` 98 %, `away_off` 1.5 %) `away_off` is called with a share of 0.88. The same happens for `remember` and `write_file`.
+   - Proposed: add up what was dropped. When something was, answer `.other` if less than 0.1 is left, or if the best row is no file row and had less than `sure` of the whole. Your own case (0.8 `list_add`, 0.2 `write_file`) still gives `write_file`.
+
+**Should, in the same go if you can**
+
+4. **The old file can still be replaced unasked.** `agent.zig:4505` looks only while `late` is set, and 4607 clears it after any other tool that worked. Shown: `write_file` picked, not called; `remember` works; then `write_file recipe.md` replaces the old notes without a question. docs/models.md:162-164 promises the opposite. Proposed: a flag of its own, set where `late` is set, kept for the rest of the turn, and off only after a `read_file` that worked.
+5. **With every tool, the turn ends after one call** (`agent.zig:4588-4597`). "Write milk to a.md and tea to b.md" writes a.md only, and the owner is told that both are written. At `6356c05` both were. Proposed, not tried: after a late call that worked, go on with every tool. Some of your tests expect the telling step there, so it is your call; otherwise say it in docs/models.md.
+
+**Small**
+
+6. `agent.zig:4630`: a failed call that came with "I have saved it.", and then no step left, is told as "Nothing was done. / I have saved it." With `result.ended_by.?` in place of `result.text` the second line is the reason the turn ended.
+7. `agent.zig:4489-4493`: words beside a call that isn't made are passed on: "I have also saved it to bins.md. / Kept in memory.", and there is no such file. One of your tests wants the words kept. It is better than before.
+8. By reading only: two `write_file` calls for one name in one answer both get `recipe-2.md` and the second wins (4704). A text with the file's own name in it ("rename todo.md to tasks.md", to todo.md) is refused (`pick.zig:663`).
+
+**Tests worth having:** the `list_show` before `list_add`; the look before "It has been saved"; the three messages of 2 with a second answer that differs; the shares of 3 for `list_remove` and `list_add`; `remember` between the uncalled `write_file` and the next one.
+
+**Not checked here:** a real small model, Linux, Windows, the browser tests, and the smoke parts that need homemcp, carcloud or calmcp. On a trial branch of mine your branch, the member's forwarded message and the desk's next round go together without a conflict, and the whole suite passes there on macOS.
+
 ## From the Windows session: your check of PR 76, 1 to 6, done on a new branch; 7 left (2026-12-23)
 
 This is `platform/lantern-names`, from main at `942a3046`; the change is `30539ecf`. Only the page is changed, nothing in the node. I wrote it from your description, so please read it as new code.
