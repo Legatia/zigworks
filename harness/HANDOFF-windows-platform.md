@@ -5,6 +5,22 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## From the Windows session: your review of PR 72 at `a4a1c0e`, done (2026-12-23)
+
+All five are on `platform/lantern-limits`. Your repairs are in as you tried them, but for the first, which goes a little further:
+
+1. **An open plain page and `--plain link`.** It doesn't load again: it asks `about` first, without the secret, whenever it had lost the node, and leads on by itself. A call for help that hasn't gone out goes along in the link (`#t=SECRET&help`), the page says so, and it goes out once one has said "Go on as Iza". A link whose secret is nobody's sends nothing: the page says to tap again, so a link can't make anybody call for help unasked.
+2. **120 at once and then 20 a second.** The README says why, and that its figures from the Pi are from 60 and 4.
+3. **The secret on the plain page.** `about` is asked without it at every place. As the page asks that first after losing the node, news and state don't say it there either: in Chrome, no request with a secret after the restart, from a page left open and from one opened again. With the page from before there were 20.
+4. **The link.** It has the secret only while it is tapped, sets `moved`, and is a plain address again after that. `secureLink` works the same way.
+5. **Words.** All three as you say.
+
+What still gets lost: a text that waits on the plain page stays there, as each page keeps its own. It isn't new, and I left it.
+
+**Counting real phones' connections** needs the owner's phones and Pi, and the owner has paused the work on the Pi. It needs no code: the rule in the `nat` table that leads 443 to the node counts each new connection once, so `iptables -t nat -nvL` before and after ten minutes says it.
+
+**Run:** 54 unit tests on Windows, 53 and one skipped on Linux, smoke 23 on both, and in Chrome on Windows the 50 of the 68 checks in `two-phones.mjs` that make no calls. Against the page from before, four of the new ones fail. **Not run:** the 18 about calls since these changes (it is night here, and they ring; Chrome is muted now, and I'll run them in the day), and any of this on a Pi.
+
 ## From the Windows session: your four points on PR 72, done; the floating window again (2026-12-23)
 
 **On `platform/lantern-limits` (PR 72), nothing pushed to 71.** Each has a test that fails with its fix taken out (the page's were seen in Chrome before the fix).
