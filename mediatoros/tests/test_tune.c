@@ -123,13 +123,14 @@ static int run(toy *t, int n, int rounds, an_tune_result *r, heard *h)
     return an_tune(g_trainer, t, &d, &o, r, g_err, sizeof(g_err));
 }
 
-static toy make(const double *checks, int n)
+/* Filled in where it is, and not handed back: each toy is 64 KB, and a
+ * compiler that keeps a place for every one handed back (Visual Studio does,
+ * without optimizing) ran the test out of its 1 MB of stack. */
+static void make(toy *t, const double *checks, int n)
 {
-    toy t;
-    memset(&t, 0, sizeof(t));
-    t.checks = checks;
-    t.n_checks = n;
-    return t;
+    memset(t, 0, sizeof(*t));
+    t->checks = checks;
+    t->n_checks = n;
 }
 
 /* ---------- pairs: tokens are 1000 * pair + place, and the second half is the answer */
@@ -297,7 +298,8 @@ int main(void)
     for (int i = 0; i < 4096; i++) g_text[i] = i;
 
     /* 50 whole pieces: 45 to learn from, 5 aside, none in both, all used */
-    toy t = make(BETTER, 4);
+    toy t;
+    make(&t, BETTER, 4);
     memset(&h, 0, sizeof(h));
     CHECK(run(&t, 50 * PIECE + 3, 3, &r, &h) == 0);
     CHECK(t.wrong == 0 && t.n_steps == 3 * 45 && r.steps == 3 * 45 && t.check_calls == 4 * 5 && t.others == 4);
@@ -323,41 +325,42 @@ int main(void)
     CHECK(r.best_round == 3 && t.n_saves == 3 && r.check_before == 5 && r.check_after == 2);
     CHECK(r.other_before == 7 && r.other_after == 7 + 135);
 
-    toy again = make(BETTER, 4);
+    toy again;
+    make(&again, BETTER, 4);
     CHECK(run(&again, 50 * PIECE + 3, 3, &r, NULL) == 0);
     CHECK(memcmp(again.step_at, t.step_at, sizeof(t.step_at)) == 0);
 
     /* one that was frozen for a while says nothing about the others */
-    again = make(BETTER, 4);
+    make(&again, BETTER, 4);
     again.slow_step = 130;
     CHECK(run(&again, 50 * PIECE + 3, 3, &r, NULL) == 0 && r.step_s >= 0 && r.step_s < 0.03);
 
     /* stops after the first round that made nothing better, and says which
      * model was kept, not which was last */
-    t = make(UPS, 5);
+    make(&t, UPS, 5);
     memset(&h, 0, sizeof(h));
     CHECK(run(&t, 50 * PIECE + 1, 9, &r, &h) == 0);
     CHECK(r.best_round == 2 && t.n_saves == 2 && t.n_steps == 3 * 45 && r.check_after == 3 && r.other_after == 7 + 90);
     CHECK(h.kept == 2 && h.checks == 4);
-    t = make(ONCE, 3);
+    make(&t, ONCE, 3);
     CHECK(run(&t, 50 * PIECE + 1, 9, &r, NULL) == 0 && r.best_round == 1 && t.n_saves == 1); /* as good is not better */
-    t = make(NEVER, 2);
+    make(&t, NEVER, 2);
     CHECK(run(&t, 50 * PIECE + 1, 9, &r, NULL) == 0);
     CHECK(r.best_round == 0 && t.n_saves == 0 && t.n_steps == 45 && r.check_after == 5 && r.other_after == 7);
 
     /* the shortest text, one token less, and a long one */
     CHECK(an_tune_least(&TOY) == 17);
-    t = make(BETTER, 4);
+    make(&t, BETTER, 4);
     CHECK(run(&t, 17, 1, &r, NULL) == 0 && t.n_steps == 3 && t.check_calls == 2 && t.wrong == 0);
-    t = make(BETTER, 4);
+    make(&t, BETTER, 4);
     CHECK(run(&t, 16, 1, &r, NULL) != 0 && strstr(g_err, "16 tokens") && strstr(g_err, "17 are") && t.n_loss == 0 && t.n_steps == 0);
-    t = make(BETTER, 4);
+    make(&t, BETTER, 4);
     CHECK(run(&t, 4096, 1, &r, NULL) == 0 && t.check_calls == 2 * 8 && t.n_steps == 1023 - 8);
 
     /* what fails is not taken for a result, and what was kept before stays */
     static const double BAD[] = {3.0 /* returns -1 */, 0.0, -1.0, HUGE_VAL, NAN};
     for (int i = 0; i < 5; i++) {
-        t = make(BETTER, 4);
+        make(&t, BETTER, 4);
         t.bad_loss = BAD[i];
         t.fail_step = 45 + 7;
         CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 45 + 7);
@@ -365,9 +368,9 @@ int main(void)
         CHECK(r.best_round == 1 && r.check_after == 4 && t.n_saves == 1);
     }
     static const double NOTHING[] = {5, 0}, NOT_EVEN[] = {NAN};
-    t = make(NOTHING, 2);
+    make(&t, NOTHING, 2);
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && strstr(g_err, "cannot be checked") && t.n_saves == 0 && r.best_round == 0);
-    t = make(NOT_EVEN, 1);
+    make(&t, NOT_EVEN, 1);
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 0);
     /* a loss too large to be one, from a trainer that adds no message, or has none to ask: the reason is
      * given without, and nothing is read where no message is */
@@ -376,21 +379,21 @@ int main(void)
     const an_trainer *const quiet[] = {&NULL_WHY, &NO_WHY};
     for (int i = 0; i < 2; i++) {
         g_trainer = quiet[i];
-        t = make(TOO_LARGE, 1);
+        make(&t, TOO_LARGE, 1);
         CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 0);
         CHECK(strcmp(g_err, "the model cannot be checked: the library or the device failed") == 0);
-        t = make(BETTER, 4);
+        make(&t, BETTER, 4);
         t.bad_loss = 0.0;
         t.fail_step = 3;
         CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 3);
         CHECK(strcmp(g_err, "a training step failed: the library or the device gave no usable result") == 0);
     }
     g_trainer = &TOY;
-    t = make(EDGE, 1);
+    make(&t, EDGE, 1);
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && t.n_steps == 0 && strstr(g_err, "cannot be checked: the library or the device failed: the toy broke"));
-    t = make(JUST, 3);
+    make(&t, JUST, 3);
     CHECK(run(&t, 50 * PIECE + 1, 2, &r, NULL) == 0 && t.n_steps > 0);
-    t = make(BETTER, 4);
+    make(&t, BETTER, 4);
     t.fail_save = 2;
     CHECK(run(&t, 50 * PIECE + 1, 3, &r, NULL) != 0 && strstr(g_err, "could not be written") && r.best_round == 1 && r.check_after == 4);
 
@@ -399,7 +402,7 @@ int main(void)
     memset(&o, 0, sizeof(o));
     o.rounds = 1;
     o.rate = 0.1;
-    t = make(BETTER, 4);
+    make(&t, BETTER, 4);
     t.per_check = 1;
     an_tune_data d = text_of(100), none = text_of(100);
     none.tokens = NULL;
