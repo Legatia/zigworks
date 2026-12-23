@@ -319,7 +319,8 @@ pub const Node = struct {
     /// while it stands, it stays the call it was. When it was given, for the
     /// store; null: it has that already.
     /// `ago`: how long the tap waited on the phone. A call for help always
-    /// counts; an "I'm OK" from before it doesn't take it back.
+    /// counts; an "I'm OK" from before it doesn't take it back, and one from
+    /// before the last question to all doesn't answer that.
     pub fn setState(n: *Node, id: u32, state: State, now: i64, ago: i64) Error!?i64 {
         n.mutex.lockUncancelable(n.io);
         defer n.mutex.unlock(n.io);
@@ -328,11 +329,13 @@ pub const Node = struct {
         if (state == .help)
             p.tapped_ms = if (p.state == .help) @max(p.tapped_ms, tapped) else tapped
         else if (p.state == .help and tapped < @min(p.tapped_ms, now)) return null;
+        const answers = state != .ok or tapped >= n.asked_ms or n.asked_ms > now;
+        if (!answers and p.state != .help) return null;
         // (refused, a call for help that isn't written yet still has to be)
         if (state != .help) try n.mayPost(p, now);
         defer p.unkept = false;
         if (state == .help and p.state == .help) return if (p.unkept) p.state_ms else null;
-        p.state = state;
+        p.state = if (answers) state else .none;
         p.state_ms = now;
         p.seq = n.bump();
         return now;
@@ -1038,6 +1041,30 @@ test "an I'm OK from before a call for help doesn't take it back, a later one do
     f.n.sweep(400);
     _ = try f.n.setState(a, .ok, 410, 5);
     try t.expect(p.state == .ok);
+}
+
+test "an I'm OK from before the question to all doesn't answer it" {
+    var f = Fix.init();
+    defer f.deinit();
+    const a = (try f.n.join("Anna", "a", nowhere, 1)).id;
+    const b = (try f.n.join("Marek", "b", nowhere, 1)).id;
+    const p = f.n.byId(a).?;
+    _ = try f.n.setState(a, .help, 100, 0);
+    try f.n.askAll(b, 200);
+    // it takes the call back all the same
+    _ = try f.n.setState(a, .ok, 210, 50);
+    try t.expectEqual(State.none, p.state);
+    try t.expectEqual(null, try f.n.setState(a, .ok, 211, 50));
+    try t.expectEqual(State.none, p.state);
+    _ = try f.n.setState(a, .ok, 212, 5);
+    try t.expectEqual(State.ok, p.state);
+    // nor does an old one undo a new answer
+    _ = try f.n.setState(a, .ok, 213, 50);
+    try t.expectEqual(State.ok, p.state);
+    // the clock set back: a question from what is later now shuts nobody up
+    _ = try f.n.setState(a, .none, 214, 0);
+    _ = try f.n.setState(a, .ok, 150, 5);
+    try t.expectEqual(State.ok, p.state);
 }
 
 test "a phone's new secret takes the place of the one others may have heard" {
