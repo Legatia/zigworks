@@ -150,7 +150,8 @@ in and change with harness.
 An app is served only as approved. A file changed afterwards by a
 command or by hand stops it being served ("changed outside harness" in
 `/apps` and the log) until `/app approve NAME` (or `harness app approve
-NAME`) approves it as its files are now, as a new version. `/apps` lists
+NAME`) approves it as its files are now, as a new version. Its `api/`
+stops with it. `/apps` lists
 the apps, whether each is served and why not, with links while the
 server runs; `/app rm NAME` removes one with its data and versions.
 

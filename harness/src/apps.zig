@@ -243,7 +243,8 @@ fn deviceName(part: []const u8) bool {
     return false;
 }
 
-pub const File = struct { rel: []const u8, size: u64, sha: [64]u8 };
+/// `content` is what was read once: what `sha` was made of, and what is sent.
+pub const File = struct { rel: []const u8, size: u64, sha: [64]u8, content: []const u8 = "" };
 
 pub const Folder = struct {
     manifest: Manifest,
@@ -251,6 +252,11 @@ pub const Folder = struct {
     total: u64,
     /// SHA-256 over app.ini and every file (path and content).
     digest: [64]u8,
+
+    pub fn file(f: Folder, rel: []const u8) ?File {
+        for (f.files) |x| if (std.mem.eql(u8, x.rel, rel)) return x;
+        return null;
+    }
 };
 
 pub const FolderError = error{
@@ -318,7 +324,7 @@ pub fn checkFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []co
         var h: [32]u8 = undefined;
         Sha256.hash(content, &h, .{});
         for (files.items) |f| if (std.ascii.eqlIgnoreCase(f.rel, rel)) return error.CaseClash;
-        files.append(arena, .{ .rel = rel, .size = content.len, .sha = std.fmt.bytesToHex(h, .lower) }) catch return error.OutOfMemory;
+        files.append(arena, .{ .rel = rel, .size = content.len, .sha = std.fmt.bytesToHex(h, .lower), .content = content }) catch return error.OutOfMemory;
     }
     const has_index = for (files.items) |f| {
         if (std.mem.eql(u8, f.rel, "index.html")) break true;
@@ -350,6 +356,12 @@ pub const Approved = struct {
     by: []const u8,
 };
 
+/// Held while harness puts an app's files and its `approved` in place, which
+/// the disk takes one after the other, and shared while the two are compared
+/// (standing): nobody sees one without the other. (One harness runs on a data
+/// folder at a time, so a lock of this process is enough.)
+var swap: Io.RwLock = .init;
+
 /// `state/apps/NAME/approved`, or null when the app has none.
 pub fn readApproved(io: Io, arena: std.mem.Allocator, state_dir: []const u8, name: []const u8) !?Approved {
     const p = try std.fs.path.join(arena, &.{ state_dir, name, "approved" });
@@ -379,6 +391,8 @@ pub fn readApproved(io: Io, arena: std.mem.Allocator, state_dir: []const u8, nam
 /// match first). Returns the version.
 pub fn approve(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, by: []const u8, now_s: i64) !u32 {
     const dir = try std.fs.path.join(arena, &.{ apps_dir, name });
+    swap.lockUncancelable(io);
+    defer swap.unlock(io);
     var f = try checkFolder(io, arena, dir, name);
     const before = try readApproved(io, arena, state_dir, name);
     if (before) |b| if (std.mem.eql(u8, &b.digest, &f.digest)) return b.version;
@@ -394,12 +408,36 @@ pub fn approve(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_dir
     return version;
 }
 
-/// Whether app `name` is as approved now (its files unchanged since).
-pub fn asApproved(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8) !?Approved {
-    const a = (try readApproved(io, arena, state_dir, name)) orelse return null;
+/// An app as it was approved: its folder read once, so its manifest and
+/// its files' content are the very bytes that were compared.
+pub const AsApproved = struct { approved: Approved, folder: Folder };
+
+pub const Standing = union(enum) {
+    /// Never approved, or taken away.
+    none,
+    /// Its folder isn't what was approved, or can't be read.
+    changed: Approved,
+    approved: AsApproved,
+};
+
+/// How the folder of app `name` stands against what was approved. Who
+/// serves an app, or acts on its manifest, takes both from here and reads
+/// nothing a second time.
+pub fn standing(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8) !Standing {
     const dir = try std.fs.path.join(arena, &.{ apps_dir, name });
-    const f = checkFolder(io, arena, dir, name) catch return null;
-    return if (std.mem.eql(u8, &f.digest, &a.digest)) a else null;
+    swap.lockSharedUncancelable(io);
+    defer swap.unlockShared(io);
+    const a = (try readApproved(io, arena, state_dir, name)) orelse return .none;
+    const f = checkFolder(io, arena, dir, name) catch |e| return if (e == error.OutOfMemory) e else .{ .changed = a };
+    return if (std.mem.eql(u8, &f.digest, &a.digest)) .{ .approved = .{ .approved = a, .folder = f } } else .{ .changed = a };
+}
+
+/// App `name` when its folder is as approved now, else null.
+pub fn asApproved(io: Io, arena: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8) !?AsApproved {
+    return switch (try standing(io, arena, apps_dir, state_dir, name)) {
+        .approved => |x| x,
+        .none, .changed => null,
+    };
 }
 
 // ---- what an app may read and do ----
@@ -767,6 +805,8 @@ pub fn install(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []
     const f = try checkFolder(io, a, pending, name);
     const sdir = try std.fs.path.join(a, &.{ state_dir, name });
     try Io.Dir.cwd().createDirPath(io, sdir);
+    swap.lockUncancelable(io);
+    defer swap.unlock(io);
     try util.writeReplace(io, try std.fs.path.join(a, &.{ sdir, "installing" }), id);
     const text = try std.fmt.allocPrint(a, "version {d}\nsha256 {s}\nwhen {d}\nby {s}\n", .{ f.manifest.version, &f.digest, now_s, by });
     try util.writeReplace(io, try std.fs.path.join(a, &.{ sdir, "approved" }), text);
@@ -776,7 +816,7 @@ pub fn install(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []
 
 pub const kept_versions = 10;
 
-/// The swap of an install, from wherever it stopped.
+/// The swap of an install, from wherever it stopped (`swap` is held).
 fn finish(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8, id: []const u8) !void {
     const cwd = Io.Dir.cwd();
     const sdir = try std.fs.path.join(a, &.{ state_dir, name });
@@ -821,9 +861,28 @@ pub fn finishInstalls(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_
     while (try it.next(io)) |e| {
         if (e.kind != .directory or !validName(e.name) or std.mem.eql(u8, e.name, "pending")) continue;
         const id = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ state_dir, e.name, "installing" }), a, .limited(64)) catch continue;
-        if (validId(id)) finish(io, a, apps_dir, state_dir, e.name, id) catch {};
+        if (!validId(id)) continue;
+        swap.lockUncancelable(io);
+        defer swap.unlock(io);
+        finish(io, a, apps_dir, state_dir, e.name, id) catch {};
     }
     cwd.deleteTree(io, try std.fs.path.join(a, &.{ state_dir, "pending" })) catch {};
+}
+
+/// Takes app `name` away, with its data and its versions. Its `approved`
+/// goes first: what a failure leaves is served to nobody. False: there was
+/// no such app.
+pub fn remove(io: Io, a: std.mem.Allocator, apps_dir: []const u8, state_dir: []const u8, name: []const u8) !bool {
+    const cwd = Io.Dir.cwd();
+    const dir = try std.fs.path.join(a, &.{ apps_dir, name });
+    const sdir = try std.fs.path.join(a, &.{ state_dir, name });
+    swap.lockUncancelable(io);
+    defer swap.unlock(io);
+    const had = exists(io, dir);
+    cwd.deleteFile(io, try std.fs.path.join(a, &.{ sdir, "approved" })) catch |e| if (e != error.FileNotFound) return e;
+    try cwd.deleteTree(io, dir);
+    cwd.deleteTree(io, sdir) catch {};
+    return had;
 }
 
 /// Takes the save `id` away (denied, or never answered).
@@ -1050,6 +1109,45 @@ const Tree = struct {
         return f.tmp.dir.readFileAlloc(t.io, rel, f.a, .limited(1 << 20));
     }
 };
+
+test "an_apps_manifest_and_files_are_the_bytes_that_were_compared" {
+    var f: Tree = undefined;
+    try f.init();
+    defer f.deinit();
+    var apps = try f.tmp.dir.openDir(t.io, "apps", .{});
+    defer apps.close(t.io);
+    try writeApp(apps, "notes", "[app]\nname = notes\ntitle = Notes\n", &.{ .{ "index.html", "<p>notes</p>" }, .{ "js/app.js", "1" }, .{ "data/k.json", "{}" } });
+    // never approved
+    try t.expectEqual(.none, std.meta.activeTag(try standing(t.io, f.a, f.apps_dir, f.state_dir, "notes")));
+    try t.expectEqual(1, try approve(t.io, f.a, f.apps_dir, f.state_dir, "notes", "owner", 100));
+    const as = (try asApproved(t.io, f.a, f.apps_dir, f.state_dir, "notes")).?;
+    // what was read stays what is sent, whatever is on the disk by then
+    try apps.writeFile(t.io, .{ .sub_path = "notes/js/app.js", .data = "2" });
+    try t.expectEqualStrings("1", as.folder.file("js/app.js").?.content);
+    for (as.folder.files) |x| {
+        var h: [32]u8 = undefined;
+        Sha256.hash(x.content, &h, .{});
+        try t.expectEqualStrings(&x.sha, &std.fmt.bytesToHex(h, .lower));
+    }
+    // its data and its app.ini are no files of it
+    try t.expectEqual(null, as.folder.file("data/k.json"));
+    try t.expectEqual(null, as.folder.file("app.ini"));
+    try t.expectEqual(.changed, std.meta.activeTag(try standing(t.io, f.a, f.apps_dir, f.state_dir, "notes")));
+    try apps.writeFile(t.io, .{ .sub_path = "notes/js/app.js", .data = "1" });
+    // a manifest that asks for more is not the approved one
+    const ini = try f.read("apps/notes/app.ini");
+    try apps.writeFile(t.io, .{ .sub_path = "notes/app.ini", .data = try std.mem.concat(f.a, u8, &.{ ini, "reads = memory\n" }) });
+    try t.expectEqual(.changed, std.meta.activeTag(try standing(t.io, f.a, f.apps_dir, f.state_dir, "notes")));
+    try apps.writeFile(t.io, .{ .sub_path = "notes/app.ini", .data = ini });
+    try t.expectEqual(.approved, std.meta.activeTag(try standing(t.io, f.a, f.apps_dir, f.state_dir, "notes")));
+    // a folder that can't be checked is changed, never as approved
+    try apps.deleteFile(t.io, "notes/index.html");
+    try t.expectEqual(.changed, std.meta.activeTag(try standing(t.io, f.a, f.apps_dir, f.state_dir, "notes")));
+    // taken away
+    try t.expect(try remove(t.io, f.a, f.apps_dir, f.state_dir, "notes"));
+    try t.expectEqual(.none, std.meta.activeTag(try standing(t.io, f.a, f.apps_dir, f.state_dir, "notes")));
+    try t.expect(!try remove(t.io, f.a, f.apps_dir, f.state_dir, "notes"));
+}
 
 test "app_save_installs_what_was_shown" {
     var f: Tree = undefined;

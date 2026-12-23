@@ -68,6 +68,10 @@ pub const Call = struct {
     app: []const u8,
     version: []const u8,
     builtin: bool,
+    /// What it may read and do: a built-in's own, or from the very app.ini
+    /// that was compared with what was approved, for this call. Null: no
+    /// such app.
+    manifest: ?apps.Manifest,
     method: std.http.Method,
     /// After `api/`.
     path: []const u8,
@@ -97,7 +101,7 @@ pub const Host = struct {
     api: *const fn (ctx: *anyopaque, a: std.mem.Allocator, call: Call) Answer,
     shell: *const fn (ctx: *anyopaque, a: std.mem.Allocator, call: ShellCall) Answer,
     /// An app's page went into a frame.
-    opened: *const fn (ctx: *anyopaque, name: []const u8, version: []const u8) void,
+    opened: *const fn (ctx: *anyopaque, m: apps.Manifest, version: []const u8) void,
     /// The desk's API; null: it answers 404.
     desk: ?*const fn (ctx: *anyopaque, a: std.mem.Allocator, call: DeskCall) Answer = null,
     /// The owner's theme and avatar size, written into harness's pages;
@@ -222,6 +226,10 @@ const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks ha
 /// one alike.
 const old_link = "This link is from an earlier start of harness. Ask for the app again.";
 
+/// What an app whose files aren't as approved answers, its API in JSON.
+const changed_outside = "This app's files changed outside harness; /app approve NAME serves it again.";
+const changed_outside_api = "{\"error\":\"" ++ changed_outside ++ "\"}";
+
 const Refusal = enum { host, origin, token, frame, desk };
 
 pub const Server = struct {
@@ -244,6 +252,9 @@ pub const Server = struct {
     open: std.ArrayList(sock.Handle) = .empty,
     /// When a refusal of each kind was last logged (one a minute).
     last_refusal_ms: [5]i64 = @splat(-std.math.maxInt(i32)),
+    /// When each app was last logged as changed outside harness (one a
+    /// minute); `mutex` guards it.
+    last_changed_ms: std.StringHashMapUnmanaged(i64) = .empty,
     /// The desk: DATA and DATA/state ("": off), its code and sessions, and
     /// the thread that answers `state/open-request`.
     desk_home: []u8 = &.{},
@@ -350,6 +361,9 @@ pub const Server = struct {
         // a thread still in a request owns its memory: let it go first
         if (s.active.load(.acquire) > 0) return;
         s.open.deinit(s.gpa);
+        var said = s.last_changed_ms.keyIterator();
+        while (said.next()) |name| s.gpa.free(name.*);
+        s.last_changed_ms.deinit(s.gpa);
         s.gpa.free(s.apps_dir);
         s.gpa.free(s.state_dir);
         s.gpa.free(s.version);
@@ -867,14 +881,44 @@ pub const Server = struct {
             hit = .{ .name = id, .title = "draft", .version = "draft", .draft = true };
         };
         const found = hit orelse return s.refuse(req, .token, .not_found, old_link);
-        if (std.mem.startsWith(u8, sub, "api/")) {
+        const api = std.mem.startsWith(u8, sub, "api/");
+        const rel = if (sub.len == 0) "index.html" else sub;
+        const is_html = !api and std.mem.endsWith(u8, rel, ".html");
+        if (api) {
             if (rq.method == .OPTIONS) return s.preflight(req, cors);
             if (found.draft) return s.respond(req, .forbidden, draft_api, "application/json", own_origin, .plain, cors);
+        } else {
+            if (!apps.servableName(rel)) return s.plain(req, .not_found, "No such file.", own_origin, cors);
+            // a page in a tab of its own could navigate itself anywhere
+            if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, "Open the app from harness's page of apps.");
+        }
+        // an app of the owner's sends no file and answers no call unless its
+        // folder is as approved at this very request; what is sent, and what
+        // it may ask for, is what was compared
+        var folder: ?apps.Folder = null;
+        if (found.builtin == null and !found.draft) {
+            const now = try apps.standing(s.io, a, s.apps_dir, s.state_dir, found.name);
+            // (the version it was asked for under: a save ended meanwhile, or it was taken away)
+            const v: ?u32 = switch (now) {
+                .none => null,
+                .changed => |ap| ap.version,
+                .approved => |x| x.approved.version,
+            };
+            if (v == null or v.? != std.fmt.parseInt(u32, found.version, 10) catch 0) return s.refuse(req, .token, .not_found, old_link);
+            if (now == .changed) {
+                s.changedOutside(found.name);
+                return if (api) s.respond(req, .forbidden, changed_outside_api, "application/json", own_origin, .plain, cors) else s.plain(req, .forbidden, changed_outside, own_origin, cors);
+            }
+            folder = now.approved.folder;
+        }
+        const manifest = if (folder) |x| x.manifest else apps.builtinManifest(found.name);
+        if (api) {
             const h = s.host orelse return s.respond(req, .not_found, "{\"error\":\"the apps' API is not on\"}", "application/json", own_origin, .plain, cors);
             const got = h.api(h.ctx, a, .{
                 .app = found.name,
                 .version = found.version,
                 .builtin = found.builtin != null,
+                .manifest = manifest,
                 .method = rq.method,
                 .path = sub["api/".len..],
                 .query = rq.query,
@@ -883,15 +927,10 @@ pub const Server = struct {
             });
             return s.respond(req, got.status, got.body, got.content_type, own_origin, .plain, cors);
         }
-        const rel = if (sub.len == 0) "index.html" else sub;
-        if (!apps.servableName(rel)) return s.plain(req, .not_found, "No such file.", own_origin, cors);
-        const is_html = std.mem.endsWith(u8, rel, ".html");
-        // a page in a tab of its own could navigate itself anywhere
-        if (is_html and !(rq.dest != null and std.mem.eql(u8, rq.dest.?, "iframe"))) return s.refuse(req, .frame, .forbidden, "Open the app from harness's page of apps.");
         if (found.builtin) |b| {
             // (its stylesheet asks for the desk's fonts beside it: `fonts/NAME.woff2`)
             const body = b.file(rel) orelse fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
-            if (is_html) if (s.host) |h| h.opened(h.ctx, found.name, found.version);
+            if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
             // a built-in app's page says the owner's theme from its first
             // byte, as harness's page around it does: not every web view
             // hands a frame the scheme of the page it is in
@@ -902,14 +941,9 @@ pub const Server = struct {
             const body = (try readFileIn(s.io, a, dir, rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
             return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
         }
-        // its files as approved, before its page is served
-        if (is_html and (try apps.asApproved(s.io, a, s.apps_dir, s.state_dir, found.name)) == null) {
-            if (s.log) |l| l.write(.app, false, .{ .event = "changed outside harness", .name = found.name }) catch {};
-            return s.plain(req, .forbidden, "This app's files changed outside harness; /app approve NAME serves it again.", own_origin, cors);
-        }
-        const body = (try readFileIn(s.io, a, try std.fs.path.join(a, &.{ s.apps_dir, found.name }), rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
-        if (is_html) if (s.host) |h| h.opened(h.ctx, found.name, found.version);
-        return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
+        const file = folder.?.file(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+        if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
+        return s.respond(req, .ok, file.content, contentType(rel), own_origin, .app, cors);
     }
 
     /// A built-in app's page with the owner's theme where it says
@@ -957,6 +991,23 @@ pub const Server = struct {
             s.last_refusal_ms[i] = @intCast(now);
             if (s.log) |l| l.write(.app, false, .{ .event = "refused", .why = @tagName(why) }) catch {};
         }
+    }
+
+    /// App `name` asked for while its files aren't as approved, in the log:
+    /// one line a minute for each app (an open app asks again and again).
+    fn changedOutside(s: *Server, name: []const u8) void {
+        const now = std.Io.Clock.awake.now(s.io).toMilliseconds();
+        {
+            s.mutex.lockUncancelable(s.io);
+            defer s.mutex.unlock(s.io);
+            if (s.last_changed_ms.getPtr(name)) |last| {
+                if (now - last.* < 60 * 1000) return;
+                last.* = @intCast(now);
+            } else if (s.gpa.dupe(u8, name)) |own| {
+                s.last_changed_ms.put(s.gpa, own, @intCast(now)) catch s.gpa.free(own);
+            } else |_| {}
+        }
+        if (s.log) |l| l.write(.app, false, .{ .event = "changed outside harness", .name = name }) catch {};
     }
 
     const Kind = enum { shell, app, plain, desk, note };
@@ -1471,9 +1522,13 @@ test "app_paths_refuse_tricks_over_http" {
         if (got.status != 404) std.debug.print("{s}: {d}\n", .{ tr, got.status });
         try t.expectEqual(404, got.status);
     }
-    // a link where a file was: never followed (where links can be made)
+    // a link where a file was: never followed (where links can be made), and the app isn't as approved
     f.tmp.dir.symLink(t.io, "app.js", "apps/notes/js/link.js", .{}) catch return;
-    try t.expectEqual(404, (try get(f.a, f.s.port, try f.appPath("notes", "1", "js/link.js"), f.host)).status);
+    for ([_][]const u8{ "js/link.js", "js/app.js" }) |path| {
+        const got = try get(f.a, f.s.port, try f.appPath("notes", "1", path), f.host);
+        try t.expectEqual(403, got.status);
+        try t.expect(std.mem.indexOf(u8, got.body, "console") == null);
+    }
 }
 
 test "app_changed_outside_not_served_until_approved" {
@@ -1488,6 +1543,150 @@ test "app_changed_outside_not_served_until_approved" {
     try t.expectEqual(2, try apps.approve(t.io, f.a, f.apps_dir, f.state_dir, "notes", "owner", 2));
     try t.expectEqual(404, (try get(f.a, f.s.port, try f.appPath("notes", "1", ""), try f.frame())).status);
     try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", "2", ""), try f.frame())).status);
+}
+
+/// What a changed app's page, script and API answer: refused, in the same
+/// words, with nothing of the change in it, and the host not asked.
+fn expectChanged(f: *Fix, fh: *FakeHost, version: []const u8) !void {
+    const a = f.a;
+    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    const calls = fh.api_calls;
+    const opened = fh.opened;
+    for ([_][]const u8{ "", "js/app.js", "js/new.js", "index.html" }) |rel| {
+        const got = try get(a, f.s.port, try f.appPath("notes", version, rel), try f.frame());
+        try t.expectEqual(403, got.status);
+        try t.expectEqualStrings(why, got.body);
+    }
+    const null_origin = try std.fmt.allocPrint(a, "{s}Origin: null\r\n", .{f.host});
+    const asked = [_][3][]const u8{
+        .{ "GET", "api/info", "" },          .{ "GET", "api/memory", "" },
+        .{ "GET", "api/files?path=a", "" },  .{ "GET", "api/data/k", "" },
+        .{ "PUT", "api/data/k", "1" },       .{ "DELETE", "api/data/k", "" },
+        .{ "POST", "api/act", "{}" },        .{ "GET", "api/act/3", "" },
+        .{ "POST", "api/run", "{}" },        .{ "GET", "api/run/3", "" },
+    };
+    for (asked) |q| {
+        const got = try send(a, f.s.port, q[0], try f.appPath("notes", version, q[1]), null_origin, q[2]);
+        try t.expectEqual(403, got.status);
+        try t.expectEqualStrings("{\"error\":\"" ++ why ++ "\"}", got.body);
+        // (its script can read why)
+        try expectHas(got.head, "access-control-allow-origin: null");
+        try expectHas(got.head, "content-type: application/json");
+    }
+    try t.expectEqual(calls, fh.api_calls);
+    try t.expectEqual(opened, fh.opened);
+}
+
+/// The whole app is served, and its API asks the host.
+fn expectServed(f: *Fix, fh: *FakeHost, version: []const u8) !void {
+    const calls = fh.api_calls;
+    try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", version, ""), try f.frame())).status);
+    try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", version, "js/app.js"), f.host)).status);
+    try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", version, "api/info"), f.host)).status);
+    try t.expectEqual(calls + 1, fh.api_calls);
+}
+
+test "app_changed_outside_none_of_its_files_and_none_of_its_calls_answered" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const d = f.tmp.dir;
+    var fh: FakeHost = .{};
+    try withHost(&f, &fh);
+    const ini = try d.readFileAlloc(t.io, "apps/notes/app.ini", a, .unlimited);
+    const js = try d.readFileAlloc(t.io, "apps/notes/js/app.js", a, .unlimited);
+    try expectServed(&f, &fh, "1");
+    // a file that isn't in the list is not there, changed or not
+    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", "js/none.js"), f.host)).status);
+    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", "data/k.json"), f.host)).status);
+
+    // a file changed: neither it nor another one, nor the API
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
+    try expectChanged(&f, &fh, "1");
+    // undone byte for byte: served again
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = js });
+    try expectServed(&f, &fh, "1");
+
+    // a file added
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/new.js", .data = "console.log('added by a command')" });
+    try expectChanged(&f, &fh, "1");
+    try d.deleteFile(t.io, "apps/notes/js/new.js");
+    try expectServed(&f, &fh, "1");
+
+    // a file removed
+    try d.deleteFile(t.io, "apps/notes/js/app.js");
+    try expectChanged(&f, &fh, "1");
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = js });
+    try expectServed(&f, &fh, "1");
+
+    // app.ini changed, to read or do more, or to be nothing
+    for ([_][]const u8{
+        "[app]\nname = notes\ntitle = My <Notes>\nreads = memory\n",
+        "[app]\nname = notes\ntitle = My <Notes>\nreads = files\nfiles = *\n",
+        "[app]\nname = notes\ntitle = My <Notes>\nacts = shell\n",
+        "[app]\nname = notes\ntitle = My <Notes>\nto = other\n",
+        "",
+    }) |other| {
+        try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = other });
+        try expectChanged(&f, &fh, "1");
+    }
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = ini });
+    try expectServed(&f, &fh, "1");
+
+    // its data is its own: no change of the app
+    try d.createDirPath(t.io, "apps/notes/data");
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/data/k.json", .data = "1" });
+    try expectServed(&f, &fh, "1");
+
+    // changed and approved again: a new version under a new address; the
+    // old one is an old link, for its files and its API
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
+    try expectChanged(&f, &fh, "1");
+    try t.expectEqual(2, try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2));
+    try expectServed(&f, &fh, "2");
+    for ([_][]const u8{ "", "js/app.js", "api/info" }) |rel| {
+        const got = try get(a, f.s.port, try f.appPath("notes", "1", rel), try f.frame());
+        try t.expectEqual(404, got.status);
+        try t.expectEqualStrings(old_link, got.body);
+    }
+    // the folder gone altogether
+    try d.deleteTree(t.io, "apps/notes");
+    try expectChanged(&f, &fh, "2");
+
+    // a built-in app and its API are as before
+    try t.expectEqual(200, (try get(a, f.s.port, try f.appPath("log", "0.3.0", ""), try f.frame())).status);
+    try t.expectEqual(200, (try get(a, f.s.port, try f.appPath("log", "0.3.0", "api/info"), f.host)).status);
+}
+
+test "app_changed_outside_is_logged_once_a_minute_for_each_app" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    const d = f.tmp.dir;
+    try d.createDirPath(t.io, "apps/other");
+    try d.writeFile(t.io, .{ .sub_path = "apps/other/app.ini", .data = "[app]\nname = other\n" });
+    try d.writeFile(t.io, .{ .sub_path = "apps/other/index.html", .data = "<p>other</p>" });
+    _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, "other", "owner", 1);
+    const path = try std.fs.path.join(a, &.{ std.fs.path.dirname(f.apps_dir).?, "log" });
+    var log = try log_mod.Log.open(t.allocator, t.io, path);
+    defer log.close();
+    f.s.stop();
+    var fh: FakeHost = .{};
+    f.s = try Server.start(t.allocator, t.io, .{ .apps_dir = f.apps_dir, .state_dir = f.state_dir, .version = "0.3.0", .host = fh.host(), .log = &log });
+    f.host = try std.fmt.allocPrint(a, "Host: 127.0.0.1:{d}\r\n", .{f.s.port});
+    try d.writeFile(t.io, .{ .sub_path = "apps/notes/index.html", .data = "<p>changed</p>" });
+    try d.writeFile(t.io, .{ .sub_path = "apps/other/index.html", .data = "<p>changed</p>" });
+    for (0..8) |_| {
+        try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame())).status);
+        try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("notes", "1", "api/info"), f.host)).status);
+        try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("other", "1", "index.html"), try f.frame())).status);
+    }
+    const lines = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .unlimited);
+    try t.expectEqual(2, std.mem.count(u8, lines, "changed outside harness"));
+    try t.expectEqual(1, std.mem.count(u8, lines, "\"changed outside harness\",\"name\":\"notes\""));
+    try t.expectEqual(1, std.mem.count(u8, lines, "\"changed outside harness\",\"name\":\"other\""));
 }
 
 test "builtin_apps_from_the_binary" {
@@ -1909,9 +2108,9 @@ const FakeHost = struct {
         return .{ .body = std.fmt.allocPrint(a, "{{\"shell\":\"{s}\",\"method\":\"{s}\",\"body\":{d}}}", .{ call.path, @tagName(call.method), call.body.len }) catch "{}" };
     }
 
-    fn wasOpened(ctx: *anyopaque, name: []const u8, version: []const u8) void {
+    fn wasOpened(ctx: *anyopaque, m: apps.Manifest, version: []const u8) void {
         const h: *FakeHost = @ptrCast(@alignCast(ctx));
-        _ = name;
+        _ = m;
         _ = version;
         h.opened += 1;
     }
