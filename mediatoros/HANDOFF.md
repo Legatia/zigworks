@@ -27,7 +27,7 @@ Direction so far:
   first"). This lifts the earlier rule "don't write compute kernels" for
   training, and only for training. The bar it was held to: beat the library used
   until then, 16 s for a step and 2.5 GB on the desktop below, or be dropped. It
-  does a step in 2.0 s with 1.05 GB.
+  does a step in 2.3 s with 1.05 GB.
 
 ## State
 
@@ -181,8 +181,9 @@ Looked up and tried on 2026-12-23.
   QVAC Fabric begins them (A by chance with deviation 0.02, B zero, strength 2).
   Adam without decay.
 - **Measured** on the desktop above, 10 threads, 256 tokens, all blocks. By
-  `scripts/bench.sh`, on pairs: a step 2.0 s, where the library took 17.6 s in the
-  same run; 1.05 GB in use, 0.73 GB reserved. By hand, with every token of the
+  `scripts/bench.sh`, on pairs: a step 2.3 s, where the library took 18.5 s in the
+  same run (2.0 and 17.6 s in a run of that afternoon); 1.05 GB in use, 0.73 GB
+  reserved. By hand, with every token of the
   piece learned: 2.1 s a step for the first 20 seconds, then 2.5 s (50 steps in
   a row); the loss alone 0.8 s. On the busy PC it took 1.3 s, and llama.cpp 1.2
   to 1.4 s to compute the same then. Opening the model 0.3 s. The sums run at about 300 GFLOPS forwards and 260
