@@ -119,8 +119,8 @@ Setup calls (the overview's Shared formats: gap 6's `trigger add`, gap
   the answer, writes the file, then wakes the waiter; the item's messages
   are edited: buttons off, the outcome added ("Allowed once, 14:03").
 - A press on a closed item with its token: "Already answered: allowed
-  once at 14:03." (or expired, void, withdrawn). Any other: "That button
-  is out of date: it answers nothing."
+  once at 14:03." (or expired, cancelled, withdrawn). Any other: "That
+  button is out of date: it answers nothing."
 - Text, as a Telegram reply to an item's message or `/answer ID TEXT`:
   denies an approval ("denied by the owner: TEXT" to the agent), answers a
   question, replaces a draft; other kinds: "Item 45 takes the buttons

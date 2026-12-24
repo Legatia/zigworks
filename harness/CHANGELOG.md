@@ -31,8 +31,10 @@ under `harness-vVERSION`.
 - `/away` without the Away routine says that nothing changed.
 - Asking for a person who isn't kept says "I know nobody by the name Ola
   yet", where "No one called Ola" could be read as a phone call.
+- An item that harness closed itself, after a restart for one, says
+  "Cancelled: harness restarted." where it said "Void".
 - A question's message in Telegram keeps its links once it is answered, has
-  expired or was void after a restart. It showed `{app:notes}` in place of the
+  expired or was cancelled by a restart. It showed `{app:notes}` in place of the
   link. The line that led to a save's files goes, for their page is gone too.
 - A question or a reminder that names an app says "the notes app" on the
   desk's Inbox page and in `/inbox`, not `{app:notes}`; main's line about a
@@ -169,6 +171,10 @@ under `harness-vVERSION`.
   and the page of an app changed outside harness has the command with its name.
 - The page that says why an app isn't shown has the theme of `[desk] theme`,
   as the pages around it.
+- Files lists names without regard to case and numbers by their value, as
+  Finder and Windows Explorer do: file-2.txt stands before file-10.txt.
+- The review page of an app's save shows app.ini's size and SHA-256, as it
+  does for every other file.
 - Open apps follow a change of `[desk] theme`. In the Log and in Files the
   second press of a double click opens nothing, and a list that has just
   been drawn takes no press for half a second.

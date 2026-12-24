@@ -75,6 +75,10 @@ reads anyway; it then tells the app: `postMessage({ theme: "dark" })`
 (`system`, `bright` or `dark`). The built-in apps listen; an app of your
 own can, and should take it from `window.parent` alone.
 
+**The order of Files.** Folders first, then files, each by name without
+regard to case and with numbers by their value: `file-2.txt` stands before
+`file-10.txt`.
+
 **Rows that open.** In Log and Files the second press of a double click
 opens nothing, nor does a press in the first half second of a list that
 was just drawn, and Enter held down opens one row, not one after another.
@@ -137,11 +141,12 @@ checks the folder, copies it, and asks you every time (no "Allow 24 h",
 no rule lifts it): the question shows the version, what it reads and may
 do and how that changes, app.ini in full, and each file's size and
 SHA-256, with a link ("Review every file") to a review page that shows
-every file in full and the draft running with no reads or acts. The link
-is there while the save waits, wherever the question is, and answers
-nothing. A character that hides or
-reorders code is marked there and written as its code (`\u{202E}`), as it
-is under Needs you, in the Inbox, the Log and Files. What was copied when
+every file in full, app.ini too, each with its size and SHA-256, and the
+draft running with no reads or acts. The link is there while the save
+waits, wherever the question is, and answers nothing. A character that
+hides or reorders code is marked there and written as its code
+(`\u{202E}`), as it is under Needs you, in the Inbox, the Log and Files.
+What was copied when
 you were asked is what is installed, whatever happens to the draft
 meanwhile. If the app's files changed outside harness since it was
 approved, the question says so and lists all the save would read and do,

@@ -21527,7 +21527,7 @@ pub const Core = struct {
             std.mem.sort(Entry, names.items, {}, struct {
                 fn lt(_: void, x: Entry, y: Entry) bool {
                     if (x.folder != y.folder) return x.folder;
-                    return std.mem.lessThan(u8, x.name, y.name);
+                    return apps_mod.nameBefore(x.name, y.name);
                 }
             }.lt);
             try out.appendSlice(a, ",\"kind\":\"folder\",\"entries\":[");
@@ -28124,11 +28124,11 @@ test "run_items_are_void_after_a_restart_and_their_buttons_answer_nothing" {
     try t.expect(std.mem.indexOf(u8, after, "\"status\":\"void\"") != null);
     try t.expect(std.mem.indexOf(u8, after, "\"text\":\"harness restarted\"") != null);
     try t.expect(std.mem.indexOf(u8, after, "\"via\":\"harness\"") != null);
-    try f.rec.waitFor("\nVoid: harness restarted.");
+    try f.rec.waitFor("\nCancelled: harness restarted.");
     try t.expectEqual(0, f.core.itemsWaiting());
     // its button answers nothing, and says why
     f.core.handleCallback(42, b.msg, b.get("once").?);
-    try f.rec.waitFor("Already closed: void, harness restarted.");
+    try f.rec.waitFor("Already closed: cancelled, harness restarted.");
     try t.expectEqual(0, f.rec.count(out_of_date));
     try t.expectEqual(1, f.e.server.modelRequests());
 }
@@ -39078,6 +39078,27 @@ test "app_answers_are_masked" {
         try t.expect(std.mem.indexOf(u8, body, "og-key-for-tests") == null);
 }
 
+test "an_app_gets_a_folders_names_in_the_order_the_computer_lists_them" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "reader", "[app]\nname = reader\nreads = files\nfiles = notes/*\n", &.{.{ "index.html", "x" }});
+    for ([_][]const u8{ "notes/Zoo", "notes/archive" }) |d| try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ f.core.workspace, d }));
+    for ([_][]const u8{ "zebra.txt", "Budget.md", "file-10.txt", "apples.txt", "file-2.txt", "README.md", "file-1.txt" }) |name|
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.core.workspace, "notes", name }), .data = "" });
+    // folders first; capitals among the small letters, a number by its value
+    const body = appCall(&f, "reader", .GET, "files", "path=notes", "").body;
+    var from: usize = 0;
+    for ([_][]const u8{ "archive", "Zoo", "apples.txt", "Budget.md", "file-1.txt", "file-2.txt", "file-10.txt", "README.md", "zebra.txt" }) |name| {
+        const at = std.mem.indexOfPos(u8, body, from, try std.fmt.allocPrint(a, "{{\"name\":\"{s}\"", .{name})) orelse {
+            std.debug.print("{s} isn't where it belongs: {s}\n", .{ name, body });
+            return error.TestUnexpectedResult;
+        };
+        from = at + 1;
+    }
+}
+
 test "app_files_follow_the_manifest_and_the_file_rules" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -39349,10 +39370,10 @@ test "a_press_on_a_closed_item_is_told_how_it_closed" {
         .{ .status = .expired, .said = "Already closed: no answer in time." },
         .{ .status = .withdrawn, .why = "its run stopped", .said = "Already closed: withdrawn, its run stopped." },
         .{ .status = .withdrawn, .why = "a newer one took its place", .said = "Already closed: withdrawn, a newer one took its place." },
-        .{ .status = .void, .why = "harness restarted", .said = "Already closed: void, harness restarted." },
+        .{ .status = .void, .why = "harness restarted", .said = "Already closed: cancelled, harness restarted." },
         // a private item's reason is not kept: none is said, not another one
         .{ .status = .withdrawn, .why = "a newer one took its place", .private = true, .said = "Already closed: withdrawn." },
-        .{ .status = .void, .why = "harness restarted", .private = true, .said = "Already closed: void." },
+        .{ .status = .void, .why = "harness restarted", .private = true, .said = "Already closed: cancelled." },
     }) |x| {
         const id = try f.core.addItem(.{
             .kind = "question",
@@ -39721,7 +39742,7 @@ test "a_question_void_after_a_restart_keeps_its_links_in_its_message" {
     // as `harness run` does: the app server first, then the channel
     _ = try f.core.startApps(a);
     f.core.attach(f.rec.channel());
-    try expectRewritten(&f, "Void: harness restarted.");
+    try expectRewritten(&f, "Cancelled: harness restarted.");
 }
 
 test "a_long_message_with_links_keeps_its_outcome_when_it_is_rewritten" {
