@@ -3878,6 +3878,11 @@ function keepAnswered(d, asked) {
   const old = (what) => queues.has(what) || asked < (answeredAt.get(what) || 0);
   const keep = (to, from, keys) => { if (to && from) for (const k of keys) to[k] = from[k]; };
   if (old("who")) keep(d.personality, S.who, ["id"]);
+  if (old("whoName")) keep(d.personality, S.who, ["name", "own_name"]);
+  if (old("whoAddress")) keep(d.personality, S.who, ["address"]);
+  if (old("whoLanguage")) keep(d.personality, S.who, ["language"]);
+  if (old("whoWords")) keep(d.personality, S.who, ["words"]);
+  if (old("quiet")) keep(d.quiet, S.quiet, ["hours"]);
   if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
   if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
   if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
@@ -4428,7 +4433,12 @@ function renderWho() {
 // each field of Details: its line, the POST's name for it, the state's
 const whoFields = [["whoName", "whoOutcome", "name", "own_name"], ["whoAddress", "whoAddressOutcome", "address", "address"], ["whoLanguage", "whoLanguageOutcome", "language", "language"]];
 for (const [id, at, key, has] of whoFields) {
-  savedOnChange(id, at, () => S.who[has] || "", (v) => inTurn(id, () => post("personality", { [key]: v })));
+  savedOnChange(id, at, () => S.who[has] || "", (v) => inTurn(id, async () => {
+    await post("personality", { [key]: v });
+    S.who[has] = v;
+    // (with no name of its own it has the personality's)
+    if (has === "own_name") S.who.name = v || ((S.who.choices || []).find((c) => c.id === S.who.id) || {}).name || "";
+  }));
 }
 // a name as long as it may be: the limit is said under it, where the next letter did not go
 for (const id of ["whoName", "whoAddress"]) {
@@ -4578,7 +4588,7 @@ $("whoWordsBtn").addEventListener("click", () => once($("whoWordsBtn"), async ()
   // a press on a button is answered at once
   tell("whoWordsOutcome", SAVING);
   try {
-    await post("personality", { words });
+    await inTurn("whoWords", () => post("personality", { words }));
   } catch (e) {
     wordsGoing = wordsLeave = false;
     wordsPut = put;
@@ -5109,7 +5119,10 @@ for (const [id, at, key] of sysFields) {
     return waits;
   }));
 }
-savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => inTurn("quiet", () => post("system", { quiet: v })));
+savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => inTurn("quiet", async () => {
+  await post("system", { quiet: v });
+  if (S.quiet) S.quiet.hours = /^off$/i.test(v) ? "" : v;
+}));
 
 // ---- what folds: the side's lists, as left (this window's storage)
 for (const d of document.querySelectorAll(".side details.fold")) {

@@ -3821,8 +3821,13 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const has = speakHas;");
     try expectHas(js, "if (d.settings && asked >= speakHasAt) {");
     // each field's posts reach harness in the order made, and no field waits for another
-    try expectHas(js, "(v) => inTurn(id, () => post(\"personality\", { [key]: v }))");
-    try expectHas(js, "(v) => inTurn(\"quiet\", () => post(\"system\", { quiet: v }))");
+    try expectHas(js, "(v) => inTurn(id, async () => {");
+    try expectHas(js, "    await post(\"personality\", { [key]: v });");
+    try expectHas(js, "    await inTurn(\"whoWords\", () => post(\"personality\", { words }));");
+    try expectHas(js, "(v) => inTurn(\"quiet\", async () => {");
+    // a state asked for before one of them was answered puts no older value back
+    inline for (.{ "whoName", "whoAddress", "whoLanguage", "whoWords" }) |id| try expectHas(js, "if (old(\"" ++ id ++ "\")) keep(d.personality, S.who, [");
+    try expectHas(js, "if (old(\"quiet\")) keep(d.quiet, S.quiet, [\"hours\"]);");
     try expectHas(js, "inTurn(\"theme\", () => post(\"settings\", { theme: choice }))");
     try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
