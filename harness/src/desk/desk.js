@@ -489,26 +489,39 @@ function passing(change) {
 function heldRows(change, shown) {
   moved();
   const was = new Map();
-  for (const r of rows()) was.set(r, r.getBoundingClientRect().top);
+  for (const r of rows()) was.set(r, seenAt(r));
   change();
   for (const r of rows()) {
     if (!was.has(r)) hold(r, shown);
-    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);
+    else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);
   }
   found();
 }
 const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
 
-// Where the page last found each row of answers: on screen (`top`), and in
-// what it is scrolled in (`at`: a scroll of the owner's leaves that as it
-// is). `foundIn`: the sizes it was found in.
+/**
+ * Where a row of answers is for the eye and the hand, in pixels on screen:
+ * zoomed into the page with two fingers, the part of it that is seen can go
+ * to another place, and every row in the page stays where it was.
+ */
+function seenAt(r) {
+  const q = r.getBoundingClientRect();
+  const v = globalThis.visualViewport || { offsetLeft: 0, offsetTop: 0, scale: 1 };
+  return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };
+}
+const shifted = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 2;
+
+// Where the page last found each row of answers: on screen (`seen`), in the
+// window (`top`), and in what it is scrolled in (`at`: a scroll of the
+// owner's leaves that as it is, and a pan leaves both). `foundIn`: the sizes
+// it was found in.
 let stood = new Map();
 let foundIn = "";
 function found() {
   const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
   stood = new Map([...rows()].map((r) => {
     const top = r.getBoundingClientRect().top;
-    return [r, { top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
+    return [r, { seen: seenAt(r), top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
   }));
   foundIn = [innerWidth, innerHeight, page.scrollHeight, ...[log, side].flatMap((e) => [e.clientHeight, e.scrollHeight])].join();
 }
@@ -523,9 +536,9 @@ function moved() {
   found();
   const by = sizes === foundIn ? "at" : "top";
   for (const [r, now] of stood) {
-    const off = (k) => was.has(r) && Math.abs(was.get(r)[k] - now[k]) >= 2;
-    if (off(by)) holdMoved(r, S.drawn);
-    else if (showing && off("top")) {
+    if (!was.has(r)) continue;
+    if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);
+    else if (showing && shifted(was.get(r).seen, now.seen)) {
       r.rolledAt = Date.now();
       rolledTo = document.activeElement;
       if (S.drawn) dim(r);
@@ -533,17 +546,21 @@ function moved() {
   }
 }
 
-// The browser scrolls by itself too: to the caret when something is typed,
-// pasted or the caret is moved in a field that stands partly out of view,
-// and to what the Tab key comes to. The owner has scrolled nothing, so the
-// answers it moved are held as after any other move, but for the Enter of the
-// field it scrolled to: that goes where the letters went.
-// Each such key has two frames (`showing`: those left). (One that scrolls is
-// the owner's own scroll, in a field as well.)
+// The browser scrolls by itself too, and pans in a page that is zoomed into:
+// to the caret when something is typed, pasted or the caret is moved in a
+// field that stands partly out of view, and to what the Tab key or a script
+// gives the focus. The owner has scrolled nothing, so the answers it moved
+// are held as after any other move, but for the Enter of the field it
+// scrolled to: that goes where the letters went.
+// Each such step has two frames (`showing`: those left). (A key that scrolls
+// is the owner's own scroll, in a field as well.)
 let showing = 0;
 let rolledTo = null;
 function shows() {
   moved();
+  twoFrames();
+}
+function twoFrames() {
   if (!showing) requestAnimationFrame(eachFrame);
   showing = 2;
 }
@@ -556,6 +573,9 @@ addEventListener("keydown", (e) => {
   if (e.key === "Tab" || (e.target.matches?.("input, textarea") && !/^(Page|Arrow[UD]|Home|End)/.test(e.key))) shows();
 }, true);
 addEventListener("beforeinput", shows, true);
+// (told once the browser has gone there: the places found last are those from
+// before. A press of the pointer gives the focus too, and scrolls nothing.)
+addEventListener("focusin", () => { if (!pressing.has("pointer") || begun.get("pointer")?.over) twoFrames(); }, true);
 
 function note(id, text, bad) {
   if (id !== "composeNote" && id !== "voiceNote") return noteNow(id, text, bad);
@@ -1125,12 +1145,20 @@ function dismissBtn(box) {
   return away;
 }
 
-// The answers harness took, by item: when, and what the item's boxes say of
-// it. Each stays so ("Answered: …", its answers off) until a read of
+// The answers given here, by item (its number and when it was made): when
+// harness took one (`at`; Infinity: it is on its way) and what the item's
+// boxes say of it. While one is on its way every box of the item has its
+// answers off, one that is drawn meanwhile too: there are never two. One that
+// was taken stays so ("Answered: …", its answers off) until a read of
 // harness's facts that started after the answer: by that one the item is
 // gone, or it is open after all. A read that fails, or that was already on
 // its way, says nothing of the answer.
 const answered = new Map();
+const keyOf = (it) => it.id + " " + it.created;
+const wasTaken = (it) => answered.has(keyOf(it)) && answered.get(keyOf(it)).at < Infinity;
+
+/** The boxes `it` stands in, one that another item has under its number not among them. */
+const copies = (it) => [...document.querySelectorAll('.item[data-item="' + it.id + '"]:not(.gone)')].filter((x) => keyOf(x.it) === keyOf(it));
 
 /** The box says its item was answered, with nothing in it to press. */
 function tookIt(box, said) {
@@ -1140,10 +1168,12 @@ function tookIt(box, said) {
 
 /** harness's facts, asked for at `asked`, are in: the boxes of the answers they know of go (the line has a moment to be read first). */
 function answersOver(asked) {
-  for (const [id, a] of answered) {
+  for (const [key, a] of answered) {
     if (asked <= a.at || performance.now() < a.at + 1600) continue;
-    answered.delete(id);
-    letGo(a.box);
+    answered.delete(key);
+    // (one that is closed with words in it waits for its "Dismiss")
+    const box = [a.box, ...copies(a.box.it)].find((x) => !x.classList.contains("gone"));
+    if (box) letGo(box);
   }
 }
 
@@ -1170,6 +1200,8 @@ function keepUsed(list, stays) {
     rowOf(box).dataset.sig = "";
     delete rowOf(box).dataset.hold;
   }
+  // (harness's facts came before its reply: the words stay until that says which were taken)
+  for (const box of list.querySelectorAll(".item.sent:not(.gone)")) if (!stays(box) && typed(box) && answered.has(keyOf(box.it)) && !wasTaken(box.it)) rowOf(box).dataset.hold = "1";
   for (const box of list.querySelectorAll(".item:not(.gone):not(.sent)")) {
     if (stays(box)) continue;
     const had = box.contains(document.activeElement);
@@ -1244,7 +1276,7 @@ function closeBox(box, said) {
  * answered again; and when the item is closed, until it is dismissed.
  */
 async function answer(box, it, key, text, pressed) {
-  if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
+  if (link !== "ok" || box.classList.contains("sent") || answered.has(keyOf(it)) || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
   if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight, or was when the press began: that is brought into view instead
@@ -1262,47 +1294,66 @@ async function answer(box, it, key, text, pressed) {
     }
     if (!here || !isRead(box)) return;
   }
-  const row = rowOf(box);
-  still(box, true, pressed);
-  for (const t of twins(box)) still(t, true);
-  say(box, "");
-  row.dataset.hold = "1";
+  // (each box of the item that stands says it: one of them may be made anew, or go, while the answer is on its way)
+  const sent = { at: Infinity, box, said: "" };
+  const all = (text, bad) => copies(it).forEach((x) => say(x, text, bad));
+  answered.set(keyOf(it), sent);
+  for (const x of copies(it)) still(x, true, pressed);
+  all("");
+  rowOf(box).dataset.hold = "1";
   // a slow answer says it is on its way
-  const slow = setTimeout(() => say(box, "Sending…"), 300);
+  const slow = setTimeout(() => {
+    sent.said = "Sending…";
+    all(sent.said);
+  }, 300);
   let d = null;
   let why = UNREACHED;
-  box.unsure = false;
+  let unsure = false;
   try {
     d = await post("answer", { id: it.id, created: it.created, key, text });
   } catch (e) {
     if (e instanceof SignedOut) why = refusal(e, "Not answered. ");
-    else if (e instanceof NoAnswer) box.unsure = true;
+    else if (e instanceof NoAnswer) unsure = true;
     // harness answered, with an error: its own sentence
     else why = "Not answered: " + ended(e.message);
   }
   clearTimeout(slow);
+  // the box that was pressed went with its conversation: what came of it stays in the one under Needs you
+  if (!box.isConnected) sent.box = box = copies(it).pop() || box;
+  const row = rowOf(box);
   if (d && (d.took ? d.took === "taken" : !d.said)) {
     // harness's words where it has any; else which answer it was. Its box stays, its answers off, while the line is read
     const label = pressed.textContent.trim();
-    const said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
-    answered.set(it.id, { at: performance.now(), box, said });
-    say(box, said);
-    for (const t of twins(box)) tookIt(t, said);
+    sent.said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
+    sent.at = performance.now();
+    for (const x of copies(it)) {
+      const other = typed(x) && x.querySelector(".answer input").value.trim() !== (text || "").trim();
+      // (words that aren't the ones sent stay, closed, until they are put away)
+      if (other) closeBox(x, sent.said);
+      else tookIt(x, sent.said);
+      if (other || x === box) rowOf(x).dataset.hold = "1";
+      else delete rowOf(x).dataset.hold;
+    }
     // (while the link is lost poll asks anew by itself)
     const ask = async () => {
-      if (answered.has(it.id) && (link !== "ok" || !(await loadState()))) setTimeout(ask, 2000);
+      if (answered.get(keyOf(it)) === sent && (link !== "ok" || !(await loadState()))) setTimeout(ask, 2000);
     };
     setTimeout(ask, 1650);
     return;
   }
-  if (d && (d.took === "closed" || d.took === "unknown")) gone(box, d.said || "It is closed.");
-  else {
+  answered.delete(keyOf(it));
+  if (d && (d.took === "closed" || d.took === "unknown")) {
+    row.dataset.hold = "1";
+    gone(box, d.said || "It is closed.");
+  } else {
     // still open: the answers are on again, the focus where it was
-    say(box, d ? d.said || "It is still open." : why, true);
-    delete row.dataset.hold;
-    still(box, false);
+    all(d ? d.said || "It is still open." : why, true);
   }
-  for (const t of twins(box)) still(t, false);
+  for (const x of copies(it)) {
+    delete rowOf(x).dataset.hold;
+    x.unsure = unsure;
+    still(x, false);
+  }
   // (unless harness has closed it meanwhile: its number may be another
   // item's by now, which these answers must not reach)
   if (!S.items.some((x) => sameItem(x, it))) {
@@ -1465,8 +1516,8 @@ function itemBox(it, inChat, shut) {
     });
     box.append(to);
   }
-  // answered already, as far as this page knows
-  const a = answered.get(it.id);
+  // answered already, as far as this page knows, or on its way
+  const a = answered.get(keyOf(it));
   if (a) tookIt(box, a.said);
   else offs(box);
   return box;
@@ -1835,7 +1886,8 @@ function apart(box) {
 }
 
 /**
- * The words of items that came with the tab (takeBack). Each goes back into
+ * The words of items that came with the tab (takeBack), or whose row has
+ * gone from the log (renderChat). Each goes back into
  * the field of the very same item and nowhere else; when that is closed or
  * its number is another item's, they stand in a box of their own, closed as
  * one is whose item was answered elsewhere (keepUsed). Nothing is answered
@@ -2272,39 +2324,61 @@ function msgEl(m) {
     m.buttons.forEach((label, n) => {
       const b = el("button", "cut-s" + (n === 0 ? " first" : ""), label);
       b.type = "button";
-      b.addEventListener("click", () => press(li, m.id, n, b));
+      b.addEventListener("click", () => press(m, n, b));
       row.append(b);
     });
     li.append(row, saidLine());
-    offs(li);
+    li.of = buttonsOf(m);
+    // pressed already: on its way or taken; or refused while its conversation wasn't open, which is said now
+    const p = pushed.get(li.of);
+    if (p) say(li, p.said, p.back);
+    if (p && !p.back) still(li, true, row.children[p.n]);
+    else offs(li);
+    if (p && p.back) pushed.delete(li.of);
   }
   return li;
 }
 
+// The presses of messages' own buttons, by message as harness wrote it
+// (buttonsOf): the button `n`, what its line says, and `back` when it was
+// refused while the message wasn't there to say it.
+const pushed = new Map();
+const buttonsOf = (m) => JSON.stringify([m.id, m.at, m.text, m.buttons]);
+
 /**
  * A message's own button. The pressed one stays lit and the row goes off
- * until harness changes the message (its outcome takes the buttons' place);
- * when the press didn't get there the row is on again.
+ * until harness changes the message (its outcome takes the buttons' place),
+ * drawn again meanwhile too; when the press didn't get there the row is on
+ * again.
  */
-async function press(li, id, n, pressed) {
-  if (link !== "ok" || li.classList.contains("sent") || unsettled(pressed)) return;
-  still(li, true, pressed);
-  say(li, "");
-  const slow = setTimeout(() => say(li, "Sending…"), 300);
+async function press(m, n, pressed) {
+  const of = buttonsOf(m);
+  if (link !== "ok" || pushed.has(of) || unsettled(pressed)) return;
+  const sent = { n, said: "", back: false };
+  // (the message as it stands now: its conversation may be another one's turn)
+  const row = () => [...$("log").children].find((x) => x.of === of);
+  const tell = (text, bad) => {
+    sent.said = text;
+    if (row()) say(row(), text, bad);
+  };
+  pushed.set(of, sent);
+  still(row(), true, pressed);
+  tell("");
+  const slow = setTimeout(() => tell("Sending…"), 300);
   let said = "";
   try {
-    const d = await post("press", { id, n });
-    said = d.said || "";
-    // (taken: the row stays off until harness changes the message)
-    if (!said) return;
+    said = (await post("press", { id: m.id, n })).said || "";
   } catch (e) {
     said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
-  } finally {
-    clearTimeout(slow);
-    say(li, said, true);
   }
+  clearTimeout(slow);
+  tell(said, true);
+  // (taken: the row stays off until harness changes the message)
+  if (!said) return;
   // refused, or not got there: said in the message's line, its buttons on again
-  still(li, false);
+  if (!row()) return void (sent.back = true);
+  pushed.delete(of);
+  still(row(), false);
 }
 
 // The conversation stays on its newest message when the window changes size:
@@ -2485,14 +2559,39 @@ function renderChat(mine) {
       const m = S.msgs.find((x) => "m" + x.id === rowOf(box).dataset.key);
       return !m || (!!msgItem(m) && sameItem(msgItem(m), box.it));
     });
+    // The words typed in a row that goes now (another conversation is opened,
+    // its message is out of the last fifty) are the item's: they go into its
+    // field under Needs you, in this same task, so its other answers are
+    // never on in between.
+    const keys = new Set(rows.map((r) => r.key));
+    const going = [...log.children].filter((li) => !li.dataset.hold && !keys.has(li.dataset.key));
+    wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(".item")])));
     sync(log, rows);
   }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
+  if (wordsLeft.length && S.data) renderNeeds();
   // what came in below the place being read
   const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
   if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest && m.from !== "you").length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
 }
+
+// In one column the chat's copy of an item has no field (desk.css): the words
+// typed in it go into the one under Needs you as the window is made narrow.
+matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
+  const boxes = [...$("log").querySelectorAll(".item")].filter(typed);
+  if (!e.matches || !boxes.length) return;
+  wordsLeft.push(...wordsOf(boxes));
+  for (const box of boxes) {
+    box.querySelector(".answer input").value = "";
+    // (a closed one stood for its words alone)
+    if (!box.classList.contains("gone")) continue;
+    rowOf(box).dataset.sig = "";
+    delete rowOf(box).dataset.hold;
+  }
+  renderNeeds();
+  renderChat();
+});
 
 // The newest messages kept in the log (as many as harness gives of a
 // conversation), and the most while older ones are being read: what is read
@@ -2702,8 +2801,15 @@ function showLost(conv, text) {
 // gone at once. Never in localStorage, and never while the page is open.
 // (An app's frame has no origin and can't read it.)
 const LEFT = "desk.unsent";
-// the words of items that came with the tab, until harness's facts say what became of the items: { it, words, said, sent }
+// the words of items that came with the tab, until harness's facts say what became of the items, and those of rows that have just gone from the log: { it, words, said, sent }
 const wordsLeft = [];
+/** The words typed in the fields of `boxes`, as wordsLeft has them: `said`, what a closed box's line says. */
+function wordsOf(boxes) {
+  const closed = (box) => box.classList.contains("gone");
+  // (harness has taken it: nothing is unsent)
+  return [...boxes].filter((box) => typed(box) && (closed(box) || !wasTaken(box.it)))
+    .map((box) => ({ it: box.it, words: box.querySelector(".answer input").value, said: closed(box) ? saidOf(box).firstChild.data : "", sent: box.classList.contains("sent") }));
+}
 // what this page itself has put under the key, as it was left last
 let putAway = null;
 // the page is about to be loaded anew for what is under the key now
@@ -2715,16 +2821,9 @@ function leaving() {
   const texts = {
     drafts: [...(open ? [[S.conv, open]] : []), ...drafts].map(([conv, d]) => [conv, titleOf(conv), d]),
     lost: [...$("stray").children].map((row) => [row.lost.conv, titleOf(row.lost.conv), row.lost.text]),
-    items: [...wordsLeft],
+    items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))],
     own: ownLeft(),
   };
-  for (const box of document.querySelectorAll("#needs .item, #log .item")) {
-    const closed = box.classList.contains("gone");
-    // (harness has taken it: nothing is unsent)
-    if (!typed(box) || (!closed && answered.has(box.it.id))) continue;
-    const line = saidOf(box);
-    texts.items.push({ it: box.it, words: box.querySelector(".answer input").value, said: closed ? line.firstChild.data : "", sent: box.classList.contains("sent") });
-  }
   const r = recKept && recKept.why && recKept.data ? recKept : null;
   const rec = r && { conv: r.conv, title: titleOf(r.conv), type: r.type, full: r.full, why: r.why, data: r.data };
   putAway = null;
@@ -2918,6 +3017,8 @@ async function sendMessage() {
 // says so, at each load of the page and at each press. Closed by its own
 // button or Alt+F4, the app tells this page (deskFloat), which writes it.
 let floatSaid = null;
+// (closed there while harness still has it on: what harness says of it opens nothing, until it has it off or the button is pressed)
+let floatShut = false;
 function sayFloat() {
   const on = !!S.settings.float;
   if (!canFloat || floatSaid === on) return;
@@ -2931,6 +3032,7 @@ $("floatBtn").addEventListener("click", async () => {
   sayFloat();
   try {
     await inTurn("float", () => post("settings", { float: on }));
+    floatShut = false;
   } catch (err) {
     // (not kept: the button and the window are as they were)
     S.settings.float = !on;
@@ -2943,7 +3045,13 @@ window.deskFloat = (on) => {
   S.settings.float = !!on;
   floatSaid = !!on;
   renderHeader();
-  inTurn("float", () => post("settings", { float: !!on })).catch(() => {});
+  inTurn("float", () => post("settings", { float: !!on })).then(() => {
+    floatShut = false;
+  }, (err) => {
+    floatShut = !on;
+    // (the button was pressed since: what comes of that counts)
+    if (!(err instanceof SignedOut) && !queues.has("float")) note("composeNote", notChanged(err), true);
+  });
 };
 
 // off in the page as served: before this script ran, the form would have
@@ -3909,6 +4017,8 @@ function keepAnswered(d, asked) {
   if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
   if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
   if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
+  if (d.settings && !d.settings.float) floatShut = false;
+  if (d.settings && (old("float") || floatShut)) keep(d.settings, S.settings, ["float"]);
   // (what became of a change whose answer never came is known now)
   if (d.settings && !old("speak")) speakSent = speakSent.filter((x) => !x.lost || asked <= x.lost);
 }

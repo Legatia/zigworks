@@ -3345,8 +3345,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (!row || x.held || e.key === \"Enter\") return;");
     try expectHas(js, "if (x.at <= Math.max(row.movedAt || 0, row.rolledAt || 0) && link === \"ok\" && !box.matches(\".sent, .gone\")) say(box, MOVED);");
     try expectHas(js, "if (TOLD.includes(line)) say(box, line === UNSEEN && box.far ? UNSIGHTED : \"\");");
-    try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
-    try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || answered.has(keyOf(it)) || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || pushed.has(of) || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
     try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
@@ -3357,8 +3357,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // the field's own Enter isn't
     try expectHas(js, "const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);");
     try expectHas(js, "const own = byKey && document.activeElement === rolledTo && b.closest(\".answer\")?.querySelector(\"input\") === rolledTo;");
-    try expectHas(js, "if (off(by)) holdMoved(r, S.drawn);\n    else if (showing && off(\"top\")) {\n      r.rolledAt = Date.now();");
+    try expectHas(js, "if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);\n    else if (showing && shifted(was.get(r).seen, now.seen)) {\n      r.rolledAt = Date.now();");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
+    // (so is a script's focus; the pointer's own scrolls nothing)
+    try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");
+    // a place is where it is seen: zoomed into the page, a pan moves every row on screen and none in the page
+    try expectHas(js, "return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };");
     // (the lines over the log's foot take room from it, and give it back)
     try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
@@ -3651,7 +3655,19 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     // answered here: it says so until a read of harness's facts that started
     // after the answer, so a link lost in between never offers it again
     try expectHas(js, "if (asked <= a.at || performance.now() < a.at + 1600) continue;");
-    try expectHas(js, "for (const t of twins(box)) tookIt(t, said);");
+    try expectHas(js, "      else tookIt(x, sent.said);");
+    // (a box with other words in it than those sent stays, closed, with its words)
+    try expectHas(js, "const other = typed(x) && x.querySelector(\".answer input\").value.trim() !== (text || \"\").trim();");
+    try expectHas(js, "if (other) closeBox(x, sent.said);");
+    // one answer of an item at a time: which are on their way is kept by the
+    // item (its number and when it was made), a message's own buttons by the
+    // message, and asked for whenever a box is drawn
+    try expectHas(js, "const keyOf = (it) => it.id + \" \" + it.created;");
+    try expectHas(js, "const sent = { at: Infinity, box, said: \"\" };");
+    try expectHas(js, "const a = answered.get(keyOf(it));\n  if (a) tookIt(box, a.said);");
+    try expectHas(js, "if (p && !p.back) still(li, true, row.children[p.n]);");
+    // a refusal is said in every box of the item that stands
+    try expectHas(js, "all(d ? d.said || \"It is still open.\" : why, true);");
     // a closed box that is still there is not one of them: its number may be
     // another item's by now, which its answers and words must not reach
     try expectHas(js, "box.dataset.item + '\"]:not(.gone)')].filter((x) => x !== box);");
@@ -3696,7 +3712,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
     try expectHas(js, "if (old && (old.dataset.hold || old.dataset.sig === r.sig)) {");
     try expectHas(js, "filter((x) => !x.dataset.hold)]) r.dataset.sig = \"\";");
-    try expectHas(js, "    if (!was.has(r)) hold(r, shown);\n    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);");
+    try expectHas(js, "    if (!was.has(r)) hold(r, shown);\n    else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);");
     // a refused answer brings its box back on only while the item is the same
     // an answer names the item it was given to, not its number alone
     try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
@@ -4172,6 +4188,14 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // a draft for each conversation, in memory: it is private text
     try expectHas(js, "const drafts = new Map();");
     try expectHas(js, "if (was !== name) swapDraft(was);");
+    // an item's words are the item's: those of a row that goes from the log
+    // (another conversation is opened, a message is out of its last fifty)
+    // are in the item's field under Needs you before anything else can run
+    const drawn = std.mem.indexOf(u8, js, "wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(\".item\")])));\n    sync(log, rows);").?;
+    try t.expect(drawn < std.mem.indexOfPos(u8, js, drawn, "\n  if (wordsLeft.length && S.data) renderNeeds();\n").?);
+    try expectHas(js, "items: [...wordsLeft, ...wordsOf(document.querySelectorAll(\"#needs .item, #log .item\"))],");
+    // (in one column the chat's copy has no field: its words go there too)
+    try expectHas(js, "matchMedia(\"(max-width: 900px)\").addEventListener(\"change\", (e) => {\n  const boxes = [...$(\"log\").querySelectorAll(\".item\")].filter(typed);");
     // (what the page stores is Mute, which lists are folded, and, as it is
     // left, what is typed and not sent: that goes with the tab alone, under
     // one key, which the next desk removes as it takes it; and so under
@@ -4275,6 +4299,9 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(js, "\"Not read aloud: \"");
     // seen before choosing: shown whenever a Gemini-format voice is offered
     try expectHas(js, "$(\"speakFree\").hidden = !(S.settings.speakers || []).some((x) => x.api === \"gemini\");");
+    // the floating window closed by its own button while harness can't save that: said, and no facts open it again
+    try expectHas(js, "    floatShut = !on;\n    // (the button was pressed since: what comes of that counts)\n    if (!(err instanceof SignedOut) && !queues.has(\"float\")) note(\"composeNote\", notChanged(err), true);");
+    try expectHas(js, "if (d.settings && (old(\"float\") || floatShut)) keep(d.settings, S.settings, [\"float\"]);");
     // "Send" while it is off is dull: its ring is an unfilled button's
     try expectHas(deskFile("desk.css").?, "\n.send[aria-disabled=\"true\"]:focus-visible { --focus-edge: var(--cyan); --focus-in: 0px; }");
     try expectHas(deskFile("desk.css").?, "\n  .send:not([aria-disabled=\"true\"]):focus-visible, ");

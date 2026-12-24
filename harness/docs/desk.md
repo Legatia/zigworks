@@ -133,6 +133,10 @@ Settings while they are not saved: the page puts it in the tab's own
 storage (`sessionStorage`) only as it is left, and the next desk
 in that tab takes it back and removes it there. An item's words go back
 only into the same item: the same number and the same time it was made.
+While the page is open they stay the item's as well: words typed in the
+chat's copy of an item stand in its field under Needs you as soon as that
+copy goes (another conversation is opened, or the window is made narrow),
+after any that are there already, and its other answers stay off.
 "Needs you" above an app (docs/apps.md) keeps its items' words in the same
 place, so what was typed in one stands in the other.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code
@@ -145,7 +149,10 @@ characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it, in its
-other list too. An item that is answered elsewhere or runs out while its
+other list too. While an answer is on its way the item takes no other, in
+neither list, whatever conversation is opened meanwhile; a refusal is said
+in both. Other words than those sent, typed in the other list, stay after
+it, closed, until you dismiss them. An item that is answered elsewhere or runs out while its
 field holds your words, or while the focus is in it, stays until you dismiss
 it; with only the pointer (a mouse's or a pen's) on its answers, until that
 has left it; and between two items you are on in one of these ways, until
@@ -193,7 +200,10 @@ your message (`POST send` with `"control":true`); typed by you, it is.
 
 **The floating window** (the Windows desk app, `[desk] float`): a small
 window on top of the others with the portrait, the state and the first
-open item; see docs/desk-app.md.
+open item; see docs/desk-app.md. Closed by its own button or Alt+F4 while
+harness can't save that, it stays closed on this page and the desk says
+"Not changed: …". harness still has it on: once the page is loaded anew it
+is open again.
 
 **Needs you** lists every open item, urgent ones first, then the oldest;
 **Conversations** has a dot for news since you last opened one on the desk

@@ -49,6 +49,11 @@ under `harness-vVERSION`.
 - The same goes for answers that scroll because you type or press Tab.
 - Words typed for an item turn its other answers off in both of its lists,
   the chat and Needs you.
+- Words typed for an item in the chat are no longer lost when you open
+  another conversation: they stand in the item's field under Needs you, and
+  its other answers stay off.
+- The floating window you close stays closed when harness can't save that;
+  the desk says "Not changed" instead of nothing.
 - An answer that isn't in view takes no press: it is brought into view
   first. In the bar both hold in a page zoomed with two fingers and moved
   sideways too.
