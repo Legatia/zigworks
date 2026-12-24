@@ -800,6 +800,8 @@ label.block { display: block; margin: 2px 0 6px; }
 .conn-find { margin: 0; }
 /* a list's count and its filter stay in sight while its rows scroll */
 .list-top { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; background: var(--panel); }
+/* (nothing in it to be seen: what follows, "didn't load", stands where the next tab's does) */
+.list-top:not(:has(> :not([hidden], .sr))) { padding-bottom: 0; }
 .tally { margin: 0; }
 #chgCount { margin-bottom: 10px; }
 .dlg .empty { margin: 0; }

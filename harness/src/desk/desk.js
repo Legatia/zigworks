@@ -601,8 +601,22 @@ function overLog(change, line) {
 // What a press came to when harness wasn't there to take it, wherever it is
 // said: true only until harness is back. Each goes with the first read of
 // its facts that started after it, once there was time to read it. ("Not
-// sent" stays, as the words it is about do.)
+// sent" stays, as the words it is about do; its reason goes: reasonOver.)
 const AWAY = "harness isn't answering.";
+// in the place of that reason once it is over: it was refused, and nothing is said of why
+const OVER = "-";
+/**
+ * harness is back: a message that wasn't sent because it was away says only
+ * that it wasn't sent. (A recording's line keeps its reason: "Try again" and
+ * "Dismiss" stand behind it, and must not move under a press.)
+ */
+function reasonOver() {
+  // (away again meanwhile: once that is over)
+  if (link !== "ok") return awayNote(reasonOver);
+  for (const d of drafts.values()) if (d.why === AWAY) d.why = OVER;
+  const on = refusalOn();
+  if (on && on.why === AWAY) sayRefused(on.conv, OVER);
+}
 let awaySaid = [];
 let awayTimer = 0;
 /** `clear` takes the sentence off, if it is still the one that is there. */
@@ -1972,7 +1986,7 @@ function renderApps() {
         const link = el("a", null, app.title);
         // (its files changed outside harness: it isn't served, and the page behind its link says why)
         if (app.changed) link.append(" ", el("small", null, "changed"));
-        else if (twin) link.append(" ", el("small", null, "· " + app.name));
+        else if (twin) link.append(" ", el("small", null, app.name));
         link.href = "/desk/apps/" + encodeURIComponent(app.name);
         li.append(link);
         return li;
@@ -2692,8 +2706,9 @@ let fieldHead = "";
 let refused = null;
 
 function sayRefused(conv, why) {
-  refused = { conv, why, said: "Not sent" + (conv === S.conv ? "" : " to " + titleOf(conv)) + ": " + ended(why) };
+  refused = { conv, why, said: "Not sent" + (conv === S.conv ? "" : " to " + titleOf(conv)) + (why === OVER ? "." : ": " + ended(why)) };
   note("composeNote", refused.said, true);
+  if (why === AWAY) awayNote(reasonOver);
 }
 
 /** The message field's text is `text` from now on. */
@@ -2921,6 +2936,11 @@ async function openConv(name, fromList) {
     if (keyed || reducedMotion) window.scrollTo(0, 0);
     else glide(() => window.scrollTo({ top: 0, behavior: "smooth" }));
     $("chatTitle").focus({ preventScroll: true });
+  } else if (fromList && !keyed && window.matchMedia("(pointer: fine)").matches) {
+    // pressed with the mouse beside the chat: what is typed next is for it, as
+    // after Send. (From the keyboard the focus stays in the list; a finger's
+    // press brings no keyboard up over the page.)
+    goTo($("msg"));
   }
   // the one that is open, and shown: nothing more to do
   if (name === S.conv && S.hist === "ok") return;
@@ -6078,16 +6098,24 @@ document.addEventListener("visibilitychange", () => {
 {
   const cols = document.querySelector(".cols");
   const chat = document.querySelector(".chat");
+  // (counted from its lowest row, with the room under that one: while the chat
+  // is longer than its box, scrollHeight leaves that room out)
+  const rest = () => {
+    const box = chat.getBoundingClientRect();
+    const rows = [...chat.children].filter((e) => e.offsetHeight && getComputedStyle(e).position !== "absolute");
+    const low = Math.max(...rows.map((e) => e.getBoundingClientRect().bottom));
+    return Math.ceil(low - box.top + chat.scrollTop + parseFloat(getComputedStyle(chat).paddingBottom) - document.querySelector(".log-box").getBoundingClientRect().height);
+  };
   const above = () => heldRows(() => {
     document.documentElement.style.setProperty("--above", cols.offsetTop + "px");
-    document.documentElement.style.setProperty("--chat-rest", chat.scrollHeight - document.querySelector(".log-box").offsetHeight + "px");
+    document.documentElement.style.setProperty("--chat-rest", rest() + "px");
   }, S.drawn);
   above();
   // (a low window has less room round the chat)
   addEventListener("resize", above);
   if (globalThis.ResizeObserver) {
     const seen = new ResizeObserver(above);
-    for (const e of [document.querySelector(".top"), $("compose"), $("micWhere"), document.querySelector(".chat-head")]) seen.observe(e);
+    for (const e of [document.querySelector(".top"), $("compose"), $("stray"), $("micWhere"), document.querySelector(".chat-head")]) seen.observe(e);
     // the stage's frame or its card changed size: the caption's place is found again
     const stage = new ResizeObserver(fitStage);
     for (const e of [$("card").parentNode, $("card")]) stage.observe(e);
