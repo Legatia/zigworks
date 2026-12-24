@@ -1539,13 +1539,54 @@
 
   // The line stands in the header from 700 px up, where it has the room
   // there; else it is a strip at the page's foot, clear of the header (the
-  // list leaves room under its last box: "off").
+  // list leaves room under its last box: "off"). One line at a time: while
+  // harness isn't answering, "Reload" would load nothing (newVersion).
   function fitLost() {
-    if (!lost) return;
-    var wide = away() && typeof window !== "undefined" && window.innerWidth >= 700;
-    lost.classList.toggle("in", wide);
-    if (wide && lost.offsetHeight > 44) lost.classList.remove("in");
-    bar.classList.toggle("off", away() && !lost.classList.contains("in"));
+    if (newer && newer.hidden !== away()) {
+      if (away() && newer.contains(document.activeElement)) go(toggle);
+      setHidden(newer, away());
+      newerAt = Date.now();
+    }
+    var line = away() ? lost : newer;
+    var wide = !!line && typeof window !== "undefined" && window.innerWidth >= 700;
+    if (line) line.classList.toggle("in", wide);
+    if (wide && line.offsetHeight > 44) line.classList.remove("in");
+    bar.classList.toggle("off", !!line && !line.classList.contains("in"));
+  }
+
+  // The app in the frame is the version it was opened as. harness serves no
+  // file of an older one and answers none of its calls, so where another is
+  // approved meanwhile, that is said, with a way to it, where the line above
+  // stands. The page never goes there by itself: something may be typed in
+  // the app. (An app taken away has no new version: nothing is said.)
+  var newer = null;
+  var newerAt = 0;
+  function newVersion() {
+    var name = !newer && frame && frame.getAttribute("data-app");
+    if (!name) return;
+    fetch(api + "app/" + name)
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (d) {
+        if (newer || !d || !d.version || String(d.version) === frame.getAttribute("data-version")) return;
+        newer = el("div", "newer");
+        var said = el("p");
+        said.setAttribute("role", "status");
+        var again = el("button", null, "Reload");
+        again.type = "button";
+        // (a press that began before it was there was for what lay under it)
+        again.addEventListener("click", function (e) {
+          if (!tooSoon(newerAt, e)) location.reload();
+        });
+        newer.append(said, again);
+        header.insertBefore(newer, live || toggle);
+        said.textContent = "This app has a new version.";
+        newerAt = Date.now();
+        settled(fitLost);
+      })
+      // (no answer: load says so)
+      .catch(function () {});
   }
 
   // A live session (harness clicks and types in an app of a desktop): said
@@ -1651,6 +1692,58 @@
     tint();
   }
 
+  // The page of apps is as it was loaded too, and an answer to a save may
+  // bring an app, or a new version of one, a moment after its question is
+  // closed. So the rows are read again with the next few lists, and once as
+  // the page comes back into view. A row that is as it was stays in place;
+  // nothing moves under a press, and one that began before the rows moved
+  // opens none.
+  var saves = [];
+  var readRows = 0;
+  var rowsAt = 0;
+  function rows(items) {
+    if (!part || part.className === "review") return;
+    var open = items.filter(function (it) {
+      return it.review;
+    }).map(keyOf);
+    if (saves.some(function (k) {
+      return open.indexOf(k) < 0;
+    })) readRows = 5;
+    saves = open;
+    if (!readRows) return;
+    readRows -= 1;
+    fetch(location.pathname)
+      .then(function (r) {
+        return r.ok ? r.text() : "";
+      })
+      .then(function (html) {
+        var now = new DOMParser().parseFromString(html, "text/html").querySelector("main > ul");
+        var was = part.querySelector("ul");
+        if (!now || !was || now.innerHTML === was.innerHTML) return;
+        if (left || Object.keys(pressing).length) {
+          readRows = Math.max(readRows, 1);
+          return;
+        }
+        var on = was.contains(document.activeElement) ? document.activeElement.getAttribute("href") : "";
+        var had = [].slice.call(was.children);
+        var next = [].slice.call(now.children).map(function (li) {
+          return had.filter(function (x) {
+            return x.outerHTML === li.outerHTML;
+          })[0] || document.importNode(li, true);
+        });
+        had.forEach(function (li) {
+          if (next.indexOf(li) < 0) li.remove();
+        });
+        next.forEach(function (li, i) {
+          if (was.children[i] !== li) was.insertBefore(li, was.children[i] || null);
+        });
+        rowsAt = Date.now();
+        // (the row that had the focus, in its new words)
+        if (on && !was.contains(document.activeElement)) go(was.querySelector('a[href="' + on + '"]') || part);
+      })
+      .catch(function () {});
+  }
+
   function load() {
     var asked = Date.now();
     fetch(api + "inbox")
@@ -1667,10 +1760,14 @@
         });
         wear(d.theme);
         session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
+        // (the live session's words take of the line's room, and give it back)
+        if (newer) fitLost();
         leave();
         settled(function () {
           sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0);
         });
+        newVersion();
+        rows(Array.isArray(d.items) ? d.items : []);
       })
       .catch(function (e) {
         misses += 1;
@@ -1752,6 +1849,12 @@
     });
     header.addEventListener("blur", function () {
       header.removeAttribute("tabindex");
+    });
+    part.addEventListener("click", function (e) {
+      if (tooSoon(rowsAt, e)) e.preventDefault();
+    });
+    document.addEventListener("visibilitychange", function () {
+      readRows = Math.max(readRows, 1);
     });
   }
   poll();

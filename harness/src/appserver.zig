@@ -642,7 +642,7 @@ pub const Server = struct {
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{found.heading}));
-        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, viewOf(rq.query), try escape(a, found.title) });
+        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\"{s} src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ try frameOf(a, found), &token, viewOf(rq.query), try escape(a, found.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, rq.own_origin);
     }
@@ -674,6 +674,7 @@ pub const Server = struct {
         if (std.mem.startsWith(u8, sub, "api/")) {
             const h = s.host orelse return s.respond(req, .not_found, "{\"error\":\"not here\"}", "application/json", own_origin, .plain, null);
             if (rq.method == .OPTIONS) return s.plain(req, .method_not_allowed, "Only GET and POST.", own_origin, null);
+            if (std.mem.startsWith(u8, sub, "api/app/")) return s.versionNow(a, rq, sub["api/app/".len..]);
             const got = h.shell(h.ctx, a, .{ .method = rq.method, .path = sub["api/".len..], .query = rq.query, .body = rq.body });
             return s.respond(req, got.status, got.body, got.content_type, own_origin, .plain, null);
         }
@@ -692,9 +693,26 @@ pub const Server = struct {
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, app_.title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, app_.heading }));
-        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, view, try escape(a, app_.title) });
+        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\"{s} src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ try frameOf(a, app_), &token, view, try escape(a, app_.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, own_origin);
+    }
+
+    /// `api/app/NAME`: the version of app `name` that is approved now, by
+    /// its record alone. The bar asks it about the app it shows, which stays
+    /// the version it was opened as (shell.js: newVersion).
+    fn versionNow(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
+        if (rq.method != .GET) return s.plain(rq.req, .method_not_allowed, "Only GET.", rq.own_origin, null);
+        const ap = (if (apps.validName(name)) try apps.readApproved(s.io, a, s.state_dir, name) else null) orelse
+            return s.respond(rq.req, .not_found, "{\"error\":\"no such app\"}", "application/json", rq.own_origin, .plain, null);
+        return s.respond(rq.req, .ok, try std.fmt.allocPrint(a, "{{\"version\":{d}}}", .{ap.version}), "application/json", rq.own_origin, .plain, null);
+    }
+
+    /// What an app's frame says of itself to the page around it: whose it is
+    /// and which version. Nothing for a built-in: its version is this start's.
+    fn frameOf(a: std.mem.Allocator, app_: Found) ![]const u8 {
+        if (app_.builtin != null) return "";
+        return std.fmt.allocPrint(a, " data-app=\"{s}\" data-version=\"{s}\"", .{ app_.name, app_.version });
     }
 
     /// The start of one of harness's own pages: its header and, laid over
@@ -1561,6 +1579,45 @@ test "app_paths_refuse_tricks_over_http" {
         try t.expectEqual(403, got.status);
         try t.expect(std.mem.indexOf(u8, got.body, "console") == null);
     }
+}
+
+test "the_bar_asks_which_version_of_its_app_is_approved_now" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withHost(&f, &fh);
+    // the frame says whose it is and which version; harness's own app says neither
+    try expectHas((try get(a, f.s.port, try f.shellPath("notes"), f.host)).body, " allow=\"\" data-app=\"notes\" data-version=\"1\" src=\"/a/");
+    try expectHas((try get(a, f.s.port, try f.shellPath("inbox"), f.host)).body, " allow=\"\" src=\"/a/");
+    const ask = try f.shellPath("api/app/notes");
+    const first = try get(a, f.s.port, ask, f.host);
+    try t.expectEqual(200, first.status);
+    try expectHas(first.head, "content-type: application/json");
+    try t.expectEqualStrings("{\"version\":1}", first.body);
+    // changed outside is no new version; approved, it is the next
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
+    try t.expectEqualStrings("{\"version\":1}", (try get(a, f.s.port, ask, f.host)).body);
+    try t.expectEqual(2, try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2));
+    try t.expectEqualStrings("{\"version\":2}", (try get(a, f.s.port, ask, f.host)).body);
+    // none by that name (a save being asked and harness's own app are none), nor by one that is no name
+    for ([_][]const u8{ "", "nosuch", "inbox", "pending", "..", "notes/approved", "Notes" }) |name| {
+        const none = try get(a, f.s.port, try f.shellPath(try std.mem.concat(a, u8, &.{ "api/app/", name })), f.host);
+        try t.expectEqual(404, none.status);
+    }
+    // only this page's own script asks, and only asks
+    try t.expectEqual(405, (try send(a, f.s.port, "POST", ask, f.host, "{}")).status);
+    try t.expectEqual(404, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/s/{s}/api/app/notes", .{&f.s.appToken("notes", "2")}), f.host)).status);
+    try t.expectEqual(403, (try get(a, f.s.port, ask, try std.fmt.allocPrint(a, "{s}Origin: null\r\n", .{f.host}))).status);
+    try expectHas((try get(a, f.s.port, try f.appPath("notes", "2", "api/app/notes"), f.host)).body, "\"app\":\"notes\"");
+    try t.expectEqual(0, fh.shell_calls);
+    // the page goes to the new version by the owner's press alone, no sooner than half a second after the line came
+    try expectHas(shell_js, "if (!tooSoon(newerAt, e)) location.reload();");
+    try t.expectEqual(1, std.mem.count(u8, shell_js, "location.reload"));
+    // the page of apps reads its rows again after a save's question is closed
+    try expectHas(shell_js, "newVersion();\n        rows(Array.isArray(d.items) ? d.items : []);");
+    try expectHas(shell_js, "if (tooSoon(rowsAt, e)) e.preventDefault();");
 }
 
 test "app_changed_outside_not_served_until_approved" {

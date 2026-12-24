@@ -81,6 +81,11 @@ under `harness-vVERSION`.
 - The question about an app's save has a link "Review every file", on the
   desk, in the bar, in the floating window and in the Inbox. It showed a
   marker there that led nowhere; the link was only in Telegram.
+- An open app whose next version you allow says "This app has a new
+  version." with "Reload"; until now it went on with nothing it saved or
+  read reaching harness, and said nothing. It is never loaded again by
+  itself. The page of apps shows an app allowed there, or its new version,
+  by itself.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.
