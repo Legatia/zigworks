@@ -9098,11 +9098,26 @@ pub const Core = struct {
     /// for either).
     fn computerDue(c: *Core, now_s: i64) void {
         awake.setWanted(c.cfg.computer.awake);
+        const before = awake.wakeSet();
+        defer c.logWake(before.at, before.state);
         if (!c.cfg.computer.wake) return awake.wakeOff();
         const at = c.nextSetTime(now_s) orelse return awake.wakeOff();
         // within that minute already: it is awake, and the timer stays as it is
         if (at - awake.lead_s <= now_s) return;
         _ = awake.wakeAt(at - awake.lead_s);
+    }
+
+    /// A line in the log when the wake timer changed: the time the
+    /// computer is woken (UTC) and whether the system took it.
+    fn logWake(c: *Core, was_at: i64, was: awake.Wake) void {
+        const is = awake.wakeSet();
+        if (is.at == was_at and is.state == was) return;
+        var buf: [20]u8 = undefined;
+        switch (is.state) {
+            .none => c.log.write(.app, false, .{ .event = "wake timer off" }) catch {},
+            .set => c.log.write(.app, false, .{ .event = "wake timer set", .at = util.isoTime(&buf, is.at) }) catch {},
+            .cannot => c.log.write(.app, false, .{ .event = "wake timer refused", .at = util.isoTime(&buf, is.at), .why = "the system says this computer can't be woken by a timer" }) catch {},
+        }
     }
 
     /// A photo or a file the owner sent in their chat or a topic of it:
@@ -11360,6 +11375,10 @@ pub const Core = struct {
     /// runBrief; a brief that did not get through is kept in `keep` (when
     /// given), to be sent again as it was written.
     fn runBriefKeeping(c: *Core, b: config.Brief, keep: ?Keep) !Outcome {
+        // its feeds and searches come before any model call: the computer
+        // stays awake for the whole of it
+        awake.hold();
+        defer awake.release();
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -33251,6 +33270,42 @@ test "the_next_set_time_is_a_schedules_on_its_days_and_never_a_paused_ones" {
     // [computer] wake = off: no timer either way (and outside harness run none is ever set)
     f.core.computerDue(now);
     try t.expectEqual(awake.Wake.none, awake.wakeSet().state);
+}
+
+test "with_wake_on_the_timer_follows_the_next_set_time_and_the_log_says_so" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n[computer]\nwake = on\n", "", "");
+    defer f.deinit();
+    // only harness run sets a timer
+    awake.start();
+    defer awake.stop();
+    // Thursday 2026-12-24, 13:00 the owner's time
+    const now: i64 = 1798113600;
+    f.core.fixed_now = now;
+    try setTriggers(&f, "[morning]\nat = 07:00\nsay = Good morning\n");
+    f.core.computerDue(now);
+    if (builtin.os.tag != .windows) {
+        // nothing is asked elsewhere yet
+        try t.expectEqual(awake.Wake.none, awake.wakeSet().state);
+        return;
+    }
+    // a minute before Friday's 07:00, which is 06:00 UTC
+    const friday_7 = now - 13 * 3600 + 86400 + 7 * 3600;
+    const set = awake.wakeSet();
+    try t.expectEqual(friday_7 - awake.lead_s, set.at);
+    // set, or this system can't be woken: Windows's word, and the log has it
+    try t.expect(set.state != .none);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), if (set.state == .set) "\"event\":\"wake timer set\",\"at\":\"2026-12-25T05:59:00Z\"" else "\"event\":\"wake timer refused\",\"at\":\"2026-12-25T05:59:00Z\"") != null);
+    // the same time again, and its last minute: no second line, nothing moves
+    f.core.computerDue(now + 30);
+    f.core.computerDue(friday_7 - 30);
+    try t.expectEqual(friday_7 - awake.lead_s, awake.wakeSet().at);
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"event\":\"wake timer "));
+    // paused: no set time is left, and the timer is taken away
+    _ = try f.core.command(f.e.arena.allocator(), "/trigger pause morning");
+    f.core.computerDue(now + 60);
+    try t.expectEqual(awake.Wake.none, awake.wakeSet().state);
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"wake timer off\"") != null);
 }
 
 test "a_trigger_does_not_poll_a_desktop_while_a_checkout_window_is_open" {

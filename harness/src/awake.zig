@@ -225,6 +225,21 @@ pub fn systemRequired() ?bool {
     return state & win.es_system_required != 0;
 }
 
+/// Whether this computer sleeps the newer way, modern standby (S0 low
+/// power idle), as most Windows 11 computers do (null: not Windows, or
+/// not told). Microsoft's documents describe a timer that wakes for the
+/// older sleep (S3) and for hibernate only.
+pub fn modernStandby() ?bool {
+    if (!is_windows) return null;
+    const dll = win.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll")) orelse return null;
+    defer _ = win.FreeLibrary(dll);
+    const info: win.CallNtPowerInformation = @ptrCast(@alignCast(win.GetProcAddress(dll, "CallNtPowerInformation") orelse return null));
+    // SYSTEM_POWER_CAPABILITIES is 76 bytes; its byte 20 is AoAc
+    var caps: [128]u8 align(8) = @splat(0);
+    if (info(win.system_power_capabilities, null, 0, &caps, caps.len) != 0) return null;
+    return caps[20] != 0;
+}
+
 const win = struct {
     const windows = std.os.windows;
     const invalid_handle: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
@@ -234,6 +249,7 @@ const win = struct {
     const timer_all_access: u32 = 0x1F0003;
     const error_not_supported: u32 = 50;
     const system_execution_state: c_int = 16;
+    const system_power_capabilities: c_int = 4;
     const es_system_required: u32 = 0x1;
 
     /// REASON_CONTEXT: a simple string, or a module's (not used here).
@@ -322,8 +338,15 @@ pub fn doctorLine(a: std.mem.Allocator, awake_on: bool, wake_on: bool) !?DoctorL
         if (canWake() == false) {
             ok = false;
             try o.appendSlice(a, "; [computer] wake = on, but Windows says this computer can't be woken by a timer");
+        } else if (modernStandby() == true) {
+            // Windows takes the timer on such a computer too, and nobody has seen it wake one
+            try o.appendSlice(a, "; [computer] wake = on: Windows takes the timer, but this computer has modern standby, where waking by a timer is not yet tried");
         } else try o.appendSlice(a, "; asleep, it is woken a minute before a trigger's set time ([computer] wake = on)");
-    } else if (s == .after) try o.appendSlice(a, "; a trigger's set time waits until it is awake ([computer] wake = on wakes it)");
+    } else if (s == .after) {
+        try o.appendSlice(a, "; a trigger's set time waits until it is awake");
+        // no word of waking where it is untried
+        if (modernStandby() != true) try o.appendSlice(a, " ([computer] wake = on wakes it)");
+    }
     return .{ .text = o.items, .ok = ok };
 }
 
@@ -419,9 +442,17 @@ test "doctor_says_when_this_computer_sleeps_and_a_wake_setting_that_does_nothing
     const woken = (try doctorLine(a, false, true)).?;
     try t.expectEqual(canWake() != false, woken.ok);
     try t.expect(std.mem.indexOf(u8, woken.text, "[computer] wake = on") != null);
+    // Windows always tells which kind of sleep this computer has, and the
+    // line promises a waking only where the older kind is
+    const modern = modernStandby().?;
+    if (canWake() != false) {
+        try t.expectEqual(modern, std.mem.indexOf(u8, woken.text, "modern standby, where waking by a timer is not yet tried") != null);
+        try t.expectEqual(!modern, std.mem.indexOf(u8, woken.text, "asleep, it is woken a minute before") != null);
+    }
     if (sleeps() == .after) {
         try t.expect(std.mem.indexOf(u8, line.text, "keeps it awake while the agent works") != null);
-        try t.expect(std.mem.indexOf(u8, line.text, "[computer] wake = on wakes it") != null);
+        try t.expect(std.mem.indexOf(u8, line.text, "a trigger's set time waits until it is awake") != null);
+        try t.expectEqual(!modern, std.mem.indexOf(u8, line.text, "[computer] wake = on wakes it") != null);
         try t.expect(std.mem.indexOf(u8, woken.text, "[computer] awake = off") != null);
     }
 }

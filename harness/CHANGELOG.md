@@ -20,12 +20,13 @@ under `harness-vVERSION`.
 ### The computer harness runs on
 
 - `harness run` keeps the computer from going to sleep by itself while the
-  agent works (`[computer] awake`, on by default; Windows so far). The
-  screen may still go dark, and putting it to sleep yourself still works.
+  agent works, and for the whole of a brief (`[computer] awake`, on by
+  default; Windows so far). The screen may still go dark, and putting it
+  to sleep yourself still works.
 - `[computer] wake = on` wakes the computer a minute before the next set
-  time of a brief, a schedule or a read in triggers.ini. Off by default,
-  Windows only so far, and not yet tried on a computer that is really
-  asleep.
+  time of a brief, a schedule or a read in triggers.ini, and the log says
+  for when. Off by default, Windows only so far, and not yet tried on a
+  computer that is really asleep.
 - A server inside harness, `computer`, reads the computer: free disk space,
   free memory, the Wi-Fi signal, how long it has run, and on Linux the
   temperature and a Raspberry Pi's word on its power supply. A trigger

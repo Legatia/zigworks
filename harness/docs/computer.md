@@ -82,7 +82,9 @@ A computer that falls asleep in the middle of a run leaves it half done.
 With `[computer] awake = on` (the default) `harness run` asks the system
 not to go to sleep by itself from the start of a run of the agent to its
 end: your message, a schedule, a trigger's run, a job, a workflow's agent
-step. Between runs nothing is asked.
+step, a deep research. A brief holds it from its first feed to its last
+line. Between runs nothing is asked, and a read of a trigger (a poll)
+asks for nothing either: a computer set to sleep after a while still does.
 
 - The screen may still go dark. Putting the computer to sleep yourself, or
   closing a laptop's lid, still works: that is yours.
@@ -115,14 +117,28 @@ by itself. Off by default: a computer that wakes in the night is not what
 everyone wants.
 
 - Paused triggers are left out; a schedule's `days` and `on` are kept to.
+- The log has a line each time the wake time changes: `wake timer set`
+  with the time (UTC), `wake timer off`, or `wake timer refused` when
+  Windows says the computer can't be woken.
+- Windows puts a computer that was woken with nobody at it back to sleep
+  after a short while without work (the power plan's "System unattended
+  sleep timeout"; two minutes on the PC this was built on). A run or a
+  brief holds it for as long as it goes; a `say` line is out long before.
 - Not covered: goals, reminders, the diary and the other things harness
   does at a time of its own. They run when the computer is awake.
 - Windows only so far. The power plan's "Allow wake timers" must be on;
   that setting is Windows's and yours. harness asks Windows whether the
   timer was taken, and `harness doctor` says when it was not.
-- Checked on Windows 11: the timer is set, moved and taken away, and
-  Windows takes it. Not checked: a computer that is really asleep being
-  woken by it.
+- Checked on Windows 11: the timer is set for the right minute, moved
+  when a schedule moves and taken away when it is paused, and Windows
+  takes it. Not checked: a computer that is really asleep being woken by
+  it.
+- A computer with modern standby (most Windows 11 computers; `powercfg /a`
+  names it "S0 Low Power Idle"): Microsoft describes this timer for the
+  older sleep and for hibernate, and does not say that it wakes a program
+  on such a computer. Windows takes the timer there all the same. Until
+  it is tried, `harness doctor` says so on such a computer and promises
+  no waking.
 
 ### What `harness doctor` says
 
