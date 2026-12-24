@@ -738,6 +738,30 @@ if [ -n "${DESK_SMOKE_HARNESS:-}" ]; then
         expect_log "float on" "real harness: the floating window opens from the desk's button"
         expect_log "float ready" "real harness: and is up" 20
         expect_log "float height " "real harness: its page says its height, which the window takes" 20
+        # dragged near the top of the screen, and its page grows: the window
+        # comes down for it and tells the page, and goes back afterwards.
+        # (where its top is, its height and what it was told, said by an
+        # address it is refused; a pixel's grace for the screen's scale)
+        float_at() {
+            cmd "fjs location.href = 'http://example.com/$1-' + (function (y) { return [Math.abs(y) < 2 ? 'top' : Math.abs(y - 16) < 2 ? 'low' : Math.round(y), innerHeight, window.moved].join('_'); })(screenY * devicePixelRatio - $AREA_Y)"
+            in_log "example.com/$1-" 10
+            AT=$(grep -o "example.com/$1-[^ ]*" "$TP/log" | tail -1 | tr -d '\r')
+            AT=${AT#*-}
+        }
+        AREA_Y=$(grep "^screen " "$TP/log" | head -1 | cut -d' ' -f3)
+        cmd "fjs window.moved = 'none'; var was = window.footMoved; window.footMoved = function (px) { moved = px > 0 ? 'down' : 'up'; was(px); };"
+        cmd "fdrag 200 16"
+        float_at low
+        LOW=$AT
+        case $LOW in low_*_none) ok "real harness: the floating window is dragged near the top of the screen" ;; *) not_ok "real harness: the floating window is dragged near the top of the screen ($LOW)" ;; esac
+        cmd "fjs window.chrome.webview.postMessage({ height: 339 })"
+        sleep 0.5
+        float_at tall
+        case $AT in top_339_down) ok "real harness: grown there, its head stays on the screen" ;; *) not_ok "real harness: grown there, its head stays on the screen ($AT)" ;; esac
+        cmd "fjs window.chrome.webview.postMessage({ height: $(echo "$LOW" | cut -d_ -f2) })"
+        sleep 0.5
+        float_at again
+        if [ "$AT" = "${LOW%none}up" ]; then ok "real harness: and low again it is where it was dragged to"; else not_ok "real harness: and low again it is where it was dragged to ($AT, not $LOW)"; fi
         cmd "fjs document.getElementById('face').click()"
         expect_log "float: open the desk" "real harness: its portrait brings the desk up"
         cmd "fjs location.href = 'http://example.com/'"

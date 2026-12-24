@@ -63,6 +63,7 @@ const sys = struct {
     extern fn hdesk_float_height(css_px: c_int) void;
     extern fn hdesk_show_main() void;
     extern fn hdesk_test_float_js(js: [*:0]const u8) void;
+    extern fn hdesk_test_float_drag(x: c_int, y: c_int) void;
 };
 
 const has_float = @import("builtin").os.tag == .windows;
@@ -936,6 +937,7 @@ fn onHooks(_: ?*anyopaque) callconv(.c) void {
     for (cmds) |c| switch (c) {
         .js => |js| sys.hdesk_eval_js(z(a, js)),
         .float_js => |js| if (comptime has_float) sys.hdesk_test_float_js(z(a, js)),
+        .float_drag => |at| if (comptime has_float) sys.hdesk_test_float_drag(at[0], at[1]),
         .menu => |m| dispatch(.{ .menu = m }),
         .frame => |f| {
             sys.hdesk_set_window_frame(f[0], f[1], f[2], f[3]);
