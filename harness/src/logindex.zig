@@ -783,11 +783,11 @@ test "history_after_the_index_was_cut_back_says_how_to_reach_older_turns" {
     try t.expect(!found.more);
     for (found.hits) |h| for (old) |o| try t.expect(h.rid != o);
     const from = found.index_from_s.?;
-    const text = try history.render(a, t.io, path, found, terms, 0, 0, all);
+    const text = try history.render(a, t.io, path, found, terms, .{ .fixed = 0 }, 0, all);
     try t.expect(std.mem.indexOf(u8, text, "are not in the word index: for them, before = ") != null);
     // past the last page: the same
     const past = try history.search(a, t.io, path, all, .{ .terms = terms, .max = 100, .skip = found.hits.len });
-    try t.expect(std.mem.indexOf(u8, try history.render(a, t.io, path, past, terms, 0, 0, all), "are not in the word index: for them, before = ") != null);
+    try t.expect(std.mem.indexOf(u8, try history.render(a, t.io, path, past, terms, .{ .fixed = 0 }, 0, all), "are not in the word index: for them, before = ") != null);
     // and that before finds them, newest first
     const older = try history.search(a, t.io, path, all, .{ .terms = terms, .before_s = from });
     var got: usize = 0;

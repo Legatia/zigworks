@@ -13,6 +13,7 @@
 //! its one gentle line. Every line here is a fixed text: no advice. Pure.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const config = @import("config.zig");
 const butler = @import("butler.zig");
 const household = @import("household.zig");
@@ -25,13 +26,13 @@ pub const max_times = 8;
 pub const max_name = 40;
 
 /// The owner's day number at `now_s`.
-pub fn dayOf(now_s: i64, offset: i32) i64 {
-    return @divFloor(now_s + @as(i64, offset) * 60, 86400);
+pub fn dayOf(now_s: i64, zone: zones.Zone) i64 {
+    return zone.day(now_s);
 }
 
 /// Minute `at` of the owner's day `day`, as Unix seconds.
-pub fn slotTime(day: i64, at: u16, offset: i32) i64 {
-    return day * 86400 + @as(i64, at) * 60 - @as(i64, offset) * 60;
+pub fn slotTime(day: i64, at: u16, zone: zones.Zone) i64 {
+    return zone.on(day, at);
 }
 
 /// "08:00".
@@ -400,8 +401,8 @@ pub fn inNight(bedtime: u16, end: u16, m: u16) bool {
 
 /// The night `now_s` is in, as a number: its evening's day (a night that
 /// ends at `end`).
-pub fn nightOf(now_s: i64, offset: i32, end: u16) i64 {
-    return @divFloor(now_s + @as(i64, offset) * 60 - @as(i64, end) * 60, 86400);
+pub fn nightOf(now_s: i64, zone: zones.Zone, end: u16) i64 {
+    return @divFloor(zone.local(now_s) - @as(i64, end) * 60, 86400);
 }
 
 /// "It's past half eleven.", "It's past eleven.", "It's past midnight.",
@@ -628,8 +629,21 @@ test "bedtime_words_and_the_night" {
     try t.expect(inNight(60, 6 * 60, 2 * 60) and !inNight(60, 6 * 60, 23 * 60));
     // 23:45 and 02:00 the next day are one night; the next evening another
     const day: i64 = 20415;
-    const n = nightOf(day * 86400 + 23 * 3600 + 45 * 60, 0, 7 * 60);
-    try t.expectEqual(n, nightOf((day + 1) * 86400 + 2 * 3600, 0, 7 * 60));
-    try t.expectEqual(n + 1, nightOf((day + 1) * 86400 + 23 * 3600 + 45 * 60, 0, 7 * 60));
+    const n = nightOf(day * 86400 + 23 * 3600 + 45 * 60, .{ .fixed = 0 }, 7 * 60);
+    try t.expectEqual(n, nightOf((day + 1) * 86400 + 2 * 3600, .{ .fixed = 0 }, 7 * 60));
+    try t.expectEqual(n + 1, nightOf((day + 1) * 86400 + 23 * 3600 + 45 * 60, .{ .fixed = 0 }, 7 * 60));
     try t.expectEqual(@as(?i64, 20415), readNight("20415\r\n"));
+}
+
+test "a_doses_time_goes_by_that_moments_offset" {
+    const iso = util.parseIso;
+    const spring = util.daysFromCivil(2026, 3, 29);
+    const autumn = util.daysFromCivil(2026, 10, 25);
+    try t.expectEqual(iso("2026-03-28T07:00:00Z").?, slotTime(spring - 1, 8 * 60, zones.warsaw));
+    try t.expectEqual(iso("2026-03-29T06:00:00Z").?, slotTime(spring, 8 * 60, zones.warsaw));
+    try t.expectEqual(iso("2026-10-25T07:00:00Z").?, slotTime(autumn, 8 * 60, zones.warsaw));
+    // the evening's dose asked for after midnight, once the clocks changed
+    try t.expectEqual(iso("2026-10-24T21:30:00Z").?, slotTime(autumn - 1, 23 * 60 + 30, zones.warsaw));
+    try t.expectEqual(spring - 1, nightOf(iso("2026-03-29T04:30:00Z").?, zones.warsaw, 7 * 60));
+    try t.expectEqual(spring, nightOf(iso("2026-03-29T05:30:00Z").?, zones.warsaw, 7 * 60));
 }

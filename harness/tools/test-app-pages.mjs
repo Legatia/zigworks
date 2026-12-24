@@ -1056,7 +1056,7 @@ async function inbox(items, more = {}, search = '') {
     if (state.down) throw new Error('gone');
     if (state.failing) return { status: 500, body: { error: 'OutOfMemory' } };
     if (state.error) return { status: 403, body: { error: state.error } };
-    return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset }), ...(state.conversations ? { conversations: state.conversations } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}) };
+    return { items: state.items, ...(state.offset == null ? {} : { utc_offset: state.offset, utc_changes: state.changes }), ...(state.conversations ? { conversations: state.conversations } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}) };
   }, search);
   await p.settle();
   p.state = state;
@@ -1750,16 +1750,16 @@ async function log(more = {}) {
   const p = page(LOG, false, (url) => {
     if (st.down) throw new Error('gone');
     if (st.error) return { status: 500, body: { error: st.error } };
-    if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
+    if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, utc_changes: st.changes, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
     if (url.startsWith('api/log/verify')) return st.verify;
     if (url.startsWith('api/log/session/')) {
       const rid = Number(url.split('/').pop());
       const lines = st.lines.filter((l) => l.rid === rid);
-      return lines.length ? { lines, last: lines[lines.length - 1].seq, utc_offset: 0 } : { status: 404, body: { error: 'no such run in the log' } };
+      return lines.length ? { lines, last: lines[lines.length - 1].seq, utc_offset: 0, utc_changes: st.changes } : { status: 404, body: { error: 'no such run in the log' } };
     }
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
-    return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0 };
+    return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
   });
   await p.settle();
   p.st = st;
@@ -1771,6 +1771,18 @@ async function log(more = {}) {
   p.next = () => p.elapse();
   return p;
 }
+
+await check('inbox/app.js, log/app.js: a time goes by the offset of its own moment, today\'s when the answer has no changes', async () => {
+  // an hour east from the start, back to none a minute after what is shown (20 Dec 19:34)
+  const changes = [[0, 60], [Date.UTC(2026, 11, 20, 19, 36) / 1000, 0]];
+  for (const [said, at] of [[undefined, '19:34'], [changes, '20:34'], ['x', '19:34'], [[null, [0], ['0', 60]], '19:34']]) {
+    const p = await inbox([item(10, 'open')], { offset: 0, changes: said });
+    eq(plain(p.el('open').querySelector('.meta').textContent).split(' · ').pop(), '20 Dec ' + at, 'Inbox, ' + JSON.stringify(said) + ':');
+    const q = await log({ changes: said });
+    eq(plain(q.rows()[6].children[1].textContent).split(' · ')[0], '20 Dec ' + at + ':01', 'Log, ' + JSON.stringify(said) + ':');
+    eq(plain(q.runs()[0].textContent).includes('20 Dec ' + at + ' ·'), true, 'its runs, ' + JSON.stringify(said) + ':');
+  }
+});
 
 await check('log/app.js: the filter looks at what a row says, a run\'s number finds that run alone, and the count says what matched', async () => {
   const p = await log();

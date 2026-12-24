@@ -40,6 +40,7 @@ const S = {
   who: { id: "", name: "", own_name: "", address: "", language: "", words: "", note: "", choices: [] },
   version: "",
   offset: 0,
+  clocks: [],
   speaking: false,
   speakQueue: [],
   lastSpoken: null,
@@ -248,13 +249,20 @@ function paths(e, asIs) {
   return e;
 }
 
+/** Harness's offset from UTC at `at`, in minutes: what its clocks had, or will have, then (a clock that changes says when: `S.clocks`), else today's. */
+function offsetAt(at) {
+  let min = S.offset;
+  for (const c of S.clocks) if (Array.isArray(c) && typeof c[0] === "number" && typeof c[1] === "number" && c[0] <= at) min = c[1];
+  return min;
+}
+
 function clock(at) {
-  const d = new Date((at + S.offset * 60) * 1000);
+  const d = new Date((at + offsetAt(at) * 60) * 1000);
   return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
 }
 
 /** The day of `at` in harness's time, as a number that grows by one a day. */
-const dayOf = (at) => Math.floor((at + S.offset * 60) / 86400);
+const dayOf = (at) => Math.floor((at + offsetAt(at) * 60) / 86400);
 
 /** A time for a list: "14:02" today, "8 Dec 14:02" on any other day, in harness's time. */
 function when(at) {
@@ -2623,7 +2631,7 @@ function renderChat(mine) {
     : S.msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
     : (S.earlier ? [{ key: "earlier", sig: "", make: () => el("li", "empty", "Earlier messages aren't shown.") }] : []).concat(S.msgs.map((m) => {
       const it = msgItem(m);
-      return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today]), make: () => msgEl(m) };
+      return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today, when(m.at)]), make: () => msgEl(m) };
     }))).concat(waiting);
   settled(...logDrawn(() => {
     // (only a message that is here still and has its outcome now: not one that scrolled out of the last fifty, nor another conversation's)
@@ -3661,6 +3669,7 @@ function take(d) {
   S.who = d.personality || S.who;
   S.version = d.version || "";
   S.offset = d.utc_offset || 0;
+  S.clocks = Array.isArray(d.utc_changes) ? d.utc_changes : [];
   const open = S.conv;
   if (!listed(open)) {
     S.conv = "main";
@@ -5211,7 +5220,7 @@ const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep
 /** "8 Dec", in harness's time; with its year, "19 Nov 2024", in another year than today and more than 180 days from it. */
 function dayName(at) {
   const now = Date.now() / 1000;
-  const [d, today] = [at, now].map((s) => new Date((s + S.offset * 60) * 1000));
+  const [d, today] = [at, now].map((s) => new Date((s + offsetAt(s) * 60) * 1000));
   const far = d.getUTCFullYear() !== today.getUTCFullYear() && Math.abs(dayOf(now) - dayOf(at)) > 180;
   return d.getUTCDate() + " " + monthNames[d.getUTCMonth()] + (far ? " " + d.getUTCFullYear() : "");
 }

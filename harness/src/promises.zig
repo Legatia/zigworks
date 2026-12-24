@@ -10,6 +10,7 @@
 //! go, oldest first, past `max_kept` lines.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const scrub = @import("scrub.zig");
 const jv = @import("jv.zig");
 const memory = @import("memory.zig");
@@ -65,10 +66,10 @@ pub const Made = union(enum) {
 pub const Closed = enum { ok, none, closed };
 
 /// A time the agent gave: "2026-12-14" (that day, to its end) or
-/// "2026-12-14 09:30", in the owner's time `utc_offset` minutes east.
+/// "2026-12-14 09:30", in the owner's time (`zone`), that day's.
 pub const When = struct { at: i64, day_only: bool };
 
-pub fn parseBy(text_in: []const u8, utc_offset: i32) ?When {
+pub fn parseBy(text_in: []const u8, zone: zones.Zone) ?When {
     const s = std.mem.trim(u8, text_in, " \t\r\n");
     if (s.len != 10 and s.len != 16) return null;
     if (s[4] != '-' or s[7] != '-') return null;
@@ -80,19 +81,18 @@ pub fn parseBy(text_in: []const u8, utc_offset: i32) ?When {
     // the 31st of a month that has 30 is no day
     const back = util.civil(day);
     if (back.m != mo or back.d != d) return null;
-    const off = @as(i64, utc_offset) * 60;
-    if (s.len == 10) return .{ .at = day * 86400 + 86399 - off, .day_only = true };
+    if (s.len == 10) return .{ .at = zone.moment(day * 86400 + 86399), .day_only = true };
     if ((s[10] != ' ' and s[10] != 'T') or s[13] != ':') return null;
     const h = std.fmt.parseInt(i64, s[11..13], 10) catch return null;
     const mi = std.fmt.parseInt(i64, s[14..16], 10) catch return null;
     if (h < 0 or h > 23 or mi < 0 or mi > 59) return null;
-    return .{ .at = day * 86400 + h * 3600 + mi * 60 - off, .day_only = false };
+    return .{ .at = zone.on(day, h * 60 + mi), .day_only = false };
 }
 
 /// `at` as the owner reads it: "2026-12-14", or "2026-12-14 09:30".
-pub fn whenText(a: std.mem.Allocator, at: i64, day_only: bool, utc_offset: i32) ![]const u8 {
+pub fn whenText(a: std.mem.Allocator, at: i64, day_only: bool, zone: zones.Zone) ![]const u8 {
     var tb: [20]u8 = undefined;
-    const iso = util.isoTime(&tb, at + @as(i64, utc_offset) * 60);
+    const iso = util.isoTime(&tb, zone.local(at));
     if (day_only) return a.dupe(u8, iso[0..10]);
     return std.fmt.allocPrint(a, "{s} {s}", .{ iso[0..10], iso[11..16] });
 }
@@ -394,7 +394,7 @@ pub const Store = struct {
     }
 
     /// The open promises as the agent's prompt has them ("": none).
-    pub fn promptText(s: *Store, a: std.mem.Allocator, now_s: i64, utc_offset: i32) ![]const u8 {
+    pub fn promptText(s: *Store, a: std.mem.Allocator, now_s: i64, zone: zones.Zone) ![]const u8 {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         const open = try s.openSorted(a);
@@ -402,7 +402,7 @@ pub const Store = struct {
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "Your open promises to the owner (keep, move or drop each with `promise`; never let one pass in silence):\n");
         for (open) |p| {
-            try out.print(a, "- p{d}, due {s}{s}: {s}", .{ p.id, try whenText(a, p.due, p.day_only, utc_offset), if (p.due <= now_s) " (PAST ITS TIME)" else "", p.what });
+            try out.print(a, "- p{d}, due {s}{s}: {s}", .{ p.id, try whenText(a, p.due, p.day_only, zone), if (p.due <= now_s) " (PAST ITS TIME)" else "", p.what });
             if (p.next.len > 0) try out.print(a, " Next: {s}", .{p.next});
             try out.append(a, '\n');
         }
@@ -410,7 +410,7 @@ pub const Store = struct {
     }
 
     /// `/promises`: the open ones, soonest first, then the last closed.
-    pub fn listing(s: *Store, a: std.mem.Allocator, now_s: i64, utc_offset: i32) ![]const u8 {
+    pub fn listing(s: *Store, a: std.mem.Allocator, now_s: i64, zone: zones.Zone) ![]const u8 {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         if (s.list.items.len == 0) return "No promises on record: the agent has not said it would do something later.";
@@ -418,7 +418,7 @@ pub const Store = struct {
         const open = try s.openSorted(a);
         if (open.len == 0) try out.appendSlice(a, "No open promises.\n") else try out.print(a, "{d} open promise{s}, soonest first:\n", .{ open.len, if (open.len == 1) "" else "s" });
         for (open) |p| {
-            try out.print(a, "p{d}  due {s}{s}  {s}: {s}\n", .{ p.id, try whenText(a, p.due, p.day_only, utc_offset), if (p.due <= now_s) ", past its time" else "", p.conv, p.what });
+            try out.print(a, "p{d}  due {s}{s}  {s}: {s}\n", .{ p.id, try whenText(a, p.due, p.day_only, zone), if (p.due <= now_s) ", past its time" else "", p.conv, p.what });
             if (p.next.len > 0) try out.print(a, "  Next: {s}\n", .{p.next});
             if (p.moved > 0) try out.print(a, "  Moved {d} time{s}; last: {s}\n", .{ p.moved, if (p.moved == 1) "" else "s", if (p.note.len > 0) p.note else "no reason given" });
         }
@@ -431,7 +431,7 @@ pub const Store = struct {
             if (shown == 0) try out.appendSlice(a, "Closed, newest first:\n");
             shown += 1;
             var tb: [20]u8 = undefined;
-            const day = util.isoTime(&tb, p.closed + @as(i64, utc_offset) * 60)[0..10];
+            const day = util.isoTime(&tb, zone.local(p.closed))[0..10];
             try out.print(a, "p{d}  {s} {s}  {s}", .{ p.id, if (p.status == .kept) "kept" else "dropped", day, p.what });
             if (p.note.len > 0) try out.print(a, " ({s})", .{p.note});
             try out.append(a, '\n');
@@ -476,20 +476,38 @@ test "a_promise_time_is_a_day_or_a_minute_in_the_owners_time" {
     defer arena.deinit();
     const a = arena.allocator();
     // 2026-12-14 in UTC+1: the day ends at 22:59:59 UTC
-    const day = parseBy("2026-12-14", 60).?;
+    const day = parseBy("2026-12-14", .{ .fixed = 60 }).?;
     try t.expect(day.day_only);
     try t.expectEqual(util.parseIso("2026-12-14T22:59:59Z").?, day.at);
-    try t.expectEqualStrings("2026-12-14", try whenText(a, day.at, true, 60));
-    const minute = parseBy(" 2026-12-14 09:30 ", 60).?;
+    try t.expectEqualStrings("2026-12-14", try whenText(a, day.at, true, .{ .fixed = 60 }));
+    const minute = parseBy(" 2026-12-14 09:30 ", .{ .fixed = 60 }).?;
     try t.expect(!minute.day_only);
     try t.expectEqual(util.parseIso("2026-12-14T08:30:00Z").?, minute.at);
-    try t.expectEqualStrings("2026-12-14 09:30", try whenText(a, minute.at, false, 60));
-    try t.expectEqual(minute.at, parseBy("2026-12-14T09:30", 60).?.at);
-    for ([_][]const u8{ "", "tomorrow", "2026-13-01", "2026-02-30", "2026-12-14 24:00", "2026-12-14 09.30", "14-12-2026", "2026-12-14 09:30:00" }) |bad| try t.expect(parseBy(bad, 0) == null);
+    try t.expectEqualStrings("2026-12-14 09:30", try whenText(a, minute.at, false, .{ .fixed = 60 }));
+    try t.expectEqual(minute.at, parseBy("2026-12-14T09:30", .{ .fixed = 60 }).?.at);
+    for ([_][]const u8{ "", "tomorrow", "2026-13-01", "2026-02-30", "2026-12-14 24:00", "2026-12-14 09.30", "14-12-2026", "2026-12-14 09:30:00" }) |bad| try t.expect(parseBy(bad, .{ .fixed = 0 }) == null);
     try t.expectEqual(42, parseId("p42").?);
     try t.expectEqual(42, parseId(" P42 ").?);
     try t.expectEqual(7, parseId("7").?);
     try t.expect(parseId("p0") == null and parseId("x") == null and parseId("") == null);
+}
+
+test "a_promises_time_goes_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // typed in December: a time in July, and in the winter
+    for ([_][2][]const u8{ .{ "2027-07-10 10:00", "2027-07-10T08:00:00Z" }, .{ "2027-01-10 10:00", "2027-01-10T09:00:00Z" } }) |x| {
+        const got = parseBy(x[0], zones.warsaw).?;
+        try t.expectEqual(util.parseIso(x[1]).?, got.at);
+        try t.expectEqualStrings(x[0], try whenText(a, got.at, false, zones.warsaw));
+    }
+    // a day alone is over with its last second, 23 or 25 hours long too
+    for ([_][2][]const u8{ .{ "2027-07-10", "2027-07-10T21:59:59Z" }, .{ "2026-03-29", "2026-03-29T21:59:59Z" }, .{ "2026-10-25", "2026-10-25T22:59:59Z" } }) |x| {
+        const got = parseBy(x[0], zones.warsaw).?;
+        try t.expectEqual(util.parseIso(x[1]).?, got.at);
+        try t.expectEqualStrings(x[0], try whenText(a, got.at, true, zones.warsaw));
+    }
 }
 
 test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
@@ -500,10 +518,10 @@ test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
     var s = try Store.load(t.allocator, t.io, f.path);
     defer s.deinit();
     const now = util.parseIso("2026-12-11T10:00:00Z").?;
-    try t.expectEqualStrings("", try s.promptText(a, now, 0));
-    try t.expect(std.mem.startsWith(u8, try s.listing(a, now, 0), "No promises on record"));
-    const fri = parseBy("2026-12-14", 0).?;
-    const sat = parseBy("2026-12-12 09:00", 0).?;
+    try t.expectEqualStrings("", try s.promptText(a, now, .{ .fixed = 0 }));
+    try t.expect(std.mem.startsWith(u8, try s.listing(a, now, .{ .fixed = 0 }), "No promises on record"));
+    const fri = parseBy("2026-12-14", .{ .fixed = 0 }).?;
+    const sat = parseBy("2026-12-12 09:00", .{ .fixed = 0 }).?;
     try t.expectEqual(1, (try s.make("main", "check whether the refund from the airline arrived", "look at the bank statement", fri, now, &.{})).made);
     try t.expectEqual(2, (try s.make("main", "send the flat shortlist", "", sat, now, &.{})).made);
     // the same promise in other words: the one there is
@@ -521,7 +539,7 @@ test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
         \\- p1, due 2026-12-14: check whether the refund from the airline arrived Next: look at the bank statement
         \\- p4, due 2026-12-14: send the flat shortlist to Marek's lawyer with the two contracts
         \\
-    , try s.promptText(a, now, 0));
+    , try s.promptText(a, now, .{ .fixed = 0 }));
     // nothing is past its time yet
     try t.expectEqual(0, (try s.takeOverdue(a, now)).len);
     // Saturday 09:00 passes: two are given, once
@@ -531,10 +549,10 @@ test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
     try t.expectEqual(2, over[0].id);
     try t.expectEqualStrings("terminal", over[1].conv);
     try t.expectEqual(0, (try s.takeOverdue(a, later)).len);
-    try t.expect(std.mem.indexOf(u8, try s.promptText(a, later, 0), "- p2, due 2026-12-12 09:00 (PAST ITS TIME): send the flat shortlist\n") != null);
+    try t.expect(std.mem.indexOf(u8, try s.promptText(a, later, .{ .fixed = 0 }), "- p2, due 2026-12-12 09:00 (PAST ITS TIME): send the flat shortlist\n") != null);
     // moved with a reason: due later, and given again if that passes too
     try t.expectError(error.Past, s.move(2, sat, "x", later, &.{}));
-    const sun = parseBy("2026-12-13", 0).?;
+    const sun = parseBy("2026-12-13", .{ .fixed = 0 }).?;
     try t.expectEqual(Closed.ok, try s.move(2, sun, "two agents have not answered yet", later, &.{}));
     try t.expectEqual(0, (try s.takeOverdue(a, later)).len);
     try t.expectEqual(1, (try s.takeOverdue(a, sun.at + 1)).len);
@@ -547,7 +565,7 @@ test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
     try t.expectEqual(2, s.openCount());
     // a kept one frees its words: the same may be promised again
     try t.expectEqual(5, (try s.make("main", "send the flat shortlist", "", fri, sun.at + 5, &.{})).made);
-    const listing = try s.listing(a, sun.at + 5, 0);
+    const listing = try s.listing(a, sun.at + 5, .{ .fixed = 0 });
     try t.expect(std.mem.startsWith(u8, listing, "3 open promises, soonest first:\np1  due 2026-12-14  main: check whether the refund from the airline arrived\n  Next: look at the bank statement\n"));
     try t.expect(std.mem.indexOf(u8, listing, "Closed, newest first:\np3  dropped 2026-12-14  send the flat shortlist (the owner found a flat)\np2  kept 2026-12-14  send the flat shortlist (sent five flats)\n") != null);
     try t.expect(std.mem.endsWith(u8, listing, "/promise drop ID releases the agent from one."));
@@ -557,7 +575,7 @@ test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
     try t.expectEqual(5, again.list.items.len);
     try t.expectEqual(6, again.next);
     try t.expectEqual(1, again.list.items[1].moved);
-    try t.expectEqualStrings(listing, try again.listing(a, sun.at + 5, 0));
+    try t.expectEqualStrings(listing, try again.listing(a, sun.at + 5, .{ .fixed = 0 }));
 }
 
 test "a_promise_keeps_no_stored_value_thirty_are_open_at_most_and_open_ones_outlast_the_closed" {

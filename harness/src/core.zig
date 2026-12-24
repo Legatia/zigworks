@@ -25,9 +25,9 @@ const scrub = @import("scrub.zig");
 const util = @import("util.zig");
 const zones = @import("zones.zig");
 
-/// The computer's offset from UTC now, in minutes east; null when it
-/// can't be read (a variable so the tests can be in any zone).
-pub var local_reader: *const fn (io: Io, a: std.mem.Allocator, now_s: i64) ?i32 = zones.localNow;
+/// The computer's zone, its clock's changes included; null when it can't
+/// be read (a variable so the tests can be in any zone).
+pub var local_reader: *const fn (io: Io, a: std.mem.Allocator, now_s: i64) ?zones.Zone = zones.localZone;
 
 /// Said once at start when `utc_offset = auto` and the zone can't be read.
 pub const zone_unread_line = "The computer's time zone can't be read, so times are in UTC. [chat] utc_offset = +HH:MM in config.ini sets them.";
@@ -1094,9 +1094,14 @@ pub const Core = struct {
     model_wrote: std.atomic.Value(u32) = .init(0),
     model_used: std.atomic.Value(u32) = .init(0),
     /// `utc_offset = auto` and the computer's zone couldn't be read (UTC
-    /// is used); when the offset was last read.
+    /// is used); when the zone was last read.
     zone_unread: bool = false,
     local_checked_s: i64 = 0,
+    /// `utc_offset = auto`: the computer's zone as last read (`zone`), and
+    /// every one it was since the start, each once: another thread may be
+    /// at one still, so they are freed at the close.
+    zone_now: std.atomic.Value(?*const zones.Zone) = .init(null),
+    zone_kept: std.ArrayList(*const zones.Zone) = .empty,
     secrets: Secrets,
     /// The stored secrets read at open. What every tool's output is
     /// masked against is `masks`: these and the values added since.
@@ -1607,6 +1612,9 @@ pub const Core = struct {
         c.convs_ready = false;
         c.zone_unread = false;
         c.local_checked_s = 0;
+        c.zone_now = .init(null);
+        c.zone_kept = .empty;
+        errdefer c.freeZones();
         c.settings_arena = .init(gpa);
         errdefer c.settings_arena.deinit();
         c.always_arena = .init(gpa);
@@ -2110,20 +2118,49 @@ pub const Core = struct {
         return group_memory_line;
     }
 
-    /// `utc_offset = auto`: `cfg.chat.utc_offset` is the computer's offset
-    /// at `now_s` (daylight saving included), read here so every use of it
-    /// sees the current one; UTC when it can't be read. +HH:MM: as written.
+    /// `utc_offset = auto`: reads the computer's zone (`zone`), and sets
+    /// `cfg.chat.utc_offset` to its offset at `now_s` (daylight saving
+    /// included); UTC when it can't be read. +HH:MM: as written. Under
+    /// settings_mutex, or before the threads.
     fn refreshLocalTime(c: *Core, now_s: i64) void {
         c.local_checked_s = now_s;
         if (!c.cfg.utc_auto) return;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
-        if (local_reader(c.io, arena.allocator(), now_s)) |off| {
-            c.cfg.chat.utc_offset = off;
-        } else {
-            c.cfg.chat.utc_offset = 0;
+        const z = local_reader(c.io, arena.allocator(), now_s) orelse blk: {
             c.zone_unread = true;
+            break :blk zones.Zone{};
+        };
+        c.cfg.chat.utc_offset = z.offsetAt(now_s);
+        // no memory for a new one: the one before, read again in a minute
+        c.zone_now.store(c.keepZone(z) catch return, .release);
+    }
+
+    /// `z` in memory that stays until the close: the same as one before is
+    /// that one.
+    fn keepZone(c: *Core, z: zones.Zone) !*const zones.Zone {
+        for (c.zone_kept.items) |k| if (k.eql(z)) return k;
+        const new = try c.gpa.create(zones.Zone);
+        errdefer c.gpa.destroy(new);
+        new.* = .{ .fixed = z.fixed, .changes = try c.gpa.dupe(zones.Change, z.changes) };
+        errdefer c.gpa.free(new.changes);
+        try c.zone_kept.append(c.gpa, new);
+        return new;
+    }
+
+    fn freeZones(c: *Core) void {
+        for (c.zone_kept.items) |k| {
+            c.gpa.free(k.changes);
+            c.gpa.destroy(k);
         }
+        c.zone_kept.deinit(c.gpa);
+    }
+
+    /// The owner's clock: what every moment told to them, and every time
+    /// they name, goes by. `cfg.chat.utc_offset` is only its offset now.
+    fn zone(c: *const Core) zones.Zone {
+        if (c.cfg.utc_auto) if (c.zone_now.load(.acquire)) |z| return z.*;
+        return .{ .fixed = c.cfg.chat.utc_offset };
     }
 
     pub fn close(c: *Core) void {
@@ -2234,6 +2271,7 @@ pub const Core = struct {
         freeKeys(c.gpa, &c.paused);
         c.releaseFolder();
         c.freePersona();
+        c.freeZones();
         c.settings_arena.deinit();
         c.always_arena.deinit();
         c.paths_arena.deinit();
@@ -2415,7 +2453,7 @@ pub const Core = struct {
         const old = c.readOr(a, c.paths.rules);
         const before = rules.parse(a, old) catch return "rules does not read as it is: fix it, then /reload";
         var day_buf: [20]u8 = undefined;
-        const day = localStamp(&day_buf, c.now(), c.cfg.chat.utc_offset)[0..10];
+        const day = localStamp(&day_buf, c.now(), c.zone())[0..10];
         const new = rules.withLineIn(a, old, std.fmt.allocPrint(a, "added with Always, {s}", .{day}) catch return "out of memory", section, line) catch return "out of memory";
         const after = rules.parse(a, new) catch return "the line did not read as a rule";
         const in = after[after.len - 1].section orelse "";
@@ -4112,7 +4150,7 @@ pub const Core = struct {
             const waiting = mb.code != null and now_s <= mb.expires;
             const left = @divFloor(mb.expires - now_s + 59, 60);
             if (mb.user != 0) {
-                try out.print(a, "{s}: joined {s}", .{ mb.name, localStamp(&sb, mb.joined, c.cfg.chat.utc_offset) });
+                try out.print(a, "{s}: joined {s}", .{ mb.name, localStamp(&sb, mb.joined, c.zone()) });
                 if (waiting) try out.print(a, "; a new code waiting, {d} min left", .{left});
             } else if (waiting) {
                 try out.print(a, "{s}: code waiting, {d} min left", .{ mb.name, left });
@@ -5528,7 +5566,7 @@ pub const Core = struct {
     /// Whether it is quiet hours at `now_s`.
     fn quietAt(c: *Core, now_s: i64) bool {
         const hours = c.quiet.effective(c.cfg.butler.quiet) orelse return false;
-        return hours.inside(quiet_mod.minuteOf(now_s, c.cfg.chat.utc_offset));
+        return hours.inside(quiet_mod.minuteOf(now_s, c.zone()));
     }
 
     /// Whether what `by` started is posted without a sound now: a run
@@ -5595,7 +5633,7 @@ pub const Core = struct {
     /// The hours, and whether it is quiet now.
     fn quietText(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const now_s = c.now();
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         const hours = c.quiet.effective(c.cfg.butler.quiet) orelse
             return "Quiet hours are off. /quiet on posts what schedules, triggers and workflows say from 22:00 to 07:00 without a sound (urgent ones still ring); /quiet 23:00-06:30 sets other hours.";
         var hb: [24]u8 = undefined;
@@ -6144,7 +6182,7 @@ pub const Core = struct {
 
     /// A closed item's outcome as a line of its own: "Denied, 18:51".
     fn outcomeLine(c: *Core, a: std.mem.Allocator, it: *const inbox_mod.Item) ![]const u8 {
-        const out = try a.dupe(u8, try inbox_mod.outcome(a, it, c.cfg.chat.utc_offset));
+        const out = try a.dupe(u8, try inbox_mod.outcome(a, it, c.zone()));
         if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
         return out;
     }
@@ -6449,7 +6487,7 @@ pub const Core = struct {
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(p.id) orelse break :blk .out_of_date;
             if (!std.mem.eql(u8, p.token, &it.token)) break :blk .out_of_date;
-            if (it.status != .open) break :blk .{ .already = inbox_mod.already(a, it, c.cfg.chat.utc_offset) catch "It is closed." };
+            if (it.status != .open) break :blk .{ .already = inbox_mod.already(a, it, c.zone()) catch "It is closed." };
             // an answer is being acted on (a grant written, a post sent)
             if (it.settling) break :blk .ignore;
             if (!it.offers(p.key)) break :blk .ignore;
@@ -6476,7 +6514,7 @@ pub const Core = struct {
                         c.inbox.mutex.lockUncancelable(c.io);
                         defer c.inbox.mutex.unlock(c.io);
                         const it = c.inbox.find(p.id) orelse break :blk "It is closed.";
-                        break :blk inbox_mod.already(a, it, c.cfg.chat.utc_offset) catch "It is closed.";
+                        break :blk inbox_mod.already(a, it, c.zone()) catch "It is closed.";
                     };
                     var buf: [conversations.max_name]u8 = undefined;
                     c.sayIn(c.convAt(&buf, chat, thread), text);
@@ -7519,7 +7557,7 @@ pub const Core = struct {
             if (g.expires_s <= now_s) continue;
             n += 1;
             var sb: [20]u8 = undefined;
-            try out.print(a, "{d}. {s}{s}{s}  {s}  for {s}  until {s}\n", .{ n, @tagName(g.tool), if (g.tool == .shell) "@" else "", if (g.tool == .shell) g.env else "", try shownKey(a, g.key), if (g.who.len > 0) g.who else "any run", localStamp(&sb, g.expires_s, c.cfg.chat.utc_offset) });
+            try out.print(a, "{d}. {s}{s}{s}  {s}  for {s}  until {s}\n", .{ n, @tagName(g.tool), if (g.tool == .shell) "@" else "", if (g.tool == .shell) g.env else "", try shownKey(a, g.key), if (g.who.len > 0) g.who else "any run", localStamp(&sb, g.expires_s, c.zone()) });
         }
         if (n == 0) return "No grants. \"Allow 24 h\" and \"Allow for this task\" make them.";
         return out.items;
@@ -7588,9 +7626,9 @@ pub const Core = struct {
         defer c.inbox.mutex.unlock(c.io);
         const it = c.inbox.find(id) orelse return std.fmt.allocPrint(a, "No item {d} is waiting.", .{id}) catch "No such item is waiting.";
         return switch (took) {
-            .taken => std.fmt.allocPrint(a, "Item {d}: {s}.", .{ id, inbox_mod.outcome(a, it, c.cfg.chat.utc_offset) catch "answered" }) catch "Answered.",
+            .taken => std.fmt.allocPrint(a, "Item {d}: {s}.", .{ id, inbox_mod.outcome(a, it, c.zone()) catch "answered" }) catch "Answered.",
             .unknown => std.fmt.allocPrint(a, "No item {d} is waiting.", .{id}) catch "No such item is waiting.",
-            .closed => inbox_mod.already(a, it, c.cfg.chat.utc_offset) catch "It is closed.",
+            .closed => inbox_mod.already(a, it, c.zone()) catch "It is closed.",
             .buttons_only => std.fmt.allocPrint(a, "Item {d} takes the buttons only.", .{id}) catch "It takes the buttons only.",
             .not_offered => std.fmt.allocPrint(a, "Item {d} does not take that answer.", .{id}) catch "It does not take that answer.",
             .failed => std.fmt.allocPrint(a, "Item {d} is still open.", .{id}) catch "It is still open.",
@@ -7651,7 +7689,7 @@ pub const Core = struct {
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(id) orelse break :blk std.fmt.allocPrint(a, "No item {d} is kept.", .{id}) catch "No such item is kept.";
             if (it.status == .open) break :blk null;
-            break :blk inbox_mod.already(a, it, c.cfg.chat.utc_offset) catch "It is closed.";
+            break :blk inbox_mod.already(a, it, c.zone()) catch "It is closed.";
         };
         if (closed) |text| return c.sayIn(conv, text);
         if (!c.showItem(id, conv)) c.sayIn(conv, std.fmt.allocPrint(a, "Item {d} could not be shown here.", .{id}) catch "It could not be shown here.");
@@ -7780,7 +7818,7 @@ pub const Core = struct {
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
         const it = c.inbox.find(target) orelse return "";
-        const said = a.dupe(u8, inbox_mod.outcome(a, it, c.cfg.chat.utc_offset) catch return "") catch return "";
+        const said = a.dupe(u8, inbox_mod.outcome(a, it, c.zone()) catch return "") catch return "";
         if (said.len > 0) said[0] = std.ascii.toUpper(said[0]);
         return std.fmt.allocPrint(a, "[{d}] {s}", .{ target, said }) catch "";
     }
@@ -8287,7 +8325,7 @@ pub const Core = struct {
             .memory_read_first = c.cfg.memory.read_first,
             .memory_by_matter = c.cfg.memory.by_matter,
             .embeddings = .of(c.cfg.memory.embeddings, c.secrets.get("embeddings")),
-            .utc_offset = c.cfg.chat.utc_offset,
+            .zone = c.zone(),
             .scheduled = scheduled,
             .checkout = c.checkoutDesk(),
             // on from the start stays on for the run; the switches are read again when used
@@ -9102,28 +9140,24 @@ pub const Core = struct {
     /// triggers.ini has its set time (`at =`), by the owner's clock; null:
     /// none has one. Paused ones are left out.
     fn nextSetTime(c: *Core, now_s: i64) ?i64 {
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
+        const z = c.zone();
         var best: ?i64 = null;
         for (c.briefs) |b| {
             if (c.isPaused(b.name)) continue;
-            best = soonest(best, c.nextLocal(a, now_s, b.at_minutes));
+            best = soonest(best, z.next(now_s, b.at_minutes));
         }
         for (c.tasks) |tk| {
             const at = tk.at_minutes orelse continue;
             if (c.isPaused(tk.name)) continue;
             if (tk.on_day) |day| {
-                // by that day's offset
-                const clock = day * 86400 + @as(i64, at) * 60;
-                const due = clock - @as(i64, c.offsetAt(a, clock - @as(i64, c.cfg.chat.utc_offset) * 60)) * 60;
+                const due = z.on(day, at);
                 if (due > now_s) best = soonest(best, due);
                 continue;
             }
             // the next of its days
-            var due = c.nextLocal(a, now_s, at);
+            var due = z.next(now_s, at);
             var tries: u8 = 0;
-            while (tries < 7 and tk.days & (@as(u7, 1) << util.weekday(@divFloor(due + @as(i64, c.offsetAt(a, due)) * 60, 86400))) == 0) : (tries += 1) due = c.nextLocal(a, due, at);
+            while (tries < 7 and tk.days & (@as(u7, 1) << util.weekday(z.day(due))) == 0) : (tries += 1) due = z.next(due, at);
             if (tries < 7) best = soonest(best, due);
         }
         c.trig_mutex.lockUncancelable(c.io);
@@ -9139,34 +9173,6 @@ pub const Core = struct {
 
     fn soonest(best: ?i64, at: i64) i64 {
         return if (best) |b| @min(b, at) else at;
-    }
-
-    /// The owner's offset from UTC at `at_s`, in minutes east: with
-    /// `utc_offset = auto` the computer's zone at that moment (the clocks
-    /// may change before it), else the fixed one.
-    fn offsetAt(c: *Core, a: std.mem.Allocator, at_s: i64) i32 {
-        if (!c.cfg.utc_auto) return c.cfg.chat.utc_offset;
-        return local_reader(c.io, a, at_s) orelse c.cfg.chat.utc_offset;
-    }
-
-    /// The next time after `now_s` that the owner's clock shows `minutes`
-    /// after midnight, by the offset of that moment and not of today.
-    fn nextLocal(c: *Core, a: std.mem.Allocator, now_s: i64, minutes: u16) i64 {
-        const off = c.cfg.chat.utc_offset;
-        const first = nextAt(now_s, minutes, off);
-        const then = c.offsetAt(a, first);
-        if (then == off) return first;
-        // the clocks change before it: the first moment whose own offset
-        // gives that clock time
-        var best: ?i64 = null;
-        for ([_]i32{ off, then }) |o| {
-            const day = nextAt(now_s, minutes, o);
-            for ([_]i64{ day, day + 86400 }) |at| {
-                if (c.offsetAt(a, at) == o) best = soonest(best, at);
-            }
-        }
-        // a clock time that night leaves out: as today's offset has it
-        return best orelse first;
     }
 
     /// `[computer]`: whether runs keep this computer awake, and with
@@ -10521,7 +10527,7 @@ pub const Core = struct {
             var out: std.ArrayList(u8) = .empty;
             if (c.orderLast(a)) |last| {
                 var tb: [20]u8 = undefined;
-                try out.print(a, "Things were last put in order on {s}.", .{util.isoTime(&tb, last + @as(i64, c.cfg.chat.utc_offset) * 60)[0..10]});
+                try out.print(a, "Things were last put in order on {s}.", .{localStamp(&tb, last, c.zone())[0..10]});
             } else try out.appendSlice(a, "Things have not been put in order yet.");
             if (c.cfg.chat.order_days > 0)
                 try out.print(a, " The regular review is every {d} day{s}, in main, between {d}:00 and {d}:00.", .{ c.cfg.chat.order_days, if (c.cfg.chat.order_days == 1) "" else "s", order_mod.from_hour, order_mod.to_hour })
@@ -10541,7 +10547,7 @@ pub const Core = struct {
         var f: memreview.Facts = .{ .regular = regular, .days = c.cfg.memory.review_days };
         if (order_mod.readLast(Io.Dir.cwd().readFileAlloc(c.io, c.paths.mem_review, a, .limited(64)) catch "")) |last| {
             var tb: [20]u8 = undefined;
-            f.last = try a.dupe(u8, util.isoTime(&tb, last + @as(i64, c.cfg.chat.utc_offset) * 60)[0..10]);
+            f.last = try a.dupe(u8, localStamp(&tb, last, c.zone())[0..10]);
         }
         c.lock.lockUncancelable(c.io);
         defer c.lock.unlock(c.io);
@@ -10684,7 +10690,7 @@ pub const Core = struct {
         const a = arena.allocator();
         const over = c.proms.takeOverdue(a, now_s) catch return;
         for (over) |p| {
-            const when = promises.whenText(a, p.due, p.day_only, c.cfg.chat.utc_offset) catch continue;
+            const when = promises.whenText(a, p.due, p.day_only, c.zone()) catch continue;
             const text = std.fmt.allocPrint(a, "A promise of the agent's has passed its time: p{d}, due {s}: {s}\nAsk it here to do it now, or /promise drop p{d} releases it. /promises lists them.", .{ p.id, when, p.what, p.id }) catch continue;
             c.log.write(.chat, false, .{ .event = "promise past its time", .id = p.id, .conversation = p.conv }) catch {};
             c.deliverIn(p.conv, text) catch c.deliverIn("main", text) catch {};
@@ -10925,12 +10931,12 @@ pub const Core = struct {
 
     // ---- scheduler ----
 
-    fn localDay(c: *const Core, now_s: i64) i64 {
-        return @divFloor(now_s + @as(i64, c.cfg.chat.utc_offset) * 60, 86400);
+    fn localDay(c: *const Core, at_s: i64) i64 {
+        return c.zone().day(at_s);
     }
 
-    fn localMinutes(c: *const Core, now_s: i64) i64 {
-        return @divFloor(@mod(now_s + @as(i64, c.cfg.chat.utc_offset) * 60, 86400), 60);
+    fn localMinutes(c: *const Core, at_s: i64) i64 {
+        return c.zone().minute(at_s);
     }
 
     /// A moment as the owner's clock shows it: "07:05".
@@ -11008,9 +11014,10 @@ pub const Core = struct {
         // the computer's zone, read again each minute (the clocks change)
         if (now_s - c.local_checked_s >= 60 or now_s < c.local_checked_s) {
             const was = c.cfg.chat.utc_offset;
+            const zone_was = c.zone();
             c.refreshLocalTime(now_s);
             // the desk's clock follows
-            if (c.cfg.chat.utc_offset != was) c.desk_feed.push("facts", "");
+            if (c.cfg.chat.utc_offset != was or !c.zone().eql(zone_was)) c.desk_feed.push("facts", "");
         }
         // [computer]: awake while the agent works, woken for a set time.
         // Under the lock: it walks the briefs and schedules, which a
@@ -11055,7 +11062,8 @@ pub const Core = struct {
 
     /// Starts schedule `tk` if it is due at `now_s`.
     fn taskIfDue(c: *Core, tk: config.Task, now_s: i64) void {
-        const today = c.localDay(now_s);
+        const z = c.zone();
+        const today = z.day(now_s);
         const key = keyFor("task", tk.name);
         if (c.isPaused(tk.name)) return;
         const last = c.getRan(key.slice());
@@ -11067,26 +11075,26 @@ pub const Core = struct {
             if (tk.on_day) |day| {
                 // one day: from its time on, late if harness was down then,
                 // and once (a run at or after its time was this one)
-                if (today < day or (today == day and c.localMinutes(now_s) < at)) return;
-                const due = day * 86400 + @as(i64, at) * 60 - @as(i64, c.cfg.chat.utc_offset) * 60;
+                const due = z.on(day, at);
+                if (now_s < due) return;
                 if (last) |l| if (l >= due) return;
                 if (c.tooLate(tk, key.slice(), @divFloor(now_s - due, 60), now_s)) return;
             } else {
                 // today's from its time on; before it, yesterday's while
                 // its `late` lasts (a 23:30 with late = 3h still runs at
                 // 00:15, harness down at 23:30)
-                const minute: i64 = c.localMinutes(now_s);
                 var day = today;
-                if (minute < at) {
+                // `ran` is that day's: today's own run still comes at its time
+                due_s = z.on(day, at);
+                if (now_s < due_s) {
                     const late = tk.late_minutes orelse return;
                     day = today - 1;
-                    if (minute + 1440 - at > late) return;
+                    due_s = z.on(day, at);
+                    if (@divFloor(now_s - due_s, 60) > late) return;
                 }
                 if (tk.days & (@as(u7, 1) << util.weekday(day)) == 0) return;
-                if (last) |l| if (c.localDay(l) >= day) return;
-                // `ran` is that day's: today's own run still comes at its time
-                due_s = day * 86400 + @as(i64, at) * 60 - @as(i64, c.cfg.chat.utc_offset) * 60;
-                if (c.tooLate(tk, key.slice(), minute + @as(i64, if (day < today) 1440 else 0) - at, now_s)) return;
+                if (last) |l| if (z.day(l) >= day) return;
+                if (c.tooLate(tk, key.slice(), @divFloor(now_s - due_s, 60), now_s)) return;
             }
         }
         if (c.waitsToBeSent(key.slice())) return;
@@ -12130,7 +12138,7 @@ pub const Core = struct {
                     try out.print(a, "\nPaused: {s}. /trigger resume {s} polls it again.", .{ info.state.paused, name });
                 } else if (info.state.polled) {
                     var tb: [20]u8 = undefined;
-                    try out.print(a, "\nNext poll: {s}. {d} queued.", .{ localStamp(&tb, info.state.next, c.cfg.chat.utc_offset), info.pending });
+                    try out.print(a, "\nNext poll: {s}. {d} queued.", .{ localStamp(&tb, info.state.next, c.zone()), info.pending });
                 } else try out.appendSlice(a, "\nNot polled yet: its first poll marks what is there.");
             }
         }
@@ -12436,7 +12444,7 @@ pub const Core = struct {
 
     /// The owner's day number at `now_s`.
     fn peopleDay(c: *const Core, now_s: i64) i64 {
-        return @divFloor(now_s + @as(i64, c.cfg.chat.utc_offset) * 60, 86400);
+        return c.localDay(now_s);
     }
 
     /// From 09:00 the owner's time, once a day.
@@ -12820,7 +12828,7 @@ pub const Core = struct {
         } else {
             var jitter: [4]u8 = undefined;
             c.io.random(&jitter);
-            next.next = triggers.nextPoll(tr, now_s, c.cfg.chat.utc_offset, std.mem.readInt(u32, &jitter, .little) % @max(1, (tr.every_s orelse 3600) / 10 + 1));
+            next.next = triggers.nextPoll(tr, now_s, c.zone(), std.mem.readInt(u32, &jitter, .little) % @max(1, (tr.every_s orelse 3600) / 10 + 1));
             next.failures = 0;
             next.told = false;
             if (prev.told and out.pause == null) c.say(try std.fmt.allocPrint(a, "Trigger {s} polls again.", .{tr.name}));
@@ -13906,7 +13914,7 @@ pub const Core = struct {
             tell = !d.told;
             d.told = true;
             wstate.saveDay(c.io, a, path, d) catch {};
-            break :blk (today + 1) * 86400 - @as(i64, c.cfg.chat.utc_offset) * 60;
+            break :blk c.zone().on(today + 1, 0);
         };
         if (tell) c.say(std.fmt.allocPrint(a, "Agent steps of workflows are used up for today ({d}, [workflows] agent_steps_per_day): they wait for tomorrow.", .{c.cfg.workflows.agent_steps_per_day}) catch "Agent steps of workflows are used up for today: they wait for tomorrow.");
         return until;
@@ -14191,13 +14199,13 @@ pub const Core = struct {
     }
 
     /// What an instance does or waits on, in a few words.
-    fn instanceLine(a: std.mem.Allocator, s: wstate.State, utc_offset: i32) ![]const u8 {
+    fn instanceLine(a: std.mem.Allocator, s: wstate.State, z: zones.Zone) ![]const u8 {
         var tb: [20]u8 = undefined;
         return switch (s.status) {
             .running => std.fmt.allocPrint(a, "running {s}", .{s.step}),
             .waiting => switch (s.wait.kind) {
-                .timer => std.fmt.allocPrint(a, "at {s}, waits until {s}", .{ s.step, localStamp(&tb, s.wait.until, utc_offset) }),
-                .retry => std.fmt.allocPrint(a, "at {s}, tries again at {s}", .{ s.step, localStamp(&tb, s.wait.until, utc_offset) }),
+                .timer => std.fmt.allocPrint(a, "at {s}, waits until {s}", .{ s.step, localStamp(&tb, s.wait.until, z) }),
+                .retry => std.fmt.allocPrint(a, "at {s}, tries again at {s}", .{ s.step, localStamp(&tb, s.wait.until, z) }),
                 .day => std.fmt.allocPrint(a, "at {s}, waits for tomorrow (agent steps a day)", .{s.step}),
                 .event => std.fmt.allocPrint(a, "at {s}, waits for an event of trigger {s}", .{ s.step, s.wait.trigger }),
                 .item => std.fmt.allocPrint(a, "at {s}, waits for item {d}", .{ s.step, s.wait.item }),
@@ -14351,7 +14359,7 @@ pub const Core = struct {
         for (cfgs) |sc| if (sc.guest_of != 0) guests.append(a, .{ .server = sc.name, .case = sc.guest_of, .company = sc.company, .url = sc.url }) catch break;
         return .{
             .now = c.now(),
-            .utc_offset = @intCast(c.cfg.chat.utc_offset),
+            .zone = c.zone(),
             .workspace = c.workspace,
             .guests = guests.items,
             .fetch = .{ .ctx = c, .get = caseFetch },
@@ -16582,7 +16590,7 @@ pub const Core = struct {
         {
             c.wf_mutex.lockUncancelable(c.io);
             defer c.wf_mutex.unlock(c.io);
-            for (c.wf_list.items) |info| try going.append(a, .{ .name = try a.dupe(u8, info.state.name), .n = info.state.n, .line = try instanceLine(a, info.state, c.cfg.chat.utc_offset) });
+            for (c.wf_list.items) |info| try going.append(a, .{ .name = try a.dupe(u8, info.state.name), .n = info.state.n, .line = try instanceLine(a, info.state, c.zone()) });
         }
         var out: std.ArrayList(u8) = .empty;
         for (heads.items) |h| {
@@ -16632,7 +16640,7 @@ pub const Core = struct {
         const s = inst.loadState(a) catch return std.fmt.allocPrint(a, "No instance {s}.", .{id});
         var out: std.ArrayList(u8) = .empty;
         var tb: [20]u8 = undefined;
-        try out.print(a, "{s}: {s}; {d} step{s} run, started {s} by {s}.\n", .{ id, try instanceLine(a, s, c.cfg.chat.utc_offset), s.steps, if (s.steps == 1) "" else "s", localStamp(&tb, s.started, c.cfg.chat.utc_offset), s.by });
+        try out.print(a, "{s}: {s}; {d} step{s} run, started {s} by {s}.\n", .{ id, try instanceLine(a, s, c.zone()), s.steps, if (s.steps == 1) "" else "s", localStamp(&tb, s.started, c.zone()), s.by });
         const j = try inst.readJournal(a, 8192);
         var lines = std.mem.splitScalar(u8, j, '\n');
         while (lines.next()) |line| {
@@ -17573,7 +17581,7 @@ pub const Core = struct {
                 // what was said with them last: the owner's own turns
                 var with: std.ArrayList(diary_mod.Said) = .empty;
                 for (diary_mod.peopleToLookUp(l.event)) |p| {
-                    const got = diary_mod.lastSaid(a, c.io, c.paths.log, diary_mod.firstName(p), now_s, c.cfg.chat.utc_offset) catch null;
+                    const got = diary_mod.lastSaid(a, c.io, c.paths.log, diary_mod.firstName(p), now_s, c.zone()) catch null;
                     if (got) |g| with.append(a, .{ .name = if (p.name.len > 0) p.name else p.email, .when = g.when, .text = g.text }) catch {};
                 }
                 const who = c.diaryWho(a, l.event) catch "";
@@ -17932,7 +17940,7 @@ pub const Core = struct {
         var o: std.ArrayList(u8) = .empty;
         switch (why) {
             .first_home => if (pres.person.len > 0) try o.print(a, "Away mode is off: {s} is home.", .{pres.person}) else try o.appendSlice(a, "Away mode is off: someone is home."),
-            .back => if (st.trip.len > 0) try o.appendSlice(a, "Away mode is off: your trip has ended.") else try o.print(a, "Away mode is off, as planned for {s}.", .{try away_mod.whenText(a, st.until, now_s, c.cfg.chat.utc_offset)}),
+            .back => if (st.trip.len > 0) try o.appendSlice(a, "Away mode is off: your trip has ended.") else try o.print(a, "Away mode is off, as planned for {s}.", .{try away_mod.whenText(a, st.until, now_s, c.zone())}),
             .owner => try o.appendSlice(a, "Away mode is off."),
         }
         // the Arriving routine warms the house for the first one home
@@ -17949,7 +17957,7 @@ pub const Core = struct {
     /// and off in the evening."
     fn awayOnLine(c: *Core, a: std.mem.Allocator, st: away_mod.State, title: []const u8, pres: away_mod.Presence, now_s: i64) ![]const u8 {
         _ = pres;
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         var o: std.ArrayList(u8) = .empty;
         switch (st.why) {
             .presence => try o.print(a, "Away mode is on: everyone has been out since {s}.", .{try away_mod.whenText(a, st.left_at, now_s, off)}),
@@ -18099,13 +18107,13 @@ pub const Core = struct {
         var st = try c.away.get(a);
         if (st.summary_day >= day) return;
         st.summary_day = day;
-        const eight = day * 86400 + 20 * 3600 - @as(i64, c.cfg.chat.utc_offset) * 60;
+        const eight = c.zone().on(day, 20 * 60);
         // on since after 20:00: from tomorrow, what came meanwhile kept
         if (st.since > eight) return c.away.put(st);
         const notes = st.notes;
         st.notes = &.{};
         try c.away.put(st);
-        const text = try away_mod.summary(a, notes, c.cfg.chat.utc_offset);
+        const text = try away_mod.summary(a, notes, c.zone());
         const conv = c.subjectConv(a, "house");
         const sent = c.sendTextAs(conv, text, c.quietAt(now_s)) catch |e| {
             const item = c.keepDelivery(.{ .to = conv, .text = text, .retry = worthRetry(e) });
@@ -18126,7 +18134,7 @@ pub const Core = struct {
         try c.away.put(st);
         const line = switch (c.awayHeatBack(a)) {
             .none => return,
-            .done => try std.fmt.allocPrint(a, "The heating is going back to {d} °C for your return at about {s}.", .{ c.cfg.butler.home_temp, try away_mod.clockText(a, st.until, c.cfg.chat.utc_offset) }),
+            .done => try std.fmt.allocPrint(a, "The heating is going back to {d} °C for your return at about {s}.", .{ c.cfg.butler.home_temp, try away_mod.clockText(a, st.until, c.zone()) }),
             .failed => |w| try std.fmt.allocPrint(a, "The heating didn't go back up for your return: {s}.", .{w}),
         };
         c.postAway(a, line);
@@ -18210,15 +18218,15 @@ pub const Core = struct {
         const pres = c.away.presenceOf(a);
         if (eql(u8, what, "on") or eql(u8, what, "until")) {
             var until: i64 = 0;
-            if (eql(u8, what, "until")) until = away_mod.parseUntil(words.rest(), now_s, c.cfg.chat.utc_offset) orelse
+            if (eql(u8, what, "until")) until = away_mod.parseUntil(words.rest(), now_s, c.zone()) orelse
                 return "That isn't a day: /away until tomorrow, /away until sun, /away until 29 nov 14:00, or /away on.";
             if (st.on) {
-                if (until == 0) return std.fmt.allocPrint(a, "Away mode is on already, since {s}.", .{try away_mod.whenText(a, st.since, now_s, c.cfg.chat.utc_offset)});
+                if (until == 0) return std.fmt.allocPrint(a, "Away mode is on already, since {s}.", .{try away_mod.whenText(a, st.since, now_s, c.zone())});
                 var ns = st;
                 ns.until = until;
                 ns.heat_back = 0;
                 try c.away.put(ns);
-                return std.fmt.allocPrint(a, "Away mode is on until {s}.", .{try away_mod.dayText(a, until, c.cfg.chat.utc_offset)});
+                return std.fmt.allocPrint(a, "Away mode is on until {s}.", .{try away_mod.dayText(a, until, c.zone())});
             }
             try c.awayTurnOn(a, st, .{ .why = .owner, .until = until }, "owner", pres, now_s);
             return "";
@@ -18233,7 +18241,7 @@ pub const Core = struct {
 
     fn awayStatus(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const st = try c.away.get(a);
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         const now_s = c.now();
         if (!st.on) return std.fmt.allocPrint(a, "Away mode is off. /away until DAY turns it on; it comes on by itself when everyone has been out {s}, or for a trip.", .{try hoursWords(a, c.cfg.butler.away_after)});
         var o: std.ArrayList(u8) = .empty;
@@ -18383,7 +18391,7 @@ pub const Core = struct {
         // the lines due: check-in, the evening before
         var said: std.ArrayList([]const u8) = .empty;
         for (kept.said) |x| try said.append(a, x.key);
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         var new_said: std.ArrayList(trips_mod.Kept.Said) = .empty;
         for (kept.said) |x| if (x.at + 3 * 86400 > now_s) try new_said.append(a, x);
         const lines = try trips_mod.due(a, list, now_s, off, c.tripsEvening(), said.items);
@@ -18415,7 +18423,7 @@ pub const Core = struct {
     /// The evening before trip `tr`: trips.wf says it (with the weather
     /// when search is set), as `harness:trips`.
     fn tripsEveningStart(c: *Core, a: std.mem.Allocator, tr: trips_mod.Trip, now_s: i64) !void {
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         const line = try trips_mod.eveningText(a, tr, off, c.cfg.butler.airport, c.cfg.butler.travel);
         var flight = false;
         for (tr.legs) |l| if (l.kind == .flight) {
@@ -18427,7 +18435,7 @@ pub const Core = struct {
         try ev.appendSlice(a, "{\"place\":");
         try util.jsonString(&ev, a, tr.place);
         try ev.appendSlice(a, ",\"days\":");
-        try util.jsonString(&ev, a, try std.fmt.allocPrint(a, "{s} – {s}", .{ try trips_mod.dayText(a, tr.start(), off), try trips_mod.dayText(a, tr.end(), off) }));
+        try util.jsonString(&ev, a, try std.fmt.allocPrint(a, "{s} – {s}", .{ try trips_mod.dayText(a, tr.start(), off.offsetAt(tr.start())), try trips_mod.dayText(a, tr.end(), off.offsetAt(tr.end())) }));
         try ev.print(a, ",\"nights\":{d},\"pack\":", .{nights});
         try util.jsonString(&ev, a, pack);
         try ev.append(a, '}');
@@ -18513,7 +18521,7 @@ pub const Core = struct {
                 continue;
             };
             c.log.write(.model, false, .{ .run = "trips travel mail", .result = "ok", .provider = client.provider, .input_tokens = reply.input_tokens, .output_tokens = reply.output_tokens }) catch {};
-            const found = trips_mod.fromMail(a, reply.text(a) catch continue, uid, c.cfg.chat.utc_offset) catch &.{};
+            const found = trips_mod.fromMail(a, reply.text(a) catch continue, uid, c.zone()) catch &.{};
             try legs.appendSlice(a, found);
             c.log.write(.chat, true, .{ .event = "travel mail", .uid = it.uid, .legs = found.len }) catch {};
         }
@@ -18539,7 +18547,7 @@ pub const Core = struct {
                 .title = std.fmt.allocPrint(a, "Flight {s} {s} – {s}", .{ l.number, trips_mod.city(l.from), trips_mod.city(l.to) }) catch continue,
                 .start = l.start,
                 .end = l.end,
-                .offset = l.start_zone orelse c.cfg.chat.utc_offset,
+                .offset = l.start_zone orelse c.zone().offsetAt(l.start),
                 .place = l.from,
             }) catch {};
         };
@@ -18567,7 +18575,7 @@ pub const Core = struct {
     /// `/trips`: the trips coming or under way.
     fn tripsCommand(c: *Core, a: std.mem.Allocator) ![]const u8 {
         if (!c.workflowOn("trips")) return "Trips come with the Trips routine: /setup routines offers it (with a calendar or your mailbox set up).";
-        return trips_mod.listText(a, try c.trips.load(a), c.now(), c.cfg.chat.utc_offset);
+        return trips_mod.listText(a, try c.trips.load(a), c.now(), c.zone());
     }
 
     // ---- /setup calendar ----
@@ -19119,7 +19127,7 @@ pub const Core = struct {
     /// "2026-11-23", the owner's day.
     fn setupDate(c: *Core, a: std.mem.Allocator) ![]const u8 {
         var buf: [20]u8 = undefined;
-        return a.dupe(u8, localStamp(&buf, c.now(), c.cfg.chat.utc_offset)[0..10]);
+        return a.dupe(u8, localStamp(&buf, c.now(), c.zone())[0..10]);
     }
 
     /// `text` as settings file `path`: written whole, before what follows
@@ -19633,12 +19641,12 @@ pub const Core = struct {
         if (eql(u8, cmd, "/matters")) return c.mattersText(a, conv);
         if (eql(u8, cmd, "/order")) return c.orderCommand(a, conv, rest);
         if (eql(u8, cmd, "/record")) return c.recordText(a);
-        if (eql(u8, cmd, "/promises")) return c.proms.listing(a, c.now(), c.cfg.chat.utc_offset);
+        if (eql(u8, cmd, "/promises")) return c.proms.listing(a, c.now(), c.zone());
         if (eql(u8, cmd, "/promise")) return c.promiseCommand(a, rest);
         if (eql(u8, cmd, "/principles")) return c.principleCommand(a, "");
         if (eql(u8, cmd, "/principle")) return if (rest.len == 0) "Use /principle TEXT: what you stand for or put first, in a sentence. /principle rm N takes one off; /principles lists them." else c.principleCommand(a, rest);
         if (eql(u8, cmd, "/objections")) {
-            const listed = try c.objs.listing(a, c.cfg.chat.utc_offset);
+            const listed = try c.objs.listing(a, c.zone());
             if (c.cfg.chat.objections) return listed;
             return std.fmt.allocPrint(a, "Talking back is off: the agent does as you say without objecting. To have it say so, once, before it does what it thinks is a mistake: harness config set chat.objections on\n{s}", .{listed});
         }
@@ -19701,7 +19709,7 @@ pub const Core = struct {
             }
             c.lock.lockUncancelable(c.io);
             defer c.lock.unlock(c.io);
-            if (eql(u8, rest, "proposals")) return c.proposals.text(a, c.cfg.chat.utc_offset);
+            if (eql(u8, rest, "proposals")) return c.proposals.text(a, c.zone());
             if (eql(u8, rest, "accept") or std.mem.startsWith(u8, rest, "accept ")) {
                 if (c.convPrivate(conv)) return "Not written: private is on, so nothing is written to memory. Send /private off first.";
                 return c.proposalsDecide(a, true, std.mem.trim(u8, rest[6..], " \t"));
@@ -19965,7 +19973,7 @@ pub const Core = struct {
             else => return std.fmt.allocPrint(a, "The log can't be read: {s}", .{@errorName(e)}),
         };
         // the log was masked with the values of its time; these are today's
-        return c.masks.scrubAlloc(a, try history_mod.render(a, c.io, c.paths.log, found, terms, c.cfg.chat.utc_offset, 3500, scope));
+        return c.masks.scrubAlloc(a, try history_mod.render(a, c.io, c.paths.log, found, terms, c.zone(), 3500, scope));
     }
 
     /// A line per conversation: its name, where it is, private, last used.
@@ -21525,13 +21533,14 @@ pub const Core = struct {
         return out.items;
     }
 
-    /// `,"utc_offset":MIN,"conversations":[{"name":N,"title":T},...]`:
-    /// harness's zone (minutes east of UTC, `[chat] utc_offset`) and each
-    /// conversation in `names` once with its title as the desk shows it
-    /// ("Main", a topic's title, else its name). Added to an answer whose
-    /// times and conversations a page shows.
+    /// `,"utc_offset":MIN,"utc_changes":[...],"conversations":[{"name":N,"title":T},...]`:
+    /// harness's zone (`clockJson`) and each conversation in `names` once
+    /// with its title as the desk shows it ("Main", a topic's title, else
+    /// its name). Added to an answer whose times and conversations a page
+    /// shows.
     fn appPlaces(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8), names: []const []const u8) !void {
-        try out.print(a, ",\"utc_offset\":{d},\"conversations\":[", .{c.cfg.chat.utc_offset});
+        try c.clockJson(a, out);
+        try out.appendSlice(a, ",\"conversations\":[");
         var seen: std.ArrayList([]const u8) = .empty;
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
@@ -21609,7 +21618,7 @@ pub const Core = struct {
             const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.log, a, .limited(256 << 20)) catch "";
             const lines = try session.raw(a, text, rid);
             if (lines.len == 0) return appErr(a, .not_found, "no such run in the log");
-            return .{ .body = try c.masks.scrubAlloc(a, try linesJson(a, lines, 0, std.math.maxInt(usize), c.cfg.chat.utc_offset)) };
+            return .{ .body = try c.masks.scrubAlloc(a, try c.linesJson(a, lines, 0, std.math.maxInt(usize))) };
         }
         if (!std.mem.eql(u8, p, "log")) return appErr(a, .not_found, "the log has log, log/runs, log/session/RID and log/verify");
         const after = queryInt(call.query, "after") orelse 0;
@@ -21620,7 +21629,16 @@ pub const Core = struct {
             c.io.sleep(.fromMilliseconds(100), .awake) catch break;
         // the log's end: what a viewer asks for is its newest lines
         const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch "";
-        return .{ .body = try c.masks.scrubAlloc(a, try linesJson(a, text, after, limit, c.cfg.chat.utc_offset)) };
+        return .{ .body = try c.masks.scrubAlloc(a, try c.linesJson(a, text, after, limit)) };
+    }
+
+    /// `,"utc_offset":MIN,"utc_changes":[[UTC,MIN],...]`: the owner's
+    /// clock, for an answer whose times (UTC) a page shows in it: how many
+    /// minutes east of UTC it is now, and its changes (Zone.changesJson),
+    /// left out when it has none.
+    fn clockJson(c: *const Core, a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+        try out.print(a, ",\"utc_offset\":{d}", .{c.cfg.chat.utc_offset});
+        try c.zone().changesJson(out, a, c.now());
     }
 
     fn logSeq(c: *Core) u64 {
@@ -21629,10 +21647,11 @@ pub const Core = struct {
         return c.log.seq;
     }
 
-    /// `{"lines":[...],"last":SEQ,"utc_offset":MIN}`: the log's lines in
-    /// `text` after seq `after`, the newest `limit` of them, each as it is
-    /// in the log (its `time` is UTC), and harness's zone to show it in.
-    fn linesJson(a: std.mem.Allocator, text: []const u8, after: u64, limit: usize, utc_offset: i32) ![]const u8 {
+    /// `{"lines":[...],"last":SEQ,"utc_offset":MIN,"utc_changes":[...]}`:
+    /// the log's lines in `text` after seq `after`, the newest `limit` of
+    /// them, each as it is in the log (its `time` is UTC), and harness's
+    /// zone to show it in (`clockJson`).
+    fn linesJson(c: *const Core, a: std.mem.Allocator, text: []const u8, after: u64, limit: usize) ![]const u8 {
         var picked: std.ArrayList([]const u8) = .empty;
         var last: u64 = after;
         var it = std.mem.splitScalar(u8, text, '\n');
@@ -21653,7 +21672,9 @@ pub const Core = struct {
             if (i > 0) try out.append(a, ',');
             try out.appendSlice(a, line);
         }
-        try out.print(a, "],\"last\":{d},\"utc_offset\":{d}}}", .{ last, utc_offset });
+        try out.print(a, "],\"last\":{d}", .{last});
+        try c.clockJson(a, &out);
+        try out.append(a, '}');
         return out.items;
     }
 
@@ -22103,7 +22124,7 @@ pub const Core = struct {
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
-            try inbox_mod.renderClosed(&out, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
+            try inbox_mod.renderClosed(&out, a, &c.inbox, c.now(), c.zone());
         }
         try out.append(a, ',');
         try out.appendSlice(a, items[1 .. items.len - 1]);
@@ -23088,7 +23109,7 @@ pub const Core = struct {
                 if (it.urgent) urgent_n += 1;
             }
             open_n = open_items.items.len;
-            try inbox_mod.renderClosed(&closed, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
+            try inbox_mod.renderClosed(&closed, a, &c.inbox, c.now(), c.zone());
         }
         try out.appendSlice(a, ",\"items\":[");
         try out.appendSlice(a, c.masks.scrubAlloc(a, items.items) catch items.items);
@@ -23167,7 +23188,7 @@ pub const Core = struct {
         }
         try out.appendSlice(a, "],\"next\":");
         try util.jsonString(&out, a, c.masks.scrubAlloc(a, next) catch next);
-        try out.print(a, ",\"utc_offset\":{d}", .{c.cfg.chat.utc_offset});
+        try c.clockJson(a, &out);
         try out.appendSlice(a, ",\"apps\":");
         try c.deskAppsJson(a, &out);
         try out.appendSlice(a, ",\"settings\":");
@@ -23637,16 +23658,6 @@ pub fn checkWorkflowFile(io: Io, a: std.mem.Allocator, p: Paths, label: []const 
     return .{ .ok = true, .text = reading };
 }
 
-/// The next time the owner's clock shows `minutes` after midnight, after
-/// `now_s` (`utc_offset` minutes east).
-fn nextAt(now_s: i64, minutes: u16, utc_offset: i32) i64 {
-    const off: i64 = @as(i64, utc_offset) * 60;
-    const day = @divFloor(now_s + off, 86400);
-    var due = day * 86400 + @as(i64, minutes) * 60 - off;
-    if (due <= now_s) due += 86400;
-    return due;
-}
-
 /// An `answer json` step's answer as JSON: the text, or what a ``` fence
 /// around it holds; null when it is no JSON.
 fn jsonAnswer(a: std.mem.Allocator, text: []const u8) ?jv.Value {
@@ -23967,7 +23978,7 @@ const InstRun = struct {
     /// The values as a step reads them: the instance's, and `now`.
     fn current(r: *InstRun) !jv.Value {
         var tb: [20]u8 = undefined;
-        try r.values.object.put(r.a, "now", .{ .string = try r.a.dupe(u8, localStamp(&tb, r.c.now(), r.c.cfg.chat.utc_offset)) });
+        try r.values.object.put(r.a, "now", .{ .string = try r.a.dupe(u8, localStamp(&tb, r.c.now(), r.c.zone())) });
         return r.values;
     }
 
@@ -24410,7 +24421,7 @@ const InstRun = struct {
 
     /// "08:00": when the reminder first went, the owner's time.
     fn remindClock(r: *InstRun, buf: *[8]u8, since: i64) []const u8 {
-        return quiet_mod.clock(buf, since, r.c.cfg.chat.utc_offset);
+        return quiet_mod.clock(buf, since, r.c.zone());
     }
 
     /// Member `member`, the reminder not done: the file's own line and the
@@ -24586,7 +24597,7 @@ const InstRun = struct {
         const now_s = r.c.now();
         r.st.wait = switch (wt) {
             .timer => |secs| .{ .kind = .timer, .until = now_s + secs, .since = now_s },
-            .until => |m| .{ .kind = .timer, .until = nextAt(now_s, m, r.c.cfg.chat.utc_offset), .since = now_s },
+            .until => |m| .{ .kind = .timer, .until = r.c.zone().next(now_s, m), .since = now_s },
             .event => |tr| .{ .kind = .event, .trigger = tr, .until = now_s + s.timeout(), .since = now_s },
         };
         return .waits;
@@ -24938,8 +24949,8 @@ fn shownKey(a: std.mem.Allocator, key: []const u8) ![]const u8 {
 }
 
 /// "2026-12-22 14:03", the owner's time.
-fn localStamp(buf: *[20]u8, secs: i64, utc_offset: i32) []const u8 {
-    _ = util.isoTime(buf, secs + @as(i64, utc_offset) * 60);
+fn localStamp(buf: *[20]u8, secs: i64, z: zones.Zone) []const u8 {
+    _ = util.isoTime(buf, z.local(secs));
     buf[10] = ' ';
     return buf[0..16];
 }
@@ -33481,17 +33492,17 @@ test "with_wake_on_the_timer_follows_the_next_set_time_and_the_log_says_so" {
 var test_wake_zone_from: i64 = 0;
 
 /// +01:00 until `test_wake_zone_from`, +02:00 from then: the clocks go forward.
-fn testSpringZone(_: Io, _: std.mem.Allocator, at_s: i64) ?i32 {
-    return if (at_s >= test_wake_zone_from) 120 else 60;
+fn testSpringZone(_: Io, a: std.mem.Allocator, _: i64) ?zones.Zone {
+    return .{ .fixed = 60, .changes = a.dupe(zones.Change, &.{.{ .at = test_wake_zone_from, .min = 120 }}) catch return null };
 }
 
 /// +02:00 until `test_wake_zone_from`, +01:00 from then: the clocks go back.
-fn testAutumnZone(_: Io, _: std.mem.Allocator, at_s: i64) ?i32 {
-    return if (at_s >= test_wake_zone_from) 60 else 120;
+fn testAutumnZone(_: Io, a: std.mem.Allocator, _: i64) ?zones.Zone {
+    return .{ .fixed = 120, .changes = a.dupe(zones.Change, &.{.{ .at = test_wake_zone_from, .min = 60 }}) catch return null };
 }
 
 test "the_next_set_time_past_a_clock_change_takes_that_days_offset" {
-    defer local_reader = zones.localNow;
+    defer local_reader = zones.localZone;
     local_reader = testSpringZone;
     // Sunday 2027-03-28, 00:00 UTC; the clocks change at 01:00 UTC
     const sunday: i64 = 1806192000;
@@ -33502,24 +33513,20 @@ test "the_next_set_time_past_a_clock_change_takes_that_days_offset" {
     // Saturday 13:00 on the owner's clock, +01:00 still
     var now = sunday - 12 * 3600;
     f.core.fixed_now = now;
-    f.core.cfg.chat.utc_offset = 60;
     // 07:00 on Sunday is 05:00 UTC, an hour earlier than by Saturday's offset
     try setTriggers(&f, "[morning]\nat = 07:00\nsay = Good morning\n");
-    f.core.cfg.chat.utc_offset = 60;
     try t.expectEqual(sunday + 5 * 3600, f.core.nextSetTime(now).?);
     // a time before the change keeps Saturday's offset
     try setTriggers(&f, "[night]\nat = 23:30\nsay = Good night\n");
-    f.core.cfg.chat.utc_offset = 60;
     try t.expectEqual(sunday - 2 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
     // a schedule for Sundays only, and one for that one day: both by Sunday's offset
     try setTriggers(&f, "[week]\nat = 08:00\ndays = sun\nsay = Sunday\n");
-    f.core.cfg.chat.utc_offset = 60;
     try t.expectEqual(sunday + 6 * 3600, f.core.nextSetTime(now).?);
     try setTriggers(&f, "[once]\nat = 08:30\non = 2027-03-28\nsay = Tea\n");
-    f.core.cfg.chat.utc_offset = 60;
     try t.expectEqual(sunday + 6 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
     // a fixed utc_offset stays as written
     f.core.cfg.utc_auto = false;
+    f.core.cfg.chat.utc_offset = 60;
     try t.expectEqual(sunday + 7 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
     f.core.cfg.utc_auto = true;
 
@@ -33530,7 +33537,6 @@ test "the_next_set_time_past_a_clock_change_takes_that_days_offset" {
     now = sunday - 24 * 3600 + 5 * 3600 + 30 * 60;
     f.core.fixed_now = now;
     try setTriggers(&f, "[morning]\nat = 07:00\nsay = Good morning\n");
-    f.core.cfg.chat.utc_offset = 120;
     try t.expectEqual(sunday + 6 * 3600, f.core.nextSetTime(now).?);
 }
 
@@ -34762,7 +34768,7 @@ test "a_goals_note_and_done_are_its_own_runs_or_the_owners_and_bounded" {
     try expectHas(try f.core.command(a, "/goals"), "zig: every 1 day, a run of main; done: 0.18 is out and my code builds.; ");
     try t.expectEqual(1, f.rec.count("Goal zig is reached"));
     // a goal that is done is not due
-    try t.expectEqual(goals_mod.Due.no, goals_mod.due(f.core.goal_list[0], goalState(&f, "zig"), f.core.now() + 10 * 86400, 0));
+    try t.expectEqual(goals_mod.Due.no, goals_mod.due(f.core.goal_list[0], goalState(&f, "zig"), f.core.now() + 10 * 86400, .{ .fixed = 0 }));
 }
 
 test "goal_rm_and_pause_by_the_agent_are_asked_and_a_removed_goal_is_recorded_with_its_section" {
@@ -34842,7 +34848,7 @@ test "a_goal_is_paused_after_its_last_day_after_five_failed_runs_and_on_a_spent_
     try expectHas(try f.core.command(a, "/goal flaky"), "It is paused: 5 runs in a row failed (the last: ");
     try expectHas(try f.core.command(a, "/goal flaky"), "; its last 5 failed.\n/goal resume flaky runs it again.\n");
     // paused: not due, whatever the time; resumed: its count starts anew
-    try t.expectEqual(goals_mod.Due.no, goals_mod.due(f.core.goal_list[0], goalState(&f, "flaky"), f.core.now() + 86400, 0));
+    try t.expectEqual(goals_mod.Due.no, goals_mod.due(f.core.goal_list[0], goalState(&f, "flaky"), f.core.now() + 86400, .{ .fixed = 0 }));
     try t.expectEqualStrings("Resumed flaky.", try f.core.command(a, "/goal resume flaky"));
     try t.expectEqual(0, goalState(&f, "flaky").fails);
     try t.expectEqual(1, f.rec.count("Goal flaky is paused"));
@@ -41512,7 +41518,7 @@ const Emergency = struct {
         if (std.mem.eql(u8, topic, conv)) return;
         const first = std.mem.trimEnd(u8, util.cut(firstLine(text), 300), " .!");
         var cb: [8]u8 = undefined;
-        const line = std.fmt.allocPrint(a, "{s} at {s}. Alerted in {s}.", .{ first, quiet_mod.clock(&cb, c.now(), c.cfg.chat.utc_offset), conv }) catch return;
+        const line = std.fmt.allocPrint(a, "{s} at {s}. Alerted in {s}.", .{ first, quiet_mod.clock(&cb, c.now(), c.zone()), conv }) catch return;
         const masked = c.masks.scrubAlloc(a, line) catch return;
         _ = c.sendTextAs(topic, masked, true) catch |e| {
             c.log.write(.alert, false, .{ .event = "record not delivered", .conversation = topic, .why = whyUndelivered(e) }) catch {};
@@ -41614,7 +41620,7 @@ const Emergency = struct {
         // the desk is no longer urgent for it
         c.desk_feed.push("facts", "");
         var cb: [8]u8 = undefined;
-        const hm = quiet_mod.clock(&cb, now_s, c.cfg.chat.utc_offset);
+        const hm = quiet_mod.clock(&cb, now_s, c.zone());
         const member: ?[]const u8 = if (std.mem.startsWith(u8, by, "member:")) by["member:".len..] else null;
         for (was.told) |tw| {
             const who = if (member) |m| (if (std.mem.eql(u8, m, tw.member)) "You're on it" else std.fmt.allocPrint(a, "{s} is on it", .{display(a, m)}) catch continue) else "The owner answered";
@@ -42739,13 +42745,13 @@ test "a_members_reminders_are_theirs_and_said_to_them" {
 }
 
 var test_dst_from: i64 = 0;
-fn testDstZone(_: Io, _: std.mem.Allocator, at_s: i64) ?i32 {
-    return if (at_s >= test_dst_from) 120 else 60;
+fn testDstZone(_: Io, a: std.mem.Allocator, _: i64) ?zones.Zone {
+    return .{ .fixed = 60, .changes = a.dupe(zones.Change, &.{.{ .at = test_dst_from, .min = 120 }}) catch return null };
 }
 
 test "a_members_reminder_past_a_clock_change_takes_that_days_offset" {
     local_reader = testDstZone;
-    defer local_reader = zones.localNow;
+    defer local_reader = zones.localZone;
     // the clocks go forward tomorrow: +01:00 today, +02:00 from then
     const now_s = util.nowSeconds(t.io);
     test_dst_from = now_s + 86400;
@@ -45415,24 +45421,6 @@ test {
     _ = @import("meds.zig");
 }
 
-/// The household's offset at a moment, for members' reminders: with
-/// `utc_offset = auto` the computer's zone at that moment (daylight saving
-/// on that day, not today's), else the fixed offset.
-const ReminderZone = struct {
-    c: *Core,
-    a: std.mem.Allocator,
-
-    fn zone(z: *ReminderZone) reminders_mod.Zone {
-        if (!z.c.cfg.utc_auto) return .{ .fixed = z.c.cfg.chat.utc_offset };
-        return .{ .fixed = z.c.cfg.chat.utc_offset, .ctx = z, .at = at };
-    }
-
-    fn at(ctx: ?*anyopaque, at_s: i64) i32 {
-        const z: *ReminderZone = @ptrCast(@alignCast(ctx.?));
-        return local_reader(z.c.io, z.a, at_s) orelse z.c.cfg.chat.utc_offset;
-    }
-};
-
 /// A household member's own reminders (reminders.zig): kept in
 /// `state/member-reminders/NAME`, said in the conversation each was set
 /// from, under the errands' lock.
@@ -45470,8 +45458,7 @@ const MemberReminders = struct {
         const c = m.core;
         const v = jv.parse(a, input_json) orelse return .{ .text = "the input must be JSON", .is_error = true };
         const action = jv.str(jv.get(v, "action")) orelse "";
-        var zc: ReminderZone = .{ .c = c, .a = a };
-        const off = zc.zone();
+        const off = c.zone();
         c.errands.mutex.lockUncancelable(c.io);
         defer c.errands.mutex.unlock(c.io);
         const list = load(c, a, m.member);
@@ -45693,10 +45680,10 @@ const Meds = struct {
         if (past) {
             const now_s = c.now();
             const minute = c.localMinutes(now_s);
-            const today = meds_mod.dayOf(now_s, c.cfg.chat.utc_offset);
+            const today = meds_mod.dayOf(now_s, c.zone());
             for (times) |at| {
                 const key = Core.keyFor("task", try meds_mod.sectionName(a, n, at));
-                markGone(c, key.slice(), meds_mod.slotTime(if (at <= minute) today else today - 1, at, c.cfg.chat.utc_offset));
+                markGone(c, key.slice(), meds_mod.slotTime(if (at <= minute) today else today - 1, at, c.zone()));
             }
         }
         c.writeSetting(c.paths.triggers, text) catch |e| return try std.fmt.allocPrint(a, "Not changed: triggers.ini could not be written ({s}).", .{@errorName(e)});
@@ -45794,7 +45781,7 @@ const Meds = struct {
     fn moveMeds(c: *Core, a: std.mem.Allocator, text: []const u8, why: *[]const u8, again: *std.ArrayList(Again)) !usize {
         const old = try meds_mod.readOld(a, text);
         const now_s = c.now();
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         const today = meds_mod.dayOf(now_s, off);
         const had = try entries(c, a);
         var taken: std.ArrayList(u32) = .empty;
@@ -45878,7 +45865,7 @@ const Bedtime = struct {
     fn message(c: *Core, conv: []const u8) void {
         const bt = c.cfg.butler.bedtime orelse return;
         const now_s = c.now();
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         const end = meds_mod.nightEnd(c.quiet.effective(c.cfg.butler.quiet));
         if (!meds_mod.inNight(bt, end, quiet_mod.minuteOf(now_s, off))) return;
         const night = meds_mod.nightOf(now_s, off, end);
@@ -45931,7 +45918,7 @@ fn setButler(c: *Core, a: std.mem.Allocator, key: []const u8, value: []const u8)
 
 /// Minute `m` (the owner's, at +01:00) of a day to come, as Unix seconds.
 fn medAt(m: u16) i64 {
-    return meds_mod.slotTime(@divFloor(quietDay(), 86400), m, 60);
+    return meds_mod.slotTime(@divFloor(quietDay(), 86400), m, .{ .fixed = 60 });
 }
 
 /// workflows/NAME.wf as it is on disk ("": none).
@@ -46292,7 +46279,7 @@ test "old_meds_become_medicine_workflows_once" {
         "{{\"med\":\"Vitamin D\",\"times\":[\"09:00\"],\"tell\":\"\",\"from\":0}}\n" ++
         "{{\"med\":\"Zinc [x]; y\",\"times\":[\"21:00\"],\"tell\":\"Bob!\",\"from\":0}}\n" ++
         "{{\"med\":\"Iron\",\"times\":[\"07:00\"],\"tell\":\"\",\"from\":{d}}}\n" ++
-        "{{\"slot\":\"Metformin\",\"day\":{d},\"at\":\"08:00\",\"token\":\"0123456789abcdef\",\"reminded\":{d},\"again\":false,\"told\":\"\",\"taken\":false,\"chat\":42,\"thread\":0,\"msg\":101,\"msg2\":0}}\n", .{ t0 - 30 * 60, meds_mod.dayOf(t0, 60), t0 });
+        "{{\"slot\":\"Metformin\",\"day\":{d},\"at\":\"08:00\",\"token\":\"0123456789abcdef\",\"reminded\":{d},\"again\":false,\"told\":\"\",\"taken\":false,\"chat\":42,\"thread\":0,\"msg\":101,\"msg2\":0}}\n", .{ t0 - 30 * 60, meds_mod.dayOf(t0, .{ .fixed = 60 }), t0 });
     const path = try std.fs.path.join(a, &.{ f.core.paths.state, "meds" });
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = old });
     // only where harness runs
@@ -46707,7 +46694,7 @@ const Habits = struct {
         {
             c.habits.mutex.lockUncancelable(c.io);
             defer c.habits.mutex.unlock(c.io);
-            if (!habits_mod.passDue(c.habits.data.pass, now_s, c.cfg.chat.utc_offset)) return;
+            if (!habits_mod.passDue(c.habits.data.pass, now_s, c.zone())) return;
         }
         if (c.habits_running.swap(true, .acq_rel)) return;
         const th = std.Thread.spawn(.{}, thread, .{c}) catch {
@@ -46730,7 +46717,7 @@ const Habits = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const now_s = c.now();
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         const today = meds_mod.dayOf(now_s, off);
         const d = blk: {
             c.habits.mutex.lockUncancelable(c.io);
@@ -47294,7 +47281,7 @@ const Evening = struct {
             const today = c.localDay(now_s);
             const due_day = if (c.localMinutes(now_s) >= m) today else today - 1;
             const key = Core.keyFor("task", section);
-            const slot = meds_mod.slotTime(due_day, m, c.cfg.chat.utc_offset);
+            const slot = meds_mod.slotTime(due_day, m, c.zone());
             if (day >= due_day and (c.getRan(key.slice()) orelse std.math.minInt(i64)) < slot) c.markRan(key.slice(), slot);
         }
         // kept, never read again
@@ -48880,7 +48867,7 @@ test "a_trip_turns_away_on_and_warms_before_the_return" {
     try withRoutine(&f, .away, .{});
     try withRoutine(&f, .trips, .{ .calendar = "calendar" });
     // the trip, as trips keeps it
-    try f.core.trips.save(a, try trips_mod.merge(a, &.{}, try trips_mod.fromMail(a, std.mem.replaceOwned(u8, a, lisbon_legs, "\\\"", "\"") catch unreachable, "7", 60), f.core.now()));
+    try f.core.trips.save(a, try trips_mod.merge(a, &.{}, try trips_mod.fromMail(a, std.mem.replaceOwned(u8, a, lisbon_legs, "\\\"", "\"") catch unreachable, "7", .{ .fixed = 60 }), f.core.now()));
     // nobody is known to be home or out: the trip alone turns it on, as it begins
     tickAt(&f, trip_dep - 60);
     try t.expect(!f.core.awayOn());
@@ -50331,7 +50318,7 @@ const Topics = struct {
     /// for its subject, the last lines posted there.
     fn facts(c: *Core, a: std.mem.Allocator, name: []const u8, subject: []const u8, title: []const u8, lately: []const conversations.Entry.Late) !card_mod.Facts {
         const now_s = c.now();
-        const off = c.cfg.chat.utc_offset;
+        const off = c.zone();
         var pending: std.ArrayList([]const u8) = .empty;
         {
             c.inbox.mutex.lockUncancelable(c.io);
@@ -50568,7 +50555,7 @@ const Changes = struct {
     fn listCommand(c: *Core, a: std.mem.Allocator, conv: []const u8) ![]const u8 {
         if (c.isShared(conv)) return own_only;
         const all = changes_mod.list(c.io, a, c.paths.state, 20) catch |e| return cantRead(a, e);
-        const text = try changes_mod.listText(a, all, c.cfg.chat.utc_offset);
+        const text = try changes_mod.listText(a, all, c.zone());
         if (all.len == 0) return text;
         return std.fmt.allocPrint(a, "{s}/change N shows one with what was written. (/changes FOLDER ID: a snapshot's files.)", .{text});
     }
@@ -50584,7 +50571,7 @@ const Changes = struct {
         if (undoes) return (try undo(c, a, n, "chat")).said;
         const ch = (changes_mod.find(c.io, a, c.paths.state, n) catch |e| return cantRead(a, e)) orelse return std.fmt.allocPrint(a, "No change {d}. /changes lists them.", .{n});
         // masked again with today's values
-        return changes_mod.oneText(a, ch, c.masks.scrubAlloc(a, ch.text) catch "(not shown: it could not be masked)", c.cfg.chat.utc_offset);
+        return changes_mod.oneText(a, ch, c.masks.scrubAlloc(a, ch.text) catch "(not shown: it could not be masked)", c.zone());
     }
 
     /// What an undo did (`ok`), or why it did nothing.
@@ -50908,7 +50895,7 @@ const Goals = struct {
             const stands = if (notes.len == 0) try std.fmt.allocPrint(a, "{s}no notes yet\n", .{name}) else stands: {
                 const last = notes[notes.len - 1];
                 var tb: [20]u8 = undefined;
-                const when = localStamp(&tb, last.at, c.cfg.chat.utc_offset)[0..10];
+                const when = localStamp(&tb, last.at, c.zone())[0..10];
                 if (last.outside) break :stands try std.fmt.allocPrint(a, "{s}its last note, of {s}, was written after text the owner did not type: `goal show {s}` reads it\n", .{ name, when, g.name });
                 const text = try std.mem.replaceOwned(u8, a, util.cut(last.text, brief_note), "\n", " ");
                 break :stands try std.fmt.allocPrint(a, "{s}last note, {s}: {s}{s}\n", .{ name, when, text, if (text.len < last.text.len) "…" else "" });
@@ -51155,7 +51142,7 @@ const Goals = struct {
             try out.print(a, "{s}: {s}, a run of {s}; {s}; {d} run{s}", .{ g.name, try goals_mod.whenText(a, g), g.agent, try statusText(a, st), st.runs, if (st.runs == 1) "" else "s" });
             if (st.last != 0) {
                 var tb: [20]u8 = undefined;
-                try out.print(a, ", the last {s}", .{localStamp(&tb, st.last, c.cfg.chat.utc_offset)});
+                try out.print(a, ", the last {s}", .{localStamp(&tb, st.last, c.zone())});
             }
             if (g.added.len > 0) try out.print(a, "; {s}", .{g.added});
             try out.print(a, "\n  {s}\n", .{util.cut(g.goal, 200)});
@@ -51176,14 +51163,14 @@ const Goals = struct {
         try out.print(a, "{s}\n\nHarness reads it as: {s}\nIt is {s}. {d} run{s}", .{ try sectionText(c, a, g.name), try goals_mod.reading(a, g), try statusText(a, st), st.runs, if (st.runs == 1) "" else "s" });
         if (st.last != 0) {
             var tb: [20]u8 = undefined;
-            try out.print(a, ", the last {s}", .{localStamp(&tb, st.last, c.cfg.chat.utc_offset)});
+            try out.print(a, ", the last {s}", .{localStamp(&tb, st.last, c.zone())});
         }
         if (st.fails > 0) try out.print(a, "; its last {d} failed", .{st.fails});
         try out.appendSlice(a, ".\n");
         if (st.status == .paused) try out.print(a, "/goal resume {s} runs it again.\n", .{g.name});
         if (notes.len == 0) {
             try out.appendSlice(a, "No notes yet.");
-        } else try out.print(a, "Its notes, oldest first:\n{s}", .{try goals_mod.notesText(a, notes, c.cfg.chat.utc_offset)});
+        } else try out.print(a, "Its notes, oldest first:\n{s}", .{try goals_mod.notesText(a, notes, c.zone())});
         return out.items;
     }
 
@@ -51205,7 +51192,7 @@ const Goals = struct {
                 defer c.goal_mutex.unlock(c.io);
                 break :blk d.loadState(a);
             };
-            switch (goals_mod.due(g, st, now_s, c.cfg.chat.utc_offset)) {
+            switch (goals_mod.due(g, st, now_s, c.zone())) {
                 .no => continue,
                 .past_until => {
                     var db: [10]u8 = undefined;
@@ -51362,7 +51349,7 @@ const Goals = struct {
             try d.saveState(a, st);
             break :blk was;
         };
-        const tk: config.Task = .{ .name = g.name, .do = try goals_mod.runInput(a, g, notes, c.cfg.chat.utc_offset), .to = g.to, .agent = g.agent, .tools = g.tools };
+        const tk: config.Task = .{ .name = g.name, .do = try goals_mod.runInput(a, g, notes, c.zone()), .to = g.to, .agent = g.agent, .tools = g.tools };
         _ = c.runTaskFor(tk, null, &gr) catch |e| gr.fail(@errorName(e));
         // removed while it ran: nothing of it is written again
         if ((copy(c, a, g.name) catch null) == null) return gr.ran or gr.failed != null;
@@ -51556,9 +51543,9 @@ const Standing = struct {
         };
     }
 
-    /// When the owner's day began (`[chat] utc_offset`).
+    /// When the owner's day began.
     fn dayStart(c: *Core) i64 {
-        return c.localDay(c.now()) * 86400 - @as(i64, c.cfg.chat.utc_offset) * 60;
+        return c.zone().on(c.localDay(c.now()), 0);
     }
 
     /// Changes of `kind` made under a standing permission today: the
@@ -52376,7 +52363,7 @@ test "an_urgent_alert_stays_in_main_with_a_record_line" {
     try leakReads(&f, "wet");
     try f.rec.waitIn("main", "Water under the kitchen sink. [e");
     var cb: [8]u8 = undefined;
-    const hm = quiet_mod.clock(&cb, t0, f.core.cfg.chat.utc_offset);
+    const hm = quiet_mod.clock(&cb, t0, f.core.zone());
     try f.rec.waitIn("house", try std.fmt.allocPrint(f.e.arena.allocator(), "Water under the kitchen sink at {s}. Alerted in main.", .{hm}));
     try t.expectEqual(0, f.rec.countIn("house", "BUTTONS"));
     // [I'm on it] works from main
@@ -52437,7 +52424,7 @@ test "a_card_is_built_from_state_and_edited_at_most_once_a_minute" {
     f.core.fixed_now = t0 + 61;
     f.core.tick();
     var cb: [8]u8 = undefined;
-    try f.rec.waitIn("errands", try std.fmt.allocPrint(a, "EDIT {d}: Errands\nPending: none.\nNext: none.\nLately: Milk is on the list at {s}.", .{ card, quiet_mod.clock(&cb, t0, f.core.cfg.chat.utc_offset) }));
+    try f.rec.waitIn("errands", try std.fmt.allocPrint(a, "EDIT {d}: Errands\nPending: none.\nNext: none.\nLately: Milk is on the list at {s}.", .{ card, quiet_mod.clock(&cb, t0, f.core.zone()) }));
     // a question there: pending
     _ = try f.core.addItem(.{ .kind = "question", .by = "harness:lists", .conversation = "errands", .title = "Order milk?", .body = "Order milk?", .choices = &.{.{ .key = "yes", .label = "Yes" }} });
     f.core.fixed_now = t0 + 125;
@@ -52564,7 +52551,7 @@ test "the_evening_message_carries_a_line_per_topic_with_news" {
     _ = try f.core.command(a, "/evening 21:00");
     Errands.post(f.core, a, "harness:deliveries", "deliveries", "DPD comes today.");
     var cb: [8]u8 = undefined;
-    const at = quiet_mod.clock(&cb, t0 - 3600, f.core.cfg.chat.utc_offset);
+    const at = quiet_mod.clock(&cb, t0 - 3600, f.core.zone());
     try f.e.script(1, try eveningReply(a, "Tomorrow: Dentist at 10:30."));
     f.core.fixed_now = t0;
     runWorkflows(&f);
@@ -52594,7 +52581,7 @@ test "morning_topics_placeholder_fills_with_the_lines" {
     _ = try f.core.command(a, "/workflow start morning");
     runWorkflows(&f);
     var cb: [8]u8 = undefined;
-    try f.rec.waitIn("main", try std.fmt.allocPrint(a, "Good morning.\nErrands: DPD comes today at {s}. (Errands)", .{quiet_mod.clock(&cb, t0, f.core.cfg.chat.utc_offset)}));
+    try f.rec.waitIn("main", try std.fmt.allocPrint(a, "Good morning.\nErrands: DPD comes today at {s}. (Errands)", .{quiet_mod.clock(&cb, t0, f.core.zone())}));
     // nothing new since: the morning alone
     _ = try f.core.command(a, "/workflow start morning");
     runWorkflows(&f);
@@ -54412,13 +54399,13 @@ test "a_kept_file_name_stays_in_its_folder" {
 }
 
 var test_offset: ?i32 = 60;
-fn testZone(_: Io, _: std.mem.Allocator, _: i64) ?i32 {
-    return test_offset;
+fn testZone(_: Io, _: std.mem.Allocator, _: i64) ?zones.Zone {
+    return .{ .fixed = test_offset orelse return null };
 }
 
 test "auto_offset_follows_the_zone_at_each_refresh" {
     local_reader = testZone;
-    defer local_reader = zones.localNow;
+    defer local_reader = zones.localZone;
     test_offset = 60;
     var f: Fix = undefined;
     try f.init("[chat]\nutc_offset = auto\n", "", "");
@@ -54444,9 +54431,152 @@ test "auto_offset_follows_the_zone_at_each_refresh" {
     try t.expectEqual(-300, f.core.cfg.chat.utc_offset);
 }
 
+/// Warsaw's clock: UTC+1, and UTC+2 from March's last Sunday to October's.
+fn testWarsaw(_: Io, a: std.mem.Allocator, now_s: i64) ?zones.Zone {
+    return zones.ruleZone(a, "CET-1CEST,M3.5.0,M10.5.0/3", now_s) catch null;
+}
+
+/// Lagos's: UTC+1 the year round.
+fn testLagos(_: Io, a: std.mem.Allocator, now_s: i64) ?zones.Zone {
+    return zones.ruleZone(a, "WAT-1", now_s) catch null;
+}
+
+/// 2026-07-10 08:00 UTC (10:00 in Warsaw) and 2026-12-24 09:00 UTC (10:00).
+const in_july: i64 = 1783670400;
+const in_december: i64 = 1798102800;
+
+test "answers_carry_the_clocks_changes_for_a_page_to_place_a_moment_by_that_moments_offset" {
+    local_reader = testWarsaw;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    tickAt(&f, in_december);
+    // from the start of the year ten years back to the end of the second
+    // year ahead, after the offset before them
+    const clock = "\"utc_offset\":60,\"utc_changes\":[[0,60],[1459040400,120],";
+    const end = ",[1856394000,60]]";
+    for ([_][]const u8{
+        deskCall(&f, .GET, "state", "", "").body,
+        appCall(&f, "inbox", .GET, "inbox", "state=all", "").body,
+        barCall(&f, .GET, "inbox", "").body,
+        appCall(&f, "log", .GET, "log", "after=0&limit=2", "").body,
+        appCall(&f, "log", .GET, "log/runs", "", "").body,
+    }) |said| {
+        try expectHas(said, clock);
+        try expectHas(said, "[1774746000,120],[1792890000,60],");
+        try expectHas(said, end);
+    }
+    // the computer's zone is another now, at the same offset today: the desk is told
+    const before = f.core.desk_feed.last();
+    local_reader = testLagos;
+    tickAt(&f, in_december + 61);
+    try expectHas(deskCall(&f, .GET, "events", try std.fmt.allocPrint(f.e.arena.allocator(), "after={d}&wait=0", .{before}), "").body, "\"type\":\"facts\"");
+    const lagos = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(lagos, "\"utc_offset\":60");
+    try t.expect(std.mem.indexOf(u8, lagos, "utc_changes") == null);
+    // and back: each zone is kept once
+    const kept = f.core.zone_kept.items.len;
+    local_reader = testWarsaw;
+    tickAt(&f, in_december + 122);
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, clock);
+    try t.expectEqual(kept, f.core.zone_kept.items.len);
+    // +HH:MM has none, whatever the computer's zone
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(f.e.arena.allocator(), "[model]\nurl = {s}\n[search]\nurl = {s}\n[chat]\nutc_offset = +01:00\n", .{ try f.e.url(), try f.e.url() }) });
+    try expectHas(try f.core.reload(), "Settings reloaded.");
+    const fixed = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(fixed, "\"utc_offset\":60");
+    try t.expect(std.mem.indexOf(u8, fixed, "utc_changes") == null);
+}
+
+test "what_harness_says_of_a_moment_goes_by_that_moments_offset" {
+    local_reader = testWarsaw;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    tickAt(&f, in_july);
+    try joinMember(&f, "anna", 77);
+    // due 2027-07-10 18:00 in Warsaw
+    _ = try f.core.proms.make("main", "renew the parking permit", "", .{ .at = 1815235200, .day_only = false }, in_july, &.{});
+    // answered at 22:00 on 24 October, told of after the clocks went back that night
+    tickAt(&f, 1792872000);
+    const id = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "main", .waiter = "harness", .title = "Which one?", .body = "Which one?", .choices = &.{.{ .key = "a", .label = "A" }} });
+    try t.expectEqual(.taken, f.core.answerItem(id, "a", null, .bar));
+    tickAt(&f, 1792891800);
+    try t.expectEqual(60, f.core.cfg.chat.utc_offset);
+    try t.expectEqualStrings("Already answered: A, 22:00.", f.core.tookText(a, id, .closed));
+    // in December, an hour less than July's
+    tickAt(&f, in_december);
+    try t.expectEqual(60, f.core.cfg.chat.utc_offset);
+    try expectHas(try f.core.command(a, "/members"), "anna: joined 2026-07-10 10:00");
+    try expectHas(try f.core.command(a, "/promises"), "due 2027-07-10 18:00  main: renew the parking permit");
+}
+
+test "away_until_a_day_past_a_clock_change_is_by_that_moments_offset" {
+    local_reader = testWarsaw;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withAway(&f, in_december);
+    tickAt(&f, in_december);
+    _ = try f.core.command(a, "/away until 2027-07-10 18:00");
+    try t.expectEqual(1815235200, (try f.core.away.get(a)).until);
+    runWorkflows(&f);
+    try expectHas(try f.core.command(a, "/away"), "until Sat 10 Jul 18:00.");
+}
+
+test "a_schedule_runs_once_on_the_days_the_clocks_change_by_each_moments_offset" {
+    local_reader = testWarsaw;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    // spring: 23:50 on 28 March (UTC+1), then on the 29th (UTC+2), 23 hours on
+    f.core.fixed_now = 1774738200 - 600;
+    try setTriggers(&f, "[night]\nat = 23:50\nsay = Late.\n");
+    tickAt(&f, 1774738200);
+    try f.rec.waitFor("Late.");
+    tickAt(&f, 1774821000 - 60);
+    try t.expectEqual(1, f.rec.count("Late."));
+    tickAt(&f, 1774821000);
+    try t.expectEqual(2, f.rec.count("Late."));
+    // autumn: 00:10 on 25 October (UTC+2), and 02:30, which that night has twice
+    f.core.fixed_now = 1792879800 - 600;
+    try setTriggers(&f, "[early]\nat = 00:10\nsay = Early.\n\n[once]\nat = 02:30\non = 2026-10-25\nsay = Once.\n");
+    tickAt(&f, 1792879800);
+    try f.rec.waitFor("Early.");
+    // 02:30 the first time, and the second
+    tickAt(&f, 1792888200);
+    try f.rec.waitFor("Once.");
+    tickAt(&f, 1792891800);
+    tickAt(&f, 1792891800 + 3600);
+    try t.expectEqual(1, f.rec.count("Early."));
+    try t.expectEqual(1, f.rec.count("Once."));
+}
+
+test "a_workflow_waits_until_a_time_by_that_moments_offset" {
+    local_reader = testWarsaw;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // 22:00 on 24 October; at 09:00 the clocks have gone back
+    f.core.fixed_now = 1792872000;
+    try setWorkflow(&f, "morning", "workflow morning\nstep sleep\nwait until 09:00\nstep up\nsay Good morning.\n");
+    _ = try f.core.command(a, "/workflow start morning");
+    runWorkflows(&f);
+    try t.expectEqual(1792915200, (try instState(&f, "morning#1")).wait.until);
+    try expectHas(try f.core.command(a, "/workflow morning#1"), "waits until 2026-10-25 09:00");
+}
+
 test "an_unreadable_zone_is_utc_and_said_once_at_start" {
     local_reader = testZone;
-    defer local_reader = zones.localNow;
+    defer local_reader = zones.localZone;
     test_offset = null;
     defer test_offset = 60;
     var f: Fix = undefined;
@@ -54484,7 +54614,7 @@ test "desk_alone_a_long_post_reaches_the_desk_whole" {
 
 test "a_change_of_offset_tells_the_desk" {
     local_reader = testZone;
-    defer local_reader = zones.localNow;
+    defer local_reader = zones.localZone;
     test_offset = 60;
     var f: Fix = undefined;
     try f.init("[chat]\nutc_offset = auto\n", "", "");

@@ -11,6 +11,7 @@
 //! whether the agent was right. The last `max_kept` are kept.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const scrub = @import("scrub.zig");
 const jv = @import("jv.zig");
 const memory = @import("memory.zig");
@@ -275,7 +276,7 @@ pub const Store = struct {
 
     /// `/objections`: the last 20, newest first, each with what was
     /// decided and the owner's verdict.
-    pub fn listing(s: *Store, a: std.mem.Allocator, utc_offset: i32) ![]const u8 {
+    pub fn listing(s: *Store, a: std.mem.Allocator, zone: zones.Zone) ![]const u8 {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         if (s.list.items.len == 0) return "No objections yet: the agent has not spoken against anything you asked.";
@@ -296,7 +297,7 @@ pub const Store = struct {
             i -= 1;
             const o = s.list.items[i];
             var tb: [20]u8 = undefined;
-            const day = util.isoTime(&tb, o.at + @as(i64, utc_offset) * 60)[0..10];
+            const day = util.isoTime(&tb, zone.local(o.at))[0..10];
             try out.print(a, "o{d}  {s}  {s}: {s}\n  Why: {s}\n", .{ o.id, day, o.conv, o.about, o.reason });
             if (o.instead.len > 0) try out.print(a, "  Instead: {s}\n", .{o.instead});
             try out.print(a, "  Said {s}; {s}; ", .{ if (o.times == 1) "once" else "twice", outcomeText(o.outcome) });
@@ -452,7 +453,7 @@ test "an_objection_is_said_twice_at_most_and_keeps_what_was_decided_and_judged" 
     const a = f.arena.allocator();
     var s = try Store.load(t.allocator, t.io, f.path);
     defer s.deinit();
-    try t.expect(std.mem.startsWith(u8, try s.listing(a, 0), "No objections yet"));
+    try t.expect(std.mem.startsWith(u8, try s.listing(a, .{ .fixed = 0 }), "No objections yet"));
     const r1 = try s.raise("main", "booking the 6:05 flight to Lisbon", "it breaks your rule of no flights before 7", "the 9:40, 30 EUR more", 1796738520, &.{});
     try t.expectEqual(1, r1.said.id);
     try t.expectEqual(1, r1.said.times);
@@ -480,7 +481,7 @@ test "an_objection_is_said_twice_at_most_and_keeps_what_was_decided_and_judged" 
     try t.expect(try s.judge(2, .wrong));
     try t.expect(try s.judge(3, .right));
     try t.expectEqualStrings("Of your objections the owner has judged, 1 were right and 2 wrong: object less readily.\n", try s.tally(a));
-    const listing = try s.listing(a, 0);
+    const listing = try s.listing(a, .{ .fixed = 0 });
     try t.expect(std.mem.indexOf(u8, listing, "4 objections on record; you judged 3: 1 right, 2 wrong. Newest first:\no4  ") != null);
     try t.expect(std.mem.indexOf(u8, listing, "o1  2026-12-0") != null);
     try t.expect(std.mem.indexOf(u8, listing, "main: booking the 6:05 flight to Lisbon\n  Why: it breaks your rule of no flights before 7\n  Instead: the 9:40, 30 EUR more\n  Said twice; you went ahead; you judged it wrong\n") != null);
@@ -493,7 +494,7 @@ test "an_objection_is_said_twice_at_most_and_keeps_what_was_decided_and_judged" 
     try t.expectEqual(2, again.list.items[0].times);
     try t.expectEqual(Outcome.went_ahead, again.list.items[0].outcome);
     try t.expectEqual(Verdict.right, again.list.items[2].verdict);
-    try t.expectEqualStrings(listing, try again.listing(a, 0));
+    try t.expectEqualStrings(listing, try again.listing(a, .{ .fixed = 0 }));
 }
 
 test "an_objection_keeps_no_stored_value_and_the_record_keeps_the_last_two_hundred" {

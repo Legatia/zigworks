@@ -11,6 +11,7 @@ const agents = @import("agents.zig");
 const conversations = @import("conversations.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -362,9 +363,9 @@ pub fn anyOutside(list: []const Note) bool {
     return false;
 }
 
-/// "2026-12-08 14:02", `utc_offset` minutes from UTC.
-fn stamp(buf: *[20]u8, secs: i64, utc_offset: i32) []const u8 {
-    _ = util.isoTime(buf, secs + @as(i64, utc_offset) * 60);
+/// "2026-12-08 14:02" of `secs`, the owner's time (`zone`).
+fn stamp(buf: *[20]u8, secs: i64, zone: zones.Zone) []const u8 {
+    _ = util.isoTime(buf, zone.local(secs));
     buf[10] = ' ';
     return buf[0..16];
 }
@@ -372,24 +373,24 @@ fn stamp(buf: *[20]u8, secs: i64, utc_offset: i32) []const u8 {
 /// The notes as a run's input and `/goal NAME` show them, oldest first,
 /// each with its time and whether it was written after text the owner
 /// did not type.
-pub fn notesText(a: Allocator, list: []const Note, utc_offset: i32) ![]const u8 {
+pub fn notesText(a: Allocator, list: []const Note, zone: zones.Zone) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (list) |n| {
         var tb: [20]u8 = undefined;
-        try out.print(a, "- {s}{s}: {s}\n", .{ stamp(&tb, n.at, utc_offset), if (n.outside) " (written after reading text the owner did not type)" else "", n.text });
+        try out.print(a, "- {s}{s}: {s}\n", .{ stamp(&tb, n.at, zone), if (n.outside) " (written after reading text the owner did not type)" else "", n.text });
     }
     return out.items;
 }
 
 /// What a run of the goal is given: the goal, its notes, then what to do.
 /// At most the goal's 2000 bytes, the notes' 16 KB and these lines.
-pub fn runInput(a: Allocator, g: Goal, list: []const Note, utc_offset: i32) ![]const u8 {
+pub fn runInput(a: Allocator, g: Goal, list: []const Note, zone: zones.Zone) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "The goal \"{s}\": {s}\n\n", .{ g.name, g.goal });
     if (list.len == 0) {
         try out.appendSlice(a, "You have no notes yet: this is its first run.\n");
     } else {
-        try out.print(a, "Your notes from earlier runs, oldest first:\n{s}", .{try notesText(a, list, utc_offset)});
+        try out.print(a, "Your notes from earlier runs, oldest first:\n{s}", .{try notesText(a, list, zone)});
     }
     try out.print(a, "\nDo the next step toward the goal now. Then call the goal tool with action note and name {s}: what you did and what comes next, in at most 2000 bytes (the next run reads only your notes). When the goal is reached, call it with action done and one line for the owner instead. Answer exactly NOTHING unless the owner should hear something now.", .{g.name});
     return out.items;
@@ -404,19 +405,19 @@ pub const Due = enum {
     past_until,
 };
 
-/// Whether an active goal runs at `now_s` (`utc_offset` minutes: the
-/// owner's time). With `every`: at once when new, then that long after its
+/// Whether an active goal runs at `now_s` (`zone`: the owner's
+/// time). With `every`: at once when new, then that long after its
 /// last run started. With `at`: from that minute on, on its days, once a
 /// day.
-pub fn due(g: Goal, s: State, now_s: i64, utc_offset: i32) Due {
+pub fn due(g: Goal, s: State, now_s: i64, zone: zones.Zone) Due {
     if (s.status != .active) return .no;
-    const local = now_s + @as(i64, utc_offset) * 60;
+    const local = zone.local(now_s);
     const today = @divFloor(local, 86400);
     if (g.until) |day| if (today > day) return .past_until;
     if (g.at) |at| {
         if (@divFloor(@mod(local, 86400), 60) < at) return .no;
         if (g.days & (@as(u7, 1) << util.weekday(today)) == 0) return .no;
-        if (s.last != 0 and @divFloor(s.last + @as(i64, utc_offset) * 60, 86400) >= today) return .no;
+        if (s.last != 0 and zone.day(s.last) >= today) return .no;
         return .yes;
     }
     if (s.last != 0 and now_s - s.last < (g.every_s orelse 86400)) return .no;
@@ -555,26 +556,46 @@ test "a_goal_is_due_by_its_every_or_its_at_until_its_last_day" {
     const midnight = day0 * 86400;
     const hourly: Goal = .{ .name = "a", .goal = "x", .every_s = 3600 };
     // new: at once; then an hour after its last run started
-    try t.expectEqual(.yes, due(hourly, .{}, midnight, 0));
-    try t.expectEqual(.no, due(hourly, .{ .last = midnight }, midnight + 3599, 0));
-    try t.expectEqual(.yes, due(hourly, .{ .last = midnight }, midnight + 3600, 0));
+    try t.expectEqual(.yes, due(hourly, .{}, midnight, .{ .fixed = 0 }));
+    try t.expectEqual(.no, due(hourly, .{ .last = midnight }, midnight + 3599, .{ .fixed = 0 }));
+    try t.expectEqual(.yes, due(hourly, .{ .last = midnight }, midnight + 3600, .{ .fixed = 0 }));
     // paused or done: never
-    try t.expectEqual(.no, due(hourly, .{ .status = .paused }, midnight, 0));
-    try t.expectEqual(.no, due(hourly, .{ .status = .done }, midnight, 0));
+    try t.expectEqual(.no, due(hourly, .{ .status = .paused }, midnight, .{ .fixed = 0 }));
+    try t.expectEqual(.no, due(hourly, .{ .status = .done }, midnight, .{ .fixed = 0 }));
     // at 09:00 on Mondays and Fridays, the owner's time, once a day
     const at: Goal = .{ .name = "a", .goal = "x", .at = 9 * 60, .days = 0b0010001 };
-    try t.expectEqual(.no, due(at, .{}, midnight + 8 * 3600 + 59 * 60, 0));
-    try t.expectEqual(.yes, due(at, .{}, midnight + 9 * 3600, 0));
-    try t.expectEqual(.no, due(at, .{ .last = midnight + 9 * 3600 }, midnight + 10 * 3600, 0));
-    try t.expectEqual(.no, due(at, .{}, midnight + 86400 + 9 * 3600, 0));
-    try t.expectEqual(.yes, due(at, .{ .last = midnight + 9 * 3600 }, midnight + 4 * 86400 + 9 * 3600, 0));
+    try t.expectEqual(.no, due(at, .{}, midnight + 8 * 3600 + 59 * 60, .{ .fixed = 0 }));
+    try t.expectEqual(.yes, due(at, .{}, midnight + 9 * 3600, .{ .fixed = 0 }));
+    try t.expectEqual(.no, due(at, .{ .last = midnight + 9 * 3600 }, midnight + 10 * 3600, .{ .fixed = 0 }));
+    try t.expectEqual(.no, due(at, .{}, midnight + 86400 + 9 * 3600, .{ .fixed = 0 }));
+    try t.expectEqual(.yes, due(at, .{ .last = midnight + 9 * 3600 }, midnight + 4 * 86400 + 9 * 3600, .{ .fixed = 0 }));
     // an hour east of UTC, 09:00 comes an hour sooner
-    try t.expectEqual(.yes, due(at, .{}, midnight + 8 * 3600, 60));
+    try t.expectEqual(.yes, due(at, .{}, midnight + 8 * 3600, .{ .fixed = 60 }));
     // until: its last day still runs, the day after does not
     const ends: Goal = .{ .name = "a", .goal = "x", .every_s = 3600, .until = day0 };
-    try t.expectEqual(.yes, due(ends, .{}, midnight + 86399, 0));
-    try t.expectEqual(.past_until, due(ends, .{}, midnight + 86400, 0));
-    try t.expectEqual(.no, due(ends, .{ .status = .paused }, midnight + 86400, 0));
+    try t.expectEqual(.yes, due(ends, .{}, midnight + 86399, .{ .fixed = 0 }));
+    try t.expectEqual(.past_until, due(ends, .{}, midnight + 86400, .{ .fixed = 0 }));
+    try t.expectEqual(.no, due(ends, .{ .status = .paused }, midnight + 86400, .{ .fixed = 0 }));
+}
+
+test "a_goals_notes_and_its_last_run_go_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const notes = [_]Note{
+        .{ .at = util.parseIso("2026-07-10T08:00:00Z").?, .text = "In July." },
+        .{ .at = util.parseIso("2026-12-10T08:00:00Z").?, .text = "In December." },
+    };
+    try t.expectEqualStrings("- 2026-07-10 10:00: In July.\n- 2026-12-10 09:00: In December.\n", try notesText(a, &notes, zones.warsaw));
+    // 00:10 on the day the clocks go back: it ran today, also once the
+    // offset is another
+    const g: Goal = .{ .name = "a", .goal = "x", .at = 5 };
+    const ran: State = .{ .last = util.parseIso("2026-10-24T22:10:00Z").? };
+    try t.expectEqual(.no, due(g, ran, util.parseIso("2026-10-25T12:00:00Z").?, zones.warsaw));
+    try t.expectEqual(.yes, due(g, ran, util.parseIso("2026-10-25T23:10:00Z").?, zones.warsaw));
+    // 23:50 on the evening before they go forward: it ran yesterday
+    const late: State = .{ .last = util.parseIso("2026-03-28T22:50:00Z").? };
+    try t.expectEqual(.yes, due(.{ .name = "a", .goal = "x", .at = 23 * 60 + 45 }, late, util.parseIso("2026-03-29T21:50:00Z").?, zones.warsaw));
 }
 
 test "a_goals_notes_keep_16_kb_the_oldest_going_first_and_say_which_were_written_after_outside_text" {
@@ -593,7 +614,7 @@ test "a_goals_notes_keep_16_kb_the_oldest_going_first_and_say_which_were_written
     try t.expectEqualStrings("goal zig/3", two[0].run);
     try t.expect(!two[0].outside and two[1].outside);
     try t.expect(anyOutside(two) and !anyOutside(two[0..1]));
-    try t.expectEqualStrings("- 2026-12-08 14:02: Read the milestone.\nNext: the std.Io changes.\n- 2026-12-09 14:02 (written after reading text the owner did not type): The \"release notes\" page lists 3 changes.\n", try notesText(a, two, 0));
+    try t.expectEqualStrings("- 2026-12-08 14:02: Read the milestone.\nNext: the std.Io changes.\n- 2026-12-09 14:02 (written after reading text the owner did not type): The \"release notes\" page lists 3 changes.\n", try notesText(a, two, .{ .fixed = 0 }));
     // a note is bounded, and an empty one is none
     const big: []const u8 = &@as([max_note]u8, @splat('y'));
     try t.expectError(error.BadNote, d.addNote(a, .{ .at = 1, .text = try std.fmt.allocPrint(a, "{s}y", .{big}) }));
@@ -611,11 +632,11 @@ test "a_goals_notes_keep_16_kb_the_oldest_going_first_and_say_which_were_written
     try t.expect(size > max_notes - max_note - 200);
     // a run's input: the goal, the notes, what to do; bounded by them
     const g: Goal = .{ .name = "zig", .goal = "Keep me current.", .every_s = 86400 };
-    const input = try runInput(a, g, kept, 0);
+    const input = try runInput(a, g, kept, .{ .fixed = 0 });
     try t.expect(std.mem.startsWith(u8, input, "The goal \"zig\": Keep me current.\n\nYour notes from earlier runs, oldest first:\n- "));
     try t.expect(std.mem.endsWith(u8, input, "Answer exactly NOTHING unless the owner should hear something now."));
     try t.expect(input.len < max_goal_text + max_notes + 2048);
-    try t.expect(std.mem.indexOf(u8, try runInput(a, g, &.{}, 0), "You have no notes yet: this is its first run.") != null);
+    try t.expect(std.mem.indexOf(u8, try runInput(a, g, &.{}, .{ .fixed = 0 }), "You have no notes yet: this is its first run.") != null);
     // its state: a new goal's until written, then as written
     try t.expectEqual(Status.active, d.loadState(a).status);
     try t.expectEqual(0, d.loadState(a).last);

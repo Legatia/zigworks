@@ -10,6 +10,7 @@
 //! are the newest.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const jv = @import("jv.zig");
 const session = @import("session.zig");
 const model = @import("model.zig");
@@ -545,16 +546,26 @@ fn searchIn(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope, q: Que
 // ---- what a search shows ----
 
 /// The owner's time of `secs`: "2026-11-20 14:02", with ":SS" when `seconds`.
-fn localStamp(buf: *[20]u8, secs: i64, utc_offset: i32, seconds: bool) []const u8 {
-    const iso = util.isoTime(buf, secs + @as(i64, utc_offset) * 60);
+fn localStamp(buf: *[20]u8, secs: i64, zone: zones.Zone, seconds: bool) []const u8 {
+    const iso = util.isoTime(buf, zone.local(secs));
     buf[10] = ' ';
     return iso[0..if (seconds) 19 else 16];
 }
 
+/// `secs` as the next search's `before`: the owner's time with seconds, or
+/// UTC ("2026-10-25T01:30:11Z") in the hour the clocks showed once before.
+fn beforeStamp(buf: *[20]u8, secs: i64, zone: zones.Zone) []const u8 {
+    if (zone.moment(zone.local(secs)) != secs) return util.isoTime(buf, secs);
+    return localStamp(buf, secs, zone, true);
+}
+
 /// "2026-11-20", "2026-11-20 14:02" or "2026-11-20 14:02:11" (or with a
-/// T), in the owner's time: Unix seconds; null when it is none of those.
-pub fn parseBefore(s_in: []const u8, utc_offset: i32) ?i64 {
-    const s = std.mem.trim(u8, s_in, " \t");
+/// T), in the owner's time, or with a Z after the seconds in UTC: Unix
+/// seconds; null when it is none of those.
+pub fn parseBefore(s_in: []const u8, zone: zones.Zone) ?i64 {
+    var s = std.mem.trim(u8, s_in, " \t");
+    const utc = s.len == 20 and s[19] == 'Z';
+    if (utc) s = s[0..19];
     if (s.len < 10 or s[4] != '-' or s[7] != '-') return null;
     const y = std.fmt.parseInt(i64, s[0..4], 10) catch return null;
     const m = std.fmt.parseInt(u8, s[5..7], 10) catch return null;
@@ -571,7 +582,7 @@ pub fn parseBefore(s_in: []const u8, utc_offset: i32) ?i64 {
         if (h > 23 or mi > 59 or se > 59) return null;
         secs += h * 3600 + mi * 60 + se;
     }
-    return secs - @as(i64, utc_offset) * 60;
+    return if (utc) secs else zone.moment(secs);
 }
 
 /// `text` on one line of at most about 300 bytes: its start, or the part
@@ -603,7 +614,7 @@ fn readLine(a: std.mem.Allocator, io: Io, f: Io.File, ref: LineRef) ![]const u8 
 
 /// One hit as shown: when and where, what the run started with, its
 /// posts (or its answer), the tool calls with a term in them.
-fn hitText(a: std.mem.Allocator, io: Io, f: Io.File, h: Hit, terms: []const Term, utc_offset: i32) !struct { text: []const u8, start_s: i64, tools: bool } {
+fn hitText(a: std.mem.Allocator, io: Io, f: Io.File, h: Hit, terms: []const Term, zone: zones.Zone) !struct { text: []const u8, start_s: i64, tools: bool } {
     const v = jv.parse(a, try readLine(a, io, f, h.first)) orelse return error.BadLogLine;
     const start_s = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse 0;
     const conv = jv.str(jv.get(v, "conversation")) orelse "-";
@@ -614,7 +625,7 @@ fn hitText(a: std.mem.Allocator, io: Io, f: Io.File, h: Hit, terms: []const Term
     var marked = jv.get(v, "outside") != null;
     var out: std.ArrayList(u8) = .empty;
     var tb: [20]u8 = undefined;
-    try out.print(a, "\n{s}, {s}, run {d} ({s})\n", .{ localStamp(&tb, start_s, utc_offset, false), conv, h.rid, label });
+    try out.print(a, "\n{s}, {s}, run {d} ({s})\n", .{ localStamp(&tb, start_s, zone, false), conv, h.rid, label });
     if (jv.str(jv.get(v, "text"))) |text| try out.print(a, "{s}: {s}\n", .{ outside_mod.startLabel(own, start), try snippet(a, text, terms) });
     var posts: usize = 0;
     var calls: usize = 0;
@@ -647,17 +658,17 @@ fn hitText(a: std.mem.Allocator, io: Io, f: Io.File, h: Hit, terms: []const Term
 /// What a search found, as the agent or the owner reads it: each run with
 /// its date (the owner's time), conversation and run, in the order found,
 /// within `max_bytes` (0: no limit), then how to get the next ones.
-pub fn render(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, terms: []const Term, utc_offset: i32, max_bytes: usize, scope: Scope) ![]const u8 {
+pub fn render(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, terms: []const Term, zone: zones.Zone, max_bytes: usize, scope: Scope) ![]const u8 {
     var seen = false;
-    return renderSeen(a, io, path, found, terms, utc_offset, max_bytes, scope, &seen);
+    return renderSeen(a, io, path, found, terms, zone, max_bytes, scope, &seen);
 }
 
 /// `render`; `saw_tools` is set when a turn shown had tool calls.
-fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, terms: []const Term, utc_offset: i32, max_bytes: usize, scope: Scope, saw_tools: *bool) ![]const u8 {
+fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, terms: []const Term, zone: zones.Zone, max_bytes: usize, scope: Scope, saw_tools: *bool) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (found.hits.len == 0 and found.skip > 0) {
         try out.print(a, "No more turns match after the first {d}.", .{found.skip});
-        try olderNote(&out, a, found, utc_offset);
+        try olderNote(&out, a, found, zone);
     } else if (found.hits.len == 0) {
         var said: std.ArrayList(u8) = .empty;
         for (terms, 0..) |tm, i| try said.print(a, "{s}{s}", .{ if (i > 0) " " else "", tm.text });
@@ -671,7 +682,7 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
         var shown: usize = 0;
         var oldest: i64 = 0;
         for (found.hits) |h| {
-            const part = try hitText(a, io, f, h, terms, utc_offset);
+            const part = try hitText(a, io, f, h, terms, zone);
             // room for the line that says where the rest is
             if (max_bytes > 0 and out.items.len + part.text.len + 160 > max_bytes and shown > 0) break;
             try out.appendSlice(a, if (max_bytes > 0) util.cut(part.text, max_bytes -| 160) else part.text);
@@ -690,8 +701,8 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
             if (found.ranked)
                 try out.print(a, "\nMore turns match. For the next ones: skip = {d}.", .{found.skip + shown})
             else
-                try out.print(a, "\nMore turns match. For older ones: before = {s}.", .{localStamp(&tb, oldest, utc_offset, true)});
-        } else try olderNote(&out, a, found, utc_offset);
+                try out.print(a, "\nMore turns match. For older ones: before = {s}.", .{beforeStamp(&tb, oldest, zone)});
+        } else try olderNote(&out, a, found, zone);
     }
     if (!scope.all) try out.print(a, "\nOnly {s} is searched from here.", .{scope.conversation});
     return out.items;
@@ -699,11 +710,11 @@ fn renderSeen(a: std.mem.Allocator, io: Io, path: []const u8, found: Found, term
 
 /// After the last ranked turn of an index of the log's newest part: the
 /// older turns are not ranked, and how to reach them.
-fn olderNote(out: *std.ArrayList(u8), a: std.mem.Allocator, found: Found, utc_offset: i32) !void {
+fn olderNote(out: *std.ArrayList(u8), a: std.mem.Allocator, found: Found, zone: zones.Zone) !void {
     if (!found.ranked) return;
     const from = found.index_from_s orelse return;
     var tb: [20]u8 = undefined;
-    const stamp = localStamp(&tb, from, utc_offset, true);
+    const stamp = beforeStamp(&tb, from, zone);
     try out.print(a, "\nTurns before {s} are not in the word index: for them, before = {s}.", .{ stamp, stamp });
 }
 
@@ -755,7 +766,7 @@ pub fn runViewSeen(a: std.mem.Allocator, io: Io, path: []const u8, scope: Scope,
 /// `harness log search WORDS…`: every conversation, no size limit; an
 /// argument with a space in it is a phrase (the shell kept it whole).
 /// Null: no words.
-pub fn searchText(a: std.mem.Allocator, io: Io, path: []const u8, args: []const []const u8, utc_offset: i32) !?[]const u8 {
+pub fn searchText(a: std.mem.Allocator, io: Io, path: []const u8, args: []const []const u8, zone: zones.Zone) !?[]const u8 {
     var words_in: std.ArrayList(u8) = .empty;
     for (args) |w| {
         const x = std.mem.trim(u8, w, " \t");
@@ -773,7 +784,7 @@ pub fn searchText(a: std.mem.Allocator, io: Io, path: []const u8, args: []const 
         error.FileNotFound => Found{ .hits = &.{} },
         else => return e,
     };
-    return try render(a, io, path, found, terms, utc_offset, 0, all);
+    return try render(a, io, path, found, terms, zone, 0, all);
 }
 
 // ---- the tool ----
@@ -789,7 +800,7 @@ pub const tool_def: model.ToolDef = .{
 /// What a run may search and how it is shown to it.
 pub const View = struct {
     scope: Scope,
-    utc_offset: i32 = 0,
+    zone: zones.Zone = .{},
     /// Masked in the answer: the values masked now (the log was masked with
     /// those of its time).
     secrets: []const scrub.Secret = &.{},
@@ -841,7 +852,7 @@ fn callRaw(a: std.mem.Allocator, io: Io, src: *const Source, view: View, input_j
     var q: Query = .{ .terms = terms, .conversation = jv.str(jv.get(v, "conversation")), .not_run = view.not_run };
     if (q.conversation) |c| if (!view.scope.all and !std.mem.eql(u8, c, view.scope.conversation))
         return .{ .text = try std.fmt.allocPrint(a, "Only {s} is searched from here.", .{view.scope.conversation}), .is_error = true };
-    if (jv.str(jv.get(v, "before"))) |b| q.before_s = parseBefore(b, view.utc_offset) orelse
+    if (jv.str(jv.get(v, "before"))) |b| q.before_s = parseBefore(b, view.zone) orelse
         return .{ .text = "before is a date in the owner's time: YYYY-MM-DD, or YYYY-MM-DD HH:MM", .is_error = true };
     if (jv.get(v, "skip")) |x| {
         const n = jv.int(x) orelse return .{ .text = "skip is a number of turns", .is_error = true };
@@ -852,7 +863,7 @@ fn callRaw(a: std.mem.Allocator, io: Io, src: *const Source, view: View, input_j
         else => return e,
     };
     var seen = false;
-    const text = try renderSeen(a, io, src.log_path, found, terms, view.utc_offset, max_view, view.scope, &seen);
+    const text = try renderSeen(a, io, src.log_path, found, terms, view.zone, max_view, view.scope, &seen);
     return .{ .text = text, .outside = seen };
 }
 
@@ -972,7 +983,7 @@ test "history_finds_old_turns_by_words_and_phrase" {
     // shown with its date (the owner's time), conversation and run: what
     // was said, and the result the word is in
     const terms = try parseTerms(a, "balcony");
-    const shown = try render(a, t.io, path, try search(a, t.io, path, all, .{ .terms = terms }), terms, 60, max_view, all);
+    const shown = try render(a, t.io, path, try search(a, t.io, path, all, .{ .terms = terms }), terms, .{ .fixed = 60 }, max_view, all);
     for ([_][]const u8{
         "2026-11-02 10:00, main, run 1 (chat)\n",
         "Owner: Find flats in Zurich\n",
@@ -980,7 +991,7 @@ test "history_finds_old_turns_by_words_and_phrase" {
         "Agent: Three flats match; the Seefeld one has a BALCONY.\n",
     }) |want| try expectIn(shown, want);
     // nothing found says so
-    const none = try render(a, t.io, path, try search(a, t.io, path, all, try words(a, "kayak")), try parseTerms(a, "kayak"), 0, max_view, all);
+    const none = try render(a, t.io, path, try search(a, t.io, path, all, try words(a, "kayak")), try parseTerms(a, "kayak"), .{ .fixed = 0 }, max_view, all);
     try expectIn(none, "No turn has all of: kayak");
 }
 
@@ -1006,23 +1017,23 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     try t.expectEqual(rids[5], found.hits[19].rid);
     // where the rest are
     const terms = try parseTerms(a, "kayak");
-    const shown = try render(a, t.io, path, found, terms, 0, max_view, all);
+    const shown = try render(a, t.io, path, found, terms, .{ .fixed = 0 }, max_view, all);
     try expectIn(shown, "20 turns, most relevant first");
     try expectIn(shown, "More turns match. For the next ones: skip = 20.");
     // before: only the older ones
     var q = try words(a, "kayak");
-    q.before_s = parseBefore("2026-11-01 10:05:00", 0).?;
+    q.before_s = parseBefore("2026-11-01 10:05:00", .{ .fixed = 0 }).?;
     try expectHits(a, path, all, q, &.{ rids[4], rids[3], rids[2], rids[1], rids[0] });
     try t.expect(!(try search(a, t.io, path, all, q)).more);
     // the run that asks is no answer to itself
     q.not_run = rids[3];
     try expectHits(a, path, all, q, &.{ rids[4], rids[2], rids[1], rids[0] });
     // a date alone is its start, in the owner's time
-    try t.expectEqual(util.daysFromCivil(2026, 11, 2) * 86400 - 3600, parseBefore("2026-11-02", 60).?);
-    try t.expectEqual(null, parseBefore("2026-13-02", 0));
-    try t.expectEqual(null, parseBefore("yesterday", 0));
+    try t.expectEqual(util.daysFromCivil(2026, 11, 2) * 86400 - 3600, parseBefore("2026-11-02", .{ .fixed = 60 }).?);
+    try t.expectEqual(null, parseBefore("2026-13-02", .{ .fixed = 0 }));
+    try t.expectEqual(null, parseBefore("yesterday", .{ .fixed = 0 }));
     // an answer cut to a size says the same
-    const short = try render(a, t.io, path, found, terms, 0, 1000, all);
+    const short = try render(a, t.io, path, found, terms, .{ .fixed = 0 }, 1000, all);
     try t.expect(short.len <= 1000);
     try expectIn(short, "More turns match. For the next ones: skip = ");
     // part of a word, no word of the index: the newest first, and older
@@ -1032,12 +1043,36 @@ test "history_shows_20_turns_and_where_the_older_ones_are" {
     try t.expect(!scanned.ranked);
     try t.expectEqual(rids[24], scanned.hits[0].rid);
     try t.expectEqual(rids[5], scanned.hits[19].rid);
-    const scanned_text = try render(a, t.io, path, scanned, part, 0, max_view, all);
+    const scanned_text = try render(a, t.io, path, scanned, part, .{ .fixed = 0 }, max_view, all);
     try expectIn(scanned_text, "20 turns, newest first");
     try expectIn(scanned_text, "More turns match. For older ones: before = 2026-11-01 10:05:00.");
-    try expectHits(a, path, all, .{ .terms = part, .before_s = parseBefore("2026-11-01 10:05:00", 0).? }, &.{ rids[4], rids[3], rids[2], rids[1], rids[0] });
+    try expectHits(a, path, all, .{ .terms = part, .before_s = parseBefore("2026-11-01 10:05:00", .{ .fixed = 0 }).? }, &.{ rids[4], rids[3], rids[2], rids[1], rids[0] });
     // skip, given there all the same, passes over the newest shown
     try expectHits(a, path, all, .{ .terms = part, .max = 2, .skip = 2 }, &.{ rids[22], rids[21] });
+}
+
+test "before_and_a_turns_time_go_by_that_moments_offset" {
+    const zone = zones.warsaw;
+    const iso = util.parseIso;
+    try t.expectEqual(iso("2026-07-10T08:00:00Z").?, parseBefore("2026-07-10 10:00", zone).?);
+    try t.expectEqual(iso("2026-12-10T09:00:00Z").?, parseBefore("2026-12-10 10:00", zone).?);
+    // a date alone is its start: before the clocks change on it
+    try t.expectEqual(iso("2026-10-24T22:00:00Z").?, parseBefore("2026-10-25", zone).?);
+    // what an answer says to give as `before` is the moment itself, in both
+    // of the hours the clocks show twice too
+    var tb: [20]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "2026-07-10T08:00:07Z", "2026-07-10 10:00:07" },
+        .{ "2026-10-25T00:30:11Z", "2026-10-25 02:30:11" },
+        .{ "2026-10-25T01:30:11Z", "2026-10-25T01:30:11Z" },
+        .{ "2026-10-25T02:00:00Z", "2026-10-25 03:00:00" },
+        .{ "2026-03-29T01:00:00Z", "2026-03-29 03:00:00" },
+    }) |x| {
+        const stamp = beforeStamp(&tb, iso(x[0]).?, zone);
+        try t.expectEqualStrings(x[1], stamp);
+        try t.expectEqual(iso(x[0]).?, parseBefore(stamp, zone).?);
+    }
+    try t.expectEqual(null, parseBefore("2026-10-25 01:30Z", zone));
 }
 
 test "history_pages_ranked_turns_by_how_many_were_shown" {
@@ -1066,7 +1101,7 @@ test "history_pages_ranked_turns_by_how_many_were_shown" {
         for (found.hits) |h| try got.append(a, h.rid);
         try t.expectEqualSlices(u64, page, got.items);
         try seen.appendSlice(a, got.items);
-        const text = try render(a, t.io, path, found, terms, 0, max_view, all);
+        const text = try render(a, t.io, path, found, terms, .{ .fixed = 0 }, max_view, all);
         try t.expect(std.mem.indexOf(u8, text, "before =") == null);
         if (i < 2) {
             try t.expect(found.more);
@@ -1083,11 +1118,11 @@ test "history_pages_ranked_turns_by_how_many_were_shown" {
     // past the last: none, and no newest-first read in their place
     const past = try search(a, t.io, path, all, q);
     try t.expectEqual(0, past.hits.len);
-    try expectIn(try render(a, t.io, path, past, terms, 0, max_view, all), "No more turns match");
+    try expectIn(try render(a, t.io, path, past, terms, .{ .fixed = 0 }, max_view, all), "No more turns match");
     // an answer cut short counts what it showed
     q.skip = 0;
     const first = try search(a, t.io, path, all, q);
-    const one = try render(a, t.io, path, first, terms, 0, 400, all);
+    const one = try render(a, t.io, path, first, terms, .{ .fixed = 0 }, 400, all);
     try expectIn(one, "1 of the turns found");
     try expectIn(one, "For the next ones: skip = 1.");
     // the tool takes it
@@ -1133,10 +1168,10 @@ test "search_keeps_to_its_scope" {
     try expectHits(a, path, all, try words(a, "bytes"), &.{});
     // a scheduled run's instruction is shown as one
     const terms = try parseTerms(a, "family");
-    const shown = try render(a, t.io, path, try search(a, t.io, path, all, .{ .terms = terms }), terms, 0, max_view, all);
+    const shown = try render(a, t.io, path, try search(a, t.io, path, all, .{ .terms = terms }), terms, .{ .fixed = 0 }, max_view, all);
     try expectIn(shown, "2026-11-02 11:00, family, run 4 (task digest)\nInstruction: Post the flats for the family\n");
     // where only one conversation is searched, the answer says so
-    const one = try render(a, t.io, path, try search(a, t.io, path, .{ .all = false, .conversation = "family" }, .{ .terms = try parseTerms(a, "zurich") }), try parseTerms(a, "zurich"), 0, max_view, .{ .all = false, .conversation = "family" });
+    const one = try render(a, t.io, path, try search(a, t.io, path, .{ .all = false, .conversation = "family" }, .{ .terms = try parseTerms(a, "zurich") }), try parseTerms(a, "zurich"), .{ .fixed = 0 }, max_view, .{ .all = false, .conversation = "family" });
     try expectIn(one, "Only family is searched from here.");
 }
 
@@ -1190,14 +1225,14 @@ test "log_search_takes_words_and_phrases_from_the_command_line" {
     _ = try l.start("2026-11-05T08:00:00Z", "main", "chat", "owner", "Compare Oslo prices for a flight");
     const path = try l.save(&tmp);
     // an argument the shell kept whole, spaces and all, is a phrase
-    const one = (try searchText(a, t.io, path, &.{"flight to oslo"}, 60)).?;
+    const one = (try searchText(a, t.io, path, &.{"flight to oslo"}, .{ .fixed = 60 })).?;
     try expectIn(one, "1 turn, most relevant first (the owner's time):\n\n2026-11-04 09:00, house-search, run 1 (chat)\n");
-    const two = (try searchText(a, t.io, path, &.{ "oslo", "flight" }, 0)).?;
+    const two = (try searchText(a, t.io, path, &.{ "oslo", "flight" }, .{ .fixed = 0 })).?;
     try expectIn(two, "2 turns, most relevant first");
     // part of a word, where no word is: the turns with all, newest first
-    const part = (try searchText(a, t.io, path, &.{ "osl", "fli" }, 0)).?;
+    const part = (try searchText(a, t.io, path, &.{ "osl", "fli" }, .{ .fixed = 0 })).?;
     try expectIn(part, "2 turns, newest first");
-    try t.expectEqual(null, try searchText(a, t.io, path, &.{"  "}, 0));
+    try t.expectEqual(null, try searchText(a, t.io, path, &.{"  "}, .{ .fixed = 0 }));
 }
 
 test "a_search_over_a_50_mb_log_stays_fast" {

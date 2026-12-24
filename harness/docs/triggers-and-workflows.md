@@ -99,7 +99,9 @@ only after a 3% move. A section's keys give its kind:
   run is skipped and logged ("181 minutes late"), and it waits for its
   next day (one with `on` is over; its section stays until you remove
   it). That time goes on past midnight: `at = 23:30` with `late = 3h`
-  still runs yesterday's at 00:15, and today's at 23:30 as ever.
+  still runs yesterday's at 00:15, and today's at 23:30 as ever. The day
+  the clocks change has one run too: a time that night leaves out comes an
+  hour later (02:30 at 03:30), and of one it has twice the first counts.
 - **Briefs.** At `at` (default 07:00) harness fetches the `topic` lines'
   feeds (RSS and Atom) and searches, drops links they gave before (60
   days), and only if something is new asks the model once to write the

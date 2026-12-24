@@ -12,6 +12,7 @@ const agents = @import("agents.zig");
 const rules = @import("rules.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const alerts = @import("alerts.zig");
 const Allocator = std.mem.Allocator;
 
@@ -1042,14 +1043,13 @@ pub fn fill(a: Allocator, template: []const u8, fields: []const Field) ![]const 
 
 /// When a trigger polls (or a schedule runs) next after `after`: every
 /// `every_s` with up to a tenth of it more (`jitter`, cut to that), on its
-/// days; or at `at` (the owner's time, `utc_offset` minutes east) on the
+/// days; or at `at` (the owner's time in `zone`) on the
 /// next of its days.
-pub fn nextPoll(tr: Trigger, after: i64, utc_offset: i32, jitter: u32) i64 {
-    const off: i64 = @as(i64, utc_offset) * 60;
+pub fn nextPoll(tr: Trigger, after: i64, zone: zones.Zone, jitter: u32) i64 {
     if (tr.at) |at| {
-        var day = @divFloor(after + off, 86400);
+        var day = zone.day(after);
         while (true) : (day += 1) {
-            const due = day * 86400 + @as(i64, at) * 60 - off;
+            const due = zone.on(day, at);
             if (due <= after) continue;
             if (tr.days & (@as(u7, 1) << util.weekday(day)) == 0) continue;
             return due;
@@ -1059,10 +1059,10 @@ pub fn nextPoll(tr: Trigger, after: i64, utc_offset: i32, jitter: u32) i64 {
     var next = after + every + @min(@as(i64, jitter), @divFloor(every, 10));
     if (tr.days != 0x7f and tr.days != 0) {
         // on a day it does not run: the start of the next one it does
-        var day = @divFloor(next + off, 86400);
+        var day = zone.day(next);
         if (tr.days & (@as(u7, 1) << util.weekday(day)) == 0) {
             while (tr.days & (@as(u7, 1) << util.weekday(day)) == 0) day += 1;
-            next = day * 86400 - off;
+            next = zone.on(day, 0);
         }
     }
     return next;
@@ -1514,18 +1514,36 @@ test "say_fills_fields_and_change_is_signed" {
 test "next_poll_waits_every_or_until_at" {
     const base = 1796083200; // 2026-12-01 00:00 UTC, a Tuesday
     var tr: Trigger = .{ .name = "x", .file = .triggers, .kind = .page, .every_s = 300 };
-    try t.expectEqual(base + 300, nextPoll(tr, base, 0, 0));
-    try t.expectEqual(base + 330, nextPoll(tr, base, 0, 30));
+    try t.expectEqual(base + 300, nextPoll(tr, base, .{ .fixed = 0 }, 0));
+    try t.expectEqual(base + 330, nextPoll(tr, base, .{ .fixed = 0 }, 30));
     // a jitter past a tenth of every is cut to it
-    try t.expectEqual(base + 330, nextPoll(tr, base, 0, 99));
+    try t.expectEqual(base + 330, nextPoll(tr, base, .{ .fixed = 0 }, 99));
     tr.every_s = null;
     tr.at = 7 * 60;
     tr.days = 0b0000001; // mon
     // 07:00 at +01:00 is 06:00 UTC; the next Monday is 2026-12-07
-    try t.expectEqual(base + 6 * 86400 + 6 * 3600, nextPoll(tr, base, 60, 0));
+    try t.expectEqual(base + 6 * 86400 + 6 * 3600, nextPoll(tr, base, .{ .fixed = 60 }, 0));
     tr.days = 0x7f;
-    try t.expectEqual(base + 6 * 3600, nextPoll(tr, base, 60, 0));
-    try t.expectEqual(base + 86400 + 6 * 3600, nextPoll(tr, base + 6 * 3600, 60, 0));
+    try t.expectEqual(base + 6 * 3600, nextPoll(tr, base, .{ .fixed = 60 }, 0));
+    try t.expectEqual(base + 86400 + 6 * 3600, nextPoll(tr, base + 6 * 3600, .{ .fixed = 60 }, 0));
+}
+
+test "the_next_poll_at_a_time_goes_by_that_moments_offset" {
+    const iso = util.parseIso;
+    var tr: Trigger = .{ .name = "x", .file = .triggers, .kind = .page, .at = 7 * 60 };
+    // across the night the clocks go forward, and the one they go back
+    try t.expectEqual(iso("2026-03-29T05:00:00Z").?, nextPoll(tr, iso("2026-03-28T08:00:00Z").?, zones.warsaw, 0));
+    try t.expectEqual(iso("2026-10-25T06:00:00Z").?, nextPoll(tr, iso("2026-10-24T08:00:00Z").?, zones.warsaw, 0));
+    // a time the night leaves out comes after it; one it has twice, once
+    tr.at = 150;
+    try t.expectEqual(iso("2026-03-29T01:30:00Z").?, nextPoll(tr, iso("2026-03-28T08:00:00Z").?, zones.warsaw, 0));
+    try t.expectEqual(iso("2026-10-25T00:30:00Z").?, nextPoll(tr, iso("2026-10-24T08:00:00Z").?, zones.warsaw, 0));
+    try t.expectEqual(iso("2026-10-26T01:30:00Z").?, nextPoll(tr, iso("2026-10-25T00:30:00Z").?, zones.warsaw, 0));
+    // `every`, on a day it does not run: that day's start
+    tr.at = null;
+    tr.every_s = 3600;
+    tr.days = 0b0000001; // mon
+    try t.expectEqual(iso("2026-10-25T23:00:00Z").?, nextPoll(tr, iso("2026-10-24T22:30:00Z").?, zones.warsaw, 0));
 }
 
 test "a_reading_says_what_runs_without_the_model" {

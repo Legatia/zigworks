@@ -11,6 +11,7 @@
 //! offered and answered. Pure but for reading the log and `State`'s file.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const butler = @import("butler.zig");
 const history = @import("history.zig");
 const Io = std.Io;
@@ -64,7 +65,7 @@ pub const Call = struct {
 /// owner (members', the house's speech, schedules', triggers' and
 /// workflows' runs never), whose argument is readable (a private run's
 /// is kept as its size alone) and that didn't fail. In `a`.
-pub fn scan(a: Allocator, io: Io, path: []const u8, from_s: i64, to_s: i64, offset: i32) ![]Call {
+pub fn scan(a: Allocator, io: Io, path: []const u8, from_s: i64, to_s: i64, zone: zones.Zone) ![]Call {
     var f = Io.Dir.cwd().openFile(io, path, .{}) catch |e| switch (e) {
         error.FileNotFound => return &.{},
         else => return e,
@@ -98,7 +99,7 @@ pub fn scan(a: Allocator, io: Io, path: []const u8, from_s: i64, to_s: i64, offs
             const rid = intField(line, "rid") orelse continue;
             if (!owners.contains(rid)) continue;
             _ = scratch.reset(.retain_capacity);
-            if (try callOf(a, scratch.allocator(), line, at, offset)) |c| try out.append(a, c);
+            if (try callOf(a, scratch.allocator(), line, at, zone)) |c| try out.append(a, c);
         }
         pos += end + 1;
     }
@@ -107,7 +108,7 @@ pub fn scan(a: Allocator, io: Io, path: []const u8, from_s: i64, to_s: i64, offs
 
 /// A tool line's `home_set` call, if it worked: `arg` is
 /// "SERVER/home_set {json}".
-fn callOf(a: Allocator, scratch: Allocator, line: []const u8, at: i64, offset: i32) !?Call {
+fn callOf(a: Allocator, scratch: Allocator, line: []const u8, at: i64, zone: zones.Zone) !?Call {
     const v = std.json.parseFromSliceLeaky(std.json.Value, scratch, line, .{}) catch return null;
     if (v != .object) return null;
     const o = v.object;
@@ -131,7 +132,7 @@ fn callOf(a: Allocator, scratch: Allocator, line: []const u8, at: i64, offset: i
         .number_string => |s| s,
         else => return null,
     };
-    const local = at + @as(i64, offset) * 60;
+    const local = zone.local(at);
     return .{
         .day = @divFloor(local, 86400),
         .minute = @intCast(@divFloor(@mod(local, 86400), 60)),
@@ -486,8 +487,8 @@ pub const Data = struct {
 };
 
 /// Whether the weekly pass is due at `now_s`: from 10:00, 7 days after the last.
-pub fn passDue(pass: i64, now_s: i64, offset: i32) bool {
-    const local = now_s + @as(i64, offset) * 60;
+pub fn passDue(pass: i64, now_s: i64, zone: zones.Zone) bool {
+    const local = zone.local(now_s);
     if (@divFloor(@mod(local, 86400), 60) < pass_minute) return false;
     return pass == 0 or @divFloor(local, 86400) - pass >= pass_every_days;
 }
@@ -684,7 +685,7 @@ test "the_owners_home_set_calls_are_read_from_the_log" {
     const crlf = try std.mem.replaceOwned(u8, a, log.items, "\n", "\r\n");
     const path = try writeLog(dir, "log", crlf);
     defer t.allocator.free(path);
-    const calls = try scan(a, t.io, path, monday, monday + 86400, 60);
+    const calls = try scan(a, t.io, path, monday, monday + 86400, .{ .fixed = 60 });
     try t.expectEqual(2, calls.len);
     try t.expectEqual(@as(i64, 20766), calls[0].day);
     try t.expectEqual(@as(u16, 6 * 60 + 45), calls[0].minute);
@@ -692,9 +693,30 @@ test "the_owners_home_set_calls_are_read_from_the_log" {
     try t.expectEqualStrings("on", calls[0].action);
     try t.expectEqualStrings("21", calls[1].value);
     // the window: from and to
-    try t.expectEqual(0, (try scan(a, t.io, path, monday + 86400, monday + 2 * 86400, 60)).len);
-    try t.expectEqual(0, (try scan(a, t.io, path, monday, at, 60)).len);
-    try t.expectEqual(0, (try scan(a, t.io, "/nonexistent/harness-log", 0, monday, 0)).len);
+    try t.expectEqual(0, (try scan(a, t.io, path, monday + 86400, monday + 2 * 86400, .{ .fixed = 60 })).len);
+    try t.expectEqual(0, (try scan(a, t.io, path, monday, at, .{ .fixed = 60 })).len);
+    try t.expectEqual(0, (try scan(a, t.io, "/nonexistent/harness-log", 0, monday, .{ .fixed = 0 })).len);
+}
+
+test "a_habits_calls_go_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    var log: std.ArrayList(u8) = .empty;
+    var seq: u64 = 0;
+    // 06:45 on the owner's clock, the days before and after it goes back
+    const before = util.parseIso("2026-10-24T04:45:00Z").?;
+    const after = util.parseIso("2026-10-26T05:45:00Z").?;
+    for ([_]i64{ before, after }) |at| try runLines(a, &log, &seq, at, "owner", "home", "{\"device\": \"coffee machine\", \"action\": \"on\"}", true, false);
+    const path = try writeLog(dir, "log", log.items);
+    defer t.allocator.free(path);
+    const calls = try scan(a, t.io, path, before - 86400, after + 86400, zones.warsaw);
+    try t.expectEqual(2, calls.len);
+    for (calls) |c| try t.expectEqual(@as(u16, 6 * 60 + 45), c.minute);
+    try t.expectEqual(util.daysFromCivil(2026, 10, 24), calls[0].day);
 }
 
 /// The owner's coffee machine on at `minutes` (one each, the owner's
@@ -827,8 +849,8 @@ test "habits_state_round_trips" {
     try t.expect(d.waiting(20420) and !d.waiting(20424));
     try t.expectEqualStrings("hall_thermostat", (try d.byName(a, "habit-hall-thermostat-temperature-21")).?.pattern.device);
     // the pass: from 10:00, a week after the last
-    try t.expect(!passDue(0, monday + 9 * 3600 + 59 * 60, 0));
-    try t.expect(passDue(0, monday + 10 * 3600, 0));
-    try t.expect(!passDue(20766, monday + 6 * 86400 + 12 * 3600, 0));
-    try t.expect(passDue(20766, monday + 7 * 86400 + 10 * 3600, 0));
+    try t.expect(!passDue(0, monday + 9 * 3600 + 59 * 60, .{ .fixed = 0 }));
+    try t.expect(passDue(0, monday + 10 * 3600, .{ .fixed = 0 }));
+    try t.expect(!passDue(20766, monday + 6 * 86400 + 12 * 3600, .{ .fixed = 0 }));
+    try t.expect(passDue(20766, monday + 7 * 86400 + 10 * 3600, .{ .fixed = 0 }));
 }

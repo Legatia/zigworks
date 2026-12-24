@@ -2216,7 +2216,7 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "setHidden(lost, !why);\n      fitLost();\n    });");
     // so do the other calls that can bring that room or take it: a session that begins or ends (by a read or by
     // its own time), the line of a new version, the page's fonts; only a new size of the window holds by its places
-    try expectHas(shell_js, "settled(function () {\n          session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);\n          sync(");
+    try expectHas(shell_js, "settled(function () {\n          session(d.live, d.live ? offsetAt(d, d.live.until) : 0);\n          sync(");
     try expectHas(shell_js, "Array.isArray(d.closed) ? d.closed : []);\n          fitLost();\n        });");
     try expectHas(shell_js, "settled(function () {\n        session(null, 0);\n        fitLost();\n      });");
     try expectHas(shell_js, "settled(function () {\n        fitLive();\n        fitLost();\n      });");
@@ -2228,7 +2228,7 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
     try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
-    try expectHas(shell_js, "session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
+    try expectHas(shell_js, "session(d.live, d.live ? offsetAt(d, d.live.until) : 0);");
     try expectHas(shell_js, "live.setAttribute(\"href\", deskLink());");
     // the desk, or one of its conversations: the name the desk left in this tab, behind the "#" and escaped
     try expectHas(shell_js, "var CAME = \"desk.conv\";");
@@ -2292,7 +2292,7 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
         try expectHas(js, "n === 1 ? \"1 urgent alert open\" : n + \" urgent alerts open\"");
         try expectHas(js, "n === 1 ? \"Answer it in Telegram, or under Needs you when it asks.\" : \"Answer them in Telegram, or under Needs you when they ask.\"");
     }
-    try expectHas(inbox_js, "JSON.stringify([items, last.alerts, last.utc_offset, last.conversations, dayOf(Date.now())]);");
+    try expectHas(inbox_js, "JSON.stringify([items, last.alerts, offset, changes, last.conversations, dayOf(Date.now())]);");
     try expectHas(@embedFile("apps/inbox/index.html"), "<p class=\"state\" id=\"alerts\" role=\"status\" hidden></p>");
     // words typed in an item's field: with the tab alone, as the page is left, under the desk's key
     try expectHas(deskFile("desk.js").?, "const LEFT = \"desk.unsent\";");
@@ -2346,8 +2346,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;");
     try expectHas(@embedFile("apps/log/index.html"), "<button type=\"button\" class=\"link\" id=\"runsFresh\" hidden></button>");
-    // the times are written anew when harness's day changes
-    try expectHas(log_js, "var now = dayOf(Date.now());");
+    // the times are written anew when harness's day changes, or its zone does
+    try expectHas(log_js, "var now = JSON.stringify([dayOf(Date.now()), offset, changes]);");
     // so are the Inbox's while harness is gone, and the time of the Log's last check
     try expectHas(inbox_js, "if (shown !== null) show();");
     // "Show less" stays under the pointer, and the head of what it folds in view
@@ -2365,6 +2365,32 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "var name = e.source === win.parent && e.data && e.data.theme;");
         try expectHas(js, "if (/^(system|bright|dark)$/.test(name)) document.documentElement.setAttribute(\"data-theme\", name);");
     }
+}
+
+test "the_pages_place_a_moment_by_the_offset_of_that_moment" {
+    // one rule on every page that says a time: the last change of harness's clocks up to that moment, else today's offset
+    const desk_js, const float_js = .{ deskFile("desk.js").?, deskFile("float.js").? };
+    const inbox_js, const log_js = .{ @embedFile("apps/inbox/app.js"), @embedFile("apps/log/app.js") };
+    for ([_][]const u8{ desk_js, float_js }) |js| {
+        try expectHas(js, "let min = S.offset;\n  for (const c of S.clocks) if (Array.isArray(c) && typeof c[0] === \"number\" && typeof c[1] === \"number\" && c[0] <= at) min = c[1];\n  return min;");
+        try expectHas(js, "S.offset = d.utc_offset || 0;\n  S.clocks = Array.isArray(d.utc_changes) ? d.utc_changes : [];");
+        try expectHas(js, "const d = new Date((at + offsetAt(at) * 60) * 1000);");
+        // today's offset is asked for in the rule alone
+        try t.expectEqual(2, std.mem.count(u8, js, "S.offset"));
+    }
+    try expectHas(desk_js, "const dayOf = (at) => Math.floor((at + offsetAt(at) * 60) / 86400);");
+    try expectHas(desk_js, "[at, now].map((s) => new Date((s + offsetAt(s) * 60) * 1000));");
+    // a message's row is drawn anew when its time reads otherwise
+    try expectHas(desk_js, "S.who.name, today, when(m.at)])");
+    for ([_][]const u8{ inbox_js, log_js }) |js| {
+        try expectHas(js, "return Array.isArray(c) && typeof c[0] === \"number\" && typeof c[1] === \"number\" && c[0] * 1000 <= ms ? c[1] : min;\n    }, offset == null ? -new Date(ms).getTimezoneOffset() : offset);");
+        try expectHas(js, "return new Date(ms + offsetAt(ms) * 60000);");
+        try expectHas(js, "changes = Array.isArray(");
+    }
+    try expectHas(inbox_js, "JSON.stringify([it, offset, changes, titles[it.conversation], dayOf(Date.now())]);");
+    try t.expectEqual(3, std.mem.count(u8, log_js, "        clocks(d);\n"));
+    // the live session's end, in the header round the apps
+    try expectHas(shell_js, "return Array.isArray(c) && typeof c[0] === \"number\" && typeof c[1] === \"number\" && c[0] <= at ? c[1] : min;\n    }, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
 }
 
 test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_apps" {

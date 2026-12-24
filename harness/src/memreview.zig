@@ -12,6 +12,7 @@
 const std = @import("std");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 
 /// What the owner's turn says when they asked for it, and when it is the
@@ -155,7 +156,7 @@ pub const List = struct {
 
     /// `/memory proposals`: each with its number, what it would do and
     /// what it rests on.
-    pub fn text(l: *const List, a: std.mem.Allocator, utc_offset: i32) ![]const u8 {
+    pub fn text(l: *const List, a: std.mem.Allocator, zone: zones.Zone) ![]const u8 {
         if (l.items.items.len == 0) return "No proposals for your memory wait. /memory review has the agent go over it.";
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "{d} proposal{s} for your memory, from the agent's review{s}. Nothing is written until you accept:\n", .{ l.items.items.len, if (l.items.items.len == 1) "" else "s", if (l.items.items.len == 1) "" else "s" });
@@ -168,7 +169,7 @@ pub const List = struct {
                 try out.appendSlice(a, "A lesson: ")
             else
                 try out.appendSlice(a, "New: ");
-            try out.print(a, "{s}\n   (proposed {s}, rests on run {d} in the log", .{ p.text, util.isoTime(&tb, p.at + @as(i64, utc_offset) * 60)[0..10], p.rests_on });
+            try out.print(a, "{s}\n   (proposed {s}, rests on run {d} in the log", .{ p.text, util.isoTime(&tb, zone.local(p.at))[0..10], p.rests_on });
             if (p.outside.len > 0) try out.print(a, "; the review had read text you did not type: {s}", .{p.outside});
             try out.appendSlice(a, ")\n");
         }
@@ -239,7 +240,7 @@ test "proposals_are_kept_across_a_load_numbered_and_capped_a_review_and_in_all" 
     defer l.deinit();
     try l.load();
     try t.expectEqual(0, l.items.items.len);
-    try t.expect(std.mem.startsWith(u8, try l.text(a, 0), "No proposals for your memory wait."));
+    try t.expect(std.mem.startsWith(u8, try l.text(a, .{ .fixed = 0 }), "No proposals for your memory wait."));
     try t.expectEqual(1, try l.add(.{ .n = 0, .at = 1796947200, .text = "The dentist is on Thursday at 10", .replaces = "20261201-0001", .rid = 7, .rests_on = 5, .conversation = "main" }));
     try t.expectEqual(2, try l.add(.{ .n = 0, .at = 1796947200, .text = "Answer \"briefly\"\nplease", .lesson = true, .rid = 7, .rests_on = 6, .outside = "page blog.example" }));
     var again: List = .init(t.allocator, t.io, path);
@@ -249,7 +250,7 @@ test "proposals_are_kept_across_a_load_numbered_and_capped_a_review_and_in_all" 
     try t.expectEqualStrings("20261201-0001", again.find(1).?.replaces);
     try t.expectEqualStrings("Answer \"briefly\"\nplease", again.find(2).?.text);
     try t.expect(again.find(2).?.lesson and again.find(2).?.rests_on == 6);
-    const said = try again.text(a, 0);
+    const said = try again.text(a, .{ .fixed = 0 });
     try t.expect(std.mem.indexOf(u8, said, "1. In place of 20261201-0001: The dentist is on Thursday at 10\n   (proposed 2026-12-11, rests on run 5 in the log)") != null);
     try t.expect(std.mem.indexOf(u8, said, "rests on run 6 in the log; the review had read text you did not type: page blog.example)") != null);
     // dropped, its number is not given again

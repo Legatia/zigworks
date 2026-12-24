@@ -141,9 +141,11 @@ harness's default when the file doesn't set it.
 
 **Local time.** `[chat] utc_offset = auto` (what `harness init` writes)
 is this computer's time zone, daylight saving included, read again each
-minute; `+HH:MM` is that offset always. When the zone can't be read, times
-are UTC and harness says so once at start. A file without the line is UTC,
-as before.
+minute; `+HH:MM` is that offset always. A time is shown, and a time you
+name is taken, by the zone's offset on its own day: 10:00 in July stays
+10:00 when you look in December. When the zone can't be read, times are UTC
+and harness says so once at start. A file without the line is UTC, as
+before.
 
 ## Going back to an older version
 
