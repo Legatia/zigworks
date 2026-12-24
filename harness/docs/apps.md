@@ -41,7 +41,9 @@ been in view, and while the answer itself is; "Show all" leads to the lines
 not seen yet. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
-holds text. While a field holds text only its "Send" answers. Words typed
+holds text. The keyboard goes to the app only by a press on it or with
+Tab: an app that takes it by itself is hidden until the list closes, and
+a line says so. While a field holds text only its "Send" answers. Words typed
 and not sent go with the tab, as on the desk and in the same place: they
 stand in the same item's field again after a reload, above another app and
 on the desk (docs/desk.md). An item that

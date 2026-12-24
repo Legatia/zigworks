@@ -74,6 +74,10 @@ under `harness-vVERSION`.
   sends nothing. Nor does one that began while the answer was out of view,
   or Space pressed with the Command or Windows key. A press lost because
   the answers moved says so in the item's line.
+- While Needs you is open over an app, what you type goes to the list until
+  you press the app or go there with Tab. Until now an app could take the
+  keyboard then and got what was meant for harness. An app that does is
+  hidden until the list closes, and a line says so.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.

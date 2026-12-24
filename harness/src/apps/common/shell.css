@@ -244,7 +244,19 @@ iframe { flex: 1; width: 100%; border: 0; }
 /* (the app has the focus from the start: no ring round all of it) */
 .under > iframe:focus-visible { outline: none; }
 main.arrived:focus-visible { outline: none; }
-main.review { display: flex; flex-direction: column; }
+/* with the list open: a clear layer over the app, so that a press there is
+   the owner's for certain (shell.js: layer) */
+.layer { position: absolute; }
+.layer.open { pointer-events: none; }
+/* an app that took the keyboard is hidden while the list is open: the line in
+   its place says so, or in a narrow window over the list, which gives it the room */
+.took { flex: 1; margin: 0; padding: 16px 20px; color: var(--soft); overflow-wrap: anywhere; }
+.under > .took { padding-right: 480px; }
+main.review > .took { flex: none; padding: 0; }
+.over > .took { flex: none; width: min(460px, 100%); padding: 10px 12px; background: var(--panel); border: solid var(--line); border-width: 0 0 1px 1px; }
+.over:has(.took) { display: flex; flex-direction: column; align-items: flex-end; }
+.took + #bar { position: relative; min-height: 0; }
+main.review { position: relative; display: flex; flex-direction: column; }
 main.review > * { flex: none; width: 100%; max-width: 1100px; }
 main.review p { margin: 0 0 4px; color: var(--soft); overflow-wrap: anywhere; }
 main.review h2 { margin: 18px 0 6px; font: 600 15px/1.4 var(--display); letter-spacing: 0.04em; overflow-wrap: anywhere; }

@@ -730,6 +730,7 @@
     // (the room it was given is of the drawing that is over)
     clearTimeout(roomTimer);
     room(0, 0, 0);
+    guard();
     if (!yes) return;
     settle();
     fade();
@@ -748,16 +749,173 @@
     show(false);
     if (inside) go(toggle);
   });
-  // A press in the app closes the list: the focus is in its frame then (and
-  // its Escape is the app's own). Not while a field in the list holds text.
-  function pressedApp() {
-    var a = document.activeElement;
-    if (bar.hidden || !a || a.tagName !== "IFRAME") return;
-    var words = false;
+  // The app under the list, in its frame (on the review of a save, the draft).
+  // With the list open the keyboard is the list's until the owner gives it to
+  // the app, by a press on it or by Tab: what is typed for harness never
+  // reaches the app. An app can take the focus by itself, and the page only
+  // learns that it is in the frame. So a clear layer lies over the frame: a
+  // press on that is the owner's for certain. It opens for the mouse while no
+  // field of the list has the focus (the press goes to the app then), and
+  // while the wheel turns, which it can't pass on.
+  var app = document.querySelector(".under iframe");
+  var layer = null;
+  // what of this page had the focus last; whether the app was given the
+  // keyboard; whether the mouse is over it with the layer open; when Tab was
+  // pressed, until the focus is somewhere in this page; the wheel's time
+  var last = null;
+  var given = false;
+  var over = false;
+  var tabbed = 0;
+  var wheeling = 0;
+  // the line that says why the app is hidden, and the look at the focus of
+  // an engine that doesn't tell (or tells it to no window in the background)
+  var took = null;
+  var watch = 0;
+
+  function inField() {
+    return !!last && last.tagName === "INPUT" && bar.contains(last);
+  }
+  function anyWords() {
+    var some = false;
     every(function (b) {
-      if (typed(b) || b.kept) words = true;
+      if (typed(b) || b.kept) some = true;
     });
-    if (!words) show(false);
+    return some;
+  }
+  // The layer as it should be: over the frame, open or not.
+  function cover() {
+    if (!layer) return;
+    setHidden(layer, bar.hidden);
+    layer.classList.toggle("open", given || over || !!wheeling);
+    if (bar.hidden || app.hidden) return;
+    layer.style.top = app.offsetTop + "px";
+    layer.style.left = app.offsetLeft + "px";
+    layer.style.width = app.offsetWidth + "px";
+    layer.style.height = app.offsetHeight + "px";
+  }
+  // The list opened or closed: closed, the app is there again as it was.
+  function guard() {
+    if (!app) return;
+    clearInterval(watch);
+    clearTimeout(wheeling);
+    given = over = false;
+    tabbed = wheeling = 0;
+    if (bar.hidden && took) {
+      took.remove();
+      took = null;
+      app.hidden = false;
+    }
+    if (!bar.hidden) watch = setInterval(entered, 250);
+    cover();
+  }
+
+  // The focus is in the app's frame. The owner's doing: the list closes (the
+  // app's Escape is its own then), unless a field in it holds text. The app's:
+  // the focus goes back, and the app is hidden until the list closes, the
+  // one thing that keeps it from taking the focus again. (While the wheel
+  // turns it may have been a press: the focus goes back, no more.)
+  function entered() {
+    if (bar.hidden || given || !app || document.activeElement !== app) return;
+    if (over || Date.now() - tabbed < 500) return give();
+    if (!wheeling) hide();
+    var to = last && document.contains(last) && !last.disabled ? last : toggle;
+    var from = to.selectionStart;
+    var end = to.selectionEnd;
+    var back = function () {
+      var now = document.activeElement;
+      if (bar.hidden || given || (now && now !== document.body && now !== app && now !== to)) return;
+      to.blur();
+      to.focus({ preventScroll: true });
+      if (typeof from === "number") to.setSelectionRange(from, end);
+    };
+    // (while the focus still moves, Chromium only seems to take it back: once more when it has)
+    back();
+    setTimeout(back, 0);
+  }
+  function give() {
+    given = true;
+    if (anyWords()) cover();
+    else show(false);
+  }
+  function hide() {
+    if (took) return;
+    took = el("p", "took");
+    took.setAttribute("role", "status");
+    // in its place, or over the list where that takes the whole window's width
+    var beside = window.innerWidth >= 700;
+    if (beside) took.style.minHeight = app.offsetHeight + "px";
+    settled(function () {
+      app.hidden = true;
+      if (beside) app.after(took);
+      else bar.before(took);
+      mark(took, plain(app.title) + " took the keyboard. It's hidden while this list is open.");
+    });
+  }
+
+  if (app) {
+    layer = el("div", "layer");
+    layer.hidden = true;
+    app.after(layer);
+    // (the focus stays where it is until the press is over)
+    layer.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+    });
+    layer.addEventListener("click", function () {
+      if (app.hidden && anyWords()) return;
+      give();
+      go(app);
+    });
+    ["pointerover", "pointermove"].forEach(function (kind) {
+      layer.addEventListener(kind, function (e) {
+        if (over || inField() || e.pointerType === "touch") return;
+        over = true;
+        cover();
+      });
+    });
+    // (an app in a process of its own doesn't hear a wheel that began on the
+    // layer: the page does, as the frame's, until it rests)
+    document.addEventListener(
+      "wheel",
+      function (e) {
+        if (e.target !== layer && !(e.target === app && wheeling)) return;
+        clearTimeout(wheeling);
+        wheeling = setTimeout(function () {
+          wheeling = 0;
+          cover();
+        }, 1000);
+        cover();
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener("pointerover", function (e) {
+      if (!over || e.target === app || e.target === layer) return;
+      over = false;
+      cover();
+    });
+    document.addEventListener("focusin", function (e) {
+      if (e.target === app) return;
+      last = e.target;
+      given = false;
+      tabbed = 0;
+      if (inField()) over = false;
+      cover();
+    });
+    document.addEventListener("focusout", function () {
+      setTimeout(function () {
+        if (!document.activeElement || document.activeElement === document.body) last = null;
+      }, 0);
+    });
+    document.addEventListener(
+      "keydown",
+      function (e) {
+        tabbed = e.key === "Tab" ? Date.now() : 0;
+        if (!wheeling) return;
+        clearTimeout(wheeling);
+        wheeling = 0;
+        cover();
+      },
+      true
+    );
   }
 
   // harness's answer as JSON. One that isn't (an error, or the plain line a
@@ -1510,6 +1668,7 @@
       fitLost();
       fade();
       look();
+      cover();
     });
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", look);
@@ -1518,7 +1677,9 @@
     window.addEventListener("blur", function () {
       delete pressing.Enter;
       delete pressing[" "];
-      setTimeout(pressedApp, 0);
+      // (some engines name the frame only after this)
+      entered();
+      setTimeout(entered, 0);
     });
     window.addEventListener("pagehide", leaving);
     window.addEventListener("pageshow", function (e) {

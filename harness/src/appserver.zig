@@ -1927,7 +1927,20 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
     try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
     // the page moves the focus in one place alone: it scrolls only to a focus that shows its ring, and holds what that moved
-    try t.expectEqual(1, std.mem.count(u8, shell_js, ".focus("));
+    // (the second puts it back where it was when the app took it: in the event, and once more when it has moved)
+    try t.expectEqual(2, std.mem.count(u8, shell_js, ".focus("));
+    // with the list open the keyboard is the app's only by a press on it or by Tab: else it is hidden until the list closes
+    try expectHas(shell_js, "if (bar.hidden || given || !app || document.activeElement !== app) return;\n    if (over || Date.now() - tabbed < 500) return give();\n    if (!wheeling) hide();");
+    try expectHas(shell_js, "to.blur();\n      to.focus({ preventScroll: true });");
+    try expectHas(shell_js, "back();\n    setTimeout(back, 0);");
+    try expectHas(shell_js, "entered();\n      setTimeout(entered, 0);");
+    try expectHas(shell_js, "watch = setInterval(entered, 250);");
+    // the layer over the app opens for the mouse alone, and never while a field of the list has the focus
+    try expectHas(shell_js, "if (over || inField() || e.pointerType === \"touch\") return;");
+    try expectHas(shell_js, "if (inField()) over = false;");
+    try expectHas(shell_js, "app.after(layer);");
+    try expectHas(shell_css, ".layer { position: absolute; }\n.layer.open { pointer-events: none; }");
+    try expectHas(shell_css, "main.review { position: relative;");
     try expectHas(shell_js, "e.focus({ preventScroll: true });");
     try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
