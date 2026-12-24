@@ -509,3 +509,47 @@ int an_remove(const char *path)
     return unlink(path) == 0 ? 0 : -1;
 #endif
 }
+
+int an_name_free(const char *path)
+{
+#if defined(_WIN32)
+    WCHAR w[AN_FS_PATH_MAX];
+    DWORD why;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, AN_FS_PATH_MAX)) return -1;
+    if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) return 0; /* of a link, these are the link's own */
+    why = GetLastError();
+    /* no such file, no such folder for it to be in, or a name no file can have */
+    return why == ERROR_FILE_NOT_FOUND || why == ERROR_PATH_NOT_FOUND || why == ERROR_INVALID_NAME || why == ERROR_DIRECTORY ? 1 : -1;
+#else
+    struct stat st;
+    if (lstat(path, &st) == 0) return 0;
+    /* no such file, or what it would be in is no folder */
+    return errno == ENOENT || errno == ENOTDIR ? 1 : -1;
+#endif
+}
+
+int an_place_free(const char *path, int hold, char *err, size_t errlen)
+{
+    char part[AN_FS_PATH_MAX];
+    const char *const mine[2] = {path, part};
+    FILE *f;
+    if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part)) {
+        snprintf(err, errlen, "cannot write %.300s: the name is too long", path);
+        return -1;
+    }
+    for (int i = 0; i < 2; i++) {
+        int is_free = an_name_free(mine[i]);
+        if (is_free == 1) continue;
+        if (is_free == 0) snprintf(err, errlen, "%.1000s exists already; choose another name or remove it", mine[i]);
+        else snprintf(err, errlen, "%.1000s: it cannot be seen whether a file of this name is there, so nothing is written to it", mine[i]);
+        return -1;
+    }
+    f = an_fopen(part, "ab");
+    if (!f) {
+        snprintf(err, errlen, "cannot write %.1000s: the folder it goes in has to be there, and has to take a file of this name", path);
+        return -1;
+    }
+    fclose(f);
+    if (!hold) an_remove(part);
+    return 0;
+}

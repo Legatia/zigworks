@@ -155,14 +155,15 @@ static int load_conv(loader *l, const char *base, conv *c, int stride, int dilat
     double *s;
     if (weight(l, base, &g, &v) != 0) return -1;
     c->out = v->shape[0], c->in = v->shape[1], c->taps = v->shape[2], c->dilation = dilation;
+    /* the size first: what follows multiplies with it */
+    if ((double)c->taps * c->in > 1e6 || c->out > 100000) return lfail(l, "the layer %s of the weights file is too large", base);
     if (stride == 0) {
         if (c->taps % 2 != 0) return lfail(l, "the weights file has no layer %s of the kind a sound codec has", base);
         c->stride = c->taps / 2, c->pad = (c->stride + 1) / 2;
     } else {
         if (c->taps % 2 != 1) return lfail(l, "the weights file has no layer %s of the kind a sound codec has", base);
-        c->stride = 1, c->pad = dilation * (c->taps - 1) / 2;
+        c->stride = 1, c->pad = dilation * (c->taps - 1) / 2; /* the taps are a million at most, and the dilation is 9 at most */
     }
-    if ((double)c->taps * c->in > 1e6 || c->out > 100000) return lfail(l, "the layer %s of the weights file is too large", base);
     s = scales(g, v);
     c->a = (float *)malloc((size_t)c->out * c->taps * c->in * sizeof(float));
     c->bias = bias_of(l, base, c->out);

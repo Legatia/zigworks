@@ -205,6 +205,41 @@ file(READ "${D}/made3/b.json.part" mine)
 if(NOT "${before}" STREQUAL "${after}" OR NOT "${mine}" STREQUAL "something of mine" OR EXISTS "${D}/made3/a.json" OR EXISTS "${D}/rec3.jsonl" OR EXISTS "${D}/rec4.jsonl")
   message(FATAL_ERROR "a voice that was refused wrote all the same")
 endif()
+# What can go wrong with the files it writes is seen before a recording is
+# read: a folder of the name of the lines (which cannot be opened as a file,
+# and is there), lines for a folder that is not there, and lines under the
+# name of one of the profiles, however that name is written.
+file(MAKE_DIRECTORY "${D}/made4" "${D}/taken.jsonl")
+run(1 "taken.jsonl exists already" voice --recordings "${D}/rec" --codec "${CODEC}" --profiles "${D}/made4" --out "${D}/taken.jsonl")
+run(1 "no-such-folder/x.jsonl: the folder it goes in has to be there" voice --recordings "${D}/rec" --codec "${CODEC}" --profiles "${D}/made4" --out "${D}/no-such-folder/x.jsonl")
+if("${all}" MATCHES "a.wav: ")
+  message(FATAL_ERROR "the lines had nowhere to go, and a recording was read all the same:\n${all}")
+endif()
+run(1 "a.json is where the profile of a.wav goes, so the lines cannot go there as well" voice --recordings "${D}/rec" --codec "${CODEC}" --profiles "${D}/made4" --out "${D}/made4/a.json")
+run(1 "b.json is where the profile of b.wav goes, so the lines cannot go there as well" voice --recordings "${D}/rec" --codec "${CODEC}" --profiles "${D}/made4" --out "${D}/made4/../made4/./b.json")
+file(GLOB left "${D}/made4/*" "${D}/taken.jsonl/*" "${D}/taken.jsonl.part")
+if(left OR EXISTS "${D}/no-such-folder")
+  message(FATAL_ERROR "a voice that was refused wrote all the same: ${left}")
+endif()
+# A run that fails takes back what it wrote: no profile takes the place of a
+# file that is there, so the profile of the first recording would stop the
+# same command after the second is mended.
+file(MAKE_DIRECTORY "${D}/rec5" "${D}/made5")
+foreach(name a.wav a.txt b.wav)
+  configure_file("${D}/rec/${name}" "${D}/rec5/${name}" COPYONLY)
+endforeach()
+file(WRITE "${D}/rec5/b.txt" "Good day\n0.1 Good\n0.95 day\n")
+run(1 "rec5/b.txt: its line 3 starts at 0.95 s, and the recording is 0.90 s long" voice --recordings "${D}/rec5" --codec "${CODEC}" --profiles "${D}/made5" --out "${D}/rec5.jsonl")
+file(GLOB left "${D}/made5/*" "${D}/rec5.jsonl*")
+if(left OR NOT "${all}" MATCHES "a.wav: 4 words in 3\\.0 s of sound" OR NOT "${all}" MATCHES "the 1 file this had written is removed again")
+  message(FATAL_ERROR "a voice that failed at its second recording should make the profile of the first and take it back: ${left}\n${all}")
+endif()
+configure_file("${D}/rec/b.txt" "${D}/rec5/b.txt" COPYONLY)
+run(0 "2 speaker profiles made of the recordings in " voice --recordings "${D}/rec5" --codec "${CODEC}" --profiles "${D}/made5" --out "${D}/rec5.jsonl")
+file(READ "${D}/rec5.jsonl" b)
+if("${all}" MATCHES "removed again" OR NOT "${a}" STREQUAL "${b}" OR NOT EXISTS "${D}/made5/a.json" OR NOT EXISTS "${D}/made5/b.json")
+  message(FATAL_ERROR "the same command should go through after the recording is mended:\n${all}")
+endif()
 # and a profile made here is a voice to speak in, with no training
 set(ENV{FAKE_SAY} "again<|code|><|c1_1|><|c2_2|><|c1_3|><|c2_4|><|word_end|>\n<|audio_end|>\n")
 run(0 "voiced.wav: 0.0 s of sound, 1 of 1 words, in " speak ${TOY} --codec "${CODEC}" --text "Again" --voice "${D}/made/b.json" --out "${D}/voiced.wav")

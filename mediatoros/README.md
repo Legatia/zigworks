@@ -503,8 +503,14 @@ on for each, in the layout that library trains on, with the text evened out
 by its rules. A text file that does not fit its recording is refused, and it
 is said why: a word that is not the text's, a time after the end of the
 sound, words out of order. Nothing is written over a file that is there:
-`voice` and `speak` look at the names of everything they are to write before
-they start, as `sort` and `finetune` do, and say which one exists already.
+`voice` and `speak` look at the place of everything they are to write before
+they start, as `sort` and `finetune` do, and say which name exists already,
+or which folder is missing. There is whatever has the name, also what cannot
+be opened: a file that may not be read, a folder, a link that leads nowhere.
+A run that fails removes what it had written, a profile or the sounds of the
+lines before, and says so: left there, they would be in the way of the same
+command once the mistake is mended. So a long run of `speak --texts` that
+fails late keeps nothing.
 Given the model, `voice` refuses one that lacks a
 mark the lines use, and says which `--ctx` the longest line needs. Training
 needs at least ten recordings. `voice --folder DIR2 --out FILE` makes the
@@ -899,8 +905,12 @@ adds one: the daemon with an audit log that is full (`/dev/full`).
 - files that are someone else's: a weights file whose layers ask for more
   than any codec has, one whose settings hold themselves, and a sound file
   with numbers that are no sound, each refused or read without harm;
-- outputs: `sort`, `voice` and `speak` leave a file that is there as it was,
-  and the file of the name they would write under first;
+- outputs: `sort`, `finetune`, `voice` and `speak` leave what is there as it
+  was, and what has the name they would write under first, also where it
+  cannot be opened (`tests/test_tools.c` has a file that may not be read and
+  a link that leads nowhere, on the systems that have them); a `voice` or a
+  `speak` that fails at its second recording or line leaves nothing, and
+  goes through once that is mended;
 - recordings and speaking: the time of each word read, and refused where it
   does not fit; a profile cut out of tokens, against ranges worked out by
   hand; one sound at two volumes, which has to give the same tokens; and
@@ -947,7 +957,13 @@ after a test was added. The last led to simpler code instead: each piece of a
 long text had draws of its own, which nothing could show, and it now has the
 one seed. In the repairs that a review of this led to (limits on what a
 weights file may ask for, outputs that leave other files alone, sound files
-with numbers that are no sound) it was 13, all caught at once.
+with numbers that are no sound) it was 13, all caught at once. In the two
+repairs that a second read led to (what counts as a file that is there, and
+a failed run taking back what it wrote, a file that opens and cannot be
+read) it was 31: 30 caught at once, four
+of them on Linux, where the mistake shows. The one not caught takes the size
+check of a codec's layer away, which only a weights file with a layer of
+more than a million numbers reaches: no test has one.
 `zig build test -Donly=voice,cli-voice` runs only the tests named,
 which makes this quick.
 

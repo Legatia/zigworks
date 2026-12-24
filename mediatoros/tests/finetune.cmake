@@ -116,6 +116,16 @@ finetune(crashes 1 "stopped the program")
 finetune(short 1 "too short to learn from and check with: 9 tokens, and at least 1025")
 finetune(latin1 1 "not a text in UTF-8")
 finetune(missing 1 "cannot read")
+# A folder of the text's name opens like a file on Linux and macOS, and only
+# the reading fails: that is no text with nothing in it. And a file with
+# nothing in it is said to be that.
+file(MAKE_DIRECTORY "${D}/afolder.txt")
+finetune(afolder 1 "afolder.txt")
+if(NOT "${all}" MATCHES "cannot read [^\n]*afolder\\.txt")
+  message(FATAL_ERROR "a folder in place of the text should be said to be unreadable:\n${all}")
+endif()
+file(WRITE "${D}/nothing.txt" "")
+finetune(nothing 1 "nothing.txt is empty")
 set(able "${TRAIN}")
 set(TRAIN "${PLAIN}")
 finetune(repeats2 1 "cannot fine-tune, as it has no function llama_lora_training_init")
@@ -154,6 +164,14 @@ foreach(name mine.gguf other.gguf.part)
     message(FATAL_ERROR "finetune touched ${name}: ${rc} ${err}")
   endif()
 endforeach()
+
+# what cannot be opened as a file is there all the same: a folder of the name
+file(MAKE_DIRECTORY "${D}/taken.gguf")
+execute_process(COMMAND "${MEDIATOROS}" finetune --llama "${TRAIN}" --gguf "${D}/toy.gguf" --data "${D}/repeats.txt" --out "${D}/taken.gguf" --engine library
+                TIMEOUT 60 RESULT_VARIABLE rc ERROR_VARIABLE err)
+if(rc EQUAL 0 OR NOT "${err}" MATCHES "taken.gguf exists already" OR NOT IS_DIRECTORY "${D}/taken.gguf" OR EXISTS "${D}/taken.gguf.part")
+  message(FATAL_ERROR "finetune did not leave the folder taken.gguf alone: ${rc} ${err}")
+endif()
 
 # It stops while a model is in use, and goes on after. The two run at the same
 # time; each step and each token takes 60 ms.
