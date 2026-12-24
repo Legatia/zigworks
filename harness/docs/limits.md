@@ -188,6 +188,13 @@
   (`ac.gov.br`, a platform not listed) pass, and the cookies on that
   name would be handed over
   ([Purchases](mcp-and-connectors.md#purchases-spendmcp)).
+- **The computer it runs on.** Keeping the computer awake and waking it
+  for a set time work on Windows only so far, and waking has not been
+  tried on a computer that is really asleep: Windows takes the timer, and
+  that is all that is known. A laptop whose lid is closed is not kept
+  awake. The reading has no temperature on Windows and only the disks on
+  macOS, and a Raspberry Pi's word on its power supply is not yet tried on
+  one ([This computer](computer.md)).
 
 Not in 0.5.1: email and Slack as conversations, spoken replies in
 Telegram (voice notes to it, Home Assistant's voice satellites and phone

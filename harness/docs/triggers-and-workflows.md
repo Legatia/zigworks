@@ -176,7 +176,10 @@ only after a 3% move. A section's keys give its kind:
   first), `mcp SERVER/resources/read {"uri":…}`; a `deny` rule still
   wins. A polled MCP tool is no listed read (harness can't know it only
   reads): it needs a rule (`allow mcp github/list_issues *`) or "Allow for
-  this trigger" from its skipped item, and is not called until then. Runs
+  this trigger" from its skipped item, and is not called until then. The
+  tools of `computer`, the server inside harness, are harness's own and
+  only read: listed, they are allowed as a resource is
+  ([This computer](computer.md)). Runs
   and polls are by `trigger:NAME` (rules sections `[trigger:NAME]`), and
   nobody can answer there: `ask` is deny, and each skipped call is an item
   you can allow for that trigger alone. A file trigger's run writes no

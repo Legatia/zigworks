@@ -6,6 +6,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const config = @import("config.zig");
+const computer = @import("computer.zig");
+const awake = @import("awake.zig");
 const core = @import("core.zig");
 const model = @import("model.zig");
 const mcp = @import("mcp.zig");
@@ -134,6 +136,8 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try voiceLine(a, env, cfg));
     try out.append(a, try hereLine(a, env, cfg, p));
     try out.append(a, try mcpLine(a, env, p));
+    try out.append(a, try computerLine(a, env, p));
+    if (try sleepLine(a, cfg)) |l| try out.append(a, l);
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try picturesLine(a, env, cfg));
@@ -141,6 +145,22 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try mediaBoxLine(a, env, cfg));
     if (try imessageLine(a, env, cfg, p)) |l| try out.append(a, l);
     return out.items;
+}
+
+/// This computer: its disks, memory and Wi-Fi signal, a nearly full disk
+/// marked, and what else needs attention (computer.zig). Never a failed
+/// line: what it says is the owner's to act on, and harness works either
+/// way.
+fn computerLine(a: Allocator, env: Env, p: core.Paths) !Line {
+    const cenv: computer.Env = .{ .io = env.io, .data = env.home, .workspace = p.workspace, .now_s = env.now_s };
+    return .{ .name = "Computer", .text = try computer.doctorText(a, computer.read(a, cenv), env.now_s), .ok = true };
+}
+
+/// When this computer goes to sleep by itself and what `[computer]` does
+/// about it (awake.zig); null where there is nothing to say.
+fn sleepLine(a: Allocator, cfg: config.Config) !?Line {
+    const l = (try awake.doctorLine(a, cfg.computer.awake, cfg.computer.wake)) orelse return null;
+    return .{ .name = "Sleep", .text = l.text, .ok = l.ok };
 }
 
 /// iMessage, when `[imessage]` is on: whether Messages' database reads

@@ -88,6 +88,8 @@ const aloud = @import("aloud.zig");
 const markdown = @import("markdown.zig");
 const here_mod = @import("here.zig");
 const documents = @import("documents.zig");
+const computer = @import("computer.zig");
+const awake = @import("awake.zig");
 const ocr = @import("ocr.zig");
 const spend = @import("spend.zig");
 const telegram_mod = @import("telegram.zig");
@@ -1147,6 +1149,9 @@ pub const Core = struct {
     /// The documents server inside harness (documents.zig); null when
     /// mcp.ini has a server of its name.
     docs_srv: ?*mcp.Server = null,
+    /// The computer server inside harness (computer.zig); null when
+    /// mcp.ini has a server of its name.
+    computer_srv: ?*mcp.Server = null,
     /// How a player finds the session's sound server (Linux; set by main).
     audio_vars: []const util.Var = &.{},
     mcp_tools: []const agent.McpTool = &.{},
@@ -1434,6 +1439,9 @@ pub const Core = struct {
 
     /// Tests set this to fix the clock.
     fixed_now: ?i64 = null,
+    /// Tests set this for the computer server: a reading in place of the
+    /// computer's own, which differs from one computer to the next.
+    computer_fixed: ?computer.Reading = null,
     /// The research runs going, one a conversation (under runs_mutex).
     research_going: std.ArrayList(*ResearchJob) = .empty,
     /// Tests: research runs may read the stand-in on 127.0.0.1 (honored
@@ -1944,6 +1952,7 @@ pub const Core = struct {
         c.here_srv = null;
         c.here_taken = false;
         c.docs_srv = null;
+        c.computer_srv = null;
         c.told_settings_changed = false;
         c.exe_dir = "";
         c.ocr_engine = null;
@@ -6698,6 +6707,9 @@ pub const Core = struct {
             .secrets = c.secret_list,
         };
         c.log.write(.chat, rc.private, .{ .event = "research started", .conversation = o.conv, .by = o.by, .question = question, .model = value }) catch {};
+        // many minutes of searching and reading: the computer stays awake
+        awake.hold();
+        defer awake.release();
         const out = try research_run.run(arena, question, research_run.Budget.of(r), .{
             .ctx = &rc,
             .search = ResearchCtx.search,
@@ -8530,6 +8542,8 @@ pub const Core = struct {
         defer c.subscribeResources();
         // this computer's own speaker, after mcp.ini's
         defer c.addHere();
+        // this computer's reading, after the documents server
+        defer c.addComputer();
         // the documents server, after mcp.ini's (deferred last: runs first)
         defer c.addDocuments();
         c.mcp_arena = .init(c.gpa);
@@ -8982,6 +8996,115 @@ pub const Core = struct {
         return documents.call(env, a, tool, args_json, stop, timeout_ms);
     }
 
+    // ---- this computer (computer.zig, awake.zig) ----
+
+    /// The computer server inside harness, named `computer`: this
+    /// computer's disks, memory and what needs attention. Its tools only
+    /// read. Added after mcp.ini's servers; a server of that name in
+    /// mcp.ini keeps it.
+    fn addComputer(c: *Core) void {
+        c.computer_srv = null;
+        const a = c.mcp_arena.allocator();
+        if (c.hasMcpName(computer.server_name)) {
+            c.mcp_note = std.fmt.allocPrint(a, "{s}computer: off, mcp.ini has a server named computer\n", .{c.mcp_note}) catch c.mcp_note;
+            return;
+        }
+        var list: [computer.tools.len]mcp.Tool = undefined;
+        for (&list, computer.tools) |*o, x| o.* = .{ .server = "", .name = x.name, .read_only = true, .description = x.description, .schema_json = x.schema_json };
+        const srv = mcp.Server.startInside(c.gpa, c.io, computer.server_name, &list, .{ .ctx = c, .call = computerCall }) catch return;
+        const offer = agent.mcpTools(a, srv, .{ .name = computer.server_name, .command = "", .secrets = &.{}, .money = &.{}, .reads = .hints }, c.mcp_tools) catch agent.Offer{ .tools = &.{}, .refused = "out of memory" };
+        const all = a.alloc(agent.McpTool, c.mcp_tools.len + offer.tools.len) catch null;
+        if (offer.refused != null or all == null) {
+            srv.deinit();
+            return;
+        }
+        {
+            c.mcp_mutex.lockUncancelable(c.io);
+            defer c.mcp_mutex.unlock(c.io);
+            c.mcp_servers.append(c.gpa, srv) catch {
+                srv.deinit();
+                return;
+            };
+        }
+        @memcpy(all.?[0..c.mcp_tools.len], c.mcp_tools);
+        @memcpy(all.?[c.mcp_tools.len..], offer.tools);
+        c.mcp_tools = all.?;
+        c.computer_srv = srv;
+    }
+
+    /// A call of the computer server: this computer as it is now.
+    fn computerCall(ctx: *anyopaque, a: std.mem.Allocator, tool: []const u8, args_json: []const u8, stop: *std.atomic.Value(bool), timeout_ms: u32) anyerror!mcp.Result {
+        _ = stop;
+        _ = timeout_ms;
+        const c: *Core = @ptrCast(@alignCast(ctx));
+        const out = try computer.call(.{ .io = c.io, .data = c.paths.home, .workspace = c.workspace, .now_s = c.now(), .fixed = c.computer_fixed }, a, tool, args_json);
+        return .{ .text = out.text, .is_error = out.is_error };
+    }
+
+    /// A server that is part of harness and always there (documents,
+    /// computer): none of mcp.ini's.
+    fn ownServer(c: *const Core, srv: *const mcp.Server) bool {
+        return (c.docs_srv != null and srv == c.docs_srv.?) or (c.computer_srv != null and srv == c.computer_srv.?);
+    }
+
+    /// `arg` ("SERVER/TOOL {input}") calls the computer server inside
+    /// harness: harness knows it only reads.
+    fn ownRead(c: *const Core, arg: []const u8) bool {
+        return c.computer_srv != null and std.mem.startsWith(u8, arg, computer.server_name ++ "/");
+    }
+
+    /// The next time after `now_s` that a brief, a schedule or a read of
+    /// triggers.ini has its set time (`at =`), by the owner's clock; null:
+    /// none has one. Paused ones are left out.
+    fn nextSetTime(c: *Core, now_s: i64) ?i64 {
+        var best: ?i64 = null;
+        const off = c.cfg.chat.utc_offset;
+        for (c.briefs) |b| {
+            if (c.isPaused(b.name)) continue;
+            best = soonest(best, nextAt(now_s, b.at_minutes, off));
+        }
+        for (c.tasks) |tk| {
+            const at = tk.at_minutes orelse continue;
+            if (c.isPaused(tk.name)) continue;
+            if (tk.on_day) |day| {
+                const due = day * 86400 + @as(i64, at) * 60 - @as(i64, off) * 60;
+                if (due > now_s) best = soonest(best, due);
+                continue;
+            }
+            // the next of its days
+            var due = nextAt(now_s, at, off);
+            var tries: u8 = 0;
+            while (tries < 7 and tk.days & (@as(u7, 1) << util.weekday(@divFloor(due + @as(i64, off) * 60, 86400))) == 0) : (tries += 1) due += 86400;
+            if (tries < 7) best = soonest(best, due);
+        }
+        c.trig_mutex.lockUncancelable(c.io);
+        defer c.trig_mutex.unlock(c.io);
+        for (c.trig_list) |tr| {
+            if (tr.at == null or !tr.isEvent()) continue;
+            const info = c.infoOf(tr.name) orelse continue;
+            if (info.state.paused.len > 0 or info.state.next <= now_s) continue;
+            best = soonest(best, info.state.next);
+        }
+        return best;
+    }
+
+    fn soonest(best: ?i64, at: i64) i64 {
+        return if (best) |b| @min(b, at) else at;
+    }
+
+    /// `[computer]`: whether runs keep this computer awake, and with
+    /// `wake = on` the timer that wakes it a minute before the next set
+    /// time of triggers.ini (awake.zig; only `harness run` asks the system
+    /// for either).
+    fn computerDue(c: *Core, now_s: i64) void {
+        awake.setWanted(c.cfg.computer.awake);
+        if (!c.cfg.computer.wake) return awake.wakeOff();
+        const at = c.nextSetTime(now_s) orelse return awake.wakeOff();
+        // within that minute already: it is awake, and the timer stays as it is
+        if (at - awake.lead_s <= now_s) return;
+        _ = awake.wakeAt(at - awake.lead_s);
+    }
+
     /// A photo or a file the owner sent in their chat or a topic of it:
     /// saved in the workspace's received folder with its SHA-256, then a
     /// turn on a line saying where it is (never a command; a forwarded one
@@ -9264,6 +9387,7 @@ pub const Core = struct {
         c.here_srv = null;
         c.here_taken = false;
         c.docs_srv = null;
+        c.computer_srv = null;
         c.mcp_arena.deinit();
     }
 
@@ -10738,6 +10862,8 @@ pub const Core = struct {
             c.last_status_s = util.nowSeconds(c.io);
             c.writeStatus() catch {};
             c.checkSettingsChanged();
+            // [computer]: awake while the agent works, woken for a set time
+            c.computerDue(now_s);
         }
         // hand-over files spendmcp never took, a day old: gone within the
         // hour on a harness that runs for days, not only at its start
@@ -12304,6 +12430,9 @@ pub const Core = struct {
         /// ("Allow for this trigger"), once, counted up after.
         fn unlisted(ctx: *anyopaque, a: std.mem.Allocator, tool: gate.Tool, arg: []const u8) ?sources.Refused {
             const l: *ListedReads = @ptrCast(@alignCast(ctx));
+            // harness's own computer server only reads: listed in
+            // triggers.ini, it is allowed as a resource is
+            if (tool == .mcp and l.core.ownRead(arg)) return decide(ctx, a, tool, arg);
             const r = l.run;
             const now_s = util.nowSeconds(r.io);
             // away mode and keygate's window decide a poll as any call
@@ -30402,7 +30531,7 @@ test "a_live_session_started_in_the_desks_window_ends_when_the_window_is_gone" {
 fn iniServers(c: *Core) usize {
     var n: usize = 0;
     for (c.mcp_servers.items) |srv| {
-        if (c.docs_srv != null and srv == c.docs_srv.?) continue;
+        if (c.ownServer(srv)) continue;
         n += 1;
     }
     return n;
@@ -30432,8 +30561,8 @@ test "a_server_whose_money_list_names_a_missing_tool_is_not_started" {
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[fake]\ncommand = \"{s}\" --mcp\nmoney = echo, place_order\namount = amount\n", .{fake}) });
     _ = try f.core.reload();
     try t.expectEqual(0, iniServers(f.core));
-    // only the documents server's, inside harness
-    for (f.core.mcp_tools) |m| try t.expect(m.server == f.core.docs_srv.?);
+    // only the servers inside harness (documents, computer)
+    for (f.core.mcp_tools) |m| try t.expect(f.core.ownServer(m.server));
     try f.core.handleText("/status");
     try f.rec.waitFor("fake: not started: money = names \"place_order\", which is not one of its tools");
 }
@@ -30765,7 +30894,7 @@ test "a_server_whose_tools_changed_offers_them_with_its_reads_as_first_seen" {
     // fake's tools (not the documents server's inside harness)
     var n: usize = 0;
     for (f.core.mcp_tools) |m| {
-        if (f.core.docs_srv != null and m.server == f.core.docs_srv.?) continue;
+        if (f.core.ownServer(m.server)) continue;
         n += 1;
     }
     try t.expectEqual(4, n);
@@ -33039,6 +33168,89 @@ test "a_polled_mcp_tool_needs_a_rule_or_a_grant_for_its_trigger" {
     f.core.tick();
     waitIdle(f.core);
     try f.rec.waitFor("[issues] #2 second");
+}
+
+test "the_computer_server_is_offered_as_reads_and_a_trigger_polls_it_without_a_rule" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // 2026-12-24
+    f.core.fixed_now = 1798113600;
+    f.core.computer_fixed = .{ .disks = &.{.{ .name = "C:", .total = 237 << 30, .free = 21 << 30 }} };
+    try setTriggers(&f, "[computer]\nmcp = computer/attention\nsay = {text}\n");
+    // inside harness, none of mcp.ini's; both tools are reads
+    try t.expectEqual(0, iniServers(f.core));
+    try t.expect(hasMcpTool(f.core, "computer__state").?.read);
+    try t.expect(hasMcpTool(f.core, "computer__attention").?.read);
+    const state = try f.core.computer_srv.?.call(a, "state", "{}", &f.core.stop, 5000, 1 << 20);
+    try t.expectEqualStrings("Disk C: 21 GB free of 237 GB (9 %)\nNeeds attention: Disk C: is nearly full: 21 GB free of 237 GB.\n", state.text);
+    // listed in triggers.ini and harness's own read: called with no rule
+    // and no grant; a first poll only marks what is there
+    const first = try f.core.pollNow("computer");
+    try t.expectEqual(null, first.failed);
+    try t.expectEqual(0, first.queued);
+    try t.expectEqual(0, f.rec.count("BUTTONS Skipped ["));
+    try t.expect(std.mem.indexOf(u8, try logText(&f), "\"arg\":\"computer/attention {}\"") != null);
+    // a restart waits now: said, once
+    f.core.computer_fixed.?.restart_waits = true;
+    try t.expectEqual(1, (try f.core.pollNow("computer")).queued);
+    try t.expectEqual(0, (try f.core.pollNow("computer")).queued);
+    f.core.tick();
+    waitIdle(f.core);
+    try f.rec.waitFor("[computer] This computer waits for a restart to finish its updates.");
+    // the same things a month later have new ids: said again then
+    f.core.fixed_now = 1798113600 + 10 * 86400;
+    try t.expectEqual(2, (try f.core.pollNow("computer")).queued);
+    // a deny rule still wins
+    try writeRules(&f, "deny mcp computer/attention *\n");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    const denied = try f.core.pollNow("computer");
+    try t.expectEqual(0, denied.queued);
+    try t.expect(denied.failed != null or denied.paused);
+}
+
+test "a_server_named_computer_in_mcp_ini_keeps_the_name" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = try std.fmt.allocPrint(a, "[computer]\ncommand = \"{s}\" --mcp\n", .{fake}) });
+    _ = try f.core.reload();
+    try t.expectEqual(null, f.core.computer_srv);
+    try t.expectEqual(null, hasMcpTool(f.core, "computer__state"));
+    try t.expect(hasMcpTool(f.core, "computer__echo") != null);
+    try f.core.handleText("/status");
+    try f.rec.waitFor("computer: off, mcp.ini has a server named computer");
+}
+
+test "the_next_set_time_is_a_schedules_on_its_days_and_never_a_paused_ones" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    // Thursday 2026-12-24, 13:00 the owner's time
+    const now: i64 = 1798113600;
+    f.core.fixed_now = now;
+    try t.expectEqual(null, f.core.nextSetTime(now));
+    // every hour: no set time
+    try setTriggers(&f, "[hourly]\nevery = 1h\nsay = tick\n");
+    try t.expectEqual(null, f.core.nextSetTime(now));
+    // 07:00 every day, 06:00 at the weekend: Friday's 07:00 comes first
+    try setTriggers(&f, "[hourly]\nevery = 1h\nsay = tick\n\n[morning]\nat = 07:00\nsay = Good morning\n\n[weekend]\nat = 06:00\ndays = sat, sun\nsay = Sleep in\n");
+    const friday_7 = now - 13 * 3600 + 86400 + 7 * 3600;
+    try t.expectEqual(friday_7, f.core.nextSetTime(now).?);
+    // paused: Saturday's 06:00 is next
+    _ = try f.core.command(f.e.arena.allocator(), "/trigger pause morning");
+    try t.expectEqual(now - 13 * 3600 + 2 * 86400 + 6 * 3600, f.core.nextSetTime(now).?);
+    // one day's schedule, later today
+    try setTriggers(&f, "[once]\nat = 18:30\non = 2026-12-24\nsay = Tea\n");
+    try t.expectEqual(now - 13 * 3600 + 18 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
+    // and past its time: nothing left
+    try t.expectEqual(null, f.core.nextSetTime(now + 6 * 3600));
+    // [computer] wake = off: no timer either way (and outside harness run none is ever set)
+    f.core.computerDue(now);
+    try t.expectEqual(awake.Wake.none, awake.wakeSet().state);
 }
 
 test "a_trigger_does_not_poll_a_desktop_while_a_checkout_window_is_open" {
@@ -54648,8 +54860,8 @@ test "reads_only_holds_helpers_and_workers_to_a_servers_reads_and_reach_says_who
     const narrowed: Core.JobClient = .{ .n = 9, .attempt = 1, .def = wide, .by = "owner", .from = "main", .conversation = "main", .private = false, .stop = &stop, .narrow = &.{"fake/fail"} };
     var seen: usize = 0;
     for (f.core.mcp_tools) |mt| {
-        // the documents server inside harness is not mcp.ini's
-        if (f.core.docs_srv != null and mt.server == f.core.docs_srv.?) continue;
+        // the servers inside harness are not mcp.ini's
+        if (f.core.ownServer(mt.server)) continue;
         seen += 1;
         try t.expectEqual(std.mem.eql(u8, mt.tool, "echo"), Core.workerOffered(&under_boss, mt));
         try t.expectEqual(std.mem.eql(u8, mt.tool, "fail"), Core.workerOffered(&narrowed, mt));

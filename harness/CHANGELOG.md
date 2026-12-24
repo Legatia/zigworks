@@ -17,6 +17,24 @@ under `harness-vVERSION`.
   picked from the list never writes over a file, and when it puts your own
   words into a new one, the answer says which.
 
+### The computer harness runs on
+
+- `harness run` keeps the computer from going to sleep by itself while the
+  agent works (`[computer] awake`, on by default; Windows so far). The
+  screen may still go dark, and putting it to sleep yourself still works.
+- `[computer] wake = on` wakes the computer a minute before the next set
+  time of a brief, a schedule or a read in triggers.ini. Off by default,
+  Windows only so far, and not yet tried on a computer that is really
+  asleep.
+- A server inside harness, `computer`, reads the computer: free disk space,
+  free memory, the Wi-Fi signal, how long it has run, and on Linux the
+  temperature and a Raspberry Pi's word on its power supply. A trigger
+  (`mcp = computer/attention`) tells you once when a disk is nearly full,
+  a restart waits, it is too hot or its power is too weak. It needs no
+  rule: the server only reads.
+- `harness doctor` has two more lines, `Computer` and `Sleep`
+  (docs/computer.md).
+
 ### Clearer words
 
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
