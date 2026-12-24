@@ -1498,7 +1498,7 @@ test "a_long_file_list_is_cut_to_the_question" {
     const a = arena.allocator();
     var files: std.ArrayList(FileChange) = .empty;
     for (0..200) |i| try files.append(a, .{ .rel = try std.fmt.allocPrint(a, "img/picture-{d}.png", .{i}), .size = 2048, .sha = @splat('a'), .change = if (i == 150) .changed else .same });
-    const s: Staged = .{ .id = "00000000000000a1", .name = "big", .version = 2, .was = 1, .ini = "[app]\nname = big\n", .manifest = .{ .name = "big" }, .old = .{ .name = "big" }, .files = files.items, .digest = @splat('0'), .inline_in = &.{} };
+    const s: Staged = .{ .id = "00000000000000a1", .name = "big", .version = 2, .was = 1, .ini = "[app]\nname = big\n", .manifest = .{ .name = "big" }, .old = .{ .name = "big" }, .files = files.items, .digest = @splat('0'), .base = "", .inline_in = &.{} };
     const text = try describe(a, s, "main", 11000);
     try t.expect(text.len <= 11000);
     // the changed file first, the rest counted, the review page last
