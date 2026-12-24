@@ -21,7 +21,9 @@ under `harness-vVERSION`.
   up a result. When your message names two or more files that are there
   ("Compare plan.md with budget.md"), harness opens them itself and the
   answer comes from their text; one that wasn't opened is named after the
-  answer.
+  answer. A file's name may have spaces in it ("trip notes.md") or stand
+  in quotes. Where the model would have answered without opening a file
+  you named ("Translate plan.md into Polish"), harness opens it first.
 
 ### The computer harness runs on
 

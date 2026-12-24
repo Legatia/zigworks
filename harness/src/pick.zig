@@ -312,18 +312,24 @@ pub fn namesFile(text: []const u8) bool {
 /// At most so many files are opened for one message that names several.
 pub const max_named = 4;
 
-/// The text files `text` names ("plan.md", "notes/todo.txt"), each once,
-/// in the order they stand. An address that ends like one
-/// ("https://example.com/a.md") and a full path ("C:\\x\\a.md") are among
-/// them, whole.
+/// The words of `text` that end like a text file's name ("plan.md",
+/// "notes/todo.txt"), in the order they stand, each as often as it
+/// stands: two of them may be the ends of two names (`spellings`). An
+/// address that ends like one ("https://example.com/a.md") and a full
+/// path ("C:\\x\\a.md") are among them, whole.
 pub fn namedFiles(a: Allocator, text: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var i: usize = 0;
     while (i < text.len) {
         // a word of a name's letters; where it ends is where a name could
         while (i < text.len and !inName(text[i])) i += 1;
+        // typographic quotes are no letters of it: \u{201e}plan.md\u{201d}
+        if (quoteAt(text, i)) |q| {
+            i += q;
+            continue;
+        }
         const from = i;
-        while (i < text.len and inName(text[i])) i += 1;
+        while (i < text.len and inName(text[i]) and quoteAt(text, i) == null) i += 1;
         // without the full stop of the sentence ("Read plan.md.")
         const name = std.mem.trimEnd(u8, text[from..i], "./\\:");
         if (!namesFile(name)) continue;
@@ -331,17 +337,90 @@ pub fn namedFiles(a: Allocator, text: []const u8) ![]const []const u8 {
         const known = for (file_endings) |e| {
             if (std.ascii.eqlIgnoreCase(ext, e)) break true;
         } else false;
-        if (!known) continue;
-        const have = for (out.items) |x| {
-            if (std.mem.eql(u8, x, name)) break true;
-        } else false;
-        if (!have) try out.append(a, name);
+        if (known) try out.append(a, name);
     }
     return out.items;
 }
 
 fn inName(c: u8) bool {
     return isLetter(c) or std.mem.indexOfScalar(u8, "._-/\\:", c) != null;
+}
+
+/// The quotes a file's name may stand between: the opening one and the
+/// closing one.
+const quote_pairs = [_][2][]const u8{
+    .{ "\"", "\"" },                     .{ "'", "'" },                       .{ "`", "`" },
+    .{ "\xe2\x80\x9e", "\xe2\x80\x9d" }, .{ "\xe2\x80\x9e", "\xe2\x80\x9c" }, .{ "\xe2\x80\x9c", "\xe2\x80\x9d" },
+    .{ "\xe2\x80\x98", "\xe2\x80\x99" }, .{ "\xc2\xab", "\xc2\xbb" },
+};
+
+/// The ways to read `end_word`, one of `namedFiles(text)` and so a part of
+/// `text`, as a file's name, in the order to try them: all that stands in
+/// the quotes around it ("trip notes.md" for its "notes.md"), the word
+/// itself, then the word with the three, two and one words before it. A
+/// name with spaces in it is found so: the first that is there is the file.
+pub fn spellings(a: Allocator, text: []const u8, end_word: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const from = @intFromPtr(end_word.ptr) - @intFromPtr(text.ptr);
+    const end = from + end_word.len;
+    const whole = inQuotes(text, from, end);
+    if (whole) |w| try out.append(a, w);
+    try out.append(a, end_word);
+    // the words before it, each after one space
+    var starts: [3]usize = undefined;
+    var n: usize = 0;
+    var i = from;
+    while (n < starts.len and i >= 2 and text[i - 1] == ' ') {
+        var j = i - 1;
+        while (j > 0 and inWider(text[j - 1])) j -= 1;
+        // a typographic quote among its letters is where the word begins
+        var k = j;
+        while (k < i - 1) : (k += 1) {
+            if (quoteAt(text, k)) |len| j = k + len;
+        }
+        if (j >= i - 1) break;
+        starts[n] = j;
+        n += 1;
+        i = j;
+    }
+    while (n > 0) : (n -= 1) {
+        const wider = text[starts[n - 1]..end];
+        if (whole == null or wider.len != whole.?.len) try out.append(a, wider);
+    }
+    return out.items;
+}
+
+fn inWider(c: u8) bool {
+    return isLetter(c) or std.mem.indexOfScalar(u8, "._-/\\'", c) != null;
+}
+
+/// The length of the typographic quote that `text[i..]` begins with.
+fn quoteAt(text: []const u8, i: usize) ?usize {
+    if (i >= text.len or text[i] < 0x80) return null;
+    for (quote_pairs) |q| for (q) |mark| {
+        if (std.mem.startsWith(u8, text[i..], mark)) return mark.len;
+    };
+    return null;
+}
+
+/// All that stands in the quotes that close right after `text[from..end]`,
+/// when that is more than the word itself and on one line; else null.
+fn inQuotes(text: []const u8, from: usize, end: usize) ?[]const u8 {
+    var best: ?usize = null;
+    for (quote_pairs) |q| {
+        if (!std.mem.startsWith(u8, text[end..], q[1])) continue;
+        const low = from -| 120;
+        const open = std.mem.lastIndexOf(u8, text[low..from], q[0]) orelse continue;
+        const mark = low + open;
+        // an apostrophe ("the owner's") opens nothing
+        if (q[0][0] == '\'' and mark > 0 and isLetter(text[mark - 1])) continue;
+        const start = mark + q[0].len;
+        if (best == null or start > best.?) best = start;
+    }
+    const start = best orelse return null;
+    const whole = std.mem.trimStart(u8, text[start..end], " ");
+    if (whole.len == end - from or std.mem.indexOfScalar(u8, whole, '\n') != null) return null;
+    return whole;
 }
 
 /// Harness's own calls that read the files `names`: no model is asked
@@ -362,8 +441,9 @@ pub fn readCalls(a: Allocator, names: []const []const u8, id: []const u8) ![]mod
 pub const Opened = struct { name: []const u8, text: []const u8 = "", failed: bool = false, missing: bool = false };
 
 const only_read = "the files were only read, nothing was written or changed.";
+const only_read_one = "the file was only read, nothing was written or changed.";
 
-/// What the files gave, for the answer to a message that names several:
+/// What the files gave, for the answer to a message that names them:
 /// each one's lines behind "> ", cut so that all of them fit.
 pub fn toldOfFiles(a: Allocator, said: []const u8, files: []const Opened, language: ?[]const u8) ![]const u8 {
     var read: usize = 0;
@@ -372,7 +452,7 @@ pub fn toldOfFiles(a: Allocator, said: []const u8, files: []const Opened, langua
     }
     const each = max_outcome / @max(read, 1);
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, only_read);
+    try out.appendSlice(a, if (files.len == 1) only_read_one else only_read);
     for (files) |f| {
         if (f.missing) {
             try out.print(a, "\n{s}: there is no file of this name.", .{f.name});
@@ -1783,10 +1863,50 @@ test "the_files_a_message_names_and_what_is_asked_from_them" {
     defer arena.deinit();
     const a = arena.allocator();
     const names = try namedFiles(a, "Compare plan.md with \"notes/Budget.TXT\", then plan.md again. Is go\xc5\x9bcie-2.md newer?");
-    try t.expectEqual(3, names.len);
+    try t.expectEqual(4, names.len);
     try t.expectEqualStrings("plan.md", names[0]);
     try t.expectEqualStrings("notes/Budget.TXT", names[1]);
-    try t.expectEqualStrings("go\xc5\x9bcie-2.md", names[2]);
+    try t.expectEqualStrings("plan.md", names[2]);
+    try t.expectEqualStrings("go\xc5\x9bcie-2.md", names[3]);
+    // a name with spaces in it is found by its last word. The ways to read
+    // it: what stands in the quotes around it, the word, then the word
+    // with three, two and one words before it
+    const said = "Compare plan.md, budget.md and trip notes.md with \"my old notes.md\" and the owner's \xe2\x80\x9elist.md\xe2\x80\x9d";
+    const ends = try namedFiles(a, said);
+    try t.expectEqual(5, ends.len);
+    const bare = try spellings(a, said, ends[0]);
+    try t.expectEqual(2, bare.len);
+    try t.expectEqualStrings("plan.md", bare[0]);
+    try t.expectEqualStrings("Compare plan.md", bare[1]);
+    // a comma ends what a name can be, and so does a second space
+    try t.expectEqual(1, (try spellings(a, said, ends[1])).len);
+    const wide = try spellings(a, said, ends[2]);
+    try t.expectEqual(4, wide.len);
+    try t.expectEqualStrings("notes.md", wide[0]);
+    try t.expectEqualStrings("budget.md and trip notes.md", wide[1]);
+    try t.expectEqualStrings("and trip notes.md", wide[2]);
+    try t.expectEqualStrings("trip notes.md", wide[3]);
+    // in quotes: all of it first, and no words from before the quotes
+    const whole = try spellings(a, said, ends[3]);
+    try t.expectEqual(3, whole.len);
+    try t.expectEqualStrings("my old notes.md", whole[0]);
+    try t.expectEqualStrings("notes.md", whole[1]);
+    try t.expectEqualStrings("old notes.md", whole[2]);
+    // quotes around the word alone add nothing, and an apostrophe opens none
+    const one = try spellings(a, said, ends[4]);
+    try t.expectEqual(1, one.len);
+    try t.expectEqualStrings("list.md", one[0]);
+    const two = "Read  far.md";
+    try t.expectEqual(1, (try spellings(a, two, (try namedFiles(a, two))[0])).len);
+    // typographic quotes are no letters of a name
+    const pl = "Por\xc3\xb3wnaj \xe2\x80\x9eplan.md\xe2\x80\x9d i \xe2\x80\x9emoje notatki.md\xe2\x80\x9d";
+    const in_pl = try namedFiles(a, pl);
+    try t.expectEqual(2, in_pl.len);
+    try t.expectEqualStrings("plan.md", in_pl[0]);
+    const whole_pl = try spellings(a, pl, in_pl[1]);
+    try t.expectEqual(2, whole_pl.len);
+    try t.expectEqualStrings("moje notatki.md", whole_pl[0]);
+    try t.expectEqualStrings("notatki.md", whole_pl[1]);
     // a word with a full stop in it is no file, nor one of a kind that isn't text
     try t.expectEqual(0, (try namedFiles(a, "Version 2.5 is out, see example.com and photo.jpg. An old a.md.bak too.")).len);
     try t.expectEqual(1, (try namedFiles(a, "Read plan.md.")).len);

@@ -4723,30 +4723,46 @@ const Small = union(enum) {
 /// name, or it is one too many.
 const Named = struct { calls: []model.Block, left: []const pick.Opened };
 
-/// A message that names two or more files that are there (pick.zig
+/// A message that names `least` or more files that are there (pick.zig
 /// `namedFiles`), where the answer is to come from reading: a small model
-/// opens one of them and makes the rest up, so harness opens them. Null:
-/// it names fewer, files can't be read in this run, or one of them is an
-/// address or lies outside the workspace: that one is not harness's to
-/// open unasked, and "there is none" could be untrue of it.
-fn severalFiles(s: *Short, text: []const u8, defs: []const model.ToolDef) !?Named {
+/// opens one of them and makes the rest up, or answers without any, so
+/// harness opens them. Null: it names fewer, files can't be read in this
+/// run, or one of them is an address or lies outside the workspace: that
+/// one is not harness's to open unasked, and "there is none" could be
+/// untrue of it.
+fn severalFiles(s: *Short, text: []const u8, defs: []const model.ToolDef, least: usize) !?Named {
     const can = for (defs) |d| {
         if (std.mem.eql(u8, d.name, "read_file")) break true;
     } else false;
     if (!can) return null;
     var there: std.ArrayList([]const u8) = .empty;
     var left: std.ArrayList(pick.Opened) = .empty;
-    for (try pick.namedFiles(s.a, text)) |name| {
-        if (std.mem.indexOfScalar(u8, name, ':') != null) return null;
-        _ = gate.confined(s.a, s.r.io, s.r.env.workspace, name) catch return null;
-        if (!try isThere(s.r, s.a, name)) {
-            try left.append(s.a, .{ .name = name, .missing = true });
+    for (try pick.namedFiles(s.a, text)) |word| {
+        if (std.mem.indexOfScalar(u8, word, ':') != null) return null;
+        _ = gate.confined(s.a, s.r.io, s.r.env.workspace, word) catch return null;
+        // "trip notes.md" is found by its last word: before that counts as
+        // missing, what stands in quotes around it and the words before it
+        // are tried, and the first that is there is the file
+        const ways = try pick.spellings(s.a, text, word);
+        const name: ?[]const u8 = for (ways) |w| {
+            if (if (w.ptr == word.ptr) try isThere(s.r, s.a, w) else opens(s.r, s.a, w)) break w;
+        } else null;
+        const twice = if (name) |n| for (there.items) |x| {
+            if (std.mem.eql(u8, x, n)) break true;
+        } else false else false;
+        const gone = name == null and for (left.items) |x| {
+            if (std.mem.eql(u8, x.name, ways[0])) break true;
+        } else false;
+        if (twice or gone) {
+            continue;
+        } else if (name == null) {
+            try left.append(s.a, .{ .name = ways[0], .missing = true });
         } else if (there.items.len == pick.max_named) {
-            try left.append(s.a, .{ .name = name, .text = "more files than are read for one message", .failed = true });
-        } else try there.append(s.a, name);
+            try left.append(s.a, .{ .name = name.?, .text = "more files than are read for one message", .failed = true });
+        } else try there.append(s.a, name.?);
     }
-    if (there.items.len < 2) return null;
-    try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .event = "several files named: opened without asking the model" });
+    if (there.items.len < least) return null;
+    try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .event = "named files: opened without asking the model" });
     return .{ .calls = try pick.readCalls(s.a, there.items, try std.fmt.allocPrint(s.a, "pick_{d}_{d}", .{ s.r.rid, s.steps.* })), .left = left.items };
 }
 
@@ -4844,6 +4860,14 @@ fn besideIt(r: *const Run, a: std.mem.Allocator, tool: []const u8, input_json: [
     };
     try v.object.put(a, "path", .{ .string = free });
     return .{ .input_json = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})}), .path = free, .stayed = path };
+}
+
+/// Whether `path` is in the workspace and there now, for certain: what
+/// can't be looked at counts as not there.
+fn opens(r: *const Run, a: std.mem.Allocator, path: []const u8) bool {
+    const at = gate.confined(a, r.io, r.env.workspace, path) catch return false;
+    _ = Io.Dir.cwd().statFile(r.io, at.path, .{}) catch return false;
+    return true;
 }
 
 fn isThere(r: *const Run, a: std.mem.Allocator, path: []const u8) !bool {
@@ -4980,9 +5004,11 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
         .say, .other => @tagName(got),
     }, .percent = @as(u8, @intFromFloat(@round(share * 100))) });
     // to be read, or nothing in the list: with several files named, they
-    // are opened first and the answer is asked from them alone
-    if (got == .other or (got == .call and std.mem.eql(u8, got.call.id, "read_file"))) {
-        if (try severalFiles(s, text, defs)) |named| return .{ .call = .{ .row = pick.rowOf("read_file"), .named = named } };
+    // are opened first and the answer is asked from them alone. A plain
+    // answer is never given without the files the message names: there
+    // one that is there is enough
+    if (got == .say or got == .other or (got == .call and std.mem.eql(u8, got.call.id, "read_file"))) {
+        if (try severalFiles(s, text, defs, if (got == .say) 1 else 2)) |named| return .{ .call = .{ .row = pick.rowOf("read_file"), .named = named } };
     }
     return switch (got) {
         .call => |row| .{ .call = .{ .row = row } },
@@ -13958,13 +13984,14 @@ test "the_files_a_message_names_are_opened_for_a_small_model_and_the_answer_is_f
     const r3 = try f.say("Read plan.md, then write a short version to short.md");
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("A short version: train on Friday, two nights.", r3.text);
-    // and a plain answer stays one
+    // picked as a plain answer: never without the files it names
     try picks(&f, 14, "chat");
     try f.e.script(16, model.oaTextReply("English"));
     try f.e.script(17, model.oaTextReply("Plan and budget."));
     const r4 = try f.say("Translate the names plan.md and budget.md");
     defer freeResult(&f.run, r4);
     try t.expectEqualStrings("Plan and budget.", r4.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(17), "\\nplan.md:\\n> Train on Friday at 9\\n> Hotel for two nights\\nbudget.md:\\n> Train 240") != null);
     // an address among them, or a path that leaves the workspace: harness
     // opens none by itself, and the turn goes on with every tool
     for ([_][]const u8{ "Compare plan.md and budget.md with https://example.com/plan.md", "Compare plan.md and budget.md with ../budget.md" }, 0..) |said, i| {
@@ -13980,6 +14007,47 @@ test "the_files_a_message_names_are_opened_for_a_small_model_and_the_answer_is_f
         try t.expectEqual(1, last[2].blocks.len);
         try t.expectEqualStrings("c9", last[2].blocks[0].tool_result.id);
     }
+
+    // a name with spaces in it is found by its last word, and before that
+    // word counts as missing the words before it are tried: "trip
+    // notes.md" is there. What stands in quotes is tried whole, and when
+    // there is none of that name, its last word is the file
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/trip notes.md", .data = "Museum on Saturday\n" });
+    try picks(&f, 26, "other");
+    try f.e.script(28, model.oaTextReply("English"));
+    try f.e.script(29, model.oaTextReply("Three files."));
+    const r6 = try f.say("Compare \"see plan.md\", budget.md and trip notes.md");
+    defer freeResult(&f.run, r6);
+    try t.expectEqualStrings("Three files.", r6.text);
+    const three = try f.e.request(29);
+    try t.expect(std.mem.indexOf(u8, three, "\\nplan.md:\\n> Train on Friday at 9") != null);
+    try t.expect(std.mem.indexOf(u8, three, "\\ntrip notes.md:\\n> Museum on Saturday\\nOwner: ") != null);
+    try t.expect(std.mem.indexOf(u8, three, "there is no file") == null);
+    // in quotes it is that file, also where the last word alone is one too
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/notes.md", .data = "Other notes\n" });
+    try picks(&f, 30, "other");
+    try f.e.script(32, model.oaTextReply("English"));
+    try f.e.script(33, model.oaTextReply("Two files."));
+    const r7 = try f.say("Compare plan.md with 'trip notes.md'");
+    defer freeResult(&f.run, r7);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(33), "\\ntrip notes.md:\\n> Museum on Saturday\\nOwner: ") != null);
+
+    // one file that is there is enough where the pick is a plain answer
+    try picks(&f, 34, "chat");
+    try f.e.script(36, model.oaTextReply("English"));
+    try f.e.script(37, model.oaTextReply("Train on Friday at 9. Hotel for two nights."));
+    const r8 = try f.say("Translate plan.md into English");
+    defer freeResult(&f.run, r8);
+    try t.expectEqualStrings("Train on Friday at 9. Hotel for two nights.", r8.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(37), "Outcome: the file was only read, nothing was written or changed.\\nplan.md:\\n> Train on Friday at 9\\n> Hotel for two nights\\nOwner: Translate plan.md into English") != null);
+    // and with none that is there, the plain answer is as it was
+    try picks(&f, 38, "chat");
+    try f.e.script(40, model.oaTextReply("English"));
+    try f.e.script(41, model.oaTextReply("You're welcome."));
+    const r9 = try f.say("Thanks for gone.md");
+    defer freeResult(&f.run, r9);
+    try t.expectEqualStrings("You're welcome.", r9.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(41), "[note] Answer from what you know.") != null);
 }
 
 test "what_is_said_of_a_file_nobody_opened_is_not_passed_on" {

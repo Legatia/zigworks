@@ -152,7 +152,12 @@ more. Then:
   address or a path outside the workspace among them, the turn goes on as
   above. The files are read whole only while they are short: together they
   get about 6000 characters, and the model is told when it has only a
-  file's beginning. Its sums from them can still be wrong.
+  file's beginning. Its sums from them can still be wrong. A name with
+  spaces in it is found by its last word: before "notes.md" counts as
+  missing, "trip notes.md" is tried, with up to three words before it, and
+  what stands in quotes is tried whole. Where the pick is only an answer,
+  one named file that is there is enough: "Translate plan.md into Polish"
+  is answered from the file, never without it.
 - **Only an answer:** it is told that it has no tool and may not say it
   did something.
 
