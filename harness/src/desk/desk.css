@@ -205,9 +205,11 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .live { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .live[hidden] { display: none; }
 .live-words { flex: 1 1 0; min-width: 0; }
-.live-what { display: flex; color: var(--cyan); font-weight: 600; white-space: nowrap; }
+.live-what, .live-now { display: flex; min-width: 0; }
+.live-what { color: var(--cyan); font-weight: 600; white-space: nowrap; }
 .live-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.live-lead, .live-until { flex: none; }
+.live-lead, .live-until, .live-how { flex: none; }
+.live-desk, .live-dot { white-space: pre; }
 .live-until::before { content: " · "; white-space: pre; }
 .live-last { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-last.bad { color: var(--bad); }
@@ -227,10 +229,11 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 
 .cols { flex: 1; display: flex; min-height: 0; }
 .main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.side { flex: 0 0 348px; min-width: 0; background: var(--panel); border-left: 1px solid var(--line); padding: 20px 20px 28px; display: flex; flex-direction: column; gap: 28px; overflow-x: hidden; overflow-y: auto; scroll-padding: 8px; }
+.side { flex: 0 0 348px; min-width: 0; background: var(--panel); border-left: 1px solid var(--line); padding: 20px 20px 28px; display: flex; flex-direction: column; gap: 28px; overflow-x: hidden; overflow-y: auto; scroll-padding: 8px 8px 28px; }
 /* more below the panel's foot: its last lines fade. A strip (the panel's last
    child) that stays at the foot while the panel scrolls further; at the
-   panel's end it lies on the padding and shows nothing */
+   panel's end it lies on the padding and shows nothing. What the keyboard
+   goes to stops above it (scroll-padding) */
 .side-foot { flex: none; position: sticky; bottom: -28px; height: 28px; margin: -28px -20px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
 
 /* ---- the stage: the avatar takes most of the window ---- */
@@ -373,13 +376,29 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    the message field), so they take no line of their own and nothing moves
    when they come and go. At its least (--log-least) three lines of the talk
    stay clear of them. */
-:root { --log-least: 143px; --chat-least: calc(var(--chat-rest, 168px) + var(--log-least)); }
+/* (--chat-rest: what the chat takes besides its log. desk.js measures it; until then it is about right here and in the smaller windows, or the message field would move as the page begins) */
+:root { --log-least: 143px; --chat-rest: 132px; --chat-least: calc(var(--chat-rest) + var(--log-least)); }
 .log-box { position: relative; flex: 0 1 auto; min-height: var(--log-least); display: flex; flex-direction: column; max-width: 900px; width: 100%; margin: 0 auto; }
 .log { list-style: none; margin: 0 -6px 0 0; padding: 0 10px 0 0; width: calc(100% + 6px); max-height: 26vh; min-height: var(--log-least); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); padding-top: 14px; scroll-padding: 8px; }
 /* (10 px at its right, an overlay scrollbar's own strip, 6 of them over
    the edge: the messages still end where Send does) */
 /* more below: the foot fades as the top does */
 .log.below { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); }
+/* in one column the page under the log moves with its height: at the first load it is as tall as it can be here, until its messages are there (desk.js, logDrawn) */
+@media (max-width: 900px) {
+  .log.first { height: 100vh; }
+}
+/* In one column the log scrolls inside a page that scrolls: a wheel or a
+   trackpad that comes to its end stops there, and the page stays. Not for a
+   finger: a new swipe that begins at its end moves the page, or a phone's
+   reader would be caught in it. (tabindex: only where it does scroll; the
+   side panel does not in one column.) */
+@media (pointer: fine) {
+  .log[tabindex], .log-lines[tabindex] { overscroll-behavior: contain; }
+}
+/* the keyboard's ring round it: outside its text, and on its neighbour, for the log's own would fade with its top and foot */
+.log:focus-visible { outline: none; }
+.log:focus-visible + .log-foot::before { content: ""; position: absolute; top: -2px; right: -12px; bottom: -3px; left: -8px; border: 2px solid var(--cyan); }
 .log-foot { position: absolute; left: 0; right: 4px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 .log-foot > * { flex: none; pointer-events: auto; }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
@@ -511,6 +530,9 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* (whole pixels: the list is scrolled by a new item's height, and a scroll lands on whole ones) */
 /* (even lines: the room kept for "Show all" would else take the last word down alone) */
 .item .title { font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; text-wrap: balance; }
+/* an option in a title or a text goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
+.item .opt { display: inline-block; max-width: 100%; }
+.item .dash { white-space: nowrap; }
 /* a character that hides or reorders text, as its code: the look Files has for it (on an answer's fill in the label's colour) */
 .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 .choices button .spelled { color: inherit; }
@@ -552,6 +574,16 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
    land on another answer, and the wait shows. (A field being typed in stays
    as it is.) */
 .choices.settling button, .actions.settling button { opacity: 0.55; pointer-events: none; }
+/* The keyboard's ring on an answer that is off or held isn't dimmed: its
+   words alone are, and a lit one's fill, by as much as the whole button is
+   without the ring. (A web view without color-mix dims all of it.) */
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  .item .choices button:where([aria-disabled="true"]), .msg > .choices button:where([aria-disabled="true"]) { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .choices button:where([aria-disabled="true"]:focus-visible:not(.pressed)) { opacity: 1; color: color-mix(in srgb, var(--text) 50%, transparent); }
+  .choices.settling button:where(:focus-visible:not(.pressed)) { opacity: 1; color: color-mix(in srgb, var(--text) 55%, transparent); }
+  .item.typed .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { --focus-edge: var(--cyan); --focus-in: 0px; --lit: var(--magenta); background: color-mix(in srgb, var(--lit) 50%, var(--ground)); color: color-mix(in srgb, var(--on-accent) 50%, var(--ground)); }
+  .item.urgent.typed .answer button[aria-disabled="true"]:focus-visible { --lit: var(--alert); }
+}
 /* an answer sent: the pressed button keeps its strength and gets a frame, the rest of the row is off */
 .item.sent .choices, .msg.sent > .choices { pointer-events: none; }
 .choices button.pressed { opacity: 1; --focus-edge: var(--text); --focus-w: 2px; }
@@ -637,6 +669,10 @@ button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; colo
 /* (beside no second line it has the bar to itself) */
 :root[data-avatar="small"] .card .state:has(+ .line1[hidden]) { max-width: none; }
 :root[data-avatar="small"] .card .line1 { flex: 1 1 0; min-width: 0; font: 500 13px var(--body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* with the reader's own spacing (desk.js, fitStage) the line has a second row where it doesn't fit beside the state */
+:root[data-avatar="small"] .card.spaced { flex-wrap: wrap; align-content: center; row-gap: 0; }
+:root[data-avatar="small"] .card.spaced .state { max-width: 100%; }
+:root[data-avatar="small"] .card.spaced .line1 { flex: 0 1 auto; max-width: 100%; }
 :root[data-avatar="small"] button.stage-btn { right: 0; bottom: 0; width: 44px; height: 44px; background: none; }
 :root[data-avatar="small"] .chat { flex: 1 1 auto; padding-top: 16px; }
 :root[data-avatar="small"] .log-box { flex: 1 1 auto; }
@@ -644,7 +680,7 @@ button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; colo
 :root[data-avatar="small"] .log > :first-child { margin-top: auto; }
 /* beside the chat, the avatar docks under the side panel's lists, as wide as they are */
 @media (min-width: 901px) {
-  :root[data-avatar="small"] .cols { background: linear-gradient(to left, var(--panel) 348px, var(--line) 348px, var(--line) 349px, transparent 349px); }
+  :root[data-avatar="small"] .cols { background: linear-gradient(to left, var(--panel) 347px, var(--line) 347px, var(--line) 348px, transparent 348px); }
   :root[data-avatar="small"] .side { margin-bottom: 205px; border-bottom: 1px solid var(--line); }
   :root[data-avatar="small"] .stage { right: 20px; width: 307px; height: 173px; box-shadow: none; }
 }
@@ -962,7 +998,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .stage { min-height: 140px; }
 }
 @media (max-height: 500px) {
-  :root { --log-least: 128px; }
+  :root { --log-least: 128px; --chat-rest: 106px; }
   .chat, :root[data-avatar="small"] .chat { padding-top: 8px; padding-bottom: 6px; gap: 4px; }
   .compose { margin-top: 0; }
   .log-lines { max-height: calc(100% - 92px); }
@@ -992,10 +1028,9 @@ label.block { display: block; margin: 2px 0 6px; }
   .brand .mark { display: flex; flex-wrap: wrap; column-gap: 0.45em; height: 20px; line-height: 20px; overflow: hidden; }
   /* (from sight only: the mark is the page's main heading, which a screen reader still needs) */
   .top.lost .brand, .top.live-on .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  /* a live session: what it is on, and until when under it. What came of a press on its Stop is there in place of both */
-  .live-what { display: block; }
-  .live-app, .live-until { display: block; overflow: hidden; text-overflow: ellipsis; }
-  .live-until::before { content: none; }
+  /* a live session: the app and until when, and whether it is paused or a dry run under them (a long app name gives way, the time never). What came of a press on its Stop is there in place of both */
+  .live-what, .live-how { display: block; }
+  .live-desk, .live-dot { display: none; }
   .live-last:not(.bad), .top.refused .live-what { display: none; }
   .live-last.bad { white-space: normal; line-height: 17px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 }
@@ -1007,12 +1042,17 @@ label.block { display: block; margin: 2px 0 6px; }
   .compose.voiced .field { flex: 1 0 100%; }
 }
 @media (max-width: 360px) {
-  /* (the end time whole beside the three buttons) */
-  .live { gap: 8px; }
+  :root { --chat-rest: 180px; }
+  /* (the end time and "paused · dry run" whole beside the three buttons) */
+  .live, .top.live-on { column-gap: 4px; }
+  .top.live-on .facts { gap: 0; }
+  #liveStop { padding: 0 6px; }
   /* "Stop" would leave the field room for one word: the buttons always go under it, so none of them coming or going moves it */
   .compose { flex-wrap: wrap; justify-content: flex-end; }
   .compose .field { flex: 1 0 100%; }
 }
+@media (max-width: 340px) { .live-what { font-size: 12px; } }
+@media (max-width: 360px) and (max-height: 500px) { :root { --chat-rest: 154px; } }
 
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on.
    The whole page's hover styles are here ---- */
@@ -1026,7 +1066,7 @@ label.block { display: block; margin: 2px 0 6px; }
   .chat-head .switch:hover { color: var(--text); }
   .compose:not(:focus-within):hover, .item .answer input:hover { border-color: var(--muted); }
   .send:not(:disabled):not([aria-disabled="true"]):hover { background: var(--link-hi); }
-  .item .choices > button:not([aria-disabled="true"]):hover, .msg > .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
+  .item .choices > button:not([aria-disabled="true"]):hover, .item .answer button:not([aria-disabled="true"]):hover, .msg > .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   /* (a filled one: an edge of its own text's colour, which shows on any fill; the brightness is for a web view without color-mix) */
   .item.typed .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   .topics button:not([aria-current="true"]):hover, .apps a:hover { background: var(--hover); }
@@ -1050,6 +1090,8 @@ label.block { display: block; margin: 2px 0 6px; }
   button.cut-s:is(:disabled, [aria-disabled="true"]) { border-color: GrayText; color: GrayText; opacity: 1; }
   .send:not(:disabled):not([aria-disabled="true"]), .item.typed .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
   .send:not([aria-disabled="true"]):focus-visible, .item.typed .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
+  .item.typed .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { color: GrayText; }
+  .log:focus-visible + .log-foot::before { border-color: Highlight; }
   .switch .track::after { background: ButtonText; }
   .switch[aria-checked="true"] .track { border-color: Highlight; background: Highlight; }
   .switch[aria-checked="true"] .track::after { background: HighlightText; }

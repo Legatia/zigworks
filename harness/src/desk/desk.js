@@ -228,13 +228,20 @@ function spell(e, text) {
   return e;
 }
 
-/** `e` with room to break: a path or an address in it (a word with two slashes or more) may go on to the next line after a slash. */
-function paths(e) {
-  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE)) {
+// an option as it stands in a word, and its dashes with the letter after them
+const OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
+const DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+
+/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: its word goes on to the next line whole, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
+function paths(e, asIs) {
+  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /[-/]/.test(n.data))) {
     n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
       // ("~/" and a slash that begins the word stay with the first name)
-      const parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
-      return parts ? parts.flatMap((s, i) => (i ? [el("wbr"), s] : [s])) : [w];
+      const parts = (!asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g)) || [w];
+      const option = OPTION.test(w) && el("span", "opt");
+      const all = parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el("span", "dash", t) : t)) : [s])]);
+      if (option) option.append(...all);
+      return option ? [option] : all;
     }));
   }
   e.normalize();
@@ -874,6 +881,8 @@ function fitStage() {
   frame.classList.toggle("standing", beside && photo < h - 1);
   frame.classList.toggle("stacked", large && !beside && photo < h - 1);
   frame.classList.toggle("short", large && h > 0 && h < 170);
+  // (the reader's own spacing: the small avatar's line may take a second row, see .spaced)
+  $("card").classList.toggle("spaced", getComputedStyle($("line1")).letterSpacing !== "normal");
   const card = $("card").hidden ? null : $("card").getBoundingClientRect();
   const near = (a, b, by) => a.left < b.right + by && a.right > b.left - by && a.top < b.bottom + by && a.bottom > b.top - by;
   const add = $("addPortraitBtn");
@@ -932,15 +941,20 @@ function renderLive() {
   if (!on) liveSaid = "";
   else {
     // harness's clock, as the messages' times are; the keys by their names
-    const app = l.app + " on " + l.desk;
-    const until = ["until " + clock(l.until), l.dry ? "dry run" : "", l.paused ? "paused" : ""].filter(Boolean).join(" · ");
-    put($("liveApp"), app);
+    const until = "until " + clock(l.until);
+    const how = [l.paused ? "paused" : "", l.dry ? "dry run" : ""].filter(Boolean).join(" · ");
+    put($("liveApp"), l.app);
+    // (a narrow window has no room for the desktop: it is in the tip and in what is read out)
+    put($("liveDesk"), " on " + l.desk);
     put($("liveUntil"), until);
+    put($("liveDot"), how && " · ");
+    put($("liveHow"), how);
+    $("liveHow").parentNode.hidden = !how;
     const keys = (S.settings.hold_to_talk || "control+option+space").split("+").map(capital).join("+");
     const talk = inMacApp() && S.settings.voice ? "Hold " + keys + " to talk." : "";
     put($("liveLast"), liveSaid || (l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk));
     // (a line each, cut short when long: whole in the tip)
-    $("liveWords").title = "Live session: " + app + " · " + until + "\n" + $("liveLast").textContent;
+    $("liveWords").title = "Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + $("liveLast").textContent;
     $("liveLast").classList.toggle("bad", !!liveSaid);
   }
   // It stands in the top bar's free middle, and the bar is as tall with it
@@ -1409,7 +1423,7 @@ async function answer(box, it, key, text, pressed) {
  * open when its box is drawn again.
  */
 function itemText(text, draft, shut) {
-  const d = spell(el("div", draft ? "body draft" : "body"), text);
+  const d = paths(spell(el("div", draft ? "body draft" : "body"), text), true);
   if (!shut) return [d];
   d.classList.add("folds");
   d.addEventListener("scroll", () => fade(d));
@@ -2026,8 +2040,7 @@ function renderLately() {
   for (const l of list) {
     if (dayOf(l.at) !== day) {
       day = dayOf(l.at);
-      const d = new Date((l.at + S.offset * 60) * 1000);
-      const name = d.getUTCDate() + " " + monthNames[d.getUTCMonth()];
+      const name = dayName(l.at);
       rows.push({ key: "day " + day, sig: name, make: () => el("li", "day", name) });
     }
     // two lines alike are two rows
@@ -2526,18 +2539,24 @@ function newWords() {
 // log is padded inside by as much, so its end stays clear of them),
 // and while growing would move what the owner is on (the chat's heading, a
 // button on the stage): then it scrolls instead, and takes its height once
-// that moves nothing. Gives the change as steady() takes it: [the change,
-// the same with the box held].
+// that moves nothing. Also while a conversation loads in one column, where
+// the message field and all of the page under it would go up and down with
+// it: the log keeps the height it had, at the first load the most it takes
+// (.first in desk.css), and gets its own together with the messages. Gives
+// the change as steady() takes it: [the change, the same with the box held].
 let logTimer = 0;
 function logDrawn(change, stick) {
   const log = $("log");
   const h = log.getBoundingClientRect().height;
   clearTimeout(logTimer);
+  const loads = S.hist === "loading";
+  if (!loads) log.classList.remove("first");
+  const keeps = loads && !log.classList.contains("first") && matchMedia("(max-width: 900px)").matches;
   const draw = (held) => {
     change();
     const lines = $("logLines");
     lines.hidden = [...lines.children].every((p) => p.hidden);
-    log.style.height = held || !lines.hidden ? h + "px" : "";
+    log.style.height = held || keeps || !lines.hidden ? h + "px" : "";
     log.style.paddingBottom = lines.hidden ? "" : lines.offsetHeight + 8 + "px";
     // (never up: what the owner has scrolled on to stays)
     if (stick() && logFar() > 0) log.scrollTop = logPlace();
@@ -6169,7 +6188,7 @@ document.addEventListener("visibilitychange", () => {
     for (const e of [document.querySelector(".top"), $("compose"), $("stray"), $("micWhere"), document.querySelector(".chat-head")]) seen.observe(e);
     // the stage's frame or its card changed size: the caption's place is found again
     const stage = new ResizeObserver(fitStage);
-    for (const e of [$("card").parentNode, $("card")]) stage.observe(e);
+    for (const e of [$("card").parentNode, $("card"), $("stateLabel")]) stage.observe(e);
   } else addEventListener("resize", () => { above(); fitStage(); });
 }
 
