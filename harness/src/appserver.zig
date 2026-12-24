@@ -4039,6 +4039,9 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(js, "\"Not read aloud: \"");
     // seen before choosing: shown whenever a Gemini-format voice is offered
     try expectHas(js, "$(\"speakFree\").hidden = !(S.settings.speakers || []).some((x) => x.api === \"gemini\");");
+    // the floating window closed by its own button while harness can't save that: said, and no facts open it again
+    try expectHas(js, "    floatShut = !on;\n    // (the button was pressed since: what comes of that counts)\n    if (!(err instanceof SignedOut) && !queues.has(\"float\")) note(\"composeNote\", notChanged(err), true);");
+    try expectHas(js, "if (d.settings && (old(\"float\") || floatShut)) keep(d.settings, S.settings, [\"float\"]);");
     // "Send" while it is off is dull: its ring is an unfilled button's
     try expectHas(deskFile("desk.css").?, "\n.send[aria-disabled=\"true\"]:focus-visible { --focus-edge: var(--cyan); --focus-in: 0px; }");
     try expectHas(deskFile("desk.css").?, "\n  .send:not([aria-disabled=\"true\"]):focus-visible, ");

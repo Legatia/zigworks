@@ -194,7 +194,10 @@ your message (`POST send` with `"control":true`); typed by you, it is.
 
 **The floating window** (the Windows desk app, `[desk] float`): a small
 window on top of the others with the portrait, the state and the first
-open item; see docs/desk-app.md.
+open item; see docs/desk-app.md. Closed by its own button or Alt+F4 while
+harness can't save that, it stays closed on this page and the desk says
+"Not changed: …". harness still has it on: once the page is loaded anew it
+is open again.
 
 **Needs you** lists every open item, urgent ones first, then the oldest;
 **Conversations** has a dot for news since you last opened one on the desk

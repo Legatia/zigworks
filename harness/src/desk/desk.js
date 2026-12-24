@@ -2995,6 +2995,8 @@ async function sendMessage() {
 // says so, at each load of the page and at each press. Closed by its own
 // button or Alt+F4, the app tells this page (deskFloat), which writes it.
 let floatSaid = null;
+// (closed there while harness still has it on: what harness says of it opens nothing, until it has it off or the button is pressed)
+let floatShut = false;
 function sayFloat() {
   const on = !!S.settings.float;
   if (!canFloat || floatSaid === on) return;
@@ -3008,6 +3010,7 @@ $("floatBtn").addEventListener("click", async () => {
   sayFloat();
   try {
     await inTurn("float", () => post("settings", { float: on }));
+    floatShut = false;
   } catch (err) {
     // (not kept: the button and the window are as they were)
     S.settings.float = !on;
@@ -3020,7 +3023,13 @@ window.deskFloat = (on) => {
   S.settings.float = !!on;
   floatSaid = !!on;
   renderHeader();
-  inTurn("float", () => post("settings", { float: !!on })).catch(() => {});
+  inTurn("float", () => post("settings", { float: !!on })).then(() => {
+    floatShut = false;
+  }, (err) => {
+    floatShut = !on;
+    // (the button was pressed since: what comes of that counts)
+    if (!(err instanceof SignedOut) && !queues.has("float")) note("composeNote", notChanged(err), true);
+  });
 };
 
 // off in the page as served: before this script ran, the form would have
@@ -3978,6 +3987,8 @@ function keepAnswered(d, asked) {
   if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
   if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
   if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
+  if (d.settings && !d.settings.float) floatShut = false;
+  if (d.settings && (old("float") || floatShut)) keep(d.settings, S.settings, ["float"]);
   // (what became of a change whose answer never came is known now)
   if (d.settings && !old("speak")) speakSent = speakSent.filter((x) => !x.lost || asked <= x.lost);
 }
