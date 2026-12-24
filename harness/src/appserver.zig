@@ -190,8 +190,9 @@ const shell_js = @embedFile("apps/common/shell.js");
 
 /// One of the desk's fonts by the path the stylesheets ask for it under
 /// (`fonts/NAME.woff2`, relative to `/s/TOKEN/shell.css` and to an app's
-/// `/a/TOKEN/style.css`); null: not one. Looked up by its whole name in
-/// what the binary holds, so no path leads anywhere else.
+/// `/a/TOKEN/style.css`, the owner's apps' too); null: not one. Looked up
+/// by its whole name in what the binary holds, so no path leads anywhere
+/// else.
 fn fontFile(rel: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, rel, "fonts/") or !std.mem.endsWith(u8, rel, ".woff2")) return null;
     return deskFile(rel);
@@ -859,18 +860,32 @@ pub const Server = struct {
         const header: []const u8 = if (from_desk) "<a href=\"/desk\">Desk</a><h1>Apps</h1>" else "<h1>Apps</h1>";
         try s.pageHead(&out, a, "Apps", header);
         try out.appendSlice(a, "<main><ul>");
-        for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in</small></a></li>", .{ b.name, b.title });
-        for (try s.approvedNames(a)) |name| {
-            const f = (try s.findApp(a, name)) orelse continue;
+        var rows: std.ArrayList(Found) = .empty;
+        for (try s.approvedNames(a)) |name| if (try s.findApp(a, name)) |f| try rows.append(a, f);
+        for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in{s}</small></a></li>", .{ b.name, b.title, try twin(a, rows.items, b.name, b.title) });
+        for (rows.items) |f| {
+            const name = f.name;
             if (f.changed) {
                 try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, try changedSays(a, name) });
                 continue;
             }
-            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, f.heading, f.version });
+            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}{s}</small></a></li>", .{ name, f.heading, f.version, try twin(a, rows.items, name, f.title) });
         }
         try out.appendSlice(a, "</ul></main>");
         try s.pageTail(&out, a);
         return out.items;
+    }
+
+    /// The name of app `name` for its row on the page of apps, where a
+    /// built-in or another of `rows` has the same title (large and small
+    /// letters alike), as a copy of an app has at first; else "".
+    fn twin(a: std.mem.Allocator, rows: []const Found, name: []const u8, title: []const u8) ![]const u8 {
+        const same = for (rows) |f| {
+            if (std.ascii.eqlIgnoreCase(f.title, title) and !std.mem.eql(u8, f.name, name)) break true;
+        } else for (builtins) |b| {
+            if (std.ascii.eqlIgnoreCase(b.title, title) and !std.mem.eql(u8, b.name, name)) break true;
+        } else false;
+        return if (same) std.fmt.allocPrint(a, " · {s}", .{name}) else "";
     }
 
     /// The review page of the save `id`, or the word that it is over;
@@ -993,12 +1008,14 @@ pub const Server = struct {
         }
         if (found.draft) {
             const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", found.name });
-            const body = (try readFileIn(s.io, a, dir, rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+            const body = (try readFileIn(s.io, a, dir, rel)) orelse fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
             return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
         }
-        const file = folder.?.file(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+        // (harness's fonts for an app that asks for them by name and brings no
+        // file of that name: a copy of a built-in one looks as the built-in does)
+        const body = if (folder.?.file(rel)) |file| file.content else fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
         if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
-        return s.respond(req, .ok, file.content, contentType(rel), own_origin, .app, cors);
+        return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
     }
 
     /// A built-in app's page with the owner's theme where it says
@@ -1794,6 +1811,23 @@ test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
     // as approved: in its frame, by the name of its manifest
     try expectHas((try get(a, f.s.port, shell_page, f.host)).body, "/?in=page&amp;view=\" title=\"My &lt;Notes&gt;\"></iframe>");
     try expectHas((try get(a, f.s.port, try f.shellPath(""), f.host)).body, "<li><a href=\"notes\"><span>My &lt;Notes&gt;</span><small>v1</small></a></li>");
+    // two rows of one title have the app's name beside it, a built-in's too
+    for ([_][2][]const u8{ .{ "my-inbox", "inbox" }, .{ "other", "My <Notes>" } }) |x| {
+        const at = try std.fmt.allocPrint(a, "apps/{s}", .{x[0]});
+        try d.createDirPath(t.io, at);
+        try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/app.ini", .{at}), .data = try std.fmt.allocPrint(a, "[app]\nname = {s}\ntitle = {s}\n", .{ x[0], x[1] }) });
+        try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/index.html", .{at}), .data = "<!doctype html>" });
+        _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, x[0], "owner", 1);
+    }
+    const twins = (try get(a, f.s.port, try f.shellPath(""), f.host)).body;
+    for ([_][]const u8{
+        "<span>Inbox</span><small>Built in · inbox</small>",
+        "<span>inbox</span><small>v1 · my-inbox</small>",
+        "<span>My &lt;Notes&gt;</span><small>v1 · notes</small>",
+        "<span>My &lt;Notes&gt;</span><small>v1 · other</small>",
+        "<span>Log</span><small>Built in</small>",
+    }) |row| try expectHas(twins, row);
+    for ([_][]const u8{ "my-inbox", "other" }) |x| try t.expect(try apps.remove(t.io, a, f.apps_dir, f.state_dir, x));
 
     // changed after its approval, its manifest too, or gone but for the
     // approval: said by its own name (its title is part of what changed),
@@ -2216,8 +2250,29 @@ test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_app
         try t.expectEqualStrings(bytes, got.body);
         for ([_][]const u8{ "content-type: font/woff2", "cache-control: no-store", "access-control-allow-origin: null" }) |h| try expectHas(got.head, h);
     }
-    // an app of the owner's serves its own files alone
-    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", font), f.host)).status);
+    // and to an app of the owner's that has no such file, a copy of a
+    // built-in one say, and to its draft; nothing else of the desk's
+    const own = try get(a, f.s.port, try f.appPath("notes", "1", font), null_origin);
+    try t.expectEqual(200, own.status);
+    try t.expectEqualStrings(bytes, own.body);
+    for ([_][]const u8{ "content-type: font/woff2", "cache-control: no-store", "access-control-allow-origin: null" }) |h| try expectHas(own.head, h);
+    try f.tmp.dir.createDirPath(t.io, "draft/fonts");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "draft/app.ini", .data = "[app]\nname = notes\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "draft/index.html", .data = "<!doctype html>" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "draft/fonts/chakra-petch-latin-500-normal.woff2", .data = "its own" });
+    const draft_dir = try f.tmp.dir.realPathFileAlloc(t.io, "draft", a);
+    const id = "00000000000000d5";
+    _ = try apps.stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = draft_dir }, id);
+    const draft_token = f.s.appToken(id, "draft");
+    try t.expectEqualStrings(bytes, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/{s}", .{ &draft_token, font }), null_origin)).body);
+    // its own file of that name is the one it gets
+    try t.expectEqualStrings("its own", (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/fonts/chakra-petch-latin-500-normal.woff2", .{&draft_token}), null_origin)).body);
+    try f.tmp.dir.createDirPath(t.io, "apps/notes/fonts");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/" ++ font, .data = "its own" });
+    // (changed and not approved: no font either)
+    try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("notes", "1", "fonts/jetbrains-mono-latin-400-normal.woff2"), null_origin)).status);
+    try t.expectEqual(2, try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2));
+    try t.expectEqualStrings("its own", (try get(a, f.s.port, try f.appPath("notes", "2", font), null_origin)).body);
     // a name that is no font of the desk's, and tricks: nothing
     for ([_][]const u8{
         "fonts/nothing.woff2",
@@ -2233,7 +2288,7 @@ test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_app
         "FONTS/chakra-petch-latin-600-normal.woff2",
         "fonts\\chakra-petch-latin-600-normal.woff2",
     }) |tr| {
-        for ([_][]const u8{ try f.shellPath(tr), try f.appPath("inbox", "0.3.0", tr) }) |p| {
+        for ([_][]const u8{ try f.shellPath(tr), try f.appPath("inbox", "0.3.0", tr), try f.appPath("notes", "2", tr) }) |p| {
             const got = try get(a, f.s.port, p, f.host);
             if (got.status != 404) std.debug.print("{s}: {d}\n", .{ p, got.status });
             try t.expectEqual(404, got.status);

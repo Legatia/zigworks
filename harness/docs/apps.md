@@ -85,7 +85,9 @@ since wait behind "1 new run".
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
-`/a/TOKEN/fonts/NAME.woff2`). Nothing answers without this start's token,
+`/a/TOKEN/fonts/NAME.woff2`). An app of yours that asks for one of these
+names and has no such file gets harness's, so a fork looks as the app it was
+made from. Nothing answers without this start's token,
 a font and the stylesheet included: an old link, an unknown app or a save
 that is no longer waiting gets a 404 page that says so, holds its own few
 rules and loads nothing.
