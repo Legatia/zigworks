@@ -190,6 +190,21 @@ run(0 "the model has every mark they use; the longest of them makes a line of " 
 if("${all}" MATCHES "to train on" OR NOT EXISTS "${D}/made2/b.json")
   message(FATAL_ERROR "asked for the profiles alone:\n${all}")
 endif()
+# Nothing takes the place of a file that is there: not the lines, not a
+# profile, and not the name either is first written under. It is seen before
+# a recording is read, and what is there stays as it was.
+file(SHA256 "${D}/made/a.json" before)
+run(1 "rec.jsonl exists already; choose another name or remove it" voice --recordings "${D}/rec" --codec "${CODEC}" --out "${D}/rec.jsonl")
+run(1 "made/a.json exists already" voice --recordings "${D}/rec" --codec "${CODEC}" --profiles "${D}/made" --out "${D}/rec3.jsonl")
+file(MAKE_DIRECTORY "${D}/made3")
+file(WRITE "${D}/made3/b.json.part" "something of mine")
+run(1 "made3/b.json.part exists already" voice --recordings "${D}/rec" --codec "${CODEC}" --profiles "${D}/made3" --out "${D}/rec4.jsonl")
+run(1 "lines.txt exists already" voice --folder "${D}/voice" --out "${D}/lines.txt")
+file(SHA256 "${D}/made/a.json" after)
+file(READ "${D}/made3/b.json.part" mine)
+if(NOT "${before}" STREQUAL "${after}" OR NOT "${mine}" STREQUAL "something of mine" OR EXISTS "${D}/made3/a.json" OR EXISTS "${D}/rec3.jsonl" OR EXISTS "${D}/rec4.jsonl")
+  message(FATAL_ERROR "a voice that was refused wrote all the same")
+endif()
 # and a profile made here is a voice to speak in, with no training
 set(ENV{FAKE_SAY} "again<|code|><|c1_1|><|c2_2|><|c1_3|><|c2_4|><|word_end|>\n<|audio_end|>\n")
 run(0 "voiced.wav: 0.0 s of sound, 1 of 1 words, in " speak ${TOY} --codec "${CODEC}" --text "Again" --voice "${D}/made/b.json" --out "${D}/voiced.wav")

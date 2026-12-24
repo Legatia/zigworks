@@ -70,7 +70,12 @@ if(NOT "${magic}" STREQUAL "47475546" OR EXISTS "${D}/layer.gguf.part")
 endif()
 # what is there already is not touched
 run(1 "layer.gguf exists already" sort ${EYES} --folder "${D}/pics" --out "${D}/layer.gguf")
+# nor the name a layer is first written under: a file of that name is somebody's, and stays
 file(WRITE "${D}/mine.gguf.part" "something of mine")
+run(1 "mine.gguf.part exists already" sort ${EYES} --folder "${D}/pics" --out "${D}/mine.gguf")
+if(EXISTS "${D}/mine.gguf")
+  message(FATAL_ERROR "a sort that was refused left mine.gguf behind")
+endif()
 run(0 "holds the layer" sort ${EYES} --list "${D}/list.txt" --out "${D}/bylist.gguf" --seed 3 --rounds 50 --threads 2)
 # the same pictures, the same model, the same seed: the same layer, byte for byte
 run(0 "holds the layer" sort ${EYES} --folder "${D}/pics" --out "${D}/again.gguf")

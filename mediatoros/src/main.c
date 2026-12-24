@@ -1367,6 +1367,36 @@ static int finetune(int argc, char **argv, const tune_args *a)
     return rc;
 }
 
+/* Nothing is written over a file that is there, and a file is written under
+ * NAME.part first, which is as little this program's to take: 0 when both
+ * names are free, 1 with the reason in why. */
+static int name_taken_why(const char *out, char *why, size_t len)
+{
+    char part[AN_FS_PATH_MAX];
+    const char *const mine[2] = {out, part};
+    if (snprintf(part, sizeof(part), "%s.part", out) >= (int)sizeof(part)) {
+        snprintf(why, len, "cannot write %.300s", out);
+        return 1;
+    }
+    for (int i = 0; i < 2; i++) {
+        FILE *f = an_fopen(mine[i], "rb");
+        if (!f) continue;
+        fclose(f);
+        snprintf(why, len, "%.1000s exists already; choose another name or remove it", mine[i]);
+        return 1;
+    }
+    return 0;
+}
+
+/* The same, said at once. */
+static int name_taken(const char *out)
+{
+    char why[1200];
+    if (!name_taken_why(out, why, sizeof(why))) return 0;
+    fprintf(stderr, "mediatoros: %s\n", why);
+    return 1;
+}
+
 static int cmd_finetune(int argc, char **argv)
 {
     char err[300], part[1100];
@@ -1505,11 +1535,8 @@ static int cmd_sort(int argc, char **argv)
         return 1;
     }
     /* what can go wrong should do so before the pictures are looked at */
-    if ((f = an_fopen(out, "rb")) != NULL) {
-        fclose(f);
-        fprintf(stderr, "mediatoros: %s exists already; choose another name or remove it\n", out);
-        return 1;
-    }
+    if (name_taken(out)) return 1;
+    /* neither name is there: the file this makes to see that it can is its own to remove */
     f = snprintf(part, sizeof(part), "%s.part", out) < (int)sizeof(part) ? an_fopen(part, "ab") : NULL;
     if (!f) {
         fprintf(stderr, "mediatoros: cannot write %s\n", out);
@@ -1632,16 +1659,31 @@ done:
     return rc;
 }
 
+static int is_wav(const char *name)
+{
+    size_t l = strlen(name);
+    const char *e = name + (l > 4 ? l - 4 : 0);
+    return l > 4 && e[0] == '.' && (e[1] | 32) == 'w' && (e[2] | 32) == 'a' && (e[3] | 32) == 'v';
+}
+
 /* The same for every .wav of a folder, in the order of the alphabet. */
 static int profiles_of(const char *dir, an_dac *codec, const char *keep, an_sb *lines, an_voice_stats *st, double *seconds, char *err, size_t errlen)
 {
     char **names = NULL;
     int n = an_folder_list(dir, 0, &names, err, errlen), made = 0, rc = 0;
     if (n < 0) return -1;
+    /* no profile takes the place of a file that is there: all the names first, before the work */
+    for (int i = 0; keep && i < n && rc == 0; i++) {
+        an_sb name;
+        if (!is_wav(names[i])) continue;
+        an_sb_init(&name);
+        an_sb_printf(&name, "%s/%.*s.json", keep, (int)(strlen(names[i]) - 4), names[i]);
+        if (!name.buf || name.oom) snprintf(err, errlen, "out of memory"), rc = -1;
+        else if (name_taken_why(name.buf, err, errlen)) rc = -1;
+        an_sb_free(&name);
+    }
     for (int i = 0; i < n && rc == 0; i++) {
-        size_t l = strlen(names[i]);
-        const char *e = names[i] + (l > 4 ? l - 4 : 0);
-        if (l <= 4 || e[0] != '.' || (e[1] | 32) != 'w' || (e[2] | 32) != 'a' || (e[3] | 32) != 'v') continue;
+        if (!is_wav(names[i])) continue;
         rc = profile_of(dir, names[i], codec, keep, lines, st, seconds, err, errlen);
         made++;
     }
@@ -1679,6 +1721,7 @@ static int cmd_voice(int argc, char **argv)
                         "            With --llama LIBRARY --gguf FILE it also looks whether that model can learn the lines\n");
         return 1;
     }
+    if (out && name_taken(out)) return 1;
     memset(&st, 0, sizeof(st));
     memset(&pairs, 0, sizeof(pairs));
     an_sb_init(&lines);
@@ -1878,6 +1921,18 @@ done:
     return rc;
 }
 
+/* How many lines of a file of texts have a text in them. */
+static int texts_in(const char *lines)
+{
+    int n = 0;
+    for (const char *line = lines; *line;) {
+        size_t len = strcspn(line, "\n");
+        n += strspn(line, " \t") < strcspn(line, "\r\n"); /* as the lines are cut where they are said */
+        line += len + (line[len] != '\0');
+    }
+    return n;
+}
+
 /* A text to sound with a speech model and its sound codec; or, with
  * --written, the sound of tokens that a model wrote before. */
 static int cmd_speak(int argc, char **argv)
@@ -1901,6 +1956,7 @@ static int cmd_speak(int argc, char **argv)
                         "            --written FILE --out SOUND.wav                              the sound of tokens a model wrote before\n");
         return 1;
     }
+    if (out && name_taken(out)) return 1;
     sp.codec = an_dac_open(codec_file, threads, err, sizeof(err));
     if (!sp.codec) {
         fprintf(stderr, "mediatoros: %s\n", err);
@@ -1943,6 +1999,13 @@ static int cmd_speak(int argc, char **argv)
         if (err[0]) fprintf(stderr, "mediatoros: %s\n", err);
     }
     if (texts && !err[0] && !(lines = read_text(texts, (size_t)16 << 20, err, sizeof(err)))) fprintf(stderr, "mediatoros: %s\n", err);
+    /* the sound and the notes of each line get a name by its number: none takes a file's place */
+    for (int i = 1, n = lines && !err[0] ? texts_in(lines) : 0; i <= n && !err[0]; i++) {
+        char name[AN_FS_PATH_MAX];
+        for (int k = 0; k < 2 && !err[0]; k++)
+            if (snprintf(name, sizeof(name), "%s/%03d.%s", folder, i, k ? "txt" : "wav") < (int)sizeof(name) && name_taken_why(name, err, sizeof(err)))
+                fprintf(stderr, "mediatoros: %s\n", err);
+    }
     if (err[0] || (voice && !profile) || load_llama(argc, argv, &sp.m) != 1) goto done;
     sp.profile = profile;
     sp.longest = AN_BACKEND_LLAMA.ctx(sp.m);
