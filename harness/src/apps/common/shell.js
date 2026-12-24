@@ -308,6 +308,7 @@
   // under them: beside the answers, never on one.
   var looking = false;
   function look() {
+    stands();
     if (looking) return;
     looking = true;
     requestAnimationFrame(function () {
@@ -513,17 +514,28 @@
     look();
   }
 
+  // Where a row of answers is for the eye and the hand, in pixels on screen:
+  // zoomed into the page with two fingers, the part of it that is seen can
+  // go to another place, and every row in the page stays where it was.
+  function seenAt(r) {
+    var q = r.getBoundingClientRect();
+    var v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, scale: 1 };
+    return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };
+  }
+  function shifted(a, b) {
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 2;
+  }
   // where each item's answers stand now, and whether any of them left such a place
   function places() {
     var rows = [];
     every(function (b) {
-      rows.push([b.row, topOf(b.row)]);
+      rows.push([b.row, seenAt(b.row)]);
     });
     return rows;
   }
   function went(rows) {
     return rows.some(function (x) {
-      return list.contains(x[0]) && Math.abs(topOf(x[0]) - x[1]) >= 2;
+      return list.contains(x[0]) && shifted(seenAt(x[0]), x[1]);
     });
   }
   // Runs `change`, and holds the answers when it put one of them at another place.
@@ -535,18 +547,24 @@
     if (stood) stood = places();
   }
 
-  // The browser scrolls the list by itself too: to the caret when something
-  // is typed, pasted or the caret is moved in a field that stands partly out
-  // of view, and to what the Tab key comes to. The reader has scrolled
-  // nothing, so the answers it moved are held as after any other move, but
-  // for the Enter of the field it scrolled to: that goes where the letters
-  // went. The rows' places before it are kept for two frames, and looked at
-  // again in each and at every press. (A key that scrolls is the reader's
-  // own, in a field as well.)
+  // The browser scrolls the list by itself too, and pans in a page that is
+  // zoomed into: to the caret when something is typed, pasted or the caret is
+  // moved in a field that stands partly out of view, and to what the Tab key
+  // or a script gives the focus. The reader has scrolled nothing, so the
+  // answers it moved are held as after any other move, but for the Enter of
+  // the field it scrolled to: that goes where the letters went. Each such
+  // step has two frames (`frames`: those left). The rows' places before it
+  // (`stood`) are looked at again in each and at every press; with no step
+  // on its way they follow whatever else moves the rows, the reader's own
+  // scroll, pan and pinch too (stands, from look). (A key that scrolls is
+  // the reader's own, in a field as well.)
   var stood = null;
   var frames = 0;
+  function stands() {
+    if (!frames) stood = bar.hidden ? null : places();
+  }
   function shown() {
-    if (!stood || !went(stood)) return;
+    if (!frames || !stood || !went(stood)) return;
     rolled = { at: Date.now(), to: document.activeElement };
     stood = places();
     dim();
@@ -554,6 +572,9 @@
   function shows() {
     shown();
     stood = places();
+    twoFrames();
+  }
+  function twoFrames() {
     if (!frames) requestAnimationFrame(eachFrame);
     frames = 2;
   }
@@ -561,7 +582,7 @@
     shown();
     frames -= 1;
     if (frames) requestAnimationFrame(eachFrame);
-    else stood = null;
+    else stands();
   }
   document.addEventListener("keydown", function (e) {
     var types = e.target.tagName === "INPUT" && !/^(Page|Arrow[UD]|Home|End)/.test(e.key);
@@ -569,6 +590,11 @@
   }, true);
   document.addEventListener("beforeinput", function () {
     if (!bar.hidden) shows();
+  }, true);
+  // (told once the browser has gone there: the places kept are those from
+  // before. A press of the pointer gives the focus too, and scrolls nothing.)
+  document.addEventListener("focusin", function () {
+    if (!bar.hidden && (!pressing.pointer || pressing.pointer.over)) twoFrames();
   }, true);
   function settled(change) {
     watched(function () {
@@ -736,6 +762,8 @@
     fade();
     look();
   }
+  // (its answers stand once the motion it opens with is over)
+  bar.addEventListener("animationend", look);
 
   toggle.addEventListener("click", function (e) {
     // (a click from the keyboard carries no count of presses: no motion then)

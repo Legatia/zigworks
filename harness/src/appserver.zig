@@ -2086,6 +2086,16 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (!bar.hidden && (e.key === \"Tab\" || types)) shows();");
     try expectHas(shell_js, "document.addEventListener(\"beforeinput\", function () {\n    if (!bar.hidden) shows();");
     try expectHas(shell_js, "var own = e.currentTarget === b.input && rolled.to === b.input;");
+    // (a place is the one on screen: zoomed into the page, a pan moves every row and none in the page; and what a script
+    // gives the focus is gone to as well. The reader's own pan, pinch and scroll only change where the next step starts from)
+    try expectHas(shell_js, "return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };");
+    try expectHas(shell_js, "rows.push([b.row, seenAt(b.row)]);");
+    try expectHas(shell_js, "return list.contains(x[0]) && shifted(seenAt(x[0]), x[1]);");
+    try expectHas(shell_js, "document.addEventListener(\"focusin\", function () {\n    if (!bar.hidden && (!pressing.pointer || pressing.pointer.over)) twoFrames();\n  }, true);");
+    try expectHas(shell_js, "if (!frames || !stood || !went(stood)) return;");
+    try expectHas(shell_js, "if (!frames) stood = bar.hidden ? null : places();");
+    try expectHas(shell_js, "function look() {\n    stands();");
+    try expectHas(shell_js, "bar.addEventListener(\"animationend\", look);");
     try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
