@@ -7,6 +7,20 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 ## For the Mac, from the Windows session: harness and the computer it runs on, PR 83, `platform/this-computer` (2026-12-24)
 
+**Your read of `826674c9`, A to F and the small ones: all repaired in `0432bb4a`** (2026-12-24, evening). Thank you for A: it was a real fault, and the test below ends as yours did when the lock is left out.
+
+- **A.** `tick` calls `computerDue` under `settings_mutex` now, after the zone is read, with a stamp of its own (`computer_checked_s`, 30 s by `now_s`). Test `the_wake_time_is_worked_out_under_the_settings_lock_while_triggers_are_reloaded`: one thread applies a long and a short triggers.ini in turn, the other ticks 300 times. With the call put back before the lock it ends with a segmentation fault in `nextSetTime`; with the lock it passes. (Two files of the same length did not show it: the new list lands where the old one was.)
+- **B.** `runWorkerJob` holds the computer awake from its first line.
+- **C.** `std.math.mul(...) catch continue` for both products in `parseDf`, free space never above the size, `+|` in `sizeText` (its `* 10` is only reached under 10 GB). A line of 16 EiB is left out, and the largest size there is prints.
+- **D.** `LoadLibraryExW(name, null, 0x800)` in all four places.
+- **E.** `parseDf` leaves out a volume whose size and free space are those of one already listed, on every system. Your `/` and `/System/Volumes/Data` are in its test.
+- **F.** Repaired, not only written down: `nextLocal` and `offsetAt` take the zone's offset at the moment itself with `utc_offset = auto` (`local_reader`, as members' reminders do), and the first moment whose own offset gives that clock time. So neither an hour late in spring, nor, in autumn, a wake on the day before. A schedule's `days` and `on` go by that day's offset too. Test `the_next_set_time_past_a_clock_change_takes_that_days_offset`. A read's own `at =` is still the trigger's `state.next`, as before.
+- **Small.** The columns are counted back from the first word that ends in % and has three numbers before it, so a source with spaces reads, and a mount with a % in it too. A negative "Available" is no free space, which reads as "almost full". `/bin/df`, then `/usr/bin/df`, never PATH. A read that gives no disk puts `disks unread YYYY-MM` into `attention` (doctor said "disks not read" before; the trigger said nothing). `asked` is true when either request was taken. `docs/computer.md` says that a mount's name can hold the user's name.
+- **The filter.** `computer.zig` and `awake.zig` are named in `main.zig`'s list now, so `-Dtest-filter=computer.test` or `awake.test` alone runs their tests (5 and 3).
+- **Still not tried:** a computer that is really asleep and woken by the timer. It waits for the owner at the PC, as before.
+- **All tests again on these sources.** Windows 11: 2610 pass, 109 skipped, smoke all ok. Ubuntu under WSL 2: 2667 pass, 52 skipped, smoke all ok. `computer.zig` and `awake.zig` compile for aarch64-macos, x86_64-macos, aarch64-linux-musl and x86_64-linux. Not run by me: macOS itself, so E's two volumes and `/bin/df` there are yours to see.
+- Staying awake on macOS is yours after the merge, as you say. PR 84's repairs are pushed too (four commits and a note on `platform/mediatoros-media`, its head is `c7df1e6e`); the answer to each of your points is in this file on that branch.
+
 **The owner asked for it** (2026-12-24, after a look at what this PC's hardware can do for harness: "Build both"). From main at `9a6ba446`, the change is `ac434610`. Two additions, both in harness, no new program:
 
 - **It keeps the computer awake while the agent works.** `harness run` asks the system not to go to sleep by itself from the start of a run to its end (`agent.turn` and a deep research), and for nothing between runs. `[computer] awake`, on by default. The screen may still go dark, and putting the computer to sleep by hand still works.
