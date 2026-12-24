@@ -302,6 +302,24 @@ under `harness-vVERSION`.
   keyboard goes to is no longer under the panel's faded foot.
 - With letters set wider in your browser the small portrait's line has a
   second row where it would be cut.
+- A time from the other side of a clock change is shown as your clock had
+  it. In December a message of 10 July at 10:00 said "10 Jul 09:00", and one
+  sent at 00:30 had the day before. So it is on the desk, in the floating
+  window, in Settings' Changes, and in the Inbox and Log apps. An app gets
+  the clock's changes with its answers (`utc_changes`, docs/apps.md).
+
+### Times
+
+With `utc_offset = auto`; a fixed `+HH:MM` works as before.
+
+- What harness writes about a moment (when an item was answered, who joined
+  when, `/away`, `/promises`, `/changes`, `/history`, trips) goes by the
+  clock of that day, not by today's.
+- So does a time named past a clock change: `/away until 10 jul 18:00`
+  typed in December, a promise's due time, a workflow's `wait until`.
+- A daily schedule runs once on the days the clocks change. In spring one
+  late in the evening (23:50) was left out that day; in autumn one before
+  01:00, or one with `on =` in the hour that comes twice, ran twice.
 
 ### iMessage
 

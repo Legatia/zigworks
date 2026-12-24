@@ -7,6 +7,7 @@ const std = @import("std");
 const jv = @import("jv.zig");
 const model = @import("model.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Allocator = std.mem.Allocator;
 
 pub const name = "reminder";
@@ -39,39 +40,9 @@ pub fn gateArg(a: Allocator, input_json: []const u8) ![]const u8 {
     return error.BadInput;
 }
 
-/// The household's offset from UTC, in minutes east, at a moment: its
-/// zone's (`[chat] utc_offset = auto`: `at`), daylight saving included,
-/// or `fixed` (`utc_offset = +HH:MM`, or when there is no `at`).
-pub const Zone = struct {
-    fixed: i32 = 0,
-    ctx: ?*anyopaque = null,
-    at: ?*const fn (ctx: ?*anyopaque, at_s: i64) i32 = null,
-
-    pub fn offsetAt(z: Zone, at_s: i64) i32 {
-        return if (z.at) |f| f(z.ctx, at_s) else z.fixed;
-    }
-
-    /// The moment local time `local_s` (seconds since 1970 on the
-    /// household's clock) is, with the offset in effect then. A time the
-    /// clocks skip is taken with the offset before the change (02:30 is
-    /// 03:30 after it); a time they show twice is the first.
-    pub fn moment(z: Zone, local_s: i64) i64 {
-        // the offsets a day either side: the same unless the clocks change near it
-        const before = z.offsetAt(local_s - 86400);
-        const after = z.offsetAt(local_s + 86400);
-        const t_before = local_s - @as(i64, before) * 60;
-        const t_after = local_s - @as(i64, after) * 60;
-        const ok_before = z.offsetAt(t_before) == before;
-        const ok_after = z.offsetAt(t_after) == after;
-        if (ok_before and ok_after) return @min(t_before, t_after);
-        if (ok_after) return t_after;
-        return t_before;
-    }
-};
-
 /// "2026-12-24 09:30" in the household's time as Unix seconds, with the
 /// offset in effect on that day; null when it isn't one.
-pub fn parseWhen(text_in: []const u8, zone: Zone) ?i64 {
+pub fn parseWhen(text_in: []const u8, zone: zones.Zone) ?i64 {
     const text = std.mem.trim(u8, text_in, " \t");
     if (text.len != 16 or (text[10] != ' ' and text[10] != 'T')) return null;
     const y = std.fmt.parseInt(u16, text[0..4], 10) catch return null;
@@ -88,8 +59,8 @@ pub fn parseWhen(text_in: []const u8, zone: Zone) ?i64 {
 }
 
 /// "Tue 24 Dec 09:30" in the household's time on that day.
-pub fn whenText(a: Allocator, at: i64, zone: Zone) ![]const u8 {
-    const local = at + @as(i64, zone.offsetAt(at)) * 60;
+pub fn whenText(a: Allocator, at: i64, zone: zones.Zone) ![]const u8 {
+    const local = zone.local(at);
     const day = @divFloor(local, 86400);
     const c = util.civil(day);
     const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
@@ -136,7 +107,7 @@ pub fn fileText(a: Allocator, list: []const Reminder) ![]const u8 {
 }
 
 /// The list as the member reads it, numbered.
-pub fn listText(a: Allocator, list: []const Reminder, zone: Zone) ![]const u8 {
+pub fn listText(a: Allocator, list: []const Reminder, zone: zones.Zone) ![]const u8 {
     if (list.len == 0) return "No reminders.";
     var o: std.ArrayList(u8) = .empty;
     for (list, 1..) |r, i| try o.print(a, "{s}{d}. {s}: {s}", .{ if (i > 1) "\n" else "", i, try whenText(a, r.at, zone), r.text });
@@ -168,22 +139,13 @@ test "a_reminder_across_a_clock_change_keeps_its_local_time" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const zones = @import("zones.zig");
-    const Rules = struct {
-        // Europe/Warsaw and America/New_York as their zone files end
-        fn warsaw(_: ?*anyopaque, at_s: i64) i32 {
-            return zones.footerOffset("CET-1CEST,M3.5.0,M10.5.0/3", at_s).?;
-        }
-        fn newYork(_: ?*anyopaque, at_s: i64) i32 {
-            return zones.footerOffset("EST5EDT,M3.2.0,M11.1.0", at_s).?;
-        }
-    };
     const utc = struct {
         fn at(y: i64, m: u8, d: u8, hh: i64, mm: i64) i64 {
             return util.daysFromCivil(y, m, d) * 86400 + hh * 3600 + mm * 60;
         }
     }.at;
-    const warsaw: Zone = .{ .fixed = 60, .at = Rules.warsaw };
+    // Europe/Warsaw and America/New_York as their zone files end
+    const warsaw = try zones.ruleZone(a, "CET-1CEST,M3.5.0,M10.5.0/3", utc(2026, 12, 24, 8, 0));
     // set in winter for a summer day: that day's offset (+02:00), not today's
     try t.expectEqual(utc(2027, 4, 2, 7, 0), parseWhen("2027-04-02 09:00", warsaw).?);
     try t.expectEqualStrings("Fri 2 Apr 09:00", try whenText(a, utc(2027, 4, 2, 7, 0), warsaw));
@@ -196,7 +158,7 @@ test "a_reminder_across_a_clock_change_keeps_its_local_time" {
     // a time the clocks show twice (02:30 on 31 October): the first
     try t.expectEqual(utc(2027, 10, 31, 0, 30), parseWhen("2027-10-31 02:30", warsaw).?);
     try t.expectEqual(utc(2027, 10, 31, 2, 30), parseWhen("2027-10-31 03:30", warsaw).?);
-    const ny: Zone = .{ .fixed = -300, .at = Rules.newYork };
+    const ny = try zones.ruleZone(a, "EST5EDT,M3.2.0,M11.1.0", utc(2026, 12, 24, 8, 0));
     try t.expectEqual(utc(2027, 3, 20, 13, 0), parseWhen("2027-03-20 09:00", ny).?);
     try t.expectEqual(utc(2027, 3, 10, 14, 0), parseWhen("2027-03-10 09:00", ny).?);
     const list = [_]Reminder{ .{ .at = utc(2027, 3, 10, 14, 0), .text = "x", .conv = "c" }, .{ .at = utc(2027, 3, 20, 13, 0), .text = "y", .conv = "c" } };

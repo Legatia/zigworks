@@ -2,9 +2,12 @@
 //! zone files (TZif, RFC 8536) and, past their last change, the POSIX TZ
 //! rule they end with. The Hermes import uses this to take a job's time in
 //! the job's own zone on the day of the import; `[chat] utc_offset = auto`
-//! the computer's own zone (`localNow`). Windows has no zone files: a named
+//! the computer's own zone (`localZone`). Windows has no zone files: a named
 //! zone is null there, and the computer's comes from GetTimeZoneInformation's
 //! rule.
+//! `Zone` is the owner's clock as the rest of harness has it: a moment's day
+//! and time, and the moment a day and time are, go by the offset of that
+//! moment and never by today's.
 const std = @import("std");
 const builtin = @import("builtin");
 const util = @import("util.zig");
@@ -12,6 +15,107 @@ const Io = std.Io;
 
 /// Where the zone files usually are (TZDIR, when set, goes first).
 pub const default_dirs = [_][]const u8{ "/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo" };
+
+/// From the moment `at` on (UTC seconds) a zone is `min` minutes east.
+pub const Change = struct { at: i64, min: i32 };
+
+/// The owner's clock: how far east of UTC it is at any moment. With
+/// `[chat] utc_offset = +HH:MM` the same always; with `auto` the computer's
+/// zone, its clock's changes included (`localZone`).
+pub const Zone = struct {
+    /// Minutes east of UTC before the first of `changes`; with none, always.
+    fixed: i32 = 0,
+    /// Oldest first; read only, and another's memory (Core.keepZone).
+    changes: []const Change = &.{},
+
+    /// The offset at `at_s`, in minutes east.
+    pub fn offsetAt(z: Zone, at_s: i64) i32 {
+        var lo: usize = 0;
+        var hi = z.changes.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (z.changes[mid].at <= at_s) lo = mid + 1 else hi = mid;
+        }
+        return if (lo == 0) z.fixed else z.changes[lo - 1].min;
+    }
+
+    /// What the owner's clock shows at `at_s`, as seconds since 1970 on it.
+    pub fn local(z: Zone, at_s: i64) i64 {
+        return at_s + @as(i64, z.offsetAt(at_s)) * 60;
+    }
+
+    /// The owner's day `at_s` falls on (days since 1970).
+    pub fn day(z: Zone, at_s: i64) i64 {
+        return @divFloor(z.local(at_s), 86400);
+    }
+
+    /// The minute of the owner's day at `at_s`.
+    pub fn minute(z: Zone, at_s: i64) u16 {
+        return @intCast(@divFloor(@mod(z.local(at_s), 86400), 60));
+    }
+
+    /// The moment the owner's clock shows `local_s` (seconds since 1970 on
+    /// it), with the offset in effect then. A time the clocks skip is taken
+    /// with the offset before the change (02:30 is 03:30 after it); a time
+    /// they show twice is the first.
+    pub fn moment(z: Zone, local_s: i64) i64 {
+        // the offsets a day either side: the same unless the clocks change near it
+        const before = z.offsetAt(local_s - 86400);
+        const after = z.offsetAt(local_s + 86400);
+        const t_before = local_s - @as(i64, before) * 60;
+        const t_after = local_s - @as(i64, after) * 60;
+        const ok_before = z.offsetAt(t_before) == before;
+        const ok_after = z.offsetAt(t_after) == after;
+        if (ok_before and ok_after) return @min(t_before, t_after);
+        if (ok_after) return t_after;
+        return t_before;
+    }
+
+    /// Minute `min` of the owner's day `day_`, as `moment` has it.
+    pub fn on(z: Zone, day_: i64, min: i64) i64 {
+        return z.moment(day_ * 86400 + min * 60);
+    }
+
+    /// The next moment after `after` that the owner's clock shows minute
+    /// `min` of a day, its second time included on the night the clocks go
+    /// back.
+    pub fn next(z: Zone, after: i64, min: i64) i64 {
+        var d = z.day(after);
+        while (true) : (d += 1) {
+            const first = z.on(d, min);
+            if (first > after) return first;
+            const clock = d * 86400 + min * 60;
+            const again = clock - @as(i64, z.offsetAt(clock + 86400)) * 60;
+            if (again > after and z.local(again) == clock) return again;
+        }
+    }
+
+    pub fn eql(x: Zone, y: Zone) bool {
+        if (x.fixed != y.fixed or x.changes.len != y.changes.len) return false;
+        for (x.changes, y.changes) |c, d| if (c.at != d.at or c.min != d.min) return false;
+        return true;
+    }
+
+    /// The changes as the pages get them, beside `utc_offset`:
+    /// `,"utc_changes":[[0,60],[1774746000,120],…]`, oldest first: from that
+    /// moment on (UTC seconds) that many minutes east. From the start of the
+    /// year ten years before `now_s` to the end of the second year after it;
+    /// the first has moment 0, for everything earlier. Nothing when the
+    /// clock doesn't change in those years.
+    pub fn changesJson(z: Zone, out: *std.ArrayList(u8), a: std.mem.Allocator, now_s: i64) !void {
+        const year = util.civil(@divFloor(now_s, 86400)).y;
+        const from = util.daysFromCivil(year - 10, 1, 1) * 86400;
+        const to = util.daysFromCivil(year + 3, 1, 1) * 86400;
+        var any = false;
+        for (z.changes) |c| {
+            if (c.at <= from or c.at >= to) continue;
+            if (!any) try out.print(a, ",\"utc_changes\":[[0,{d}]", .{z.offsetAt(from)});
+            any = true;
+            try out.print(a, ",[{d},{d}]", .{ c.at, c.min });
+        }
+        if (any) try out.append(a, ']');
+    }
+};
 
 /// Zone `zone`'s offset from UTC at `at_s`, in minutes east; null when no
 /// file in `dirs` holds it, or it does not read. "" is this computer's
@@ -32,19 +136,93 @@ pub fn offsetAt(io: Io, a: std.mem.Allocator, dirs: []const []const u8, zone: []
     return null;
 }
 
-/// The computer's offset from UTC at `at_s` (now, or another day), in
-/// minutes east, daylight saving included: its zone file (/etc/localtime)
-/// on macOS and Linux, GetTimeZoneInformation's rule on Windows (the
-/// offset now when its dates are of one year only); null when it can't be
-/// read.
-pub fn localNow(io: Io, a: std.mem.Allocator, at_s: i64) ?i32 {
+/// The computer's own zone with its clock's changes, daylight saving
+/// included, from 1970 to the end of the thirtieth year after `now_s`: its
+/// zone file (/etc/localtime) on macOS and Linux, read once for all of
+/// them; GetTimeZoneInformation's rule on Windows, which is this year's for
+/// every year (the offset now, always, when its dates are of one year
+/// only). null when it can't be read. `changes` is `a`'s.
+pub fn localZone(io: Io, a: std.mem.Allocator, now_s: i64) ?Zone {
     if (builtin.os.tag == .windows) {
         var tz: win.TimeZoneInformation = undefined;
         const r = win.GetTimeZoneInformation(&tz);
-        if (windowsOffset(r, tz.Bias, tz.StandardBias, tz.DaylightBias) == null) return null;
-        return windowsOffsetAt(tz.Bias, tz.StandardBias, tz.DaylightBias, tz.StandardDate, tz.DaylightDate, at_s) orelse windowsOffset(r, tz.Bias, tz.StandardBias, tz.DaylightBias);
+        const now = windowsOffset(r, tz.Bias, tz.StandardBias, tz.DaylightBias) orelse return null;
+        return windowsZone(a, tz.Bias, tz.StandardBias, tz.DaylightBias, tz.StandardDate, tz.DaylightDate, now_s) orelse .{ .fixed = now };
     }
-    return offsetAt(io, a, &.{}, "", at_s);
+    const data = Io.Dir.cwd().readFileAlloc(io, "/etc/localtime", a, .limited(1 << 20)) catch return null;
+    return zoneIn(a, data, now_s);
+}
+
+/// The first moment after `localZone`'s years.
+fn lastMoment(now_s: i64) i64 {
+    return util.daysFromCivil(util.civil(@divFloor(now_s, 86400)).y + 31, 1, 1) * 86400;
+}
+
+/// A TZif file's zone, as `localZone` has it.
+fn zoneIn(a: std.mem.Allocator, data: []const u8, now_s: i64) ?Zone {
+    var r: Io.Reader = .fixed(data);
+    var tz = std.tz.Tz.parse(a, &r) catch return null;
+    defer tz.deinit();
+    const to = lastMoment(now_s);
+    // the moments its offset may change at: the file's own, and past their
+    // last those of its rule
+    var moments: std.ArrayList(i64) = .empty;
+    defer moments.deinit(a);
+    for (tz.transitions) |tr| if (tr.ts > 0 and tr.ts < to) moments.append(a, tr.ts) catch return null;
+    if (tz.footer) |f| if (parseRule(f)) |rule| if (rule.dst) |d| {
+        const from = if (tz.transitions.len == 0) 0 else @max(0, tz.transitions[tz.transitions.len - 1].ts);
+        ruleMoments(&moments, a, rule.std_off, d.off, d.start, d.end, from, to) catch return null;
+    };
+    const first = offsetOf(&tz, 0) orelse return null;
+    return .{ .fixed = first, .changes = changesAt(a, moments.items, first, &tz, offsetOf) catch return null };
+}
+
+/// The zone of the rule GetTimeZoneInformation gives (`windowsOffsetAt`);
+/// null when that is null.
+fn windowsZone(a: std.mem.Allocator, bias: i32, std_bias: i32, dst_bias: i32, std_date: win.SystemTime, dst_date: win.SystemTime, now_s: i64) ?Zone {
+    const By = struct {
+        bias: i32,
+        std_bias: i32,
+        dst_bias: i32,
+        std_date: win.SystemTime,
+        dst_date: win.SystemTime,
+        fn offset(b: *const @This(), at_s: i64) ?i32 {
+            return windowsOffsetAt(b.bias, b.std_bias, b.dst_bias, b.std_date, b.dst_date, at_s);
+        }
+    };
+    const by: By = .{ .bias = bias, .std_bias = std_bias, .dst_bias = dst_bias, .std_date = std_date, .dst_date = dst_date };
+    const first = by.offset(0) orelse return null;
+    if (std_date.month == 0 or dst_date.month == 0) return .{ .fixed = first };
+    var moments: std.ArrayList(i64) = .empty;
+    defer moments.deinit(a);
+    ruleMoments(&moments, a, -@as(i64, bias + std_bias) * 60, -@as(i64, bias + dst_bias) * 60, windowsDate(dst_date) orelse return null, windowsDate(std_date) orelse return null, 0, lastMoment(now_s)) catch return null;
+    return .{ .fixed = first, .changes = changesAt(a, moments.items, first, &by, By.offset) catch return null };
+}
+
+/// The two moments of each year between `from` and `to` that a rule's
+/// (`ruleOffset`) clocks change at.
+fn ruleMoments(out: *std.ArrayList(i64), a: std.mem.Allocator, std_off: i64, dst_off: i64, start: Date, end: Date, from: i64, to: i64) !void {
+    var year = util.civil(@divFloor(from, 86400)).y;
+    while (util.daysFromCivil(year, 1, 1) * 86400 < to) : (year += 1) {
+        for ([_]i64{ dayOf(start, year) * 86400 + start.time - std_off, dayOf(end, year) * 86400 + end.time - dst_off }) |at_s| {
+            if (at_s > from and at_s < to) try out.append(a, at_s);
+        }
+    }
+}
+
+/// Those of `moments` (put in order here) from which on `offset(by, at)` is
+/// another than before; `first` is the one before them all.
+fn changesAt(a: std.mem.Allocator, moments: []i64, first: i32, by: anytype, offset: anytype) ![]const Change {
+    std.mem.sort(i64, moments, {}, std.sort.asc(i64));
+    var out: std.ArrayList(Change) = .empty;
+    var was = first;
+    for (moments) |at_s| {
+        const min = offset(by, at_s) orelse continue;
+        if (min == was) continue;
+        try out.append(a, .{ .at = at_s, .min = min });
+        was = min;
+    }
+    return out.toOwnedSlice(a);
 }
 
 /// The offset at `at_s`, in minutes east, by the rule GetTimeZoneInformation
@@ -110,6 +288,10 @@ fn offsetIn(a: std.mem.Allocator, data: []const u8, at_s: i64) ?i32 {
     var r: Io.Reader = .fixed(data);
     var tz = std.tz.Tz.parse(a, &r) catch return null;
     defer tz.deinit();
+    return offsetOf(&tz, at_s);
+}
+
+fn offsetOf(tz: *const std.tz.Tz, at_s: i64) ?i32 {
     if (tz.timetypes.len == 0) return null;
     const tr = tz.transitions;
     if (tr.len == 0 or at_s < tr[0].ts) {
@@ -128,10 +310,23 @@ fn offsetIn(a: std.mem.Allocator, data: []const u8, at_s: i64) ?i32 {
 /// [dst [offset] [,start[/time],end[/time]]]`, the dates `Mm.w.d`, `Jn` or
 /// `n`; null when it does not read.
 pub fn footerOffset(rule: []const u8, at_s: i64) ?i32 {
+    const f = parseRule(rule) orelse return null;
+    const d = f.dst orelse return @intCast(@divTrunc(f.std_off, 60));
+    return ruleOffset(f.std_off, d.off, d.start, d.end, at_s);
+}
+
+/// A POSIX TZ rule: `std_off` seconds east, and in daylight time, when it
+/// has one, `off` from `start` to `end`.
+const Posix = struct {
+    std_off: i64,
+    dst: ?struct { off: i64, start: Date, end: Date } = null,
+};
+
+fn parseRule(rule: []const u8) ?Posix {
     var p: Rule = .{ .s = rule };
     if (!p.name()) return null;
     const std_off = -(p.offset() orelse return null);
-    if (p.i == rule.len) return @intCast(@divTrunc(std_off, 60));
+    if (p.i == rule.len) return .{ .std_off = std_off };
     if (!p.name()) return null;
     var dst_off = std_off + 3600;
     if (p.i < rule.len and rule[p.i] != ',') dst_off = -(p.offset() orelse return null);
@@ -143,8 +338,28 @@ pub fn footerOffset(rule: []const u8, at_s: i64) ?i32 {
     p.i += 1;
     const end = p.date() orelse return null;
     if (p.i != rule.len) return null;
-    return ruleOffset(std_off, dst_off, start, end, at_s);
+    return .{ .std_off = std_off, .dst = .{ .off = dst_off, .start = start, .end = end } };
 }
+
+/// The zone a POSIX TZ rule makes for every year, for the tests.
+/// `changes` is `a`'s.
+pub fn ruleZone(a: std.mem.Allocator, rule: []const u8, now_s: i64) !Zone {
+    const data = try tzif(a, &.{}, &.{.{ .off = 0, .dst = false }}, rule);
+    defer a.free(data);
+    return zoneIn(a, data, now_s) orelse error.BadRule;
+}
+
+/// Warsaw's clock from 2026 to the summer of 2027, for the other modules'
+/// tests: an hour east, and two from the last Sunday of March to that of
+/// October.
+pub const warsaw: Zone = .{
+    .fixed = 60,
+    .changes = &.{
+        .{ .at = 1774746000, .min = 120 }, // 2026-03-29 01:00 UTC
+        .{ .at = 1792890000, .min = 60 }, // 2026-10-25 01:00 UTC
+        .{ .at = 1806195600, .min = 120 }, // 2027-03-28 01:00 UTC
+    },
+};
 
 /// The offset at `at_s`, in minutes east, of a zone `std_off` seconds east
 /// in standard time and `dst_off` in daylight time, from `start` to `end`.
@@ -423,10 +638,147 @@ test "the_computers_zone_reads_where_there_are_zone_files" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    // whatever it is, it is what /etc/localtime says (or nothing to read)
-    const got = localNow(t.io, arena.allocator(), 1_780_000_000);
-    try t.expectEqual(offsetAt(t.io, arena.allocator(), &.{}, "", 1_780_000_000), got);
-    if (got) |o| try t.expect(o >= -14 * 60 and o <= 14 * 60);
+    const a = arena.allocator();
+    // whatever it is, it is what /etc/localtime says (or nothing to read), at any moment
+    const got = localZone(t.io, a, 1_780_000_000) orelse {
+        try t.expect(offsetAt(t.io, a, &.{}, "", 1_780_000_000) == null);
+        return;
+    };
+    var at_s: i64 = 0;
+    while (at_s < 1_780_000_000 + 20 * 365 * 86400) : (at_s += 41 * 86400 + 3600) {
+        const o = got.offsetAt(at_s);
+        try t.expectEqual(offsetAt(t.io, a, &.{}, "", at_s).?, o);
+        try t.expect(o >= -14 * 60 and o <= 14 * 60);
+    }
+}
+
+test "a_zones_changes_are_what_its_file_says_at_each_moment" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = at(2026, 12, 24, 12, 0);
+    for ([_][]const u8{
+        "Europe/Warsaw",    "America/New_York",  "America/St_Johns", "Australia/Lord_Howe",
+        "Asia/Kathmandu",   "Asia/Kolkata",      "Asia/Tokyo",       "Africa/Casablanca",
+        "Europe/Istanbul",  "America/Sao_Paulo", "Europe/Dublin",    "Pacific/Apia",
+        "Pacific/Auckland", "Antarctica/Troll",  "America/Caracas",  "Etc/GMT+12",
+    }) |name| {
+        const data = for (default_dirs) |d| {
+            break Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ d, name }), a, .limited(1 << 20)) catch continue;
+        } else return error.SkipZigTest;
+        const z = zoneIn(a, data, now).?;
+        // every change is one, and they are in order
+        for (z.changes, 0..) |c, i| {
+            try t.expect(c.min != if (i == 0) z.fixed else z.changes[i - 1].min);
+            if (i > 0) try t.expect(c.at > z.changes[i - 1].at);
+            try t.expectEqual(offsetIn(a, data, c.at).?, z.offsetAt(c.at));
+            try t.expectEqual(offsetIn(a, data, c.at - 1).?, z.offsetAt(c.at - 1));
+        }
+        // and none is left out
+        var at_s: i64 = 0;
+        while (at_s < at(2056, 12, 31, 0, 0)) : (at_s += 9 * 86400 + 5 * 3600) try t.expectEqual(offsetIn(a, data, at_s).?, z.offsetAt(at_s));
+        // the same zone all year, so a table is made anew once a year
+        try t.expect(z.eql(zoneIn(a, data, at(2026, 1, 1, 0, 0)).?));
+    }
+}
+
+test "a_moment_and_the_clock_go_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = at(2026, 12, 24, 12, 0);
+    const poland = try ruleZone(a, "CET-1CEST,M3.5.0,M10.5.0/3", now);
+    // a July moment and a December one
+    try t.expectEqual(at(2026, 7, 10, 10, 0), poland.local(at(2026, 7, 10, 8, 0)));
+    try t.expectEqual(at(2026, 12, 10, 9, 0), poland.local(at(2026, 12, 10, 8, 0)));
+    // 00:30 in July is on its own day
+    try t.expectEqual(util.daysFromCivil(2026, 7, 10), poland.day(at(2026, 7, 9, 22, 30)));
+    try t.expectEqual(@as(u16, 30), poland.minute(at(2026, 7, 9, 22, 30)));
+    try t.expectEqual(util.daysFromCivil(2026, 12, 9), poland.day(at(2026, 12, 9, 22, 30)));
+    // the days of the changes themselves, to the minute
+    try t.expectEqual(at(2026, 3, 29, 1, 59), poland.local(at(2026, 3, 29, 0, 59)));
+    try t.expectEqual(at(2026, 3, 29, 3, 0), poland.local(at(2026, 3, 29, 1, 0)));
+    try t.expectEqual(at(2026, 10, 25, 2, 59), poland.local(at(2026, 10, 25, 0, 59)));
+    try t.expectEqual(at(2026, 10, 25, 2, 0), poland.local(at(2026, 10, 25, 1, 0)));
+    // and back: a set time by its own day's offset
+    try t.expectEqual(at(2026, 7, 10, 8, 0), poland.moment(at(2026, 7, 10, 10, 0)));
+    try t.expectEqual(at(2026, 12, 10, 9, 0), poland.moment(at(2026, 12, 10, 10, 0)));
+    // the start of the days of the changes
+    try t.expectEqual(at(2026, 3, 28, 23, 0), poland.moment(at(2026, 3, 29, 0, 0)));
+    try t.expectEqual(at(2026, 10, 24, 22, 0), poland.moment(at(2026, 10, 25, 0, 0)));
+    // a time the night leaves out: with the offset before; one it has twice: the first
+    try t.expectEqual(at(2026, 3, 29, 1, 30), poland.moment(at(2026, 3, 29, 2, 30)));
+    try t.expectEqual(at(2026, 10, 25, 0, 30), poland.moment(at(2026, 10, 25, 2, 30)));
+    // half an hour of daylight saving on an offset of half an hour
+    const howe = try ruleZone(a, "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", now);
+    try t.expectEqual(@as(i32, 660), howe.offsetAt(at(2026, 12, 10, 8, 0)));
+    try t.expectEqual(@as(i32, 630), howe.offsetAt(at(2026, 7, 10, 8, 0)));
+    try t.expectEqual(at(2026, 7, 9, 22, 0), howe.moment(at(2026, 7, 10, 8, 30)));
+    // a clock that never changes
+    const nepal = try ruleZone(a, "<+0545>-5:45", now);
+    try t.expectEqual(0, nepal.changes.len);
+    try t.expectEqual(at(2026, 7, 10, 13, 45), nepal.local(at(2026, 7, 10, 8, 0)));
+    // utc_offset = +HH:MM: that offset, always
+    const fixed: Zone = .{ .fixed = 60 };
+    try t.expectEqual(at(2026, 7, 10, 9, 0), fixed.local(at(2026, 7, 10, 8, 0)));
+    try t.expectEqual(at(2026, 7, 10, 8, 0), fixed.moment(at(2026, 7, 10, 9, 0)));
+}
+
+test "a_set_time_comes_on_its_day_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // the tests' clock is Warsaw's
+    const rule = try ruleZone(a, "CET-1CEST,M3.5.0,M10.5.0/3", at(2026, 12, 24, 12, 0));
+    var m = at(2026, 1, 1, 0, 0);
+    while (m < at(2027, 10, 1, 0, 0)) : (m += 1800) try t.expectEqual(rule.offsetAt(m), warsaw.offsetAt(m));
+    const spring = util.daysFromCivil(2026, 3, 29);
+    const autumn = util.daysFromCivil(2026, 10, 25);
+    // a minute of a day, on and about the days the clocks change
+    try t.expectEqual(at(2026, 3, 28, 7, 0), warsaw.on(spring - 1, 8 * 60));
+    try t.expectEqual(at(2026, 3, 29, 6, 0), warsaw.on(spring, 8 * 60));
+    try t.expectEqual(at(2026, 10, 24, 6, 0), warsaw.on(autumn - 1, 8 * 60));
+    try t.expectEqual(at(2026, 10, 25, 7, 0), warsaw.on(autumn, 8 * 60));
+    // the next one after a moment: across a change, and at the time itself
+    try t.expectEqual(at(2026, 3, 29, 5, 0), warsaw.next(at(2026, 3, 28, 22, 0), 7 * 60));
+    try t.expectEqual(at(2026, 10, 25, 6, 0), warsaw.next(at(2026, 10, 24, 21, 0), 7 * 60));
+    try t.expectEqual(at(2026, 10, 26, 6, 0), warsaw.next(at(2026, 10, 25, 6, 0), 7 * 60));
+    // 02:30 on the spring night, which has none: 03:30
+    try t.expectEqual(at(2026, 3, 29, 1, 30), warsaw.next(at(2026, 3, 28, 22, 0), 150));
+    try t.expectEqual(at(2026, 3, 30, 0, 30), warsaw.next(at(2026, 3, 29, 1, 30), 150));
+    // 02:30 on the autumn night, which has two: the first, then the second
+    try t.expectEqual(at(2026, 10, 25, 0, 30), warsaw.next(at(2026, 10, 24, 21, 0), 150));
+    try t.expectEqual(at(2026, 10, 25, 1, 30), warsaw.next(at(2026, 10, 25, 0, 45), 150));
+    try t.expectEqual(at(2026, 10, 26, 1, 30), warsaw.next(at(2026, 10, 25, 1, 30), 150));
+    // a day no zone skips a time in: `next` is `on`, today or tomorrow
+    const fixed: Zone = .{ .fixed = -210 };
+    try t.expectEqual(at(2026, 7, 10, 11, 0), fixed.next(at(2026, 7, 10, 10, 59), 7 * 60 + 30));
+    try t.expectEqual(at(2026, 7, 11, 11, 0), fixed.next(at(2026, 7, 10, 11, 0), 7 * 60 + 30));
+}
+
+test "the_pages_get_the_changes_of_the_years_about_now" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = at(2026, 12, 24, 12, 0);
+    var out: std.ArrayList(u8) = .empty;
+    const poland = try ruleZone(a, "CET-1CEST,M3.5.0,M10.5.0/3", now);
+    try poland.changesJson(&out, a, now);
+    // from March 2016 to October 2028, two a year, after the offset before them
+    try t.expect(std.mem.startsWith(u8, out.items, ",\"utc_changes\":[[0,60],[1459040400,120],[1477789200,60],"));
+    try t.expect(std.mem.indexOf(u8, out.items, ",[1774746000,120],[1792890000,60],") != null);
+    try t.expect(std.mem.endsWith(u8, out.items, ",[1856394000,60]]"));
+    try t.expectEqual(1 + 2 * 13, std.mem.count(u8, out.items, "[") - 1);
+    // small: the desk asks for its state often
+    try t.expect(out.items.len < 512);
+    // a clock that doesn't change has none, nor has a fixed offset
+    out.clearRetainingCapacity();
+    try (try ruleZone(a, "IST-5:30", now)).changesJson(&out, a, now);
+    try (Zone{ .fixed = 60 }).changesJson(&out, a, now);
+    try t.expectEqualStrings("", out.items);
+    // the south's year starts in daylight time
+    try (try ruleZone(a, "AEST-10AEDT,M10.1.0,M4.1.0/3", now)).changesJson(&out, a, now);
+    try t.expect(std.mem.startsWith(u8, out.items, ",\"utc_changes\":[[0,660],["));
 }
 
 test "on_windows_the_computers_zone_is_what_its_clocks_say" {
@@ -449,7 +801,10 @@ test "on_windows_the_computers_zone_is_what_its_clocks_say" {
     var want: i32 = (@as(i32, local.hour) * 60 + local.minute) - (@as(i32, utc.hour) * 60 + utc.minute);
     if (want > 14 * 60) want -= 24 * 60;
     if (want < -14 * 60) want += 24 * 60;
-    try t.expectEqual(@as(?i32, want), localNow(t.io, t.allocator, util.nowSeconds(t.io)));
+    const now = util.nowSeconds(t.io);
+    const z = localZone(t.io, t.allocator, now).?;
+    defer t.allocator.free(z.changes);
+    try t.expectEqual(want, z.offsetAt(now));
 }
 
 test "windows_gives_the_offset_on_another_day_by_its_rule" {
@@ -484,4 +839,14 @@ test "windows_gives_the_offset_on_another_day_by_its_rule" {
     var once = wdst;
     once.year = 2027;
     try t.expectEqual(@as(?i32, null), windowsOffsetAt(-60, 0, -60, wstd, once, at(2027, 7, 10, 0, 0)));
+    // and its zone has the changes of that rule
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = at(2026, 12, 24, 12, 0);
+    try t.expect(windowsZone(a, -60, 0, -60, wstd, wdst, now).?.eql(try ruleZone(a, "CET-1CEST,M3.5.0,M10.5.0/3", now)));
+    try t.expect(windowsZone(a, 300, 0, -60, nstd, ndst, now).?.eql(try ruleZone(a, "EST5EDT,M3.2.0,M11.1.0", now)));
+    try t.expect(windowsZone(a, -600, 0, -60, sstd, sdst, now).?.eql(try ruleZone(a, "AEST-10AEDT,M10.1.0,M4.1.0/3", now)));
+    try t.expect(windowsZone(a, 300, 0, 0, rule_day(0, 0, 0, 0), rule_day(0, 0, 0, 0), now).?.eql(.{ .fixed = -300 }));
+    try t.expect(windowsZone(a, -60, 0, -60, wstd, once, now) == null);
 }

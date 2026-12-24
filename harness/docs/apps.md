@@ -116,11 +116,18 @@ secrets masked):
 | `POST api/act {"tool","input"}`, `GET api/act/ID?wait=S` | one tool call; `running`, `asked`, `done` or `refused`, with its output |
 | `POST api/run {"agent","text"}`, `GET api/run/ID?wait=S` | a run of a definition; its answer goes to the app |
 
-Times in these answers are UTC. `utc_offset` is harness's own zone in
+Times in these answers are UTC. `utc_offset` is harness's own zone now, in
 minutes east of UTC (`[chat] utc_offset`), so a page can show them as the
 desk does; `conversations` lists each conversation the answer names once,
 as `{"name","title"}`, the title being what the desk shows ("Main", a
 topic's title, else the name).
+
+Where the zone's clocks change, `utc_changes` comes with `utc_offset`:
+`[[0,60],[1774746000,120],[1792890000,60],...]`, in order, each a moment
+(Unix seconds) and the minutes east of UTC from then on. It reaches from
+ten years back to the end of the second year ahead. A time goes by the
+last entry that isn't after it, so one in July shows as it was in July,
+in December too; without `utc_changes`, by `utc_offset`.
 
 A read the manifest does not list is refused before the gate. A listed
 one passes the gate as `app_read NAME memory|inbox|log` (allowed unless

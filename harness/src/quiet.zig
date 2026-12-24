@@ -6,6 +6,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 
 /// The hours `/quiet on` takes when none are set.
@@ -32,22 +33,18 @@ pub fn hoursText(buf: *[24]u8, q: config.Quiet) []const u8 {
 }
 
 /// The owner's minute of the day at `now_s`.
-pub fn minuteOf(now_s: i64, utc_offset: i32) u16 {
-    return @intCast(@divFloor(@mod(now_s + @as(i64, utc_offset) * 60, 86400), 60));
+pub fn minuteOf(now_s: i64, zone: zones.Zone) u16 {
+    return zone.minute(now_s);
 }
 
 /// When quiet hours `q` next end after `now_s` (Unix seconds).
-pub fn endAfter(q: config.Quiet, now_s: i64, utc_offset: i32) i64 {
-    const off = @as(i64, utc_offset) * 60;
-    const local = now_s + off;
-    var end = @divFloor(local, 86400) * 86400 + @as(i64, q.end) * 60;
-    if (end <= local) end += 86400;
-    return end - off;
+pub fn endAfter(q: config.Quiet, now_s: i64, zone: zones.Zone) i64 {
+    return zone.next(now_s, q.end);
 }
 
 /// "HH:MM", the owner's time.
-pub fn clock(buf: *[8]u8, secs: i64, utc_offset: i32) []const u8 {
-    const m = minuteOf(secs, utc_offset);
+pub fn clock(buf: *[8]u8, secs: i64, zone: zones.Zone) []const u8 {
+    const m = minuteOf(secs, zone);
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ m / 60, m % 60 }) catch "";
 }
 
@@ -212,14 +209,31 @@ test "hours_read_and_wrap_midnight" {
     try t.expect(!nap.inside(3 * 60));
     // the end after a time inside, and after one outside: the next one
     const day0: i64 = 20_000 * 86400;
-    try t.expectEqual(day0 + 86400 + 7 * 3600, endAfter(night, day0 + 23 * 3600, 0));
-    try t.expectEqual(day0 + 7 * 3600, endAfter(night, day0 + 3 * 3600, 0));
-    try t.expectEqual(day0 + 86400 + 7 * 3600, endAfter(night, day0 + 12 * 3600, 0));
+    try t.expectEqual(day0 + 86400 + 7 * 3600, endAfter(night, day0 + 23 * 3600, .{ .fixed = 0 }));
+    try t.expectEqual(day0 + 7 * 3600, endAfter(night, day0 + 3 * 3600, .{ .fixed = 0 }));
+    try t.expectEqual(day0 + 86400 + 7 * 3600, endAfter(night, day0 + 12 * 3600, .{ .fixed = 0 }));
     // the owner's time: 07:00 at +01:00 is 06:00 UTC
-    try t.expectEqual(day0 + 6 * 3600, endAfter(night, day0 + 2 * 3600, 60));
-    try t.expectEqual(2 * 60 + 30, minuteOf(day0 + 30 * 60, 120));
+    try t.expectEqual(day0 + 6 * 3600, endAfter(night, day0 + 2 * 3600, .{ .fixed = 60 }));
+    try t.expectEqual(2 * 60 + 30, minuteOf(day0 + 30 * 60, .{ .fixed = 120 }));
     var hb: [24]u8 = undefined;
     try t.expectEqualStrings("22:00–07:00", hoursText(&hb, night));
+}
+
+test "quiet_hours_end_by_that_moments_offset" {
+    const night = try config.parseQuiet("22:00-07:00");
+    const iso = util.parseIso;
+    // the nights the clocks change: 07:00 is an hour sooner, or later
+    try t.expectEqual(iso("2026-03-29T05:00:00Z").?, endAfter(night, iso("2026-03-28T22:00:00Z").?, zones.warsaw));
+    try t.expectEqual(iso("2026-10-25T06:00:00Z").?, endAfter(night, iso("2026-10-24T21:00:00Z").?, zones.warsaw));
+    var cb: [8]u8 = undefined;
+    try t.expectEqualStrings("10:00", clock(&cb, iso("2026-07-10T08:00:00Z").?, zones.warsaw));
+    // an end the spring night leaves out: when the clocks have passed it
+    try t.expectEqual(iso("2026-03-29T01:30:00Z").?, endAfter(try config.parseQuiet("22:00-02:30"), iso("2026-03-28T22:00:00Z").?, zones.warsaw));
+    // one the autumn night has twice: what is inside the hours again, ends again
+    const early = try config.parseQuiet("22:00-02:30");
+    try t.expectEqual(iso("2026-10-25T00:30:00Z").?, endAfter(early, iso("2026-10-24T21:00:00Z").?, zones.warsaw));
+    try t.expect(early.inside(minuteOf(iso("2026-10-25T01:10:00Z").?, zones.warsaw)));
+    try t.expectEqual(iso("2026-10-25T01:30:00Z").?, endAfter(early, iso("2026-10-25T01:10:00Z").?, zones.warsaw));
 }
 
 test "the_switch_survives_a_restart_and_posts_held_before_are_read_once" {

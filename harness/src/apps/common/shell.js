@@ -1696,6 +1696,13 @@
   // when harness says so, or when its time is over.
   var live = null;
   var liveTimer = 0;
+  // harness's offset from UTC at a moment, in minutes: what its clocks had, or
+  // will have, then (a clock that changes says when: utc_changes), else today's
+  function offsetAt(d, at) {
+    return (Array.isArray(d.utc_changes) ? d.utc_changes : []).reduce(function (min, c) {
+      return Array.isArray(c) && typeof c[0] === "number" && typeof c[1] === "number" && c[0] <= at ? c[1] : min;
+    }, typeof d.utc_offset === "number" ? d.utc_offset : 0);
+  }
   function session(s, offset) {
     clearTimeout(liveTimer);
     var left = s && s.until ? s.until * 1000 - Date.now() : 0;
@@ -1867,7 +1874,7 @@
         // (the live session's words and "Needs you" take of the line's room, and
         // give it back; its strip takes room at the foot of the list: one step)
         settled(function () {
-          session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
+          session(d.live, d.live ? offsetAt(d, d.live.until) : 0);
           sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
           fitLost();
         });

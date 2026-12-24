@@ -18,6 +18,8 @@
   var misses = 0;
   // harness's zone, in minutes east of UTC (null: not said, so this computer's)
   var offset = null;
+  // the changes of its clocks, in order: [from this second on, minutes] (none: `offset` always)
+  var changes = [];
   // the conversations' titles, by name
   var titles = {};
   // the texts shown whole ("11 body", "11 draft"): they stay so when the list is drawn again
@@ -125,9 +127,16 @@
     return n < 10 ? "0" + n : String(n);
   }
 
+  // harness's offset at a moment: what its clocks had, or will have, then, else `offset`
+  function offsetAt(ms) {
+    return changes.reduce(function (min, c) {
+      return Array.isArray(c) && typeof c[0] === "number" && typeof c[1] === "number" && c[0] * 1000 <= ms ? c[1] : min;
+    }, offset == null ? -new Date(ms).getTimezoneOffset() : offset);
+  }
+
   // a moment as harness's own clock has it: a Date whose UTC fields are harness's day and time
   function local(ms) {
-    return new Date(ms + (offset == null ? -new Date(ms).getTimezoneOffset() : offset) * 60000);
+    return new Date(ms + offsetAt(ms) * 60000);
   }
 
   function dayOf(ms) {
@@ -248,7 +257,7 @@
 
   // an item's row: the one drawn before when it says the same
   function row(it) {
-    var said = JSON.stringify([it, offset, titles[it.conversation], dayOf(Date.now())]);
+    var said = JSON.stringify([it, offset, changes, titles[it.conversation], dayOf(Date.now())]);
     var was = made[it.id];
     return was && was.said === said ? was : fresh(it, said);
   }
@@ -544,11 +553,12 @@
   var last = null;
   function show() {
     var items = Array.isArray(last.items) ? last.items : [];
-    var now = JSON.stringify([items, last.alerts, last.utc_offset, last.conversations, dayOf(Date.now())]);
+    offset = typeof last.utc_offset === "number" ? last.utc_offset : null;
+    changes = Array.isArray(last.utc_changes) ? last.utc_changes : [];
+    var now = JSON.stringify([items, last.alerts, offset, changes, last.conversations, dayOf(Date.now())]);
     if (now === shown) return;
     var first = shown === null;
     shown = now;
-    offset = typeof last.utc_offset === "number" ? last.utc_offset : null;
     titles = {};
     (last.conversations || []).forEach(function (c) {
       titles[c.name] = c.title;

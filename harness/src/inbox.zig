@@ -12,6 +12,7 @@ const apps_mod = @import("apps.zig");
 const askshow = @import("askshow.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 
 pub const max_title = 200;
@@ -796,9 +797,9 @@ pub fn messageParts(a: std.mem.Allocator, it: *const Item) ![]const []const u8 {
 }
 
 /// "14:03", the owner's time.
-fn clock(buf: *[5]u8, at: i64, utc_offset: i32) []const u8 {
-    const m = @divFloor(@mod(at + @as(i64, utc_offset) * 60, 86400), 60);
-    return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(@divFloor(m, 60))), @as(u64, @intCast(@mod(m, 60))) }) catch "--:--";
+fn clock(buf: *[5]u8, at: i64, zone: zones.Zone) []const u8 {
+    const m = zone.minute(at);
+    return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ m / 60, m % 60 }) catch "--:--";
 }
 
 /// What "this task" is for a skipped item's grant: task, trigger, workflow
@@ -819,10 +820,10 @@ fn whyClosed(it: *const Item, unsaid: []const u8) ?[]const u8 {
 
 /// How an item closed, in words starting small ("allowed once, 14:03");
 /// a message's outcome line starts it with a capital.
-pub fn outcome(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const u8 {
+pub fn outcome(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const u8 {
     const ans = it.answer orelse return "open";
     var cb: [5]u8 = undefined;
-    const hm = clock(&cb, ans.at, utc_offset);
+    const hm = clock(&cb, ans.at, zone);
     const eql = std.mem.eql;
     const key = ans.key orelse "";
     const has_text = if (ans.text) |x| x.len > 0 else (it.hidden != null and it.hidden.?.answer != null);
@@ -865,7 +866,7 @@ pub fn outcome(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
 }
 
 /// What a press on a closed item is told, on a page and in a chat.
-pub fn already(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const u8 {
+pub fn already(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const u8 {
     // (another answer came first, and harness is still at what it asked for)
     if (it.settling) return "It is being answered already.";
     const ans = it.answer orelse return "It is still open.";
@@ -874,22 +875,22 @@ pub fn already(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
         .open => "It is still open.",
         .answered => blk: {
             // ("answered: Work, 14:03", "answered in words, 14:03": the word once)
-            const how = try outcome(a, it, utc_offset);
+            const how = try outcome(a, it, zone);
             break :blk if (std.mem.startsWith(u8, how, "answered")) std.fmt.allocPrint(a, "Already {s}.", .{how}) else std.fmt.allocPrint(a, "Already answered: {s}.", .{how});
         },
         .expired => "Already closed: no answer in time.",
         .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "Already closed: cancelled, {s}.", .{why}) else "Already closed: cancelled.",
         .withdrawn => if (whyClosed(it, "its run stopped")) |why| std.fmt.allocPrint(a, "Already closed: withdrawn, {s}.", .{why}) else "Already closed: withdrawn.",
-        .done => std.fmt.allocPrint(a, "Already closed: delivered, {s}.", .{clock(&cb, ans.at, utc_offset)}),
+        .done => std.fmt.allocPrint(a, "Already closed: delivered, {s}.", .{clock(&cb, ans.at, zone)}),
     };
 }
 
 /// What a page says when the item in a box of its own has closed: the
 /// sentence of `outcome`, but not the answer, which is the owner's.
-pub fn closing(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const u8 {
+pub fn closing(a: std.mem.Allocator, it: *const Item, zone: zones.Zone) ![]const u8 {
     const ans = it.answer orelse return "It is closed.";
     if (it.status == .answered) return if (ans.via == .fallback) "No one answered: harness did it." else "Answered elsewhere.";
-    const said = try a.dupe(u8, try outcome(a, it, utc_offset));
+    const said = try a.dupe(u8, try outcome(a, it, zone));
     said[0] = std.ascii.toUpper(said[0]);
     return if (std.mem.endsWith(u8, said, ".")) said else std.fmt.allocPrint(a, "{s}.", .{said});
 }
@@ -897,7 +898,7 @@ pub fn closing(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
 /// For the desk, the floating window and the bar (never an app): the items
 /// that closed last, at most twenty and none over an hour ago, each its
 /// number, its `created` and `closing`. The inbox's lock is held.
-pub fn renderClosed(out: *std.ArrayList(u8), a: std.mem.Allocator, b: *const Box, now_s: i64, utc_offset: i32) !void {
+pub fn renderClosed(out: *std.ArrayList(u8), a: std.mem.Allocator, b: *const Box, now_s: i64, zone: zones.Zone) !void {
     var closed: std.ArrayList(*const Item) = .empty;
     for (b.items.items) |it| if (it.status != .open and closedAt(it) >= now_s - 3600) try closed.append(a, it);
     std.mem.sort(*const Item, closed.items, {}, struct {
@@ -911,7 +912,7 @@ pub fn renderClosed(out: *std.ArrayList(u8), a: std.mem.Allocator, b: *const Box
         var tb: [20]u8 = undefined;
         if (i > 0) try out.append(a, ',');
         try out.print(a, "{{\"id\":{d},\"created\":\"{s}\",\"said\":", .{ it.id, util.isoTime(&tb, it.created) });
-        try util.jsonString(out, a, try closing(a, it, utc_offset));
+        try util.jsonString(out, a, try closing(a, it, zone));
         try out.append(a, '}');
     }
     try out.append(a, ']');
@@ -1402,19 +1403,19 @@ test "messages_outcomes_and_lines_read_as_the_spec_writes_them" {
     try t.expectEqualStrings(long.items, whole.items);
     // the outcome, and what a later press is told
     b.close(it, .answered, .{ .key = "once", .at = test_now, .via = .telegram });
-    try t.expectEqualStrings("allowed once, 14:03", try outcome(a, it, 0));
-    try t.expectEqualStrings("allowed once, 15:03", try outcome(a, it, 60));
-    try t.expectEqualStrings("Already answered: allowed once, 14:03.", try already(a, it, 0));
+    try t.expectEqualStrings("allowed once, 14:03", try outcome(a, it, .{ .fixed = 0 }));
+    try t.expectEqualStrings("allowed once, 15:03", try outcome(a, it, .{ .fixed = 60 }));
+    try t.expectEqualStrings("Already answered: allowed once, 14:03.", try already(a, it, .{ .fixed = 0 }));
     b.close(big, .expired, .{ .at = test_now, .via = .harness });
-    try t.expectEqualStrings("no answer in time; not allowed.", try outcome(a, big, 0));
-    try t.expectEqualStrings("Already closed: no answer in time.", try already(a, big, 0));
+    try t.expectEqualStrings("no answer in time; not allowed.", try outcome(a, big, .{ .fixed = 0 }));
+    try t.expectEqualStrings("Already closed: no answer in time.", try already(a, big, .{ .fixed = 0 }));
     // (a question's: the word "answered" once)
     var one_of: New = .{ .kind = "question", .title = "Which account?", .body = "Which account?", .text = .answer };
     one_of.choices = &.{ .{ .key = "1", .label = "Personal" }, .{ .key = "2", .label = "Work" } };
     for ([_][2][]const u8{ .{ "2", "Already answered: Work, 14:03." }, .{ "text", "Already answered in words, 14:03." } }) |x| {
         const asked = try b.add(one_of, test_now, test_token);
         b.close(asked, .answered, .{ .key = x[0], .text = if (x[0].len > 1) "the old one" else null, .at = test_now, .via = .telegram });
-        try t.expectEqualStrings(x[1], try already(a, asked, 0));
+        try t.expectEqualStrings(x[1], try already(a, asked, .{ .fixed = 0 }));
     }
     // the other kinds' heads
     var q: New = .{ .kind = "question", .title = "Which account?", .body = "Which account?", .text = .answer, .run = "task btc-watch" };
@@ -1427,6 +1428,20 @@ test "messages_outcomes_and_lines_read_as_the_spec_writes_them" {
     q.text = .draft;
     q.draft = "Hi Anna, see you at 7.";
     try t.expectEqualStrings("Draft to review [47]\nWhich account?\n\nHi Anna, see you at 7.\n(Reply with text to use your own version instead.)", (try messageParts(a, try b.add(q, test_now, test_token)))[0]);
+}
+
+test "an_outcomes_time_goes_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var it: Item = .{ .arena = arena, .id = 1, .kind = "approval", .status = .answered, .created = 0, .token = @splat('0') };
+    // the same time in UTC, in July and in December
+    for ([_][2][]const u8{ .{ "2026-07-10T08:00:00Z", "10:00" }, .{ "2026-12-10T08:00:00Z", "09:00" }, .{ "2026-07-09T22:30:00Z", "00:30" } }) |x| {
+        it.answer = .{ .key = "once", .at = util.parseIso(x[0]).?, .via = .harness };
+        const said = try std.fmt.allocPrint(a, "allowed once, {s}", .{x[1]});
+        try t.expectEqualStrings(said, try outcome(a, &it, zones.warsaw));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "Already answered: {s}.", .{said}), try already(a, &it, zones.warsaw));
+    }
 }
 
 test "press_data_carries_id_token_and_key" {
@@ -1466,8 +1481,8 @@ test "plain_kinds_show_their_text_alone" {
     try t.expectEqualStrings("Water under the kitchen sink.", (try messageParts(a, c))[0]);
     // its outcome is the button's own words
     b.close(c, .answered, .{ .key = "approve", .at = test_now, .via = .telegram });
-    try t.expectEqualStrings("close the water main, 14:03", try outcome(a, c, 0));
-    try t.expectEqualStrings("Already answered: close the water main, 14:03.", try already(a, c, 0));
+    try t.expectEqualStrings("close the water main, 14:03", try outcome(a, c, .{ .fixed = 0 }));
+    try t.expectEqualStrings("Already answered: close the water main, 14:03.", try already(a, c, .{ .fixed = 0 }));
     // setup's questions and the routines' offers too
     for ([_][]const u8{ "setup", "routine" }) |kind| {
         const s = try b.add(.{ .kind = kind, .title = "I found 15 devices in 5 rooms.", .body = "I found 15 devices in 5 rooms.\nI'll switch lights.", .choices = &.{ .{ .key = "yes", .label = "Looks right" }, .{ .key = "change", .label = "Change it" } } }, test_now, test_token);
@@ -1489,7 +1504,7 @@ test "plain_kinds_show_their_text_alone" {
     const r = try b.add(.{ .kind = "reminder", .title = "Time for your tablets.", .body = "Time for your tablets.", .choices = &.{.{ .key = "done", .label = "Taken" }} }, test_now, test_token);
     try t.expectEqualStrings("Time for your tablets.", (try messageParts(a, r))[0]);
     b.close(r, .answered, .{ .key = "done", .at = test_now + 9 * 60, .via = .telegram });
-    try t.expectEqualStrings("taken, 14:12", try outcome(a, r, 0));
+    try t.expectEqualStrings("taken, 14:12", try outcome(a, r, .{ .fixed = 0 }));
 }
 
 test "says_done_takes_the_plain_words_only" {
@@ -1529,10 +1544,10 @@ test "closed_lately_says_how_each_closed_and_nothing_of_the_owner" {
     }) |x| {
         const it = try b.add(x.by, test_now, test_token);
         b.close(it, x.status, x.ans);
-        try t.expectEqualStrings(x.said, try closing(a, it, 0));
+        try t.expectEqualStrings(x.said, try closing(a, it, .{ .fixed = 0 }));
         // the item's number and its time, that sentence, and nothing else
         var out: std.ArrayList(u8) = .empty;
-        try renderClosed(&out, a, &b, test_now, 0);
+        try renderClosed(&out, a, &b, test_now, .{ .fixed = 0 });
         var tb: [20]u8 = undefined;
         const first = try std.fmt.allocPrint(a, "[{{\"id\":{d},\"created\":\"{s}\",\"said\":\"{s}\"}}", .{ it.id, util.isoTime(&tb, test_now), x.said });
         try t.expect(std.mem.startsWith(u8, out.items, first));
@@ -1547,15 +1562,15 @@ test "closed_lately_says_how_each_closed_and_nothing_of_the_owner" {
         b.close(it, .expired, .{ .at = test_now + 60 * @as(i64, @intCast(25 - i)), .via = .harness });
     }
     var out: std.ArrayList(u8) = .empty;
-    try renderClosed(&out, a, &b, test_now + 25 * 60, 0);
+    try renderClosed(&out, a, &b, test_now + 25 * 60, .{ .fixed = 0 });
     const Row = struct { id: u64, created: []const u8, said: []const u8 };
     const rows = try std.json.parseFromSliceLeaky([]const Row, a, out.items, .{});
     try t.expectEqual(20, rows.len);
     for (rows, ids[0..20]) |row, id| try t.expectEqual(id, row.id);
     out.clearRetainingCapacity();
-    try renderClosed(&out, a, &b, test_now + 22 * 60 + 3600, 0);
+    try renderClosed(&out, a, &b, test_now + 22 * 60 + 3600, .{ .fixed = 0 });
     try t.expectEqual(4, (try std.json.parseFromSliceLeaky([]const Row, a, out.items, .{})).len);
     out.clearRetainingCapacity();
-    try renderClosed(&out, a, &b, test_now + 86400, 0);
+    try renderClosed(&out, a, &b, test_now + 86400, .{ .fixed = 0 });
     try t.expectEqualStrings("[]", out.items);
 }

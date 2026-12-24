@@ -12,6 +12,7 @@ const whatsapp = @import("whatsapp.zig");
 const imessage = @import("imessage.zig");
 const log_mod = @import("log.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const agent = @import("agent.zig");
 const logins = @import("logins.zig");
 const totp = @import("totp.zig");
@@ -3416,14 +3417,7 @@ fn logCmd(app: *App, args: []const []const u8) !Exit {
     }
     if (args.len >= 2 and eql(args[0], "search")) {
         // dates in the owner's time, as config.ini says (UTC without it)
-        const offset: i32 = blk: {
-            const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch break :blk 0;
-            const cfg = config.parse(app.arena, text) catch break :blk 0;
-            // utc_offset = auto: the computer's zone now
-            if (cfg.utc_auto) break :blk core_mod.local_reader(app.io, app.arena, util.nowSeconds(app.io)) orelse 0;
-            break :blk cfg.chat.utc_offset;
-        };
-        const shown = history_mod.searchText(app.arena, app.io, p.log, args[1..], offset) catch |e| {
+        const shown = history_mod.searchText(app.arena, app.io, p.log, args[1..], ownerZone(app, p)) catch |e| {
             complain("can't read {s}: {s}", .{ p.log, @errorName(e) });
             return .failed;
         } orelse {
@@ -3435,6 +3429,16 @@ fn logCmd(app: *App, args: []const []const u8) !Exit {
     }
     complain("usage: harness log verify | log tail [N] | log runs [N] | log session RID [--json] | log search WORDS", .{});
     return .usage;
+}
+
+/// The owner's clock as config.ini has it (`[chat] utc_offset`; `auto`: the
+/// computer's zone), for a command that shows moments without a core; UTC
+/// without it.
+fn ownerZone(app: *App, p: core_mod.Paths) zones.Zone {
+    const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch return .{};
+    const cfg = config.parse(app.arena, text) catch return .{};
+    if (cfg.utc_auto) return core_mod.local_reader(app.io, app.arena, util.nowSeconds(app.io)) orelse .{};
+    return .{ .fixed = cfg.chat.utc_offset };
 }
 
 /// `harness inbox [--json]`: reads state/inbox only, so it works while
@@ -3456,17 +3460,11 @@ fn inboxCmd(app: *App, args: []const []const u8) !Exit {
 /// reads: an undo is the running harness's (`/change undo N`).
 fn changesCmd(app: *App) !Exit {
     const p = try core_mod.Paths.init(app.arena, app.home);
-    const offset: i32 = blk: {
-        const text = Io.Dir.cwd().readFileAlloc(app.io, p.config, app.arena, .limited(1 << 20)) catch break :blk 0;
-        const cfg = config.parse(app.arena, text) catch break :blk 0;
-        if (cfg.utc_auto) break :blk core_mod.local_reader(app.io, app.arena, util.nowSeconds(app.io)) orelse 0;
-        break :blk cfg.chat.utc_offset;
-    };
     const all = changes_mod.list(app.io, app.arena, p.state, 0) catch |e| {
         complain("can't read {s}{c}changes: {s}", .{ p.state, std.fs.path.sep, @errorName(e) });
         return .failed;
     };
-    try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try changes_mod.listText(app.arena, all, offset), "\n")});
+    try outPrint(app.io, "{s}\n", .{std.mem.trimEnd(u8, try changes_mod.listText(app.arena, all, ownerZone(app, p)), "\n")});
     return .ok;
 }
 
@@ -5141,7 +5139,7 @@ test "changes_takes_no_arguments_and_lists_the_record_newest_first" {
     const state = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     _ = try changes_mod.add(std.testing.io, a, state, .{ .kind = .trigger, .name = "btc", .action = .add, .by = "agent:main", .item = 41, .text = "[btc]", .sha = &changes_mod.shaHex("[btc]") });
     _ = try changes_mod.add(std.testing.io, a, state, .{ .kind = .env, .name = "box", .action = .add, .by = "agent:main", .item = 42 });
-    const shown = try changes_mod.listText(a, try changes_mod.list(std.testing.io, a, state, 0), 0);
+    const shown = try changes_mod.listText(a, try changes_mod.list(std.testing.io, a, state, 0), .{ .fixed = 0 });
     var lines = std.mem.splitScalar(u8, shown, '\n');
     const first = lines.next().?;
     const second = lines.next().?;

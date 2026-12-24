@@ -7,6 +7,7 @@
 //! commands is not here: this is the agent's record.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const jv = @import("jv.zig");
 const scrub = @import("scrub.zig");
 const Io = std.Io;
@@ -329,9 +330,9 @@ fn parse(a: Allocator, l: []const u8) ?Change {
     };
 }
 
-/// "2026-12-08 14:02", `utc_offset` minutes from UTC.
-fn stamp(buf: *[20]u8, secs: i64, utc_offset: i32) []const u8 {
-    _ = util.isoTime(buf, secs + @as(i64, utc_offset) * 60);
+/// "2026-12-08 14:02" of `secs`, the owner's time (`zone`).
+fn stamp(buf: *[20]u8, secs: i64, zone: zones.Zone) []const u8 {
+    _ = util.isoTime(buf, zone.local(secs));
     buf[10] = ' ';
     return buf[0..16];
 }
@@ -367,12 +368,12 @@ pub fn said(a: Allocator, c: Change) ![]const u8 {
 
 /// One line of the list: its number, its time, what happened, and what can
 /// be done about it.
-pub fn line(a: Allocator, c: Change, utc_offset: i32) ![]const u8 {
+pub fn line(a: Allocator, c: Change, zone: zones.Zone) ![]const u8 {
     var tb: [20]u8 = undefined;
     var ub: [20]u8 = undefined;
-    const then = stamp(&tb, c.at, utc_offset);
+    const then = stamp(&tb, c.at, zone);
     const tail = if (c.undone_at != 0)
-        try std.fmt.allocPrint(a, " Undone {s} (change {d}).", .{ stamp(&ub, c.undone_at, utc_offset), c.undone_by })
+        try std.fmt.allocPrint(a, " Undone {s} (change {d}).", .{ stamp(&ub, c.undone_at, zone), c.undone_by })
     else if (c.undoable())
         try std.fmt.allocPrint(a, " /change undo {d} undoes it.", .{c.n})
     else
@@ -381,19 +382,19 @@ pub fn line(a: Allocator, c: Change, utc_offset: i32) ![]const u8 {
 }
 
 /// The list as `/changes` and `harness changes` show it, newest first.
-pub fn listText(a: Allocator, all: []const Change, utc_offset: i32) ![]const u8 {
+pub fn listText(a: Allocator, all: []const Change, zone: zones.Zone) ![]const u8 {
     if (all.len == 0) return "Nothing in the record yet. It lists what the agent's own tools change about its setup: triggers, skills, definitions, workflows, apps, environments, goals and the tools it wrote.";
     var out: std.ArrayList(u8) = .empty;
-    for (all) |c| try out.print(a, "{s}\n", .{try line(a, c, utc_offset)});
+    for (all) |c| try out.print(a, "{s}\n", .{try line(a, c, zone)});
     return out.items;
 }
 
 /// One change in full, as `/change N` shows it: its line, its run, what was
 /// written (`text`: as kept, or masked again by the caller) and how to take
 /// it back.
-pub fn oneText(a: Allocator, c: Change, text: []const u8, utc_offset: i32) ![]const u8 {
+pub fn oneText(a: Allocator, c: Change, text: []const u8, zone: zones.Zone) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, try line(a, c, utc_offset));
+    try out.appendSlice(a, try line(a, c, zone));
     if (c.run.len > 0) try out.print(a, "\nRun: {s}", .{c.run});
     if (c.item != 0) try out.print(a, "\nItem: {d}", .{c.item});
     if (text.len > 0) {
@@ -480,10 +481,20 @@ test "changes_undone_are_marked_by_the_undos_own_line_and_nothing_is_rewritten" 
     try t.expect(!all[0].undoable());
     try t.expectEqualStrings("You undid change 1 (skill deploy)", try said(a, all[0]));
     try t.expectEqualStrings("main added skill deploy (you allowed it)", try said(a, all[1]));
-    const shown = try listText(a, all, 60);
+    const shown = try listText(a, all, .{ .fixed = 60 });
     try t.expect(std.mem.indexOf(u8, shown, "  main added skill deploy (you allowed it). Undone ") != null);
     try t.expect(std.mem.indexOf(u8, shown, " (change 2).\n") != null);
     try t.expect(std.mem.indexOf(u8, shown, "/change undo") == null);
+}
+
+test "a_changes_line_goes_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c: Change = .{ .n = 4, .at = util.parseIso("2026-07-09T22:30:00Z").?, .kind = .workflow, .name = "w", .action = .add, .by = "agent:main", .undone_at = util.parseIso("2026-12-10T08:00:00Z").?, .undone_by = 5 };
+    const got = try line(a, c, zones.warsaw);
+    try t.expect(std.mem.startsWith(u8, got, "4  2026-07-10 00:30  "));
+    try t.expect(std.mem.endsWith(u8, got, " Undone 2026-12-10 09:00 (change 5)."));
 }
 
 test "changes_text_is_masked_and_cut_to_4_kb_saying_how_long_it_was" {
@@ -502,11 +513,11 @@ test "changes_text_is_masked_and_cut_to_4_kb_saying_how_long_it_was" {
     const c = (try find(t.io, a, x.dir, 1)).?;
     try t.expectEqual(long.len, c.bytes);
     try t.expect(c.text.len < long.len);
-    const one = try oneText(a, c, c.text, 0);
+    const one = try oneText(a, c, c.text, .{ .fixed = 0 });
     try t.expect(std.mem.indexOf(u8, one, try std.fmt.allocPrint(a, "What was written (the first 4 KB of {d} bytes):\ntoken = [secret:api-key]\n", .{long.len})) != null);
     // no undo is offered: the line says how to do it by hand
     try t.expect(std.mem.endsWith(u8, one, "\n/workflow rm w removes it."));
-    try t.expect(std.mem.indexOf(u8, try line(a, c, 0), "/change undo") == null);
+    try t.expect(std.mem.indexOf(u8, try line(a, c, .{ .fixed = 0 }), "/change undo") == null);
 }
 
 test "changes_past_the_read_limit_are_still_added_numbered_listed_and_counted" {

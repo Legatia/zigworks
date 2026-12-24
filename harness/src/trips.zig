@@ -7,6 +7,7 @@
 //! Pure but for `Store`'s files.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -192,10 +193,10 @@ const MailLeg = struct {
 };
 
 /// The legs a model read from a travel mail (its JSON answer, `{"legs":
-/// […]}`): times in each place's own time, the owner's (`owner_offset`)
+/// […]}`): times in each place's own time, the owner's (`owner`)
 /// where it gave no zone; a check-in link kept only on the airline's own
 /// domain. error.NotLegs: the answer isn't that JSON.
-pub fn fromMail(a: Allocator, answer: []const u8, ref: []const u8, owner_offset: i32) ![]Leg {
+pub fn fromMail(a: Allocator, answer: []const u8, ref: []const u8, owner: zones.Zone) ![]Leg {
     const open = std.mem.indexOfScalar(u8, answer, '{') orelse return error.NotLegs;
     const close = std.mem.lastIndexOfScalar(u8, answer, '}') orelse return error.NotLegs;
     if (close < open) return error.NotLegs;
@@ -206,8 +207,8 @@ pub fn fromMail(a: Allocator, answer: []const u8, ref: []const u8, owner_offset:
         const kind = std.meta.stringToEnum(Kind, m.kind) orelse continue;
         const sz = parseZone(m.start_zone);
         const ez = parseZone(m.end_zone);
-        const start = parseLocal(m.start, sz orelse owner_offset) orelse continue;
-        const end = parseLocal(m.end, ez orelse owner_offset) orelse start;
+        const start = (if (sz) |z| parseLocal(m.start, z) else if (parseLocal(m.start, 0)) |l| owner.moment(l) else null) orelse continue;
+        const end = (if (ez) |z| parseLocal(m.end, z) else if (parseLocal(m.end, 0)) |l| owner.moment(l) else null) orelse start;
         var leg: Leg = .{ .kind = kind, .number = plainText(m.number), .from = plainText(m.from), .to = plainText(m.to), .start = start, .start_zone = sz, .end = @max(end, start), .end_zone = ez, .source = "mail", .ref = ref };
         if (kind == .flight) {
             if (flightNumber(leg.number)) |n| leg.number = n;
@@ -426,31 +427,32 @@ pub fn clock(a: Allocator, at: i64, zone: i32) ![]const u8 {
 }
 
 /// "07:15", or "11:30 Lisbon time" where the place's zone isn't yours.
-fn placeClock(a: Allocator, at: i64, zone: ?i32, place: []const u8, owner: i32) ![]const u8 {
-    const z = zone orelse owner;
+fn placeClock(a: Allocator, at: i64, zone: ?i32, place: []const u8, owner: zones.Zone) ![]const u8 {
+    const own = owner.offsetAt(at);
+    const z = zone orelse own;
     const c = try clock(a, at, z);
-    if (z == owner or city(place).len == 0) return c;
+    if (z == own or city(place).len == 0) return c;
     return std.fmt.allocPrint(a, "{s} {s} time", .{ c, city(place) });
 }
 
 /// One leg in a line, in each place's own time where known: "Fri 4 Dec
 /// 07:15 LO 3921 Kraków → Lisbon, arrives 10:40 Lisbon time".
-pub fn legText(a: Allocator, l: Leg, owner: i32) ![]const u8 {
-    if (l.kind == .hotel) return std.fmt.allocPrint(a, "{s}: {s} – {s}", .{ l.to, try dayText(a, l.start, l.start_zone orelse owner), try dayText(a, l.end, l.end_zone orelse owner) });
+pub fn legText(a: Allocator, l: Leg, owner: zones.Zone) ![]const u8 {
+    if (l.kind == .hotel) return std.fmt.allocPrint(a, "{s}: {s} – {s}", .{ l.to, try dayText(a, l.start, l.start_zone orelse owner.offsetAt(l.start)), try dayText(a, l.end, l.end_zone orelse owner.offsetAt(l.end)) });
     var o: std.ArrayList(u8) = .empty;
-    try o.print(a, "{s} {s} ", .{ try dayText(a, l.start, l.start_zone orelse owner), try placeClock(a, l.start, l.start_zone, l.from, owner) });
+    try o.print(a, "{s} {s} ", .{ try dayText(a, l.start, l.start_zone orelse owner.offsetAt(l.start)), try placeClock(a, l.start, l.start_zone, l.from, owner) });
     if (l.number.len > 0) try o.print(a, "{s} ", .{l.number}) else if (l.kind == .train) try o.appendSlice(a, "train ");
     try o.print(a, "{s} → {s}, arrives {s}", .{ city(l.from), city(l.to), try placeClock(a, l.end, l.end_zone, l.to, owner) });
     return o.items;
 }
 
 /// `/trips`: each trip coming or under way, its legs a line each.
-pub fn listText(a: Allocator, trips: []const Trip, now: i64, owner: i32) ![]const u8 {
+pub fn listText(a: Allocator, trips: []const Trip, now: i64, owner: zones.Zone) ![]const u8 {
     var o: std.ArrayList(u8) = .empty;
     for (trips) |tr| {
         if (tr.legs.len == 0 or tr.end() < now) continue;
         if (o.items.len > 0) try o.appendSlice(a, "\n\n");
-        try o.print(a, "{s}, {s} – {s}:", .{ tr.place, try dayText(a, tr.start(), owner), try dayText(a, tr.end(), owner) });
+        try o.print(a, "{s}, {s} – {s}:", .{ tr.place, try dayText(a, tr.start(), owner.offsetAt(tr.start())), try dayText(a, tr.end(), owner.offsetAt(tr.end())) });
         for (tr.legs) |l| try o.print(a, "\n{s}", .{try legText(a, l, owner)});
     }
     if (o.items.len == 0) return "No trips. They come from your calendar (flights, trains, hotels) and from travel mail.";
@@ -458,19 +460,19 @@ pub fn listText(a: Allocator, trips: []const Trip, now: i64, owner: i32) ![]cons
 }
 
 /// "today", "tomorrow", or "Fri 4 Dec", of `at` from `now`.
-fn dayWord(a: Allocator, at: i64, now: i64, zone: i32) ![]const u8 {
-    const d = @divFloor(at + @as(i64, zone) * 60, 86400);
-    const today = @divFloor(now + @as(i64, zone) * 60, 86400);
+fn dayWord(a: Allocator, at: i64, now: i64, zone: zones.Zone) ![]const u8 {
+    const d = zone.day(at);
+    const today = zone.day(now);
     if (d == today) return "today";
     if (d == today + 1) return "tomorrow";
-    return dayText(a, at, zone);
+    return dayText(a, at, zone.offsetAt(at));
 }
 
 /// The check-in line: "Check-in for LO 3921 Kraków → Lisbon (tomorrow
 /// 07:15) is open: LINK", the link only on the airline's own domain.
-pub fn checkinText(a: Allocator, l: Leg, now: i64, owner: i32) ![]const u8 {
+pub fn checkinText(a: Allocator, l: Leg, now: i64, owner: zones.Zone) ![]const u8 {
     var o: std.ArrayList(u8) = .empty;
-    try o.print(a, "Check-in for {s} {s} → {s} ({s} {s}) is open: ", .{ l.number, city(l.from), city(l.to), try dayWord(a, l.start, now, l.start_zone orelse owner), try placeClock(a, l.start, l.start_zone, l.from, owner) });
+    try o.print(a, "Check-in for {s} {s} → {s} ({s} {s}) is open: ", .{ l.number, city(l.from), city(l.to), try dayWord(a, l.start, now, if (l.start_zone) |z| .{ .fixed = z } else owner), try placeClock(a, l.start, l.start_zone, l.from, owner) });
     if (airlineOf(l.number)) |al| {
         if (l.link.len > 0 and linkOk(l.link, al)) try o.appendSlice(a, l.link) else try o.print(a, "on {s}'s site or app.", .{al.name});
     } else try o.appendSlice(a, "on the airline's site or app.");
@@ -485,14 +487,13 @@ pub fn packing(a: Allocator, nights: i64, flight: bool) ![]const u8 {
 }
 
 /// Nights between a trip's first day and its last (the owner's days).
-pub fn nightsOf(tr: Trip, owner: i32) i64 {
-    const o = @as(i64, owner) * 60;
-    return @divFloor(tr.end() + o, 86400) - @divFloor(tr.start() + o, 86400);
+pub fn nightsOf(tr: Trip, owner: zones.Zone) i64 {
+    return owner.day(tr.end()) - owner.day(tr.start());
 }
 
 /// The evening before's first line: "Tomorrow: Lisbon, 3 nights. LO 3921
 /// leaves Kraków at 07:15; leave home by 04:45."
-pub fn eveningText(a: Allocator, tr: Trip, owner: i32, airport_min: i64, travel_min: i64) ![]const u8 {
+pub fn eveningText(a: Allocator, tr: Trip, owner: zones.Zone, airport_min: i64, travel_min: i64) ![]const u8 {
     var o: std.ArrayList(u8) = .empty;
     const n = nightsOf(tr, owner);
     try o.print(a, "Tomorrow: {s}", .{tr.place});
@@ -501,7 +502,7 @@ pub fn eveningText(a: Allocator, tr: Trip, owner: i32, airport_min: i64, travel_
     const first = tr.legs[0];
     if (first.kind != .hotel) {
         const lead = (if (first.kind == .flight) airport_min else 0) + travel_min;
-        try o.print(a, " {s} leaves {s} at {s}; leave home by {s}.", .{ if (first.number.len > 0) first.number else "The train", city(first.from), try placeClock(a, first.start, first.start_zone, first.from, owner), try clock(a, first.start - lead * 60, owner) });
+        try o.print(a, " {s} leaves {s} at {s}; leave home by {s}.", .{ if (first.number.len > 0) first.number else "The train", city(first.from), try placeClock(a, first.start, first.start_zone, first.from, owner), try clock(a, first.start - lead * 60, owner.offsetAt(first.start - lead * 60)) });
     }
     return o.items;
 }
@@ -513,16 +514,15 @@ pub const Due = struct { key: []const u8, kind: enum { checkin, evening }, trip:
 /// check-in from 24 hours before it until 3 hours before; each trip's
 /// evening before from `evening` (minutes, the owner's time) on the day
 /// before it begins, until it does.
-pub fn due(a: Allocator, trips: []const Trip, now: i64, owner: i32, evening: u16, said: []const []const u8) ![]Due {
+pub fn due(a: Allocator, trips: []const Trip, now: i64, owner: zones.Zone, evening: u16, said: []const []const u8) ![]Due {
     var out: std.ArrayList(Due) = .empty;
-    const o = @as(i64, owner) * 60;
     for (trips, 0..) |tr, ti| {
         if (tr.legs.len == 0) continue;
         for (tr.legs, 0..) |l, li| if (l.kind == .flight and l.number.len > 0 and now >= l.start - 24 * 3600 and now < l.start - 3 * 3600) {
             const key = try std.fmt.allocPrint(a, "checkin:{s}@{d}", .{ squash(l.number), l.start });
             if (!has(said, key)) try out.append(a, .{ .key = key, .kind = .checkin, .trip = ti, .leg = li });
         };
-        const eve = (@divFloor(tr.start() + o, 86400) - 1) * 86400 + @as(i64, evening) * 60 - o;
+        const eve = owner.on(owner.day(tr.start()) - 1, evening);
         if (now >= eve and now < tr.start()) {
             const key = try std.fmt.allocPrint(a, "evening:{s}", .{tr.name});
             if (!has(said, key)) try out.append(a, .{ .key = key, .kind = .evening, .trip = ti, .leg = 0 });
@@ -677,7 +677,7 @@ test "mail_legs_merge_into_one_trip" {
     defer arena.deinit();
     const a = arena.allocator();
     const now = dec4 - 11 * 86400;
-    const legs = try fromMail(a, lisbon_mail, "7", 60);
+    const legs = try fromMail(a, lisbon_mail, "7", .{ .fixed = 60 });
     try t.expectEqual(2, legs.len);
     try t.expectEqual(dec4 + 6 * 3600 + 15 * 60, legs[0].start);
     try t.expectEqual(@as(?i32, 0), legs[0].end_zone);
@@ -687,24 +687,24 @@ test "mail_legs_merge_into_one_trip" {
     try t.expectEqualStrings("2026-12-04-lisbon", trips[0].name);
     try t.expectEqualStrings("Lisbon", trips[0].place);
     // the hotel's mail joins it
-    trips = try merge(a, trips, try fromMail(a, "Here it is: {\"legs\": [{\"kind\": \"hotel\", \"to\": \"Hotel Avenida, Lisbon\", \"start\": \"2026-12-04 15:00\", \"start_zone\": \"+00:00\", \"end\": \"2026-12-07 11:00\", \"end_zone\": \"+00:00\"}]}", "8", 60), now);
+    trips = try merge(a, trips, try fromMail(a, "Here it is: {\"legs\": [{\"kind\": \"hotel\", \"to\": \"Hotel Avenida, Lisbon\", \"start\": \"2026-12-04 15:00\", \"start_zone\": \"+00:00\", \"end\": \"2026-12-07 11:00\", \"end_zone\": \"+00:00\"}]}", "8", .{ .fixed = 60 }), now);
     try t.expectEqual(1, trips.len);
     try t.expectEqual(3, trips[0].legs.len);
     // a change (a new time) replaces its leg; the calendar's copy adds nothing
-    trips = try merge(a, trips, try fromMail(a, "{\"legs\": [{\"kind\": \"flight\", \"number\": \"LO3921\", \"from\": \"Kraków (KRK)\", \"to\": \"Lisbon (LIS)\", \"start\": \"2026-12-04 08:05\", \"start_zone\": \"+01:00\", \"end\": \"2026-12-04 11:30\", \"end_zone\": \"+00:00\"}]}", "9", 60), now);
+    trips = try merge(a, trips, try fromMail(a, "{\"legs\": [{\"kind\": \"flight\", \"number\": \"LO3921\", \"from\": \"Kraków (KRK)\", \"to\": \"Lisbon (LIS)\", \"start\": \"2026-12-04 08:05\", \"start_zone\": \"+01:00\", \"end\": \"2026-12-04 11:30\", \"end_zone\": \"+00:00\"}]}", "9", .{ .fixed = 60 }), now);
     trips = try merge(a, trips, &.{.{ .kind = .flight, .number = "LO 3921", .from = "Kraków", .to = "Lisbon", .start = dec4 + 7 * 3600 + 5 * 60, .end = dec4 + 11 * 3600, .source = "calendar", .ref = "personal/f1" }}, now);
     try t.expectEqual(1, trips.len);
     try t.expectEqual(3, trips[0].legs.len);
     try t.expectEqual(dec4 + 7 * 3600 + 5 * 60, trips[0].legs[0].start);
     try t.expectEqualStrings("mail", trips[0].legs[0].source);
     // a January trip is another
-    trips = try merge(a, trips, try fromMail(a, "{\"legs\": [{\"kind\": \"train\", \"from\": \"Kraków\", \"to\": \"Gdańsk\", \"start\": \"2027-01-15 08:00\", \"end\": \"2027-01-15 13:30\"}]}", "10", 60), now);
+    trips = try merge(a, trips, try fromMail(a, "{\"legs\": [{\"kind\": \"train\", \"from\": \"Kraków\", \"to\": \"Gdańsk\", \"start\": \"2027-01-15 08:00\", \"end\": \"2027-01-15 13:30\"}]}", "10", .{ .fixed = 60 }), now);
     try t.expectEqual(2, trips.len);
     // home again: the last landing and the way home
     try t.expectEqual(dec4 + 3 * 86400 + 16 * 3600 + 45 * 60 + 1800, backOf(trips[0], 1800));
     // nothing confirmed; not the JSON asked for
-    try t.expectEqual(0, (try fromMail(a, "{\"legs\": []}", "11", 60)).len);
-    try t.expectError(error.NotLegs, fromMail(a, "I couldn't read it.", "12", 60));
+    try t.expectEqual(0, (try fromMail(a, "{\"legs\": []}", "11", .{ .fixed = 60 })).len);
+    try t.expectError(error.NotLegs, fromMail(a, "I couldn't read it.", "12", .{ .fixed = 60 }));
     // past trips go two days after they end
     try t.expectEqual(1, (try merge(a, trips, &.{}, dec4 + 10 * 86400)).len);
 }
@@ -713,16 +713,33 @@ test "times_in_the_places_zone" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const trips = try merge(a, &.{}, try fromMail(a, lisbon_mail, "7", 60), dec4 - 86400);
+    const trips = try merge(a, &.{}, try fromMail(a, lisbon_mail, "7", .{ .fixed = 60 }), dec4 - 86400);
     try t.expectEqualStrings(
         \\Lisbon, Fri 4 Dec – Mon 7 Dec:
         \\Fri 4 Dec 07:15 LO 3921 Kraków → Lisbon, arrives 10:40 Lisbon time
         \\Mon 7 Dec 11:30 Lisbon time LO 3922 Lisbon → Kraków, arrives 17:45
-    , try listText(a, trips, dec4 - 86400, 60));
-    try t.expectEqualStrings("No trips. They come from your calendar (flights, trains, hotels) and from travel mail.", try listText(a, &.{}, dec4, 60));
+    , try listText(a, trips, dec4 - 86400, .{ .fixed = 60 }));
+    try t.expectEqualStrings("No trips. They come from your calendar (flights, trains, hotels) and from travel mail.", try listText(a, &.{}, dec4, .{ .fixed = 60 }));
     // a calendar leg has no zones: your time, no label
-    try t.expectEqualStrings("Fri 4 Dec 07:15 LO 3921 Kraków → Lisbon, arrives 11:40", try legText(a, .{ .number = "LO 3921", .from = "Kraków", .to = "Lisbon", .start = dec4 + 6 * 3600 + 15 * 60, .end = dec4 + 10 * 3600 + 40 * 60 }, 60));
-    try t.expectEqualStrings("Tomorrow: Lisbon, 3 nights. LO 3921 leaves Kraków at 07:15; leave home by 04:45.", try eveningText(a, trips[0], 60, 120, 30));
+    try t.expectEqualStrings("Fri 4 Dec 07:15 LO 3921 Kraków → Lisbon, arrives 11:40", try legText(a, .{ .number = "LO 3921", .from = "Kraków", .to = "Lisbon", .start = dec4 + 6 * 3600 + 15 * 60, .end = dec4 + 10 * 3600 + 40 * 60 }, .{ .fixed = 60 }));
+    try t.expectEqualStrings("Tomorrow: Lisbon, 3 nights. LO 3921 leaves Kraków at 07:15; leave home by 04:45.", try eveningText(a, trips[0], .{ .fixed = 60 }, 120, 30));
+}
+
+test "a_trips_times_go_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = util.parseIso("2026-12-24T12:00:00Z").?;
+    // a train that gives no zone: the owner's time on that day
+    const legs = try fromMail(a, "{\"legs\": [{\"kind\": \"train\", \"from\": \"Kraków\", \"to\": \"Gdynia\", \"start\": \"2027-07-10 08:00\", \"end\": \"2027-07-10 13:30\"}]}", "10", zones.warsaw);
+    try t.expectEqual(1, legs.len);
+    try t.expectEqual(util.parseIso("2027-07-10T06:00:00Z").?, legs[0].start);
+    try t.expectEqual(util.parseIso("2027-07-10T11:30:00Z").?, legs[0].end);
+    const trips = try merge(a, &.{}, legs, now);
+    try t.expectEqualStrings("2027-07-10-gdynia", trips[0].name);
+    const list = try listText(a, trips, now, zones.warsaw);
+    try t.expect(std.mem.indexOf(u8, list, "Sat 10 Jul 08:00") != null);
+    try t.expect(std.mem.indexOf(u8, list, "arrives 13:30") != null);
 }
 
 test "packing_from_the_trips_length" {
@@ -743,35 +760,35 @@ test "a_check_in_link_off_the_airlines_domain_is_not_shown" {
     try t.expect(linkOk("https://checkin.lot.com/", lo));
     for ([_][]const u8{ "http://www.lot.com/checkin", "https://lot-checkin.example/x", "https://lot.com.evil.example/x", "https://evil.example/@lot.com", "https://user@lot.com/", "https://www.lot.com/a b" }) |bad| try t.expect(!linkOk(bad, lo));
     // a mail's link elsewhere is dropped as it is read
-    const legs = try fromMail(a, "{\"legs\": [{\"kind\": \"flight\", \"number\": \"LO 3921\", \"from\": \"Kraków (KRK)\", \"to\": \"Lisbon (LIS)\", \"start\": \"2026-12-04 07:15\", \"start_zone\": \"+01:00\", \"end\": \"2026-12-04 10:40\", \"end_zone\": \"+00:00\", \"link\": \"https://lot-checkin.example/phish\"}]}", "7", 60);
+    const legs = try fromMail(a, "{\"legs\": [{\"kind\": \"flight\", \"number\": \"LO 3921\", \"from\": \"Kraków (KRK)\", \"to\": \"Lisbon (LIS)\", \"start\": \"2026-12-04 07:15\", \"start_zone\": \"+01:00\", \"end\": \"2026-12-04 10:40\", \"end_zone\": \"+00:00\", \"link\": \"https://lot-checkin.example/phish\"}]}", "7", .{ .fixed = 60 });
     try t.expectEqualStrings("", legs[0].link);
     const now = dec4 + 6 * 3600 + 15 * 60 - 24 * 3600;
-    try t.expectEqualStrings("Check-in for LO 3921 Kraków → Lisbon (tomorrow 07:15) is open: on LOT's site or app.", try checkinText(a, legs[0], now, 60));
+    try t.expectEqualStrings("Check-in for LO 3921 Kraków → Lisbon (tomorrow 07:15) is open: on LOT's site or app.", try checkinText(a, legs[0], now, .{ .fixed = 60 }));
     var with_link = legs[0];
     with_link.link = "https://www.lot.com/checkin?pnr=X1";
-    try t.expectEqualStrings("Check-in for LO 3921 Kraków → Lisbon (tomorrow 07:15) is open: https://www.lot.com/checkin?pnr=X1", try checkinText(a, with_link, now, 60));
+    try t.expectEqualStrings("Check-in for LO 3921 Kraków → Lisbon (tomorrow 07:15) is open: https://www.lot.com/checkin?pnr=X1", try checkinText(a, with_link, now, .{ .fixed = 60 }));
     var other = legs[0];
     other.number = "XQ 12";
-    try t.expectEqualStrings("Check-in for XQ 12 Kraków → Lisbon (tomorrow 07:15) is open: on the airline's site or app.", try checkinText(a, other, now, 60));
+    try t.expectEqualStrings("Check-in for XQ 12 Kraków → Lisbon (tomorrow 07:15) is open: on the airline's site or app.", try checkinText(a, other, now, .{ .fixed = 60 }));
 }
 
 test "check_in_and_the_evening_before_come_due_once" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const trips = try merge(a, &.{}, try fromMail(a, lisbon_mail, "7", 60), dec4 - 86400);
+    const trips = try merge(a, &.{}, try fromMail(a, lisbon_mail, "7", .{ .fixed = 60 }), dec4 - 86400);
     const dep = dec4 + 6 * 3600 + 15 * 60;
-    try t.expectEqual(0, (try due(a, trips, dep - 24 * 3600 - 60, 60, 19 * 60, &.{})).len);
-    const at = try due(a, trips, dep - 24 * 3600, 60, 19 * 60, &.{});
+    try t.expectEqual(0, (try due(a, trips, dep - 24 * 3600 - 60, .{ .fixed = 60 }, 19 * 60, &.{})).len);
+    const at = try due(a, trips, dep - 24 * 3600, .{ .fixed = 60 }, 19 * 60, &.{});
     try t.expectEqual(1, at.len);
     try t.expectEqualStrings("checkin:LO3921@1796364900", at[0].key);
-    try t.expectEqual(0, (try due(a, trips, dep - 24 * 3600, 60, 19 * 60, &.{at[0].key})).len);
+    try t.expectEqual(0, (try due(a, trips, dep - 24 * 3600, .{ .fixed = 60 }, 19 * 60, &.{at[0].key})).len);
     // the evening before: 19:00 your time on 3 Dec (18:00 UTC)
     const eve = dec4 - 6 * 3600;
-    try t.expectEqual(0, (try due(a, trips, eve - 60, 60, 19 * 60, &.{at[0].key})).len);
-    const e = try due(a, trips, eve, 60, 19 * 60, &.{at[0].key});
+    try t.expectEqual(0, (try due(a, trips, eve - 60, .{ .fixed = 60 }, 19 * 60, &.{at[0].key})).len);
+    const e = try due(a, trips, eve, .{ .fixed = 60 }, 19 * 60, &.{at[0].key});
     try t.expectEqual(1, e.len);
     try t.expectEqualStrings("evening:2026-12-04-lisbon", e[0].key);
     // too late for check-in: none
-    try t.expectEqual(0, (try due(a, trips, dep - 2 * 3600, 60, 19 * 60, &.{"evening:2026-12-04-lisbon"})).len);
+    try t.expectEqual(0, (try due(a, trips, dep - 2 * 3600, .{ .fixed = 60 }, 19 * 60, &.{"evening:2026-12-04-lisbon"})).len);
 }

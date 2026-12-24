@@ -9,6 +9,7 @@ const memory = @import("memory.zig");
 const log_mod = @import("log.zig");
 const config = @import("config.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const skills = @import("skills.zig");
 const jv = @import("jv.zig");
 const mcp = @import("mcp.zig");
@@ -1296,7 +1297,8 @@ pub const Run = struct {
     memory_by_matter: config.Config.Memory.ByMatter = .off,
     /// `[memory] embeddings`: off unless set.
     embeddings: recall_mod.Options = .{},
-    utc_offset: i32 = 0,
+    /// The owner's clock.
+    zone: zones.Zone = .{},
     asker: ?Asker = null,
     scheduled: bool = false,
     /// The turn's text is what the owner or a household member typed or
@@ -2968,7 +2970,7 @@ fn matterCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Outp
     // no title or line written in it
     if (r.isPrivate() or tn.private or r.on_private) return .{ .text = "not filed: this turn is private, and nothing of a private turn is kept. Go on with the matter in front.", .is_error = true };
     const left = std.mem.trim(u8, jv.str(jv.get(v, "left")) orelse "", " \t\r\n");
-    const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+    const day = r.zone.day(r.now());
     const from = conv.current;
     var target: u32 = 0;
     var made = false;
@@ -3082,7 +3084,7 @@ fn promiseCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
     if (action == .make) {
         const what = trim(jv.str(jv.get(v, "what")));
         if (what.len == 0) return .{ .text = "promise make needs `what`: what you will do", .is_error = true };
-        const due = promises.parseBy(trim(jv.str(jv.get(v, "by"))), r.utc_offset) orelse return .{ .text = "promise make needs `by`: YYYY-MM-DD, or YYYY-MM-DD HH:MM, in the owner's time. A promise without a time is not one: name the day.", .is_error = true };
+        const due = promises.parseBy(trim(jv.str(jv.get(v, "by"))), r.zone) orelse return .{ .text = "promise make needs `by`: YYYY-MM-DD, or YYYY-MM-DD HH:MM, in the owner's time. A promise without a time is not one: name the day.", .is_error = true };
         const res = store.make(r.conversation, what, trim(jv.str(jv.get(v, "next"))), due, now_s, r.env.secrets) catch |e| switch (e) {
             error.Past => return .{ .text = "promise: that time has passed. Give one that is ahead, or do it now.", .is_error = true },
             error.TooMany => return .{ .text = try std.fmt.allocPrint(a, "promise: {d} promises are open already. Keep, move or drop one first; do not promise more than you can do.", .{promises.max_open}), .is_error = true },
@@ -3092,11 +3094,11 @@ fn promiseCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
         switch (res) {
             .made => |id| {
                 try r.logRun(.tool, false, .{ .tool = promise_name, .event = "promise made", .id = id });
-                return .{ .text = try std.fmt.allocPrint(a, "Recorded as p{d}, due {s}. Tell the owner what you promised and by when. It stays in front of you until you keep, move or drop it.", .{ id, try promises.whenText(a, due.at, due.day_only, r.utc_offset) }) };
+                return .{ .text = try std.fmt.allocPrint(a, "Recorded as p{d}, due {s}. Tell the owner what you promised and by when. It stays in front of you until you keep, move or drop it.", .{ id, try promises.whenText(a, due.at, due.day_only, r.zone) }) };
             },
             .same => |id| {
                 const p = (try store.get(a, id)).?;
-                return .{ .text = try std.fmt.allocPrint(a, "You promised this already: p{d}, due {s}. Keep, move or drop that one.", .{ id, try promises.whenText(a, p.due, p.day_only, r.utc_offset) }) };
+                return .{ .text = try std.fmt.allocPrint(a, "You promised this already: p{d}, due {s}. Keep, move or drop that one.", .{ id, try promises.whenText(a, p.due, p.day_only, r.zone) }) };
             },
         }
     }
@@ -3120,7 +3122,7 @@ fn promiseCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
         },
         .move => {
             if (note.len == 0) return .{ .text = "promise move needs `note`: the reason, which the owner is told", .is_error = true };
-            const due = promises.parseBy(trim(jv.str(jv.get(v, "by"))), r.utc_offset) orelse return .{ .text = "promise move needs `by`: YYYY-MM-DD, or YYYY-MM-DD HH:MM, in the owner's time", .is_error = true };
+            const due = promises.parseBy(trim(jv.str(jv.get(v, "by"))), r.zone) orelse return .{ .text = "promise move needs `by`: YYYY-MM-DD, or YYYY-MM-DD HH:MM, in the owner's time", .is_error = true };
             const moved = store.move(id, due, note, now_s, r.env.secrets) catch |e| switch (e) {
                 error.Past => return .{ .text = "promise: that time has passed. Give one that is ahead, or do it now.", .is_error = true },
                 else => return e,
@@ -3128,8 +3130,8 @@ fn promiseCall(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Out
             if (moved != .ok) return .{ .text = try std.fmt.allocPrint(a, done, .{ id, @tagName(before.status) }), .is_error = true };
             try r.logRun(.tool, false, .{ .tool = promise_name, .event = "promise moved", .id = id });
             const after = (try store.get(a, id)).?;
-            const new_when = try promises.whenText(a, after.due, after.day_only, r.utc_offset);
-            if (r.notice) |n| n.say(n.ctx, try std.fmt.allocPrint(a, "The agent moved a promise: p{d}, {s} It is due {s} now (it was due {s}). Why: {s} (/promises)", .{ id, try sentence(a, after.what), new_when, try promises.whenText(a, before.due, before.day_only, r.utc_offset), after.note }));
+            const new_when = try promises.whenText(a, after.due, after.day_only, r.zone);
+            if (r.notice) |n| n.say(n.ctx, try std.fmt.allocPrint(a, "The agent moved a promise: p{d}, {s} It is due {s} now (it was due {s}). Why: {s} (/promises)", .{ id, try sentence(a, after.what), new_when, try promises.whenText(a, before.due, before.day_only, r.zone), after.note }));
             return .{ .text = try std.fmt.allocPrint(a, "p{d}: due {s} now. The owner is told of it and of your reason; say it yourself too.", .{ id, new_when }) };
         },
     }
@@ -4021,10 +4023,11 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     const stable = out.items;
 
     out = .empty;
-    const local = now_s + @as(i64, r.utc_offset) * 60;
+    const local = r.zone.local(now_s);
+    const offset = r.zone.offsetAt(now_s);
     const c = util.civil(@divFloor(local, 86400));
     const mins: i64 = @divFloor(@mod(local, 86400), 60);
-    try out.print(arena, "\nNow: {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} (owner's time, UTC{s}{d}min).\n", .{ @as(u64, @intCast(c.y)), c.m, c.d, @as(u64, @intCast(@divFloor(mins, 60))), @as(u64, @intCast(@mod(mins, 60))), if (r.utc_offset >= 0) "+" else "-", @abs(r.utc_offset) });
+    try out.print(arena, "\nNow: {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} (owner's time, UTC{s}{d}min).\n", .{ @as(u64, @intCast(c.y)), c.m, c.d, @as(u64, @intCast(@divFloor(mins, 60))), @as(u64, @intCast(@mod(mins, 60))), if (offset >= 0) "+" else "-", @abs(offset) });
     // the items this message is about that the part above does not hold:
     // with the message, so the instructions before it stay as they were
     if (shown.tail.len > 0) {
@@ -4035,7 +4038,7 @@ pub fn systemParts(arena: std.mem.Allocator, r: *const Run, shown: memory.Shown,
     // its open promises: with the message too (which is past its time
     // changes with the clock)
     if (offersPromises(r)) {
-        const open = try r.proms.?.promptText(arena, now_s, r.utc_offset);
+        const open = try r.proms.?.promptText(arena, now_s, r.zone);
         if (open.len > 0) try out.print(arena, "\n{s}", .{open});
     }
     if (r.voice and !r.helper) try out.print(arena, "{s}{s}\n", .{ voice_reminder, r.voice_set });
@@ -4220,7 +4223,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // touched (the owner's), never by a private turn
     conv.shown = conv.current;
     if (!private_now and !r.on_private) if (conv.matterOf(conv.current)) |m| {
-        const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+        const day = r.zone.day(r.now());
         if (m.day != day) {
             m.day = day;
             conv.matters_dirty = true;
@@ -4339,7 +4342,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (!r.client.small) small = .all;
         var short: Short = .{ .r = r, .a = a, .deadline = deadline, .used = &used_tokens, .steps = &result.steps };
         if (small == .pick) small = try pickAction(&short, conv, user_text, defs, leave_private);
-        const local = r.now() + @as(i64, r.utc_offset) * 60;
+        const local = r.zone.local(r.now());
         // a picked action with nothing to fill in: no model is asked
         const own_call: ?[]model.Block = if (small == .call and small.call.row.fields.len == 0) try pick.ownCall(a, small.call.row, try std.fmt.allocPrint(a, "pick_{d}_{d}", .{ r.rid, result.steps })) else null;
         const stable = switch (small) {
@@ -5626,7 +5629,7 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
         // as far as this run may see; masked again with today's values
         .history => blk: {
             const src = r.history.?;
-            const got = try history_mod.call(a, r.io, src, .{ .scope = src.scopeOf(r.who.by, r.conversation), .utc_offset = r.utc_offset, .secrets = r.env.secrets, .not_run = if (r.rid != 0) r.rid else null }, input_json);
+            const got = try history_mod.call(a, r.io, src, .{ .scope = src.scopeOf(r.who.by, r.conversation), .zone = r.zone, .secrets = r.env.secrets, .not_run = if (r.rid != 0) r.rid else null }, input_json);
             // earlier tool results, or runs that had read outside text
             if (got.outside) r.mark("history");
             break :blk .{ .text = got.text, .is_error = got.is_error };
@@ -7467,7 +7470,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // the owner's own answer is counted (not one harness made for
         // them, and nothing of a private conversation)
         if (r.earned) |es| if (!r.isPrivate()) {
-            const day = @divFloor(r.now() + @as(i64, r.utc_offset) * 60, 86400);
+            const day = r.zone.day(r.now());
             const section = try dayWho(r, a);
             switch (ans) {
                 .once => if (!std.mem.eql(u8, got.key, "fallback")) es.allowed(section, always, day) catch {},

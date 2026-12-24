@@ -47,10 +47,12 @@
   var runsStale = false;
   // the runs that started since the list was read, by rid: they wait
   var since = [];
-  // the day the times were drawn on, in harness's zone (null: none drawn yet)
+  // the day the times were drawn on, and the zone they were drawn by (null: none drawn yet)
   var day = null;
   // harness's zone, in minutes east of UTC (null: not said, so this computer's)
   var offset = null;
+  // the changes of its clocks, in order: [from this second on, minutes] (none: `offset` always)
+  var changes = [];
   // the conversations' titles, by name
   var titles = {};
   // the lines shown whole, by seq; the rows as drawn
@@ -175,9 +177,23 @@
     return n < 10 ? "0" + n : String(n);
   }
 
+  // harness's offset at a moment: what its clocks had, or will have, then, else `offset`
+  function offsetAt(ms) {
+    return changes.reduce(function (min, c) {
+      return Array.isArray(c) && typeof c[0] === "number" && typeof c[1] === "number" && c[0] * 1000 <= ms ? c[1] : min;
+    }, offset == null ? -new Date(ms).getTimezoneOffset() : offset);
+  }
+
   // a moment as harness's own clock has it: a Date whose UTC fields are harness's day and time
   function local(ms) {
-    return new Date(ms + (offset == null ? -new Date(ms).getTimezoneOffset() : offset) * 60000);
+    return new Date(ms + offsetAt(ms) * 60000);
+  }
+
+  // harness's zone, as an answer of its says it
+  function clocks(d) {
+    if (typeof d.utc_offset !== "number") return;
+    offset = d.utc_offset;
+    changes = Array.isArray(d.utc_changes) ? d.utc_changes : [];
   }
 
   function dayOf(ms) {
@@ -382,10 +398,10 @@
   }
 
   // The times are written anew when the day changes ("23:58" is "21 Dec
-  // 23:58" from then on), by harness's zone as they were at first. The rows
+  // 23:58" from then on), by harness's zone, or when that zone does. The rows
   // stay the same ones; the one being read stays where it is in the window.
   function redate() {
-    var now = dayOf(Date.now());
+    var now = JSON.stringify([dayOf(Date.now()), offset, changes]);
     if (day === null) day = now;
     if (day === now) return;
     day = now;
@@ -699,7 +715,7 @@
         answers();
         trouble.runs = "";
         tell();
-        if (typeof d.utc_offset === "number") offset = d.utc_offset;
+        clocks(d);
         redate();
         (d.conversations || []).forEach(function (c) {
           titles[c.name] = c.title;
@@ -777,7 +793,7 @@
       .then(function (d) {
         if (mine !== asked) return;
         clearTimeout(slow);
-        if (typeof d.utc_offset === "number") offset = d.utc_offset;
+        clocks(d);
         var got = d.lines || [];
         var members = {};
         members[rid] = true;
@@ -832,7 +848,7 @@
         if (unopenedGone) trouble.run = "";
         unopenedGone = false;
         tell();
-        if (typeof d.utc_offset === "number") offset = d.utc_offset;
+        clocks(d);
         redate();
         offer(got);
         if (uncheckedGone) {

@@ -5,6 +5,7 @@
 //! file.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -390,21 +391,20 @@ pub fn has(list: []const []const u8, x: []const u8) bool {
 
 // ---- what is said ----
 
-/// "14:10": `at` at the owner's `offset`.
-fn hm(buf: *[8]u8, at: i64, offset: i32) []const u8 {
-    const local = at + @as(i64, offset) * 60;
-    const sod: u64 = @intCast(@mod(local, 86400));
-    return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ sod / 3600, sod / 60 % 60 }) catch "";
+/// "14:10": `at` on the owner's clock.
+fn hm(buf: *[8]u8, at: i64, zone: zones.Zone) []const u8 {
+    const m = zone.minute(at);
+    return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ m / 60, m % 60 }) catch "";
 }
 
 /// The 20:00 line: "All quiet at home." when no door, window or motion
 /// came while away, else what did with its time; then each ring and parcel.
-pub fn summary(a: Allocator, notes: []const Note, offset: i32) ![]const u8 {
+pub fn summary(a: Allocator, notes: []const Note, zone: zones.Zone) ![]const u8 {
     var o: std.ArrayList(u8) = .empty;
     var alerts: std.ArrayList([]const u8) = .empty;
     for (notes) |n| if (n.kind == .alert) {
         var b: [8]u8 = undefined;
-        try alerts.append(a, try std.fmt.allocPrint(a, "{s} at {s}", .{ n.what, hm(&b, n.at, offset) }));
+        try alerts.append(a, try std.fmt.allocPrint(a, "{s} at {s}", .{ n.what, hm(&b, n.at, zone) }));
     };
     if (alerts.items.len == 0) {
         try o.appendSlice(a, "All quiet at home.");
@@ -419,7 +419,7 @@ pub fn summary(a: Allocator, notes: []const Note, offset: i32) ![]const u8 {
     }
     for (notes) |n| if (n.kind != .alert) {
         var b: [8]u8 = undefined;
-        try o.print(a, " {c}{s} at {s}{s}.", .{ std.ascii.toUpper(n.what[0]), n.what[1..], hm(&b, n.at, offset), n.hint });
+        try o.print(a, " {c}{s} at {s}{s}.", .{ std.ascii.toUpper(n.what[0]), n.what[1..], hm(&b, n.at, zone), n.hint });
     };
     return o.items;
 }
@@ -440,28 +440,27 @@ fn dateOf(day: i64) struct { y: i64, m: u32, d: u32 } {
     return .{ .y = yoe + era * 400 + @as(i64, if (m <= 2) 1 else 0), .m = m, .d = d };
 }
 
-/// "Tue 24 Nov": `at`'s day at the owner's `offset`.
-pub fn dayText(a: Allocator, at: i64, offset: i32) ![]const u8 {
-    const day = @divFloor(at + @as(i64, offset) * 60, 86400);
+/// "Tue 24 Nov": `at`'s day on the owner's clock.
+pub fn dayText(a: Allocator, at: i64, zone: zones.Zone) ![]const u8 {
+    const day = zone.day(at);
     const dt = dateOf(day);
     return std.fmt.allocPrint(a, "{s} {d} {s}", .{ short_days[@intCast(@mod(day + 3, 7))], dt.d, short_months[dt.m - 1] });
 }
 
 /// "08:41" today, "yesterday 08:41", else "Sat 21 Nov 08:41".
-pub fn whenText(a: Allocator, at: i64, now: i64, offset: i32) ![]const u8 {
+pub fn whenText(a: Allocator, at: i64, now: i64, zone: zones.Zone) ![]const u8 {
     var b: [8]u8 = undefined;
-    const o = @as(i64, offset) * 60;
-    const d = @divFloor(at + o, 86400);
-    const today = @divFloor(now + o, 86400);
-    if (d == today) return a.dupe(u8, hm(&b, at, offset));
-    if (d == today - 1) return std.fmt.allocPrint(a, "yesterday {s}", .{hm(&b, at, offset)});
-    return std.fmt.allocPrint(a, "{s} {s}", .{ try dayText(a, at, offset), hm(&b, at, offset) });
+    const d = zone.day(at);
+    const today = zone.day(now);
+    if (d == today) return a.dupe(u8, hm(&b, at, zone));
+    if (d == today - 1) return std.fmt.allocPrint(a, "yesterday {s}", .{hm(&b, at, zone)});
+    return std.fmt.allocPrint(a, "{s} {s}", .{ try dayText(a, at, zone), hm(&b, at, zone) });
 }
 
 /// "14:10".
-pub fn clockText(a: Allocator, at: i64, offset: i32) ![]const u8 {
+pub fn clockText(a: Allocator, at: i64, zone: zones.Zone) ![]const u8 {
     var b: [8]u8 = undefined;
-    return a.dupe(u8, hm(&b, at, offset));
+    return a.dupe(u8, hm(&b, at, zone));
 }
 
 const day_names = [_][]const u8{ "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday" };
@@ -481,11 +480,11 @@ fn daysFrom(y: i64, m: u32, d: u32) i64 {
 /// `/away until`'s words: a day (tomorrow, a weekday, YYYY-MM-DD, "29 Nov")
 /// and an optional HH:MM (18:00 unless said), the owner's time; null when
 /// it doesn't read as one, or has passed.
-pub fn parseUntil(text: []const u8, now: i64, offset: i32) ?i64 {
+pub fn parseUntil(text: []const u8, now: i64, zone: zones.Zone) ?i64 {
     var words = std.mem.tokenizeAny(u8, text, " \t,");
     var day: ?i64 = null;
     var minute: i64 = 18 * 60;
-    const today = @divFloor(now + @as(i64, offset) * 60, 86400);
+    const today = zone.day(now);
     var pending_num: ?u32 = null;
     while (words.next()) |w_raw| {
         var lb: [16]u8 = undefined;
@@ -531,7 +530,7 @@ pub fn parseUntil(text: []const u8, now: i64, offset: i32) ?i64 {
         }
     }
     const dd = day orelse return null;
-    const at = dd * 86400 + minute * 60 - @as(i64, offset) * 60;
+    const at = zone.on(dd, minute);
     if (at <= now) return null;
     return at;
 }
@@ -617,27 +616,47 @@ test "the_summary_says_all_quiet_or_what_happened" {
     defer arena.deinit();
     const a = arena.allocator();
     const day: i64 = 1_795_392_000; // 2026-11-23 00:00 UTC
-    try t.expectEqualStrings("All quiet at home.", try summary(a, &.{}, 60));
-    try t.expectEqualStrings("All quiet at home. The front door bell rang at 14:10, probably the DHL parcel.", try summary(a, &.{.{ .at = day + 13 * 3600 + 600, .kind = .ring, .what = "the front door bell rang", .hint = ", probably the DHL parcel" }}, 60));
-    try t.expectEqualStrings("All quiet at home. A parcel was left at 14:10.", try summary(a, &.{.{ .at = day + 13 * 3600 + 600, .kind = .parcel, .what = "a parcel was left" }}, 60));
+    try t.expectEqualStrings("All quiet at home.", try summary(a, &.{}, .{ .fixed = 60 }));
+    try t.expectEqualStrings("All quiet at home. The front door bell rang at 14:10, probably the DHL parcel.", try summary(a, &.{.{ .at = day + 13 * 3600 + 600, .kind = .ring, .what = "the front door bell rang", .hint = ", probably the DHL parcel" }}, .{ .fixed = 60 }));
+    try t.expectEqualStrings("All quiet at home. A parcel was left at 14:10.", try summary(a, &.{.{ .at = day + 13 * 3600 + 600, .kind = .parcel, .what = "a parcel was left" }}, .{ .fixed = 60 }));
     try t.expectEqualStrings("At home today: the back door opened at 11:02 and movement in the hall at 11:03. The front door bell rang at 14:10.", try summary(a, &.{
         .{ .at = day + 10 * 3600 + 120, .kind = .alert, .what = "the back door opened" },
         .{ .at = day + 10 * 3600 + 180, .kind = .alert, .what = "movement in the hall" },
         .{ .at = day + 13 * 3600 + 600, .kind = .ring, .what = "the front door bell rang" },
-    }, 60));
+    }, .{ .fixed = 60 }));
 }
 
 test "until_reads_a_day_and_a_time" {
     const now: i64 = 1_795_428_000; // Mon 23 Nov 2026 10:00 UTC
     // the owner's time (+01:00): the day, at 18:00 unless said
-    try t.expectEqual(@as(?i64, 1_795_971_600), parseUntil("sun", now, 60)); // Sun 29 Nov 18:00 +01:00
-    try t.expectEqual(@as(?i64, 1_795_971_600), parseUntil("Sunday", now, 60));
-    try t.expectEqual(@as(?i64, 1_795_957_200), parseUntil("2026-11-29 14:00", now, 60));
-    try t.expectEqual(@as(?i64, 1_795_957_200), parseUntil("sun 14:00", now, 60));
-    try t.expectEqual(@as(?i64, 1_795_539_600), parseUntil("tomorrow", now, 60)); // Tue 24 Nov 18:00
-    try t.expectEqual(@as(?i64, 1_795_971_600), parseUntil("29 Nov", now, 60));
-    try t.expect(parseUntil("2026-11-20", now, 60) == null); // past
-    try t.expect(parseUntil("whenever", now, 60) == null);
+    try t.expectEqual(@as(?i64, 1_795_971_600), parseUntil("sun", now, .{ .fixed = 60 })); // Sun 29 Nov 18:00 +01:00
+    try t.expectEqual(@as(?i64, 1_795_971_600), parseUntil("Sunday", now, .{ .fixed = 60 }));
+    try t.expectEqual(@as(?i64, 1_795_957_200), parseUntil("2026-11-29 14:00", now, .{ .fixed = 60 }));
+    try t.expectEqual(@as(?i64, 1_795_957_200), parseUntil("sun 14:00", now, .{ .fixed = 60 }));
+    try t.expectEqual(@as(?i64, 1_795_539_600), parseUntil("tomorrow", now, .{ .fixed = 60 })); // Tue 24 Nov 18:00
+    try t.expectEqual(@as(?i64, 1_795_971_600), parseUntil("29 Nov", now, .{ .fixed = 60 }));
+    try t.expect(parseUntil("2026-11-20", now, .{ .fixed = 60 }) == null); // past
+    try t.expect(parseUntil("whenever", now, .{ .fixed = 60 }) == null);
+}
+
+test "until_and_away_texts_go_by_that_moments_offset" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now = util.parseIso("2026-12-24T12:00:00Z").?;
+    const back = parseUntil("2027-07-10 18:00", now, zones.warsaw).?;
+    try t.expectEqual(util.parseIso("2027-07-10T16:00:00Z").?, back);
+    try t.expectEqualStrings("Sat 10 Jul 18:00", try whenText(a, back, now, zones.warsaw));
+    try t.expectEqual(util.parseIso("2027-01-10T17:00:00Z").?, parseUntil("10 Jan", now, zones.warsaw).?);
+    // 00:30 in July is its own day, also seen in December
+    const night = util.parseIso("2026-07-09T22:30:00Z").?;
+    try t.expectEqualStrings("Fri 10 Jul", try dayText(a, night, zones.warsaw));
+    try t.expectEqualStrings("00:30", try clockText(a, night, zones.warsaw));
+    // the evening after the clocks went back: 00:30 that day is today
+    const autumn = util.parseIso("2026-10-24T22:30:00Z").?;
+    try t.expectEqualStrings("00:30", try whenText(a, autumn, util.parseIso("2026-10-25T20:00:00Z").?, zones.warsaw));
+    try t.expectEqualStrings("yesterday 23:30", try whenText(a, autumn - 3600, util.parseIso("2026-10-25T20:00:00Z").?, zones.warsaw));
+    try t.expectEqualStrings("All quiet at home. A parcel was left at 14:10.", try summary(a, &.{.{ .at = util.parseIso("2026-07-10T12:10:00Z").?, .kind = .parcel, .what = "a parcel was left" }}, zones.warsaw));
 }
 
 test "presence_reads_homemcps_resource" {
@@ -650,6 +669,6 @@ test "presence_reads_homemcps_resource" {
     try t.expectEqual(@as(i64, 1_795_423_270), p.change_at);
     try t.expect(parsePresence(a, "{\"people\":[{\"name\":\"anna\",\"is\":\"home\"}],\"change\":null}").anyone_home);
     try t.expect(!parsePresence(a, "not json").known);
-    try t.expectEqualStrings("Tue 24 Nov", try dayText(a, 1_795_428_000 + 86400, 60));
-    try t.expectEqualStrings("yesterday 08:41", try whenText(a, 1_795_423_270, 1_795_423_270 + 86400, 0));
+    try t.expectEqualStrings("Tue 24 Nov", try dayText(a, 1_795_428_000 + 86400, .{ .fixed = 60 }));
+    try t.expectEqualStrings("yesterday 08:41", try whenText(a, 1_795_423_270, 1_795_423_270 + 86400, .{ .fixed = 0 }));
 }

@@ -8,6 +8,7 @@
 //! and `State`'s file.
 const std = @import("std");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const history = @import("history.zig");
 const jv = @import("jv.zig");
 const butler = @import("butler.zig");
@@ -203,7 +204,7 @@ pub fn firstName(p: Person) []const u8 {
 /// The newest of the owner's own turns (not a member's, a schedule's or a
 /// helper's) before `before_s` that names `name`, from the log at `path`;
 /// its message on one line, at most 160 bytes, and its day.
-pub fn lastSaid(a: Allocator, io: Io, path: []const u8, name: []const u8, before_s: i64, utc_offset: i32) !?Said {
+pub fn lastSaid(a: Allocator, io: Io, path: []const u8, name: []const u8, before_s: i64, zone: zones.Zone) !?Said {
     if (std.mem.trim(u8, name, " ").len < 2) return null;
     const terms = try history.parseTerms(a, name);
     if (terms.len == 0) return null;
@@ -223,7 +224,7 @@ pub fn lastSaid(a: Allocator, io: Io, path: []const u8, name: []const u8, before
         const text = std.mem.trim(u8, jv.str(jv.get(v, "text")) orelse "", " \t\r\n");
         if (text.len == 0) continue;
         const secs = util.parseIso(jv.str(jv.get(v, "time")) orelse "") orelse continue;
-        return .{ .name = name, .when = try dayLabel(a, secs + @as(i64, utc_offset) * 60), .text = util.cut(oneLine(text), 160) };
+        return .{ .name = name, .when = try dayLabel(a, zone.local(secs)), .text = util.cut(oneLine(text), 160) };
     }
     return null;
 }
@@ -672,14 +673,27 @@ test "what_was_said_last_is_the_owners_own_turn" {
     _ = try l.start("2026-11-20T10:00:00Z", "anna", "chat", "member:anna", "Piotr called for you");
     _ = try l.start("2026-11-21T10:00:00Z", "main", "task nightly", "schedule:nightly", "Ask Piotr");
     const path = try l.save(&tmp);
-    const got = (try lastSaid(a, tt.io, path, "Piotr", at(2026, 11, 23, 0, 0), 60)).?;
+    const got = (try lastSaid(a, tt.io, path, "Piotr", at(2026, 11, 23, 0, 0), .{ .fixed = 60 })).?;
     try tt.expectEqualStrings("Wed 18 Nov", got.when);
     try tt.expectEqualStrings("Remind me to send Piotr the Q4 numbers before Monday", got.text);
-    try tt.expect((try lastSaid(a, tt.io, path, "Zbigniew", at(2026, 11, 23, 0, 0), 60)) == null);
+    try tt.expect((try lastSaid(a, tt.io, path, "Zbigniew", at(2026, 11, 23, 0, 0), .{ .fixed = 60 })) == null);
     // only what came before
-    try tt.expectEqualStrings("Lunch with Piotr was fun", (try lastSaid(a, tt.io, path, "Piotr", at(2026, 11, 15, 0, 0), 60)).?.text);
+    try tt.expectEqualStrings("Lunch with Piotr was fun", (try lastSaid(a, tt.io, path, "Piotr", at(2026, 11, 15, 0, 0), .{ .fixed = 60 })).?.text);
     // no log yet: nothing
-    try tt.expect((try lastSaid(a, tt.io, "/no/such/log.jsonl", "Piotr", at(2026, 11, 23, 0, 0), 60)) == null);
+    try tt.expect((try lastSaid(a, tt.io, "/no/such/log.jsonl", "Piotr", at(2026, 11, 23, 0, 0), .{ .fixed = 60 })) == null);
+}
+
+test "what_was_last_said_goes_by_that_moments_offset" {
+    var tmp = tt.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(tt.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l: history.Lines = .{ .a = a };
+    // 00:30 on Friday the 10th of July, seen in December
+    _ = try l.start("2026-07-09T22:30:00Z", "main", "chat", "owner", "Lunch with Piotr was fun");
+    const path = try l.save(&tmp);
+    try tt.expectEqualStrings("Fri 10 Jul", (try lastSaid(a, tt.io, path, "Piotr", at(2026, 12, 24, 0, 0), zones.warsaw)).?.when);
 }
 
 test "maps_minutes_read" {

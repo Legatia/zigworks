@@ -21,6 +21,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const jv = @import("jv.zig");
 const util = @import("util.zig");
+const zones = @import("zones.zig");
 const gate = @import("gate.zig");
 const receipt = @import("receipt.zig");
 const card = @import("card.zig");
@@ -276,8 +277,8 @@ pub const Parcel = struct { line: []const u8 = "", delivered: i64 = 0 };
 
 pub const Env = struct {
     now: i64,
-    /// The owner's offset from UTC, in minutes.
-    utc_offset: i32 = 0,
+    /// The owner's clock.
+    zone: zones.Zone = .{},
     /// The workspace (real path), where documents are.
     workspace: []const u8 = "",
     guests: []const GuestCfg = &.{},
@@ -285,11 +286,11 @@ pub const Env = struct {
     track: ?Track = null,
 
     pub fn today(e: Env) i64 {
-        return @divFloor(e.now + @as(i64, e.utc_offset) * 60, 86400);
+        return e.zone.day(e.now);
     }
 
     fn minute(e: Env) i64 {
-        return @divFloor(@mod(e.now + @as(i64, e.utc_offset) * 60, 86400), 60);
+        return e.zone.minute(e.now);
     }
 
     fn guest(e: Env, server: []const u8) ?GuestCfg {
@@ -306,7 +307,7 @@ fn dayText(a: Allocator, day: i64) ![]const u8 {
 }
 
 fn stampText(a: Allocator, env: Env, at: i64) ![]const u8 {
-    const local = at + @as(i64, env.utc_offset) * 60;
+    const local = env.zone.local(at);
     const c = util.civil(@divFloor(local, 86400));
     const mi = @divFloor(@mod(local, 86400), 60);
     return std.fmt.allocPrint(a, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), c.m, c.d, @as(u64, @intCast(@divFloor(mi, 60))), @as(u64, @intCast(@mod(mi, 60))) });
@@ -912,7 +913,7 @@ pub fn command(s: *Store, a: Allocator, env: Env, conv: []const u8, rest_in: []c
             const p = Parts.of(a, tail);
             const day = parseDay(env, p.first) orelse return .{ .text = "Use /case N wait YYYY-MM-DD (or 30d); for WHAT, at most 365 days." };
             if (day <= env.today() or day > env.today() + max_wait_days) return .{ .text = "A wait ends tomorrow at the soonest and in 365 days at the latest." };
-            c.wake = day * 86400 - @as(i64, env.utc_offset) * 60 + 9 * 3600;
+            c.wake = env.zone.on(day, 9 * 60);
             c.waits_for = try oneLine(a, p.get("for") orelse "", 120);
             note(a, &c, now, you, try std.fmt.allocPrint(a, "Waiting until {s}{s}{s}.", .{ try dayText(a, day), if (c.waits_for.len > 0) " for " else "", c.waits_for }));
             break :blk try std.fmt.allocPrint(a, "Case {d} waits until {s}; a matched reply ends the wait sooner.", .{ id, try dayText(a, day) });
@@ -1920,7 +1921,7 @@ fn actInner(s: *Store, a: Allocator, env: Env, conv: []const u8, scope: Scope, i
         if (otherField(v, &.{ "do", "case", "days", "until", "for" })) |f| return refuse(a, "wait has no field {s} (days or until, for)", .{f});
         const day: i64 = if (jv.int(jv.get(v, "days"))) |d| env.today() + d else parseDay(env, str(v, "until")) orelse return refuse(a, "wait needs days (1 to 365) or until (a day)", .{});
         if (day <= env.today() or day > env.today() + max_wait_days) return refuse(a, "a wait ends tomorrow at the soonest and in 365 days at the latest", .{});
-        c.wake = day * 86400 - @as(i64, env.utc_offset) * 60 + 9 * 3600;
+        c.wake = env.zone.on(day, 9 * 60);
         c.waits_for = try oneLine(a, str(v, "for"), 120);
         note(a, &c, env.now, by, try std.fmt.allocPrint(a, "Waiting until {s}{s}{s}.", .{ try dayText(a, day), if (c.waits_for.len > 0) " for " else "", c.waits_for }));
         text = try std.fmt.allocPrint(a, "waiting until {s} 09:00; a reply matched to the case ends it sooner, and a turn starts here then", .{try dayText(a, day)});
@@ -2474,6 +2475,19 @@ test "a_wait_lasts_up_to_a_year_and_wakes_once_and_a_case_never_gives_up" {
     };
     try t.expectEqual(@as(usize, 1), turns);
     try t.expectEqual(State.open, b.get(1).state);
+}
+
+test "a_wait_ends_at_nine_by_that_moments_offset" {
+    var b: TestBook = undefined;
+    try b.init();
+    defer b.deinit();
+    try shares(&b);
+    b.env.zone = zones.warsaw;
+    // asked in December (UTC+1), over in April (UTC+2)
+    try has(b.do("{\"do\":\"wait\",\"case\":1,\"until\":\"2027-04-05\",\"for\":\"the answer\"}").text, "waiting until 2027-04-05 09:00");
+    try t.expectEqual(util.parseIso("2027-04-05T07:00:00Z").?, b.get(1).wake);
+    try has(b.cmd("1 wait 2027-01-05; for the answer"), "2027-01-05");
+    try t.expectEqual(util.parseIso("2027-01-05T08:00:00Z").?, b.get(1).wake);
 }
 
 test "notes_are_the_cases_and_a_helper_works_on_its_own_case_only" {

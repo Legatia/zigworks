@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const API = "/desk/api/";
 // out: the session is gone (401); lost: harness doesn't answer, or answers
 // with an error (the sentence that says which); loaded: its state was read
-const S = { seq: 0, items: [], closed: [], runs: [], live: null, offset: 0, alerts: 0, quiet: { now: false }, convs: [], name: "", avatar: null, saidTimer: 0, lastHeight: 0, out: false, lost: "", loaded: false };
+const S = { seq: 0, items: [], closed: [], runs: [], live: null, offset: 0, clocks: [], alerts: 0, quiet: { now: false }, convs: [], name: "", avatar: null, saidTimer: 0, lastHeight: 0, out: false, lost: "", loaded: false };
 
 function bridge(msg) {
   try {
@@ -93,9 +93,16 @@ function stateNow() {
 // (the desk's own words for each)
 const labels = { urgent: "Urgent", needs: "Needs you", live: "Live session", working: "Working", quiet: "Quiet hours", resting: "Resting" };
 
+/** Harness's offset from UTC at `at`, in minutes: what its clocks had, or will have, then (a clock that changes says when: `S.clocks`), else today's. */
+function offsetAt(at) {
+  let min = S.offset;
+  for (const c of S.clocks) if (Array.isArray(c) && typeof c[0] === "number" && typeof c[1] === "number" && c[0] <= at) min = c[1];
+  return min;
+}
+
 /** A time of harness's clock, as the desk writes it. */
 function clock(at) {
-  const d = new Date((at + S.offset * 60) * 1000);
+  const d = new Date((at + offsetAt(at) * 60) * 1000);
   return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
 }
 
@@ -1022,6 +1029,7 @@ function take(d, asked) {
   S.runs = d.runs || [];
   S.live = d.live || null;
   S.offset = d.utc_offset || 0;
+  S.clocks = Array.isArray(d.utc_changes) ? d.utc_changes : [];
   S.alerts = d.alerts || 0;
   S.quiet = d.quiet || { now: false };
   S.convs = d.conversations || [];
