@@ -773,6 +773,9 @@ if [ -n "${DESK_SMOKE_HARNESS:-}" ]; then
         else
             not_ok "real harness: and the desk's button follows (the page said: ${PROBE:-nothing})"
         fi
+        # (the button follows at once, the file when harness has written it)
+        i=0
+        while ! grep -q '^float = off' "$REAL_HP/config.ini" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         if grep -q '^float = off' "$REAL_HP/config.ini"; then ok "real harness: and [desk] float = off is written"; else not_ok "real harness: and [desk] float = off is written"; fi
     fi
     cmd "menu provider"
