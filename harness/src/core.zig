@@ -9154,11 +9154,17 @@ pub const Core = struct {
                 if (due > now_s) best = soonest(best, due);
                 continue;
             }
-            // the next of its days
-            var due = z.next(now_s, at);
-            var tries: u8 = 0;
-            while (tries < 7 and tk.days & (@as(u7, 1) << util.weekday(z.day(due))) == 0) : (tries += 1) due = z.next(due, at);
-            if (tries < 7) best = soonest(best, due);
+            // the next of its days, one run each (taskIfDue): yesterday's
+            // where the clocks push it past midnight, to this day's next week
+            const today = z.day(now_s);
+            var day = today - 1;
+            while (day <= today + 7) : (day += 1) {
+                if (tk.days & (@as(u7, 1) << util.weekday(day)) == 0) continue;
+                const due = z.on(day, at);
+                if (due <= now_s) continue;
+                best = soonest(best, due);
+                break;
+            }
         }
         c.trig_mutex.lockUncancelable(c.io);
         defer c.trig_mutex.unlock(c.io);
@@ -11084,16 +11090,24 @@ pub const Core = struct {
                 // its `late` lasts (a 23:30 with late = 3h still runs at
                 // 00:15, harness down at 23:30)
                 var day = today;
-                // `ran` is that day's: today's own run still comes at its time
                 due_s = z.on(day, at);
                 if (now_s < due_s) {
-                    const late = tk.late_minutes orelse return;
                     day = today - 1;
                     due_s = z.on(day, at);
-                    if (@divFloor(now_s - due_s, 60) > late) return;
+                    if (now_s < due_s) return;
+                    // (one the clocks pushed past midnight is due today,
+                    // with no `late` too)
+                    if (tk.late_minutes) |late| {
+                        if (@divFloor(now_s - due_s, 60) > late) return;
+                    } else if (z.day(due_s) < today) return;
                 }
                 if (tk.days & (@as(u7, 1) << util.weekday(day)) == 0) return;
-                if (last) |l| if (z.day(l) >= day) return;
+                // `ran` is that day's: today's own run still comes at its
+                // time, after one of yesterday's pushed past midnight as well
+                if (last) |l| {
+                    const ran = z.day(l);
+                    if ((if (l == z.on(ran - 1, at)) ran - 1 else ran) >= day) return;
+                }
                 if (c.tooLate(tk, key.slice(), @divFloor(now_s - due_s, 60), now_s)) return;
             }
         }
@@ -54556,6 +54570,50 @@ test "a_schedule_runs_once_on_the_days_the_clocks_change_by_each_moments_offset"
     tickAt(&f, 1792891800 + 3600);
     try t.expectEqual(1, f.rec.count("Early."));
     try t.expectEqual(1, f.rec.count("Once."));
+}
+
+/// Nuuk's clock in the spring of 2027: Saturday 27 March goes from 23:00 to
+/// Sunday 00:00.
+fn testNuuk(_: Io, a: std.mem.Allocator, now_s: i64) ?zones.Zone {
+    return zones.ruleZone(a, "<-02>2<-01>,M3.5.0/-1,M10.5.0/0", now_s) catch null;
+}
+
+test "a_schedule_whose_time_the_clocks_push_past_midnight_runs_once_for_each_day" {
+    local_reader = testNuuk;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    // Saturday 20:00; 23:30 is left out that day and comes at Sunday 00:30
+    f.core.fixed_now = 1806184800;
+    try setTriggers(&f, "[plain]\nat = 23:30\nsay = Plain.\n\n[late]\nat = 23:30\nlate = 3h\nsay = Late.\n\n[sat]\nat = 23:30\ndays = sat\nsay = Saturday.\n");
+    try t.expectEqual(1806197400, f.core.nextSetTime(1806184800).?);
+    tickAt(&f, 1806195600);
+    tickAt(&f, 1806197400 - 60);
+    for ([_][]const u8{ "Plain.", "Late.", "Saturday." }) |say| try t.expectEqual(0, f.rec.count(say));
+    // (a few ticks: not all have a place to run at once)
+    for (0..6) |k| tickAt(&f, 1806197400 + 60 * @as(i64, @intCast(k)));
+    for ([_][]const u8{ "Plain.", "Late.", "Saturday." }) |say| try t.expectEqual(1, f.rec.count(say));
+    // Sunday's own comes at its time too, and is no Saturday's
+    try t.expectEqual(1806280200, f.core.nextSetTime(1806197400).?);
+    tickAt(&f, 1806280200 - 60);
+    for ([_][]const u8{ "Plain.", "Late.", "Saturday." }) |say| try t.expectEqual(1, f.rec.count(say));
+    for (0..6) |k| tickAt(&f, 1806280200 + 60 * @as(i64, @intCast(k)));
+    try t.expectEqual(2, f.rec.count("Plain."));
+    try t.expectEqual(2, f.rec.count("Late."));
+    try t.expectEqual(1, f.rec.count("Saturday."));
+}
+
+test "a_weekly_schedule_in_the_hour_that_comes_twice_has_its_next_time" {
+    local_reader = testWarsaw;
+    defer local_reader = zones.localZone;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    // Saturday 24 October 03:00: the next is Saturday 31 October 02:30 (UTC+1)
+    f.core.fixed_now = 1792803600;
+    try setTriggers(&f, "[weekly]\nat = 02:30\ndays = sat\nsay = Weekly.\n");
+    try t.expectEqual(1793410200, f.core.nextSetTime(1792803600).?);
 }
 
 test "a_workflow_waits_until_a_time_by_that_moments_offset" {

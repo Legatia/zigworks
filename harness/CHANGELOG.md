@@ -339,7 +339,14 @@ With `utc_offset = auto`; a fixed `+HH:MM` works as before.
   typed in December, a promise's due time, a workflow's `wait until`.
 - A daily schedule runs once on the days the clocks change. In spring one
   late in the evening (23:50) was left out that day; in autumn one before
-  01:00, or one with `on =` in the hour that comes twice, ran twice.
+  01:00, or one with `on =` in the hour that comes twice, ran twice. One at
+  a time the spring night leaves out comes an hour later: 02:30 at 03:30,
+  no longer at 03:00. (A brief at such a time still comes at 03:00.)
+- `late` counts the minutes that went by, on the night of a clock change
+  too: 23:00 with `late = 3h` may still start at 03:00 in spring.
+- The computer is woken for a weekly schedule in the hour that comes twice.
+- `/history` takes and gives a time in the hour that comes twice with a "Z",
+  in UTC (`before = 2026-10-25T01:30:11Z`): by your clock it would be two.
 
 ### iMessage
 

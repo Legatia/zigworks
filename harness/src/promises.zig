@@ -81,7 +81,8 @@ pub fn parseBy(text_in: []const u8, zone: zones.Zone) ?When {
     // the 31st of a month that has 30 is no day
     const back = util.civil(day);
     if (back.m != mo or back.d != d) return null;
-    if (s.len == 10) return .{ .at = zone.moment(day * 86400 + 86399), .day_only = true };
+    // (a day is over as the next begins, its last hour twice or not)
+    if (s.len == 10) return .{ .at = zone.on(day + 1, 0) - 1, .day_only = true };
     if ((s[10] != ' ' and s[10] != 'T') or s[13] != ':') return null;
     const h = std.fmt.parseInt(i64, s[11..13], 10) catch return null;
     const mi = std.fmt.parseInt(i64, s[14..16], 10) catch return null;
@@ -508,6 +509,12 @@ test "a_promises_time_goes_by_that_moments_offset" {
         try t.expectEqual(util.parseIso(x[1]).?, got.at);
         try t.expectEqualStrings(x[0], try whenText(a, got.at, true, zones.warsaw));
     }
+    // and where the day's last hour comes twice (Santiago) or its first is left out (Beirut)
+    const santiago = try zones.ruleZone(a, "<-04>4<-03>,M9.1.6/24,M4.1.6/24", 1775000000);
+    const beirut = try zones.ruleZone(a, "EET-2EEST,M3.5.0/0,M10.5.0/0", 1775000000);
+    try t.expectEqual(util.parseIso("2026-04-05T03:59:59Z").?, parseBy("2026-04-04", santiago).?.at);
+    try t.expectEqual(util.parseIso("2026-03-28T21:59:59Z").?, parseBy("2026-03-28", beirut).?.at);
+    try t.expectEqual(util.parseIso("2026-03-29T20:59:59Z").?, parseBy("2026-03-29", beirut).?.at);
 }
 
 test "a_promise_is_kept_moved_or_dropped_and_one_past_its_time_is_given_once" {
