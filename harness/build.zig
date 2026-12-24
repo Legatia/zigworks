@@ -165,6 +165,8 @@ fn linkSystem(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedT
             }
             mod.linkFramework("Security", .{});
             mod.linkFramework("CoreFoundation", .{});
+            // staying awake while the agent works (src/awake.zig)
+            mod.linkFramework("IOKit", .{});
         },
         else => {},
     }

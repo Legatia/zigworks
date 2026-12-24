@@ -2429,7 +2429,7 @@ pub const defaults_ini =
     \\
     \\[computer]                          ; the computer harness runs on (docs/computer.md)
     \\awake = on                          ; harness run keeps it from going to sleep by itself while the agent works
-    \\wake = off                          ; on: it is woken a minute before a trigger's set time (at = ...); Windows so far
+    \\wake = off                          ; on: it is woken a minute before a trigger's set time (at = ...); Windows only
     \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound

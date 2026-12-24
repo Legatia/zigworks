@@ -137,7 +137,7 @@ pub fn check(a: Allocator, env: Env) ![]const Line {
     try out.append(a, try hereLine(a, env, cfg, p));
     try out.append(a, try mcpLine(a, env, p));
     try out.append(a, try computerLine(a, env, p));
-    if (try sleepLine(a, cfg)) |l| try out.append(a, l);
+    if (try sleepLine(a, env, cfg)) |l| try out.append(a, l);
     try out.append(a, try quietLine(a, env, cfg, p));
     try out.append(a, try mediaLine(a, env, cfg));
     try out.append(a, try picturesLine(a, env, cfg));
@@ -158,8 +158,8 @@ fn computerLine(a: Allocator, env: Env, p: core.Paths) !Line {
 
 /// When this computer goes to sleep by itself and what `[computer]` does
 /// about it (awake.zig); null where there is nothing to say.
-fn sleepLine(a: Allocator, cfg: config.Config) !?Line {
-    const l = (try awake.doctorLine(a, cfg.computer.awake, cfg.computer.wake)) orelse return null;
+fn sleepLine(a: Allocator, env: Env, cfg: config.Config) !?Line {
+    const l = (try awake.doctorLine(a, awake.sleeps(a, env.io), cfg.computer.awake, cfg.computer.wake)) orelse return null;
     return .{ .name = "Sleep", .text = l.text, .ok = l.ok };
 }
 
