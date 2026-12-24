@@ -823,9 +823,9 @@ test "screens_say_the_fixed_copy" {
     try t.expect(std.mem.indexOf(u8, down, "messageHandlers.harness") != null);
     try t.expect(std.mem.indexOf(u8, down, "{start: true}") != null);
 
-    const conn = try html(a, .connecting, "No answer from harness yet. Trying again.", "/h", .{});
+    const conn = try html(a, .connecting, "No answer from harness yet. Trying again…", "/h", .{});
     try t.expect(std.mem.indexOf(u8, conn, "Connecting…") != null);
-    try t.expect(std.mem.indexOf(u8, conn, "No answer from harness yet. Trying again.") != null);
+    try t.expect(std.mem.indexOf(u8, conn, "No answer from harness yet. Trying again…") != null);
     const set = try html(a, .setup, "", "/Users/me/.local/share/harness", .{});
     for ([_][]const u8{ set, down, conn }) |page| {
         try t.expect(std.mem.startsWith(u8, page, "<!doctype html>"));
@@ -903,9 +903,9 @@ test "the_small_pages_say_what_failed_as_the_desk_does" {
     // 15 s on with no other page: the button is back and the line says so
     try t.expect(has(down, "n.textContent = \"Not running yet after 15 seconds.\" + (last ? \" \" + last : \"\");"));
     // still trying is a status; the page shows a sign of life
-    const conn = try html(a, .connecting, "No answer from harness yet. Trying again.", "/h", .{});
+    const conn = try html(a, .connecting, "No answer from harness yet. Trying again…", "/h", .{});
     try t.expect(has(conn, "<h1 class=\"live\">Connecting…</h1>"));
-    try t.expect(has(conn, "<p class=\"note\" id=\"note\" role=\"status\">No answer from harness yet. Trying again.</p>"));
+    try t.expect(has(conn, "<p class=\"note\" id=\"note\" role=\"status\">No answer from harness yet. Trying again…</p>"));
     const quiet = try html(a, .connecting, "", "/h", .{});
     try t.expect(!has(quiet, "<p class=\"note\""));
 }

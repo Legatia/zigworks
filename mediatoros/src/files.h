@@ -72,5 +72,21 @@ int an_write_whole(const char *path, const char *data, size_t len);
  * thing is no error. */
 int an_sync(FILE *f);
 int an_remove(const char *path); /* a file. Returns 0 or -1 */
+/* Whether nothing has this name: 1 when the system says there is no such
+ * file, 0 when something has it, and -1 when the system does not say, as in
+ * a folder that may not be looked into. Something is whatever has the name,
+ * whether or not it can be opened: a file that may not be read, a folder,
+ * and a link, which is looked at itself, so also one that leads nowhere.
+ * Opening a file to see whether it is there takes all of these for free. */
+int an_name_free(const char *path);
+/* The place for a file that is to be written, looked at before the work:
+ * what can go wrong with it should do so then. Nothing may have the name,
+ * nor the name PATH.part that an_write_whole writes under first, which is as
+ * little the caller's to take. Then a file is made under PATH.part, to see
+ * that one can be; both names were free, so it is the caller's own. It is
+ * removed again, unless hold is set: then it stays for the caller to remove,
+ * and while it is there no second name for the same file passes this.
+ * Returns 0, or -1 with the reason in err. */
+int an_place_free(const char *path, int hold, char *err, size_t errlen);
 
 #endif

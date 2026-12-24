@@ -76,6 +76,15 @@ run(1 "mine.gguf.part exists already" sort ${EYES} --folder "${D}/pics" --out "$
 if(EXISTS "${D}/mine.gguf")
   message(FATAL_ERROR "a sort that was refused left mine.gguf behind")
 endif()
+# What cannot be opened as a file is there all the same, and is seen before
+# the pictures are looked at: here a folder of the name. (A file that may not
+# be read and a link that leads nowhere are in tests/test_tools.c, where each
+# system has them.)
+file(MAKE_DIRECTORY "${D}/taken.gguf")
+run(1 "taken.gguf exists already" sort ${EYES} --folder "${D}/pics" --out "${D}/taken.gguf")
+if(NOT IS_DIRECTORY "${D}/taken.gguf" OR EXISTS "${D}/taken.gguf.part")
+  message(FATAL_ERROR "a sort that was refused touched the folder taken.gguf, or left a file beside it")
+endif()
 run(0 "holds the layer" sort ${EYES} --list "${D}/list.txt" --out "${D}/bylist.gguf" --seed 3 --rounds 50 --threads 2)
 # the same pictures, the same model, the same seed: the same layer, byte for byte
 run(0 "holds the layer" sort ${EYES} --folder "${D}/pics" --out "${D}/again.gguf")

@@ -282,6 +282,62 @@ Direction so far:
   - After these the real codec gives what it gave before: one sound file of
     real tokens byte for byte, and all 84 profiles of the recordings.
   - 13 mistakes were planted in the repairs, one at a time: all were noticed.
+- **Repairs after the second read** (the Mac session again, at zigworks
+  `c7df1e6e`, after the merge; same handoff file):
+  - *A file that is there but cannot be opened counted as free.* Whether a
+    name was taken was found out by opening it for reading. So `sort` and
+    `speak` took the place of a file that may not be read, `sort` removed a
+    file `X.part` that could only be written, and a link that leads nowhere
+    was written through. `an_name_free()` in `src/files.c` asks the system
+    instead, and looks at a link itself: only "no such file" is free, and
+    where the system does not say, nothing is written.
+    `an_place_free()` is the whole look at a place before the work (both
+    names free, and a file can be made there); `sort`, `finetune`, `voice`
+    and `speak` all use it, `finetune` in place of its own older lines.
+    `measure --out` had the same fault the other way round: a cost file that
+    was there and could not be read was taken for none and written over
+    after the measuring; it is refused before.
+  - *A run that failed left its files, and they stopped the next one.*
+    `voice --profiles` and `speak --folder` keep the names of what they
+    write (`made_files` in `src/main.c`) and remove them when the run fails,
+    with a line that says so. This costs a long `speak --texts` everything
+    it has said when a late line fails; looking through all the lines before
+    the first is said would spare most of that, and is not built.
+    Before a recording is read, `voice` now looks at the place of the lines
+    as well as of every profile, so a missing folder is seen at once, and
+    `speak` does the same before the model is loaded.
+  - *The lines under the name of a profile* (`voice --profiles p --out
+    p/a.json`): while the profiles' places are looked at, a file holds the
+    place of the lines, so the same file under any other spelling is seen
+    by the file system itself, and refused.
+  - `src/dac.c`: the size check of a layer comes before the arithmetic with
+    its taps. No test shows either: it takes a layer of more than a million
+    numbers.
+  - On Linux the unit test ran as root and as a plain user, which differ
+    here: root opens a file that may not be read and looks into any folder.
+    The checks of the command cannot make such a file or a link from
+    Windows, so those cases are in `tests/test_tools.c` only.
+  - *The Mac session ran all of it on macOS* (zigworks `05d2f73f`, a plain
+    user, on a disk that ignores capitals) and reported: the cases above
+    each refused with the message meant for it, each file as it was, nothing
+    written through a link, also `--out` under a profile's name written in
+    other capitals; and `zig build test` at 76 of 78 steps, for one fault:
+  - *A file that opens and cannot be read was a file of nothing.* On Linux
+    and macOS a folder opens like a file, and only the reading fails.
+    `read_file` in `src/main.c`, which reads the JSON files and the text to
+    train on, did not ask whether it had: `measure --out FOLDER` said
+    "unexpected end of input" with no name, and a file whose reading breaks
+    off would have been taken for all of it. It is `an_read_whole` now, the
+    reader the rest uses, which asks, names the file, and says of an empty
+    one that it is empty. **The new check of `measure` in `tests/args.cmake`
+    had only run on Windows**, where a folder does not open: `args` is one
+    of the two checks the Linux run from Windows cannot do, and WSL here has
+    no CMake. `tests/finetune.cmake` has the same case now, where that run
+    reaches it: with the fault put back, Windows passes and Linux does not.
+    By hand on Linux, `measure --out FOLDER` says "cannot read FOLDER" as
+    root and as a plain user.
+  - 31 mistakes were planted, one at a time: 30 were noticed, four of them
+    only on Linux; the other is the size check above.
 - With pictures and a voice in (2026-12-23), after the repairs the real
   models led to, and with choosing by chance in (both 2026-12-24): Windows
   passes with Zig (78 of 78 steps) and Visual Studio 2022 (31 of 31 tests),
