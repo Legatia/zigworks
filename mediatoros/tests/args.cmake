@@ -33,6 +33,10 @@ refused("go together" measure --gguf x)
 refused("need them" run --threads 4)
 refused("need a GPU" run --no-cpu)
 refused("are for a model given with" measure --adapter x)
+# measure adds to the file that is there: what is there and cannot be read (a
+# folder of the name) is not taken for none, to be written over after the wait
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/args-test/costs.json")
+refused("cannot read ${CMAKE_CURRENT_BINARY_DIR}/args-test/costs.json" measure --out "${CMAKE_CURRENT_BINARY_DIR}/args-test/costs.json")
 refused("need them" run --adapter x)
 refused("finetune needs" finetune --llama x --gguf y --data z)
 refused("either --data" finetune --llama x --gguf y --out z)

@@ -863,6 +863,151 @@ static void test_write_whole(void)
     CHECK(an_remove(path) == 0);
 }
 
+/* A name is free only when the system says that no file has it. Opening a
+ * file to see whether it is there takes for free what cannot be opened. */
+static void test_name_free(void)
+{
+    char path[1024], other[1100];
+    FILE *f;
+    snprintf(path, sizeof(path), "%s", in_root("there.txt"));
+    CHECK(an_name_free(path) == 1);
+    CHECK(an_write_whole(path, "x\n", 2) == 0);
+    CHECK(an_name_free(path) == 0);
+    snprintf(other, sizeof(other), "%s/under", path); /* what it would be in is a file */
+    CHECK(an_name_free(other) == 1);
+    snprintf(other, sizeof(other), "%s", in_root("no-folder/x")); /* and here it is not there */
+    CHECK(an_name_free(other) == 1);
+    CHECK(make_dir("a-folder") == 0);
+    snprintf(other, sizeof(other), "%s", in_root("a-folder"));
+    CHECK(an_name_free(other) == 0);
+#if defined(_WIN32)
+    /* a file that another program holds for itself cannot be opened, and is there */
+    HANDLE held = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(held != INVALID_HANDLE_VALUE);
+    f = an_fopen(path, "rb");
+    CHECK(f == NULL);
+    if (f) fclose(f);
+    CHECK(an_name_free(path) == 0);
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    CHECK(an_name_free("D:/a\xff" "b") == -1); /* no name in UTF-8: the system is not even asked */
+#else
+    /* a file that may not be read, and one that may only be written */
+    CHECK(chmod(path, 0) == 0);
+    f = an_fopen(path, "rb");
+    if (geteuid() != 0) { /* root opens anything */
+        CHECK(f == NULL);
+    }
+    if (f) fclose(f);
+    CHECK(an_name_free(path) == 0);
+    CHECK(chmod(path, 0200) == 0);
+    CHECK(an_name_free(path) == 0);
+    CHECK(chmod(path, 0600) == 0);
+    /* a link is looked at itself: one that leads nowhere is there */
+    snprintf(other, sizeof(other), "%s", in_root("leads-nowhere"));
+    CHECK(symlink("/no/such/file/anywhere", other) == 0);
+    f = an_fopen(other, "rb");
+    CHECK(f == NULL);
+    if (f) fclose(f);
+    CHECK(an_name_free(other) == 0);
+    CHECK(unlink(other) == 0);
+    /* in a folder that may not be looked into, the system does not say */
+    CHECK(make_dir("closed") == 0);
+    CHECK(chmod(in_root("closed"), 0) == 0);
+    snprintf(other, sizeof(other), "%s", in_root("closed/x"));
+    if (geteuid() != 0) {
+        CHECK(an_name_free(other) == -1);
+    }
+    CHECK(chmod(in_root("closed"), 0700) == 0);
+#endif
+    CHECK(an_remove(path) == 0);
+    CHECK(an_name_free(path) == 1);
+}
+
+/* The place for a file that is to be written: both of its names free, and a
+ * file can be made there. What is in the way stays as it was. */
+static void test_place_free(void)
+{
+    char path[1024], part[1100], other[1100], err[1400] = "", buf[32];
+    size_t len = 0;
+    int more = 0;
+    snprintf(path, sizeof(path), "%s", in_root("out.gguf"));
+    snprintf(part, sizeof(part), "%s.part", path);
+    CHECK(an_place_free(path, 0, err, sizeof(err)) == 0);
+    CHECK(an_name_free(path) == 1 && an_name_free(part) == 1); /* nothing is left of the look */
+    /* held: the file beside it stays, and the same name does not pass twice */
+    CHECK(an_place_free(path, 1, err, sizeof(err)) == 0);
+    CHECK(an_name_free(path) == 1 && an_name_free(part) == 0);
+    err[0] = '\0';
+    CHECK(an_place_free(path, 0, err, sizeof(err)) == -1 && strstr(err, "out.gguf.part exists already"));
+    CHECK(an_name_free(part) == 0); /* which the second look does not remove */
+    CHECK(an_remove(part) == 0);
+    /* a file of someone's beside it, under the name a file is first written under */
+    CHECK(put("out.gguf.part", "mine") == 0);
+    err[0] = '\0';
+    CHECK(an_place_free(path, 0, err, sizeof(err)) == -1 && strstr(err, "out.gguf.part exists already"));
+    CHECK(an_fs_read(part, NULL, buf, sizeof(buf), &len, &more, err, sizeof(err)) == 0 && len == 4 && memcmp(buf, "mine", 4) == 0);
+    CHECK(an_remove(part) == 0);
+    /* a file of the name itself */
+    CHECK(put("out.gguf", "mine") == 0);
+    err[0] = '\0';
+    CHECK(an_place_free(path, 1, err, sizeof(err)) == -1 && strstr(err, "out.gguf exists already"));
+    CHECK(an_name_free(part) == 1);
+    /* a folder of the name, and a folder that is not there */
+    CHECK(make_dir("out-folder") == 0);
+    snprintf(other, sizeof(other), "%s", in_root("out-folder"));
+    err[0] = '\0';
+    CHECK(an_place_free(other, 0, err, sizeof(err)) == -1 && strstr(err, "out-folder exists already"));
+    snprintf(other, sizeof(other), "%s", in_root("no-folder/out.gguf"));
+    err[0] = '\0';
+    CHECK(an_place_free(other, 0, err, sizeof(err)) == -1 && strstr(err, "cannot write ") && strstr(err, "no-folder/out.gguf: the folder it goes in has to be there"));
+#if defined(_WIN32)
+    /* a file that another program holds for itself cannot be opened, and is there */
+    HANDLE held = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(held != INVALID_HANDLE_VALUE);
+    err[0] = '\0';
+    CHECK(an_place_free(path, 0, err, sizeof(err)) == -1 && strstr(err, "out.gguf exists already"));
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    CHECK(an_remove(path) == 0);
+    /* where the system does not say whether a file is there, nothing is written */
+    err[0] = '\0';
+    CHECK(an_place_free("D:/a\xff" "b", 0, err, sizeof(err)) == -1 && strstr(err, "it cannot be seen whether a file of this name is there"));
+#else
+    struct stat st;
+    CHECK(make_dir("shut") == 0 && chmod(in_root("shut"), 0) == 0);
+    snprintf(other, sizeof(other), "%s", in_root("shut/out.gguf"));
+    err[0] = '\0';
+    if (geteuid() != 0) { /* root looks into any folder */
+        CHECK(an_place_free(other, 0, err, sizeof(err)) == -1 && strstr(err, "it cannot be seen whether a file of this name is there"));
+    }
+    CHECK(chmod(in_root("shut"), 0700) == 0);
+    /* a file that may not be read is there */
+    CHECK(chmod(path, 0) == 0);
+    err[0] = '\0';
+    CHECK(an_place_free(path, 0, err, sizeof(err)) == -1 && strstr(err, "out.gguf exists already"));
+    CHECK(an_name_free(part) == 1);
+    CHECK(an_remove(path) == 0);
+    /* a file beside it that may only be written is there, and still there afterwards */
+    CHECK(put("out.gguf.part", "mine") == 0 && chmod(part, 0200) == 0);
+    err[0] = '\0';
+    CHECK(an_place_free(path, 0, err, sizeof(err)) == -1 && strstr(err, "out.gguf.part exists already"));
+    CHECK(chmod(part, 0600) == 0);
+    len = 0;
+    CHECK(an_fs_read(part, NULL, buf, sizeof(buf), &len, &more, err, sizeof(err)) == 0 && len == 4 && memcmp(buf, "mine", 4) == 0);
+    CHECK(an_remove(part) == 0);
+    /* a link that leads nowhere is there too, under either name: nothing is written through it */
+    for (int i = 0; i < 2; i++) {
+        const char *name = i ? part : path;
+        CHECK(symlink(in_root("where-the-link-leads"), name) == 0);
+        err[0] = '\0';
+        CHECK(an_place_free(path, 0, err, sizeof(err)) == -1 && strstr(err, i ? "out.gguf.part exists already" : "out.gguf exists already"));
+        CHECK(lstat(name, &st) == 0 && S_ISLNK(st.st_mode));
+        CHECK(an_name_free(in_root("where-the-link-leads")) == 1);
+        CHECK(unlink(name) == 0);
+    }
+#endif
+    CHECK(an_name_free(path) == 1 && an_name_free(part) == 1);
+}
+
 int main(void)
 {
     test_paths();
@@ -870,6 +1015,8 @@ int main(void)
     test_policy_against_tools();
     if (make_root() == 0) {
         test_write_whole();
+        test_name_free();
+        test_place_free();
         test_toolbox_and_rpc();
         test_linked_scopes();
 #if !defined(_WIN32)

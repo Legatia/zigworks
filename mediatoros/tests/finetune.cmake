@@ -155,6 +155,14 @@ foreach(name mine.gguf other.gguf.part)
   endif()
 endforeach()
 
+# what cannot be opened as a file is there all the same: a folder of the name
+file(MAKE_DIRECTORY "${D}/taken.gguf")
+execute_process(COMMAND "${MEDIATOROS}" finetune --llama "${TRAIN}" --gguf "${D}/toy.gguf" --data "${D}/repeats.txt" --out "${D}/taken.gguf" --engine library
+                TIMEOUT 60 RESULT_VARIABLE rc ERROR_VARIABLE err)
+if(rc EQUAL 0 OR NOT "${err}" MATCHES "taken.gguf exists already" OR NOT IS_DIRECTORY "${D}/taken.gguf" OR EXISTS "${D}/taken.gguf.part")
+  message(FATAL_ERROR "finetune did not leave the folder taken.gguf alone: ${rc} ${err}")
+endif()
+
 # It stops while a model is in use, and goes on after. The two run at the same
 # time; each step and each token takes 60 ms.
 file(REMOVE "${D}/repeats.gguf")

@@ -74,7 +74,7 @@ run(1 "none.txt holds no sound tokens: they look like <|c1_12|><|c2_345|>" speak
 run(1 "not-there.txt" speak --codec "${CODEC}" --written "${D}/not-there.txt" --out "${D}/r3.wav")
 run(1 "toy.gguf: not a weights file as PyTorch writes them" speak --codec "${D}/toy.gguf" --written "${D}/wrote.txt" --out "${D}/r4.wav")
 run(1 "not-there.pth" speak --codec "${D}/not-there.pth" --written "${D}/wrote.txt" --out "${D}/r5.wav")
-run(1 "could not be written" speak --codec "${CODEC}" --written "${D}/wrote.txt" --out "${D}/no-such-folder/x.wav")
+run(1 "cannot write" speak --codec "${CODEC}" --written "${D}/wrote.txt" --out "${D}/no-such-folder/x.wav")
 # a codec that takes another number of tokens for a step is not this model's: tests/tiny_codec1.pth takes one
 run(1 "tiny_codec1.pth takes 1 tokens for a step of sound, and the speech model writes two: it is the codec of another model" speak --codec "${SRC}/tests/tiny_codec1.pth" --written "${D}/wrote.txt" --out "${D}/r5b.wav")
 
@@ -119,6 +119,35 @@ file(READ "${D}/mine.wav.part" mine)
 if(EXISTS "${D}/mine.wav" OR NOT "${mine}" STREQUAL "something of mine")
   message(FATAL_ERROR "speak touched a file that was not its own")
 endif()
+# What cannot be opened as a file is there all the same (a folder of the
+# name), and a folder that is not there is seen before the model is loaded.
+file(MAKE_DIRECTORY "${D}/taken.wav" "${D}/out4")
+file(MAKE_DIRECTORY "${D}/out4/002.txt")
+run(1 "taken.wav exists already" speak ${TOY} --codec "${CODEC}" --text "Good day" --out "${D}/taken.wav")
+run(1 "out4/002.txt exists already" speak ${TOY} --codec "${CODEC}" --texts "${D}/texts.txt" --folder "${D}/out4")
+run(1 "no-such-folder/x.wav: the folder it goes in has to be there" speak ${TOY} --codec "${CODEC}" --text "Good day" --out "${D}/no-such-folder/x.wav")
+run(1 "no-such-folder has to be a folder that is there: the sounds go in it" speak ${TOY} --codec "${CODEC}" --texts "${D}/texts.txt" --folder "${D}/no-such-folder")
+file(GLOB left "${D}/out4/*.wav" "${D}/out4/*.part" "${D}/taken.wav.part")
+if(left OR NOT IS_DIRECTORY "${D}/taken.wav" OR EXISTS "${D}/no-such-folder")
+  message(FATAL_ERROR "a speak that was refused wrote all the same: ${left}")
+endif()
+# A run that fails takes back what it wrote: nothing is said over a file that
+# is there, so the sounds of the lines before would stop the same command
+# after the text is mended.
+file(MAKE_DIRECTORY "${D}/out5")
+string(ASCII 12 page) # a line that holds only the sign for a new page has nothing to say
+file(WRITE "${D}/texts5.txt" "Good day\n${page}\nGood day\n")
+run(1 "there is nothing to say: the text is empty" speak ${TOY} --codec "${CODEC}" --texts "${D}/texts5.txt" --folder "${D}/out5")
+file(GLOB left "${D}/out5/*")
+if(left OR NOT "${all}" MATCHES "001.wav: 0.0 s of sound, 2 of 2 words" OR NOT "${all}" MATCHES "the 2 files this had written are removed again")
+  message(FATAL_ERROR "a speak that failed at its second line should say the first and take it back: ${left}\n${all}")
+endif()
+file(WRITE "${D}/texts5.txt" "Good day\nGood day\nGood day\n")
+run(0 "003.wav: 0.0 s of sound, 2 of 2 words, in " speak ${TOY} --codec "${CODEC}" --texts "${D}/texts5.txt" --folder "${D}/out5")
+if("${all}" MATCHES "removed again")
+  message(FATAL_ERROR "a speak that went through took something back:\n${all}")
+endif()
+is_sound("${D}/out5/001.wav" 16)
 if(EXISTS "${D}/out/004.wav")
   message(FATAL_ERROR "empty lines are not said")
 endif()
