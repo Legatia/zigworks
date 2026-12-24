@@ -4345,6 +4345,7 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
         try t.expect(std.mem.indexOf(u8, deskFile(name).?, "first\" : \"\"") == null);
     }
     try expectHas(deskFile("desk.css").?, ".item .choices, .msg > .choices { position: relative; display: flex; gap: 12px;");
+    try expectHas(deskFile("desk.css").?, ".item .choices > button + .answer { margin-top: -6px; }");
     try expectHas(deskFile("float.css").?, ".need .choices { display: flex; flex-wrap: wrap; gap: 8px;");
     // the key that ends an input method's word is no Enter, in a WebKit that says so by its code alone too
     try expectHas(deskFile("desk.js").?, "const composing = (e) => e.isComposing || e.keyCode === 229;");

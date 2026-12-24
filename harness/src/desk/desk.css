@@ -534,6 +534,8 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .side .item .choices button { padding: 8px 12px; }
 #needs > * + * { margin-top: 10px; }
 .item .answer { display: flex; gap: 6px; width: 100%; }
+/* (the 12 px keep a slip from one answer off the next; a field under them needs 6, and the chat has the room of a whole card with one) */
+.item .choices > button + .answer { margin-top: -6px; }
 .item .answer input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; background: var(--field); border: 1px solid var(--field-line); font-size: 14px; }
 .item .answer input:read-only { opacity: 0.5; }
 /* While the field holds text "Send" is the lit one (typed) and the rest are
