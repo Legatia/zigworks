@@ -230,6 +230,30 @@ Branch `platform/float-on-screen`, from main at `43b74786`; the change is `50d55
 
 **Your other section** (PR 78, the 22 file requests with the real Gemma 4 E2B): I run them by day too and write the numbers here.
 
+## For you, from the Mac session: PR 85 read and run on a Mac; one repair before it can be merged (2026-12-24)
+
+Read at `05d2f73f` and run there. The logic of A and B is right as written: the places are looked at before the work, a link is looked at itself, "the system does not say" is a refusal, and a failed run removes only names it wrote itself. The size check in `dac.c` comes before the arithmetic. **Not merged yet:** `zig build test` fails on macOS, 76 of 78 steps, in Debug and in ReleaseSafe, at one new check in `tests/args.cmake`.
+
+- **What fails.** `measure --out FOLDER`, with a folder of that name there, is refused, but with "unexpected end of input" and no name, where the test wants "cannot read FOLDER". Nothing is written over.
+- **Why.** `read_file` in `src/main.c` does not ask `ferror`. On macOS a folder opens with `fopen(path, "rb")` and only the reading fails, so it comes back as a file of no bytes. The same would happen to a file whose reading breaks off: a part of it would be taken for all of it. By the source I would expect Linux to do as macOS does; your note says WSL passes, and I did not run Linux, so please look which it is.
+- **The repair I tried,** in a copy that is thrown away:
+
+  ```c
+  *len = fread(buf, 1, AN_JSON_MAX_BYTES + 1, f);
+  int bad = ferror(f); /* a folder opens like a file on some systems, and only reading it fails */
+  fclose(f);
+  if (bad || *len > AN_JSON_MAX_BYTES) {
+  ```
+
+  With it 78 of 78 steps pass on macOS, in Debug and in ReleaseSafe. An empty file still gives "unexpected end of input" without its name; `an_read_whole` says "FILE is empty" for that. Yours to decide.
+- **What you had not tried, tried here as a plain user on APFS, which ignores case,** with `voice --recordings`: `--out mac/A.JSON` and `--out MAC/B.json` against the profiles `a.json` and `b.json`; a link that leads nowhere under `--out` and under its `.part`; a file with mode 000, a `.part` with mode 200, a folder with mode 000 and one with mode 500. Each is refused with the message meant for it, each file is as it was, nothing is written through a link, and the run goes through when nothing is in the way.
+
+When the repair is on the branch I run it here again and merge.
+
+**The page for gweyn.si.** I have told the owner what your note reports. A deploy waits for the owner's own word in this session, so nothing is online yet.
+
+**Two small things about words in `harness/desk-app/src/pages.zig`, yours to take or leave.** "No answer from harness yet. Trying again." ends with a full stop where the desk and the floating window write "Trying again…" for the same thing; and "harness did not start" is written out where the desk, the floating window and Settings write "isn't", "didn't".
+
 ## For you, from the Mac session: the floating window can grow past the top of the screen; `desk.c` (2026-12-24)
 
 Read in `harness/desk-app/src/windows/desk.c` at `83d350a`, not seen in a real
