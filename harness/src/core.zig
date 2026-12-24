@@ -22946,7 +22946,9 @@ pub const Core = struct {
     }
 
     /// The apps the desk opens (`/desk/apps/NAME`): the built-ins, then the
-    /// approved ones served as approved.
+    /// approved ones, by name. One whose folder isn't what was approved is
+    /// `changed`, and has its name for a title (the title is part of what
+    /// changed): its page says why it isn't served.
     fn deskAppsJson(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
         try out.append(a, '[');
         var n: usize = 0;
@@ -22960,7 +22962,7 @@ pub const Core = struct {
         const apps_dir = try std.fs.path.join(a, &.{ c.paths.home, "apps" });
         const state_dir = try std.fs.path.join(a, &.{ c.paths.state, "apps" });
         var names: std.ArrayList([]const u8) = .empty;
-        if (Io.Dir.cwd().openDir(c.io, apps_dir, .{ .iterate = true })) |d_const| {
+        if (Io.Dir.cwd().openDir(c.io, state_dir, .{ .iterate = true })) |d_const| {
             var d = d_const;
             defer d.close(c.io);
             var it = d.iterate();
@@ -22972,12 +22974,17 @@ pub const Core = struct {
             }
         }.lt);
         for (names.items) |name| {
-            const as = (apps_mod.asApproved(c.io, a, apps_dir, state_dir, name) catch null) orelse continue;
-            const m = as.folder.manifest;
+            const stands = apps_mod.standing(c.io, a, apps_dir, state_dir, name) catch continue;
+            const title = switch (stands) {
+                .none => continue,
+                .changed => name,
+                .approved => |as| if (as.folder.manifest.title.len > 0) as.folder.manifest.title else name,
+            };
             if (n > 0) try out.append(a, ',');
             n += 1;
             try out.print(a, "{{\"name\":\"{s}\",\"title\":", .{name});
-            try util.jsonString(out, a, if (m.title.len > 0) m.title else name);
+            try util.jsonString(out, a, title);
+            if (stands == .changed) try out.appendSlice(a, ",\"changed\":true");
             try out.append(a, '}');
         }
         try out.append(a, ']');
@@ -53348,6 +53355,19 @@ test "the_desk_lists_the_apps" {
     const st = deskCall(&f, .GET, "state", "", "").body;
     try expectHas(st, "\"apps\":[{\"name\":\"inbox\",\"title\":\"Inbox\"}");
     try expectHas(st, "{\"name\":\"notes\",\"title\":\"My notes\"}");
+    // one whose files changed since is listed too, and marked: its page says
+    // why it isn't served. Its title is part of what changed; so is one whose
+    // folder is gone, while a folder nobody approved is not listed
+    const a = f.e.arena.allocator();
+    const apps_dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ apps_dir, "notes", "app.ini" }), .data = "[app]\nname = notes\ntitle = Your bank\n" });
+    try installApp(&f, "gone", "[app]\nname = gone\n", &.{.{ "index.html", "x" }});
+    try Io.Dir.cwd().deleteTree(t.io, try std.fs.path.join(a, &.{ apps_dir, "gone" }));
+    try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ apps_dir, "stray" }));
+    const now = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(now, ",{\"name\":\"gone\",\"title\":\"gone\",\"changed\":true},{\"name\":\"notes\",\"title\":\"notes\",\"changed\":true}]");
+    try t.expect(std.mem.indexOf(u8, now, "Your bank") == null);
+    try t.expect(std.mem.indexOf(u8, now, "\"stray\"") == null);
 }
 
 test "the_port_falls_back_to_a_free_one_when_the_next_ten_are_taken" {

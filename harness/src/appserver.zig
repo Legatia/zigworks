@@ -4041,4 +4041,6 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     // the apps, from the side panel
     try expectHas(deskFile("index.html").?, "id=\"apps\"");
     try expectHas(js, "\"/desk/apps/\"");
+    // (an app whose files changed outside harness is listed too, and marked)
+    try expectHas(js, "if (app.changed) link.append(\" \", el(\"small\", null, \"changed\"));");
 }

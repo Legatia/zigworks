@@ -1895,10 +1895,12 @@ function renderTopics() {
 function renderApps() {
   steady(() => sync($("apps"), ((S.data && S.data.apps) || []).map((app) => ({
     key: app.name,
-    sig: app.title,
+    sig: JSON.stringify([app.title, !!app.changed]),
     make: () => {
       const li = el("li");
       const link = el("a", null, app.title);
+      // (its files changed outside harness: it isn't served, and the page behind its link says why)
+      if (app.changed) link.append(" ", el("small", null, "changed"));
       link.href = "/desk/apps/" + encodeURIComponent(app.name);
       li.append(link);
       return li;

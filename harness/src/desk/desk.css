@@ -588,7 +588,8 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* an app opens as a conversation does: a row in the text's colour that fills when the pointer is on it, two to a line */
 .apps { list-style: none; margin: 0 -10px; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
 .apps li { min-width: 0; }
-.apps a { display: flex; align-items: center; min-height: 44px; padding: 9px 10px; color: var(--text); text-decoration: none; font: 600 15px var(--display); overflow-wrap: anywhere; }
+.apps a { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 44px; padding: 9px 10px; color: var(--text); text-decoration: none; font: 600 15px var(--display); overflow-wrap: anywhere; }
+.apps a small { font: 400 13px var(--body); color: var(--muted); }
 .lately { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
 .lately li { display: flex; gap: 4px; color: var(--soft); overflow-wrap: anywhere; }
 .lately .at { flex: none; min-width: 5ch; font-size: 13px; line-height: 21px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
