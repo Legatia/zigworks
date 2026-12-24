@@ -60,7 +60,7 @@ try {
 } catch (_) {}
 
 // Whether the last press came from the keyboard: what a key did is drawn at
-// once, with no cross-fade and no gliding scroll.
+// once, with no easing colours and no gliding scroll.
 let keyed = false;
 addEventListener("keydown", () => { keyed = true; }, true);
 addEventListener("pointerdown", () => { keyed = false; }, true);
@@ -3510,6 +3510,7 @@ async function loadState() {
   renderChat();
   renderCard();
   renderSettings();
+  bringPortrait();
   ensureAvatar();
   sayFloat();
   answersOver(asked);
@@ -3844,12 +3845,12 @@ function inTurn(what, send) {
 // what goes out once the post before it is answered
 const held = new Set();
 
-/** Sends `send` once `before` is answered (taken; a refused one takes it along). When the page is left first it goes out then. */
+/** Sends `send` once `before` is answered. When the page is left first it goes out then. */
 function after(before, send) {
   return new Promise((done) => {
     const go = () => { if (held.delete(go)) done(send()); };
     held.add(go);
-    before.then(go, () => held.delete(go));
+    before.then(go);
   });
 }
 
@@ -3858,6 +3859,7 @@ function goOut() {
   going = true;
   for (const go of [...held]) go();
   saveWaiting();
+  keepBringing();
 }
 addEventListener("pagehide", goOut);
 // (the browser may keep the page whole and show it again)
@@ -3876,6 +3878,11 @@ function keepAnswered(d, asked) {
   const old = (what) => queues.has(what) || asked < (answeredAt.get(what) || 0);
   const keep = (to, from, keys) => { if (to && from) for (const k of keys) to[k] = from[k]; };
   if (old("who")) keep(d.personality, S.who, ["id"]);
+  if (old("whoName")) keep(d.personality, S.who, ["name", "own_name"]);
+  if (old("whoAddress")) keep(d.personality, S.who, ["address"]);
+  if (old("whoLanguage")) keep(d.personality, S.who, ["language"]);
+  if (old("whoWords")) keep(d.personality, S.who, ["words"]);
+  if (old("quiet")) keep(d.quiet, S.quiet, ["hours"]);
   if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
   if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
   if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
@@ -4155,9 +4162,7 @@ function rebuilt(box, lists) {
 // data-theme from its first byte (harness writes it there); a change shows
 // at once, is kept by harness ([desk] theme), and the app's window is told.
 const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
-// (a cross-fade puts the choice on the page a frame later: until then it is the one on its way)
-let themeGoing = "";
-const themeChoice = () => { const v = themeGoing || document.documentElement.dataset.theme; return v === "bright" || v === "dark" ? v : "system"; };
+const themeChoice = () => { const v = document.documentElement.dataset.theme; return v === "bright" || v === "dark" ? v : "system"; };
 const themeShown = () => { const c = themeChoice(); return c === "system" ? (lightScheme.matches ? "bright" : "dark") : c; };
 
 function renderTheme() {
@@ -4167,36 +4172,21 @@ function renderTheme() {
   for (const r of document.querySelectorAll('input[name="theme"]')) r.checked = r.value === themeChoice();
 }
 
-// The whole page cross-fades where the web view can; else its colours ease.
-// At once when the change came from the keyboard, or with reduced motion.
+// The page's colours ease, and every press is taken meanwhile (a view
+// transition would lie over the page and take them). At once when the change
+// came from the keyboard, or with reduced motion.
+let easing = 0;
 function showTheme(choice) {
   const root = document.documentElement;
-  if ((themeGoing || root.dataset.theme) === choice) return renderTheme();
+  if (root.dataset.theme === choice) return renderTheme();
   const before = themeShown();
-  const apply = () => {
-    themeGoing = "";
-    root.dataset.theme = choice;
-    renderTheme();
-  };
-  const still = keyed || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const after = choice === "system" ? (lightScheme.matches ? "bright" : "dark") : choice;
-  if (still || before === after) apply();
-  else if (document.startViewTransition) {
-    themeGoing = choice;
-    // (another choice may have come before its frame does)
-    crossFade(() => { if (themeGoing === choice) apply(); });
-  } else {
-    root.classList.add("theme-shift");
-    apply();
-    setTimeout(() => root.classList.remove("theme-shift"), 320);
-  }
+  root.dataset.theme = choice;
+  const eases = !keyed && !window.matchMedia("(prefers-reduced-motion: reduce)").matches && themeShown() !== before;
+  clearTimeout(easing);
+  root.classList.toggle("theme-shift", eases);
+  if (eases) easing = setTimeout(() => root.classList.remove("theme-shift"), 320);
+  renderTheme();
   bridge({ theme: choice });
-}
-
-/** `apply` inside a view transition, the page's cross-fade. One cut short by the next is no error. */
-function crossFade(apply) {
-  const t = document.startViewTransition(apply);
-  if (t && t.ready) t.ready.catch(() => {});
 }
 
 // The look (theme, avatar size) set in this window: how many changes are on
@@ -4227,7 +4217,6 @@ async function setTheme(choice) {
   if (themeHad === null) themeHad = themeChoice();
   themeAsked = choice;
   const last = turnAt("themeOutcome");
-  // sent before the page starts to change: a cross-fade of the whole page must not hold the save back
   const sent = look(() => inTurn("theme", () => post("settings", { theme: choice })));
   showTheme(choice);
   const done = $("settings").open ? slow("themeOutcome", last) : () => {};
@@ -4274,9 +4263,7 @@ bridge({ theme: themeChoice() });
 
 // ---- the avatar's size: large above the chat, or small in the lower
 // right corner with the chat taking the room. Kept by harness like the theme.
-// (as with the theme: while a cross-fade is on its way, the size it goes to)
-let sizeGoing = "";
-const avatarSize = () => ((sizeGoing || document.documentElement.dataset.avatar) === "small" ? "small" : "large");
+const avatarSize = () => (document.documentElement.dataset.avatar === "small" ? "small" : "large");
 
 function renderStageBtn() {
   // the size it changes to, in Settings' words
@@ -4285,26 +4272,17 @@ function renderStageBtn() {
   $("stageBtn").title = to;
 }
 
+// (at once: an effect over the page would take the next press)
 function showAvatarSize(size) {
-  const root = document.documentElement;
   if (avatarSize() === size) return renderStageBtn();
-  const apply = () => {
-    if (sizeGoing === size) sizeGoing = "";
-    // the log stays at its end if it was there; a place being read further up stays
-    const atEnd = logStood();
-    root.dataset.avatar = size;
-    renderStageBtn();
-    // (its line about a live session is another at each size)
-    if (S.data) renderCard();
-    if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
-    fitStage();
-  };
-  // at once when the change came from the keyboard, or with reduced motion
-  if (keyed || window.matchMedia("(prefers-reduced-motion: reduce)").matches || !document.startViewTransition) apply();
-  else {
-    sizeGoing = size;
-    crossFade(apply);
-  }
+  // the log stays at its end if it was there; a place being read further up stays
+  const atEnd = logStood();
+  document.documentElement.dataset.avatar = size;
+  renderStageBtn();
+  // (its line about a live session is another at each size)
+  if (S.data) renderCard();
+  if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
+  fitStage();
 }
 
 let sizeHad = null;
@@ -4455,7 +4433,12 @@ function renderWho() {
 // each field of Details: its line, the POST's name for it, the state's
 const whoFields = [["whoName", "whoOutcome", "name", "own_name"], ["whoAddress", "whoAddressOutcome", "address", "address"], ["whoLanguage", "whoLanguageOutcome", "language", "language"]];
 for (const [id, at, key, has] of whoFields) {
-  savedOnChange(id, at, () => S.who[has] || "", (v) => inTurn(id, () => post("personality", { [key]: v })));
+  savedOnChange(id, at, () => S.who[has] || "", (v) => inTurn(id, async () => {
+    await post("personality", { [key]: v });
+    S.who[has] = v;
+    // (with no name of its own it has the personality's)
+    if (has === "own_name") S.who.name = v || ((S.who.choices || []).find((c) => c.id === S.who.id) || {}).name || "";
+  }));
 }
 // a name as long as it may be: the limit is said under it, where the next letter did not go
 for (const id of ["whoName", "whoAddress"]) {
@@ -4463,28 +4446,61 @@ for (const id of ["whoName", "whoAddress"]) {
   $(id).addEventListener("blur", () => { $(id + "Hint").hidden = true; });
 }
 
-/**
- * Another personality answers; its portrait comes with it, where that
- * portrait is installed. That is a change of its own (pickAvatar): what came
- * of it is said under Portrait. It isn't asked for any more when another
- * personality or portrait was chosen meanwhile.
- */
+/** Another personality answers; its portrait comes with it, where that portrait is installed (bringPortrait). */
 function pickWho(c) {
   saveList($("whoChoices"), "whoPickOutcome", () => S.who.id, async () => {
-    const portrait = turns.get("avatarOutcome");
-    whoAsked = c;
-    const sent = inTurn("who", async () => {
-      await post("personality", { personality: c.id });
-      S.who.id = c.id;
-    });
-    after(sent, () => {
-      if (whoAsked !== c || turns.get("avatarOutcome") !== portrait || waiting.has($("avatarChoices"))) return;
-      if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
-    });
-    await sent;
+    const mine = { who: c.id, at: Date.now(), turn: turns.get("avatarOutcome") };
+    bringing.push(mine);
+    try {
+      await inTurn("who", async () => {
+        await post("personality", { personality: c.id });
+        S.who.id = c.id;
+      });
+    } catch (e) {
+      // (with no answer, the next state tells whether harness took it)
+      if (!(e instanceof NoAnswer)) bringing = bringing.filter((x) => x !== mine);
+      throw e;
+    }
   }, renderWho);
 }
-let whoAsked = null; // the personality chosen last
+
+// The personalities chosen here whose portrait was not asked for yet: `who`,
+// when, and the last choice of a portrait then (`turn`). As the page is left
+// they go with the tab, under this key: the next desk in it asks.
+const BRINGS = "desk.brings";
+let bringing = [];
+try {
+  bringing = JSON.parse(sessionStorage.getItem(BRINGS)) || [];
+  sessionStorage.removeItem(BRINGS);
+} catch (_) {}
+
+function keepBringing() {
+  const left = bringing.filter((x) => x.turn === turns.get("avatarOutcome")).map((x) => ({ who: x.who, at: x.at, left: true }));
+  try {
+    if (left.length) sessionStorage.setItem(BRINGS, JSON.stringify(left));
+    else sessionStorage.removeItem(BRINGS);
+  } catch (_) {}
+}
+
+/**
+ * The portrait of the personality that stands, once no choice of one is on
+ * its way: harness takes any portrait, so one asked for before that would
+ * stay when its personality is refused. It is a change of its own
+ * (pickAvatar): what came of it is said under Portrait. It isn't asked for
+ * when a portrait was chosen meanwhile, nor after a minute.
+ */
+function bringPortrait() {
+  if (queues.has("who")) return;
+  bringing = bringing.filter((x) => Date.now() - x.at < 60000);
+  const at = bringing.map((x) => x.who).lastIndexOf(S.who.id);
+  // (chosen after it on the page left: harness may take that one yet)
+  if (at < 0 || bringing.slice(at + 1).some((x) => x.left)) return;
+  const { who, turn } = bringing[at];
+  bringing = [];
+  if (turn !== turns.get("avatarOutcome") || waiting.has($("avatarChoices"))) return;
+  const { avatar } = (S.who.choices || []).find((x) => x.id === who) || {};
+  if (avatar && avatar !== avatarNow() && (S.settings.avatars || []).includes(avatar)) pickAvatar(avatar);
+}
 
 // What the page last put in "Your own words". The field is filled from
 // harness only while it still holds that, so the saved words show and what
@@ -4572,7 +4588,7 @@ $("whoWordsBtn").addEventListener("click", () => once($("whoWordsBtn"), async ()
   // a press on a button is answered at once
   tell("whoWordsOutcome", SAVING);
   try {
-    await post("personality", { words });
+    await inTurn("whoWords", () => post("personality", { words }));
   } catch (e) {
     wordsGoing = wordsLeave = false;
     wordsPut = put;
@@ -4869,6 +4885,8 @@ function undoSaid(n, said, ok) {
   const known = !!c && !!c.undone_at;
   if (ok && c && !known) c.undone_at = at;
   if (!ok && !$("settings").open) sayOnDesk("chgSaid" + n, said, "Not undone: ");
+  // (taken after all: what the desk says of it no longer holds)
+  if (ok && deskSaid && deskSaid.at === "chgSaid" + n) sayOnDesk(deskSaid.at, "");
   const li = $("chgList").querySelector('li[data-n="' + n + '"]');
   // its change is not in the list any more: said above it
   if (!li) return note("chgFail", said, !ok);
@@ -5101,7 +5119,10 @@ for (const [id, at, key] of sysFields) {
     return waits;
   }));
 }
-savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => inTurn("quiet", () => post("system", { quiet: v })));
+savedOnChange("sysQuietIn", "sysQuietOutcome", () => (S.quiet && S.quiet.hours) || "", (v) => inTurn("quiet", async () => {
+  await post("system", { quiet: v });
+  if (S.quiet) S.quiet.hours = /^off$/i.test(v) ? "" : v;
+}));
 
 // ---- what folds: the side's lists, as left (this window's storage)
 for (const d of document.querySelectorAll(".side details.fold")) {

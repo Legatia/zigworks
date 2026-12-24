@@ -109,8 +109,7 @@
 :root[data-theme="system"] #themeMoon { display: inline; }
 }
 
-/* the switch: the whole page cross-fades; nothing moves */
-::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.26s; animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1); }
+/* the switch: the page's colours ease; nothing moves */
 :root.theme-shift, :root.theme-shift * { --shift: 0.26s cubic-bezier(0.23, 1, 0.32, 1); transition: background-color var(--shift), border-color var(--shift), color var(--shift), fill var(--shift), stroke var(--shift) !important; }
 
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
@@ -617,8 +616,6 @@ details.fold[open] > summary { margin-bottom: 0; }
 .msg.harness > .choices { margin-left: 14px; }
 
 /* ---- the avatar small, in the lower right corner: the chat takes the room ---- */
-.stage { view-transition-name: stage; }
-::view-transition-group(stage) { animation-duration: 0.26s; animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1); }
 button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; color: #B9BBD3; background: rgba(9, 9, 18, 0.55); }
 #stageUp { display: none; }
 :root[data-avatar="small"] #stageUp { display: inline; }
@@ -1054,7 +1051,6 @@ label.block { display: block; margin: 2px 0 6px; }
   .sweep, body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: none; animation: none; }
   .card .dot { animation: none; }
   .glow { transition: none; }
-  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
   :root.theme-shift, :root.theme-shift * { transition: none !important; }
   .bust { animation: none; }
   .switch .track::after, details.fold .chev { transition: none; }

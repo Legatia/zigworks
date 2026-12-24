@@ -538,8 +538,13 @@ const setup_script =
     \\  var bad = form.querySelector("[aria-invalid]");
     \\  if (bad) {
     \\    to(bad);
-    \\    // a change there takes the reason away with the field's mark; its room stays, so nothing moves
-    \\    bad.addEventListener("input", function () { bad.removeAttribute("aria-invalid"); describe(bad, "note", false); $("note").classList.add("old"); });
+    \\    // the reason goes with the field's mark once it isn't true any more: the field was changed (by its provider too), or is
+    \\    // not asked for (its provider has no address, the private Model is empty). Its room stays, so nothing moves
+    \\    var was = bad.value.trim();
+    \\    var mended = function () { bad.removeAttribute("aria-invalid"); describe(bad, "note", false); $("note").classList.add("old"); };
+    \\    bad.addEventListener("input", mended);
+    \\    provider.addEventListener("change", function () { if (bad.value.trim() !== was || bad.closest("[hidden]")) mended(); });
+    \\    if (bad === purl) pmodel.addEventListener("input", function () { if (pmodel.value.trim() === "") mended(); });
     \\  } else if (!busy && !model.value) to(model);
     \\  else go.focus({preventScroll: true});
     \\  // why the page came back is in sight, in a window of any height
@@ -1111,7 +1116,11 @@ test "a_failing_line_marks_the_field_it_is_about" {
     const model = try html(a, .setup, "Model is empty.", "/h", .{ .form = .{} });
     try t.expect(has(model, "id=\"model\" value=\"\" spellcheck=\"false\" required aria-invalid=\"true\" aria-describedby=\"note\">"));
     // a change there takes the line away with the mark, and its room stays
-    try t.expect(has(model, "describe(bad, \"note\", false); $(\"note\").classList.add(\"old\"); });"));
+    try t.expect(has(model, "describe(bad, \"note\", false); $(\"note\").classList.add(\"old\"); };"));
+    try t.expect(has(model, "bad.addEventListener(\"input\", mended);"));
+    // so does its provider, when it brings another value or has no such field, and the private Model emptied
+    try t.expect(has(model, "provider.addEventListener(\"change\", function () { if (bad.value.trim() !== was || bad.closest(\"[hidden]\")) mended(); });"));
+    try t.expect(has(model, "if (bad === purl) pmodel.addEventListener(\"input\", function () { if (pmodel.value.trim() === \"\") mended(); });"));
     try t.expect(has(model, ".note.old { visibility: hidden; }"));
     try t.expect(has(model, "var bad = form.querySelector(\"[aria-invalid]\");"));
     const address = try html(a, .setup, "Address must start with http:// or https://.", "/h", .{ .form = .{ .provider = .omnigate, .model = "claude-sonnet", .url = "og.example.com" } });

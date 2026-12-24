@@ -3519,7 +3519,7 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     // (the small portrait's card has one line: when it ends, never cut; the
     // name and the state have the bar to themselves where there is no line)
     try expectHas(js, "one = avatarSize() === \"small\" ? \"Until \" + clock(S.live.until) : S.live.app");
-    try expectHas(js, "    if (S.data) renderCard();");
+    try expectHas(js, "  if (S.data) renderCard();");
     try expectHas(css, ":root[data-avatar=\"small\"] .card .state:has(+ .line1[hidden]) { max-width: none; }");
     // nor is it in the top bar, in the narrowest window
     const narrow = std.mem.indexOf(u8, css, "@media (max-width: 360px) {").?;
@@ -3692,7 +3692,11 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"themeBtn\" class=\"icon cut-s\"");
     try expectHas(deskFile("desk.js").?, "post(\"settings\", { theme: choice })");
     const red = std.mem.lastIndexOf(u8, deskFile("desk.css").?, "@media (prefers-reduced-motion: reduce)").?;
-    try expectHas(deskFile("desk.css").?[red..], "::view-transition-group(*)");
+    try expectHas(deskFile("desk.css").?[red..], ":root.theme-shift, :root.theme-shift * { transition: none !important; }");
+    // no view transition: it lies over the page and takes the presses made meanwhile
+    try t.expect(std.mem.indexOf(u8, deskFile("desk.js").?, "startViewTransition") == null);
+    try t.expect(std.mem.indexOf(u8, deskFile("desk.css").?, "view-transition") == null);
+    try expectHas(deskFile("desk.js").?, "root.classList.toggle(\"theme-shift\", eases);");
 }
 
 test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_turn_one_on" {
@@ -3739,6 +3743,8 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     try expectHas(css, "#chgList li.undone button { position: absolute; visibility: hidden; }");
     try t.expect(std.mem.indexOf(u8, css, "#chgList li.undone .chg-meta") == null);
     try expectHas(js, "el(\"span\", \"came part\", ok ? \"Undone \" + when(at) : \"Not undone\")");
+    // (refused with Settings closed it is said under the chat: until that same Undo is taken)
+    try expectHas(js, "if (ok && deskSaid && deskSaid.at === \"chgSaid\" + n) sayOnDesk(deskSaid.at, \"\");");
     try expectHas(js, "const undone = el(\"span\", \"part\", \"Undone \");");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
@@ -3815,8 +3821,13 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "const has = speakHas;");
     try expectHas(js, "if (d.settings && asked >= speakHasAt) {");
     // each field's posts reach harness in the order made, and no field waits for another
-    try expectHas(js, "(v) => inTurn(id, () => post(\"personality\", { [key]: v }))");
-    try expectHas(js, "(v) => inTurn(\"quiet\", () => post(\"system\", { quiet: v }))");
+    try expectHas(js, "(v) => inTurn(id, async () => {");
+    try expectHas(js, "    await post(\"personality\", { [key]: v });");
+    try expectHas(js, "    await inTurn(\"whoWords\", () => post(\"personality\", { words }));");
+    try expectHas(js, "(v) => inTurn(\"quiet\", async () => {");
+    // a state asked for before one of them was answered puts no older value back
+    inline for (.{ "whoName", "whoAddress", "whoLanguage", "whoWords" }) |id| try expectHas(js, "if (old(\"" ++ id ++ "\")) keep(d.personality, S.who, [");
+    try expectHas(js, "if (old(\"quiet\")) keep(d.quiet, S.quiet, [\"hours\"]);");
     try expectHas(js, "inTurn(\"theme\", () => post(\"settings\", { theme: choice }))");
     try expectHas(js, "inTurn(\"size\", () => post(\"settings\", { avatar_size: size }))");
     try expectHas(js, "inTurn(\"float\", () => post(\"settings\", { float: on }))");
@@ -3897,7 +3908,18 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     // a personality's portrait is compared with the one asked for last, and
     // is a change of its own under Portrait
     try expectHas(js, "const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);");
-    try expectHas(js, "c.avatar !== avatarNow()");
+    try expectHas(js, "if (avatar && avatar !== avatarNow() && (S.settings.avatars || []).includes(avatar)) pickAvatar(avatar);");
+    // it is asked for in one place, once harness has taken the personality
+    // and no other is on its way (harness would take a portrait for one it
+    // refuses): of the one that stands, not when a portrait was chosen
+    // meanwhile. The page left before that, the next desk in the tab asks
+    try t.expectEqual(2, std.mem.count(u8, js, "bringPortrait()"));
+    try expectHas(js, "if (queues.has(\"who\")) return;");
+    try expectHas(js, "lastIndexOf(S.who.id);");
+    try expectHas(js, "if (turn !== turns.get(\"avatarOutcome\") || waiting.has($(\"avatarChoices\"))) return;");
+    try expectHas(js, "if (!(e instanceof NoAnswer)) bringing = bringing.filter((x) => x !== mine);");
+    try expectHas(js, "sessionStorage.setItem(BRINGS, JSON.stringify(left));");
+    try expectHas(js, "sessionStorage.removeItem(BRINGS);");
     // another voice drops the values refused for the one before
     try expectHas(js, "for (const [id, at] of speakFields) providerTaken(id, at, to);");
     // that no key is stored comes first, before what waits: a cut takes the wait
@@ -3915,9 +3937,10 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "if (was !== name) swapDraft(was);");
     // (what the page stores is Mute, which lists are folded, and, as it is
     // left, what is typed and not sent: that goes with the tab alone, under
-    // one key, which the next desk removes as it takes it)
-    try t.expectEqual(3, std.mem.count(u8, js, "Storage.setItem("));
-    try t.expectEqual(1, std.mem.count(u8, js, "sessionStorage.setItem("));
+    // one key, which the next desk removes as it takes it; and so under
+    // another the personalities whose portrait was not asked for yet)
+    try t.expectEqual(4, std.mem.count(u8, js, "Storage.setItem("));
+    try t.expectEqual(2, std.mem.count(u8, js, "sessionStorage.setItem("));
     try expectHas(js, "sessionStorage.setItem(LEFT, text);");
     try t.expectEqual(1, std.mem.count(u8, js, "addEventListener(\"pagehide\", leaving);"));
     try t.expectEqual(1, std.mem.count(u8, js, " leaving("));
