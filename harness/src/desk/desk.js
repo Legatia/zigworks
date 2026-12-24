@@ -1124,12 +1124,20 @@ function dismissBtn(box) {
   return away;
 }
 
-// The answers harness took, by item: when, and what the item's boxes say of
-// it. Each stays so ("Answered: …", its answers off) until a read of
+// The answers given here, by item (its number and when it was made): when
+// harness took one (`at`; Infinity: it is on its way) and what the item's
+// boxes say of it. While one is on its way every box of the item has its
+// answers off, one that is drawn meanwhile too: there are never two. One that
+// was taken stays so ("Answered: …", its answers off) until a read of
 // harness's facts that started after the answer: by that one the item is
 // gone, or it is open after all. A read that fails, or that was already on
 // its way, says nothing of the answer.
 const answered = new Map();
+const keyOf = (it) => it.id + " " + it.created;
+const wasTaken = (it) => answered.has(keyOf(it)) && answered.get(keyOf(it)).at < Infinity;
+
+/** The boxes `it` stands in, one that another item has under its number not among them. */
+const copies = (it) => [...document.querySelectorAll('.item[data-item="' + it.id + '"]:not(.gone)')].filter((x) => keyOf(x.it) === keyOf(it));
 
 /** The box says its item was answered, with nothing in it to press. */
 function tookIt(box, said) {
@@ -1139,9 +1147,9 @@ function tookIt(box, said) {
 
 /** harness's facts, asked for at `asked`, are in: the boxes of the answers they know of go (the line has a moment to be read first). */
 function answersOver(asked) {
-  for (const [id, a] of answered) {
+  for (const [key, a] of answered) {
     if (asked <= a.at || performance.now() < a.at + 1600) continue;
-    answered.delete(id);
+    answered.delete(key);
     letGo(a.box);
   }
 }
@@ -1229,7 +1237,7 @@ function closeBox(box, said) {
  * answered again; and when the item is closed, until it is dismissed.
  */
 async function answer(box, it, key, text, pressed) {
-  if (link !== "ok" || box.classList.contains("sent") || unsettled(pressed)) return;
+  if (link !== "ok" || box.classList.contains("sent") || answered.has(keyOf(it)) || unsettled(pressed)) return;
   // the field holds text: only "Send" answers
   if (key && hasWords(box)) return say(box, WORDED);
   // nothing is allowed unread, nor by an answer that is out of sight, or was when the press began: that is brought into view instead
@@ -1247,47 +1255,60 @@ async function answer(box, it, key, text, pressed) {
     }
     if (!here || !isRead(box)) return;
   }
-  const row = rowOf(box);
-  still(box, true, pressed);
-  for (const t of twins(box)) still(t, true);
-  say(box, "");
-  row.dataset.hold = "1";
+  // (each box of the item that stands says it: one of them may be made anew, or go, while the answer is on its way)
+  const sent = { at: Infinity, box, said: "" };
+  const all = (text, bad) => copies(it).forEach((x) => say(x, text, bad));
+  answered.set(keyOf(it), sent);
+  for (const x of copies(it)) still(x, true, pressed);
+  all("");
+  rowOf(box).dataset.hold = "1";
   // a slow answer says it is on its way
-  const slow = setTimeout(() => say(box, "Sending…"), 300);
+  const slow = setTimeout(() => {
+    sent.said = "Sending…";
+    all(sent.said);
+  }, 300);
   let d = null;
   let why = UNREACHED;
-  box.unsure = false;
+  let unsure = false;
   try {
     d = await post("answer", { id: it.id, created: it.created, key, text });
   } catch (e) {
     if (e instanceof SignedOut) why = refusal(e, "Not answered. ");
-    else if (e instanceof NoAnswer) box.unsure = true;
+    else if (e instanceof NoAnswer) unsure = true;
     // harness answered, with an error: its own sentence
     else why = "Not answered: " + ended(e.message);
   }
   clearTimeout(slow);
+  // the box that was pressed went with its conversation: what came of it stays in the one under Needs you
+  if (!box.isConnected) sent.box = box = copies(it).pop() || box;
+  const row = rowOf(box);
   if (d && (d.took ? d.took === "taken" : !d.said)) {
     // harness's words where it has any; else which answer it was. Its box stays, its answers off, while the line is read
     const label = pressed.textContent.trim();
-    const said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
-    answered.set(it.id, { at: performance.now(), box, said });
-    say(box, said);
-    for (const t of twins(box)) tookIt(t, said);
+    sent.said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
+    sent.at = performance.now();
+    row.dataset.hold = "1";
+    for (const x of copies(it)) tookIt(x, sent.said);
     // (while the link is lost poll asks anew by itself)
     const ask = async () => {
-      if (answered.has(it.id) && (link !== "ok" || !(await loadState()))) setTimeout(ask, 2000);
+      if (answered.get(keyOf(it)) === sent && (link !== "ok" || !(await loadState()))) setTimeout(ask, 2000);
     };
     setTimeout(ask, 1650);
     return;
   }
-  if (d && (d.took === "closed" || d.took === "unknown")) gone(box, d.said || "It is closed.");
-  else {
+  answered.delete(keyOf(it));
+  if (d && (d.took === "closed" || d.took === "unknown")) {
+    row.dataset.hold = "1";
+    gone(box, d.said || "It is closed.");
+  } else {
     // still open: the answers are on again, the focus where it was
-    say(box, d ? d.said || "It is still open." : why, true);
+    all(d ? d.said || "It is still open." : why, true);
     delete row.dataset.hold;
-    still(box, false);
   }
-  for (const t of twins(box)) still(t, false);
+  for (const x of copies(it)) {
+    x.unsure = unsure;
+    still(x, false);
+  }
   // (unless harness has closed it meanwhile: its number may be another
   // item's by now, which these answers must not reach)
   if (!S.items.some((x) => sameItem(x, it))) {
@@ -1445,8 +1466,8 @@ function itemBox(it, inChat, shut) {
     });
     box.append(to);
   }
-  // answered already, as far as this page knows
-  const a = answered.get(it.id);
+  // answered already, as far as this page knows, or on its way
+  const a = answered.get(keyOf(it));
   if (a) tookIt(box, a.said);
   else offs(box);
   return box;
@@ -2251,39 +2272,61 @@ function msgEl(m) {
     m.buttons.forEach((label, n) => {
       const b = el("button", "cut-s" + (n === 0 ? " first" : ""), label);
       b.type = "button";
-      b.addEventListener("click", () => press(li, m.id, n, b));
+      b.addEventListener("click", () => press(m, n, b));
       row.append(b);
     });
     li.append(row, saidLine());
-    offs(li);
+    li.of = buttonsOf(m);
+    // pressed already: on its way or taken; or refused while its conversation wasn't open, which is said now
+    const p = pushed.get(li.of);
+    if (p) say(li, p.said, p.back);
+    if (p && !p.back) still(li, true, row.children[p.n]);
+    else offs(li);
+    if (p && p.back) pushed.delete(li.of);
   }
   return li;
 }
 
+// The presses of messages' own buttons, by message as harness wrote it
+// (buttonsOf): the button `n`, what its line says, and `back` when it was
+// refused while the message wasn't there to say it.
+const pushed = new Map();
+const buttonsOf = (m) => JSON.stringify([m.id, m.at, m.text, m.buttons]);
+
 /**
  * A message's own button. The pressed one stays lit and the row goes off
- * until harness changes the message (its outcome takes the buttons' place);
- * when the press didn't get there the row is on again.
+ * until harness changes the message (its outcome takes the buttons' place),
+ * drawn again meanwhile too; when the press didn't get there the row is on
+ * again.
  */
-async function press(li, id, n, pressed) {
-  if (link !== "ok" || li.classList.contains("sent") || unsettled(pressed)) return;
-  still(li, true, pressed);
-  say(li, "");
-  const slow = setTimeout(() => say(li, "Sending…"), 300);
+async function press(m, n, pressed) {
+  const of = buttonsOf(m);
+  if (link !== "ok" || pushed.has(of) || unsettled(pressed)) return;
+  const sent = { n, said: "", back: false };
+  // (the message as it stands now: its conversation may be another one's turn)
+  const row = () => [...$("log").children].find((x) => x.of === of);
+  const tell = (text, bad) => {
+    sent.said = text;
+    if (row()) say(row(), text, bad);
+  };
+  pushed.set(of, sent);
+  still(row(), true, pressed);
+  tell("");
+  const slow = setTimeout(() => tell("Sending…"), 300);
   let said = "";
   try {
-    const d = await post("press", { id, n });
-    said = d.said || "";
-    // (taken: the row stays off until harness changes the message)
-    if (!said) return;
+    said = (await post("press", { id: m.id, n })).said || "";
   } catch (e) {
     said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
-  } finally {
-    clearTimeout(slow);
-    say(li, said, true);
   }
+  clearTimeout(slow);
+  tell(said, true);
+  // (taken: the row stays off until harness changes the message)
+  if (!said) return;
   // refused, or not got there: said in the message's line, its buttons on again
-  still(li, false);
+  if (!row()) return void (sent.back = true);
+  pushed.delete(of);
+  still(row(), false);
 }
 
 // The conversation stays on its newest message when the window changes size:
@@ -2712,7 +2755,7 @@ const wordsLeft = [];
 function wordsOf(boxes) {
   const closed = (box) => box.classList.contains("gone");
   // (harness has taken it: nothing is unsent)
-  return [...boxes].filter((box) => typed(box) && (closed(box) || !answered.has(box.it.id)))
+  return [...boxes].filter((box) => typed(box) && (closed(box) || !wasTaken(box.it)))
     .map((box) => ({ it: box.it, words: box.querySelector(".answer input").value, said: closed(box) ? saidOf(box).firstChild.data : "", sent: box.classList.contains("sent") }));
 }
 // what this page itself has put under the key, as it was left last

@@ -3139,8 +3139,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (!row || x.held || e.key === \"Enter\") return;");
     try expectHas(js, "if (x.at <= Math.max(row.movedAt || 0, row.rolledAt || 0) && link === \"ok\" && !box.matches(\".sent, .gone\")) say(box, MOVED);");
     try expectHas(js, "if (TOLD.includes(line)) say(box, line === UNSEEN && box.far ? UNSIGHTED : \"\");");
-    try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || unsettled(pressed)) return;");
-    try expectHas(js, "if (link !== \"ok\" || li.classList.contains(\"sent\") || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || box.classList.contains(\"sent\") || answered.has(keyOf(it)) || unsettled(pressed)) return;");
+    try expectHas(js, "if (link !== \"ok\" || pushed.has(of) || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
     try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
@@ -3436,7 +3436,16 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     // answered here: it says so until a read of harness's facts that started
     // after the answer, so a link lost in between never offers it again
     try expectHas(js, "if (asked <= a.at || performance.now() < a.at + 1600) continue;");
-    try expectHas(js, "for (const t of twins(box)) tookIt(t, said);");
+    try expectHas(js, "for (const x of copies(it)) tookIt(x, sent.said);");
+    // one answer of an item at a time: which are on their way is kept by the
+    // item (its number and when it was made), a message's own buttons by the
+    // message, and asked for whenever a box is drawn
+    try expectHas(js, "const keyOf = (it) => it.id + \" \" + it.created;");
+    try expectHas(js, "const sent = { at: Infinity, box, said: \"\" };");
+    try expectHas(js, "const a = answered.get(keyOf(it));\n  if (a) tookIt(box, a.said);");
+    try expectHas(js, "if (p && !p.back) still(li, true, row.children[p.n]);");
+    // a refusal is said in every box of the item that stands
+    try expectHas(js, "all(d ? d.said || \"It is still open.\" : why, true);");
     // a closed box that is still there is not one of them: its number may be
     // another item's by now, which its answers and words must not reach
     try expectHas(js, "box.dataset.item + '\"]:not(.gone)')].filter((x) => x !== box);");

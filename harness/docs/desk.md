@@ -148,7 +148,9 @@ characters shown. One that hides or reorders text comes as its code
 (`\u{202E}`), in a marked box, as in Files. Your own messages stay as typed too.
 Buttons answer items as Telegram's
 do; while an item's own field holds words, only "Send" answers it, in its
-other list too. An item that is answered elsewhere or runs out while its
+other list too. While an answer is on its way the item takes no other, in
+neither list, whatever conversation is opened meanwhile; a refusal is said
+in both. An item that is answered elsewhere or runs out while its
 field holds your words, or while the focus is in it, stays until you dismiss
 it; with only the pointer (a mouse's or a pen's) on its answers, until that
 has left it; and between two items you are on in one of these ways, until
