@@ -171,6 +171,10 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
 #bar .link.away { margin: -11.5px 0; }
 /* (with typed words its answers stay, all off: the line under them says it, and Dismiss) */
 #bar .item.gone > .note { display: flex; flex-wrap: wrap; gap: 0 12px; }
+/* (how it closed, said by itself while someone is on it, must move nothing:
+   a second row of it takes the gap above and the room below the line) */
+#bar .item.gone > .note:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0; line-height: 17px; }
+#bar .item.gone > .note .away { flex: none; }
 
 /* An answer's button, as the desk's: 44 px, cut corners. A cut corner clips
    a border and an outline alike, so its edge is one drawn frame that

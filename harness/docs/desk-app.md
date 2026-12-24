@@ -182,11 +182,12 @@ harness isn't answering, "Signed out" when the session has ended) and its
 line, a new reply for 20 seconds, and under it the first open item (urgent
 ones first) whole, with its choices. An urgent item that comes while the
 pointer or the keyboard is on those choices waits until it has left them;
-the line says "Urgent: 1 more". An item answered elsewhere, or expired,
-while the pointer is on its choices or the keyboard in its box keeps its
-box, without them: "Answered elsewhere." or "Expired." stands in their place until the pointer has left
-the box, or until "Dismiss". The next item's choices take no press in
-their first half second. A press counts by when and where it began: held
+the line says "Urgent: 1 more". An item that closes while the pointer is on
+its choices or the keyboard in its box keeps its box, without them: how it
+closed stands in their place, in the desk's words ("Answered elsewhere.",
+"Withdrawn: its run stopped.", "It is closed."), until the pointer has left
+the box, or until "Dismiss". The next item's choices take no press in their
+first half second. A press counts by when and where it began: held
 until after that half second, or until its text or its choice has come into
 view, it gives nothing, whatever other key is pressed meanwhile. A key
 held down presses once, a choice or a link. Another item that comes or goes

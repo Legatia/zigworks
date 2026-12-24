@@ -135,6 +135,9 @@ under `harness-vVERSION`.
   arrow keys is saved once, when you stop: the ones you pass are not.
 - A line cut in Settings has "Show all", and an open "i" fits the window,
   also after the window has changed its size.
+- An item that closes while you are on it says how it closed, as harness
+  recorded it ("Withdrawn: its run stopped."), on the desk, in the bar and
+  in the floating window, and so does the answer to a press on a closed one.
 - An open task of a case is called "your task" under its conversation, in
   `/overview` and in the summaries: "waiting on you" says only what needs
   an answer, the same items the desk lists under Needs you.

@@ -835,6 +835,39 @@ pub fn already(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
     };
 }
 
+/// What a page says when the item in a box of its own has closed: the
+/// sentence of `outcome`, but not the answer, which is the owner's.
+pub fn closing(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const u8 {
+    const ans = it.answer orelse return "It is closed.";
+    if (it.status == .answered) return if (ans.via == .fallback) "No one answered: harness did it." else "Answered elsewhere.";
+    const said = try a.dupe(u8, try outcome(a, it, utc_offset));
+    said[0] = std.ascii.toUpper(said[0]);
+    return if (std.mem.endsWith(u8, said, ".")) said else std.fmt.allocPrint(a, "{s}.", .{said});
+}
+
+/// For the desk, the floating window and the bar (never an app): the items
+/// that closed last, at most twenty and none over an hour ago, each its
+/// number, its `created` and `closing`. The inbox's lock is held.
+pub fn renderClosed(out: *std.ArrayList(u8), a: std.mem.Allocator, b: *const Box, now_s: i64, utc_offset: i32) !void {
+    var closed: std.ArrayList(*const Item) = .empty;
+    for (b.items.items) |it| if (it.status != .open and closedAt(it) >= now_s - 3600) try closed.append(a, it);
+    std.mem.sort(*const Item, closed.items, {}, struct {
+        fn lt(_: void, x: *const Item, y: *const Item) bool {
+            if (closedAt(x) != closedAt(y)) return closedAt(x) > closedAt(y);
+            return x.id > y.id;
+        }
+    }.lt);
+    try out.append(a, '[');
+    for (closed.items[0..@min(closed.items.len, 20)], 0..) |it, i| {
+        var tb: [20]u8 = undefined;
+        if (i > 0) try out.append(a, ',');
+        try out.print(a, "{{\"id\":{d},\"created\":\"{s}\",\"said\":", .{ it.id, util.isoTime(&tb, it.created) });
+        try util.jsonString(out, a, try closing(a, it, utc_offset));
+        try out.append(a, '}');
+    }
+    try out.append(a, ']');
+}
+
 /// "[41] approval, research, 12 min: shell: git push origin main".
 pub fn listLine(a: std.mem.Allocator, it: *const Item, now_s: i64) ![]const u8 {
     const age = @max(0, now_s - it.created);
@@ -1333,4 +1366,60 @@ test "says_done_takes_the_plain_words_only" {
         std.debug.print("taken as done: {s}\n", .{w});
         return error.TestUnexpectedResult;
     };
+}
+
+test "closed_lately_says_how_each_closed_and_nothing_of_the_owner" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    // (one that harness waits on keeps no texts once closed, when private)
+    const q: New = .{ .kind = "question", .title = "Which account?", .body = "Which account?", .text = .answer, .waiter = "harness" };
+    const Case = struct { status: Status, by: New = q, ans: Answer, said: []const u8 };
+    var private = q;
+    private.private = true;
+    for ([_]Case{
+        .{ .status = .answered, .ans = .{ .key = "text", .text = "the old one", .at = test_now, .via = .telegram }, .said = "Answered elsewhere." },
+        .{ .status = .answered, .ans = .{ .key = "text", .text = "the old one", .at = test_now, .via = .fallback }, .said = "No one answered: harness did it." },
+        .{ .status = .expired, .ans = .{ .at = test_now, .via = .harness }, .said = "No answer in time." },
+        .{ .status = .expired, .by = approval("shell: ls"), .ans = .{ .at = test_now, .via = .harness }, .said = "No answer in time; not allowed." },
+        .{ .status = .withdrawn, .ans = .{ .text = "its run stopped", .at = test_now, .via = .harness }, .said = "Withdrawn: its run stopped." },
+        .{ .status = .withdrawn, .by = private, .ans = .{ .text = "a newer line came", .at = test_now, .via = .harness }, .said = "Withdrawn." },
+        .{ .status = .void, .ans = .{ .text = "harness restarted", .at = test_now, .via = .harness }, .said = "Void: harness restarted." },
+        .{ .status = .done, .ans = .{ .at = test_now, .via = .harness }, .said = "Delivered, 14:03." },
+    }) |x| {
+        const it = try b.add(x.by, test_now, test_token);
+        b.close(it, x.status, x.ans);
+        try t.expectEqualStrings(x.said, try closing(a, it, 0));
+        // the item's number and its time, that sentence, and nothing else
+        var out: std.ArrayList(u8) = .empty;
+        try renderClosed(&out, a, &b, test_now, 0);
+        var tb: [20]u8 = undefined;
+        const first = try std.fmt.allocPrint(a, "[{{\"id\":{d},\"created\":\"{s}\",\"said\":\"{s}\"}}", .{ it.id, util.isoTime(&tb, test_now), x.said });
+        try t.expect(std.mem.startsWith(u8, out.items, first));
+        for ([_][]const u8{ "the old one", "Which account", "shell: ls", &test_token }) |no| try t.expect(std.mem.indexOf(u8, out.items, no) == null);
+    }
+    // the last twenty by when they closed, none that closed over an hour ago, no open one
+    _ = try b.add(q, test_now, test_token);
+    var ids: [25]u64 = undefined;
+    for (&ids, 0..) |*id, i| {
+        const it = try b.add(q, test_now - 5000, test_token);
+        id.* = it.id;
+        b.close(it, .expired, .{ .at = test_now + 60 * @as(i64, @intCast(25 - i)), .via = .harness });
+    }
+    var out: std.ArrayList(u8) = .empty;
+    try renderClosed(&out, a, &b, test_now + 25 * 60, 0);
+    const Row = struct { id: u64, created: []const u8, said: []const u8 };
+    const rows = try std.json.parseFromSliceLeaky([]const Row, a, out.items, .{});
+    try t.expectEqual(20, rows.len);
+    for (rows, ids[0..20]) |row, id| try t.expectEqual(id, row.id);
+    out.clearRetainingCapacity();
+    try renderClosed(&out, a, &b, test_now + 22 * 60 + 3600, 0);
+    try t.expectEqual(4, (try std.json.parseFromSliceLeaky([]const Row, a, out.items, .{})).len);
+    out.clearRetainingCapacity();
+    try renderClosed(&out, a, &b, test_now + 86400, 0);
+    try t.expectEqualStrings("[]", out.items);
 }

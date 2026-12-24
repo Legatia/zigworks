@@ -1918,8 +1918,12 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "return \"i\" + it.id + (it.created ? \" \" + it.created : \"\");");
     // the fade adds nothing to the height "more below" is measured by: 10 px of gap and its own 40 taken back, no more
     try expectHas(shell_css, "position: sticky; bottom: -12px; height: 40px; margin: -50px -12px 0;");
-    // it says why; after an answer without a reply only that it is closed
-    try expectHas(shell_js, "b.unsure ? \"It is closed.\" : Date.now() >= b.expires ? \"Expired.\" : b.sent ? \"Answered.\" : \"Answered elsewhere.\"");
+    // it says how it closed as harness recorded it, for that very item, and
+    // else only that it is closed; so also when an answer from here that had
+    // no reply may have been the one
+    try expectHas(shell_js, "return x.id === b.id && x.created === b.created;");
+    try expectHas(shell_js, "if (!c) return \"It is closed.\";");
+    try expectHas(shell_js, "c.said !== \"Answered elsewhere.\" ? c.said : b.unsure ? \"It is closed.\" : b.sent ? \"Answered.\" : c.said");
     // (an answer that was on its way as the page was left: kept with its words, never sent again)
     try expectHas(shell_js, "said: \"\", sent: b.busy || b.sent });");
     try expectHas(shell_js, "if (w.sent) b.sent = true;");
@@ -3188,9 +3192,11 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");
     try expectHas(float, "if (hold && hold.over && asked > hold.at) {");
-    // an item that goes under the hand (answered elsewhere, expired) keeps
-    // its box without its answers, until the pointer has left it or
-    // "Dismiss"; what is drawn after it is new, whatever its number
+    // an item that closes under the hand keeps its box without its answers,
+    // and says how it closed as harness recorded it, until the pointer has
+    // left it or "Dismiss"; what is drawn after it is new, whatever its number
+    try expectHas(float, "const c = S.closed.find((x) => sameItem(x, shownItem));");
+    try expectHas(float, "const text = !c || (c.said === \"Answered elsewhere.\" && sameItem(unsure, shownItem)) ? \"It is closed.\" : c.said;");
     try expectHas(float, "if ((o && o.gone) || (!focus && !handOn())) return;");
     try expectHas(float, "if (o && o.hover && !focusIn() && !under($(\"need\"))) putAway(shownId);");
     try expectHas(float, "const same = it && shownId === it.id && sameWords(it, shownItem) && (!!closed || kept.get(it.id) === read);");
@@ -3447,8 +3453,15 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (key && hasWords(box)) return say(box, WORDED);");
     // (the words are the item's: its other drawing says the same)
     try expectHas(js, "const hasWords = (box) => [box, ...twins(box).filter((x) => sameItem(x.it, box.it))].some(typed);");
-    // closed elsewhere while it was in use here: the box and its words stay
-    try expectHas(js, "\"Expired.\" : \"Answered elsewhere.\"");
+    // closed elsewhere while it was in use here: the box and its words stay,
+    // and it says how as harness recorded it, for that very item
+    try expectHas(js, "const c = S.closed.find((x) => x.id === it.id && x.created === it.created);");
+    try expectHas(js, "return !c ? \"It is closed.\" : (c.said === \"Answered elsewhere.\" && own) || c.said;");
+    // (the chat hears it from its message first, and takes the words when they
+    // come; a second row of them moves nothing)
+    try expectHas(js, "if (p && p.firstChild.data === \"It is closed.\") p.firstChild.data = closedSaid(box.it, box.unsure ? \"It is closed.\" : \"\");");
+    try expectHas(@embedFile("desk/desk.css"), ".item.gone > .said:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0;");
+    try expectHas(@embedFile("apps/common/shell.css"), "#bar .item.gone > .note:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0;");
     // the pointer on its answers is the hand too, a mouse's or a pen's: the
     // box stays under it and goes once it has left, and what comes after it
     // is held as every new row is (renderNeeds draws through settled)
@@ -3463,7 +3476,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "document.addEventListener(\"focusout\", () => setTimeout(pointerLeft));");
     try expectHas(js, "pointerTo(e.pointerType === \"touch\" ? null : [e.clientX, e.clientY]);");
     // an answer from here that got no reply may have been the one that closed it
-    try expectHas(js, "closeBox(box, box.unsure ? \"It is closed.\" : \"\");");
+    try expectHas(js, "closeBox(box, closedSaid(box.it, box.unsure ? \"It is closed.\" : \"\"));");
     // a press harness refused as the session had ended says so: it did get there
     try expectHas(js, "if (e instanceof SignedOut) why = refusal(e, \"Not answered. \");");
     try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof NoAnswer ? UNPRESSED");

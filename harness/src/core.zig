@@ -21867,12 +21867,18 @@ pub const Core = struct {
         }
     }
 
-    /// The open items and alerts, the owner's theme (a page that is open
+    /// The open items and alerts, how the last ones closed, the owner's theme (a page that is open
     /// follows it), and the live session as the desk's strip has it.
     fn barJson(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const items = try c.inboxJson(a, false);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, items[0 .. items.len - 1]);
+        try out.appendSlice(a, ",\"closed\":");
+        {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            try inbox_mod.renderClosed(&out, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
+        }
         try out.print(a, ",\"theme\":\"{s}\",\"live\":", .{@tagName(c.deskTheme())});
         try c.liveJson(a, &out);
         try out.append(a, '}');
@@ -21880,7 +21886,7 @@ pub const Core = struct {
     }
 
     /// The bar's calls (`/s/SHELL/api/...`): `GET inbox`, every open item
-    /// oldest first, with `alerts`, the urgent alerts nobody is on, `theme`,
+    /// oldest first, with `closed`, how those closed last did, `alerts`, the urgent alerts nobody is on, `theme`,
     /// the owner's, and `live`, the desk's own word on a live session (an
     /// app never gets it: it asks with its own token); `POST answer {"id","key","text"}`, through the one
     /// way an item is answered, via `bar`.
@@ -22830,6 +22836,7 @@ pub const Core = struct {
         var urgent_n: usize = 0;
         var open_n: usize = 0;
         var items: std.ArrayList(u8) = .empty;
+        var closed: std.ArrayList(u8) = .empty;
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -22848,10 +22855,12 @@ pub const Core = struct {
                 if (it.urgent) urgent_n += 1;
             }
             open_n = open_items.items.len;
+            try inbox_mod.renderClosed(&closed, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
         }
         try out.appendSlice(a, ",\"items\":[");
         try out.appendSlice(a, c.masks.scrubAlloc(a, items.items) catch items.items);
-        try out.append(a, ']');
+        try out.appendSlice(a, "],\"closed\":");
+        try out.appendSlice(a, c.masks.scrubAlloc(a, closed.items) catch closed.items);
         const alerts_n = c.alerts.openCount();
         try out.print(a, ",\"alerts\":{d},\"runs\":", .{alerts_n});
         const runs_n = try c.deskRunsJson(a, &out);
@@ -39250,6 +39259,34 @@ test "a_press_on_a_closed_item_is_told_how_it_closed" {
         f.core.inbox.find(id).?.settling = true;
     }
     try t.expectEqualStrings("{\"took\":\"closed\",\"said\":\"It is being answered already.\"}", barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{id})).body);
+}
+
+test "the_desk_and_the_bar_are_told_how_an_item_closed_and_an_app_is_not" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var ids: [3]u64 = undefined;
+    for (&ids) |*id| id.* = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "main", .waiter = "harness", .title = "Which one?", .body = "Which one?", .text = .answer });
+    try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"closed\":[]");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, ",\"closed\":[]");
+    const made = jv.str(jv.get(jv.arr(jv.get(jv.parse(a, barCall(&f, .GET, "inbox", "").body), "items")).?[0], "created")).?;
+    try t.expect(f.core.settle(ids[0], .withdrawn, .{ .text = "its run stopped", .at = f.core.now(), .via = .harness }));
+    try t.expectEqual(.taken, f.core.answerItem(ids[1], "", "the blue one", .telegram));
+    const want = try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":\"{s}\",\"said\":\"Withdrawn: its run stopped.\"}}", .{ ids[0], made });
+    // the bar's own call, and the desk's, which the floating window reads too
+    for ([_][]const u8{ barCall(&f, .GET, "inbox", "").body, deskCall(&f, .GET, "state", "", "").body }) |body| {
+        try expectHas(body, want);
+        try t.expectEqual(1, jv.arr(jv.get(jv.parse(a, body), "items")).?.len);
+        const closed = jv.arr(jv.get(jv.parse(a, body), "closed")).?;
+        try t.expectEqual(2, closed.len);
+        for (closed) |x| if (jv.int(jv.get(x, "id")).? == ids[1]) try t.expectEqualStrings("Answered elsewhere.", jv.str(jv.get(x, "said")).?);
+        try t.expect(std.mem.indexOf(u8, body, "the blue one") == null);
+        try t.expect(std.mem.indexOf(u8, body, "\"token\"") == null);
+    }
+    // an app's own read of the inbox has its items and no such list
+    try installApp(&f, "notes", "[app]\nname = notes\nreads = inbox\n", &.{.{ "index.html", "x" }});
+    for ([_][]const u8{ "state=open", "state=all" }) |query| try t.expect(std.mem.indexOf(u8, appCall(&f, "notes", .GET, "inbox", query, "").body, "\"closed\"") == null);
 }
 
 test "app_save_asks_every_time_and_installs_what_was_shown" {

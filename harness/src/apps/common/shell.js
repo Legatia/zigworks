@@ -900,6 +900,18 @@
     tally();
   }
 
+  // How the item of `b` closed, as harness says it in `list`; of one it
+  // doesn't name, only that it is closed. An answer from here that had no
+  // reply may be the one that closed it, one on its way as the page was left
+  // is the owner's own.
+  function closedSaid(b, list) {
+    var c = list.filter(function (x) {
+      return x.id === b.id && x.created === b.created;
+    })[0];
+    if (!c) return "It is closed.";
+    return c.said !== "Answered elsewhere." ? c.said : b.unsure ? "It is closed." : b.sent ? "Answered." : c.said;
+  }
+
   // The item is closed while its box holds typed text or the focus: the box
   // does not go by itself. It stays as it is, its answers off, the text
   // still there to select; its line says why, with Dismiss.
@@ -1049,7 +1061,7 @@
   }
 
   function make(it) {
-    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -1165,8 +1177,9 @@
   // is gone loses its box (not one that is typed in, or has the focus or
   // the pointer: keep, leave). An item that changed gets a new box in the
   // same place, with what was typed, read and focused in the old one.
-  // `open`: harness's urgent alerts nobody is on. (Run in steady: see load.)
-  function sync(items, open) {
+  // `open`: harness's urgent alerts nobody is on; `closed`: how the items
+  // closed last did, in its words. (Run in steady: see load.)
+  function sync(items, open, closed) {
     var seen = {};
     var made = false;
     var arrived = open > alerts;
@@ -1225,8 +1238,7 @@
       if (seen[b.key] || b.busy || b.hold || b.gone) return;
       var held = typed(b) || b.kept || b.box.contains(document.activeElement);
       if (!held && b.row.contains(under())) rested = b;
-      // (no reply came to the owner's own answer: it may be the one that closed it)
-      if (held || rested === b) return keep(b, b.unsure ? "It is closed." : Date.now() >= b.expires ? "Expired." : b.sent ? "Answered." : "Answered elsewhere.", false);
+      if (held || rested === b) return keep(b, closedSaid(b, closed), false);
       b.focus = false;
       drop(b);
     });
@@ -1483,7 +1495,7 @@
         session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
         leave();
         settled(function () {
-          sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0);
+          sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
         });
       })
       .catch(function (e) {

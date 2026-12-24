@@ -567,7 +567,10 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .item > .away { align-self: flex-start; margin: -11.5px 0; }
 /* one that was being answered here when it was closed elsewhere: the words typed can be read and selected, and the way to put it away is in its line, which is no taller for it */
 .item.gone > .said { display: flex; flex-wrap: wrap; gap: 0 12px; }
-.item > .said .away { margin: -11.5px 0; }
+.item > .said .away { flex: none; margin: -11.5px 0; }
+/* (how it closed, said by itself while someone is on it, must move nothing: a
+   second row of it takes the gap above and the room below the line) */
+.item.gone > .said:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0; line-height: 17px; }
 .item.gone .answer input { opacity: 1; pointer-events: auto; }
 .msg .item.gone .to-needs { display: none; }
 /* the chat's copy of an item, where Needs you is in the same column: its answers are there */

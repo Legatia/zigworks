@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const API = "/desk/api/";
 // out: the session is gone (401); lost: harness doesn't answer, or answers
 // with an error (the sentence that says which); loaded: its state was read
-const S = { seq: 0, items: [], runs: [], live: null, offset: 0, alerts: 0, quiet: { now: false }, convs: [], name: "", avatar: null, saidTimer: 0, lastHeight: 0, out: false, lost: "", loaded: false };
+const S = { seq: 0, items: [], closed: [], runs: [], live: null, offset: 0, alerts: 0, quiet: { now: false }, convs: [], name: "", avatar: null, saidTimer: 0, lastHeight: 0, out: false, lost: "", loaded: false };
 
 function bridge(msg) {
   try {
@@ -555,8 +555,7 @@ function rowRoom(box) {
 }
 
 /**
- * The item in the box is no longer in harness's list (answered elsewhere, or
- * expired) and the hand is on it, the focus in its box or the pointer on its
+ * The item in the box is no longer in harness's list and the hand is on it, the focus in its box or the pointer on its
  * answers: the box stays without them, and says why. Else another item's
  * answers would come under the hand without a word.
  */
@@ -565,7 +564,9 @@ function keepBox() {
   const o = outcomeOf(shownItem);
   const focus = focusIn();
   if ((o && o.gone) || (!focus && !handOn())) return;
-  const text = sameItem(unsure, shownItem) ? "It is closed." : Date.now() >= Date.parse(shownItem.expires) ? "Expired." : "Answered elsewhere.";
+  // how it closed, as harness says it; an answer from here without a reply may have been the one
+  const c = S.closed.find((x) => sameItem(x, shownItem));
+  const text = !c || (c.said === "Answered elsewhere." && sameItem(unsure, shownItem)) ? "It is closed." : c.said;
   outcomes.set(shownId, { text, bad: false, gone: true, hover: !focus, item: shownItem, rowH: rowRoom($("need")) });
 }
 
@@ -953,6 +954,7 @@ function fitHeight() {
 
 function take(d, asked) {
   S.items = d.items || [];
+  S.closed = d.closed || [];
   S.runs = d.runs || [];
   S.live = d.live || null;
   S.offset = d.utc_offset || 0;
