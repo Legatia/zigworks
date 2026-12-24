@@ -235,10 +235,11 @@ pub fn decide(list: []const *const Row, shares: []f64, text: []const u8, share: 
             s.* = 0;
         };
     };
-    // with a file's name in it, that is meant, not the shopping list
+    // with a file's name in it, that is meant: not the shopping list, nor
+    // what else keeps something ("Zosia can't have nuts. Save that to zosia.md")
     var dropped: f64 = 0;
     var likely: struct { f64, usize } = .{ 0, 0 };
-    if (!address and namesFile(text)) for (list, shares, 0..) |x, *s, i| if (std.mem.startsWith(u8, x.id, "list_")) {
+    if (!address and namesFile(text)) for (list, shares, 0..) |x, *s, i| if (keeps(x)) {
         dropped += s.*;
         if (s.* > likely[0]) likely = .{ s.*, i };
         s.* = 0;
@@ -262,7 +263,7 @@ pub fn decide(list: []const *const Row, shares: []f64, text: []const u8, share: 
         const all = sum + dropped;
         if (sum < 0.1 * all or (!isFile(one) and shares[best] < sure * all)) {
             if (likely[0] <= shares[best]) return .other;
-            // the list was the likeliest: with every tool a small model
+            // one of those was the likeliest: with every tool a small model
             // only says that it is done, so the owner is asked
             share.* = likely[0] / all;
             var file: ?usize = null;
@@ -286,8 +287,16 @@ fn isFile(row: *const Row) bool {
     return std.mem.eql(u8, row.id, "write_file") or std.mem.eql(u8, row.id, "read_file");
 }
 
+/// Whether `row` keeps something elsewhere than in a file.
+fn keeps(row: *const Row) bool {
+    if (std.mem.startsWith(u8, row.id, "list_")) return true;
+    return for ([_][]const u8{ "remember", "people_note", "meds_add", "upkeep_add" }) |id| {
+        if (std.mem.eql(u8, row.id, id)) break true;
+    } else false;
+}
+
 /// Whether a word of `text` is a text file's name ("todo.md").
-fn namesFile(text: []const u8) bool {
+pub fn namesFile(text: []const u8) bool {
     for ([_][]const u8{ ".md", ".txt", ".csv", ".json", ".html" }) |ext| {
         var i: usize = 1;
         while (std.ascii.findIgnoreCasePos(text, i, ext)) |x| : (i = x + 1) {
@@ -423,6 +432,10 @@ pub fn plain(a: Allocator, row: *const Row, outcome: []const u8, failed: bool, l
 }
 
 pub const nothing_done = "Nothing was done.";
+
+/// `askFor`'s `what` when the list had no action for a message that names
+/// a file, and with every tool none was called.
+pub const too_much = "several steps at once are too much for me. Say so and ask: what should I do first?";
 
 /// What a done call gave, where the tool's own words won't do.
 fn inWords(a: Allocator, row: *const Row, outcome: []const u8, local: i64) !?[]const u8 {
@@ -794,23 +807,40 @@ pub fn textMessage(a: Allocator, said: []const u8, text: []const u8, turned: boo
 /// What came of a file's call, `outcome`, with its text before it when
 /// that is the owner's own words: they see which it was. A long one is cut.
 pub fn quoteOwn(a: Allocator, row: *const Row, said: []const u8, blocks: []const model.Block, outcome: []const u8) ![]const u8 {
-    const text = (try ownText(a, row, said, blocks)) orelse return outcome;
-    return std.fmt.allocPrint(a, "\"{s}{s}\" was written: {s}", .{ util.cut(text, max_own), if (text.len > max_own) " (...)" else "", outcome });
+    const own = (try ownText(a, row, said, blocks)) orelse return outcome;
+    return std.fmt.allocPrint(a, "{s} was written: {s}", .{ try own.quote(a), outcome });
 }
 
-/// The text a file's call in `blocks` writes, when it is the owner's own
+/// The owner's own words in a file.
+pub const Own = struct {
+    path: []const u8,
+    text: []const u8,
+
+    fn quote(own: Own, a: Allocator) ![]const u8 {
+        return std.fmt.allocPrint(a, "\"{s}{s}\"", .{ util.cut(own.text, max_own), if (own.text.len > max_own) " (...)" else "" });
+    }
+
+    /// What is added to an answer that doesn't say them: no words but
+    /// theirs, for the answer is in their language.
+    pub fn line(own: Own, a: Allocator) ![]const u8 {
+        return std.fmt.allocPrint(a, "{s}: {s}", .{ own.path, try own.quote(a) });
+    }
+};
+
+/// What a file's call in `blocks` writes, when it is the owner's own
 /// words. Null: it isn't, or `row` writes no file.
-pub fn ownText(a: Allocator, row: *const Row, said: []const u8, blocks: []const model.Block) !?[]const u8 {
+pub fn ownText(a: Allocator, row: *const Row, said: []const u8, blocks: []const model.Block) !?Own {
     if (!std.mem.eql(u8, row.id, "write_file")) return null;
     const call = for (blocks) |b| {
         if (b == .tool_use) break b.tool_use;
     } else return null;
-    const text = word(jv.parse(a, call.input_json) orelse return null, "content");
-    return if (try hasWords(a, said, text)) text else null;
+    const v = jv.parse(a, call.input_json) orelse return null;
+    const text = word(v, "content");
+    return if (try hasWords(a, said, text)) .{ .path = word(v, "path"), .text = text } else null;
 }
 
-/// Whether an answer says which of the owner's words a file has now: as
-/// many of them as harness quotes.
+/// Whether an answer says which of the owner's words a file has now, `own`:
+/// as many of them as harness quotes.
 pub fn saysOwn(a: Allocator, answer: []const u8, own: []const u8) !bool {
     var part = util.cut(own, max_own);
     // not half a word, which an answer with all of it hasn't either
@@ -1240,18 +1270,24 @@ test "an_action_is_sure_when_both_orders_of_the_list_say_so" {
     }
     // what the file's name leaves of an answer: no trace of another action
     // becomes sure by it, and half of one does no more than ask
-    const more = try testList(a, &.{ "household", "remember", "read_file", "write_file" });
+    const more = try testList(a, &.{ "household", "people", "remember", "reminder", "read_file", "write_file" });
     for ([_]struct { []const u8, f64, []const u8, f64, std.meta.Tag(Picked) }{
         .{ "list_remove", 0.98, "away_off", 0.015, .unsure },
         .{ "list_add", 0.98, "remember", 0.015, .unsure },
         .{ "list_add", 0.98, "read_file", 0.015, .unsure },
         .{ "list_add", 0.98, "write_file", 0.015, .unsure },
         .{ "list_add", 0.7, "remember", 0.3, .unsure },
-        .{ "list_add", 0.48, "remember", 0.52, .other },
+        .{ "list_add", 0.48, "remind", 0.52, .other },
         .{ "list_add", 0.7, "write_file", 0.3, .call },
         .{ "list_show", 0.7, "read_file", 0.3, .call },
-        .{ "list_add", 0.3, "remember", 0.7, .call },
+        .{ "list_add", 0.3, "remind", 0.7, .call },
         .{ "list_add", 0.3, chat, 0.7, .say },
+        // nor what keeps it in memory, with a person or with the medicines
+        .{ "remember", 0.98, "write_file", 0.015, .unsure },
+        .{ "remember", 0.7, "write_file", 0.3, .call },
+        .{ "people_note", 0.6, "write_file", 0.4, .call },
+        .{ "meds_add", 0.6, "read_file", 0.4, .call },
+        .{ "upkeep_add", 0.6, "list_add", 0.4, .unsure },
     }) |c| {
         const x: [2]model.Likely = .{ add(more, c[0], false, c[1]), add(more, c[2], false, c[3]) };
         const y: [2]model.Likely = .{ add(more, c[0], true, c[1]), add(more, c[2], true, c[3]) };
@@ -1368,6 +1404,8 @@ test "an_answer_is_written_from_what_came_of_the_call" {
     try t.expectEqualStrings("Kept.", try quoteOwn(a, rowOf("remember"), "Write a poem.", &wrote, "Kept."));
     const much = try std.fmt.allocPrint(a, "{s} b", .{@as([200]u8, @splat('a'))});
     try t.expectEqualStrings("\"" ++ @as([200]u8, @splat('a')) ++ " (...)\" was written: Done.", try quoteOwn(a, note, much, &.{.{ .tool_use = .{ .id = "c", .name = "write_file", .input_json = try std.fmt.allocPrint(a, "{{\"path\":\"a.md\",\"content\":\"{s}\"}}", .{much}) } }}, "Done."));
+    try t.expectEqualStrings("rain.md: \"Write a poem.\"", try (try ownText(a, note, "Write a poem. Put it in rain.md", &wrote)).?.line(a));
+    try t.expectEqualStrings("a.md: \"" ++ @as([200]u8, @splat('a')) ++ " (...)\"", try (Own{ .path = "a.md", .text = much }).line(a));
     // whether the owner has read them in the answer
     try t.expect(try saysOwn(a, "Done.", ""));
     try t.expect(try saysOwn(a, "In bins.md: bins go out on Monday", "Bins go out on Monday."));

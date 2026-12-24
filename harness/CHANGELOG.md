@@ -15,7 +15,10 @@ under `harness-vVERSION`.
   by default (docs/models.md). It starts from what a person types or says,
   never from a forwarded message, mail, an app or a schedule. An action
   picked from the list never writes over a file, and when it puts your own
-  words into a new one, the answer says which.
+  words into a new one, the answer says which. "Zosia can't have nuts. Save
+  that to zosia.md" goes into that file. When you ask for several steps with
+  files and the model opens none, it asks what to do first and doesn't make
+  up a result.
 
 ### Clearer words
 

@@ -134,9 +134,13 @@ more. Then:
 - **Not clear:** it asks you which you mean, and nothing is done. So it
   does when a reminder lacks its time or its day, or that time has gone by,
   and when your message names a file ("list.txt") and still looks like one
-  for the shopping list.
+  for the shopping list, the memory, a person or the medicines. "Zosia
+  can't have nuts. Save that to zosia.md" goes into the file.
 - **Not in the list** (several steps, a comparison, a tool the list
   doesn't have): the turn goes on with every tool, as without the setting.
+  If your message names a file and the model then calls no tool at all,
+  harness doesn't pass on what it says of the file: it asks what it should
+  do first.
 - **Only an answer:** it is told that it has no tool and may not say it
   did something.
 
@@ -170,7 +174,8 @@ words of yours are the text ("The bins go out on Monday. Save that to
 bins.md") or a request for one ("Write a poem about rain. Put it in
 rain.md") the model is asked in two short questions of their own. It is
 right most of the time. A file with your own words in it is always told with
-them, a long text with its first 200 bytes.
+them, a long text with its first 200 bytes: when the answer leaves them
+out, harness adds them after it (`plumber.md: "He comes on Friday."`).
 When harness can't tell whether something is missing, the turn goes on
 with every tool. A file that is there already isn't written over: the text
 goes into a new one beside it, such as `soup-2.md`, and you are told so.
