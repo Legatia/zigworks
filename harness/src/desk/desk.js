@@ -514,9 +514,11 @@ const shifted = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 
 // Where the page last found each row of answers: on screen (`seen`), in the
 // window (`top`), and in what it is scrolled in (`at`: a scroll of the
 // owner's leaves that as it is, and a pan leaves both). `foundIn`: the sizes
-// it was found in.
+// it was found in; `windowIs`: the window's own among them, which no pinch
+// changes.
 let stood = new Map();
 let foundIn = "";
+let windowIs = "";
 function found() {
   const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
   stood = new Map([...rows()].map((r) => {
@@ -524,21 +526,25 @@ function found() {
     return [r, { seen: seenAt(r), top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
   }));
   foundIn = [innerWidth, innerHeight, page.scrollHeight, ...[log, side].flatMap((e) => [e.clientHeight, e.scrollHeight])].join();
+  windowIs = [page.clientWidth, page.clientHeight].join();
 }
 /**
  * Whatever else moves a row of answers (the window made smaller, a field that
  * grows, a line in the top bar) holds it as well: it is at another place than
  * the page last found it, and no scroll of the owner's has brought it there.
- * (Where a size has changed, what scrolls may have been moved for it.)
+ * (Where a size has changed, what scrolls may have been moved for it. The
+ * window's moves it sideways too, and the part that is seen of a page that is
+ * zoomed into: there its place on screen counts as well.)
  */
 function moved() {
-  const [was, sizes] = [stood, foundIn];
+  const [was, sizes, size] = [stood, foundIn, windowIs];
   found();
   const by = sizes === foundIn ? "at" : "top";
   for (const [r, now] of stood) {
     if (!was.has(r)) continue;
-    if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);
-    else if (showing && shifted(was.get(r).seen, now.seen)) {
+    const gone = shifted(was.get(r).seen, now.seen);
+    if (Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs)) holdMoved(r, S.drawn);
+    else if (showing && gone) {
       r.rolledAt = Date.now();
       rolledTo = document.activeElement;
       if (S.drawn) dim(r);

@@ -253,6 +253,12 @@ function rolled() {
 function ownRoll() {
   if (!showing) stoodAt = seenAt();
 }
+/** The window's size changed: zoomed into, another part of it may be seen now, and the answers stand elsewhere on the screen. (Told before the part that is seen tells its own; what moves them against the window's foot is fitHeight's.) */
+function sized() {
+  if (zoomedTo().by === 1 || !shifted(stoodAt.slice(1), seenAt().slice(1))) return;
+  settle();
+  movedAt = drawnAt;
+}
 function eachFrame() {
   rolled();
   showing -= 1;
@@ -534,11 +540,19 @@ function focusOn(e) {
   if (at() !== was) settle();
 }
 
-// Where the pointer is: from the window's left and from its foot, the edge
-// the app holds still on the screen while the window grows.
+// Zoomed into with two fingers, only a part of the window is seen: where in
+// the page its left and its foot are, and how large it is drawn.
+function zoomedTo() {
+  const v = window.visualViewport;
+  return v && v.scale > 1 ? { left: v.offsetLeft, foot: v.offsetTop + v.height, by: v.scale } : { left: 0, foot: innerHeight, by: 1 };
+}
+// Where the pointer is on the screen: from the window's left and from its
+// foot, the edge the app holds still there while the window grows. (A pan or
+// a pinch puts something else under it, and tells no move of the pointer.)
 let point = null;
 const under = (box) => {
-  const at = point && document.elementFromPoint(point.x, innerHeight - point.up);
+  const z = zoomedTo();
+  const at = point && document.elementFromPoint(z.left + point.x / z.by, z.foot - point.up / z.by);
   return !!at && !!box && box.contains(at);
 };
 /** The pointer or the keyboard's focus is on one of the item's answers. */
@@ -1106,6 +1120,7 @@ window.addEventListener("resize", () => {
   name.title = name.scrollWidth > name.clientWidth ? name.textContent : "";
   line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? line.textContent : "";
   fitHeight();
+  sized();
 });
 
 // (the box itself scrolls where its answers alone are taller than the window)
@@ -1132,7 +1147,8 @@ for (const on of ["pointermove", "pointerdown"]) window.addEventListener(on, (e)
   // Over the drag area it is nowhere: Windows doesn't tell the page when the
   // pointer leaves the window from there, and no answer ever lies under it.
   const drag = e.target.closest?.(".head") && !e.target.closest("button");
-  point = drag ? null : { x: e.clientX, up: innerHeight - e.clientY };
+  const z = zoomedTo();
+  point = drag ? null : { x: (e.clientX - z.left) * z.by, up: (z.foot - e.clientY) * z.by };
   left();
 });
 const away = () => { point = null; left(); };

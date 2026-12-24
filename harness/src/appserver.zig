@@ -2097,6 +2097,8 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "return list.contains(x[0]) && shifted(seenAt(x[0]), x[1]);");
     try expectHas(shell_js, "document.addEventListener(\"focusin\", function () {\n    if (!bar.hidden && (!pressing.pointer || pressing.pointer.over)) twoFrames();\n  }, true);");
     try expectHas(shell_js, "if (!frames || !stood || !went(stood)) return;");
+    // (what a new size of the window moved is held as well)
+    try expectHas(shell_js, "if (stood && went(stood)) settle();\n      look();");
     try expectHas(shell_js, "if (!frames) stood = bar.hidden ? null : places();");
     try expectHas(shell_js, "function look() {\n    stands();");
     try expectHas(shell_js, "bar.addEventListener(\"animationend\", look);");
@@ -3357,7 +3359,10 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // the field's own Enter isn't
     try expectHas(js, "const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);");
     try expectHas(js, "const own = byKey && document.activeElement === rolledTo && b.closest(\".answer\")?.querySelector(\"input\") === rolledTo;");
-    try expectHas(js, "if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);\n    else if (showing && shifted(was.get(r).seen, now.seen)) {\n      r.rolledAt = Date.now();");
+    try expectHas(js, "else if (showing && gone) {\n      r.rolledAt = Date.now();");
+    // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
+    try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
+    try expectHas(js, "if (Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs)) holdMoved(r, S.drawn);");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
     try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");
@@ -3400,6 +3405,9 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(float, "function ownRoll() {\n  if (!showing) stoodAt = seenAt();\n}");
     try expectHas(float, "if (showing) rolled();\n  const b = e.target.closest?.(\".choices button\");\n  begun.set(k, ");
     try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
+    // (and those a new size of the window put elsewhere on the screen, zoomed into; not the reader's pinch)
+    try expectHas(float, "if (zoomedTo().by === 1 || !shifted(stoodAt.slice(1), seenAt().slice(1))) return;\n  settle();\n  movedAt = drawnAt;");
+    try expectHas(float, "  fitHeight();\n  sized();");
     // (and where the app puts the window lower, or higher again)
     try expectHas(float, "window.footMoved = (px) => {\n  if (point) point.up += px;\n  settle();\n  movedAt = drawnAt;\n  left();\n};");
     try expectHas(float, "if (offBefore && !off) settle();");
@@ -3417,7 +3425,9 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(float, "post(\"answer\", { id: it.id, created: it.created, key: c.key, text: null })");
     try expectHas(float, "if (e.pointerType === \"touch\") setTimeout(away, 0);");
     // the drag area is no place: Windows doesn't say when the pointer leaves from there
-    try expectHas(float, "point = drag ? null : { x: e.clientX, up: innerHeight - e.clientY };");
+    // (kept as a place on the screen: a pan or a pinch puts something else under it)
+    try expectHas(float, "point = drag ? null : { x: (e.clientX - z.left) * z.by, up: (z.foot - e.clientY) * z.by };");
+    try expectHas(float, "document.elementFromPoint(z.left + point.x / z.by, z.foot - point.up / z.by);");
     // a reply stands over the item, and the page on the window's lower edge,
     // the one the app holds still: its coming and going moves no answer
     const small = deskFile("float.html").?;

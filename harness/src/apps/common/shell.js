@@ -1838,6 +1838,10 @@
       fitLive();
       fitLost();
       fade();
+      // The list stands at the window's right, and zoomed into the part that
+      // is seen may be another: the answers it put elsewhere on screen are
+      // held. (Told before what is seen tells its own: that is a pinch.)
+      if (stood && went(stood)) settle();
       look();
       cover();
     });
