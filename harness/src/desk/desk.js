@@ -60,7 +60,7 @@ try {
 } catch (_) {}
 
 // Whether the last press came from the keyboard: what a key did is drawn at
-// once, with no cross-fade and no gliding scroll.
+// once, with no easing colours and no gliding scroll.
 let keyed = false;
 addEventListener("keydown", () => { keyed = true; }, true);
 addEventListener("pointerdown", () => { keyed = false; }, true);
@@ -4157,9 +4157,7 @@ function rebuilt(box, lists) {
 // data-theme from its first byte (harness writes it there); a change shows
 // at once, is kept by harness ([desk] theme), and the app's window is told.
 const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
-// (a cross-fade puts the choice on the page a frame later: until then it is the one on its way)
-let themeGoing = "";
-const themeChoice = () => { const v = themeGoing || document.documentElement.dataset.theme; return v === "bright" || v === "dark" ? v : "system"; };
+const themeChoice = () => { const v = document.documentElement.dataset.theme; return v === "bright" || v === "dark" ? v : "system"; };
 const themeShown = () => { const c = themeChoice(); return c === "system" ? (lightScheme.matches ? "bright" : "dark") : c; };
 
 function renderTheme() {
@@ -4169,36 +4167,21 @@ function renderTheme() {
   for (const r of document.querySelectorAll('input[name="theme"]')) r.checked = r.value === themeChoice();
 }
 
-// The whole page cross-fades where the web view can; else its colours ease.
-// At once when the change came from the keyboard, or with reduced motion.
+// The page's colours ease, and every press is taken meanwhile (a view
+// transition would lie over the page and take them). At once when the change
+// came from the keyboard, or with reduced motion.
+let easing = 0;
 function showTheme(choice) {
   const root = document.documentElement;
-  if ((themeGoing || root.dataset.theme) === choice) return renderTheme();
+  if (root.dataset.theme === choice) return renderTheme();
   const before = themeShown();
-  const apply = () => {
-    themeGoing = "";
-    root.dataset.theme = choice;
-    renderTheme();
-  };
-  const still = keyed || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const after = choice === "system" ? (lightScheme.matches ? "bright" : "dark") : choice;
-  if (still || before === after) apply();
-  else if (document.startViewTransition) {
-    themeGoing = choice;
-    // (another choice may have come before its frame does)
-    crossFade(() => { if (themeGoing === choice) apply(); });
-  } else {
-    root.classList.add("theme-shift");
-    apply();
-    setTimeout(() => root.classList.remove("theme-shift"), 320);
-  }
+  root.dataset.theme = choice;
+  const eases = !keyed && !window.matchMedia("(prefers-reduced-motion: reduce)").matches && themeShown() !== before;
+  clearTimeout(easing);
+  root.classList.toggle("theme-shift", eases);
+  if (eases) easing = setTimeout(() => root.classList.remove("theme-shift"), 320);
+  renderTheme();
   bridge({ theme: choice });
-}
-
-/** `apply` inside a view transition, the page's cross-fade. One cut short by the next is no error. */
-function crossFade(apply) {
-  const t = document.startViewTransition(apply);
-  if (t && t.ready) t.ready.catch(() => {});
 }
 
 // The look (theme, avatar size) set in this window: how many changes are on
@@ -4229,7 +4212,6 @@ async function setTheme(choice) {
   if (themeHad === null) themeHad = themeChoice();
   themeAsked = choice;
   const last = turnAt("themeOutcome");
-  // sent before the page starts to change: a cross-fade of the whole page must not hold the save back
   const sent = look(() => inTurn("theme", () => post("settings", { theme: choice })));
   showTheme(choice);
   const done = $("settings").open ? slow("themeOutcome", last) : () => {};
@@ -4276,9 +4258,7 @@ bridge({ theme: themeChoice() });
 
 // ---- the avatar's size: large above the chat, or small in the lower
 // right corner with the chat taking the room. Kept by harness like the theme.
-// (as with the theme: while a cross-fade is on its way, the size it goes to)
-let sizeGoing = "";
-const avatarSize = () => ((sizeGoing || document.documentElement.dataset.avatar) === "small" ? "small" : "large");
+const avatarSize = () => (document.documentElement.dataset.avatar === "small" ? "small" : "large");
 
 function renderStageBtn() {
   // the size it changes to, in Settings' words
@@ -4287,26 +4267,17 @@ function renderStageBtn() {
   $("stageBtn").title = to;
 }
 
+// (at once: an effect over the page would take the next press)
 function showAvatarSize(size) {
-  const root = document.documentElement;
   if (avatarSize() === size) return renderStageBtn();
-  const apply = () => {
-    if (sizeGoing === size) sizeGoing = "";
-    // the log stays at its end if it was there; a place being read further up stays
-    const atEnd = logStood();
-    root.dataset.avatar = size;
-    renderStageBtn();
-    // (its line about a live session is another at each size)
-    if (S.data) renderCard();
-    if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
-    fitStage();
-  };
-  // at once when the change came from the keyboard, or with reduced motion
-  if (keyed || window.matchMedia("(prefers-reduced-motion: reduce)").matches || !document.startViewTransition) apply();
-  else {
-    sizeGoing = size;
-    crossFade(apply);
-  }
+  // the log stays at its end if it was there; a place being read further up stays
+  const atEnd = logStood();
+  document.documentElement.dataset.avatar = size;
+  renderStageBtn();
+  // (its line about a live session is another at each size)
+  if (S.data) renderCard();
+  if (atEnd && logFar() > 0) $("log").scrollTop = logPlace();
+  fitStage();
 }
 
 let sizeHad = null;

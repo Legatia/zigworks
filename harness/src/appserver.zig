@@ -3519,7 +3519,7 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     // (the small portrait's card has one line: when it ends, never cut; the
     // name and the state have the bar to themselves where there is no line)
     try expectHas(js, "one = avatarSize() === \"small\" ? \"Until \" + clock(S.live.until) : S.live.app");
-    try expectHas(js, "    if (S.data) renderCard();");
+    try expectHas(js, "  if (S.data) renderCard();");
     try expectHas(css, ":root[data-avatar=\"small\"] .card .state:has(+ .line1[hidden]) { max-width: none; }");
     // nor is it in the top bar, in the narrowest window
     const narrow = std.mem.indexOf(u8, css, "@media (max-width: 360px) {").?;
@@ -3692,7 +3692,11 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
     try expectHas(deskFile("index.html").?, "<button type=\"button\" id=\"themeBtn\" class=\"icon cut-s\"");
     try expectHas(deskFile("desk.js").?, "post(\"settings\", { theme: choice })");
     const red = std.mem.lastIndexOf(u8, deskFile("desk.css").?, "@media (prefers-reduced-motion: reduce)").?;
-    try expectHas(deskFile("desk.css").?[red..], "::view-transition-group(*)");
+    try expectHas(deskFile("desk.css").?[red..], ":root.theme-shift, :root.theme-shift * { transition: none !important; }");
+    // no view transition: it lies over the page and takes the presses made meanwhile
+    try t.expect(std.mem.indexOf(u8, deskFile("desk.js").?, "startViewTransition") == null);
+    try t.expect(std.mem.indexOf(u8, deskFile("desk.css").?, "view-transition") == null);
+    try expectHas(deskFile("desk.js").?, "root.classList.toggle(\"theme-shift\", eases);");
 }
 
 test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_turn_one_on" {

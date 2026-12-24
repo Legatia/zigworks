@@ -74,8 +74,9 @@ and Dark. The choice is kept as `[desk] theme = system | bright | dark` in
 config.ini and applies to the desk, to the pages of apps opened from it
 (an open one follows a change within seconds) and to the window (macOS;
 on Windows and Linux the page changes and the window's own frame stays the
-system's). The stage's frame stays dark in both. The change is a short
-cross-fade; with reduced motion it is instant.
+system's). The stage's frame stays dark in both. The colours ease
+for a quarter of a second; with reduced motion, or from the keyboard, the
+change is instant.
 
 **Avatar size and folding.** The button at the stage's lower right makes
 the avatar small, docked in the window's lower right corner with one line
