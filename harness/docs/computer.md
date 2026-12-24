@@ -37,12 +37,18 @@ What needs attention:
   slowed itself down.
 - **A power supply too weak** (a Raspberry Pi): under-voltage now, or at
   some time since it started.
+- **Disks that could not be read**: said as well, so that a read that
+  fails never passes for "all is well".
+
+A disk is named by its letter on Windows and by where it is mounted
+elsewhere. Such a name can hold your user name (`/media/anna/stick`), and
+it goes where the reading goes: to you, and to the model when it asks.
 
 What is read where:
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
-| Disks | every fixed disk (no stick, network folder or disc) | the disks of `/`, the data folder and the workspace (`df -Pk`) | the same as Linux |
+| Disks | every fixed disk (no stick, network folder or disc) | the disks of `/`, the data folder and the workspace (`/bin/df -Pk`) | the same as Linux; volumes that share one space are told once |
 | Memory, running time | yes | `/proc` | not yet |
 | Wi-Fi signal | the link in use (`wlanapi.dll`, when Windows has it) | `/proc/net/wireless` | not yet |
 | Temperature | no: Windows gives none without administrator rights or the maker's own interface | `/sys/class/thermal/thermal_zone0` | not yet |
@@ -117,6 +123,9 @@ by itself. Off by default: a computer that wakes in the night is not what
 everyone wants.
 
 - Paused triggers are left out; a schedule's `days` and `on` are kept to.
+- The night the clocks change is kept to as well: with `utc_offset = auto`
+  a brief's or a schedule's time is worked out by the zone's offset on its
+  own day.
 - The log has a line each time the wake time changes: `wake timer set`
   with the time (UTC), `wake timer off`, or `wake timer refused` when
   Windows says the computer can't be woken.

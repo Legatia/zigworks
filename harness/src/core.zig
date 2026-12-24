@@ -1442,6 +1442,8 @@ pub const Core = struct {
     /// Tests set this for the computer server: a reading in place of the
     /// computer's own, which differs from one computer to the next.
     computer_fixed: ?computer.Reading = null,
+    /// When `[computer]` was last looked at (`computerDue`), every 30 s.
+    computer_checked_s: i64 = 0,
     /// The research runs going, one a conversation (under runs_mutex).
     research_going: std.ArrayList(*ResearchJob) = .empty,
     /// Tests: research runs may read the stand-in on 127.0.0.1 (honored
@@ -9057,24 +9059,28 @@ pub const Core = struct {
     /// triggers.ini has its set time (`at =`), by the owner's clock; null:
     /// none has one. Paused ones are left out.
     fn nextSetTime(c: *Core, now_s: i64) ?i64 {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
         var best: ?i64 = null;
-        const off = c.cfg.chat.utc_offset;
         for (c.briefs) |b| {
             if (c.isPaused(b.name)) continue;
-            best = soonest(best, nextAt(now_s, b.at_minutes, off));
+            best = soonest(best, c.nextLocal(a, now_s, b.at_minutes));
         }
         for (c.tasks) |tk| {
             const at = tk.at_minutes orelse continue;
             if (c.isPaused(tk.name)) continue;
             if (tk.on_day) |day| {
-                const due = day * 86400 + @as(i64, at) * 60 - @as(i64, off) * 60;
+                // by that day's offset
+                const clock = day * 86400 + @as(i64, at) * 60;
+                const due = clock - @as(i64, c.offsetAt(a, clock - @as(i64, c.cfg.chat.utc_offset) * 60)) * 60;
                 if (due > now_s) best = soonest(best, due);
                 continue;
             }
             // the next of its days
-            var due = nextAt(now_s, at, off);
+            var due = c.nextLocal(a, now_s, at);
             var tries: u8 = 0;
-            while (tries < 7 and tk.days & (@as(u7, 1) << util.weekday(@divFloor(due + @as(i64, off) * 60, 86400))) == 0) : (tries += 1) due += 86400;
+            while (tries < 7 and tk.days & (@as(u7, 1) << util.weekday(@divFloor(due + @as(i64, c.offsetAt(a, due)) * 60, 86400))) == 0) : (tries += 1) due = c.nextLocal(a, due, at);
             if (tries < 7) best = soonest(best, due);
         }
         c.trig_mutex.lockUncancelable(c.io);
@@ -9090,6 +9096,34 @@ pub const Core = struct {
 
     fn soonest(best: ?i64, at: i64) i64 {
         return if (best) |b| @min(b, at) else at;
+    }
+
+    /// The owner's offset from UTC at `at_s`, in minutes east: with
+    /// `utc_offset = auto` the computer's zone at that moment (the clocks
+    /// may change before it), else the fixed one.
+    fn offsetAt(c: *Core, a: std.mem.Allocator, at_s: i64) i32 {
+        if (!c.cfg.utc_auto) return c.cfg.chat.utc_offset;
+        return local_reader(c.io, a, at_s) orelse c.cfg.chat.utc_offset;
+    }
+
+    /// The next time after `now_s` that the owner's clock shows `minutes`
+    /// after midnight, by the offset of that moment and not of today.
+    fn nextLocal(c: *Core, a: std.mem.Allocator, now_s: i64, minutes: u16) i64 {
+        const off = c.cfg.chat.utc_offset;
+        const first = nextAt(now_s, minutes, off);
+        const then = c.offsetAt(a, first);
+        if (then == off) return first;
+        // the clocks change before it: the first moment whose own offset
+        // gives that clock time
+        var best: ?i64 = null;
+        for ([_]i32{ off, then }) |o| {
+            const day = nextAt(now_s, minutes, o);
+            for ([_]i64{ day, day + 86400 }) |at| {
+                if (c.offsetAt(a, at) == o) best = soonest(best, at);
+            }
+        }
+        // a clock time that night leaves out: as today's offset has it
+        return best orelse first;
     }
 
     /// `[computer]`: whether runs keep this computer awake, and with
@@ -10877,8 +10911,6 @@ pub const Core = struct {
             c.last_status_s = util.nowSeconds(c.io);
             c.writeStatus() catch {};
             c.checkSettingsChanged();
-            // [computer]: awake while the agent works, woken for a set time
-            c.computerDue(now_s);
         }
         // hand-over files spendmcp never took, a day old: gone within the
         // hour on a harness that runs for days, not only at its start
@@ -10936,6 +10968,13 @@ pub const Core = struct {
             c.refreshLocalTime(now_s);
             // the desk's clock follows
             if (c.cfg.chat.utc_offset != was) c.desk_feed.push("facts", "");
+        }
+        // [computer]: awake while the agent works, woken for a set time.
+        // Under the lock: it walks the briefs and schedules, which a
+        // reload on another thread frees and swaps under it.
+        if (now_s - c.computer_checked_s >= 30 or now_s < c.computer_checked_s) {
+            c.computer_checked_s = now_s;
+            c.computerDue(now_s);
         }
         c.noteUrgent();
         // posts that did not get through go again when their wait is over
@@ -16208,6 +16247,10 @@ pub const Core = struct {
     /// there comes back as the inbox item a run in a copy leaves (Show,
     /// Apply, Drop). The job's state says "working" already.
     fn runWorkerJob(c: *Core, a: std.mem.Allocator, st: *jobs_mod.State, def: agents.Def) !void {
+        // a worker is another program: no turn of the agent holds the
+        // computer awake for it
+        awake.hold();
+        defer awake.release();
         const worker = config.worker(&c.cfg, def.worker) orelse
             return c.endJob(a, st, .failed, "", try std.fmt.allocPrint(a, "its worker {s} has no [worker {s}] section in config.ini", .{ def.worker, def.worker }));
         const env = c.env_list.find(def.environment) orelse
@@ -33306,6 +33349,101 @@ test "with_wake_on_the_timer_follows_the_next_set_time_and_the_log_says_so" {
     f.core.computerDue(now + 60);
     try t.expectEqual(awake.Wake.none, awake.wakeSet().state);
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"wake timer off\"") != null);
+}
+
+var test_wake_zone_from: i64 = 0;
+
+/// +01:00 until `test_wake_zone_from`, +02:00 from then: the clocks go forward.
+fn testSpringZone(_: Io, _: std.mem.Allocator, at_s: i64) ?i32 {
+    return if (at_s >= test_wake_zone_from) 120 else 60;
+}
+
+/// +02:00 until `test_wake_zone_from`, +01:00 from then: the clocks go back.
+fn testAutumnZone(_: Io, _: std.mem.Allocator, at_s: i64) ?i32 {
+    return if (at_s >= test_wake_zone_from) 60 else 120;
+}
+
+test "the_next_set_time_past_a_clock_change_takes_that_days_offset" {
+    defer local_reader = zones.localNow;
+    local_reader = testSpringZone;
+    // Sunday 2027-03-28, 00:00 UTC; the clocks change at 01:00 UTC
+    const sunday: i64 = 1806192000;
+    test_wake_zone_from = sunday + 3600;
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = auto\n", "", "");
+    defer f.deinit();
+    // Saturday 13:00 on the owner's clock, +01:00 still
+    var now = sunday - 12 * 3600;
+    f.core.fixed_now = now;
+    f.core.cfg.chat.utc_offset = 60;
+    // 07:00 on Sunday is 05:00 UTC, an hour earlier than by Saturday's offset
+    try setTriggers(&f, "[morning]\nat = 07:00\nsay = Good morning\n");
+    f.core.cfg.chat.utc_offset = 60;
+    try t.expectEqual(sunday + 5 * 3600, f.core.nextSetTime(now).?);
+    // a time before the change keeps Saturday's offset
+    try setTriggers(&f, "[night]\nat = 23:30\nsay = Good night\n");
+    f.core.cfg.chat.utc_offset = 60;
+    try t.expectEqual(sunday - 2 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
+    // a schedule for Sundays only, and one for that one day: both by Sunday's offset
+    try setTriggers(&f, "[week]\nat = 08:00\ndays = sun\nsay = Sunday\n");
+    f.core.cfg.chat.utc_offset = 60;
+    try t.expectEqual(sunday + 6 * 3600, f.core.nextSetTime(now).?);
+    try setTriggers(&f, "[once]\nat = 08:30\non = 2027-03-28\nsay = Tea\n");
+    f.core.cfg.chat.utc_offset = 60;
+    try t.expectEqual(sunday + 6 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
+    // a fixed utc_offset stays as written
+    f.core.cfg.utc_auto = false;
+    try t.expectEqual(sunday + 7 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
+    f.core.cfg.utc_auto = true;
+
+    // the clocks go back: +02:00 until Sunday 01:00 UTC. Saturday 07:30,
+    // so today's 07:00 is over, and Sunday's is 06:00 UTC (not Saturday's
+    // 06:00 UTC, which the new offset alone would give)
+    local_reader = testAutumnZone;
+    now = sunday - 24 * 3600 + 5 * 3600 + 30 * 60;
+    f.core.fixed_now = now;
+    try setTriggers(&f, "[morning]\nat = 07:00\nsay = Good morning\n");
+    f.core.cfg.chat.utc_offset = 120;
+    try t.expectEqual(sunday + 6 * 3600, f.core.nextSetTime(now).?);
+}
+
+test "the_wake_time_is_worked_out_under_the_settings_lock_while_triggers_are_reloaded" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n[computer]\nwake = on\n", "", "");
+    defer f.deinit();
+    // Thursday 2026-12-24, 13:00 the owner's time: nothing below is due before 22:00
+    const now: i64 = 1798113600;
+    // a long triggers.ini and a short one in turn: the walk over the long
+    // one's schedules takes a while, and its list is in memory of its own,
+    // which goes back to the system when the short one replaces it
+    const a = f.e.arena.allocator();
+    var many: std.ArrayList(u8) = .empty;
+    for (0..300) |i| try many.print(a, "[late{d}]\nat = 23:{d:0>2}\nsay = Late\n\n", .{ i, i % 60 });
+    const one = try std.mem.concat(a, u8, &.{ many.items, "[night]\nat = 22:30\nsay = Good night\n" });
+    const two = "[night]\nat = 22:00\nsay = Good night\n";
+    try t.expectEqual(null, try f.core.applyTriggers(a, one));
+    try t.expectEqual(now + 9 * 3600 + 30 * 60, f.core.nextSetTime(now).?);
+    try t.expectEqual(null, try f.core.applyTriggers(a, two));
+    try t.expectEqual(now + 9 * 3600, f.core.nextSetTime(now).?);
+    // one thread reloads triggers.ini over and over, as /reload does
+    const Reloads = struct {
+        fn run(core: *Core, stop: *std.atomic.Value(bool), texts: [2][]const u8) void {
+            var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer arena.deinit();
+            var i: usize = 0;
+            while (!stop.load(.acquire)) : (i += 1) {
+                _ = core.applyTriggers(arena.allocator(), texts[i % 2]) catch {};
+                _ = arena.reset(.retain_capacity);
+            }
+        }
+    };
+    var stop: std.atomic.Value(bool) = .init(false);
+    const th = try std.Thread.spawn(.{}, Reloads.run, .{ f.core, &stop, [2][]const u8{ one, two } });
+    defer th.join();
+    defer stop.store(true, .release);
+    // and this one ticks: each tick is 30 s on, so each looks at [computer] again
+    for (0..300) |i| tickAt(&f, now + @as(i64, @intCast(i)) * 30);
+    try t.expectEqual(now + 299 * 30, f.core.computer_checked_s);
 }
 
 test "a_trigger_does_not_poll_a_desktop_while_a_checkout_window_is_open" {

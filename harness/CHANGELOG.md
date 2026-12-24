@@ -31,8 +31,8 @@ under `harness-vVERSION`.
   free memory, the Wi-Fi signal, how long it has run, and on Linux the
   temperature and a Raspberry Pi's word on its power supply. A trigger
   (`mcp = computer/attention`) tells you once when a disk is nearly full,
-  a restart waits, it is too hot or its power is too weak. It needs no
-  rule: the server only reads.
+  a restart waits, it is too hot, its power is too weak or its disks
+  could not be read. It needs no rule: the server only reads.
 - `harness doctor` has two more lines, `Computer` and `Sleep`
   (docs/computer.md).
 

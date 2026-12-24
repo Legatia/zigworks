@@ -143,8 +143,9 @@ fn osHold() void {
     // "system required" keeps it from sleeping when nobody uses it;
     // "execution required" is the same word for a computer with modern
     // standby (Windows 8 and later; before, the call fails and nothing is lost)
-    asked = win.PowerSetRequest(request.?, win.request_system_required).toBool();
-    _ = win.PowerSetRequest(request.?, win.request_execution_required);
+    const system = win.PowerSetRequest(request.?, win.request_system_required).toBool();
+    const execution = win.PowerSetRequest(request.?, win.request_execution_required).toBool();
+    asked = system or execution;
 }
 
 fn osRelease() void {
@@ -198,7 +199,7 @@ pub fn wakeSet() struct { at: i64, state: Wake } {
 /// mains or on battery, as it is now).
 pub fn sleeps() Sleeps {
     if (!is_windows) return .unknown;
-    const dll = win.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll")) orelse return .unknown;
+    const dll = win.LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll"), null, win.load_system32) orelse return .unknown;
     defer _ = win.FreeLibrary(dll);
     const active: win.PowerGetActiveScheme = @ptrCast(@alignCast(win.GetProcAddress(dll, "PowerGetActiveScheme") orelse return .unknown));
     var status: win.PowerStatus = std.mem.zeroes(win.PowerStatus);
@@ -217,7 +218,7 @@ pub fn sleeps() Sleeps {
 /// program's asking (null: not told). For the tests.
 pub fn systemRequired() ?bool {
     if (!is_windows) return null;
-    const dll = win.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll")) orelse return null;
+    const dll = win.LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll"), null, win.load_system32) orelse return null;
     defer _ = win.FreeLibrary(dll);
     const info: win.CallNtPowerInformation = @ptrCast(@alignCast(win.GetProcAddress(dll, "CallNtPowerInformation") orelse return null));
     var state: u32 = 0;
@@ -231,7 +232,7 @@ pub fn systemRequired() ?bool {
 /// older sleep (S3) and for hibernate only.
 pub fn modernStandby() ?bool {
     if (!is_windows) return null;
-    const dll = win.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll")) orelse return null;
+    const dll = win.LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll"), null, win.load_system32) orelse return null;
     defer _ = win.FreeLibrary(dll);
     const info: win.CallNtPowerInformation = @ptrCast(@alignCast(win.GetProcAddress(dll, "CallNtPowerInformation") orelse return null));
     // SYSTEM_POWER_CAPABILITIES is 76 bytes; its byte 20 is AoAc
@@ -280,7 +281,9 @@ const win = struct {
     extern "kernel32" fn GetLastError() callconv(.winapi) u32;
     extern "kernel32" fn SetLastError(code: u32) callconv(.winapi) void;
     extern "kernel32" fn GetSystemPowerStatus(status: *PowerStatus) callconv(.winapi) windows.BOOL;
-    extern "kernel32" fn LoadLibraryW(name: [*:0]const u16) callconv(.winapi) ?*anyopaque;
+    /// 0x800: from the system's own folder only, never the current one or PATH.
+    const load_system32: u32 = 0x800;
+    extern "kernel32" fn LoadLibraryExW(name: [*:0]const u16, file: ?*anyopaque, flags: u32) callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
     extern "kernel32" fn FreeLibrary(module: *anyopaque) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn LocalFree(memory: *const anyopaque) callconv(.winapi) ?*anyopaque;

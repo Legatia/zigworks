@@ -4966,6 +4966,8 @@ test {
     _ = @import("butler.zig");
     _ = @import("mail.zig");
     _ = @import("doctor.zig");
+    _ = @import("computer.zig");
+    _ = @import("awake.zig");
     _ = @import("avatar.zig");
     _ = @import("people.zig");
     _ = @import("outside.zig");

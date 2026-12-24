@@ -64,6 +64,8 @@ pub const Throttled = struct {
 
 pub const Reading = struct {
     disks: []const Disk = &.{},
+    /// The disks were asked for and none could be read.
+    disks_unread: bool = false,
     /// Bytes; 0: not read.
     mem_total: u64 = 0,
     mem_free: u64 = 0,
@@ -120,6 +122,7 @@ pub fn read(a: Allocator, env: Env) Reading {
     var r: Reading = .{};
     if (is_windows) {
         r.disks = winDisks(a) catch &.{};
+        r.disks_unread = r.disks.len == 0;
         winMemory(&r);
         r.up_s = win.GetTickCount64() / 1000;
         r.wifi = winWifi();
@@ -127,6 +130,7 @@ pub fn read(a: Allocator, env: Env) Reading {
         return r;
     }
     r.disks = dfDisks(a, env) catch &.{};
+    r.disks_unread = r.disks.len == 0;
     if (!is_linux) return r;
     const meminfo = readSmall(a, env.io, "/proc/meminfo");
     r.mem_total = (meminfoKb(meminfo, "MemTotal") orelse 0) * 1024;
@@ -150,7 +154,7 @@ fn readSmall(a: Allocator, io: Io, path: []const u8) []const u8 {
 
 /// "28 GB", "3.2 GB", "640 MB".
 fn sizeText(a: Allocator, bytes: u64) ![]const u8 {
-    if (bytes >= 10 * gb) return std.fmt.allocPrint(a, "{d} GB", .{(bytes + gb / 2) / gb});
+    if (bytes >= 10 * gb) return std.fmt.allocPrint(a, "{d} GB", .{(bytes +| gb / 2) / gb});
     if (bytes >= gb) {
         const tenths = (bytes * 10 + gb / 2) / gb;
         return std.fmt.allocPrint(a, "{d}.{d} GB", .{ tenths / 10, tenths % 10 });
@@ -215,7 +219,7 @@ pub fn doctorText(a: Allocator, r: Reading, now_s: i64) ![]const u8 {
     if (r.mem_total > 0) try o.print(a, "; memory {s} free of {s}", .{ try sizeText(a, r.mem_free), try sizeText(a, r.mem_total) });
     if (r.wifi) |w| try o.print(a, "; Wi-Fi signal {d} %", .{w.quality});
     if (r.temp_mc) |mc| try o.print(a, "; {d} °C", .{@divFloor(mc + 500, 1000)});
-    for (try attention(a, r, .{}, now_s)) |it| if (!std.mem.startsWith(u8, it.id, "disk ")) try o.print(a, ". {s}", .{std.mem.trimEnd(u8, it.text, ".")});
+    for (try attention(a, r, .{}, now_s)) |it| if (!std.mem.startsWith(u8, it.id, "disk")) try o.print(a, ". {s}", .{std.mem.trimEnd(u8, it.text, ".")});
     return o.items;
 }
 
@@ -244,6 +248,8 @@ pub fn attention(a: Allocator, r: Reading, limits: Limits, now_s: i64) ![]const 
         // another id: said even after "nearly full" was
         .full => try out.append(a, .{ .id = try std.fmt.allocPrint(a, "disk {s} full {s}", .{ d.name, month }), .text = try std.fmt.allocPrint(a, "Disk {s} is almost full: {s} free of {s}.", .{ d.name, try sizeText(a, d.free), try sizeText(a, d.total) }) }),
     };
+    // a read that fails must not pass for "all is well"
+    if (r.disks_unread) try out.append(a, .{ .id = try std.fmt.allocPrint(a, "disks unread {s}", .{month}), .text = "This computer's disks could not be read this time, so a full one would go unnoticed." });
     if (r.restart_waits) try out.append(a, .{ .id = try std.fmt.allocPrint(a, "restart {s}", .{month}), .text = "This computer waits for a restart to finish its updates." });
     if (r.throttled) |bits| {
         if (bits & Throttled.under_voltage_now != 0) {
@@ -281,43 +287,68 @@ pub fn attentionJson(a: Allocator, items: []const Item) ![]const u8 {
 
 // ---- reading what the system writes ----
 
-/// `df -Pk`'s lines as disks, each mount once.
+/// `df -Pk`'s lines as disks: each mount once, and a volume that shares
+/// another's space once (the same size and the same free space: macOS's
+/// `/` and `/System/Volumes/Data`).
 pub fn parseDf(a: Allocator, text: []const u8) ![]const Disk {
     var out: std.ArrayList(Disk) = .empty;
     var lines = std.mem.tokenizeAny(u8, text, "\r\n");
     while (lines.next()) |line| {
+        // "source blocks used available capacity% mount": the source and
+        // the mount may hold spaces, so the columns are counted back from
+        // the first word that ends in % and has three numbers before it
+        var ends: [64]usize = undefined;
+        var words: [64][]const u8 = undefined;
+        var n: usize = 0;
         var it = std.mem.tokenizeAny(u8, line, " \t");
-        _ = it.next() orelse continue;
-        // the heading has words here
-        const blocks = std.fmt.parseInt(u64, it.next() orelse continue, 10) catch continue;
-        _ = it.next() orelse continue;
-        const avail = std.fmt.parseInt(u64, it.next() orelse continue, 10) catch continue;
-        _ = it.next() orelse continue;
-        // where it is mounted may hold spaces: the rest of the line
-        const mount = std.mem.trim(u8, it.rest(), " \t");
+        while (n < words.len) : (n += 1) {
+            words[n] = it.next() orelse break;
+            ends[n] = it.index;
+        }
+        const cap = for (4..@max(4, n)) |i| {
+            if (!std.mem.endsWith(u8, words[i], "%")) continue;
+            _ = std.fmt.parseInt(u64, words[i - 3], 10) catch continue;
+            _ = std.fmt.parseInt(u64, words[i - 2], 10) catch continue;
+            _ = std.fmt.parseInt(i64, words[i - 1], 10) catch continue;
+            break i;
+        } else continue;
+        const blocks = std.fmt.parseInt(u64, words[cap - 3], 10) catch continue;
+        // below zero: more is taken than the owner's programs may take
+        const avail: u64 = @intCast(@max(@as(i64, 0), std.fmt.parseInt(i64, words[cap - 1], 10) catch continue));
+        const mount = std.mem.trim(u8, line[ends[cap]..], " \t");
         if (mount.len == 0 or blocks == 0) continue;
+        // a size no disk has is not told as one
+        const total = std.math.mul(u64, blocks, 1024) catch continue;
+        const free = @min(total, std.math.mul(u64, avail, 1024) catch continue);
         const known = for (out.items) |d| {
-            if (std.mem.eql(u8, d.name, mount)) break true;
+            if (std.mem.eql(u8, d.name, mount) or (d.total == total and d.free == free)) break true;
         } else false;
         if (known) continue;
-        try out.append(a, .{ .name = try a.dupe(u8, mount), .total = blocks * 1024, .free = avail * 1024 });
+        try out.append(a, .{ .name = try a.dupe(u8, mount), .total = total, .free = free });
     }
     return out.items;
 }
 
-/// The disks `/`, the data folder and the workspace are on.
+/// The disks `/`, the data folder and the workspace are on. `df` by its
+/// place in the system, never by PATH.
 fn dfDisks(a: Allocator, env: Env) ![]const Disk {
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ "df", "-Pk", "/" });
-    for ([_][]const u8{ env.data, env.workspace }) |p| if (p.len > 0 and p[0] == '/') try argv.append(a, p);
-    const r = try std.process.run(a, env.io, .{
-        .argv = argv.items,
-        .stdout_limit = .limited(1 << 16),
-        .stderr_limit = .limited(1 << 12),
-        .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
-    });
-    // a path that is gone makes df fail and still print the others
-    return parseDf(a, r.stdout);
+    for ([_][]const u8{ "/bin/df", "/usr/bin/df" }) |df| {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(a, &.{ df, "-Pk", "/" });
+        for ([_][]const u8{ env.data, env.workspace }) |p| if (p.len > 0 and p[0] == '/') try argv.append(a, p);
+        const r = std.process.run(a, env.io, .{
+            .argv = argv.items,
+            .stdout_limit = .limited(1 << 16),
+            .stderr_limit = .limited(1 << 12),
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+        }) catch |e| switch (e) {
+            error.FileNotFound => continue,
+            else => return e,
+        };
+        // a path that is gone makes df fail and still print the others
+        return parseDf(a, r.stdout);
+    }
+    return &.{};
 }
 
 /// A line of /proc/meminfo, in kB.
@@ -384,7 +415,9 @@ const win = struct {
     extern "kernel32" fn GetDiskFreeSpaceExW(dir: [*:0]const u16, free_for_caller: ?*u64, total: ?*u64, free: ?*u64) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn GlobalMemoryStatusEx(st: *MemoryStatusEx) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
-    extern "kernel32" fn LoadLibraryW(name: [*:0]const u16) callconv(.winapi) ?*anyopaque;
+    /// 0x800: from the system's own folder only, never the current one or PATH.
+    const load_system32: u32 = 0x800;
+    extern "kernel32" fn LoadLibraryExW(name: [*:0]const u16, file: ?*anyopaque, flags: u32) callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
     extern "kernel32" fn FreeLibrary(module: *anyopaque) callconv(.winapi) windows.BOOL;
     extern "advapi32" fn RegOpenKeyExW(key: windows.HKEY, sub: [*:0]const u16, options: u32, sam: u32, out: *windows.HKEY) callconv(.winapi) u32;
@@ -438,7 +471,7 @@ fn winMemory(r: *Reading) void {
 /// The signal of the Wi-Fi link, when there is one.
 fn winWifi() ?Wifi {
     if (!is_windows) return null;
-    const dll = win.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("wlanapi.dll")) orelse return null;
+    const dll = win.LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("wlanapi.dll"), null, win.load_system32) orelse return null;
     defer _ = win.FreeLibrary(dll);
     const open: win.WlanOpenHandle = @ptrCast(@alignCast(win.GetProcAddress(dll, "WlanOpenHandle") orelse return null));
     const close: win.WlanCloseHandle = @ptrCast(@alignCast(win.GetProcAddress(dll, "WlanCloseHandle") orelse return null));
@@ -509,6 +542,38 @@ test "df_lines_become_disks_each_mount_once" {
     try t.expectEqualStrings("/mnt/d", disks[1].name);
     try t.expectEqualStrings("/media/my stick", disks[2].name);
     try t.expectEqual(0, (try parseDf(a, "df: /gone: No such file or directory\n")).len);
+    // a source with spaces, free space below zero (told as none), a size
+    // no disk has (left out, never a crash), and a mount with a % in it
+    const odd =
+        \\Filesystem           1024-blocks      Used Available Capacity Mounted on
+        \\map auto_home                  0         0         0     100% /System/Volumes/Data/home
+        \\//anna@nas.example/My Share 1000000  400000    600000      40% /Volumes/My Share
+        \\/dev/root              30000000  29990000   -120000     101% /
+        \\huge             18014398509481984         0 18014398509481984   0% /mnt/huge
+        \\/dev/sdd1               2000000   1500000    500000      75% /media/50% off
+    ;
+    const more = try parseDf(a, odd);
+    try t.expectEqual(3, more.len);
+    try t.expectEqualStrings("/Volumes/My Share", more[0].name);
+    try t.expectEqual(600000 * 1024, more[0].free);
+    try t.expectEqualStrings("/", more[1].name);
+    try t.expectEqual(0, more[1].free);
+    try t.expectEqual(DiskLevel.full, diskLevel(more[1], .{}));
+    try t.expectEqualStrings("/media/50% off", more[2].name);
+    try t.expectEqual(2000000 * 1024, more[2].total);
+    // macOS: the system's volume and the data volume share one space, told once
+    const mac =
+        \\Filesystem     1024-blocks      Used Available Capacity  Mounted on
+        \\/dev/disk3s1s1   239362496  10485760  52428800    17%    /
+        \\/dev/disk3s5     239362496 170000000  52428800    77%    /System/Volumes/Data
+        \\/dev/disk5s1     976762584 500000000 476762584    52%    /Volumes/Backup
+    ;
+    const two = try parseDf(a, mac);
+    try t.expectEqual(2, two.len);
+    try t.expectEqualStrings("/", two[0].name);
+    try t.expectEqualStrings("/Volumes/Backup", two[1].name);
+    // and the largest size there is prints without a crash
+    try t.expectEqualStrings("17179869183 GB", try sizeText(a, std.math.maxInt(u64)));
 }
 
 test "proc_and_sys_files_are_read_and_what_is_missing_is_left_out" {
@@ -587,6 +652,13 @@ test "a_disk_nearly_full_a_restart_heat_and_weak_power_need_attention" {
     try t.expectEqualStrings("The power supply was too weak for this computer at some time since it started (under-voltage).", pi_before[0].text);
     try t.expectEqualStrings("This computer is too hot: 91 °C.", (try attention(a, .{ .temp_mc = 91000 }, .{}, now))[0].text);
     try t.expectEqual(0, (try attention(a, .{ .throttled = 0, .temp_mc = 60000 }, .{}, now)).len);
+    // disks that could not be read are not "all is well"; doctor says it once
+    const unread = try attention(a, .{ .disks_unread = true }, .{}, now);
+    try t.expectEqual(1, unread.len);
+    try t.expectEqualStrings("disks unread 2026-12", unread[0].id);
+    try t.expectEqualStrings("This computer's disks could not be read this time, so a full one would go unnoticed.", unread[0].text);
+    try t.expectEqualStrings("disks not read", try doctorText(a, .{ .disks_unread = true }, now));
+    try t.expect(std.mem.indexOf(u8, try stateText(a, .{ .disks_unread = true }, .{}, now), "Nothing needs attention") == null);
 }
 
 test "the_state_reads_as_lines_and_doctor_gets_one" {
