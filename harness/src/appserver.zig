@@ -2107,6 +2107,17 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
     // the line that says harness isn't answering takes room at the list's foot, and moves nothing either
     try expectHas(shell_js, "setHidden(lost, !why);\n      fitLost();\n    });");
+    // so do the other calls that can bring that room or take it: a session that begins or ends (by a read or by
+    // its own time), the line of a new version, the page's fonts; only a new size of the window holds by its places
+    try expectHas(shell_js, "settled(function () {\n          session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);\n          sync(");
+    try expectHas(shell_js, "Array.isArray(d.closed) ? d.closed : []);\n          fitLost();\n        });");
+    try expectHas(shell_js, "settled(function () {\n        session(null, 0);\n        fitLost();\n      });");
+    try expectHas(shell_js, "settled(function () {\n        fitLive();\n        fitLost();\n      });");
+    try expectHas(shell_js, "settled(fitLost);");
+    try t.expectEqual(5, std.mem.count(u8, shell_js, "fitLost();"));
+    // what is in view of the list ends at the strip that stands there, whichever of the two it is
+    try expectHas(shell_js, "var line = strip();\n    if (line) foot = Math.min(foot, topOf(line));");
+    try expectHas(shell_js, "return line && !line.hidden && !line.classList.contains(\"in\") ? line : null;");
     // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
     try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
