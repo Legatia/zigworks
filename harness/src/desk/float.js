@@ -51,20 +51,20 @@ function put(e, s) {
   return e;
 }
 
-// an option as it stands in a word, and its dashes with the letter after them
-const OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
-const DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+// an option, with what stands before it in its word, and its dashes with the letter after them
+const OPTION = /(^|[^\w-])(--?[^\s-][\w\xc0-\u024f-]*|--$)/u;
+const DASHES = /(-+[^\s-]|-+$)/u;
 
-/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: its word goes on to the next line whole, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
+/** `s`, a word or a part of one, in pieces: an option may begin a line, but not right after a bracket or a quote, and is never parted at its dashes. */
+const pieces = (s) => s.split(OPTION).flatMap((t, i, all) => (i % 3 < 2 ? [t] : [...(/^--?\p{L}/u.test(t) && /[^\p{Ps}\p{Pi}"'`]/u.test(all[i - 1]) ? [el("wbr")] : []), ...t.split(DASHES).map((d, j) => (j % 2 ? el("span", "dash", d) : d))]));
+
+/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: it goes on to the next line whole, what stands before and after it runs on, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
 function paths(e, asIs) {
   for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /[-/]/.test(n.data))) {
     n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
       // ("~/" and a slash that begins the word stay with the first name)
       const parts = (!asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g)) || [w];
-      const option = OPTION.test(w) && el("span", "opt");
-      const all = parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el("span", "dash", t) : t)) : [s])]);
-      if (option) option.append(...all);
-      return option ? [option] : all;
+      return parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...pieces(s)]);
     }));
   }
   e.normalize();

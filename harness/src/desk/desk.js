@@ -146,8 +146,32 @@ addEventListener("keyup", (e) => {
  */
 function goTo(e) {
   e.focus({ preventScroll: true });
-  if (keyed) heldRows(() => e.scrollIntoView({ block: "nearest" }), true);
+  if (keyed) heldRows(() => frameOf(e).scrollIntoView({ block: "nearest" }), true);
 }
+/** What wears a field's ring: the message field's box, else the field itself. */
+const frameOf = (e) => e.closest("#compose .field") ? $("compose") : e;
+/**
+ * A field that gets the focus or is typed into stands in view with its whole
+ * ring: by itself the browser brings only its caret there. One pressed with
+ * the pointer moves once the press is over, not under it. Not while the page
+ * is zoomed into with two fingers (what is seen of it is the owner's then),
+ * nor when the window alone gets the focus back.
+ */
+const FIELDS = "textarea, input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color])";
+function fieldShown() {
+  const e = document.activeElement;
+  if (!e || !e.matches(FIELDS) || (globalThis.visualViewport && visualViewport.scale > 1.01)) return;
+  const frame = frameOf(e);
+  if (frame.offsetHeight <= innerHeight) heldRows(() => frame.scrollIntoView({ block: "nearest" }), true);
+}
+let fieldLeft = null;
+addEventListener("blur", (e) => { if (e.target === window) fieldLeft = document.activeElement; });
+addEventListener("focusin", (e) => {
+  if (keyed && e.target !== fieldLeft) fieldShown();
+  fieldLeft = null;
+});
+addEventListener("click", (e) => { if (e.target === document.activeElement) fieldShown(); });
+addEventListener("input", fieldShown);
 
 // Where the page and the log stand when Tab is pressed, for as long as that
 // press is at work: what it goes to may still be folded away, and the browser
@@ -228,20 +252,20 @@ function spell(e, text) {
   return e;
 }
 
-// an option as it stands in a word, and its dashes with the letter after them
-const OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
-const DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+// an option, with what stands before it in its word, and its dashes with the letter after them
+const OPTION = /(^|[^\w-])(--?[^\s-][\w\xc0-\u024f-]*|--$)/u;
+const DASHES = /(-+[^\s-]|-+$)/u;
 
-/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: its word goes on to the next line whole, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
+/** `s`, a word or a part of one, in pieces: an option may begin a line, but not right after a bracket or a quote, and is never parted at its dashes. */
+const pieces = (s) => s.split(OPTION).flatMap((t, i, all) => (i % 3 < 2 ? [t] : [...(/^--?\p{L}/u.test(t) && /[^\p{Ps}\p{Pi}"'`]/u.test(all[i - 1]) ? [el("wbr")] : []), ...t.split(DASHES).map((d, j) => (j % 2 ? el("span", "dash", d) : d))]));
+
+/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: it goes on to the next line whole, what stands before and after it runs on, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
 function paths(e, asIs) {
   for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /[-/]/.test(n.data))) {
     n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
       // ("~/" and a slash that begins the word stay with the first name)
       const parts = (!asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g)) || [w];
-      const option = OPTION.test(w) && el("span", "opt");
-      const all = parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el("span", "dash", t) : t)) : [s])]);
-      if (option) option.append(...all);
-      return option ? [option] : all;
+      return parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...pieces(s)]);
     }));
   }
   e.normalize();
@@ -929,6 +953,16 @@ function fitStage() {
 let liveTimer = 0;
 // what came of a press on its Stop that didn't reach harness
 let liveSaid = "";
+// which session that was about, how it stood ("paused", "dry run") and when Stop was pressed
+let liveWas = null;
+const liveOf = (l) => [l.conv, l.desk, l.app, l.until].join("\n");
+const liveHow = (l) => [l.paused ? "paused" : "", l.dry ? "dry run" : ""].filter(Boolean).join(" · ");
+/** A refusal goes with its session, and when that changes state: then not before there was time to read it. */
+function liveStale(l) {
+  if (liveOf(l) !== liveWas.of) return true;
+  liveWas.over = liveWas.over || liveHow(l) !== liveWas.how;
+  return liveWas.over && performance.now() >= liveWas.at + 4000;
+}
 // the talk key: asked of the app, and held down now (see deskTalk)
 let talkAsked = "";
 let talkHeld = false;
@@ -938,11 +972,11 @@ function renderLive() {
   clearTimeout(liveTimer);
   const on = liveOn();
   talkKey();
-  if (!on) liveSaid = "";
-  else {
+  if (!on || (liveSaid && liveStale(l))) liveSaid = "";
+  if (on) {
     // harness's clock, as the messages' times are; the keys by their names
     const until = "until " + clock(l.until);
-    const how = [l.paused ? "paused" : "", l.dry ? "dry run" : ""].filter(Boolean).join(" · ");
+    const how = liveHow(l);
     put($("liveApp"), l.app);
     // (a narrow window has no room for the desktop: it is in the tip and in what is read out)
     put($("liveDesk"), " on " + l.desk);
@@ -965,7 +999,34 @@ function renderLive() {
   top.classList.toggle("live-on", on);
   top.classList.toggle("refused", !!liveSaid);
   hide($("liveStrip"), !on);
-  if (on) liveTimer = setTimeout(() => { renderLive(); renderCard(); }, Math.min(l.until * 1000 - Date.now() + 500, 60000));
+  if (on) fitLive(top, l);
+  if (on) liveTimer = setTimeout(() => { renderLive(); renderCard(); }, Math.min(l.until * 1000 - Date.now() + 500, liveSaid && liveWas.over ? Math.max(0, liveWas.at + 4000 - performance.now()) : 60000));
+}
+/** What makes room for the app's name, in this order, until it is whole: the
+    first words, the desktop, the mark, and then the bar's one line (what a
+    narrow window has too). Measured as if the session were paused: whether it
+    is moves nothing. */
+const LIVE_GIVES = ["no-lead", "no-desk", "no-mark", "rows"];
+function fitLive(top, l) {
+  // (harness not answering: what the session is on isn't shown)
+  if (top.classList.contains("lost")) return;
+  top.classList.remove(...LIVE_GIVES);
+  const slim = matchMedia("(max-width: 640px)").matches;
+  top.classList.toggle("slim", slim);
+  if (slim) return;
+  const how = $("liveHow"), dot = $("liveDot"), is = how.textContent;
+  how.textContent = liveHow({ ...l, paused: true });
+  dot.textContent = " · ";
+  how.parentNode.hidden = false;
+  const name = $("liveApp").parentNode, words = document.createRange();
+  words.selectNodeContents(name);
+  for (const give of LIVE_GIVES) {
+    if (words.getBoundingClientRect().width <= name.getBoundingClientRect().width + 0.1) break;
+    top.classList.add(give);
+  }
+  how.textContent = is;
+  dot.textContent = is && " · ";
+  how.parentNode.hidden = !is;
 }
 
 // a press on the Deep research switch, its answer not back yet
@@ -2302,6 +2363,12 @@ function drawParts(to, parts, inLink) {
   });
 }
 
+/** A message's text, in its words, its code and its blocks alike: no option is parted at its dashes (paths). */
+function optionsWhole(text) {
+  for (const e of [text, ...text.querySelectorAll("*")]) paths(e, true);
+  return text;
+}
+
 /** A reply as the chat shows it. */
 function drawForms(src) {
   const out = document.createDocumentFragment();
@@ -2336,7 +2403,7 @@ function msgEl(m) {
   else {
     const text = el("div", "text", formed(m) ? null : m.text);
     if (formed(m)) text.append(drawForms(m.text));
-    li.append(text);
+    li.append(optionsWhole(text));
     // a long reply shows its start; the rest is one press away
     if (m.from === "harness" && !m.urgent && (m.text.length > 1400 || m.text.split("\n").length > 18)) {
       const more = el("button", "link more");
@@ -2578,7 +2645,7 @@ function logDrawn(change, stick) {
 /** A message on its way to harness: the owner's row, marked, at the log's end. */
 function pendingEl(p) {
   const li = el("li", "msg you pending");
-  li.append(el("span", "who", "You, sending…"), el("div", "text", p.text));
+  li.append(el("span", "who", "You, sending…"), optionsWhole(el("div", "text", p.text)));
   return li;
 }
 
@@ -3340,6 +3407,7 @@ $("replayBtn").addEventListener("click", () => {
 // it didn't get there the strip says so, in place of the last action.
 $("liveStop").addEventListener("click", () => once($("liveStop"), async () => {
   if (!S.live) return;
+  const was = { of: liveOf(S.live), how: liveHow(S.live), at: performance.now(), over: false };
   liveSaid = "";
   try {
     await post("send", { conv: S.live.conv, text: "/live stop", control: true });
@@ -3347,6 +3415,7 @@ $("liveStop").addEventListener("click", () => once($("liveStop"), async () => {
     if (err instanceof SignedOut) setLink("out");
     else {
       const said = liveSaid = "Not stopped: " + ended(err.message);
+      liveWas = was;
       if (err instanceof NoAnswer) awayNote(() => { if (liveSaid === said) { liveSaid = ""; renderLive(); } });
     }
   }
@@ -6198,7 +6267,11 @@ document.addEventListener("visibilitychange", () => {
     // the stage's frame or its card changed size: the caption's place is found again
     const stage = new ResizeObserver(fitStage);
     for (const e of [$("card").parentNode, $("card"), $("stateLabel")]) stage.observe(e);
-  } else addEventListener("resize", () => { above(); fitStage(); });
+    // the bar or its buttons take more room, or less: what the live session is on is fitted in again
+    const bar = new ResizeObserver(renderLive);
+    for (const e of [document.querySelector(".top"), document.querySelector(".facts")]) bar.observe(e);
+  } else addEventListener("resize", () => { above(); fitStage(); renderLive(); });
+  if (document.fonts) document.fonts.ready.then(renderLive);
 }
 
 // ---- start ----
