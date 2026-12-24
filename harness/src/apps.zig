@@ -313,10 +313,13 @@ pub fn folderReason(e: anyerror) []const u8 {
 }
 
 /// `folderReason(e)` for the folder `dir`, which was refused with `e`, and
-/// which file it was for: the folder is looked through once more for that.
+/// which file it was for, or what is wrong in its app.ini: the folder is
+/// looked through once more for that.
 pub fn folderWhy(io: Io, a: std.mem.Allocator, dir: []const u8, name: []const u8, e: anyerror) []const u8 {
     var at: At = .{};
-    if (readFolder(io, a, dir, name, &at)) |_| return folderReason(e) else |now| if (now != e or at.file.len == 0) return folderReason(e);
+    if (readFolder(io, a, dir, name, &at)) |_| return folderReason(e) else |now| if (now != e) return folderReason(e);
+    if (at.ini) |x| return if (reason(x)) |why| std.fmt.allocPrint(a, "{s}: {s}", .{ folderReason(e), why }) catch folderReason(e) else folderReason(e);
+    if (at.file.len == 0) return folderReason(e);
     return fileReason(a, e, at) catch folderReason(e);
 }
 
@@ -351,13 +354,17 @@ pub fn checkFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []co
 }
 
 /// The file a folder was refused for, `other` the one it clashes with;
-/// empty where it wasn't for one.
-const At = struct { file: []const u8 = "", other: []const u8 = "" };
+/// empty where it wasn't for one. `ini`: what its app.ini was refused with.
+const At = struct { file: []const u8 = "", other: []const u8 = "", ini: ?anyerror = null };
 
 fn readFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []const u8, at: *At) FolderError!Folder {
     const ini_path = std.fs.path.join(arena, &.{ dir, "app.ini" }) catch return error.OutOfMemory;
     const ini = Io.Dir.cwd().readFileAlloc(io, ini_path, arena, .limited(64 << 10)) catch return error.NoManifest;
-    const m = parse(arena, ini) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadManifest;
+    const m = parse(arena, ini) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        at.ini = e;
+        return error.BadManifest;
+    };
     if (!std.mem.eql(u8, m.name, name)) return error.NameNotFolder;
     var files: std.ArrayList(File) = .empty;
     var total: u64 = 0;
@@ -1439,6 +1446,19 @@ test "a_refusal_for_a_file_names_it_and_the_name_does_no_harm" {
         try t.expectEqualStrings(c[3], folderWhy(t.io, a, dir, "notes", c[2]));
         try tmp.dir.deleteFile(t.io, try std.fmt.allocPrint(a, "notes/{s}", .{c[0]}));
     }
+    // what is wrong in an app.ini
+    for ([_]struct { []const u8, anyerror }{
+        .{ "[app]\nname = notes\nreadz = inbox\n", error.BadAppKey },
+        .{ "[app]\nname = notes\nreads = money\n", error.BadAppReads },
+        .{ "[app]\ntitle = Notes\n", error.MissingAppName },
+        .{ "name = notes\n", error.BadAppSection },
+    }) |c| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "notes/app.ini", .data = c[0] });
+        try t.expectError(error.BadManifest, checkFolder(t.io, a, dir, "notes"));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "its app.ini has an error: {s}", .{reason(c[1]).?}), folderWhy(t.io, a, dir, "notes", error.BadManifest));
+    }
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "notes/app.ini", .data = "[app]\nname = notes\n" });
+    try t.expectEqualStrings("its app.ini has an error", folderWhy(t.io, a, dir, "notes", error.BadManifest));
     // not for a file, or the folder is another by now: without a name
     try tmp.dir.deleteFile(t.io, "notes/index.html");
     try t.expectEqualStrings("it has no index.html", folderWhy(t.io, a, dir, "notes", error.NoIndex));

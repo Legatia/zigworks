@@ -232,8 +232,10 @@ const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks ha
 const old_link = "This link is from an earlier start of harness. Ask for the app again.";
 
 /// What an app whose files aren't as approved answers, its API in JSON.
-pub const changed_outside = "This app's files changed outside harness; /app approve NAME serves it again.";
-const changed_outside_api = "{\"error\":\"" ++ changed_outside ++ "\"}";
+/// `name` is an app harness knows, so a-z, 0-9 and - only.
+pub fn changedSays(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "This app's files changed outside harness; /app approve {s} serves it again.", .{name});
+}
 
 const Refusal = enum { host, origin, token, frame, desk };
 
@@ -765,7 +767,7 @@ pub const Server = struct {
     /// because the app's frame can't say it: no refusal may be framed.
     fn changedPage(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8, back: []const u8) !bool {
         s.changedOutside(name);
-        return s.notePage(a, rq, .forbidden, s.look().theme, name, back, changed_outside);
+        return s.notePage(a, rq, .forbidden, s.look().theme, name, back, try changedSays(a, name));
     }
 
     /// A link this start never gave: one from an earlier start, or none
@@ -861,7 +863,7 @@ pub const Server = struct {
         for (try s.approvedNames(a)) |name| {
             const f = (try s.findApp(a, name)) orelse continue;
             if (f.changed) {
-                try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, changed_outside });
+                try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, try changedSays(a, name) });
                 continue;
             }
             try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, f.heading, f.version });
@@ -959,7 +961,8 @@ pub const Server = struct {
             if (v == null or v.? != std.fmt.parseInt(u32, found.version, 10) catch 0) return s.refuse(req, .token, .not_found, old_link);
             if (now == .changed) {
                 s.changedOutside(found.name);
-                return if (api) s.respond(req, .forbidden, changed_outside_api, "application/json", own_origin, .plain, cors) else s.plain(req, .forbidden, changed_outside, own_origin, cors);
+                const why = try changedSays(a, found.name);
+                return if (api) s.respond(req, .forbidden, try std.fmt.allocPrint(a, "{{\"error\":\"{s}\"}}", .{why}), "application/json", own_origin, .plain, cors) else s.plain(req, .forbidden, why, own_origin, cors);
             }
             folder = now.approved.folder;
         }
@@ -1655,7 +1658,7 @@ test "app_changed_outside_not_served_until_approved" {
 /// words, with nothing of the change in it, and the host not asked.
 fn expectChanged(f: *Fix, fh: *FakeHost, version: []const u8) !void {
     const a = f.a;
-    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    const why = "This app's files changed outside harness; /app approve notes serves it again.";
     const calls = fh.api_calls;
     const opened = fh.opened;
     for ([_][]const u8{ "", "js/app.js", "js/new.js", "index.html" }) |rel| {
@@ -1787,7 +1790,7 @@ test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
     const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
     const shell_page = try f.shellPath("notes");
     const apps_link = try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a>", .{&f.s.shell_token});
-    const why = "<main><p>This app's files changed outside harness; /app approve NAME serves it again.</p></main>";
+    const why = "<main><p>This app's files changed outside harness; /app approve notes serves it again.</p></main>";
     // as approved: in its frame, by the name of its manifest
     try expectHas((try get(a, f.s.port, shell_page, f.host)).body, "/?in=page&amp;view=\" title=\"My &lt;Notes&gt;\"></iframe>");
     try expectHas((try get(a, f.s.port, try f.shellPath(""), f.host)).body, "<li><a href=\"notes\"><span>My &lt;Notes&gt;</span><small>v1</small></a></li>");
@@ -1810,13 +1813,13 @@ test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
         try expectSaid(try get(a, f.s.port, "/desk/apps/notes", with), 403, "<a href=\"/desk\">Desk</a><h1>notes</h1>", why);
         const home = try get(a, f.s.port, try f.shellPath(""), f.host);
         try t.expectEqual(200, home.status);
-        try expectHas(home.body, "<li class=\"changed\"><span>notes</span><small>changed</small><p>This app's files changed outside harness; /app approve NAME serves it again.</p></li>");
+        try expectHas(home.body, "<li class=\"changed\"><span>notes</span><small>changed</small><p>This app's files changed outside harness; /app approve notes serves it again.</p></li>");
         try t.expect(std.mem.indexOf(u8, home.body, "href=\"notes\"") == null);
         try t.expect(std.mem.indexOf(u8, home.body, "Bank") == null);
         // the frame's own request is asked again, and refused as before
         const framed = try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
         try t.expectEqual(403, framed.status);
-        try t.expectEqualStrings(changed_outside, framed.body);
+        try t.expectEqualStrings(try changedSays(a, "notes"), framed.body);
         try expectHas(framed.head, "content-security-policy: default-src 'none'; frame-ancestors 'none'");
         if (change[0].len == 0) try d.rename("away", d, "apps/notes", t.io);
         try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = ini });

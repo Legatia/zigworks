@@ -20885,7 +20885,7 @@ pub const Core = struct {
                 error.BadAppName => "An app's name is a-z, 0-9 and -, up to 32.",
                 error.ReservedAppName => "inbox, log, files, api, home, review, pending and desk are harness's own names.",
                 error.AppExists => std.fmt.allocPrint(a, "There is an apps/{s} already.", .{new}),
-                error.ChangedOutside => appserver.changed_outside,
+                error.ChangedOutside => appserver.changedSays(a, name),
                 error.AppChanged => std.fmt.allocPrint(a, "There is an app {s} already.", .{new}),
                 error.NotApproved => std.fmt.allocPrint(a, "Not forked: {s} is not approved yet. /app approve {s} serves it.", .{ name, name }),
                 else => std.fmt.allocPrint(a, "Not forked: {s}.", .{c.notInstalled(a, state_dir, new, null, e)}),
@@ -31677,6 +31677,14 @@ test "apps_are_listed_approved_and_removed_from_the_chat" {
     try expectHas(try f.core.command(a, "/apps"), "notes: not served: the name or kind of \"old notes.db\" isn't one an app's file may have (parts of ");
     try expectHas(try f.core.command(a, "/app approve notes"), "Not approved: the name or kind of \"old notes.db\" isn't one an app's file may have (parts of ");
     try Io.Dir.cwd().deleteFile(t.io, odd);
+    // an app.ini harness can't read: what is wrong in it
+    const ini = try std.fs.path.join(a, &.{ dir, "app.ini" });
+    const approved_ini = try Io.Dir.cwd().readFileAlloc(t.io, ini, a, .unlimited);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ini, .data = "[app]\nname = notes\nreadz = inbox\n" });
+    const why = "its app.ini has an error: " ++ comptime apps_mod.reason(error.BadAppKey).?;
+    try expectHas(try f.core.command(a, "/apps"), "notes: not served: " ++ why ++ "\n");
+    try expectHas(try f.core.command(a, "/app approve notes"), "Not approved: " ++ why ++ ".");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ini, .data = approved_ini });
     try expectHas(try f.core.command(a, "/app fork notes copy"), "Forked notes as copy");
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "copy", ".DS_Store" }), .{}));
     try t.expectEqualStrings("Removed notes: its files, its data and its versions.", try f.core.command(a, "/app rm notes"));
@@ -39541,7 +39549,7 @@ test "an_app_is_forked_only_as_it_was_approved" {
     const dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes" });
     const approved_ini = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .unlimited);
     const before = try appFolders(&f);
-    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    const why = "This app's files changed outside harness; /app approve notes serves it again.";
     // a file changed, a file added, the manifest asking for more, a file gone
     const cases = [_]struct { []const u8, ?[]const u8, ?[]const u8 }{
         .{ "app.js", "changed()", "approved()" },
@@ -39684,7 +39692,7 @@ test "an_open_app_whose_manifest_changed_outside_reads_and_does_nothing" {
     for (asked) |q| {
         const got = try appHttp(a, s.port, q[0], try std.fmt.allocPrint(a, "{s}api/{s}", .{ app, q[1] }), q[2]);
         try t.expectEqual(403, got.status);
-        try t.expectEqualStrings("{\"error\":\"This app's files changed outside harness; /app approve NAME serves it again.\"}", got.body);
+        try t.expectEqualStrings("{\"error\":\"This app's files changed outside harness; /app approve notes serves it again.\"}", got.body);
     }
     // nothing was asked of the owner, and nothing written
     try t.expect(std.mem.indexOf(u8, barCall(&f, .GET, "inbox", "").body, "not-approved") == null);
