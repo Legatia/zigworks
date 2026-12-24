@@ -250,6 +250,22 @@ under `harness-vVERSION`.
 - The Enter that finishes a word of an input method (Japanese, Chinese,
   Korean) no longer sends the message or the answer in a WebKit from before
   April 2026.
+- An option of a command, `--save-dev` for one, goes on to the next line
+  whole in an item's title and text. It could be parted between its dashes,
+  and the command read as another one.
+- In a narrow window the message field stays where it is while a
+  conversation loads, and a wheel or a trackpad that comes to the end of the
+  conversation no longer moves the page under it.
+- There a live session has two rows in the top bar, the app and until when
+  over "paused" and "dry run", so neither of those is cut. Everywhere they
+  stand in that order.
+- The keyboard's ring is drawn whole round the conversation, off its text,
+  and isn't dimmed on an answer that is off. In the side panel what the
+  keyboard goes to is no longer under the panel's faded foot.
+- With letters set wider in your browser the small portrait's line has a
+  second row where it would be cut.
+- A message or a line under Lately from another year has its year once it is
+  more than 180 days away.
 
 ### iMessage
 

@@ -3531,6 +3531,8 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // the next line after a slash, so no line of a title is empty)
     try expectHas(css, "overflow-wrap: anywhere; text-wrap: balance; }");
     try expectHas(js, "  box.append(paths(spell(el(\"div\", \"title\"), title || kind)));");
+    // an option in the title or the text is never parted at its dashes ("npm install -" / "-save-dev" reads as another command)
+    try expectHas(deskFile("desk.css").?, ".item .opt { display: inline-block; max-width: 100%; }\n.item .dash { white-space: nowrap; }");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
@@ -3809,7 +3811,11 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(css, ":root[data-avatar=\"small\"] .card .state:has(+ .line1[hidden]) { max-width: none; }");
     // nor is it in the top bar, in the narrowest window
     const narrow = std.mem.indexOf(u8, css, "@media (max-width: 360px) {").?;
-    try expectHas(css[narrow..], "  .live { gap: 8px; }");
+    try expectHas(css[narrow..], "  .live, .top.live-on { column-gap: 4px; }");
+    // one order there and in the card: until, paused, dry run; a narrow window has the last two in a row of their own
+    try expectHas(html, "<span class=\"live-until\" id=\"liveUntil\"></span></span><span class=\"live-how\" hidden>");
+    try expectHas(js, "[l.paused ? \"paused\" : \"\", l.dry ? \"dry run\" : \"\"]");
+    try expectHas(css, "  .live-what, .live-how { display: block; }");
     try expectHas(css, "body[data-state=\"live\"] .sweep { display: block; }");
     try expectHas(html, "<div class=\"card\" id=\"card\" hidden>");
     // a contrast theme of the system's: buttons keep an edge, what is on is marked
@@ -3858,6 +3864,11 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     const log_end = std.mem.indexOfScalarPos(u8, css, log, '}').?;
     try expectHas(css[log..log_end], "max-height: 26vh;");
     try expectHas(css, ".stage { position: relative; flex: 1 1 auto; min-height: 240px;");
+    // while a conversation loads in one column the log keeps its height: at the first load the most it takes
+    try expectHas(html, "<ol class=\"log first\" id=\"log\"");
+    try expectHas(css, "  .log.first { height: 100vh; }");
+    try expectHas(js, "if (!loads) log.classList.remove(\"first\");");
+    try expectHas(js, "log.style.height = held || keeps || !lines.hidden ? h + \"px\" : \"\";");
     // in a short window the conversation gives way, never the stage or the field
     try expectHas(css, ".chat { flex: 0 1 auto; min-height: 0;");
     // what is said about the message field stands in one box over the log's
@@ -4305,10 +4316,10 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     // a hidden character's code stands in a marked box in an item's title,
     // text, draft and answers, made of text and spans; the letters stay
     try expectHas(js, "if (t) e.append(i % 2 ? el(\"span\", \"spelled\", t) : t); });");
-    try expectHas(js, "const d = spell(el(\"div\", draft ? \"body draft\" : \"body\"), text);");
+    try expectHas(js, "const d = paths(spell(el(\"div\", draft ? \"body draft\" : \"body\"), text), true);");
     try expectHas(js, "box.append(paths(spell(el(\"div\", \"title\"),");
     // (the room a title's path has to break is an empty element, no letter)
-    try expectHas(js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
+    try expectHas(js, "[...(i ? [el(\"wbr\")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el(\"span\", \"dash\", t) : t)) : [s])]");
     const float_js = deskFile("float.js").?;
     try expectHas(float_js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
     try expectHas(float_js, "const title = paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
