@@ -39,7 +39,14 @@ add_library(mediatoroscore STATIC
   src/pairs.c
   src/gguf.c
   src/tkernel.c
-  src/train.c)
+  src/train.c
+  src/sort.c
+  src/pictures.c
+  src/voice.c
+  src/pick.c
+  src/pth.c
+  src/sound.c
+  src/dac.c)
 target_include_directories(mediatoroscore PUBLIC include)
 
 if(MSVC)
@@ -70,10 +77,16 @@ add_executable(mediatoros src/main.c)
 target_link_libraries(mediatoros PRIVATE mediatoroscore)
 
 enable_testing()
-foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune pairs giveway tkernel train)
+foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune pairs giveway tkernel train sort voice pick pth sound dac)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE mediatoroscore)
-  add_test(NAME ${t} COMMAND test_${t})
+  if(t STREQUAL "dac") # a tiny sound codec, and the same with one book alone, written by scripts/voice/make-test-codec.py
+    add_test(NAME ${t} COMMAND test_${t} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec.pth ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec1.pth)
+  elseif(t STREQUAL "pth")
+    add_test(NAME ${t} COMMAND test_${t} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec.pth)
+  else()
+    add_test(NAME ${t} COMMAND test_${t})
+  endif()
 endforeach()
 # the llama.cpp backend, against stand-ins for the library
 foreach(v "" _older _missing _train)
@@ -85,12 +98,24 @@ target_compile_definitions(fake_llama_train PRIVATE FAKE_TRAIN)
 add_executable(make_model tests/make_model.c) # a tiny model for the checks of the command
 add_executable(test_llama tests/test_llama.c)
 target_link_libraries(test_llama PRIVATE mediatoroscore)
+add_executable(test_pictures tests/test_pictures.c)
+target_link_libraries(test_pictures PRIVATE mediatoroscore)
+add_test(NAME pictures COMMAND test_pictures $<TARGET_FILE:fake_llama>)
 add_test(NAME run COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.cmake)
 add_test(NAME llama COMMAND test_llama $<TARGET_FILE:fake_llama> $<TARGET_FILE:fake_llama_older>
          $<TARGET_FILE:fake_llama_missing> $<TARGET_FILE:fake_llama_train>)
 add_test(NAME finetune
   COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DPLAIN=$<TARGET_FILE:fake_llama> -DTRAIN=$<TARGET_FILE:fake_llama_train>
           -DTINY=$<TARGET_FILE:make_model> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/finetune.cmake)
+add_test(NAME voice-command
+  COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DPLAIN=$<TARGET_FILE:fake_llama> -DTRAIN=$<TARGET_FILE:fake_llama_train>
+          -DTINY=$<TARGET_FILE:make_model> -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/voice.cmake)
+add_test(NAME speak-command
+  COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DPLAIN=$<TARGET_FILE:fake_llama> -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/speak.cmake)
+add_test(NAME pictures-command
+  COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -DPLAIN=$<TARGET_FILE:fake_llama> -DTRAIN=$<TARGET_FILE:fake_llama_train>
+          -DTINY=$<TARGET_FILE:make_model> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/pictures.cmake)
 
 add_test(NAME args
   COMMAND ${CMAKE_COMMAND} -DMEDIATOROS=$<TARGET_FILE:mediatoros> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/args.cmake)

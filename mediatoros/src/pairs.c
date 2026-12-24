@@ -13,7 +13,7 @@ static const char *text_of(const an_json *v)
 }
 
 /* Only the keys listed, with a space around each, and none twice. */
-static int keys_ok(const an_json *obj, const char *allowed, char *err, size_t errlen)
+int an_json_keys_ok(const an_json *obj, const char *allowed, char *err, size_t errlen)
 {
     for (size_t i = 0; i < obj->u.obj.n; i++) {
         const char *k = obj->u.obj.keys[i];
@@ -45,7 +45,7 @@ static int messages(const an_json *list, an_turn *turns, char *err, size_t errle
             an_strlcpy(err, "a message has to be {\"role\": ..., \"content\": ...}", errlen);
             return -1;
         }
-        if (!keys_ok(m, " role content ", err, errlen)) return -1;
+        if (!an_json_keys_ok(m, " role content ", err, errlen)) return -1;
         const char *role = an_json_str(an_json_get(m, "role"), ""), *text = text_of(an_json_get(m, "content"));
         int talk = n - (n > 0 && strcmp(turns[0].role, "system") == 0); /* turns so far, without that one */
         if (!text) {
@@ -74,11 +74,27 @@ int an_pairs_line(const char *line, size_t len, an_turn turns[AN_PAIR_TURNS], an
         an_strlcpy(err, "a line has to be {\"question\": ..., \"answer\": ...}", errlen);
         goto bad;
     }
+    if (an_json_get(root, "picture") && !text_of(an_json_get(root, "picture"))) {
+        an_strlcpy(err, "\"picture\" has to be the name of a file", errlen);
+        goto bad;
+    }
+    if (an_json_get(root, "prompt") || an_json_get(root, "completion")) { /* a text as it stands */
+        static const char *const PART[2] = {"prompt", "completion"}, *const AS[2] = {AN_ROLE_GIVEN, AN_ROLE_WANTED};
+        if (!an_json_keys_ok(root, " prompt completion ", err, errlen)) goto bad;
+        for (int i = 0; i < 2; i++) {
+            turns[i].role = AS[i];
+            turns[i].text = text_of(an_json_get(root, PART[i]));
+            if (turns[i].text) continue;
+            snprintf(err, errlen, "\"%s\" has to be a text that is not empty", PART[i]);
+            goto bad;
+        }
+        return 2;
+    }
     if ((list = an_json_get(root, "messages")) != NULL) {
-        if (!keys_ok(root, " messages ", err, errlen) || (n = messages(list, turns, err, errlen)) < 0) goto bad;
+        if (!an_json_keys_ok(root, " messages picture ", err, errlen) || (n = messages(list, turns, err, errlen)) < 0) goto bad;
         return n;
     }
-    if (!keys_ok(root, " question answer system ", err, errlen)) goto bad;
+    if (!an_json_keys_ok(root, " question answer system picture ", err, errlen)) goto bad;
     static const char *const KEY[3] = {"system", "question", "answer"}, *const ROLE[3] = {"system", "user", "assistant"};
     for (int i = 0; i < 3; i++) {
         const an_json *v = an_json_get(root, KEY[i]);
@@ -95,6 +111,12 @@ bad:
     an_jdoc_free(*doc);
     *doc = NULL;
     return -1;
+}
+
+const char *an_pairs_picture(const an_jdoc *doc)
+{
+    const an_json *root = doc ? an_jdoc_root(doc) : NULL;
+    return root && root->type == AN_J_OBJ ? text_of(an_json_get(root, "picture")) : NULL;
 }
 
 void an_pairs_free(an_pairs *p)
@@ -159,7 +181,7 @@ int an_pairs_read(const char *text, size_t len, int piece, an_pairs_chat chat, v
         }
         if (k > 0) {
             int first = out->start[out->n];
-            used = chat(model, turns, k, out->tokens + first, out->learn + first, ROOM, why, sizeof(why));
+            used = chat(model, turns, k, an_pairs_picture(doc), out->tokens + first, out->learn + first, ROOM, why, sizeof(why));
             if (used > piece)
                 snprintf(why, sizeof(why), "this pair has %d tokens, and a step takes %d; --ctx %d would do", used, piece, (used + 255) / 256 * 256);
         }

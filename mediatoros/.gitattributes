@@ -2,3 +2,5 @@
 * text=auto eol=lf
 *.bat text eol=crlf
 *.bin binary
+*.pth binary
+*.wav binary

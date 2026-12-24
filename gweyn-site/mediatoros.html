@@ -190,9 +190,11 @@
     <table class="releases tested">
       <thead><tr><th scope="col">Part</th><th scope="col">State</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Running a model on the CPU</th><td>Works. One real model has run, on Windows</td></tr>
+        <tr><th scope="row">Running a model on the CPU</th><td>Works. Three small real models have run, on Windows</td></tr>
         <tr><th scope="row">Running on a GPU</th><td>Works on one integrated GPU; a separate one has not been tried <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">Fine-tuning</th><td>Works on the CPU, with arithmetic of its own. It knows five kinds of model (Qwen3, Qwen2, Llama, SmolLM3, Gemma 3); only Qwen3 has been trained as a real one <span class="st open">experimental</span></td></tr>
+        <tr><th scope="row">Telling kinds of pictures apart</th><td>A small layer learns your own kinds, on top of a model that reads pictures. Tried with one model on drawn shapes: all 15 it had not seen were told right. No photographs yet <span class="st open">experimental</span></td></tr>
+        <tr><th scope="row">A voice for a speech model</th><td>From recordings to a sound file on the CPU, for OuteTTS 1.0. One voice was trained, one that Windows has built in: measured as that voice, not yet judged by ear, and no person’s voice has been tried <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">Taking turns on one machine</th><td>Works and is measured above. For machines we don’t have, only simulated</td></tr>
         <tr><th scope="row">macOS</th><td>Its tests pass; no real model has run there <span class="st open">experimental</span></td></tr>
         <tr><th scope="row">NPUs</th><td>Planned for, never run</td></tr>

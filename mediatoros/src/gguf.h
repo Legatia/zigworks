@@ -72,6 +72,18 @@ typedef struct {
     const float *data; /* dim[0] * dim[1] numbers, a row of dim[0] after another */
 } an_gguf_out;
 
+/* A note at the start of a file: a text, or where text is NULL a number,
+ * written as a float of four bytes or, with whole set, as a count. */
+typedef struct {
+    const char *key, *text;
+    double number;
+    int whole;
+} an_gguf_note;
+
+/* Writes a file with these notes and matrices, and hands it to the disk
+ * before it returns. Returns 0, or -1 with a message in err. */
+int an_gguf_write(const char *path, const an_gguf_note *notes, int n_notes, const an_gguf_out *t, int n, char *err, size_t errlen);
+
 /* Writes an adapter that llama.cpp loads with --adapter: arch is the model's
  * general.architecture, alpha what the sizes of the changes are scaled by
  * (divided by the rank). Returns 0, or -1 with a message in err. */

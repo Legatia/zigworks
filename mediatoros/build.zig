@@ -4,11 +4,13 @@ const core = [_][]const u8{
     "json.c",        "caps.c",        "threads.c", "probe.c",   "accel_windows.c", "accel_vulkan.c",
     "accel_linux.c", "accel_macos.c", "plan.c",    "cost.c",    "sched.c",         "exec.c",
     "files.c",       "tools.c",       "approve.c", "sandbox.c", "rpc.c",           "giveway.c",
-    "tune.c",        "pairs.c",       "bench.c",   "gguf.c",    "train.c",
+    "tune.c",        "pairs.c",       "bench.c",   "gguf.c",    "train.c",         "sort.c",    "pictures.c",
+    "voice.c",       "pick.c",        "pth.c",
 };
 const unit_tests = [_][]const u8{
     "json",    "caps", "plan", "cost",  "sched",   "exec",    "backend", "tools",
     "approve", "fuzz", "tune", "pairs", "sandbox", "giveway", "tkernel", "train",
+    "sort",    "voice", "pick",  "pth",   "sound",   "dac",
 };
 const flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wshadow", "-Wstrict-prototypes", "-Werror" };
 
@@ -55,6 +57,17 @@ pub fn build(b: *std.Build) void {
     const tk = b.addLibrary(.{ .name = "mediatorostk", .root_module = make.module("src/tkernel.c", &fast) });
     const tk_checked = b.addLibrary(.{ .name = "mediatorostk_checked", .root_module = make.module("src/tkernel.c", &.{"-O2"}) });
 
+    // The sound codec and what is measured of sound, the same: a second of
+    // speech is a few thousand million multiplications.
+    var sound_libs: [2]*std.Build.Step.Compile = undefined;
+    for ([_][]const []const u8{ &fast, &.{"-O2"} }, [_][]const u8{ "mediatorossound", "mediatorossound_checked" }, &sound_libs) |how, name, *l| {
+        const m = make.module("src/dac.c", how);
+        m.addCSourceFile(.{ .file = b.path("src/sound.c"), .flags = std.mem.concat(b.allocator, []const u8, &.{ &flags, how }) catch @panic("OOM") });
+        l.* = b.addLibrary(.{ .name = name, .root_module = m });
+    }
+    const sound = sound_libs[0];
+    const sound_checked = sound_libs[1];
+
     // stand-ins for the llama.cpp library, which is only ever loaded at run time
     var fakes: [4]*std.Build.Step.Compile = undefined;
     for ([_][]const u8{ "OK", "OLDER", "MISSING", "TRAIN" }, &fakes) |kind, *fake| {
@@ -67,7 +80,7 @@ pub fn build(b: *std.Build) void {
 
     make.libs = &.{};
     const tiny = b.addExecutable(.{ .name = "make_model", .root_module = make.module("tests/make_model.c", &.{}) });
-    make.libs = &.{ lib, ref, tk };
+    make.libs = &.{ lib, ref, tk, sound };
     const exe = b.addExecutable(.{ .name = "mediatoros", .root_module = make.module("src/main.c", &.{}) });
     b.installArtifact(exe);
 
@@ -79,11 +92,18 @@ pub fn build(b: *std.Build) void {
     // The tests write files where they run, so each gets a folder of its own.
     const folders = b.addWriteFiles();
     const unit_step = b.step("unit", "Run unit tests only");
-    for (unit_tests ++ [_][]const u8{"llama"}) |name| {
-        make.libs = if (std.mem.eql(u8, name, "backend")) &.{ lib, ref_checked, tk } else if (std.mem.eql(u8, name, "tkernel") or std.mem.eql(u8, name, "train")) &.{ lib, ref, tk_checked } else &.{ lib, ref, tk };
+    // -Donly=voice,cli-voice runs only those: a unit test by its name, a check of the command as cli-NAME.
+    const only = b.option([]const u8, "only", "Run only these tests, separated by commas (a check of the command is cli-NAME)");
+    for (unit_tests ++ [_][]const u8{ "llama", "pictures" }) |name| {
+        if (!wanted(only, name)) continue;
+        make.libs = if (std.mem.eql(u8, name, "backend")) &.{ lib, ref_checked, tk, sound } else if (std.mem.eql(u8, name, "tkernel") or std.mem.eql(u8, name, "train")) &.{ lib, ref, tk_checked, sound } else if (std.mem.eql(u8, name, "dac") or std.mem.eql(u8, name, "sound")) &.{ lib, ref, tk, sound_checked } else &.{ lib, ref, tk, sound };
         const t = b.addExecutable(.{ .name = b.fmt("test_{s}", .{name}), .root_module = make.module(b.fmt("tests/test_{s}.c", .{name}), &.{}) });
         const r = b.addRunArtifact(t);
         if (std.mem.eql(u8, name, "llama")) for (fakes) |f| r.addArtifactArg(f);
+        if (std.mem.eql(u8, name, "pictures")) r.addArtifactArg(fakes[0]);
+        // a tiny sound codec, written by scripts/voice/make-test-codec.py
+        if (std.mem.eql(u8, name, "pth") or std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/tiny_codec.pth"));
+        if (std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/tiny_codec1.pth")); // the same with one book alone
         r.setCwd(folders.add(b.fmt("{s}/x", .{name}), "").dirname());
         r.has_side_effects = true;
         r.expectExitCode(0);
@@ -115,7 +135,8 @@ pub fn build(b: *std.Build) void {
         std.debug.print("mediatoros: there is no cmake on PATH, so `zig build test` leaves out the checks of the command\n", .{});
         return;
     };
-    for ([_][]const u8{ "args", "daemon", "finetune", "run" }) |name| {
+    for ([_][]const u8{ "args", "daemon", "finetune", "pictures", "run", "voice", "speak" }) |name| {
+        if (!wanted(only, b.fmt("cli-{s}", .{name}))) continue;
         const r = b.addSystemCommand(&.{cmake});
         r.addPrefixedArtifactArg("-DMEDIATOROS=", exe);
         r.addPrefixedDirectoryArg("-DSRC=", b.path("."));
@@ -132,4 +153,11 @@ pub fn build(b: *std.Build) void {
         r.setName(b.fmt("check {s}", .{name}));
         test_step.dependOn(&r.step);
     }
+}
+
+fn wanted(only: ?[]const u8, name: []const u8) bool {
+    const list = only orelse return true;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |one| if (std.mem.eql(u8, one, name)) return true;
+    return false;
 }

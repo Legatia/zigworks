@@ -9,9 +9,10 @@ static char g_seen[4096]; /* the turns of all lines, one after the other */
 static char g_err[400];
 
 /* As many tokens as the texts have letters, the assistant's are to be learned. */
-static int fake_chat(void *model, const an_turn *turns, int n, int32_t *out, int8_t *learn, int max, char *err, size_t errlen)
+static int fake_chat(void *model, const an_turn *turns, int n, const char *picture, int32_t *out, int8_t *learn, int max, char *err, size_t errlen)
 {
     int used = 0;
+    if (picture && !model) snprintf(g_seen + strlen(g_seen), sizeof(g_seen) - strlen(g_seen), "[picture:%.60s]", picture);
     for (int i = 0; i < n; i++) {
         size_t at = model ? 0 : strlen(g_seen); /* only the last one, if there are many */
         snprintf(g_seen + at, sizeof(g_seen) - at, "[%s:%.60s]", turns[i].role, turns[i].text);
@@ -75,6 +76,46 @@ int main(void)
     }
     an_pairs_free(&p);
     CHECK(!p.tokens && !p.start && p.n == 0);
+
+    /* a line may name a picture, in either form, and whoever makes the tokens is told */
+    static const char *const SEEN =
+        "{\"picture\": \"cat \\u00e9.jpg\", \"question\": \"What?\", \"answer\": \"A cat.\"}\n"
+        "{\"question\": \"Who?\", \"answer\": \"Me.\"}\n"
+        "{\"messages\": [{\"role\": \"user\", \"content\": \"1\"}, {\"content\": \"2\", \"role\": \"assistant\"}], \"picture\": \"b/c.png\"}\n";
+    CHECK(reads(SEEN, &p) == 0);
+    CHECK(strcmp(g_seen, "[picture:cat \xC3\xA9.jpg][user:What?][assistant:A cat.]\n"
+                         "[user:Who?][assistant:Me.]\n"
+                         "[picture:b/c.png][user:1][assistant:2]\n") == 0);
+    for (int i = 0; p.n == 3 && i < 3; i++) {
+        an_turn turns[AN_PAIR_TURNS];
+        an_jdoc *doc = NULL;
+        CHECK(an_pairs_line(SEEN + p.line[i], (size_t)p.len[i], turns, &doc, g_err, sizeof(g_err)) == 2);
+        const char *picture = an_pairs_picture(doc);
+        CHECK(i == 1 ? picture == NULL : picture && strcmp(picture, i ? "b/c.png" : "cat \xC3\xA9.jpg") == 0);
+        an_jdoc_free(doc);
+    }
+    an_pairs_free(&p);
+    CHECK(an_pairs_picture(NULL) == NULL);
+
+    /* a text as it stands: what is given and what is wanted, and nothing beside them */
+    static const char PLAIN[] = "{\"prompt\": \"<|s|>one\\n\", \"completion\": \"two<|e|>\"}\n{\"completion\": \"b\", \"prompt\": \"a\"}\n";
+    CHECK(reads(PLAIN, &p) == 0);
+    CHECK(strcmp(g_seen, "[given:<|s|>one\n][wanted:two<|e|>]\n[given:a][wanted:b]\n") == 0);
+    an_pairs_free(&p);
+    CHECK(refused("{\"prompt\": \"a\"}", "line 1: \"completion\" has to be a text that is not empty"));
+    CHECK(refused("{\"completion\": \"a\"}", "line 1: \"prompt\" has to be a text that is not empty"));
+    CHECK(refused("{\"prompt\": \"a\", \"completion\": \"\"}", "\"completion\" has to be a text that is not empty"));
+    CHECK(refused("{\"prompt\": 5, \"completion\": \"b\"}", "\"prompt\" has to be a text that is not empty"));
+    CHECK(refused("{\"prompt\": \"a\", \"completion\": \"b\", \"picture\": \"c.png\"}", "picture"));
+    CHECK(refused("{\"prompt\": \"a\", \"completion\": \"b\", \"answer\": \"c\"}", "answer"));
+    CHECK(refused("{\"question\": \"a\", \"answer\": \"b\", \"completion\": \"c\"}", "question"));
+    CHECK(refused("{\"prompt\": \"a\", \"completion\": \"b\", \"system\": \"c\"}", "system"));
+    CHECK(refused("{\"picture\": \"\", \"question\": \"a\", \"answer\": \"b\"}", "line 1: \"picture\" has to be the name of a file"));
+    CHECK(refused("{\"picture\": 7, \"question\": \"a\", \"answer\": \"b\"}", "\"picture\" has to be the name of a file"));
+    CHECK(refused("{\"picture\": [\"a.png\"], \"messages\": [{\"role\": \"user\", \"content\": \"1\"}, {\"role\": \"assistant\", \"content\": \"1\"}]}",
+                  "\"picture\" has to be the name of a file"));
+    CHECK(refused("{\"picture\": \"a\", \"picture\": \"b\", \"question\": \"a\", \"answer\": \"b\"}", "\"picture\" is there twice"));
+    CHECK(refused("{\"pictures\": \"a\", \"question\": \"a\", \"answer\": \"b\"}", "\"pictures\" is not known here; known are question answer system picture"));
 
     /* nothing is left out without a word, and the line is named */
     CHECK(refused("", "no pairs"));

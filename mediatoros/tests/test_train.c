@@ -71,8 +71,10 @@ static void some_tokens(int32_t *tok, int8_t *learn)
 }
 
 /* The slope the engine works out, against the loss a little to either side. */
-static void slopes_agree(const char *file, int blocks, int threads, const int8_t *learn_or_null, int layers)
+static void slopes_agree_with(const char *file, int blocks, int threads, const int8_t *learn_or_null, int layers, int with_rows)
 {
+    enum { ROWS = 4, AT = 2 };
+    static float rows[ROWS * D];
     an_trainer tr;
     an_train *t = opened(file, blocks, threads, NULL, &tr);
     int32_t tok[PIECE];
@@ -81,6 +83,12 @@ static void slopes_agree(const char *file, int blocks, int threads, const int8_t
     CHECK(t != NULL);
     if (!t) return;
     some_tokens(tok, learn);
+    if (with_rows) { /* rows in place of some tokens, as a picture's are */
+        g_seed = 77;
+        for (int i = 0; i < ROWS * D; i++) rows[i] = 0.5f * rnd();
+        for (int k = 0; k < ROWS; k++) tok[AT + k] = VOCAB + k;
+        an_train_rows(t, rows, ROWS);
+    }
     const int8_t *mask = learn_or_null ? learn : NULL;
     float *p = an_train_numbers(t, &n), *slope = (float *)malloc(n * sizeof(float)), *keep = (float *)malloc(n * sizeof(float));
     CHECK(n == (size_t)RANK * 512 * (size_t)(blocks ? blocks : layers));
@@ -95,7 +103,9 @@ static void slopes_agree(const char *file, int blocks, int threads, const int8_t
         CHECK(tr.loss(t, tok, mask, PIECE, &plain) == 0);
         CHECK_NEAR(at, plain, 1e-6);
         enum { PARTS = 64 };
-        const float h = 0.004f;
+        /* rows by chance are larger than a token's numbers and the loss bends more: with the wider step one part in
+         * 64 of one kind was 5% off, with half of it and less none was */
+        const float h = with_rows ? 0.002f : 0.004f;
         int off = 0;
         for (int part = 0; part < PARTS; part++) {
             size_t from = n * (size_t)part / PARTS, to = n * (size_t)(part + 1) / PARTS;
@@ -113,7 +123,8 @@ static void slopes_agree(const char *file, int blocks, int threads, const int8_t
             double found = (up - down) / (2.0 * h);
             if (fabs(found - want) > 2e-3 + 0.02 * fabs(want)) {
                 off++;
-                fprintf(stderr, "  numbers %d to %d: the engine says %.5f, the loss itself %.5f\n", (int)from, (int)to, want, found);
+                fprintf(stderr, "  %s, %d blocks learn%s, numbers %d to %d: the engine says %.5f, the loss itself %.5f\n", file, blocks,
+                        with_rows ? ", with rows" : "", (int)from, (int)to, want, found);
             }
             largest = fabs(want) > largest ? fabs(want) : largest;
         }
@@ -122,6 +133,11 @@ static void slopes_agree(const char *file, int blocks, int threads, const int8_t
     }
     free(slope), free(keep);
     an_train_close(t);
+}
+
+static void slopes_agree(const char *file, int blocks, int threads, const int8_t *learn_or_null, int layers)
+{
+    slopes_agree_with(file, blocks, threads, learn_or_null, layers, 0);
 }
 
 /* ---------- the same model, worked out the long way ---------------------- */
@@ -183,7 +199,9 @@ static void plus_bias(double *v, const float *bias, int n)
     for (int i = 0; bias && i < n; i++) v[i] += bias[i];
 }
 
-/* Scores for every token after each of n tokens; the file must hold plain floats. */
+/* Scores for every token after each of n tokens; the file must hold plain floats.
+ * A token from VOCAB on is a row of g_rows, taken as it is. */
+static const float *g_rows;
 static int long_way(const char *file, const model *m, const int32_t *tok, int n, double *scores)
 {
     enum { DQ = HEADS * HD, DK = KV * HD };
@@ -194,7 +212,8 @@ static int long_way(const char *file, const model *m, const int32_t *tok, int n,
     if (!f) return -1;
     const float *embd = numbers_of(f, "token_embd.weight", 0), *head = numbers_of(f, "output.weight", 0);
     for (int t = 0; t < n; t++)
-        for (int i = 0; i < D; i++) x[t][i] = embd[tok[t] * D + i] * (kind->scaled ? sqrt((double)D) : 1.0);
+        for (int i = 0; i < D; i++)
+            x[t][i] = tok[t] >= VOCAB ? g_rows[(tok[t] - VOCAB) * D + i] : embd[tok[t] * D + i] * (kind->scaled ? sqrt((double)D) : 1.0);
     for (int l = 0; l < tiny_layers(m); l++) {
         for (int t = 0; t < n; t++) {
             evened(x[t], numbers_of(f, "blk.%d.attn_norm.weight", l), D, n1);
@@ -266,6 +285,96 @@ static void same_as_the_long_way(an_train *t, const char *file, const model *m, 
     CHECK(an_train_scores(t, tok, PIECE, PIECE - 1, 2, again) == -1 && an_train_scores(t, tok, PIECE, -1, 1, again) == -1);
 }
 
+/* Rows given in place of tokens, as those of a picture are that another model
+ * has looked at. */
+static void rows_in_place(an_train *t, const an_trainer *tr, const char *file, const model *m, const int32_t *tok)
+{
+    enum { ROWS = 5, AT = 3 };
+    static double want[PIECE * VOCAB];
+    static float got[PIECE * VOCAB], plain[PIECE * VOCAB], rows[ROWS * D];
+    int32_t mixed[PIECE], wrong[PIECE];
+    int8_t learn[PIECE];
+    const tiny_kind *kind = tiny_kind_of(m);
+    double off = 0, loss = 0, by_hand = 0;
+    int counted = 0, differ = 0;
+    an_gguf *f = an_gguf_open(file, g_err, sizeof(g_err));
+    CHECK(f != NULL && an_train_width(t) == D);
+    if (!f) return;
+    /* the model's own numbers for a token, given as a row, are that token */
+    const float *embd = numbers_of(f, "token_embd.weight", 0);
+    memcpy(mixed, tok, sizeof(mixed));
+    for (int k = 0; k < ROWS; k++) {
+        for (int i = 0; i < D; i++) rows[k * D + i] = embd[tok[AT + k] * D + i] * (kind->scaled ? sqrtf((float)D) : 1.0f);
+        mixed[AT + k] = VOCAB + k;
+    }
+    an_gguf_close(f);
+    an_train_rows(t, rows, ROWS);
+    CHECK(an_train_scores(t, tok, PIECE, 0, PIECE, plain) == 0 && an_train_scores(t, mixed, PIECE, 0, PIECE, got) == 0);
+    for (int i = 0; i < PIECE * VOCAB; i++) off = fabs(got[i] - plain[i]) > off ? fabs(got[i] - plain[i]) : off;
+    if (off >= 1e-5) fprintf(stderr, "%s: a token's own numbers as a row move a score by %g\n", file, off);
+    CHECK(off < 1e-5);
+    /* and which row is which counts: two of them the other way round are other tokens */
+    mixed[AT] = VOCAB + 1, mixed[AT + 1] = VOCAB;
+    CHECK(tok[AT] != tok[AT + 1] && an_train_scores(t, mixed, PIECE, 0, PIECE, got) == 0);
+    CHECK(memcmp(got, plain, AT * VOCAB * sizeof(float)) == 0);
+    for (int place = AT; place < PIECE; place++) differ += memcmp(got + place * VOCAB, plain + place * VOCAB, VOCAB * sizeof(float)) != 0;
+    CHECK(differ == PIECE - AT);
+    mixed[AT] = VOCAB, mixed[AT + 1] = VOCAB + 1;
+
+    /* rows that are no token's, against the long way */
+    g_seed = 77;
+    for (int i = 0; i < ROWS * D; i++) rows[i] = 0.5f * rnd();
+    g_rows = rows;
+    CHECK(long_way(file, m, mixed, PIECE, want) == 0);
+    g_rows = NULL;
+    CHECK(an_train_scores(t, mixed, PIECE, 0, PIECE, got) == 0);
+    off = 0;
+    for (int i = 0; i < PIECE * VOCAB; i++) off = fabs(got[i] - want[i]) > off ? fabs(got[i] - want[i]) : off;
+    if (off >= 2e-4) fprintf(stderr, "%s: with rows a score is off by %g\n", file, off);
+    CHECK(off < 2e-4);
+
+    /* a row is never something to learn: the loss is over the places a token follows */
+    for (int mask = 0; mask < 2; mask++) {
+        by_hand = 0, counted = 0;
+        for (int i = 0; i < PIECE; i++) learn[i] = i % 3 != 1;
+        for (int i = 0; i + 1 < PIECE; i++) {
+            double sum = 0;
+            if (mixed[i + 1] >= VOCAB || (mask && !learn[i + 1])) continue;
+            for (int v = 0; v < VOCAB; v++) sum += exp(want[i * VOCAB + v]);
+            by_hand += log(sum) - want[i * VOCAB + mixed[i + 1]];
+            counted++;
+        }
+        CHECK(counted > 0 && counted <= PIECE - 1 - ROWS && (mask || counted == PIECE - 1 - ROWS));
+        CHECK(tr->loss(t, mixed, mask ? learn : NULL, PIECE, &loss) == 0);
+        CHECK_NEAR(loss, by_hand / counted, 2e-4);
+    }
+    int32_t only[4] = {tok[0], VOCAB, VOCAB + 1, VOCAB + 2};
+    CHECK(tr->loss(t, only, NULL, 4, &loss) == -1 && strstr(tr->why(t), "none of the tokens"));
+
+    /* no more rows than were given, and none once they are taken back */
+    memcpy(wrong, mixed, sizeof(wrong));
+    wrong[AT] = VOCAB + ROWS;
+    CHECK(tr->loss(t, wrong, NULL, PIECE, &loss) == -1 && strstr(tr->why(t), "not one the model knows"));
+    wrong[AT] = 2147483647;
+    CHECK(tr->loss(t, wrong, NULL, PIECE, &loss) == -1);
+    wrong[AT] = -1;
+    CHECK(tr->loss(t, wrong, NULL, PIECE, &loss) == -1);
+    an_train_rows(t, rows, 2);
+    wrong[AT] = VOCAB + 2;
+    CHECK(tr->loss(t, wrong, NULL, PIECE, &loss) == -1);
+    wrong[AT] = VOCAB + 1;
+    for (int k = 2; k < ROWS; k++) wrong[AT + k] = tok[AT + k];
+    CHECK(tr->loss(t, wrong, NULL, PIECE, &loss) == 0);
+    an_train_rows(t, rows, 0);
+    CHECK(tr->loss(t, mixed, NULL, PIECE, &loss) == -1 && strstr(tr->why(t), "not one the model knows"));
+    an_train_rows(t, NULL, 3);
+    CHECK(tr->loss(t, mixed, NULL, PIECE, &loss) == -1);
+    an_train_rows(t, rows, ROWS);
+    CHECK(tr->loss(t, mixed, NULL, PIECE, &loss) == 0);
+    an_train_rows(t, NULL, 0);
+    CHECK(tr->loss(t, mixed, NULL, PIECE, &loss) == -1 && tr->loss(t, tok, NULL, PIECE, &loss) == 0);
+}
+
 /* Another kind of model: the engine against the long way, the same numbers
  * stored in two ways, and its slopes. Returns the loss, to tell kinds apart. */
 static double a_kind(const char *arch, int layers, int window, int no_factors, const int32_t *tok, const int8_t *learn)
@@ -282,9 +391,11 @@ static double a_kind(const char *arch, int layers, int window, int no_factors, c
         same_as_the_long_way(t, "test_train_kind.gguf", &m, tok);
         CHECK(tr.loss(t, tok, learn, PIECE, &a) == 0 && tr.loss(u, tok, learn, PIECE, &b) == 0);
         CHECK_NEAR(a, b, 1e-5);
+        rows_in_place(t, &tr, "test_train_kind.gguf", &m, tok);
     }
     an_train_close(t), an_train_close(u);
     slopes_agree("test_train_kind.gguf", 0, 2, learn, count);
+    slopes_agree_with("test_train_kind.gguf", 0, 1, NULL, count, 1);
     slopes_agree("test_train_kind4.gguf", 1, 1, NULL, count); /* only the last block learns */
     CHECK(remove("test_train_kind.gguf") == 0 && remove("test_train_kind4.gguf") == 0);
     return a;
@@ -335,6 +446,7 @@ int main(void)
             CHECK(a > 1.0 && a < 20.0);
             CHECK_NEAR(loss_from_scores(t, tok, learn, PIECE), a, 1e-5);
             same_as_the_long_way(t, "test_train_f32.gguf", &f32, tok);
+            rows_in_place(t, &tr, "test_train_f32.gguf", &f32, tok);
             /* fewer tokens, and all of them to learn */
             CHECK(tr.loss(t, tok, NULL, 5, &c) == 0);
             CHECK_NEAR(loss_from_scores(t, tok, NULL, 5), c, 1e-5);
@@ -357,6 +469,8 @@ int main(void)
         slopes_agree("test_train_f32.gguf", 0, 3, learn, LAYERS);
         slopes_agree("test_train_f32.gguf", 1, 1, NULL, LAYERS); /* only the last block learns */
         slopes_agree("test_train_q4.gguf", 0, 2, NULL, LAYERS);
+        slopes_agree_with("test_train_f32.gguf", 0, 2, learn, LAYERS, 1); /* with rows where some tokens were */
+        slopes_agree_with("test_train_q4.gguf", 1, 1, NULL, LAYERS, 1);
 
         /* the other kinds of model, and what each can come with; no two give the same loss */
         double losses[9];

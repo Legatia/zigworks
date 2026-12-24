@@ -71,6 +71,8 @@ struct an_train {
     float eps, scale;
     float looks_scale;        /* what the scores of attention are multiplied by */
     float embd_scale;         /* and a token's numbers, at the start */
+    const float *rows;        /* [n_rows][d]: what stands in for tokens, the caller's; token vocab + k is row k */
+    int n_rows;
     float *cosv[2], *sinv[2]; /* [piece][hd / 2]: for blocks that see everything, and for those with a window */
 
     float *p, *grad, *m1, *m2; /* the numbers that learn, their slope, and what the optimizer remembers */
@@ -513,6 +515,10 @@ static void embed_rows(void *arg, int from, int to)
     const an_train *t = j->t;
     for (int i = from; i < to; i++) {
         float *x = t->x + (size_t)i * t->d;
+        if (j->tokens[i] >= t->vocab) { /* a row that was given: taken as it is, as llama.cpp takes one */
+            memcpy(x, t->rows + (size_t)(j->tokens[i] - t->vocab) * t->d, (size_t)t->d * sizeof(float));
+            continue;
+        }
         an_tk_row(&t->embd, j->tokens[i], 0, t->d, x);
         if (t->embd_scale != 1.0f)
             for (int c = 0; c < t->d; c++) x[c] *= t->embd_scale;
@@ -547,7 +553,7 @@ static int through_blocks(an_train *t, const int32_t *tokens, int n, int keep)
         return -1;
     }
     for (int i = 0; i < n; i++)
-        if (tokens[i] < 0 || tokens[i] >= t->vocab) {
+        if (tokens[i] < 0 || tokens[i] - t->vocab >= t->n_rows) {
             snprintf(t->why, sizeof(t->why), "token %d is not one the model knows", (int)tokens[i]);
             return -1;
         }
@@ -592,12 +598,19 @@ static void loss_row(void *arg, int i, int worker)
     s[want] -= j->each;
 }
 
+/* Whether the model is to get what stands at place i right. A row that was
+ * given is never that: the model has a score for every token and none for a row. */
+static int to_learn(const an_train *t, const int32_t *tokens, const int8_t *learn, int i)
+{
+    return (!learn || learn[i]) && tokens[i] < t->vocab;
+}
+
 static int run(an_train *t, const int32_t *tokens, const int8_t *learn, int n, int slope, double *loss)
 {
     int place[HEAD_AT_ONCE], counted = 0;
     double total = 0;
     if (through_blocks(t, tokens, n, slope) != 0) return -1;
-    for (int i = 0; i + 1 < n; i++) counted += !learn || learn[i + 1];
+    for (int i = 0; i + 1 < n; i++) counted += to_learn(t, tokens, learn, i + 1);
     if (!counted) {
         an_strlcpy(t->why, "none of the tokens is one to learn", sizeof(t->why));
         return -1;
@@ -607,7 +620,7 @@ static int run(an_train *t, const int32_t *tokens, const int8_t *learn, int n, i
         loss_job j;
         int count = 0;
         for (; i + 1 < n && count < HEAD_AT_ONCE; i++)
-            if (!learn || learn[i + 1]) place[count++] = i;
+            if (to_learn(t, tokens, learn, i + 1)) place[count++] = i;
         if (!count) break;
         if (scores_at(t, place, count) != 0) return -1;
         j.t = t, j.tokens = tokens, j.place = place, j.each = slope ? 1.0f / (float)counted : 0;
@@ -717,6 +730,13 @@ static const char *train_why(void *user)
 }
 
 int an_train_vocab(const an_train *t) { return t->vocab; }
+int an_train_width(const an_train *t) { return t->d; }
+
+void an_train_rows(an_train *t, const float *rows, int n)
+{
+    t->rows = n > 0 ? rows : NULL;
+    t->n_rows = t->rows ? n : 0;
+}
 
 int an_train_scores(an_train *t, const int32_t *tokens, int n, int from, int count, float *out)
 {

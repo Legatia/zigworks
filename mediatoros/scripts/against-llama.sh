@@ -1,7 +1,8 @@
 #!/bin/sh
 # Holds the training engine against llama.cpp itself: the same model file, the
 # same tokens, and for every place the score each gives to every token there
-# is. Then the engine trains for forty steps, and llama.cpp loads the adapter
+# is; and once more with rows of numbers in place of a quarter of the tokens,
+# which is how a picture reaches a model. Then the engine trains for forty steps, and llama.cpp loads the adapter
 # it wrote and is asked again. This is how each kind of model the engine knows
 # was checked, and how a new kind or a real file of a kind should be.
 #
@@ -48,10 +49,10 @@ bad=0
 # one NAME MODEL [OTHER]: before any step, then after forty
 one() {
     echo "$1"
-    "$against" "$LIB" "$2" "${3:--}" 2> "$tmp/err" | sed 's/^/  as it is:      /' || true
+    "$against" "$LIB" "$2" "${3:--}" 2> "$tmp/err" | sed 's/^with rows/  &/; s/^/  as it is:      /' || true
     "$against" "$LIB" "$2" "${3:--}" > /dev/null 2>&1 || { bad=$((bad + 1)); echo "  NOT ALIKE"; }
     "$against" "$LIB" "$2" "${3:--}" 40 "$work/adapter.gguf" > "$tmp/out" 2> "$tmp/err" || { bad=$((bad + 1)); echo "  NOT ALIKE after training"; }
-    sed 's/^ *step/  step/; s/^\([0-9]\)/  after 40 steps: \1/' "$tmp/out"
+    sed 's/^ *step/  step/; s/^with rows/  &/; s/^\([0-9 ]\)/  after 40 steps: \1/' "$tmp/out"
 }
 
 if [ -z "$MODEL" ]; then

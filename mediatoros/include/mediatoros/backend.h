@@ -14,6 +14,7 @@
 #ifndef MEDIATOROS_BACKEND_H
 #define MEDIATOROS_BACKEND_H
 
+#include "mediatoros/pick.h"
 #include "mediatoros/plan.h"
 #include "mediatoros/tune.h"
 
@@ -99,7 +100,19 @@ an_llama_model *an_llama_open(const an_llama_opts *o, char *err, size_t errlen);
  * an_llama_chat), and no session can be made of it. For a training engine
  * that reads the weights itself. The adapter and the device are not looked at. */
 an_llama_model *an_llama_open_words(const an_llama_opts *o, char *err, size_t errlen);
+/* The same with the model's sizes as well, for the part that looks at pictures
+ * (an_llama_eyes_open), which has to know how wide the model's rows are and
+ * whether its file fits the model. llama.cpp reads a model's sizes only when
+ * it loads the model in full, so that is what this does, on the CPU: the file
+ * is mapped and not copied. No session can be made of it either. */
+an_llama_model *an_llama_open_sizes(const an_llama_opts *o, char *err, size_t errlen);
 void an_llama_close(an_llama_model *m); /* after its sessions */
+
+/* How the sessions made of m from now on choose the next token: with chance,
+ * by the rules of pick.h, each session with draws of its own from the same
+ * seed. NULL: the most likely token every time, as a model starts out. -1 and
+ * a message if a setting is out of its range. */
+int an_llama_pick(an_llama_model *m, const an_pick_opts *o, char *err, size_t errlen);
 
 extern const an_backend AN_BACKEND_LLAMA;
 
@@ -115,6 +128,62 @@ typedef struct {
  * is to say, with the mark that ends them. Nothing in a text is taken for such
  * a mark. Returns how many tokens, or -1 with a message. */
 int an_llama_chat(void *m, const an_turn *turns, int n, int32_t *out, int8_t *learn, int max, char *err, size_t errlen);
+
+/* The part of a model that looks at pictures: a file of its own (llama.cpp
+ * calls it the mmproj) that belongs to the model m, read by the library that
+ * llama.cpp has for this (mtmd, beside the first one). It turns a picture
+ * into rows of numbers, which the model takes in place of tokens. Pictures
+ * are looked at on the CPU. m has to be opened with its sizes
+ * (an_llama_open_sizes, or an_llama_open): one opened for its words alone is
+ * refused. It has to stay open for as long as this is. */
+typedef struct an_llama_eyes an_llama_eyes;
+an_llama_eyes *an_llama_eyes_open(an_llama_model *m, const char *mmproj, int threads, char *err, size_t errlen);
+void an_llama_eyes_close(an_llama_eyes *e);
+int an_llama_eyes_width(const an_llama_eyes *e); /* numbers in a row */
+
+/* A picture as the model is given it: rows, and for some models tokens
+ * around or between them. */
+typedef struct {
+    int32_t *tokens; /* n of them; one below 0 stands for a row: -1 for the first of rows, -2 for the second */
+    int n;
+    float *rows; /* n_rows of them, each an_llama_eyes_width() numbers */
+    int n_rows;
+    /* 1: the model reads the rows one after the other, each at a place of its own, as it reads tokens.
+     * 0: it reads them all at once, or places them in two directions, which this program cannot do */
+    int piecewise;
+} an_seen;
+
+/* Looks at a picture: file is what a file of it holds (JPEG, PNG and what
+ * else the library reads), len bytes. Returns 0 and fills *out, to be freed
+ * with an_seen_free; or -1 with a message. */
+int an_llama_see(an_llama_eyes *e, const unsigned char *file, size_t len, an_seen *out, char *err, size_t errlen);
+void an_seen_free(an_seen *s);
+
+/* As an_llama_chat, with a picture in front of what the user says first. Row
+ * k of the picture comes out as the token (how many tokens the model knows) +
+ * first_row + k, which is how mediatoros/train.h takes rows. */
+/* Roles of a text that is taken as it stands, without the chat format of the
+ * model: what is given, and what is to be written after it, which is what is
+ * learned. Marks of the model in them, such as <|im_end|>, are read as
+ * marks. A conversation is either one "given" and then at most one "wanted",
+ * or it has none of them. */
+#define AN_ROLE_GIVEN "given"
+#define AN_ROLE_WANTED "wanted"
+
+/* The token that a mark of the model is, such as <|im_end|>, or -1 if the
+ * model does not have it as one token. */
+int an_llama_mark(void *model, const char *mark);
+/* The text of a token as the backend's piece() gives it, but with a mark of
+ * the model written out too, which piece() leaves out. */
+int an_llama_piece_marks(void *model, int32_t token, char *out, size_t max);
+
+int an_llama_chat_seen(void *m, const an_turn *turns, int n, const an_seen *seen, int first_row, int32_t *out, int8_t *learn, int max, char *err,
+                       size_t errlen);
+
+/* As the eval of AN_BACKEND_LLAMA, for tokens of which some stand for rows in
+ * that way: row k of rows is (how many tokens the model knows) + k, and has
+ * width numbers, which has to be how many the model takes. */
+int an_llama_eval_seen(void *session, const int32_t *tokens, int n, const float *rows, int n_rows, int width);
 
 /* Fine-tuning by a small adapter (LoRA) next to the unchanged model. Needs a
  * library that can: llama.cpp itself cannot yet, its fork QVAC Fabric can.
