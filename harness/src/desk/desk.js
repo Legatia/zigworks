@@ -3510,6 +3510,7 @@ async function loadState() {
   renderChat();
   renderCard();
   renderSettings();
+  bringPortrait();
   ensureAvatar();
   sayFloat();
   answersOver(asked);
@@ -3844,12 +3845,12 @@ function inTurn(what, send) {
 // what goes out once the post before it is answered
 const held = new Set();
 
-/** Sends `send` once `before` is answered (taken; a refused one takes it along). When the page is left first it goes out then. */
+/** Sends `send` once `before` is answered. When the page is left first it goes out then. */
 function after(before, send) {
   return new Promise((done) => {
     const go = () => { if (held.delete(go)) done(send()); };
     held.add(go);
-    before.then(go, () => held.delete(go));
+    before.then(go);
   });
 }
 
@@ -3858,6 +3859,7 @@ function goOut() {
   going = true;
   for (const go of [...held]) go();
   saveWaiting();
+  keepBringing();
 }
 addEventListener("pagehide", goOut);
 // (the browser may keep the page whole and show it again)
@@ -4463,28 +4465,61 @@ for (const id of ["whoName", "whoAddress"]) {
   $(id).addEventListener("blur", () => { $(id + "Hint").hidden = true; });
 }
 
-/**
- * Another personality answers; its portrait comes with it, where that
- * portrait is installed. That is a change of its own (pickAvatar): what came
- * of it is said under Portrait. It isn't asked for any more when another
- * personality or portrait was chosen meanwhile.
- */
+/** Another personality answers; its portrait comes with it, where that portrait is installed (bringPortrait). */
 function pickWho(c) {
   saveList($("whoChoices"), "whoPickOutcome", () => S.who.id, async () => {
-    const portrait = turns.get("avatarOutcome");
-    whoAsked = c;
-    const sent = inTurn("who", async () => {
-      await post("personality", { personality: c.id });
-      S.who.id = c.id;
-    });
-    after(sent, () => {
-      if (whoAsked !== c || turns.get("avatarOutcome") !== portrait || waiting.has($("avatarChoices"))) return;
-      if (c.avatar && c.avatar !== avatarNow() && (S.settings.avatars || []).includes(c.avatar)) pickAvatar(c.avatar);
-    });
-    await sent;
+    const mine = { who: c.id, at: Date.now(), turn: turns.get("avatarOutcome") };
+    bringing.push(mine);
+    try {
+      await inTurn("who", async () => {
+        await post("personality", { personality: c.id });
+        S.who.id = c.id;
+      });
+    } catch (e) {
+      // (with no answer, the next state tells whether harness took it)
+      if (!(e instanceof NoAnswer)) bringing = bringing.filter((x) => x !== mine);
+      throw e;
+    }
   }, renderWho);
 }
-let whoAsked = null; // the personality chosen last
+
+// The personalities chosen here whose portrait was not asked for yet: `who`,
+// when, and the last choice of a portrait then (`turn`). As the page is left
+// they go with the tab, under this key: the next desk in it asks.
+const BRINGS = "desk.brings";
+let bringing = [];
+try {
+  bringing = JSON.parse(sessionStorage.getItem(BRINGS)) || [];
+  sessionStorage.removeItem(BRINGS);
+} catch (_) {}
+
+function keepBringing() {
+  const left = bringing.filter((x) => x.turn === turns.get("avatarOutcome")).map((x) => ({ who: x.who, at: x.at, left: true }));
+  try {
+    if (left.length) sessionStorage.setItem(BRINGS, JSON.stringify(left));
+    else sessionStorage.removeItem(BRINGS);
+  } catch (_) {}
+}
+
+/**
+ * The portrait of the personality that stands, once no choice of one is on
+ * its way: harness takes any portrait, so one asked for before that would
+ * stay when its personality is refused. It is a change of its own
+ * (pickAvatar): what came of it is said under Portrait. It isn't asked for
+ * when a portrait was chosen meanwhile, nor after a minute.
+ */
+function bringPortrait() {
+  if (queues.has("who")) return;
+  bringing = bringing.filter((x) => Date.now() - x.at < 60000);
+  const at = bringing.map((x) => x.who).lastIndexOf(S.who.id);
+  // (chosen after it on the page left: harness may take that one yet)
+  if (at < 0 || bringing.slice(at + 1).some((x) => x.left)) return;
+  const { who, turn } = bringing[at];
+  bringing = [];
+  if (turn !== turns.get("avatarOutcome") || waiting.has($("avatarChoices"))) return;
+  const { avatar } = (S.who.choices || []).find((x) => x.id === who) || {};
+  if (avatar && avatar !== avatarNow() && (S.settings.avatars || []).includes(avatar)) pickAvatar(avatar);
+}
 
 // What the page last put in "Your own words". The field is filled from
 // harness only while it still holds that, so the saved words show and what

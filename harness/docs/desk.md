@@ -210,8 +210,10 @@ open item; see docs/desk-app.md.
   page they stand there again, not saved. A change harness refused
   is said at its setting, or under the chat when Settings is closed; a
   sentence too long for the room there is cut, with "Show all". A
-  personality's portrait is a change of its own: refused, that is said
-  under Portrait, and the personality stays chosen.
+  personality's portrait is a change of its own, asked for once harness
+  has taken the personality (by the next desk in the tab, when the page
+  was left before that): refused, that is said under Portrait, and the
+  personality stays chosen.
 - **Voice:** reading replies aloud, and whether the microphone is on.
 - **Connectors:** harness's directory of services
   ([MCP and connectors](mcp-and-connectors.md)), with your own

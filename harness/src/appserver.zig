@@ -3899,7 +3899,18 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     // a personality's portrait is compared with the one asked for last, and
     // is a change of its own under Portrait
     try expectHas(js, "const avatarNow = () => (avatarAsked ? avatarAsked.name : S.settings.avatar);");
-    try expectHas(js, "c.avatar !== avatarNow()");
+    try expectHas(js, "if (avatar && avatar !== avatarNow() && (S.settings.avatars || []).includes(avatar)) pickAvatar(avatar);");
+    // it is asked for in one place, once harness has taken the personality
+    // and no other is on its way (harness would take a portrait for one it
+    // refuses): of the one that stands, not when a portrait was chosen
+    // meanwhile. The page left before that, the next desk in the tab asks
+    try t.expectEqual(2, std.mem.count(u8, js, "bringPortrait()"));
+    try expectHas(js, "if (queues.has(\"who\")) return;");
+    try expectHas(js, "lastIndexOf(S.who.id);");
+    try expectHas(js, "if (turn !== turns.get(\"avatarOutcome\") || waiting.has($(\"avatarChoices\"))) return;");
+    try expectHas(js, "if (!(e instanceof NoAnswer)) bringing = bringing.filter((x) => x !== mine);");
+    try expectHas(js, "sessionStorage.setItem(BRINGS, JSON.stringify(left));");
+    try expectHas(js, "sessionStorage.removeItem(BRINGS);");
     // another voice drops the values refused for the one before
     try expectHas(js, "for (const [id, at] of speakFields) providerTaken(id, at, to);");
     // that no key is stored comes first, before what waits: a cut takes the wait
@@ -3917,9 +3928,10 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "if (was !== name) swapDraft(was);");
     // (what the page stores is Mute, which lists are folded, and, as it is
     // left, what is typed and not sent: that goes with the tab alone, under
-    // one key, which the next desk removes as it takes it)
-    try t.expectEqual(3, std.mem.count(u8, js, "Storage.setItem("));
-    try t.expectEqual(1, std.mem.count(u8, js, "sessionStorage.setItem("));
+    // one key, which the next desk removes as it takes it; and so under
+    // another the personalities whose portrait was not asked for yet)
+    try t.expectEqual(4, std.mem.count(u8, js, "Storage.setItem("));
+    try t.expectEqual(2, std.mem.count(u8, js, "sessionStorage.setItem("));
     try expectHas(js, "sessionStorage.setItem(LEFT, text);");
     try t.expectEqual(1, std.mem.count(u8, js, "addEventListener(\"pagehide\", leaving);"));
     try t.expectEqual(1, std.mem.count(u8, js, " leaving("));
