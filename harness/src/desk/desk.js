@@ -4029,7 +4029,7 @@ function keepAnswered(d, asked) {
   if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
   if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
   if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
-  if (d.settings && !d.settings.float) floatShut = false;
+  if (d.settings && !d.settings.float && !old("float")) floatShut = false;
   if (d.settings && (old("float") || floatShut)) keep(d.settings, S.settings, ["float"]);
   // (what became of a change whose answer never came is known now)
   if (d.settings && !old("speak")) speakSent = speakSent.filter((x) => !x.lost || asked <= x.lost);
