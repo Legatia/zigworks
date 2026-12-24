@@ -251,9 +251,9 @@ under `harness-vVERSION`.
   Korean) no longer sends the message or the answer in a WebKit from before
   April 2026.
 - A command that waits for your answer is never broken inside the dashes of
-  an option: `--save-dev` goes on to the next line whole, in the floating
-  window, in the bar over the apps and in the Inbox. What is copied is the
-  command as it is.
+  an option, or it read as another command: `--save-dev` goes on to the next
+  line whole, on the desk, in the floating window, in the bar over the apps
+  and in the Inbox. What is copied is the command as it is.
 - The Log says "No line matches." and "No lines yet." only of lines it has
   read. Until then it says "Loading…" or why they didn't load, whatever is
   typed in the filter.
@@ -263,8 +263,9 @@ under `harness-vVERSION`.
   their value: "App 2" stands before "App 10". Until now they went by the
   app's name, which isn't shown.
 - In the Log and the Inbox no date, count or "Run 9" is broken over two
-  lines, times stand under one another in figures of one width, and a day of
-  another year more than 180 days away has its year.
+  lines, and times stand under one another in figures of one width.
+- A day of another year, more than 180 days away, has its year: on a
+  message, under Lately and Changes, in the Log and in the Inbox.
 - In the Inbox the words of an urgent item, and of one opened by a link,
   stand in line with the others. Its mark is in the page's edge.
 - Signed out, "Open the desk." in the floating window opens the desk.
@@ -279,8 +280,6 @@ under `harness-vVERSION`.
   of any alphabet. Letters such as "é" or "Ж" counted as two.
 - Under Changes, a refused Undo has a column wide enough to read in a
   narrow window, with "Show all" under it.
-- Under Changes, a day of another year, more than 180 days ago, has its
-  year.
 - A line of facts in Settings that needs a second line breaks before a "·",
   and not inside a count.
 - A refused field in Settings has its outline in the red of the refusal
@@ -288,22 +287,18 @@ under `harness-vVERSION`.
 - In a narrow window Settings keep 16 px on either side.
 - With wider text spacing set in the browser, the lines under a field in
   Settings are no longer cut through.
-- An option of a command, `--save-dev` for one, goes on to the next line
-  whole in an item's title and text. It could be parted between its dashes,
-  and the command read as another one.
 - In a narrow window the message field stays where it is while a
   conversation loads, and a wheel or a trackpad that comes to the end of the
   conversation no longer moves the page under it.
-- There a live session has two rows in the top bar, the app and until when
-  over "paused" and "dry run", so neither of those is cut. Everywhere they
-  stand in that order.
-- The keyboard's ring is drawn whole round the conversation, off its text,
-  and isn't dimmed on an answer that is off. In the side panel what the
+- In a narrow window a live session has two rows in the top bar, the app and
+  until when over "paused" and "dry run", so neither of those is cut.
+  Everywhere they stand in that order.
+- The keyboard's ring is drawn whole round the conversation, off its text.
+  On an answer that is off or held for a moment it isn't dimmed, on the
+  desk, in the floating window and in the apps. In the side panel what the
   keyboard goes to is no longer under the panel's faded foot.
 - With letters set wider in your browser the small portrait's line has a
   second row where it would be cut.
-- A message or a line under Lately from another year has its year once it is
-  more than 180 days away.
 
 ### iMessage
 

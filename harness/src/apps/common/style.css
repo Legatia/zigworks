@@ -138,6 +138,10 @@ button.btn::after { content: ""; position: absolute; inset: 0; pointer-events: n
 button.btn:focus-visible { outline: none; --focus-edge: var(--accent); --focus-w: 2px; }
 /* off: by the attribute, or by aria-disabled where the focus must stay on it */
 button.btn:disabled, button.btn[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+/* (the keyboard's ring on it isn't dimmed, its words alone are) */
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  button.btn[aria-disabled="true"]:focus-visible { opacity: 1; color: color-mix(in srgb, var(--fg) 50%, transparent); }
+}
 button.btn:not(:disabled):not([aria-disabled="true"]):active { transform: scale(0.97); }
 
 /* a field: 44 px, filled as every field is, an edge that shows on the page */
@@ -229,6 +233,7 @@ code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
   button.btn::after { content: none; }
   button.btn:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   button.btn:disabled, button.btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  button.btn[aria-disabled="true"]:focus-visible { color: GrayText; }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */

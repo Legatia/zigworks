@@ -217,6 +217,17 @@ header .newer.in { justify-content: flex-end; }
    frame, the rest of the row is off (by aria-disabled: the focus stays) */
 #bar .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 #bar .choices button.pressed { opacity: 1; --focus-edge: var(--fg); --focus-w: 2px; }
+/* The keyboard's ring on an answer that is off or held isn't dimmed: its
+   words alone are, and a lit one's fill, by as much as the whole button is
+   without the ring. (A web view without color-mix or :has dims all of it.) */
+@supports (color: color-mix(in srgb, red 50%, transparent)) and selector(:has(a)) {
+  #bar .choices button[aria-disabled="true"]:focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--fg) 50%, transparent); }
+  #bar.settling .choices:has(:focus-visible), #bar .choices.held:has(:focus-visible) { opacity: 1; }
+  #bar.settling .choices:has(:focus-visible) button, #bar .choices.held:has(:focus-visible) button { opacity: 0.55; }
+  #bar.settling .choices button:focus-visible:not(.pressed), #bar .choices.held button:focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--fg) 55%, transparent); }
+  #bar .item.worded .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { --focus-edge: var(--accent); --focus-in: 0px; --lit: var(--need); --on: var(--panel-2); background: color-mix(in srgb, var(--lit) 50%, var(--on)); color: color-mix(in srgb, var(--on-accent) 50%, var(--on)); }
+  #bar .item.urgent.worded .answer button[aria-disabled="true"]:focus-visible { --lit: var(--alert); --on: var(--urgent-bg); }
+}
 #bar .choices button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 
 /* "Show all" and "Dismiss": the desk's link, in a 44 px
@@ -332,6 +343,7 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
   #bar .choices button::after { content: none; }
   #bar .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   #bar .choices button[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  #bar .choices button[aria-disabled="true"]:focus-visible:not(.pressed) { color: GrayText; }
   #bar .item.worded .answer button:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
   #bar .item.worded .answer button:focus-visible { outline-color: HighlightText; }
 }

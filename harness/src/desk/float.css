@@ -198,6 +198,15 @@ body[data-state="lost"] .state { color: var(--bad); }
    is not dimmed twice) */
 .need.settling .choices { opacity: 0.55; }
 .need.settling .choices button[aria-disabled="true"] { opacity: 1; }
+/* The keyboard's ring on an answer that is off or held isn't dimmed: its
+   words alone are, by as much as the whole button is without the ring.
+   (A web view without color-mix or :has dims all of it.) */
+@supports (color: color-mix(in srgb, red 50%, transparent)) and selector(:has(a)) {
+  .need .choices button[aria-disabled="true"]:focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--text) 50%, transparent); }
+  .need.settling .choices:has(:focus-visible) { opacity: 1; }
+  .need.settling .choices:has(:focus-visible) button { opacity: 0.55; }
+  .need.settling .choices button:focus-visible:not(.pressed) { opacity: 1; color: color-mix(in srgb, var(--text) 55%, transparent); }
+}
 /* an item that is closed keeps its words: where its choices were, how it
    ended (as tall as they were); where the line under them was, the
    way to put it away. Nothing else in the window moves. */
@@ -259,6 +268,7 @@ body[data-state="lost"] .state { color: var(--bad); }
   .need .choices button::after { content: none; }
   .need .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   .need .choices button[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  .need .choices button[aria-disabled="true"]:focus-visible:not(.pressed) { color: GrayText; }
   /* (a shadow isn't drawn there) */
   .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
 }
