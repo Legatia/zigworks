@@ -1150,7 +1150,9 @@ function answersOver(asked) {
   for (const [key, a] of answered) {
     if (asked <= a.at || performance.now() < a.at + 1600) continue;
     answered.delete(key);
-    letGo(a.box);
+    // (one that is closed with words in it waits for its "Dismiss")
+    const box = [a.box, ...copies(a.box.it)].find((x) => !x.classList.contains("gone"));
+    if (box) letGo(box);
   }
 }
 
@@ -1172,6 +1174,8 @@ function keepUsed(list, stays) {
     rowOf(box).dataset.sig = "";
     delete rowOf(box).dataset.hold;
   }
+  // (harness's facts came before its reply: the words stay until that says which were taken)
+  for (const box of list.querySelectorAll(".item.sent:not(.gone)")) if (!stays(box) && typed(box) && answered.has(keyOf(box.it)) && !wasTaken(box.it)) rowOf(box).dataset.hold = "1";
   for (const box of list.querySelectorAll(".item:not(.gone):not(.sent)")) {
     if (stays(box)) continue;
     const had = box.contains(document.activeElement);
@@ -1287,8 +1291,14 @@ async function answer(box, it, key, text, pressed) {
     const label = pressed.textContent.trim();
     sent.said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
     sent.at = performance.now();
-    row.dataset.hold = "1";
-    for (const x of copies(it)) tookIt(x, sent.said);
+    for (const x of copies(it)) {
+      const other = typed(x) && x.querySelector(".answer input").value.trim() !== (text || "").trim();
+      // (words that aren't the ones sent stay, closed, until they are put away)
+      if (other) closeBox(x, sent.said);
+      else tookIt(x, sent.said);
+      if (other || x === box) rowOf(x).dataset.hold = "1";
+      else delete rowOf(x).dataset.hold;
+    }
     // (while the link is lost poll asks anew by itself)
     const ask = async () => {
       if (answered.get(keyOf(it)) === sent && (link !== "ok" || !(await loadState()))) setTimeout(ask, 2000);
@@ -1303,9 +1313,9 @@ async function answer(box, it, key, text, pressed) {
   } else {
     // still open: the answers are on again, the focus where it was
     all(d ? d.said || "It is still open." : why, true);
-    delete row.dataset.hold;
   }
   for (const x of copies(it)) {
+    delete rowOf(x).dataset.hold;
     x.unsure = unsure;
     still(x, false);
   }

@@ -3436,7 +3436,10 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     // answered here: it says so until a read of harness's facts that started
     // after the answer, so a link lost in between never offers it again
     try expectHas(js, "if (asked <= a.at || performance.now() < a.at + 1600) continue;");
-    try expectHas(js, "for (const x of copies(it)) tookIt(x, sent.said);");
+    try expectHas(js, "      else tookIt(x, sent.said);");
+    // (a box with other words in it than those sent stays, closed, with its words)
+    try expectHas(js, "const other = typed(x) && x.querySelector(\".answer input\").value.trim() !== (text || \"\").trim();");
+    try expectHas(js, "if (other) closeBox(x, sent.said);");
     // one answer of an item at a time: which are on their way is kept by the
     // item (its number and when it was made), a message's own buttons by the
     // message, and asked for whenever a box is drawn
