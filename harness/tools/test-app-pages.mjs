@@ -2141,17 +2141,15 @@ await check('common/style.css: no ligatures in code, a file or a log line, whate
   for (const e of ['div#text.text > div.line', 'div#text.text > div.line > span', 'p#note.note > code > span.spelled']) { const got = won(e, 'font-variant-ligatures'); if (got) throw new Error(e + ' no longer has its parent\'s, by ' + got.sel); }
 });
 
-await check('shell.js, inbox/app.js: an option is a box of its own, with what opens and closes it and nothing of the text round it; every letter stays', () => {
+await check('bidi.js: an option is a box of its own, with what opens and closes it and nothing of the text round it; every letter stays', () => {
   const doc = {};
   const el = (tag, cls, text) => { const e = node(doc, tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const both = [readFileSync(here('../src/apps/common/shell.js'), 'utf8'), readFileSync(here('../src/apps/inbox/app.js'), 'utf8')].map((s) => { const a = s.indexOf('  // `e` with its places to break.'); return s.slice(a, s.indexOf('\n  }\n', s.indexOf('function paths(')) + 5); });
-  eq(both[0], both[1], 'one rule in both:');
-  const paths = new Function('el', 'document', both[0] + '\nreturn paths;')(el, { createTextNode: (x) => { const e = node(doc, '#text'); e.text = x; return e; } });
+  const { paths } = vm.runInNewContext(readFileSync(here('../src/apps/common/bidi.js'), 'utf8') + ';bidi', { document: { createElement: (tag) => el(tag), createTextNode: (x) => { const e = node(doc, '#text'); e.text = x; return e; } } });
   const all = (e) => (e.nodeType === 3 ? e.data : e.childNodes.map(all).join(''));
   const show = (w, asIs) => { const e = paths(el('p', '', w), asIs); eq(all(e), w, 'its letters:'); return e.childNodes.map((x) => (x.nodeType === 3 ? x.data : x.tagName === 'WBR' ? '·' : '{' + all(x) + '}')).join(''); };
   for (const want of ['npm test {--run}', '{`--all`}', '{"--quiet",}', '{(--all),}', '{--depth=1,}', '{--filter=a,b}', '{--include=*.js}', '{--dry-run`?}', '{--}', '{-rf.}', '{-5}',
     '执行{--all}以覆盖', '执行{-f}以', '运行{（--all）}吗', 'שלום{--all}', 'Команда{--all}—volumes', 'é{--all}', '?a={--all}&b={--volumes}&page=2', '{[-f}|{--force]}', 'a|{--b}', '😀{-f}',
-    'well-known', 'C++-Code', 'Café-Bar', 'a--b', '---', '-----BEGIN', '2024-12-24', '-']) eq(show(want.replace(/[{}]/g, ''), true), want, 'its boxes:');
+    'well-known', 'C++-Code', 'Café-Bar', 'été-hiver', 'кто-то', 'תל-אביב', '„A“-B', 'a--b', '---', '-----BEGIN', '2024-12-24', '-']) eq(show(want.replace(/[{}]/g, ''), true), want, 'its boxes:');
   eq(show('Run `tool --config=/srv/a/b.json --x'), 'Run `tool {--config=/}·srv/·a/·b.json {--x}', 'a path in a title:');
   eq(show('tool --config=/srv/a/b.json', true), 'tool {--config=/}srv/a/b.json', 'and in a text:');
 });

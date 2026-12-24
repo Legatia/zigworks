@@ -199,9 +199,10 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 /* A live session on a desktop: what it is on, the last action, Stop session.
    In the bar's free middle: a line each, cut short when long (whole in its
    tip), and the button at the same place whatever they say. While it is
-   there the facts, the first words and the mark make room as the window
-   gets narrower (see the narrow layouts). harness not answering: what the
-   session does isn't known, but it can still be told to stop. */
+   there the facts, the first words, the desktop and the mark make room for
+   the app's name (see fitLive and the narrow layouts). harness not
+   answering: what the session does isn't known, but it can still be told to
+   stop. */
 .live { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .live[hidden] { display: none; }
 .live-words { flex: 1 1 0; min-width: 0; }
@@ -211,8 +212,18 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .live-lead, .live-until, .live-how { flex: none; }
 .live-desk, .live-dot { white-space: pre; }
 .live-until::before { content: " · "; white-space: pre; }
-.live-last { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-last { min-height: 18px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-last.bad { color: var(--bad); }
+.top.no-lead .live-lead, .top.no-desk .live-desk { display: none; }
+/* (from sight only: the mark is the page's main heading, which a screen reader still needs) */
+.top.no-mark .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+/* a name with no room even then has the first line with its end time to itself; under it stands whether it is paused or a dry run, else the last action */
+.top.rows .live-words { display: grid; grid-template: 18px 18px / minmax(0, 1fr); }
+.top.rows .live-what { display: contents; }
+.top.rows .live-how, .top.rows .live-last { grid-row: 2; }
+.top.rows .live-dot, .top.rows .live-what:has(.live-how:not([hidden])) ~ .live-last:not(.bad) { display: none; }
+/* there, and in a narrow window, what came of a press on its Stop is a line of its own under the bar: what the session is on stays, and nothing moves */
+.top:is(.rows, .slim):not(.lost) .live-last.bad { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; padding: 4px 16px 5px; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); white-space: normal; overflow-wrap: anywhere; line-height: 17px; }
 #liveStop { flex: none; }
 .top.lost .live { flex: 0 0 auto; }
 .top.lost:not(.refused) .live-words, .top.lost.refused .link-note, .top.lost.refused .live-what { display: none; }
@@ -364,8 +375,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 }
 /* (the "i" ends on the same edge as the bubbles and Send) */
 .chat-head .info { flex: none; margin: 0 4px 0 -4px; }
-/* the bubble of that "i": over the log, under the head's row */
-.chat-head .bubble { --band: var(--bg); left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 4px; }
+/* the bubble of that "i": over the log, under the head's row and clear of the ring around the "i" */
+.chat-head .bubble { --band: var(--bg); left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 6px; }
 .chat-head .bubble p { margin: 0; }
 .switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--field-line); background: var(--field); }
 .switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--muted); transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1); }
@@ -407,7 +418,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .log-foot { position: absolute; left: 0; right: 4px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 .log-foot > * { flex: none; pointer-events: auto; }
 .msg { max-width: 72ch; display: flex; flex-direction: column; gap: 4px; }
-.msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .msg .text { padding: 8px 12px; font-size: 16px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* the forms in a reply (desk.js, drawForms). A link stands apart from the
    words round it, also from ones that turn the writing's direction: its
@@ -466,7 +477,7 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* a conversation that didn't load: said in the log, with the way to ask again */
 .log .empty.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; color: var(--bad); }
 /* the buttons keep to the box's foot: a message of several lines grows upward from them */
-.compose { display: flex; align-items: flex-end; gap: 4px; max-width: 900px; width: 100%; margin: 4px auto 0; padding: 3px; background: var(--field); border: 1px solid var(--field-line); }
+.compose { scroll-margin: 8px; display: flex; align-items: flex-end; gap: 4px; max-width: 900px; width: 100%; margin: 4px auto 0; padding: 3px; background: var(--field); border: 1px solid var(--field-line); }
 /* the field's focus is the box's edge: 2 px while the caret is in it */
 .compose:focus-within { border-color: var(--cyan); }
 .compose:has(.field textarea:focus) { box-shadow: inset 0 0 0 1px var(--cyan); }
@@ -538,9 +549,9 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* (whole pixels: the list is scrolled by a new item's height, and a scroll lands on whole ones) */
 /* (even lines: the room kept for "Show all" would else take the last word down alone) */
 .item .title { font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; text-wrap: balance; }
-/* an option in a title or a text goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
-.item .opt { display: inline-block; max-width: 100%; }
-.item .dash { white-space: nowrap; }
+/* an option in a title, a text or a message goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
+.opt { display: inline-block; max-width: 100%; text-decoration: inherit; }
+.dash { white-space: nowrap; }
 /* a character that hides or reorders text, as its code: the look Files has for it (on an answer's fill in the label's colour) */
 .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }
 .choices button .spelled { color: inherit; }
@@ -580,16 +591,17 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* The buttons of a row that has just appeared or moved take no pointer for
    half a second and are dimmed meanwhile: a click already on its way can't
    land on another answer, and the wait shows. (A field being typed in stays
-   as it is.) */
-.choices.settling button, .actions.settling button { opacity: 0.55; pointer-events: none; }
-/* The keyboard's ring on an answer that is off or held isn't dimmed: its
-   words alone are, and a lit one's fill, by as much as the whole button is
-   without the ring. (A web view without color-mix dims all of it.) */
-@supports (color: color-mix(in srgb, red 50%, transparent)) {
-  .item .choices button:where([aria-disabled="true"]), .msg > .choices button:where([aria-disabled="true"]) { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1); }
-  .choices button:where([aria-disabled="true"]:focus-visible:not(.pressed)) { opacity: 1; color: color-mix(in srgb, var(--text) 50%, transparent); }
-  .choices.settling button:where(:focus-visible:not(.pressed)) { opacity: 1; color: color-mix(in srgb, var(--text) 55%, transparent); }
-  .item.typed .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { --focus-edge: var(--cyan); --focus-in: 0px; --lit: var(--magenta); background: color-mix(in srgb, var(--lit) 50%, var(--ground)); color: color-mix(in srgb, var(--on-accent) 50%, var(--ground)); }
+   as it is.) "Undo" is dimmed for as long as its second press doesn't count. */
+.choices.settling button, .actions.settling button { pointer-events: none; }
+.settling button, button.settling { opacity: 0.55; --left: 55%; }
+/* The keyboard's ring on a control that is off or held isn't dimmed: its words
+   alone are, and a lit answer's fill, by as much as the whole control is
+   without the ring. One rule for every button, and for the field of an answer
+   that is on its way. (A web view without color-mix dims all of it.) */
+@supports (-webkit-text-fill-color: color-mix(in srgb, currentColor 50%, transparent)) {
+  .item .choices button:where([aria-disabled="true"]), .msg > .choices button:where([aria-disabled="true"]) { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), -webkit-text-fill-color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+  :is(button[aria-disabled="true"], .settling button, button.settling, .item:not(.gone) .answer input:read-only):focus-visible:not(.pressed, .send) { opacity: 1; -webkit-text-fill-color: color-mix(in srgb, currentColor var(--left, 50%), transparent); }
+  .item.typed .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { --focus-edge: var(--cyan); --focus-in: 0px; --lit: var(--magenta); background: color-mix(in srgb, var(--lit) 50%, var(--ground)); color: color-mix(in srgb, var(--on-accent) 50%, var(--ground)); -webkit-text-fill-color: currentColor; }
   .item.urgent.typed .answer button[aria-disabled="true"]:focus-visible { --lit: var(--alert); }
 }
 /* an answer sent: the pressed button keeps its strength and gets a frame, the rest of the row is off */
@@ -907,8 +919,6 @@ label.block { display: block; margin: 2px 0 6px; }
 .chg-what { font-size: 14px; overflow-wrap: anywhere; }
 #chgList .ask { position: absolute; top: -9px; right: 8px; margin: 0; padding: 0 6px; background: var(--panel); font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--magenta); pointer-events: none; }
 #chgList button.armed { --edge: var(--magenta); border-color: var(--magenta); }
-/* (its second press counts from half a second on) */
-#chgList button.settling { opacity: 0.55; }
 /* (a list of facts: a label longer than the column widens it, it is not broken) */
 .facts-list { grid-template-columns: minmax(132px, max-content) minmax(0, 1fr); gap: 8px 14px; margin: 0; font-size: 14px; }
 .facts-list dt { color: var(--muted); }
@@ -1036,11 +1046,11 @@ label.block { display: block; margin: 2px 0 6px; }
   .brand .mark { display: flex; flex-wrap: wrap; column-gap: 0.45em; height: 20px; line-height: 20px; overflow: hidden; }
   /* (from sight only: the mark is the page's main heading, which a screen reader still needs) */
   .top.lost .brand, .top.live-on .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  /* a live session: the app and until when, and whether it is paused or a dry run under them (a long app name gives way, the time never). What came of a press on its Stop is there in place of both */
+  /* a live session: the app and until when, and whether it is paused or a dry run under them (a long app name gives way, the time never). With harness not answering, what came of a press on its Stop is there in place of both */
   .live-what, .live-how { display: block; }
   .live-desk, .live-dot { display: none; }
-  .live-last:not(.bad), .top.refused .live-what { display: none; }
-  .live-last.bad { white-space: normal; line-height: 17px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  .live-last:not(.bad) { display: none; }
+  .top.lost .live-last.bad { white-space: normal; line-height: 17px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 }
 @media (max-width: 520px) {
   .readouts { display: none; }
@@ -1096,6 +1106,8 @@ label.block { display: block; margin: 2px 0 6px; }
   button.cut-s::after { content: none; }
   button.cut-s:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
   button.cut-s:is(:disabled, [aria-disabled="true"]) { border-color: GrayText; color: GrayText; opacity: 1; }
+  /* (grey, not dimmed: the ring keeps its own strength) */
+  :is(button[aria-disabled="true"], .settling button, button.settling, .item:not(.gone) .answer input:read-only):focus-visible:not(.pressed, .send) { color: GrayText; opacity: 1; -webkit-text-fill-color: currentColor; }
   .send:not(:disabled):not([aria-disabled="true"]), .item.typed .answer button:not([aria-disabled="true"]), #micBtn[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
   .send:not([aria-disabled="true"]):focus-visible, .item.typed .answer button:not([aria-disabled="true"]):focus-visible, #micBtn[aria-pressed="true"]:focus-visible { outline-color: HighlightText; }
   .item.typed .answer button[aria-disabled="true"]:focus-visible:not(.pressed) { color: GrayText; }

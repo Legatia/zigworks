@@ -1,5 +1,6 @@
-// The order in which text stands: every page of harness has it (the desk and
-// its floating window, the shell round the apps, the built-in apps).
+// The order in which text stands, and where its lines may break: every page of
+// harness has it (the desk and its floating window, the shell round the apps,
+// the built-in apps).
 //
 // A line of prose runs from the side its own first letter asks for. In a line
 // of either direction what is written the other way stands apart (a <bdi>), so
@@ -21,6 +22,9 @@
 //   bidi.line(s, as)        the same for a plain string (a tooltip); `as` may
 //                           be "name" too
 //   bidi.side(s)            "rtl", "ltr" or "": which way its first letter runs
+//   bidi.paths(e, asIs)     where the words of `e` may break: never at an option's
+//                           dashes, in a title also after a path's slash. Before
+//                           `text`, which takes note of its boxes
 (function () {
   "use strict";
   // the letters of Unicode's classes R and AL
@@ -317,5 +321,61 @@
     return s;
   }
 
-  globalThis.bidi = { text: text, name: name, apart: apart, line: line, side: side, call: call, all: all };
+  // `e` with its places to break. An option in it ("--save-dev", "`-rf`") is
+  // never parted at its dashes, or the command would read as another one: it
+  // goes on to the next line whole, and one longer than a line keeps its
+  // dashes with the letter after them ("--" alone is one too). Only the option
+  // is: what stands before and after it runs on, also with no blank between
+  // (Chinese, an address's "?all=--all&page=2"). In a title a path or an
+  // address (a word with two slashes or more) may go on to the next line after
+  // a slash; `asIs` leaves those of a text as they are. All of it is elements:
+  // the letters stay, and what is copied is what was written.
+  // (OPTION: what stands before it; then what opens it, its dashes and its
+  // name, a short value, and what closes it, which begins no line)
+  var OPTION = /(^|[^\w-])([`"'(\[{<“‘«（「『【《]{0,3}(--?)(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])(?:[\w\u00c0-\u0dff-]|\.(?=\w))*(?:[=:]["'`]?(?:[\w.:%+@*~^$#-]|,(?=\w)){1,16}["'`]?(?![\w=&/.:%+@*~^$#-]))?[`"')\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;
+  var DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+  // One dash is a word's hyphen where it follows the end of one: "Café-Bar",
+  // "C++-Code", "„A“-B". Chinese and its like have no blanks: after a letter
+  // of theirs it begins an option when a letter of an option follows.
+  function hyphen(m) {
+    if (m[3] !== "-" || !m[1]) return false;
+    return /[\u2e80-\uffff]/.test(m[1]) ? !/-\w/.test(m[2]) : !/[=:,;(\[{|/<>—–…]/.test(m[1]);
+  }
+  function piece(cls, text) {
+    var e = document.createElement("span");
+    e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+  function paths(e, asIs) {
+    [].slice.call(e.childNodes).forEach(function (n) {
+      if (n.nodeType !== 3 || !/[-/]/.test(n.data)) return;
+      n.data.split(/(\s+)/).forEach(function (w) {
+        // ("~/" and a slash that begins the word stay with the first name)
+        var parts = !asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+        (parts || [w]).forEach(function (s, i) {
+          if (i) e.insertBefore(document.createElement("wbr"), n);
+          var from = 0;
+          OPTION.lastIndex = 0;
+          for (var m; (m = OPTION.exec(s)); ) {
+            // (what closes one may stand before the next)
+            var to = OPTION.lastIndex--;
+            if (hyphen(m)) continue;
+            e.insertBefore(document.createTextNode(s.slice(from, to - m[2].length)), n);
+            var option = e.insertBefore(piece("opt"), n);
+            m[2].split(DASHES).forEach(function (t, j) {
+              if (t) option.append(j % 2 ? piece("dash", t) : document.createTextNode(t));
+            });
+            from = to;
+          }
+          e.insertBefore(document.createTextNode(s.slice(from)), n);
+        });
+      });
+      e.removeChild(n);
+    });
+    e.normalize();
+    return e;
+  }
+
+  globalThis.bidi = { text: text, name: name, apart: apart, line: line, side: side, call: call, all: all, paths: paths };
 })();

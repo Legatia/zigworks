@@ -2037,16 +2037,18 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
         try expectHas(js, "paths(mark(el(\"div\", \"title\"), words(both[0]) ||");
-        // (the room a title's path has to break is an empty element, no letter)
-        try expectHas(js, "if (i) e.insertBefore(el(\"wbr\"), n);");
-        // a command reads as it will run: an option is never parted at its dashes, by elements
-        // alone; the text before and after it is no part of its box
-        try expectHas(js, "var OPTION = /(^|[^\\w-])([`\"'(\\[{<“‘«（「『【《]{0,3}(--?)(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])(?:[\\w\\u00c0-\\u0dff-]|\\.(?=\\w))*(?:[=:][\"'`]?(?:[\\w.:%+@*~^$#-]|,(?=\\w)){1,16}[\"'`]?(?![\\w=&/.:%+@*~^$#-]))?[`\"')\\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;");
-        try expectHas(js, "e.insertBefore(document.createTextNode(s.slice(from, to - m[2].length)), n);");
-        try expectHas(js, "var DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
-        try expectHas(js, "if (t) option.append(j % 2 ? el(\"span\", \"dash\", t) : document.createTextNode(t));");
+        try expectHas(js, "\n  var paths = bidi.paths;\n");
     }
-    for ([_]struct { []const u8, []const u8 }{ .{ shell_css, "\n#bar " }, .{ builtins[0].file("style.css").?, "\n" }, .{ deskFile("float.css").?, "\n.need " } }) |x| {
+    // one rule for all of harness's pages, in the file they share
+    // (the room a title's path has to break is an empty element, no letter)
+    try expectHas(bidi_js, "if (i) e.insertBefore(document.createElement(\"wbr\"), n);");
+    // a command reads as it will run: an option is never parted at its dashes, by elements
+    // alone; the text before and after it is no part of its box
+    try expectHas(bidi_js, "var OPTION = /(^|[^\\w-])([`\"'(\\[{<“‘«（「『【《]{0,3}(--?)(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])(?:[\\w\\u00c0-\\u0dff-]|\\.(?=\\w))*(?:[=:][\"'`]?(?:[\\w.:%+@*~^$#-]|,(?=\\w)){1,16}[\"'`]?(?![\\w=&/.:%+@*~^$#-]))?[`\"')\\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;");
+    try expectHas(bidi_js, "e.insertBefore(document.createTextNode(s.slice(from, to - m[2].length)), n);");
+    try expectHas(bidi_js, "var DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
+    try expectHas(bidi_js, "if (t) option.append(j % 2 ? piece(\"dash\", t) : document.createTextNode(t));");
+    for ([_]struct { []const u8, []const u8 }{ .{ shell_css, "\n#bar " }, .{ builtins[0].file("style.css").?, "\n" } }) |x| {
         var buf: [96]u8 = undefined;
         try expectHas(x[0], try std.fmt.bufPrint(&buf, "{s}.opt {{ display: inline-block; max-width: 100%; }}", .{x[1]}));
         try expectHas(x[0], try std.fmt.bufPrint(&buf, "{s}.dash {{ white-space: nowrap; }}", .{x[1]}));
@@ -3573,7 +3575,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // pointer; from the keyboard its new place comes into view, and what that
     // moves is held. Every such move of the chat and the items goes this way
     try expectHas(js, "  e.focus({ preventScroll: true });");
-    try expectHas(js, "  if (keyed) heldRows(() => e.scrollIntoView({ block: \"nearest\" }), true);");
+    try expectHas(js, "  if (keyed) heldRows(() => frameOf(e).scrollIntoView({ block: \"nearest\" }), true);");
+    // a field that gets the focus or is typed into comes into view with its whole ring; one that is pressed, once the press is over; zoomed in, the view is the owner's
+    try expectHas(js, "const frameOf = (e) => e.closest(\"#compose .field\") ? $(\"compose\") : e;");
+    try expectHas(js, "(globalThis.visualViewport && visualViewport.scale > 1.01)) return;\n  const frame = frameOf(e);\n  if (frame.offsetHeight <= innerHeight) heldRows(() => frame.scrollIntoView({ block: \"nearest\" }), true);");
+    try expectHas(js, "  if (keyed && e.target !== fieldLeft) fieldShown();");
+    try expectHas(js, "addEventListener(\"click\", (e) => { if (e.target === document.activeElement) fieldShown(); });\naddEventListener(\"input\", fieldShown);");
     try expectHas(js, "goTo(next || (list === $(\"needs\") ? $(\"needsH\") : $(\"msg\")));");
     try expectHas(js, "      else goTo(input);");
     try t.expect(std.mem.indexOf(u8, js, "$(\"msg\").focus(") == null);
@@ -3692,7 +3699,12 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(css, "overflow-wrap: anywhere; text-wrap: balance; }");
     try expectHas(js, "  const head = bidi.text(paths(spell(el(\"div\", \"title\"), title || kind)), bidi.call(title));");
     // an option in the title or the text is never parted at its dashes ("npm install -" / "-save-dev" reads as another command)
-    try expectHas(deskFile("desk.css").?, ".item .opt { display: inline-block; max-width: 100%; }\n.item .dash { white-space: nowrap; }");
+    // (a box of its own takes no line under it from the link it is in: it asks for it)
+    try expectHas(deskFile("desk.css").?, "\n.opt { display: inline-block; max-width: 100%; text-decoration: inherit; }\n.dash { white-space: nowrap; }");
+    // (nor in a message: its words, its code in a line and its blocks)
+    try expectHas(js, "  for (const e of [text, ...text.querySelectorAll(\"*\")]) paths(e, true);");
+    try expectHas(js, "    li.append(bidi.text(optionsWhole(text)));");
+    try expectHas(js, "bidi.text(optionsWhole(el(\"div\", \"text\", p.text)))");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
@@ -3976,6 +3988,18 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(html, "<span class=\"live-until\" id=\"liveUntil\"></span></span><span class=\"live-how\" hidden>");
     try expectHas(js, "[l.paused ? \"paused\" : \"\", l.dry ? \"dry run\" : \"\"]");
     try expectHas(css, "  .live-what, .live-how { display: block; }");
+    // the app's name is whole: the first words, the desktop and the mark give way to it, then the one line; measured with "paused" there, so that a pause moves nothing
+    try expectHas(js, "const LIVE_GIVES = [\"no-lead\", \"no-desk\", \"no-mark\", \"rows\"];");
+    try expectHas(js, "  how.textContent = liveHow({ ...l, paused: true });");
+    try expectHas(js, "    if (words.getBoundingClientRect().width <= name.getBoundingClientRect().width + 0.1) break;");
+    try expectHas(css, "\n.top.no-lead .live-lead, .top.no-desk .live-desk { display: none; }");
+    try expectHas(css, "\n.top.no-mark .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }");
+    try expectHas(css, "\n.top.rows .live-words { display: grid; grid-template: 18px 18px / minmax(0, 1fr); }");
+    // a refused "Stop session" takes the place of none of it, and goes with its session or when that changes state (there was time to read it)
+    try expectHas(js, "  if (liveOf(l) !== liveWas.of) return true;\n  liveWas.over = liveWas.over || liveHow(l) !== liveWas.how;\n  return liveWas.over && performance.now() >= liveWas.at + 4000;");
+    try expectHas(js, "  if (!on || (liveSaid && liveStale(l))) liveSaid = \"\";");
+    try expectHas(css, "\n.top:is(.rows, .slim):not(.lost) .live-last.bad { position: absolute; z-index: 5; left: 0; right: 0; top: 100%;");
+    try t.expect(std.mem.indexOf(u8, css, ".top.refused .live-what") == null);
     try expectHas(css, "body[data-state=\"live\"] .sweep { display: block; }");
     try expectHas(html, "<div class=\"card\" id=\"card\" hidden>");
     // a contrast theme of the system's: buttons keep an edge, what is on is marked
@@ -4496,11 +4520,10 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(js, "const d = bidi.text(paths(spell(el(\"div\", draft ? \"body draft\" : \"body\"), text), true), under);");
     try expectHas(js, "bidi.text(paths(spell(el(\"div\", \"title\"), ");
     // (the room a title's path has to break is an empty element, no letter)
-    try expectHas(js, "[...(i ? [el(\"wbr\")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el(\"span\", \"dash\", t) : t)) : [s])]");
+    // (an option is whole, what stands round it runs on: one rule on the desk and in the floating window)
     const float_js = deskFile("float.js").?;
-    try expectHas(float_js, "const OPTION = /(^|[^\\w-])(--?[^\\s-]|--$)/;");
-    try expectHas(float_js, "const DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
-    try expectHas(float_js, "[...(i ? [el(\"wbr\")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el(\"span\", \"dash\", t) : t)) : [s])]");
+    for ([_][]const u8{ js, float_js }) |page| try expectHas(page, "\nconst paths = bidi.paths;\n");
+    try expectHas(deskFile("float.css").?, "\n.need .opt { display: inline-block; max-width: 100%; }\n.need .dash { white-space: nowrap; }");
     try expectHas(float_js, "const title = bidi.text(paths(put(el(\"div\", \"title\"), name || kindOf(it))), bidi.call(name));");
     try expectHas(deskFile("float.css").?, "white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }");
     try expectHas(js, "const b = bidi.text(spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\"), \"label\");");
@@ -4566,9 +4589,14 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     // (what harness said before the last press of the button is no word on it)
     try expectHas(js, "if (d.settings && !d.settings.float && !old(\"float\")) floatShut = false;");
     try expectHas(js, "if (d.settings && (old(\"float\") || floatShut)) keep(d.settings, S.settings, [\"float\"]);");
+    // the ring of any button that is off or held, and of an answer's field on its way, is at full strength: the words alone are dim
+    try expectHas(deskFile("desk.css").?, "\n  :is(button[aria-disabled=\"true\"], .settling button, button.settling, .item:not(.gone) .answer input:read-only):focus-visible:not(.pressed, .send) { opacity: 1; -webkit-text-fill-color: color-mix(in srgb, currentColor var(--left, 50%), transparent); }\n");
     // "Send" while it is off is dull: its ring is an unfilled button's
     try expectHas(deskFile("desk.css").?, "\n.send[aria-disabled=\"true\"]:focus-visible { --focus-edge: var(--cyan); --focus-in: 0px; }");
     try expectHas(deskFile("desk.css").?, "\n  .send:not([aria-disabled=\"true\"]):focus-visible, ");
+    // the bubble of the chat's "i" is clear of the ring round it, and a long name over a message breaks
+    try expectHas(deskFile("desk.css").?, "width: min(380px, 100%); max-width: none; margin-top: 6px; }");
+    try expectHas(deskFile("desk.css").?, ".msg .who { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }");
     // targets of 44 px, the "i" too
     try expectHas(deskFile("desk.css").?, ".info > button { width: 44px; height: 44px;");
     // a chat message's own buttons (a quick reply) are styled as an item's are

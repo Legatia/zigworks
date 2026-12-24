@@ -54,25 +54,8 @@ function put(e, s) {
   return e;
 }
 
-// an option as it stands in a word, and its dashes with the letter after them
-const OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
-const DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
-
-/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: its word goes on to the next line whole, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
-function paths(e, asIs) {
-  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /[-/]/.test(n.data))) {
-    n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
-      // ("~/" and a slash that begins the word stay with the first name)
-      const parts = (!asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g)) || [w];
-      const option = OPTION.test(w) && el("span", "opt");
-      const all = parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el("span", "dash", t) : t)) : [s])]);
-      if (option) option.append(...all);
-      return option ? [option] : all;
-    }));
-  }
-  e.normalize();
-  return e;
-}
+// (an option is never parted at its dashes, and where a path may break: bidi.js)
+const paths = bidi.paths;
 
 // the speaker when no personality has a name: the product's
 const who = () => S.name || "Gweyn Harness";

@@ -336,6 +336,25 @@ under `harness-vVERSION`.
 - A name or title in such letters no longer changes the place of what stands
   beside it: "Send to X 500 PLN" and "X, 21:52" read in that order whatever
   letters X has. One that is too long for its place is cut at its own end.
+- The name of the app a live session is on is whole in the top bar at every
+  width: "Live session:", the desktop and the mark make room for it, and a
+  long name has a row of its own. When the session is paused nothing in the
+  bar moves.
+- A "Stop session" that was refused no longer hides the app, until when,
+  "paused" and "dry run". It is said beside or under them, and goes when the
+  session is paused or goes on, when it ends or another begins.
+- In a message too, in its words and its code, an option ("--save-dev") is
+  never parted at its dashes. What stands before and after an option runs on
+  in the same line.
+- A field that gets the focus or is typed into comes into view whole, with its
+  ring, in a low window too, and stays so as the message gets longer.
+- The keyboard's ring is at full strength on every button that is off or held
+  for a moment (Stop, "Stop session", Undo, "Save words", "Discard"), and
+  on an answer's field while it is sent. Only the words are dim.
+- The ring round the "i" over the conversation is whole while its bubble is
+  open.
+- A long name in one word over a message breaks in its place. It made the
+  conversation scroll sideways in a narrow window.
 
 ### Times
 

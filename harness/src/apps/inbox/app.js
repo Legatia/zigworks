@@ -93,55 +93,8 @@
     return e;
   }
 
-  // `e` with its places to break. An option in it ("--save-dev", "`-rf`") is
-  // never parted at its dashes, or the command would read as another one: it
-  // goes on to the next line whole, and one longer than a line keeps its
-  // dashes with the letter after them ("--" alone is one too). Only the option
-  // is: what stands before and after it runs on, also with no blank between
-  // (Chinese, an address's "?all=--all&page=2"). In a title a path or an
-  // address (a word with two slashes or more) may go on to the next line after
-  // a slash; `asIs` leaves those of a text as they are. All of it is elements:
-  // the letters stay, and what is copied is what was written.
-  // (OPTION: what stands before it; then what opens it, its dashes and its
-  // name, a short value, and what closes it, which begins no line)
-  var OPTION = /(^|[^\w-])([`"'(\[{<“‘«（「『【《]{0,3}(--?)(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])(?:[\w\u00c0-\u0dff-]|\.(?=\w))*(?:[=:]["'`]?(?:[\w.:%+@*~^$#-]|,(?=\w)){1,16}["'`]?(?![\w=&/.:%+@*~^$#-]))?[`"')\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;
-  var DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
-  // One dash is a word's hyphen where it follows the end of one: "Café-Bar",
-  // "C++-Code", "„A“-B". Chinese and its like have no blanks: after a letter
-  // of theirs it begins an option when a letter of an option follows.
-  function hyphen(m) {
-    if (m[3] !== "-" || !m[1]) return false;
-    return /[\u2e80-\uffff]/.test(m[1]) ? !/-\w/.test(m[2]) : !/[=:,;(\[{|/<>—–…]/.test(m[1]);
-  }
-  function paths(e, asIs) {
-    [].slice.call(e.childNodes).forEach(function (n) {
-      if (n.nodeType !== 3 || !/[-/]/.test(n.data)) return;
-      n.data.split(/(\s+)/).forEach(function (w) {
-        // ("~/" and a slash that begins the word stay with the first name)
-        var parts = !asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
-        (parts || [w]).forEach(function (s, i) {
-          if (i) e.insertBefore(el("wbr"), n);
-          var from = 0;
-          OPTION.lastIndex = 0;
-          for (var m; (m = OPTION.exec(s)); ) {
-            // (what closes one may stand before the next)
-            var to = OPTION.lastIndex--;
-            if (hyphen(m)) continue;
-            e.insertBefore(document.createTextNode(s.slice(from, to - m[2].length)), n);
-            var option = e.insertBefore(el("span", "opt"), n);
-            m[2].split(DASHES).forEach(function (t, j) {
-              if (t) option.append(j % 2 ? el("span", "dash", t) : document.createTextNode(t));
-            });
-            from = to;
-          }
-          e.insertBefore(document.createTextNode(s.slice(from)), n);
-        });
-      });
-      e.removeChild(n);
-    });
-    e.normalize();
-    return e;
-  }
+  // (an option is never parted at its dashes, and where a path may break: bidi.js)
+  var paths = bidi.paths;
 
   function two(n) {
     return n < 10 ? "0" + n : String(n);
