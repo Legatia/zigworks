@@ -51,6 +51,19 @@ function put(e, s) {
   return e;
 }
 
+/** `e` with room to break: a path or an address in it (a word with two slashes or more) may go on to the next line after a slash. */
+function paths(e) {
+  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE)) {
+    n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
+      // ("~/" and a slash that begins the word stay with the first name)
+      const parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+      return parts ? parts.flatMap((s, i) => (i ? [el("wbr"), s] : [s])) : [w];
+    }));
+  }
+  e.normalize();
+  return e;
+}
+
 // the speaker when no personality has a name: the product's
 const who = () => S.name || "Gweyn Harness";
 
@@ -665,7 +678,7 @@ function renderNeed() {
   box.append(part);
   // (one with no title is titled by its kind, as in the bar)
   const [name, body] = titled(it.title, it.body || "");
-  const title = put(el("div", "title"), name || kindOf(it));
+  const title = paths(put(el("div", "title"), name || kindOf(it)));
   title.dataset.k = "title";
   part.append(title);
   texts = [];

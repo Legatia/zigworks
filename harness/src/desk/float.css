@@ -154,7 +154,7 @@ body[data-state="lost"] .state { color: var(--bad); }
    (Its box is 8 px wider than its words, for the keyboard's ring.) */
 .need .scroll { flex: 0 1 auto; min-height: 48px; overflow-y: auto; margin: -6px -8px 0; padding: 6px 8px 0; }
 /* its title is never cut */
-.need .title { font-weight: 600; font-size: 15px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.need .title { font-weight: 600; font-size: 15px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }
 /* a character that hides or reorders text, written as its code: marked as
    in Files (in an answer in the button's own colour, which shows on any fill) */
 .spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }

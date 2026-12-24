@@ -3634,7 +3634,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // code: marked in the title, the text, the draft, the answers and the
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-    try expectHas(float, "put(el(\"div\", \"title\"), name || kindOf(it));");
+    try expectHas(float, "paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
     try expectHas(float, "const b = put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label);");
     try expectHas(float, "put(line, text);");
@@ -4275,6 +4275,10 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(js, "box.append(paths(spell(el(\"div\", \"title\"),");
     // (the room a title's path has to break is an empty element, no letter)
     try expectHas(js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
+    const float_js = deskFile("float.js").?;
+    try expectHas(float_js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
+    try expectHas(float_js, "const title = paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
+    try expectHas(deskFile("float.css").?, "white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }");
     try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");
     try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
     // links: http and https only, no way back to this page, and the host

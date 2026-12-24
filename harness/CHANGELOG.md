@@ -198,8 +198,9 @@ under `harness-vVERSION`.
   arrow keys is saved once, when you stop: the ones you pass are not.
 - A line cut in Settings has "Show all", and an open "i" fits the window,
   also after the window has changed its size.
-- A title under Needs you has even lines: no word stands alone on the last
-  one, and a path goes on to the next line after a slash.
+- The title of what waits has even lines, on the desk and in the floating
+  window: no word stands alone on the last one, and a path goes on to the
+  next line after a slash.
 - A press made while the theme or the portrait's size changes is no longer
   lost.
 - A personality's portrait comes with it also when the page is loaded anew
