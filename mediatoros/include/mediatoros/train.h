@@ -51,6 +51,15 @@ an_train *an_train_open(const an_train_opts *o, an_trainer *trainer, char *err, 
 void an_train_close(an_train *t);
 
 int an_train_vocab(const an_train *t); /* how many tokens the model knows */
+int an_train_width(const an_train *t); /* how many numbers the model makes of a token */
+
+/* Rows that stand in for tokens, as those of a picture do that another model
+ * has looked at: n of them, each an_train_width() numbers. In what is given
+ * to loss, step and scores from then on, token an_train_vocab() + k means
+ * row k. A row is taken as it is, and is never something to learn: the model
+ * has a score for every token and none for a row. The rows are not copied.
+ * They must last until others are given, or none (NULL, 0). */
+void an_train_rows(an_train *t, const float *rows, int n);
 
 /* What the model expects after each of the tokens from..from+count-1 of
  * tokens[0..n): a score for every token it knows, an_train_vocab() of them

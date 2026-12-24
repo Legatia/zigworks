@@ -2,3 +2,4 @@ build*/
 build-windows.log
 zig-out/
 .zig-cache/
+__pycache__/

@@ -432,7 +432,7 @@ static void pad(writer *w)
     put(w, zeros, (size_t)((32 - w->at % 32) % 32));
 }
 
-int an_gguf_write_adapter(const char *path, const char *arch, float alpha, const an_gguf_out *t, int n, char *err, size_t errlen)
+int an_gguf_write(const char *path, const an_gguf_note *notes, int n_notes, const an_gguf_out *t, int n, char *err, size_t errlen)
 {
     writer w = {an_fopen(path, "wb"), 0, 0};
     uint64_t offset = 0;
@@ -440,14 +440,20 @@ int an_gguf_write_adapter(const char *path, const char *arch, float alpha, const
     put(&w, "GGUF", 4);
     put_u32(&w, 3);
     put_u64(&w, (uint64_t)n);
-    put_u64(&w, 5);
-    put_text_note(&w, "general.architecture", arch);
-    put_text_note(&w, "general.type", "adapter");
-    put_text_note(&w, "general.name", "LoRA Adapter");
-    put_text_note(&w, "adapter.type", "lora");
-    put_string(&w, "adapter.lora.alpha");
-    put_u32(&w, T_F32);
-    put(&w, &alpha, 4);
+    put_u64(&w, (uint64_t)n_notes);
+    for (int i = 0; i < n_notes; i++) {
+        if (notes[i].text) {
+            put_text_note(&w, notes[i].key, notes[i].text);
+            continue;
+        }
+        put_string(&w, notes[i].key);
+        put_u32(&w, notes[i].whole ? T_U32 : T_F32);
+        if (notes[i].whole) put_u32(&w, (uint32_t)notes[i].number);
+        else {
+            float v = (float)notes[i].number;
+            put(&w, &v, 4);
+        }
+    }
     for (int i = 0; i < n; i++) {
         put_string(&w, t[i].name);
         put_u32(&w, 2);
@@ -466,4 +472,13 @@ int an_gguf_write_adapter(const char *path, const char *arch, float alpha, const
     if (an_sync(w.f) != 0) w.bad = 1; /* it takes the place of the one kept before */
     if (fclose(w.f) != 0) w.bad = 1;
     return w.bad ? fail(err, errlen, "cannot write %s: is the disk full?", path) : 0;
+}
+
+int an_gguf_write_adapter(const char *path, const char *arch, float alpha, const an_gguf_out *t, int n, char *err, size_t errlen)
+{
+    const an_gguf_note notes[5] = {
+        {"general.architecture", arch, 0, 0}, {"general.type", "adapter", 0, 0}, {"general.name", "LoRA Adapter", 0, 0},
+        {"adapter.type", "lora", 0, 0},       {"adapter.lora.alpha", NULL, alpha, 0},
+    };
+    return an_gguf_write(path, notes, 5, t, n, err, errlen);
 }

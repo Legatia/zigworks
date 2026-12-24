@@ -22,10 +22,13 @@
  * the system's part, 'd' different once the answer is there, 'r' with the last
  * turn first.
  *
- * $FAKE_WAIT_MS makes everything take that long. */
+ * $FAKE_WAIT_MS makes everything take that long. $FAKE_SAY is a text the toy
+ * writes after whatever it is given, byte for byte, and then ends: for a
+ * program that reads something out of what a model writes. */
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -105,6 +108,7 @@ struct llama_context {
     struct llama_model *model;
     uint32_t n_ctx, used;
     int32_t threads, really, last; /* the real one starts with 4 threads and only heeds the setting when it decodes */
+    size_t said; /* of $FAKE_SAY */
     float logits[257];
     int to_train, flash; /* what it was made for */
     struct adapter *adapter;
@@ -267,10 +271,15 @@ API void llama_free(struct llama_context *c)
 }
 API void llama_set_n_threads(struct llama_context *c, int32_t n, int32_t n_batch) { c->threads = n < n_batch ? n : n_batch; }
 
+static int g_eyes_width; /* of the part that looks at pictures that was opened last: a model takes rows as wide as that makes them */
+static int eyes_width(void) { return g_eyes_width; }
+
 static void scores(const struct llama_context *c, int32_t last, float *out)
 {
+    const char *say = getenv("FAKE_SAY");
     for (int i = 0; i < 257; i++) out[i] = -1.0f - (float)i;
-    out[last == 'z' || last == 256 ? 256 : (last + 1) & 255] = c->model->on_gpu ? 9.0f : 5.0f;
+    if (say && say[0]) out[c->said < strlen(say) ? (unsigned char)say[c->said] : 256] = 5.0f;
+    else out[last == 'z' || last == 256 ? 256 : (last + 1) & 255] = c->model->on_gpu ? 9.0f : 5.0f;
     if (c->adapter) out[last] += c->adapter->strength;
 }
 
@@ -278,7 +287,7 @@ API int32_t llama_decode(struct llama_context *c, struct llama_batch b)
 {
     take_time();
     c->really = c->threads;
-    if (b.n_tokens < 1 || b.n_tokens > 2048 || b.embd || c->threads < 1) return -1;
+    if (b.n_tokens < 1 || b.n_tokens > 2048 || c->threads < 1 || (b.embd && (b.token || b.logits || !eyes_width()))) return -1;
     if (b.logits) { /* the scores after every token */
         if (!b.pos || !b.n_seq_id || !b.seq_id) return -1;
         for (int32_t i = 0; i < b.n_tokens; i++)
@@ -297,7 +306,13 @@ API int32_t llama_decode(struct llama_context *c, struct llama_batch b)
         c->model->seen |= 1u << b.n_tokens;
     }
     c->used += (uint32_t)b.n_tokens;
-    c->last = b.token[b.n_tokens - 1];
+    { /* how far into $FAKE_SAY the text is: as many of its bytes as were given back last, one at a time */
+        const char *say = getenv("FAKE_SAY");
+        int next = say && b.token && b.n_tokens == 1 && c->said < strlen(say) && b.token[0] == (unsigned char)say[c->said];
+        c->said = next ? c->said + 1 : 0;
+    }
+    /* a row is the byte it was made of: see the pictures at the end */
+    c->last = b.embd ? (int32_t)(b.embd[(size_t)(b.n_tokens - 1) * (size_t)eyes_width()] * 16.0f + 0.5f) & 255 : b.token[b.n_tokens - 1];
     scores(c, c->last, c->logits);
     return 0;
 }
@@ -317,7 +332,22 @@ API int32_t llama_tokenize(const void *v, const char *text, int32_t len, int32_t
     if (!v) return -1000000;
     if (add_special && parse && n++ < max) out[0] = 1; /* a mark at the start, and only there */
     for (int32_t i = 0; i < len; i++, n++) {
-        int mark = parse && len - i >= 5 && memcmp(text + i, "<end>", 5) == 0;
+        int mark = parse && len - i >= 5 && memcmp(text + i, "<end>", 5) == 0, named = 0;
+        /* <|name|> and <|name_7|> are marks too, one token each, but for a number from 1000 on */
+        if (parse && !mark && len - i >= 5 && text[i] == '<' && text[i + 1] == '|') {
+            int32_t j = i + 2, digits = 0;
+            uint32_t h = 7;
+            while (j < len && j - i < 40 && (text[j] == '_' || text[j] == '.' || (text[j] >= 'a' && text[j] <= 'z') || (text[j] >= '0' && text[j] <= '9'))) {
+                digits = text[j] >= '0' && text[j] <= '9' ? digits + 1 : 0;
+                h = h * 31 + (unsigned char)text[j++];
+            }
+            if (j + 1 < len && j > i + 2 && text[j] == '|' && text[j + 1] == '>' && digits < 4) {
+                if (n < max) out[n] = (int32_t)(128 + h % 128);
+                i = j + 1;
+                named = 1;
+            }
+        }
+        if (named) continue;
         if (n < max) out[n] = mark ? 256 : (unsigned char)text[i];
         i += mark ? 4 : 0;
     }
@@ -328,8 +358,8 @@ struct chat_message {
 };
 API const char *llama_model_chat_template(const struct llama_model *m, const char *name)
 {
-    static const char *const KNOWN[] = {"e", "s", "d", "r"};
-    for (int i = 0; i < 4; i++)
+    static const char *const KNOWN[] = {"e", "s", "d", "r", "g", "c", "h"};
+    for (int i = 0; i < 7; i++)
         if (m->format == KNOWN[i][0]) return KNOWN[i];
     return name || m->format == 'n' ? NULL : m->format == 'u' ? "?" : "toy";
 }
@@ -341,7 +371,11 @@ API int32_t llama_chat_apply_template(const char *tmpl, const struct chat_messag
     for (size_t k = 0; k < n; k++) {
         size_t i = tmpl[0] == 'r' ? n - 1 - k : k;
         if (tmpl[0] == 's' && strcmp(msg[i].role, "system") == 0) continue;
-        at += (size_t)sprintf(all + at, "<%s>%s%s%s\n", msg[i].role, tmpl[0] == 'd' && !add_ass ? " " : "", msg[i].content, tmpl[0] == 'e' ? "" : "<end>");
+        /* 'g' as SmolVLM has it: a space before an answer that is there, none where one is to come; 'c' the same with a colon */
+        const char *before = tmpl[0] == 'd' && !add_ass ? " " : strcmp(msg[i].role, "assistant") != 0 ? "" : tmpl[0] == 'g' ? " " : tmpl[0] == 'c' ? ":" : "";
+        /* 'h': what the user said is headed otherwise once there is an answer to it, in as many letters */
+        const char *role = tmpl[0] == 'h' && !add_ass && strcmp(msg[i].role, "user") == 0 ? "USER" : msg[i].role;
+        at += (size_t)sprintf(all + at, "<%s>%s%s%s\n", role, before, msg[i].content, tmpl[0] == 'e' ? "" : "<end>");
     }
     if (add_ass) at += (size_t)sprintf(all + at, "<assistant>");
     if (at < (size_t)len) memcpy(buf, all, at);
@@ -350,7 +384,14 @@ API int32_t llama_chat_apply_template(const char *tmpl, const struct chat_messag
 }
 API int32_t llama_token_to_piece(const void *v, int32_t t, char *buf, int32_t len, int32_t lstrip, bool special)
 {
-    if (!v || lstrip || special || t == 256) return 0;
+    if (!v || lstrip || (t == 256 && !special)) return 0;
+    if (special && t >= 128) { /* asked for its marks too: they are written out, with their number for a name */
+        char mark[16];
+        int k = t == 256 ? snprintf(mark, sizeof(mark), "<end>") : snprintf(mark, sizeof(mark), "<|%d|>", (int)t);
+        if (len < k) return -k;
+        memcpy(buf, mark, (size_t)k);
+        return k;
+    }
     if (len < 1) return -1;
     buf[0] = (char)t;
     return 1;
@@ -558,4 +599,271 @@ API void llama_opt_epoch(struct llama_context *c, struct dataset *d, struct resu
     train->loss = 3.0;
     train->n = 1;
 }
+#endif
+
+/* ---------- pictures ----------------------------------------------------
+ * A stand-in for llama.cpp's library that looks at pictures (mtmd), in the
+ * same file so that it is found where the first one is. The structs are by
+ * hand from mtmd.h and mtmd-helper.h of release b13604.
+ *
+ * The toy picture: a file that starts with "PIC", and every byte after that
+ * is one row of it. The first number of a row is the byte in sixteenths, so
+ * that it can be told again which byte it was; the rest follow from it. In a
+ * text a picture comes as '[', its rows, and ']'. "VID" starts a video and
+ * "AUD" sound; a picture whose first byte is '!' cannot be made ready.
+ *
+ * The file that stands for the part of a model that looks: its first letter
+ * is 'p' for plain, 'a' if the rows are to be read all at once, 't' if they
+ * are placed in two directions, 'w' if they take more places than there are
+ * rows, 'b' if it does not look at pictures at all, 'f' if looking fails and
+ * 'n' if it gives something that is not a number. A number after a space is
+ * how many numbers a row has; without it, 8.
+ *
+ * FAKE_TRAIN has the settings in another order, as another release might,
+ * and FAKE_MISSING has none of this. */
+#if !defined(FAKE_MISSING)
+struct mtmd_context_params {
+#if defined(FAKE_TRAIN)
+    int n_threads;
+#endif
+    bool use_gpu;
+    void *device;
+    bool print_timings;
+#if !defined(FAKE_TRAIN)
+    int n_threads;
+#endif
+    const char *image_marker, *media_marker;
+    int flash_attn_type;
+    bool warmup;
+    int image_min_tokens, image_max_tokens;
+    bool (*cb_eval)(void *, bool, void *);
+    void *cb_eval_user_data;
+    int32_t batch_max_tokens;
+    bool (*progress_callback)(float, void *);
+    void *progress_callback_user_data;
+};
+struct mtmd_helper_video_init_params {
+    float fps_target;
+    const char *ffmpeg_bin_dir;
+    int64_t timestamp_interval_ms;
+    bool no_soundtrack;
+    const void *decoder;
+    bool no_pixel_aspect;
+};
+struct mtmd_helper_init_opt {
+    struct mtmd_helper_video_init_params video_params;
+    bool audio_resample_sinc;
+};
+struct mtmd_bitmap {
+    int sound, n;
+    unsigned char bytes[64];
+};
+struct mtmd_helper_bitmap_wrapper {
+    struct mtmd_bitmap *bitmap;
+    void *video_ctx;
+};
+struct mtmd_input_text {
+    const char *text;
+    size_t text_len;
+    bool add_special, parse_special;
+};
+struct mtmd_chunk {
+    int type; /* 0 text, 1 picture, 2 sound */
+    size_t n;
+    int32_t tokens[128];
+    unsigned char bytes[64];
+};
+struct mtmd_chunks {
+    size_t n;
+    struct mtmd_chunk c[16];
+};
+struct mtmd_context {
+    const struct llama_model *model;
+    char how;
+    int width, threads;
+    float out[64 * 64];
+};
+
+static const char MARKER[] = "<__media__>";
+static int g_bitmaps, g_chunk_lists;
+
+API const char *mtmd_default_marker(void) { return MARKER; }
+/* FAKE_EYES_OFF=N in the environment has one of the settings come otherwise
+ * than llama.cpp's do, to see that each of them is looked at. */
+static int eyes_off(void)
+{
+#if defined(_WIN32)
+    char v[8];
+    DWORD n = GetEnvironmentVariableA("FAKE_EYES_OFF", v, sizeof(v));
+    return n > 0 && n < sizeof(v) ? atoi(v) : 0;
+#else
+    const char *v = getenv("FAKE_EYES_OFF");
+    return v ? atoi(v) : 0;
+#endif
+}
+API struct mtmd_context_params mtmd_context_params_default(void)
+{
+    struct mtmd_context_params p;
+    int off = eyes_off();
+    memset(&p, 0, sizeof(p));
+    p.use_gpu = off != 1;
+    p.device = off == 2 ? (void *)MARKER : NULL;
+    p.print_timings = off != 3;
+    p.warmup = true;
+    p.n_threads = off == 4 ? 8 : 4;
+    p.media_marker = off == 5 ? "<other>" : MARKER;
+    p.flash_attn_type = -1;
+    p.image_min_tokens = p.image_max_tokens = -1;
+    p.batch_max_tokens = off == 6 ? 512 : 1024;
+    return p;
+}
+API struct mtmd_helper_init_opt mtmd_helper_init_opt_default(void)
+{
+    struct mtmd_helper_init_opt o;
+    memset(&o, 0, sizeof(o));
+    o.video_params.fps_target = 4.0f;
+    o.video_params.timestamp_interval_ms = 5000;
+    return o;
+}
+API void mtmd_helper_log_set(void (*cb)(int, const char *, void *), void *user)
+{
+    (void)user;
+    g_log = cb;
+}
+API struct mtmd_context *mtmd_init_from_file(const char *path, const struct llama_model *model, struct mtmd_context_params p)
+{
+    char head[16] = {0};
+    FILE *f = open_file(path, "rb");
+    size_t n = f ? fread(head, 1, sizeof(head) - 1, f) : 0;
+    if (f) fclose(f);
+    if (!model) return complain("no model to look for"), NULL;
+    if (n < 1 || !strchr("patwbfnm", head[0])) return complain("not a file that looks at pictures"), NULL;
+    /* as the library does: it compares the widths only when the model says one, and one loaded for its
+     * vocabulary alone says none */
+    if (head[0] == 'm' && !model->words) return complain("mismatch between text model (n_embd = 1024) and mmproj (n_embd = 768)"), NULL;
+    /* what the client was to change, and the far end of what it was not */
+    if (p.use_gpu || p.print_timings) return complain("the GPU or the printing of times was left on"), NULL;
+    if (p.n_threads < 1 || p.n_threads > 64) return complain("no threads to look with"), NULL;
+    if (p.media_marker != MARKER || p.batch_max_tokens != 1024 || p.image_max_tokens != -1 || p.progress_callback)
+        return complain("settings were damaged on the way"), NULL;
+    struct mtmd_context *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->model = model, c->how = head[0], c->threads = p.n_threads;
+    c->width = n > 2 && head[1] == ' ' ? atoi(head + 2) : 8;
+    if (c->width < 2 || c->width > 64) return free(c), complain("rows of no width"), NULL;
+    g_eyes_width = c->width;
+    return c;
+}
+API void mtmd_free(struct mtmd_context *c)
+{
+    if (c && (g_bitmaps || g_chunk_lists)) fprintf(stderr, "fake: %d pictures and %d lists were never freed\n", g_bitmaps, g_chunk_lists), stop_all();
+    free(c);
+}
+API bool mtmd_support_vision(const struct mtmd_context *c) { return c->how != 'b'; }
+API bool mtmd_decode_use_non_causal(const struct mtmd_context *c, const struct mtmd_chunk *chunk) { return chunk && c->how == 'a'; }
+API bool mtmd_decode_use_mrope(const struct mtmd_context *c) { return c->how == 't'; }
+/* As the library has it: a model loaded for its vocabulary alone has none of its sizes read, and says 0. */
+API int32_t llama_model_n_embd_inp(const struct llama_model *m) { return m && !m->words ? (g_eyes_width ? g_eyes_width : 1024) : 0; }
+
+API struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_buf(const struct mtmd_context *c, const unsigned char *buf, size_t len,
+                                                                       bool placeholder, struct mtmd_helper_init_opt opt)
+{
+    struct mtmd_helper_bitmap_wrapper w = {NULL, NULL};
+    if (!c || placeholder || opt.video_params.fps_target != 4.0f || opt.video_params.timestamp_interval_ms != 5000 || opt.audio_resample_sinc)
+        return complain("what to do with the file was damaged on the way"), w;
+    if (len >= 3 && memcmp(buf, "VID", 3) == 0) {
+        w.video_ctx = malloc(1);
+        g_bitmaps++;
+        return w;
+    }
+    int sound = len >= 3 && memcmp(buf, "AUD", 3) == 0;
+    if (len < 4 || len > 3 + 60 || (!sound && memcmp(buf, "PIC", 3) != 0)) return complain("no picture in it"), w;
+    w.bitmap = calloc(1, sizeof(*w.bitmap));
+    if (!w.bitmap) return w;
+    w.bitmap->sound = sound, w.bitmap->n = (int)len - 3;
+    memcpy(w.bitmap->bytes, buf + 3, len - 3);
+    g_bitmaps++;
+    return w;
+}
+API void mtmd_bitmap_free(struct mtmd_bitmap *b)
+{
+    if (b) g_bitmaps--;
+    free(b);
+}
+API void mtmd_helper_video_free(void *v)
+{
+    if (v) g_bitmaps--;
+    free(v);
+}
+API bool mtmd_bitmap_is_audio(const struct mtmd_bitmap *b) { return b->sound != 0; }
+
+API struct mtmd_chunks *mtmd_input_chunks_init(void)
+{
+    g_chunk_lists++;
+    return calloc(1, sizeof(struct mtmd_chunks));
+}
+API void mtmd_input_chunks_free(struct mtmd_chunks *l)
+{
+    if (l) g_chunk_lists--;
+    free(l);
+}
+API size_t mtmd_input_chunks_size(const struct mtmd_chunks *l) { return l->n; }
+API const struct mtmd_chunk *mtmd_input_chunks_get(const struct mtmd_chunks *l, size_t i) { return i < l->n ? &l->c[i] : NULL; }
+API int mtmd_input_chunk_get_type(const struct mtmd_chunk *c) { return c->type; }
+API size_t mtmd_input_chunk_get_n_tokens(const struct mtmd_chunk *c) { return c->n; }
+API const int32_t *mtmd_input_chunk_get_tokens_text(const struct mtmd_chunk *c, size_t *n)
+{
+    *n = c->type == 0 ? c->n : 0;
+    return c->type == 0 ? c->tokens : NULL;
+}
+static char g_how; /* of the eyes that made the chunks */
+API int32_t mtmd_input_chunk_get_n_pos(const struct mtmd_chunk *c) { return (int32_t)c->n + (c->type == 1 && g_how == 'w'); }
+
+static struct mtmd_chunk *another(struct mtmd_chunks *l, int type)
+{
+    if (l->n == 16) return NULL;
+    l->c[l->n].type = type;
+    return &l->c[l->n++];
+}
+API int32_t mtmd_tokenize(const struct mtmd_context *c, struct mtmd_chunks *out, const struct mtmd_input_text *text,
+                          const struct mtmd_bitmap *const *bitmaps, size_t n)
+{
+    size_t used = 0, from = 0;
+    g_how = c->how;
+    for (size_t i = 0; i <= text->text_len; i++) {
+        int mark = text->text_len - i >= sizeof(MARKER) - 1 && memcmp(text->text + i, MARKER, sizeof(MARKER) - 1) == 0;
+        if (!mark && i < text->text_len) continue;
+        if (i > from) {
+            struct mtmd_chunk *t = another(out, 0);
+            int32_t k = t ? llama_tokenize(c->model, text->text + from, (int32_t)(i - from), t->tokens, 128, text->add_special && from == 0,
+                                           text->parse_special) : -1;
+            if (k < 1) return 2;
+            t->n = (size_t)k;
+        }
+        if (!mark) break;
+        if (used == n) return 1; /* more marks than pictures */
+        const struct mtmd_bitmap *b = bitmaps[used++];
+        if (b->bytes[0] == '!') return complain("the picture is too strange"), 2;
+        struct mtmd_chunk *open = another(out, 0), *rows = another(out, b->sound ? 2 : 1), *close = another(out, 0);
+        if (!open || !rows || !close) return 2;
+        open->n = close->n = 1, open->tokens[0] = '[', close->tokens[0] = ']';
+        if (b->bytes[0] == '?') close->tokens[0] = 999; /* a token the model does not have */
+        rows->n = (size_t)b->n;
+        memcpy(rows->bytes, b->bytes, (size_t)b->n);
+        i += sizeof(MARKER) - 2;
+        from = i + 1;
+    }
+    return used == n ? 0 : 1;
+}
+API int32_t mtmd_encode_chunk(struct mtmd_context *c, const struct mtmd_chunk *chunk)
+{
+    take_time();
+    if (chunk->type != 1 || c->how == 'f') return complain("it went dark"), 1;
+    for (size_t i = 0; i < chunk->n; i++)
+        for (int k = 0; k < c->width; k++)
+            c->out[i * (size_t)c->width + (size_t)k] = k == 0 ? (float)chunk->bytes[i] / 16.0f : (float)((chunk->bytes[i] * (k + 3)) % 23 - 11) / 8.0f;
+    if (c->how == 'n') c->out[1] = (float)NAN;
+    return 0;
+}
+API float *mtmd_get_output_embd(struct mtmd_context *c) { return c->out; }
 #endif

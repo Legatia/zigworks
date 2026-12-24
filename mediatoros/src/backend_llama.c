@@ -110,12 +110,17 @@ struct an_llama_model {
     void *devices[2]; /* the list handed to the library, NULL-terminated; empty means CPU only */
     int n_vocab, ctx, threads;
     int words; /* only the vocabulary was loaded: it can turn text into tokens and no more */
+    char folder[1024]; /* where the library is: what belongs to it is beside it */
+    int32_t (*n_embd_inp)(const void *model); /* how many numbers a row has that is given in place of a token; NULL in a library without it */
+    an_pick_opts pick; /* how its sessions choose the next token, if picking */
+    int picking;
 };
 
 typedef struct {
     an_llama_model *m;
     void *ctx;
     int pos;
+    an_picker *picker; /* NULL: the most likely token every time */
 } llama_session;
 
 /* ---------- loading the library ---------------------------------------- */
@@ -340,7 +345,7 @@ static const char *last_error(void)
     return g_log.text[0] ? g_log.text : "no reason given";
 }
 
-enum { TO_RUN, TO_TRAIN, FOR_WORDS };
+enum { TO_RUN, TO_TRAIN, FOR_WORDS, FOR_SIZES };
 
 static an_llama_model *open_locked(const an_llama_opts *o, int what_for, char *err, size_t errlen)
 {
@@ -363,6 +368,9 @@ static an_llama_model *open_locked(const an_llama_opts *o, int what_for, char *e
         goto fail;
     }
     m->lib = lib;
+    an_strlcpy(m->folder, folder, sizeof(m->folder));
+    any_fn rows = find_fn(lib, "llama_model_n_embd_inp");
+    memcpy(&m->n_embd_inp, &rows, sizeof(rows));
     if (bind_api(lib, &m->api, &missing) != 0 || (o->adapter && bind_adapter_api(lib, &m->api, &missing) != 0)) {
         lfail(err, errlen, "%s has no function %s: not a llama.cpp this version can use", o->library, missing);
         goto fail;
@@ -395,7 +403,8 @@ static an_llama_model *open_locked(const an_llama_opts *o, int what_for, char *e
             goto fail;
         }
         if (what_for == TO_TRAIN) sw[2] = 0;
-        else sw[0] = 1, m->words = 1;
+        else if (what_for == FOR_WORDS) sw[0] = 1, m->words = 1;
+        else m->words = 1; /* FOR_SIZES: loaded in full, as the library reads a model's sizes only then, and never run */
     }
     m->model = m->api.model_load_from_file(o->gguf, mp);
     if (!m->model) {
@@ -447,6 +456,16 @@ an_llama_model *an_llama_open_words(const an_llama_opts *o, char *err, size_t er
     if (o) mine = *o, mine.adapter = NULL, mine.device = "cpu";
     an_static_lock_take(&g_opening);
     an_llama_model *m = open_locked(o ? &mine : NULL, FOR_WORDS, err, errlen);
+    an_static_lock_drop(&g_opening);
+    return m;
+}
+
+an_llama_model *an_llama_open_sizes(const an_llama_opts *o, char *err, size_t errlen)
+{
+    an_llama_opts mine;
+    if (o) mine = *o, mine.adapter = NULL, mine.device = "cpu";
+    an_static_lock_take(&g_opening);
+    an_llama_model *m = open_locked(o ? &mine : NULL, FOR_SIZES, err, errlen);
     an_static_lock_drop(&g_opening);
     return m;
 }
@@ -545,6 +564,10 @@ static void *llama_session_new(void *model)
         m->api.free(s->ctx);
         s->ctx = NULL;
     }
+    if (s->ctx && m->picking && !(s->picker = an_picker_new(&m->pick, m->n_vocab, NULL, 0))) {
+        m->api.free(s->ctx);
+        s->ctx = NULL;
+    }
     if (!s->ctx) {
         free(s);
         return NULL;
@@ -558,6 +581,7 @@ static void llama_session_free(void *session)
     llama_session *s = (llama_session *)session;
     if (!s) return;
     s->m->api.free(s->ctx);
+    an_picker_free(s->picker);
     free(s);
 }
 
@@ -589,9 +613,23 @@ static int llama_next_token(void *session)
     const float *p = s->pos > 0 ? s->m->api.get_logits_ith(s->ctx, -1) : NULL; /* waits for a GPU to finish */
     int best = 0;
     if (!p) return -1;
+    if (s->picker) return an_picker_next(s->picker, p);
     for (int i = 1; i < s->m->n_vocab; i++)
         if (p[i] > p[best]) best = i;
     return best;
+}
+
+int an_llama_pick(an_llama_model *m, const an_pick_opts *o, char *err, size_t errlen)
+{
+    an_picker *tried = m && o ? an_picker_new(o, m->n_vocab, err, errlen) : NULL;
+    if (!m || (o && !tried)) {
+        if (!m && err && errlen) snprintf(err, errlen, "no model");
+        return -1;
+    }
+    an_picker_free(tried);
+    m->picking = o != NULL;
+    if (o) m->pick = *o;
+    return 0;
 }
 
 const an_backend AN_BACKEND_LLAMA = {"llama.cpp",    llama_session_new, llama_session_free, llama_eval,  llama_next_token,
@@ -642,6 +680,8 @@ typedef struct {
     int n, max;
 } token_list;
 
+enum { MAX_GAP = 4 }; /* spaces a format may put before an answer that is there */
+
 /* is_format: marks such as the end of a turn count. Otherwise they are plain
  * letters. */
 static int add_tokens(token_list *l, const char *text, size_t len, int is_format, int learn)
@@ -655,15 +695,50 @@ static int add_tokens(token_list *l, const char *text, size_t len, int is_format
     return 0;
 }
 
-int an_llama_chat(void *model, const an_turn *turns, int n, int32_t *out, int8_t *learn, int max, char *err, size_t errlen)
+/* A picture, in front of what the user says first. Its rows come out as
+ * tokens from `rows_from` on. */
+static int add_seen(token_list *l, const an_seen *seen, int rows_from)
+{
+    if (l->n == 0) { /* the mark a text starts with, if the model has one, comes before anything */
+        int32_t n = l->m->api.tokenize(l->m->vocab, "", 0, l->out, l->max, 1, 1);
+        if (n < 0 || n > l->max) return -1;
+        for (int i = 0; l->learn && i < n; i++) l->learn[i] = 0;
+        l->n = n;
+    }
+    if (seen->n > l->max - l->n) return -1;
+    for (int i = 0; i < seen->n; i++) {
+        l->out[l->n] = seen->tokens[i] >= 0 ? seen->tokens[i] : rows_from - seen->tokens[i] - 1;
+        if (l->learn) l->learn[l->n] = 0;
+        l->n++;
+    }
+    return 0;
+}
+
+static int chat_tokens(void *model, const an_turn *turns, int n, const an_seen *seen, int first_row, int32_t *out, int8_t *learn, int max, char *err,
+                       size_t errlen)
 {
     an_llama_model *m = (an_llama_model *)model;
     const char *missing = NULL;
-    int at[MAX_TURNS], len[MAX_TURNS], at2[MAX_TURNS], len2[MAX_TURNS], first = 0, rc = -1;
+    int at[MAX_TURNS], len[MAX_TURNS], at2[MAX_TURNS], len2[MAX_TURNS], first = 0, rc = -1, user = 0, gap = 0;
     token_list l = {m, out, learn, 0, max};
     if (!m || !turns || !out || n < 1 || n > MAX_TURNS || max < 1) return lfail(err, errlen, "a conversation has 1 to 64 turns", NULL, NULL);
     for (int i = 0; i < n; i++)
         if (!turns[i].role || !turns[i].text) return lfail(err, errlen, "a conversation has 1 to 64 turns", NULL, NULL);
+    while (user < n && strcmp(turns[user].role, "user") != 0) user++;
+    if (seen && (user == n || seen->n < 1 || first_row < 0 || first_row > INT32_MAX - m->n_vocab - seen->n_rows))
+        return lfail(err, errlen, "a picture goes with what the user says, and nobody says anything", NULL, NULL);
+    int plain = 0; /* a text as it stands */
+    for (int i = 0; i < n; i++) plain += strcmp(turns[i].role, AN_ROLE_GIVEN) == 0 || strcmp(turns[i].role, AN_ROLE_WANTED) == 0;
+    if (plain) {
+        if (seen || n > 2 || strcmp(turns[0].role, AN_ROLE_GIVEN) != 0 || (n == 2 && strcmp(turns[1].role, AN_ROLE_WANTED) != 0))
+            return lfail(err, errlen, "a text as it stands is what is given, and then what is wanted after it", NULL, NULL);
+        for (int i = 0; i < n; i++) {
+            if (add_tokens(&l, turns[i].text, strlen(turns[i].text), 1, i == 1) == 0) continue;
+            if (err && errlen) snprintf(err, errlen, "it does not fit in %d tokens", max);
+            return -1;
+        }
+        return l.n;
+    }
     if (bind_chat_api(m->lib, &m->api, &missing) != 0)
         return lfail(err, errlen, "this llama.cpp has no function %s", missing, NULL);
     char *buf = (char *)malloc(2 * FRAME_BYTES);
@@ -674,19 +749,32 @@ int an_llama_chat(void *model, const an_turn *turns, int n, int32_t *out, int8_t
         lfail(err, errlen, "this model has no chat format, or one the library does not know", NULL, NULL);
         goto done;
     }
-    /* what stands before an answer that is there has to be what stands before
-     * one that is still to come, or it would learn to answer something else */
+    /* What stands before an answer that is there has to be what stands before
+     * one that is still to come, or it would learn to answer something else.
+     * Some formats (SmolVLM's "Assistant: ") put spaces before an answer that
+     * is there and none where one is to come: the model writes them itself, as
+     * the start of its answer. They are then taken as part of the answer, and
+     * learned with it. */
     while (first < n && strcmp(turns[first].role, "assistant") != 0) first++;
     if (first > 0 && first < n) {
         char *ask = buf + FRAME_BYTES;
         int t = chat_frame(m, turns, first, 1, ask, at2, len2);
-        if (t != at[first] || memcmp(ask, buf, (size_t)t) != 0) {
+        gap = t > 0 ? at[first] - t : -1;
+        /* that the gap is spaces is looked at below, before every answer */
+        if (gap < 0 || gap > MAX_GAP || memcmp(ask, buf, (size_t)t) != 0) {
             lfail(err, errlen, "the chat format of this model writes answers in a way that cannot be trained yet", NULL, NULL);
             goto done;
         }
     }
     for (int i = 0, from = 0; i <= n; i++) {
         int to = i < n ? at[i] : total, start = l.n;
+        int lead = i < n && strcmp(turns[i].role, "assistant") == 0 ? gap : 0;
+        for (int j = 1; j <= lead; j++) {
+            if (to - j >= from && buf[to - j] == ' ') continue;
+            lfail(err, errlen, "the chat format of this model writes answers in a way that cannot be trained yet", NULL, NULL);
+            goto done;
+        }
+        to -= lead;
         if (add_tokens(&l, buf + from, (size_t)(to - from), 1, 0) != 0) goto full;
         if (learn && i > 0 && strcmp(turns[i - 1].role, "assistant") == 0) { /* also when to stop */
             int end = start;
@@ -698,7 +786,20 @@ int an_llama_chat(void *model, const an_turn *turns, int n, int32_t *out, int8_t
             for (int j = start; j <= end; j++) learn[j] = 1;
         }
         if (i == n) break;
-        if (add_tokens(&l, turns[i].text, strlen(turns[i].text), 0, strcmp(turns[i].role, "assistant") == 0) != 0) goto full;
+        if (seen && i == user && add_seen(&l, seen, m->n_vocab + first_row) != 0) goto full;
+        if (lead) { /* the spaces and the answer as one text, since a space is often one token with the word after it */
+            size_t text = strlen(turns[i].text);
+            char *whole = (char *)malloc((size_t)lead + text + 1);
+            if (!whole) {
+                lfail(err, errlen, "out of memory", NULL, NULL);
+                goto done;
+            }
+            memset(whole, ' ', (size_t)lead);
+            memcpy(whole + lead, turns[i].text, text + 1);
+            int added = add_tokens(&l, whole, (size_t)lead + text, 0, 1);
+            free(whole);
+            if (added != 0) goto full;
+        } else if (add_tokens(&l, turns[i].text, strlen(turns[i].text), 0, strcmp(turns[i].role, "assistant") == 0) != 0) goto full;
         from = at[i] + len[i];
     }
     rc = l.n;
@@ -708,6 +809,353 @@ full:
 done:
     free(buf);
     return rc;
+}
+
+int an_llama_mark(void *model, const char *mark)
+{
+    const an_llama_model *m = (const an_llama_model *)model;
+    int32_t two[2];
+    if (!m || !mark || !mark[0] || strlen(mark) > 256) return -1;
+    return m->api.tokenize(m->vocab, mark, (int32_t)strlen(mark), two, 2, 0, 1) == 1 ? two[0] : -1;
+}
+
+int an_llama_piece_marks(void *model, int32_t token, char *out, size_t max)
+{
+    const an_llama_model *m = (const an_llama_model *)model;
+    if (!m || token < 0 || token >= m->n_vocab || max > INT_MAX) return -1;
+    int32_t n = m->api.token_to_piece(m->vocab, token, out, (int32_t)max, 0, 1);
+    return n >= 0 && (size_t)n <= max ? n : -1;
+}
+
+int an_llama_chat(void *model, const an_turn *turns, int n, int32_t *out, int8_t *learn, int max, char *err, size_t errlen)
+{
+    return chat_tokens(model, turns, n, NULL, 0, out, learn, max, err, errlen);
+}
+
+int an_llama_chat_seen(void *model, const an_turn *turns, int n, const an_seen *seen, int first_row, int32_t *out, int8_t *learn, int max, char *err,
+                       size_t errlen)
+{
+    if (!seen || !seen->tokens) return lfail(err, errlen, "a picture is needed", NULL, NULL);
+    return chat_tokens(model, turns, n, seen, first_row, out, learn, max, err, errlen);
+}
+
+/* ---------- pictures ---------------------------------------------------- */
+
+/* The part of llama.cpp that looks at pictures is a library of its own, mtmd,
+ * next to the first. What follows is its header of release b13604 by hand,
+ * as far as it is used. Its settings are found as the first library's are: by
+ * where they stand, and held against what they are when nothing is asked for,
+ * since the header says of itself that it may change. */
+#if defined(_WIN32)
+#define EYES_LIBRARY "\\mtmd.dll"
+#elif defined(__APPLE__)
+#define EYES_LIBRARY "/libmtmd.dylib"
+#else
+#define EYES_LIBRARY "/libmtmd.so"
+#endif
+
+enum { EYES_TEXT = 0, EYES_IMAGE = 1 };
+#define SEEN_MOST 16384 /* tokens and rows one picture may come as */
+
+typedef struct {
+    void *bitmap, *video;
+} eyes_wrapper;
+
+typedef struct {
+    const char *text;
+    size_t text_len;
+    bool add_special, parse_special;
+} eyes_text;
+
+typedef struct {
+    params_block (*context_params_default)(void);
+    void *(*init_from_file)(const char *mmproj, const void *text_model, params_block params);
+    void (*free)(void *ctx);
+    bool (*support_vision)(const void *ctx);
+    const char *(*default_marker)(void);
+    params_block (*init_opt_default)(void);
+    eyes_wrapper (*bitmap_from_buf)(const void *ctx, const unsigned char *buf, size_t len, bool placeholder, params_block opt);
+    void (*bitmap_free)(void *bitmap);
+    bool (*bitmap_is_audio)(const void *bitmap);
+    void (*video_free)(void *video);
+    void *(*chunks_init)(void);
+    size_t (*chunks_size)(const void *chunks);
+    const void *(*chunks_get)(const void *chunks, size_t i);
+    void (*chunks_free)(void *chunks);
+    int (*chunk_type)(const void *chunk);
+    const int32_t *(*chunk_tokens_text)(const void *chunk, size_t *n);
+    size_t (*chunk_n_tokens)(const void *chunk);
+    int32_t (*chunk_n_pos)(const void *chunk);
+    int32_t (*tokenize)(const void *ctx, void *chunks, const eyes_text *text, const void *const *bitmaps, size_t n);
+    int32_t (*encode_chunk)(void *ctx, const void *chunk);
+    float *(*output_embd)(void *ctx);
+    bool (*use_non_causal)(const void *ctx, const void *chunk);
+    bool (*use_mrope)(const void *ctx);
+    void (*log_set)(void (*cb)(int level, const char *text, void *user), void *user);
+} eyes_api;
+
+struct an_llama_eyes {
+    an_llama_model *m;
+    eyes_api api;
+    void *ctx;
+    int width;
+    char marker[32];
+};
+
+static int bind_eyes_api(void *lib, eyes_api *api, const char **missing)
+{
+    NEED(context_params_default, "mtmd_context_params_default");
+    NEED(init_from_file, "mtmd_init_from_file");
+    NEED(free, "mtmd_free");
+    NEED(support_vision, "mtmd_support_vision");
+    NEED(default_marker, "mtmd_default_marker");
+    NEED(init_opt_default, "mtmd_helper_init_opt_default");
+    NEED(bitmap_from_buf, "mtmd_helper_bitmap_init_from_buf");
+    NEED(bitmap_free, "mtmd_bitmap_free");
+    NEED(bitmap_is_audio, "mtmd_bitmap_is_audio");
+    NEED(video_free, "mtmd_helper_video_free");
+    NEED(chunks_init, "mtmd_input_chunks_init");
+    NEED(chunks_size, "mtmd_input_chunks_size");
+    NEED(chunks_get, "mtmd_input_chunks_get");
+    NEED(chunks_free, "mtmd_input_chunks_free");
+    NEED(chunk_type, "mtmd_input_chunk_get_type");
+    NEED(chunk_tokens_text, "mtmd_input_chunk_get_tokens_text");
+    NEED(chunk_n_tokens, "mtmd_input_chunk_get_n_tokens");
+    NEED(chunk_n_pos, "mtmd_input_chunk_get_n_pos");
+    NEED(tokenize, "mtmd_tokenize");
+    NEED(encode_chunk, "mtmd_encode_chunk");
+    NEED(output_embd, "mtmd_get_output_embd");
+    NEED(use_non_causal, "mtmd_decode_use_non_causal");
+    NEED(use_mrope, "mtmd_decode_use_mrope");
+    NEED(log_set, "mtmd_helper_log_set"); /* sets the one below it too */
+    return 0;
+}
+
+/* Keeps the errors the library logs from here until g_log.on is 0 again. */
+static void listen(void)
+{
+    g_log.on = 1;
+    g_log.last_level = 0;
+    g_log.text[0] = '\0';
+}
+
+an_llama_eyes *an_llama_eyes_open(an_llama_model *m, const char *mmproj, int threads, char *err, size_t errlen)
+{
+    char path[1100], folder[1024];
+    const char *missing = NULL;
+    if (!m || !mmproj || threads < 0) {
+        lfail(err, errlen, "a model and the file of its part that looks at pictures are needed", NULL, NULL);
+        return NULL;
+    }
+    an_llama_eyes *e = (an_llama_eyes *)calloc(1, sizeof(*e));
+    if (!e) {
+        lfail(err, errlen, "out of memory", NULL, NULL);
+        return NULL;
+    }
+    e->m = m;
+    an_static_lock_take(&g_opening);
+    /* in the first library, if it was built that way; as a rule in one beside it, which then stays loaded as well */
+    void *lib = m->lib;
+    if (!find_fn(lib, "mtmd_init_from_file")) {
+        lib = snprintf(path, sizeof(path), "%s" EYES_LIBRARY, m->folder) < (int)sizeof(path) ? open_library(path, folder, sizeof(folder)) : NULL;
+        if (!lib) {
+            lfail(err, errlen, "this llama.cpp has nothing that looks at pictures: %s is not there, or cannot be opened", path, NULL);
+            goto fail;
+        }
+    }
+    if (bind_eyes_api(lib, &e->api, &missing) != 0 || (!m->n_embd_inp && (missing = "llama_model_n_embd_inp") != NULL)) {
+        lfail(err, errlen, "this llama.cpp has no function %s: not one whose way with pictures this version can use", missing, NULL);
+        goto fail;
+    }
+    /* Asked before anything is opened: the library reads how wide a model's rows are only when it loads
+     * the model in full. Of one opened for its words alone it says 0, and then does not check either
+     * whether the file fits the model. */
+    if (m->n_embd_inp(m->model) < 1) {
+        lfail(err, errlen, "the model was opened for its words alone, and then the library does not say how wide its rows are: %s",
+              "it has to be opened with its sizes", NULL);
+        goto fail;
+    }
+    params_block p = e->api.context_params_default();
+    unsigned char *b = (unsigned char *)p.w;
+    const char *marker = e->api.default_marker(), *theirs;
+    memcpy(&theirs, b + 32, sizeof(theirs));
+    /* as they come: the GPU on, no device named, times printed, four threads, the mark that stands for a
+     * picture in a text, and at most 1024 rows at once */
+    if (b[0] != 1 || p.w[1] != 0 || b[16] != 1 || get_u32(&p, 20) != 4 || !marker || theirs != marker || get_u32(&p, 72) != 1024 ||
+        strlen(marker) >= sizeof(e->marker)) {
+        lfail(err, errlen, "the part of this llama.cpp that looks at pictures arranges its settings in a way this version does not know", NULL, NULL);
+        goto fail;
+    }
+    b[0] = 0; /* on the CPU: what is trained here is trained there */
+    b[16] = 0;
+    set_u32(&p, 20, (uint32_t)(threads > 0 ? threads : m->threads));
+    listen();
+    e->api.log_set(on_log, NULL);
+    e->ctx = e->api.init_from_file(mmproj, m->model, p);
+    if (!e->ctx) {
+        lfail(err, errlen, "cannot open %s as the part of this model that looks at pictures: %s", mmproj, last_error());
+        goto fail;
+    }
+    e->width = m->n_embd_inp(m->model);
+    if (!e->api.support_vision(e->ctx) || e->width < 1 || e->width > 65536) {
+        lfail(err, errlen, "%s does not look at pictures", mmproj, NULL);
+        goto fail;
+    }
+    an_strlcpy(e->marker, marker, sizeof(e->marker));
+    g_log.on = 0;
+    an_static_lock_drop(&g_opening);
+    return e;
+fail:
+    g_log.on = 0;
+    if (e->ctx) e->api.free(e->ctx);
+    an_static_lock_drop(&g_opening);
+    free(e);
+    return NULL;
+}
+
+void an_llama_eyes_close(an_llama_eyes *e)
+{
+    if (!e) return;
+    e->api.free(e->ctx);
+    free(e);
+}
+
+int an_llama_eyes_width(const an_llama_eyes *e) { return e->width; }
+
+void an_seen_free(an_seen *s)
+{
+    if (!s) return;
+    free(s->tokens);
+    free(s->rows);
+    memset(s, 0, sizeof(*s));
+}
+
+int an_llama_see(an_llama_eyes *e, const unsigned char *file, size_t len, an_seen *out, char *err, size_t errlen)
+{
+    eyes_wrapper w = {NULL, NULL};
+    void *chunks = NULL;
+    size_t n = 0, n_tokens = 0, n_rows = 0, at = 0, row = 0;
+    int rc = -1;
+    if (out) memset(out, 0, sizeof(*out));
+    if (!e || !file || !len || !out) return lfail(err, errlen, "a picture is needed", NULL, NULL);
+    out->piecewise = 1;
+    listen();
+    w = e->api.bitmap_from_buf(e->ctx, file, len, false, e->api.init_opt_default());
+    if (w.video) {
+        e->api.video_free(w.video);
+        lfail(err, errlen, "it is a video, and a picture is what can be looked at", NULL, NULL);
+        goto done;
+    }
+    if (!w.bitmap) {
+        lfail(err, errlen, "it is not a picture this llama.cpp can read%s%s", g_log.text[0] ? ": " : "", g_log.text);
+        goto done;
+    }
+    if (e->api.bitmap_is_audio(w.bitmap)) {
+        lfail(err, errlen, "it is sound, and a picture is what can be looked at", NULL, NULL);
+        goto done;
+    }
+    chunks = e->api.chunks_init();
+    eyes_text text = {e->marker, strlen(e->marker), false, true};
+    const void *one = w.bitmap;
+    if (!chunks || e->api.tokenize(e->ctx, chunks, &text, &one, 1) != 0) {
+        lfail(err, errlen, "the picture could not be made ready for the model: %s", last_error(), NULL);
+        goto done;
+    }
+    /* first how much there is, then the room for it */
+    n = e->api.chunks_size(chunks);
+    for (size_t i = 0; i < n; i++) {
+        const void *c = e->api.chunks_get(chunks, i);
+        int type = c ? e->api.chunk_type(c) : -1;
+        size_t k = c ? e->api.chunk_n_tokens(c) : 0;
+        if ((type != EYES_TEXT && type != EYES_IMAGE) || k < 1 || k > SEEN_MOST || n_tokens + k > SEEN_MOST) {
+            lfail(err, errlen, "the picture comes as something this version does not know, or as more than 16384 rows", NULL, NULL);
+            goto done;
+        }
+        n_tokens += k;
+        if (type == EYES_IMAGE) n_rows += k;
+    }
+    if (!n_rows) {
+        lfail(err, errlen, "the model made no rows of the picture", NULL, NULL);
+        goto done;
+    }
+    out->tokens = (int32_t *)malloc(n_tokens * sizeof(int32_t));
+    out->rows = (float *)malloc(n_rows * (size_t)e->width * sizeof(float));
+    if (!out->tokens || !out->rows) {
+        lfail(err, errlen, "out of memory", NULL, NULL);
+        goto done;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const void *c = e->api.chunks_get(chunks, i);
+        size_t k = e->api.chunk_n_tokens(c), k2 = 0;
+        if (e->api.chunk_type(c) == EYES_TEXT) {
+            const int32_t *t = e->api.chunk_tokens_text(c, &k2);
+            for (size_t j = 0; t && j < k && j < k2; j++, at++) {
+                if (t[j] < 0 || t[j] >= e->m->n_vocab) k2 = 0; /* and so it ends here */
+                else out->tokens[at] = t[j];
+            }
+            if (!t || k2 != k) {
+                lfail(err, errlen, "the picture comes with tokens the model does not know", NULL, NULL);
+                goto done;
+            }
+            continue;
+        }
+        if (e->api.use_non_causal(e->ctx, c) || e->api.use_mrope(e->ctx) || e->api.chunk_n_pos(c) != (int32_t)k) out->piecewise = 0;
+        const float *rows = e->api.encode_chunk(e->ctx, c) == 0 ? e->api.output_embd(e->ctx) : NULL;
+        if (!rows) {
+            lfail(err, errlen, "the picture could not be looked at: %s", last_error(), NULL);
+            goto done;
+        }
+        for (size_t j = 0; j < k * (size_t)e->width; j++)
+            if (!isfinite(rows[j])) {
+                lfail(err, errlen, "looking at the picture gave something that is not a number", NULL, NULL);
+                goto done;
+            }
+        memcpy(out->rows + row * (size_t)e->width, rows, k * (size_t)e->width * sizeof(float));
+        for (size_t j = 0; j < k; j++) out->tokens[at++] = -(int32_t)(row++) - 1;
+    }
+    out->n = (int)n_tokens;
+    out->n_rows = (int)n_rows;
+    rc = 0;
+done:
+    g_log.on = 0;
+    if (chunks) e->api.chunks_free(chunks);
+    if (w.bitmap) e->api.bitmap_free(w.bitmap);
+    if (rc != 0) an_seen_free(out);
+    return rc;
+}
+
+int an_llama_eval_seen(void *session, const int32_t *tokens, int n, const float *rows, int n_rows, int width)
+{
+    llama_session *s = (llama_session *)session;
+    if (!s || !tokens || n < 1 || n > s->m->ctx - s->pos || n_rows < 0 || (n_rows && !rows)) return -1;
+    /* the library reads as many numbers of a row as the model takes, whatever it is given */
+    if (n_rows && (!s->m->n_embd_inp || width < 1 || s->m->n_embd_inp(s->m->model) != width)) return -1;
+    int vocab = s->m->n_vocab, most = LLAMA_BATCH;
+    for (int i = 0; i < n; i++)
+        if (tokens[i] < 0 || tokens[i] - vocab >= n_rows) return -1;
+    float *part = (float *)malloc((size_t)most * (size_t)(width > 0 ? width : 1) * sizeof(float)); /* the library asks for memory it may write to */
+    if (!part) return -1;
+    int bad = 0;
+    for (int i = 0; i < n && !bad;) {
+        int j = i + 1;
+        if (tokens[i] < vocab) {
+            while (j < n && tokens[j] < vocab) j++;
+            bad = llama_eval(s, tokens + i, j - i) != 0;
+        } else {
+            llama_batch b;
+            while (j < n && tokens[j] >= vocab && j - i < most) j++;
+            for (int k = i; k < j; k++)
+                memcpy(part + (size_t)(k - i) * (size_t)width, rows + (size_t)(tokens[k] - vocab) * (size_t)width, (size_t)width * sizeof(float));
+            memset(&b, 0, sizeof(b));
+            b.n_tokens = j - i;
+            b.embd = part;
+            bad = s->m->api.decode(s->ctx, b) != 0;
+            if (!bad) s->pos += j - i;
+        }
+        i = j;
+    }
+    free(part);
+    return bad ? -1 : 0;
 }
 
 /* ---------- fine-tuning ------------------------------------------------- */
@@ -811,14 +1259,7 @@ static const char *tune_why(void *user)
     return t->why;
 }
 
-/* Keeps the errors the library logs between the two. */
-static void listen(void)
-{
-    g_log.on = 1;
-    g_log.last_level = 0;
-    g_log.text[0] = '\0';
-}
-
+/* The end of listening: 1, and what it was in t->why, if the library logged an error. */
 static int heard(an_llama_tuner *t)
 {
     g_log.on = 0;

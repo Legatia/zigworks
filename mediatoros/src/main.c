@@ -6,11 +6,13 @@
 #include "mediatoros/exec.h"
 #include "mediatoros/plan.h"
 #include "mediatoros/sched.h"
+#include "mediatoros/sort.h"
 #include "mediatoros/tools.h"
 #include "mediatoros/train.h"
 #include "mediatoros/tune.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +21,10 @@
 #include "files.h"
 #include "giveway.h"
 #include "pairs.h"
+#include "pictures.h"
+#include "voice.h"
+#include "dac.h"
+#include "sound.h"
 #include "probe.h"
 #include "sandbox.h"
 #include "threads.h"
@@ -57,8 +63,12 @@ static const struct {
     {"approvals", 1, " --watch --full"},
     {"approve", 2, " --full"},
     {"deny", 2, " --full"},
-    {"generate", 0, O_MODEL " --ctx= --prompt= --question= --system= --n-out="},
-    {"finetune", 0, " --llama= --gguf= --threads= --ctx= --data= --pairs= --out= --rounds= --rate= --rank= --blocks= --engine="},
+    {"generate", 0, O_MODEL " --ctx= --prompt= --question= --given= --system= --n-out= --picture= --eyes= --temp= --top-k= --top-p= --min-p= --repeat= --repeat-last= --seed="},
+    {"finetune", 0, " --llama= --gguf= --threads= --ctx= --data= --pairs= --out= --rounds= --rate= --rank= --blocks= --engine= --eyes="},
+    {"sort", 0, " --llama= --gguf= --eyes= --threads= --folder= --list= --out= --rounds= --seed="},
+    {"tell", 0, " --llama= --gguf= --eyes= --threads= --sorter= --picture= --folder= --list="},
+    {"voice", 0, " --llama= --gguf= --threads= --folder= --out= --recordings= --codec= --profiles="},
+    {"speak", 0, O_MODEL " --ctx= --codec= --text= --texts= --written= --voice= --out= --folder= --seed="},
 };
 static const char *g_opts = ""; /* of the command being run */
 
@@ -884,15 +894,23 @@ static int cmd_run(int argc, char **argv)
 
 /* Runs the model on what is in tokens and writes the text it makes: to f, or
  * into buf if there is no f. Returns 0 or -1. */
-static int make_text(an_llama_model *m, const int32_t *in, int n, int n_out, FILE *f, char *buf, size_t max, an_gen_timing *tm)
+static int generate_seen(an_llama_model *m, const int32_t *in, int n, const float *rows, int n_rows, int width, int n_out, int32_t *out,
+                         an_gen_timing *tm);
+
+/* The same where some of the tokens stand for rows, as those of a picture do:
+ * n_rows rows of width numbers. With marks, the marks of the model that it
+ * writes are written out too. */
+static int make_text(an_llama_model *m, const int32_t *in, int n, const float *rows, int n_rows, int width, int n_out, FILE *f, char *buf,
+                     size_t max, an_gen_timing *tm, int marks)
 {
     const an_backend *b = &AN_BACKEND_LLAMA;
     int32_t *out = (int32_t *)malloc((size_t)n_out * sizeof(int32_t));
     size_t used = 0;
-    int rc = out ? an_generate(b, m, in, n, n_out, 512, out, tm) : -1; /* in large pieces: nothing else waits here */
+    int rc = !out ? -1 : n_rows ? generate_seen(m, in, n, rows, n_rows, width, n_out, out, tm)
+                                : an_generate(b, m, in, n, n_out, 512, out, tm); /* in large pieces: nothing else waits here */
     for (int i = 0; rc == 0 && i < tm->n_out; i++) {
         char piece[256];
-        int k = b->piece(m, out[i], piece, sizeof(piece));
+        int k = marks ? an_llama_piece_marks(m, out[i], piece, sizeof(piece)) : b->piece(m, out[i], piece, sizeof(piece));
         if (k <= 0) continue;
         if (f) fwrite(piece, 1, (size_t)k, f);
         else if (used + (size_t)k >= max) break;
@@ -903,41 +921,147 @@ static int make_text(an_llama_model *m, const int32_t *in, int n, int n_out, FIL
     return rc;
 }
 
+/* As an_generate, for a prompt in which some tokens stand for rows. */
+static int generate_seen(an_llama_model *m, const int32_t *in, int n, const float *rows, int n_rows, int width, int n_out, int32_t *out,
+                         an_gen_timing *tm)
+{
+    const an_backend *b = &AN_BACKEND_LLAMA;
+    void *s = b->session_new(m);
+    double t0 = an_now_s(), t1 = t0;
+    int made = 0, rc = -1;
+    if (!s) return -1;
+    if (an_llama_eval_seen(s, in, n, rows, n_rows, width) == 0) {
+        int tok = b->next_token(s);
+        t1 = an_now_s();
+        while (tok >= 0) {
+            int32_t one = tok;
+            out[made++] = tok;
+            if (made == n_out || b->is_end(m, tok)) {
+                rc = 0;
+                break;
+            }
+            tok = b->eval(s, &one, 1) == 0 ? b->next_token(s) : -1;
+        }
+    }
+    tm->prefill_s = t1 - t0;
+    tm->decode_s = an_now_s() - t1;
+    tm->n_out = made;
+    b->session_free(s);
+    return rc;
+}
+
+/* A number given as an option. -1 and a message if it is not one. */
+static int real_opt(int argc, char **argv, const char *key, double *out)
+{
+    const char *s = opt(argc, argv, key, NULL);
+    char *end = NULL;
+    double v = s ? strtod(s, &end) : *out;
+    if (s && (end == s || *end || !(v == v) || v > 1e9 || v < -1e9)) {
+        fprintf(stderr, "mediatoros: %s needs a number, not \"%s\"\n", key, s);
+        return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+/* How generate chooses each token: 0 if nothing was said about it (the most
+ * likely every time), 1 if with chance, -1 and a message if it was said wrongly. */
+static int pick_opts(int argc, char **argv, an_pick_opts *p)
+{
+    static const char *const MORE[] = {"--top-k", "--top-p", "--min-p", "--repeat", "--repeat-last", "--seed"};
+    char err[200];
+    int top_k = count_opt(argc, argv, "--top-k", 0), last = count_opt(argc, argv, "--repeat-last", 64);
+    int seed = count_opt(argc, argv, "--seed", 1);
+    an_picker *tried;
+    p->temp = 1, p->top_p = 1, p->min_p = 0, p->repeat = 1;
+    if (!opt(argc, argv, "--temp", NULL)) {
+        for (size_t i = 0; i < sizeof(MORE) / sizeof(MORE[0]); i++)
+            if (opt(argc, argv, MORE[i], NULL)) {
+                fprintf(stderr, "mediatoros: %s goes with --temp T: without it, the most likely token is taken every time\n", MORE[i]);
+                return -1;
+            }
+        return 0;
+    }
+    if (top_k < 0 || last < 0 || seed < 0 || real_opt(argc, argv, "--temp", &p->temp) != 0 || real_opt(argc, argv, "--top-p", &p->top_p) != 0 ||
+        real_opt(argc, argv, "--min-p", &p->min_p) != 0 || real_opt(argc, argv, "--repeat", &p->repeat) != 0)
+        return -1;
+    p->top_k = top_k, p->last = last, p->seed = (uint64_t)seed;
+    tried = an_picker_new(p, 1, err, sizeof(err)); /* before a model is loaded for nothing */
+    if (!tried) {
+        fprintf(stderr, "mediatoros: %s\n", err);
+        return -1;
+    }
+    an_picker_free(tried);
+    return 1;
+}
+
 static int cmd_generate(int argc, char **argv)
 {
     const char *prompt = opt(argc, argv, "--prompt", NULL), *question = opt(argc, argv, "--question", NULL);
-    const char *system = opt(argc, argv, "--system", NULL), *start = question ? question : prompt;
+    const char *given = opt(argc, argv, "--given", NULL);
+    const char *system = opt(argc, argv, "--system", NULL), *start = question ? question : given ? given : prompt;
+    const char *picture = opt(argc, argv, "--picture", NULL), *eyes_file = opt(argc, argv, "--eyes", NULL);
     int n_out = count_opt(argc, argv, "--n-out", question ? 256 : 64);
     an_llama_model *m = NULL;
-    char err[300] = "";
+    an_llama_eyes *eyes = NULL;
+    an_album *album = NULL;
+    an_pick_opts pick;
+    char err[1500] = "";
     if (n_out < 0) return 1;
-    if (!start || !start[0] || (prompt && question) || n_out < 1 || !opt(argc, argv, "--llama", NULL)) {
-        fprintf(stderr, "mediatoros: generate needs --llama LIBRARY --gguf FILE and either --prompt TEXT or --question TEXT\n");
+    if (!start || !start[0] || (prompt != NULL) + (question != NULL) + (given != NULL) != 1 || n_out < 1 || !opt(argc, argv, "--llama", NULL)) {
+        fprintf(stderr, "mediatoros: generate needs --llama LIBRARY --gguf FILE and one of --prompt TEXT, --question TEXT and --given TEXT\n");
         return 1;
     }
     if (system && (!question || !system[0])) {
         fprintf(stderr, "mediatoros: --system goes with a --question\n");
         return 1;
     }
+    if (!picture != !eyes_file || (picture && !question)) {
+        fprintf(stderr, "mediatoros: a --picture goes with a --question, and with --eyes FILE: the part of the model that looks at pictures\n");
+        return 1;
+    }
+    int chance = pick_opts(argc, argv, &pick);
+    if (chance < 0) return 1;
     if (load_llama(argc, argv, &m) != 1) return 1;
-    int longest = AN_BACKEND_LLAMA.ctx(m), rc = 1, n = -1;
+    if (chance && an_llama_pick(m, &pick, err, sizeof(err)) != 0) {
+        fprintf(stderr, "mediatoros: %s\n", err);
+        an_llama_close(m);
+        return 1;
+    }
+    int longest = AN_BACKEND_LLAMA.ctx(m), rc = 1, n = -1, n_rows = 0;
     int32_t *in = (int32_t *)malloc((size_t)longest * sizeof(int32_t));
+    double looked_s = an_now_s();
     an_gen_timing tm;
-    if (in && question) {
+    if (in && picture) {
+        eyes = an_llama_eyes_open(m, eyes_file, 0, err, sizeof(err));
+        album = eyes ? an_album_new(m, eyes, "", NULL, NULL) : NULL;
+        if (eyes && !album) an_strlcpy(err, "out of memory", sizeof(err));
+    }
+    if (in && question && !err[0]) {
         an_turn turns[2] = {{"system", system}, {"user", question}};
-        n = an_llama_chat(m, system ? turns : turns + 1, system ? 2 : 1, in, NULL, longest, err, sizeof(err));
-    } else if (in) n = AN_BACKEND_LLAMA.tokenize(m, prompt, strlen(prompt), in, longest);
+        n = album ? an_album_tokens(album, m, system ? turns : turns + 1, system ? 2 : 1, picture, in, NULL, longest, err, sizeof(err))
+                  : an_llama_chat(m, system ? turns : turns + 1, system ? 2 : 1, in, NULL, longest, err, sizeof(err));
+    } else if (in && given && !err[0]) { /* a text as it stands, its marks read as marks */
+        an_turn turns[1] = {{AN_ROLE_GIVEN, given}};
+        n = an_llama_chat(m, turns, 1, in, NULL, longest, err, sizeof(err));
+    } else if (in && !err[0]) n = AN_BACKEND_LLAMA.tokenize(m, prompt, strlen(prompt), in, longest);
+    const float *rows = an_album_rows(album, &n_rows);
+    looked_s = an_now_s() - looked_s;
     if (!in) fprintf(stderr, "mediatoros: out of memory\n");
     else if (err[0]) fprintf(stderr, "mediatoros: %s\n", err);
     else if (n < 1 || n_out > longest - n) fprintf(stderr, "mediatoros: the %s and the output do not fit in %d tokens\n", question ? "question" : "prompt", longest);
-    else if (make_text(m, in, n, n_out, stdout, NULL, 0, &tm) != 0) fprintf(stderr, "mediatoros: generation failed\n");
+    else if (make_text(m, in, n, rows, n_rows, an_album_width(album), n_out, stdout, NULL, 0, &tm, given != NULL) != 0)
+        fprintf(stderr, "mediatoros: generation failed\n");
     else {
         putchar('\n');
+        if (picture) fprintf(stderr, "the picture: %d rows, looked at in %.1f s\n", n_rows, looked_s);
         fprintf(stderr, "%d prompt tokens in %.3f s; %d tokens, %.1f per second after the first\n", n, tm.prefill_s, tm.n_out,
                 tm.decode_s > 0 ? (tm.n_out - 1) / tm.decode_s : 0.0);
         rc = 0;
     }
     free(in);
+    an_album_free(album);
+    an_llama_eyes_close(eyes);
     an_llama_close(m);
     return rc;
 }
@@ -1019,9 +1143,12 @@ static void show_line(const char *label, const char *text)
 }
 
 /* What the model says to a few of the questions kept aside, before and after. */
-static void show_answers(const an_llama_opts *o, const char *adapter, const char *text, const an_pairs *pairs, const an_tune_result *r)
+static void show_answers(const an_llama_opts *o, const char *adapter, const char *text, const an_pairs *pairs, const an_tune_result *r,
+                         an_album *album)
 {
     char said[2][3][400], err[300];
+    int n_rows = 0;
+    const float *rows = an_album_rows(album, &n_rows);
     memset(said, 0, sizeof(said));
     for (int with = 0; with < 2; with++) {
         an_llama_opts mine = *o;
@@ -1034,8 +1161,10 @@ static void show_answers(const an_llama_opts *o, const char *adapter, const char
             an_gen_timing tm;
             static int32_t in[8192];
             int k = m ? an_pairs_line(text + pairs->line[r->aside[i]], (size_t)pairs->len[r->aside[i]], turns, &doc, err, sizeof(err)) : -1;
-            int n = k > 1 ? an_llama_chat(m, turns, k - 1, in, NULL, 8192, err, sizeof(err)) : -1;
-            if (n < 1 || n + 64 > AN_BACKEND_LLAMA.ctx(m) || make_text(m, in, n, 64, NULL, said[with][i], 400, &tm) != 0)
+            int n = k > 1 ? an_album_tokens(album, m, turns, k - 1, an_pairs_picture(doc), in, NULL, 8192, err, sizeof(err)) : -1;
+            int plain = k > 1 && strcmp(turns[0].role, AN_ROLE_GIVEN) == 0;
+            if (n < 1 || n + 64 > AN_BACKEND_LLAMA.ctx(m) ||
+                make_text(m, in, n, rows, n_rows, an_album_width(album), 64, NULL, said[with][i], 400, &tm, plain) != 0)
                 an_strlcpy(said[with][i], "(could not be asked)", 400);
             an_jdoc_free(doc);
         }
@@ -1048,8 +1177,10 @@ static void show_answers(const an_llama_opts *o, const char *adapter, const char
         int k = an_pairs_line(text + pairs->line[r->aside[i]], (size_t)pairs->len[r->aside[i]], turns, &doc, err, sizeof(err));
         if (k < 2) continue;
         printf("  line %d\n", pairs->number[r->aside[i]]);
-        show_line("question", turns[k - 2].text);
-        show_line("your answer", turns[k - 1].text);
+        if (an_pairs_picture(doc)) show_line("picture", an_pairs_picture(doc));
+        int plain = strcmp(turns[0].role, AN_ROLE_GIVEN) == 0;
+        show_line(plain ? "given" : "question", turns[k - 2].text);
+        show_line(plain ? "wanted" : "your answer", turns[k - 1].text);
         show_line("before", said[0][i]);
         show_line("now", said[1][i]);
         an_jdoc_free(doc);
@@ -1061,12 +1192,23 @@ typedef struct {
     int pairs;              /* data is pairs, not a text */
     int rounds, rank, blocks;
     double rate;
-    int own; /* the engine of this program does the arithmetic, not the library */
+    int own;          /* the engine of this program does the arithmetic, not the library */
+    const char *eyes; /* the part of the model that looks at pictures, or NULL */
 } tune_args;
+
+static void show_looked(void *user, int pictures)
+{
+    tune_view *v = (tune_view *)user;
+    if (an_now_s() - v->last_line < 10) return;
+    printf("  looked at %d pictures so far\n", pictures);
+    fflush(stdout);
+    v->last_line = an_now_s();
+}
 
 /* The work itself, in the background copy. */
 static int finetune(int argc, char **argv, const tune_args *a)
 {
+    int plain_lines = 0; /* the pairs are texts as they stand */
     an_llama_opts o;
     an_llama_tune_opts to = {a->rank, a->pairs, a->blocks, 1, a->out};
     an_tune_opts how;
@@ -1103,15 +1245,31 @@ static int finetune(int argc, char **argv, const tune_args *a)
     an_llama_tuner *t = NULL;
     an_train *own = NULL;
     an_llama_model *words = NULL;
+    an_llama_eyes *eyes = NULL;
+    an_album *album = NULL;
     const an_backend *b = &AN_BACKEND_LLAMA;
     if (a->own) {
         an_train_opts mine = {o.gguf, a->out, o.ctx, o.threads, a->rank, a->blocks, 1};
-        words = an_llama_open_words(&o, err, sizeof(err));
+        /* with pictures the library has to load the model in full, to say how wide its rows are */
+        words = a->eyes ? an_llama_open_sizes(&o, err, sizeof(err)) : an_llama_open_words(&o, err, sizeof(err));
         own = words ? an_train_open(&mine, &trainer, err, sizeof(err)) : NULL;
         if (own && an_train_vocab(own) != b->vocab(words)) {
             snprintf(err, sizeof(err), "the library finds %d tokens in the model and the engine %d", b->vocab(words), an_train_vocab(own));
             an_train_close(own);
             own = NULL;
+        }
+        if (own && a->eyes) {
+            eyes = an_llama_eyes_open(words, a->eyes, o.threads, err, sizeof(err));
+            if (eyes && an_llama_eyes_width(eyes) != an_train_width(own)) {
+                snprintf(err, sizeof(err), "the model takes rows of %d numbers, and %s makes rows of %d: it is not this model's", an_train_width(own),
+                         a->eyes, an_llama_eyes_width(eyes));
+                an_llama_eyes_close(eyes);
+                eyes = NULL;
+            }
+            if (!eyes) {
+                an_train_close(own);
+                own = NULL;
+            }
         }
         if (!own) {
             an_llama_close(words);
@@ -1134,13 +1292,29 @@ static int finetune(int argc, char **argv, const tune_args *a)
     size_t most = len + 16; /* a token is at least a byte, and there may be a mark at the start */
     int32_t *tokens = NULL, other[1024];
     if (a->pairs) {
-        if (an_pairs_read(text, len, trainer.piece, an_llama_chat, words, &pairs, err, sizeof(err)) == 0) {
+        view.last_line = an_now_s();
+        album = an_album_new(words, eyes, a->data, show_looked, &view);
+        if (!album) an_strlcpy(err, "out of memory", sizeof(err));
+        else if (an_pairs_read(text, len, trainer.piece, an_album_chat, album, &pairs, err, sizeof(err)) == 0) {
+            int n_rows = 0;
+            const float *rows = an_album_rows(album, &n_rows);
             d.tokens = pairs.tokens;
             d.learn = pairs.learn;
             d.start = pairs.start;
             d.n_pairs = pairs.n;
+            an_turn turns[AN_PAIR_TURNS]; /* what the first line is says how to use what is learned */
+            an_jdoc *doc = NULL;
+            char why[200];
+            plain_lines = an_pairs_line(text + pairs.line[0], (size_t)pairs.len[0], turns, &doc, why, sizeof(why)) > 0 &&
+                          strcmp(turns[0].role, AN_ROLE_GIVEN) == 0;
+            an_jdoc_free(doc);
             d.n = n = pairs.start[pairs.n];
+            if (own) an_train_rows(own, rows, n_rows);
+            if (n_rows)
+                printf("%d picture%s looked at: %d rows of %d numbers, which stand where tokens do\n", an_album_pictures(album),
+                       an_album_pictures(album) == 1 ? "" : "s", n_rows, an_album_width(album));
         }
+        view.last_line = 0;
     } else {
         tokens = (int32_t *)malloc(most * sizeof(int32_t));
         if (tokens) n = b->tokenize(words, text, len, tokens, (int)most);
@@ -1169,25 +1343,58 @@ static int finetune(int argc, char **argv, const tune_args *a)
         }
         if (r.steps > 0) printf("\n%d steps, usually %.1f s each\n", r.steps, r.step_s);
         if (r.best_round > 0) {
-            printf("\n%s holds what was learned up to round %d; use it with --adapter%s\n", a->out, r.best_round,
-                   a->pairs ? " and --question" : "");
+            printf("\n%s holds what was learned up to round %d; use it with --adapter%s%s\n", a->out, r.best_round,
+                   !a->pairs ? "" : plain_lines ? " and --given" : " and --question", an_album_pictures(album) ? ", --picture and --eyes" : "");
             if (r.other_after > r.other_before * 1.1)
                 printf("but the model got worse at other text; a lower --rate or fewer --rounds would harm it less\n");
             rc = bad ? 1 : 0;
         } else if (!bad) printf("\nTraining did not make the model better at %s it had not seen, so nothing was kept.\n"
                                 "A different --rate, or more %s, may help.\n", a->pairs ? "questions" : "text", a->pairs ? "pairs" : "text");
     }
+    an_album_done_looking(album); /* its eyes go with the model they are of */
+    an_llama_eyes_close(eyes);
     if (own) an_train_close(own), an_llama_close(words);
     else an_llama_tune_close(t);
     if (rc == 0 && a->pairs) {
         fflush(stdout);
         o.ctx = trainer.piece;
-        show_answers(&o, a->out, text, &pairs, &r);
+        show_answers(&o, a->out, text, &pairs, &r, album);
     }
+    an_album_free(album);
     an_pairs_free(&pairs);
     free(tokens);
     free(text);
     return rc;
+}
+
+/* Nothing is written over a file that is there, and a file is written under
+ * NAME.part first, which is as little this program's to take: 0 when both
+ * names are free, 1 with the reason in why. */
+static int name_taken_why(const char *out, char *why, size_t len)
+{
+    char part[AN_FS_PATH_MAX];
+    const char *const mine[2] = {out, part};
+    if (snprintf(part, sizeof(part), "%s.part", out) >= (int)sizeof(part)) {
+        snprintf(why, len, "cannot write %.300s", out);
+        return 1;
+    }
+    for (int i = 0; i < 2; i++) {
+        FILE *f = an_fopen(mine[i], "rb");
+        if (!f) continue;
+        fclose(f);
+        snprintf(why, len, "%.1000s exists already; choose another name or remove it", mine[i]);
+        return 1;
+    }
+    return 0;
+}
+
+/* The same, said at once. */
+static int name_taken(const char *out)
+{
+    char why[1200];
+    if (!name_taken_why(out, why, sizeof(why))) return 0;
+    fprintf(stderr, "mediatoros: %s\n", why);
+    return 1;
 }
 
 static int cmd_finetune(int argc, char **argv)
@@ -1200,7 +1407,7 @@ static int cmd_finetune(int argc, char **argv)
     double rate = strtod(given, &end);
     int rounds = count_opt(argc, argv, "--rounds", 3), rank = count_opt(argc, argv, "--rank", 8);
     int blocks = count_opt(argc, argv, "--blocks", 0), code = -1;
-    const char *engine = opt(argc, argv, "--engine", "own");
+    const char *engine = opt(argc, argv, "--engine", "own"), *eyes = opt(argc, argv, "--eyes", NULL);
     int own = strcmp(engine, "own") == 0;
     if (rounds < 0 || rank < 0 || blocks < 0) return 1;
     if (!own && strcmp(engine, "library") != 0) {
@@ -1211,12 +1418,16 @@ static int cmd_finetune(int argc, char **argv)
         fprintf(stderr, "mediatoros: finetune needs --llama LIBRARY --gguf FILE --out ADAPTER and either --data TEXTFILE or --pairs FILE\n");
         return 1;
     }
+    if (eyes && (!pairs || !own)) {
+        fprintf(stderr, "mediatoros: --eyes goes with --pairs whose lines name a \"picture\", and with this program's own engine\n");
+        return 1;
+    }
     if (end == given || *end || !(rate > 0 && rate <= 1)) {
         fprintf(stderr, "mediatoros: --rate needs a number above 0 and up to 1, such as 0.0002, not \"%s\"\n", given);
         return 1;
     }
     if (an_background_child()) {
-        tune_args a = {pairs ? pairs : data, out, pairs != NULL, rounds, rank, blocks, rate, own};
+        tune_args a = {pairs ? pairs : data, out, pairs != NULL, rounds, rank, blocks, rate, own, eyes};
         return finetune(argc, argv, &a);
     }
 
@@ -1252,6 +1463,650 @@ static int cmd_finetune(int argc, char **argv)
         fprintf(stderr, "mediatoros: %s is complete, and holds the best round until then\n", out);
     }
     return 1;
+}
+
+/* ---------- sort / tell ------------------------------------------------- */
+
+/* A model's words and the part of it that looks at pictures, for the
+ * commands that only look: the weights of the rest are not loaded. */
+typedef struct {
+    an_llama_model *words;
+    an_llama_eyes *eyes;
+    char from[200]; /* which file the eyes are: its mark, and after a space its name */
+} lookers;
+
+static int open_lookers(int argc, char **argv, lookers *l)
+{
+    an_llama_opts o;
+    char err[1500] = "", mark[64];
+    const char *file = opt(argc, argv, "--eyes", NULL);
+    memset(&o, 0, sizeof(o));
+    memset(l, 0, sizeof(*l));
+    o.library = opt(argc, argv, "--llama", NULL);
+    o.gguf = opt(argc, argv, "--gguf", NULL);
+    o.threads = count_opt(argc, argv, "--threads", 0);
+    if (o.threads < 0) return -1;
+    if (!o.library || !o.gguf || !file) {
+        fprintf(stderr, "mediatoros: %s needs --llama LIBRARY --gguf FILE --eyes FILE: a model that reads pictures, and the part of it that looks at them\n",
+                argv[1]);
+        return -1;
+    }
+    if (an_file_mark(file, mark, sizeof(mark), err, sizeof(err)) == 0) {
+        const char *name = file;
+        for (const char *p = file; *p; p++)
+            if (*p == '/' || *p == '\\') name = p + 1;
+        snprintf(l->from, sizeof(l->from), "%s %.*s", mark, (int)an_utf8_valid_len(name, strlen(name) < 120 ? strlen(name) : 120), name);
+        l->words = an_llama_open_sizes(&o, err, sizeof(err));
+        l->eyes = l->words ? an_llama_eyes_open(l->words, file, o.threads, err, sizeof(err)) : NULL;
+    }
+    if (l->eyes) return 0;
+    fprintf(stderr, "mediatoros: %s\n", err);
+    an_llama_close(l->words);
+    return -1;
+}
+
+static void close_lookers(lookers *l)
+{
+    an_llama_eyes_close(l->eyes);
+    an_llama_close(l->words);
+}
+
+/* The pictures a command was given: in a folder or in a list. */
+static int read_pictures(const char *folder, const char *list_file, int kinds_needed, an_picture_list *list)
+{
+    char err[1500] = "";
+    int rc = folder ? an_picture_list_folder(folder, kinds_needed, list, err, sizeof(err)) : an_picture_list_read(list_file, kinds_needed, list, err, sizeof(err));
+    if (rc != 0) fprintf(stderr, "mediatoros: %s\n", err);
+    else if (list->left_out) printf("left out: %d file%s that do%s not end in " AN_PICTURE_ENDINGS "\n", list->left_out, list->left_out == 1 ? "" : "s", list->left_out == 1 ? "es" : "");
+    return rc;
+}
+
+static int cmd_sort(int argc, char **argv)
+{
+    const char *list_file = opt(argc, argv, "--list", NULL), *folder = opt(argc, argv, "--folder", NULL), *out = opt(argc, argv, "--out", NULL);
+    int rounds = count_opt(argc, argv, "--rounds", 0), seed = count_opt(argc, argv, "--seed", 1), rc = 1;
+    char err[1500] = "", part[1100];
+    an_picture_list list;
+    lookers l;
+    FILE *f;
+    if (rounds < 0 || seed < 0) return 1;
+    if (!list_file == !folder || !out) {
+        fprintf(stderr, "mediatoros: sort needs --out FILE for the layer, and the pictures: --folder DIR, with a folder for each kind in it, or --list FILE\n");
+        return 1;
+    }
+    /* what can go wrong should do so before the pictures are looked at */
+    if (name_taken(out)) return 1;
+    /* neither name is there: the file this makes to see that it can is its own to remove */
+    f = snprintf(part, sizeof(part), "%s.part", out) < (int)sizeof(part) ? an_fopen(part, "ab") : NULL;
+    if (!f) {
+        fprintf(stderr, "mediatoros: cannot write %s\n", out);
+        return 1;
+    }
+    fclose(f);
+    an_remove(part);
+    if (read_pictures(folder, list_file, 1, &list) != 0) return 1;
+    if (open_lookers(argc, argv, &l) != 0) {
+        an_picture_list_free(&list);
+        return 1;
+    }
+    printf("%d pictures of %d kinds\n", list.n, list.kinds);
+    fflush(stdout);
+    int width = an_llama_eyes_width(l.eyes), n = 0;
+    float *rows = (float *)malloc((size_t)list.n * (size_t)width * sizeof(float));
+    int *kind = (int *)malloc((size_t)list.n * sizeof(int));
+    double t0 = an_now_s(), last = t0;
+    for (int i = 0; rows && kind && i < list.n; i++) {
+        if (an_picture_row(l.eyes, list.file[i], rows + (size_t)n * (size_t)width, err, sizeof(err)) == 0) kind[n++] = list.kind[i];
+        else {
+            fflush(stdout);
+            fprintf(stderr, "mediatoros: left out: %s\n", err);
+        }
+        if (an_now_s() - last >= 10 && i + 1 < list.n) {
+            printf("  looked at %d of %d, about ", i + 1, list.n);
+            show_time((an_now_s() - t0) / (i + 1) * (list.n - i - 1));
+            printf(" left\n");
+            fflush(stdout);
+            last = an_now_s();
+        }
+    }
+    double looked_s = an_now_s() - t0;
+    close_lookers(&l);
+    const char *names[AN_SORT_MOST];
+    for (int k = 0; k < list.kinds; k++) names[k] = list.names[k];
+    an_sort_opts how = {rounds, 0, (uint64_t)seed, l.from};
+    an_sort_result r;
+    an_sorter *s = rows && kind ? an_sort_train(rows, n, width, kind, names, list.kinds, &how, &r, err, sizeof(err)) : NULL;
+    if (!s) fprintf(stderr, "mediatoros: %s\n", rows && kind ? err : "out of memory");
+    else {
+        printf("looked at %d pictures in ", n);
+        show_time(looked_s);
+        printf("; %d to learn from, %d kept aside to check with\n\n", r.n_train, r.n_check);
+        printf("Of the %d kept aside it tells %d right; always saying the kind there is most of would get %d right.\n", r.n_check, r.right, r.guess_right);
+        for (int k = 0; k < list.kinds; k++) printf("  %-24s %d of %d\n", list.names[k], r.right_of[k], r.checked[k]);
+        if (r.n_check < 10) printf("With so few kept aside that says little: more pictures make it a firmer number.\n");
+        if (r.right <= r.guess_right)
+            printf("\nThat is no better than not looking at all, so nothing was kept. More pictures of each kind may help.\n");
+        else if (an_sort_save(s, out, err, sizeof(err)) != 0) fprintf(stderr, "mediatoros: %s\n", err);
+        else {
+            printf("\n%s holds the layer; use it with: mediatoros tell --sorter %s --picture FILE, and the same model\n", out, out);
+            rc = 0;
+        }
+    }
+    an_sort_free(s);
+    free(rows);
+    free(kind);
+    an_picture_list_free(&list);
+    return rc;
+}
+
+/* ---------- voice ------------------------------------------------------ */
+
+static int one_mark(void *model, const char *mark) { return an_llama_mark(model, mark); }
+
+/* The speaker profile of one recording: NAME.wav, with the NAME.txt beside
+ * it that says what is said and when. Its line to train on is added to
+ * lines, and the profile is written into the folder keep as NAME.json, if
+ * that is given. Returns 0, or -1 with a message that names the file. */
+static int profile_of(const char *dir, const char *name, an_dac *codec, const char *keep, an_sb *lines, an_voice_stats *st, double *seconds, char *err,
+                      size_t errlen)
+{
+    char why[1200] = "";
+    long rate = an_dac_rate(codec);
+    size_t samples = 0, file_len = 0, stem = strlen(name) - 4;
+    an_sb wav, txt, text, profile;
+    an_voice_word *words = NULL;
+    unsigned char *file = NULL;
+    int n_words = 0, steps = 0, *codes = NULL, rc = -1;
+    const char *about;
+    an_sb_init(&wav), an_sb_init(&txt), an_sb_init(&text), an_sb_init(&profile);
+    an_sb_printf(&wav, "%s/%s", dir, name);
+    an_sb_printf(&txt, "%s/%.*s.txt", dir, (int)stem, name);
+    about = NULL; /* the reader names the file itself */
+    float *sound = wav.buf && txt.buf ? an_wav_read_at(wav.buf, rate, &samples, why, sizeof(why)) : NULL; /* the codec works at one rate */
+    if (!sound) {
+        if (!why[0]) snprintf(why, sizeof(why), "out of memory");
+        goto done;
+    }
+    about = txt.buf;
+    if (!(file = an_read_whole(txt.buf, 1 << 20, &file_len, why, sizeof(why)))) {
+        size_t at = strlen(why);
+        snprintf(why + at, sizeof(why) - at, " (beside each recording, a text file of its name says what is said, and when each word is)");
+        about = NULL;
+        goto done;
+    }
+    if (an_voice_words((const char *)file, file_len, sound, samples, rate, &text, &words, &n_words, why, sizeof(why)) != 0) goto done;
+    about = wav.buf;
+    if (!(codes = an_dac_encode(codec, sound, samples, 1, &steps, why, sizeof(why)))) goto done;
+    about = txt.buf;
+    if (an_voice_profile(text.buf, words, n_words, codes, steps, (double)rate / an_dac_hop(codec), sound, samples, rate, &profile, why, sizeof(why)) != 0) goto done;
+    if (an_voice_line(profile.buf, profile.len, lines, st, why, sizeof(why)) != 0) goto done;
+    if (keep) {
+        txt.len = 0;
+        an_sb_printf(&txt, "%s/%.*s.json", keep, (int)stem, name);
+        if (!txt.buf || txt.oom || an_write_whole(txt.buf, profile.buf, profile.len) != 0) {
+            snprintf(why, sizeof(why), "it could not be written (%.300s has to be a folder that is there)", keep);
+            goto done;
+        }
+    }
+    printf("%s: %d word%s in %.1f s of sound\n", name, n_words, n_words == 1 ? "" : "s", (double)samples / (double)rate);
+    fflush(stdout);
+    *seconds += (double)samples / (double)rate;
+    rc = 0;
+done:
+    if (rc != 0 && err && errlen) snprintf(err, errlen, "%s%s%s", about ? about : "", about ? ": " : "", why);
+    free(sound), free(file), free(words), free(codes);
+    an_sb_free(&wav), an_sb_free(&txt), an_sb_free(&text), an_sb_free(&profile);
+    return rc;
+}
+
+static int is_wav(const char *name)
+{
+    size_t l = strlen(name);
+    const char *e = name + (l > 4 ? l - 4 : 0);
+    return l > 4 && e[0] == '.' && (e[1] | 32) == 'w' && (e[2] | 32) == 'a' && (e[3] | 32) == 'v';
+}
+
+/* The same for every .wav of a folder, in the order of the alphabet. */
+static int profiles_of(const char *dir, an_dac *codec, const char *keep, an_sb *lines, an_voice_stats *st, double *seconds, char *err, size_t errlen)
+{
+    char **names = NULL;
+    int n = an_folder_list(dir, 0, &names, err, errlen), made = 0, rc = 0;
+    if (n < 0) return -1;
+    /* no profile takes the place of a file that is there: all the names first, before the work */
+    for (int i = 0; keep && i < n && rc == 0; i++) {
+        an_sb name;
+        if (!is_wav(names[i])) continue;
+        an_sb_init(&name);
+        an_sb_printf(&name, "%s/%.*s.json", keep, (int)(strlen(names[i]) - 4), names[i]);
+        if (!name.buf || name.oom) snprintf(err, errlen, "out of memory"), rc = -1;
+        else if (name_taken_why(name.buf, err, errlen)) rc = -1;
+        an_sb_free(&name);
+    }
+    for (int i = 0; i < n && rc == 0; i++) {
+        if (!is_wav(names[i])) continue;
+        rc = profile_of(dir, names[i], codec, keep, lines, st, seconds, err, errlen);
+        made++;
+    }
+    an_names_free(names, n);
+    if (rc == 0 && made == 0) {
+        snprintf(err, errlen, "%s holds no recording: a recording is a .wav file, with a .txt file of its name beside it", dir);
+        rc = -1;
+    }
+    return rc;
+}
+
+/* Makes the lines to train a speech model on out of the speaker profiles in
+ * a folder, or out of recordings, of which it makes the profiles first; and
+ * looks whether a model could be trained on them. */
+static int cmd_voice(int argc, char **argv)
+{
+    const char *folder = opt(argc, argv, "--folder", NULL), *out = opt(argc, argv, "--out", NULL);
+    const char *library = opt(argc, argv, "--llama", NULL), *gguf = opt(argc, argv, "--gguf", NULL);
+    const char *recordings = opt(argc, argv, "--recordings", NULL), *codec_file = opt(argc, argv, "--codec", NULL), *keep = opt(argc, argv, "--profiles", NULL);
+    static an_voice_stats st;
+    char err[1500] = "";
+    an_llama_model *m = NULL;
+    an_album *album = NULL;
+    an_dac *codec = NULL;
+    an_pairs pairs;
+    an_sb lines;
+    double t0 = an_now_s(), seconds = 0;
+    int rc = 1, longest = 0, threads = count_opt(argc, argv, "--threads", 0);
+    if (threads < 0) return 1;
+    if (!folder == !recordings || !library != !gguf || (folder ? !out || codec_file || keep : !codec_file || (!out && !keep))) {
+        fprintf(stderr, "mediatoros: voice needs --folder DIR, with the speaker profiles of one voice, and --out FILE for the lines to train on;\n"
+                        "            or --recordings DIR --codec FILE, to make the profiles of recordings first, with --out FILE or\n"
+                        "            --profiles DIR for the profiles themselves, or both. A recording is NAME.wav with a NAME.txt:\n"
+                        "            what is said in its first line, and then a line for each word, as START WORD in seconds.\n"
+                        "            With --llama LIBRARY --gguf FILE it also looks whether that model can learn the lines\n");
+        return 1;
+    }
+    if (out && name_taken(out)) return 1;
+    memset(&st, 0, sizeof(st));
+    memset(&pairs, 0, sizeof(pairs));
+    an_sb_init(&lines);
+    if (recordings && !(codec = an_dac_open(codec_file, threads, err, sizeof(err)))) {
+        fprintf(stderr, "mediatoros: %s\n", err);
+        goto done;
+    }
+    if (codec && an_dac_books(codec) != 2) {
+        fprintf(stderr, "mediatoros: %s takes %d tokens for a step of sound, and a speaker profile has two: it is the codec of another model\n", codec_file,
+                an_dac_books(codec));
+        goto done;
+    }
+    if ((recordings ? profiles_of(recordings, codec, keep, &lines, &st, &seconds, err, sizeof(err)) : an_voice_lines(folder, &lines, &st, err, sizeof(err))) != 0 ||
+        lines.oom || !lines.buf) {
+        fprintf(stderr, "mediatoros: %s\n", err[0] ? err : "out of memory");
+        goto done;
+    }
+    if (gguf) {
+        an_llama_opts o;
+        memset(&o, 0, sizeof(o));
+        o.library = library, o.gguf = gguf, o.threads = threads;
+        m = an_llama_open_words(&o, err, sizeof(err));
+        album = m ? an_album_new(m, NULL, "", NULL, NULL) : NULL;
+        if (m && !album) an_strlcpy(err, "out of memory", sizeof(err));
+        /* first the marks: a model without them would take every line, as letters */
+        if (!album || an_voice_marks(one_mark, m, &st, err, sizeof(err)) != 0 ||
+            an_pairs_read(lines.buf, lines.len, INT_MAX, an_album_chat, album, &pairs, err, sizeof(err)) != 0) {
+            fprintf(stderr, "mediatoros: %s\n", err);
+            goto done;
+        }
+        for (int i = 0; i < pairs.n; i++)
+            if (pairs.start[i + 1] - pairs.start[i] > longest) longest = pairs.start[i + 1] - pairs.start[i];
+    }
+    if (out && an_write_whole(out, lines.buf, lines.len) != 0) {
+        fprintf(stderr, "mediatoros: %s could not be written\n", out);
+        goto done;
+    }
+    if (recordings)
+        printf("%d speaker profile%s made of the recordings in %s, in %.0f s: %d words, %.1f seconds of sound\n", st.profiles, st.profiles == 1 ? "" : "s", recordings,
+               an_now_s() - t0, st.words, seconds);
+    else printf("%d speaker profile%s in %s: %d words, %.1f seconds of speech\n", st.profiles, st.profiles == 1 ? "" : "s", folder, st.words, st.seconds);
+    if (keep) printf("%s holds the profiles, each under the name of its recording\n", keep);
+    if (!out) {
+        if (gguf) printf("the model has every mark they use; the longest of them makes a line of %d tokens\n", longest);
+        rc = 0;
+        goto done;
+    }
+    printf("%s holds %s to train on, one for each profile\n", out, st.profiles == 1 ? "the line" : "the lines");
+    if (st.profiles < AN_TUNE_LEAST_PAIRS)
+        printf("these are too few to train on: finetune takes at least %d lines, to learn from and to check with\n", AN_TUNE_LEAST_PAIRS);
+    if (gguf) {
+        int ctx = (longest + 255) / 256 * 256;
+        printf("the model has every mark they use; the longest line is %d tokens, so train with --ctx %d or more:\n", longest, ctx);
+        printf("  mediatoros finetune --llama %s --gguf %s --pairs %s --ctx %d --out ADAPTER\n", library, gguf, out, ctx);
+    } else
+        printf("not looked at with a model: with --llama LIBRARY --gguf FILE it is said whether the model has the marks, and how long the lines are\n");
+    rc = 0;
+done:
+    an_pairs_free(&pairs);
+    an_album_free(album);
+    an_llama_close(m);
+    an_dac_free(codec);
+    an_sb_free(&lines);
+    return rc;
+}
+
+/* ---------- speak ------------------------------------------------------ */
+
+typedef struct {
+    an_dac *codec;
+    an_llama_model *m;
+    const char *profile; /* the JSON of a speaker profile, or NULL */
+    size_t profile_len;
+    int seed, longest;
+    int32_t *in;
+    char *buf;
+    size_t max;
+    /* of the text said last */
+    int words, wanted, steps, left_out, cut_off;
+    double model_s, codec_s;
+} speaker;
+
+static int words_of(const char *text, size_t len)
+{
+    int n = 0;
+    for (size_t i = 0; i < len; i++) n += text[i] != ' ' && (i == 0 || text[i - 1] == ' ');
+    return n;
+}
+
+/* A file of text, with a zero after it. NULL and a message if it cannot be read. */
+static char *read_text(const char *path, size_t most, char *err, size_t errlen)
+{
+    size_t len = 0;
+    unsigned char *b = an_read_whole(path, most, &len, err, errlen), *t = b ? (unsigned char *)realloc(b, len + 1) : NULL;
+    if (b && !t) {
+        free(b);
+        snprintf(err, errlen, "out of memory");
+    }
+    if (t) t[len] = '\0';
+    return (char *)t;
+}
+
+/* Adds to *sound the sound of the tokens in what a model wrote. Returns 0, or -1 after a message. */
+static int add_sound(speaker *sp, const char *written, float **sound, size_t *n)
+{
+    char err[300] = "";
+    int steps = 0, out = 0, *codes = an_voice_codes(written, an_dac_book_size(sp->codec), &steps, &out);
+    size_t made = 0;
+    double t0 = an_now_s();
+    float *y = codes ? an_dac_decode(sp->codec, codes, steps, 1, &made, err, sizeof(err)) : NULL, *all;
+    free(codes);
+    sp->codec_s += an_now_s() - t0;
+    sp->steps += steps, sp->left_out += out;
+    all = y ? (float *)realloc(*sound, (*n + made + 1) * sizeof(float)) : NULL;
+    if (!all) {
+        fprintf(stderr, "mediatoros: %s\n", err[0] ? err : "out of memory");
+        free(y);
+        return -1;
+    }
+    memcpy(all + *n, y, made * sizeof(float));
+    *sound = all, *n += made;
+    free(y);
+    return 0;
+}
+
+/* Has the model say a text, a sentence at a time, and writes the sound to
+ * `out`; with `notes`, what the model wrote goes there. Returns 0, or -1 after a message. */
+static int say(speaker *sp, const char *text, const char *out, const char *notes)
+{
+    an_sb even, wrote;
+    float *sound = NULL;
+    size_t n = 0, len = 0;
+    char err[1500] = "";
+    int rc = -1;
+    an_sb_init(&even), an_sb_init(&wrote);
+    sp->words = sp->wanted = sp->steps = sp->left_out = sp->cut_off = 0;
+    sp->model_s = sp->codec_s = 0;
+    an_voice_text(text, &even);
+    if (even.oom || !even.len) {
+        fprintf(stderr, "mediatoros: %s\n", even.oom ? "out of memory" : "there is nothing to say: the text is empty");
+        goto done;
+    }
+    for (size_t at = an_voice_piece(even.buf, 0, &len); len; at = an_voice_piece(even.buf, at + len, &len)) {
+        an_sb given;
+        an_turn turn[1];
+        an_gen_timing tm;
+        an_pick_opts pick;
+        char keep = even.buf[at + len];
+        int tokens, room, written_words = 0, ok;
+        an_sb_init(&given);
+        memset(&tm, 0, sizeof(tm));
+        even.buf[at + len] = '\0';
+        sp->wanted += words_of(even.buf + at, len);
+        ok = an_voice_prompt(even.buf + at, sp->profile, sp->profile_len, &given, err, sizeof(err)) == 0 && given.buf && !given.oom;
+        an_voice_choice(&pick, (uint64_t)sp->seed);
+        ok = ok && an_llama_pick(sp->m, &pick, err, sizeof(err)) == 0;
+        turn[0].role = AN_ROLE_GIVEN, turn[0].text = given.buf;
+        tokens = ok ? an_llama_chat(sp->m, turn, 1, sp->in, NULL, sp->longest, err, sizeof(err)) : -1;
+        /* a word is some tens of sound tokens: three hundred tokens for each is far more than it takes */
+        room = 200 + 300 * words_of(even.buf + at, len);
+        if (tokens > 0 && room > sp->longest - tokens) room = sp->longest - tokens;
+        if (ok && tokens > 0 && room < 100) snprintf(err, sizeof(err), "the text%s and its sound do not fit in the %d tokens the model was opened for: --ctx N makes room",
+                                                    sp->profile ? ", the voice before it" : "", sp->longest);
+        else if (ok && tokens > 0 && (size_t)room * 24 + 64 > sp->max) snprintf(err, sizeof(err), "out of memory");
+        else if (ok && tokens > 0 && make_text(sp->m, sp->in, tokens, NULL, 0, 0, room, NULL, sp->buf, sp->max, &tm, 1) != 0) snprintf(err, sizeof(err), "the model could not go on from the text");
+        else if (ok && tokens > 0) err[0] = '\0';
+        else if (!err[0]) snprintf(err, sizeof(err), "the text could not be given to the model");
+        even.buf[at + len] = keep;
+        an_sb_free(&given);
+        if (err[0]) {
+            fprintf(stderr, "mediatoros: %s\n", err);
+            goto done;
+        }
+        sp->model_s += tm.prefill_s + tm.decode_s;
+        if (!strstr(sp->buf, "<|audio_end|>")) sp->cut_off++;
+        for (const char *p = sp->buf; (p = strstr(p, "<|word_start|>")) != NULL; p += 14) written_words++;
+        sp->words += written_words + (sp->profile != NULL); /* after a voice, the first word's start is in what was given */
+        an_sb_printf(&wrote, "%s\n", sp->buf);
+        if (add_sound(sp, sp->buf, &sound, &n) != 0) goto done;
+    }
+    if (sp->steps == 0 && sp->left_out) fprintf(stderr, "mediatoros: the model wrote sound tokens, but none that this codec has a sound for: it is the codec of another model\n");
+    else if (sp->steps == 0) fprintf(stderr, "mediatoros: the model wrote no sound tokens: it is not a speech model of the kind this speaks with (OuteTTS 1.0 is)\n");
+    else if (an_wav_write(out, sound, n, an_dac_rate(sp->codec)) != 0) fprintf(stderr, "mediatoros: %s could not be written\n", out);
+    else if (notes && (wrote.oom || !wrote.buf || an_write_whole(notes, wrote.buf, wrote.len) != 0)) fprintf(stderr, "mediatoros: %s could not be written\n", notes);
+    else {
+        printf("%s: %.1f s of sound, %d of %d words, in %.1f s (the model %.1f s, the codec %.1f s)", out, (double)n / (double)an_dac_rate(sp->codec), sp->words,
+               sp->wanted, sp->model_s + sp->codec_s, sp->model_s, sp->codec_s);
+        if (sp->cut_off) printf("; the model did not come to an end, so the sound stops short");
+        if (sp->left_out) printf("; %d steps left out, for a token the codec has no sound for", sp->left_out);
+        printf("\n");
+        fflush(stdout);
+        rc = 0;
+    }
+done:
+    free(sound);
+    an_sb_free(&even), an_sb_free(&wrote);
+    return rc;
+}
+
+/* How many lines of a file of texts have a text in them. */
+static int texts_in(const char *lines)
+{
+    int n = 0;
+    for (const char *line = lines; *line;) {
+        size_t len = strcspn(line, "\n");
+        n += strspn(line, " \t") < strcspn(line, "\r\n"); /* as the lines are cut where they are said */
+        line += len + (line[len] != '\0');
+    }
+    return n;
+}
+
+/* A text to sound with a speech model and its sound codec; or, with
+ * --written, the sound of tokens that a model wrote before. */
+static int cmd_speak(int argc, char **argv)
+{
+    const char *codec_file = opt(argc, argv, "--codec", NULL), *written = opt(argc, argv, "--written", NULL);
+    const char *text = opt(argc, argv, "--text", NULL), *texts = opt(argc, argv, "--texts", NULL), *voice = opt(argc, argv, "--voice", NULL);
+    const char *out = opt(argc, argv, "--out", NULL), *folder = opt(argc, argv, "--folder", NULL);
+    int with_model = opt(argc, argv, "--llama", NULL) || opt(argc, argv, "--gguf", NULL);
+    int threads = count_opt(argc, argv, "--threads", 0), seed = count_opt(argc, argv, "--seed", 1), rc = 1;
+    char err[1500] = "", *lines = NULL, *profile = NULL;
+    speaker sp;
+    if (threads < 0 || seed < 0) return 1;
+    memset(&sp, 0, sizeof(sp));
+    if (!codec_file || (written != NULL) + (text != NULL) + (texts != NULL) != 1 || (texts ? !folder || out != NULL : !out || folder != NULL) ||
+        (written ? with_model || voice || opt(argc, argv, "--seed", NULL) || opt(argc, argv, "--ctx", NULL) || opt(argc, argv, "--adapter", NULL) ||
+                       opt(argc, argv, "--device", NULL)
+                 : !with_model)) {
+        fprintf(stderr, "mediatoros: speak needs --codec FILE, the sound codec of the speech model, and one of:\n"
+                        "            --llama LIBRARY --gguf FILE --text TEXT --out SOUND.wav     say a text\n"
+                        "            --llama LIBRARY --gguf FILE --texts FILE --folder DIR       say each line of a file, into DIR/001.wav and so on\n"
+                        "            --written FILE --out SOUND.wav                              the sound of tokens a model wrote before\n");
+        return 1;
+    }
+    if (out && name_taken(out)) return 1;
+    sp.codec = an_dac_open(codec_file, threads, err, sizeof(err));
+    if (!sp.codec) {
+        fprintf(stderr, "mediatoros: %s\n", err);
+        return 1;
+    }
+    if (an_dac_books(sp.codec) != 2) { /* what is read out of a model's text below is two rows of tokens */
+        fprintf(stderr, "mediatoros: %s takes %d tokens for a step of sound, and the speech model writes two: it is the codec of another model\n", codec_file,
+                an_dac_books(sp.codec));
+        an_dac_free(sp.codec);
+        return 1;
+    }
+    sp.seed = seed;
+    if (written) {
+        float *sound = NULL;
+        size_t n = 0;
+        char *all = read_text(written, (size_t)64 << 20, err, sizeof(err));
+        if (!all) fprintf(stderr, "mediatoros: %s\n", err);
+        else if (add_sound(&sp, all, &sound, &n) != 0) rc = 1;
+        else if (sp.steps == 0 && sp.left_out) fprintf(stderr, "mediatoros: %s holds sound tokens, but none that this codec has a sound for: it is the codec of another model\n", written);
+        else if (sp.steps == 0) fprintf(stderr, "mediatoros: %s holds no sound tokens: they look like <|c1_12|><|c2_345|>, as a speech model writes them\n", written);
+        else if (an_wav_write(out, sound, n, an_dac_rate(sp.codec)) != 0) fprintf(stderr, "mediatoros: %s could not be written\n", out);
+        else {
+            printf("%s: %.1f s of sound from %d steps of tokens, made in %.1f s", out, (double)n / (double)an_dac_rate(sp.codec), sp.steps, sp.codec_s);
+            if (sp.left_out) printf("; %d steps left out, for a token the codec has no sound for", sp.left_out);
+            printf("\n");
+            rc = 0;
+        }
+        free(all);
+        free(sound);
+        an_dac_free(sp.codec);
+        return rc;
+    }
+    if (voice && !(profile = (char *)an_read_whole(voice, AN_JSON_MAX_BYTES, &sp.profile_len, err, sizeof(err)))) fprintf(stderr, "mediatoros: %s\n", err);
+    else if (voice) { /* before a model is loaded for nothing */
+        an_sb tried;
+        char why[300];
+        an_sb_init(&tried);
+        if (an_voice_prompt("a", profile, sp.profile_len, &tried, why, sizeof(why)) != 0) snprintf(err, sizeof(err), "%s: %s", voice, why);
+        an_sb_free(&tried);
+        if (err[0]) fprintf(stderr, "mediatoros: %s\n", err);
+    }
+    if (texts && !err[0] && !(lines = read_text(texts, (size_t)16 << 20, err, sizeof(err)))) fprintf(stderr, "mediatoros: %s\n", err);
+    /* the sound and the notes of each line get a name by its number: none takes a file's place */
+    for (int i = 1, n = lines && !err[0] ? texts_in(lines) : 0; i <= n && !err[0]; i++) {
+        char name[AN_FS_PATH_MAX];
+        for (int k = 0; k < 2 && !err[0]; k++)
+            if (snprintf(name, sizeof(name), "%s/%03d.%s", folder, i, k ? "txt" : "wav") < (int)sizeof(name) && name_taken_why(name, err, sizeof(err)))
+                fprintf(stderr, "mediatoros: %s\n", err);
+    }
+    if (err[0] || (voice && !profile) || load_llama(argc, argv, &sp.m) != 1) goto done;
+    sp.profile = profile;
+    sp.longest = AN_BACKEND_LLAMA.ctx(sp.m);
+    sp.max = (size_t)sp.longest * 24 + 64;
+    sp.in = (int32_t *)malloc((size_t)sp.longest * sizeof(int32_t));
+    sp.buf = (char *)malloc(sp.max);
+    if (!sp.in || !sp.buf) fprintf(stderr, "mediatoros: out of memory\n");
+    else if (text) rc = say(&sp, text, out, NULL) == 0 ? 0 : 1;
+    else {
+        int said = 0, failed = 0;
+        for (char *line = lines, *end; line && *line; line = end) {
+            char name[AN_FS_PATH_MAX], notes[AN_FS_PATH_MAX];
+            end = line + strcspn(line, "\n");
+            if (*end) *end++ = '\0';
+            line[strcspn(line, "\r")] = '\0';
+            if (!line[strspn(line, " \t")]) continue;
+            said++;
+            if (snprintf(name, sizeof(name), "%s/%03d.wav", folder, said) >= (int)sizeof(name)) failed++;
+            else {
+                snprintf(notes, sizeof(notes), "%s/%03d.txt", folder, said);
+                failed += say(&sp, line, name, notes) != 0;
+            }
+            if (failed) break; /* what stopped one would stop the next */
+        }
+        if (!said) fprintf(stderr, "mediatoros: %s has no line with a text in it\n", texts);
+        rc = said && !failed ? 0 : 1;
+    }
+done:
+    free(sp.in);
+    free(sp.buf);
+    free(lines);
+    free(profile);
+    an_llama_close(sp.m);
+    an_dac_free(sp.codec);
+    return rc;
+}
+
+static int cmd_tell(int argc, char **argv)
+{
+    const char *file = opt(argc, argv, "--sorter", NULL), *picture = opt(argc, argv, "--picture", NULL);
+    const char *list_file = opt(argc, argv, "--list", NULL), *folder = opt(argc, argv, "--folder", NULL);
+    char err[1500] = "", *one_file[1];
+    int one_kind[1] = {-1}, one_line[1] = {0}, rc = 1;
+    an_picture_list list;
+    lookers l;
+    if (!file || (picture != NULL) + (list_file != NULL) + (folder != NULL) != 1) {
+        fprintf(stderr, "mediatoros: tell needs --sorter FILE, the layer that sort made, and one of --picture FILE, --folder DIR and --list FILE\n");
+        return 1;
+    }
+    an_sorter *s = an_sort_load(file, err, sizeof(err));
+    if (!s) {
+        fprintf(stderr, "mediatoros: %s\n", err);
+        return 1;
+    }
+    memset(&list, 0, sizeof(list));
+    if (picture) {
+        one_file[0] = (char *)opt(argc, argv, "--picture", NULL);
+        list.file = one_file, list.kind = one_kind, list.line = one_line, list.n = 1;
+    } else if (read_pictures(folder, list_file, 0, &list) != 0) {
+        an_sort_free(s);
+        return 1;
+    }
+    if (open_lookers(argc, argv, &l) == 0) {
+        const char *made = an_sort_rows_from(s);
+        int width = an_llama_eyes_width(l.eyes), right = 0, said = 0, bad = 0;
+        float *row = (float *)malloc((size_t)width * sizeof(float));
+        double sure[AN_SORT_MOST];
+        if (!an_eyes_fit(made, l.from, an_sort_width(s), width))
+            fprintf(stderr, "mediatoros: %s was made with another model looking at the pictures (%s), and this one is %s\n", file,
+                    made[0] ? made : "it does not say which", l.from);
+        else if (!row) fprintf(stderr, "mediatoros: out of memory\n");
+        else {
+            for (int i = 0; i < list.n; i++) {
+                int k = an_picture_row(l.eyes, list.file[i], row, err, sizeof(err)) == 0 ? an_sort_tell(s, row, sure) : -1, second = -1;
+                if (k < 0) {
+                    bad++;
+                    fflush(stdout);
+                    fprintf(stderr, "mediatoros: %s\n", err[0] ? err : "a picture gave something that is not a number");
+                    continue;
+                }
+                for (int j = 0; j < an_sort_kinds(s); j++)
+                    if (j != k && (second < 0 || sure[j] > sure[second])) second = j;
+                printf("%s: %s, %.0f in 100", list.file[i], an_sort_name(s, k), sure[k] * 100);
+                if (second >= 0 && sure[second] >= 0.005) printf(" (%s %.0f)", an_sort_name(s, second), sure[second] * 100);
+                if (list.kind[i] >= 0) {
+                    int same = strcmp(list.names[list.kind[i]], an_sort_name(s, k)) == 0;
+                    said++, right += same;
+                    if (!same) printf("; said to be %s", list.names[list.kind[i]]);
+                }
+                printf("\n");
+                fflush(stdout);
+            }
+            if (said) printf("\n%d of %d are what they are said to be\n", right, said);
+            rc = bad ? 1 : 0;
+        }
+        free(row);
+        close_lookers(&l);
+    }
+    if (!picture) an_picture_list_free(&list);
+    an_sort_free(s);
+    return rc;
 }
 
 /* ---------- approvals --------------------------------------------------- */
@@ -1534,14 +2389,44 @@ static int usage(void)
          "  mediatoros approve DIR NUMBER, mediatoros deny DIR NUMBER\n"
          "  mediatoros generate MODEL --prompt TEXT [--n-out N]  continue a text\n"
          "  mediatoros generate MODEL --question TEXT [--system TEXT] [--n-out N]  ask a model made for chat\n"
+         "  mediatoros generate MODEL --question TEXT --picture FILE --eyes FILE     ask a model that reads pictures about one\n"
+         "  mediatoros generate MODEL --given TEXT [--n-out N]   go on from a text as it stands: marks of the model in it, such as\n"
+         "                                        <|im_end|>, are read as marks, and those it writes are written out\n"
+         "  mediatoros generate ... --temp T [--top-k N] [--top-p P] [--min-p P] [--repeat R [--repeat-last N]] [--seed N]\n"
+         "                                        choose each token with chance, by llama.cpp's rules of these names, in\n"
+         "                                        place of the most likely every time; a speech model needs it\n"
          "  mediatoros finetune --llama LIB --gguf FILE --data TEXTFILE --out ADAPTER [--rounds N] [--rate R]\n"
          "  mediatoros finetune ... --pairs FILE ...   or from lines of {\"question\": \"...\", \"answer\": \"...\"}\n"
          "              [--rank N] [--blocks N] [--ctx N] [--threads N] [--engine own|library]\n"
          "                                        teach a model from a text or from pairs, on the CPU, while nobody is waiting for a model\n"
+         "  mediatoros finetune ... --pairs FILE --eyes FILE ...   pairs whose lines also say \"picture\": \"FILE\"");
+    puts("              a line of {\"prompt\": \"...\", \"completion\": \"...\"} is a text as it stands, for a model not made for chat\n"
+         "  mediatoros sort EYES --folder DIR --out LAYER [--rounds N] [--seed N]\n"
+         "                                        learn to tell kinds of pictures apart: DIR has a folder for each kind, named as the\n"
+         "                                        kind, with at least five pictures in it; or --list FILE with lines of\n"
+         "                                        {\"picture\": \"FILE\", \"kind\": \"NAME\"}. The model stays as it is, and it takes seconds\n"
+         "  mediatoros tell EYES --sorter LAYER --picture FILE | --folder DIR | --list FILE   say of which kind pictures are\n"
+         "  mediatoros voice --folder DIR --out FILE [--llama LIBRARY --gguf FILE]\n"
+         "                                        make the lines to teach a speech model one voice (OuteTTS 1.0, which writes speech\n"
+         "                                        as it writes text): DIR has the speaker profiles of recordings of that voice;\n"
+         "                                        then finetune --pairs FILE\n"
+         "  mediatoros voice --recordings DIR --codec FILE [--out FILE] [--profiles DIR] [--llama LIBRARY --gguf FILE]\n"
+         "                                        the same out of recordings: each NAME.wav with a NAME.txt that says what is said\n"
+         "                                        (its first line) and when each word starts (START WORD, a line each, in seconds).\n"
+         "                                        FILE is the sound codec of the model, as its makers publish it: for OuteTTS 1.0\n"
+         "                                        weights_24khz_1.5kbps_v1.0.pth of ibm-research/DAC.speech.v1.0\n"
+         "  mediatoros speak MODEL --codec FILE --text TEXT --out SOUND.wav [--voice PROFILE.json] [--seed N]\n"
+         "                                        a speech model says a text into a sound file; nothing is played. With --adapter,\n"
+         "                                        in the voice it was trained on; with --voice, in the voice of a speaker profile,\n"
+         "                                        with no training. --texts FILE --folder DIR says each line into a file of its own\n"
+         "  mediatoros speak --codec FILE --written FILE --out SOUND.wav\n"
+         "                                        the sound of tokens a speech model wrote before\n"
          "\n"
          "  machine is one of: --profile NAME, --system FILE, --host [--bench] [--storage DIR]\n"
          "     and --costs FILE makes it use the step times that mediatoros measure wrote\n"
          "  MODEL is: --llama LIBRARY --gguf FILE [--adapter FILE] [--device NAME] [--ctx N] [--threads N]\n"
+         "  EYES is: --llama LIBRARY --gguf FILE --eyes FILE [--threads N], a model that reads pictures and, as --eyes, the part\n"
+         "     of it that looks at them, which llama.cpp calls the mmproj; pictures are .jpg, .jpeg, .png, .bmp or .gif\n"
          "     LIBRARY is llama.dll, libllama.so or libllama.dylib from a llama.cpp release you trust;\n"
          "     finetune does the arithmetic itself (models of the kinds qwen3, qwen2, llama, smollm3 and gemma3)\n"
          "     and needs the library only for the words;\n"
@@ -1584,10 +2469,10 @@ int main(int argc, char **argv)
             if (check_args(argc, argv, COMMANDS[i].words) != 0) return 2;
         }
     /* these use a model, or measure what this machine can do, from start to end */
-    static const char *const FOREGROUND[] = {"generate", "measure", "run", "calibrate"};
+    static const char *const FOREGROUND[] = {"generate", "measure", "run", "calibrate", "sort", "tell", "speak"};
     const char *mark = getenv("MEDIATOROS_BUSY_NAME");
     g_busy = an_busy_open(mark && mark[0] && !strpbrk(mark, "/\\") ? mark : AN_BUSY_NAME);
-    for (int i = 0; i < 4; i++)
+    for (size_t i = 0; i < sizeof(FOREGROUND) / sizeof(FOREGROUND[0]); i++)
         if (strcmp(cmd, FOREGROUND[i]) == 0) an_busy_begin(g_busy);
     if (flag(argc, argv, "--bench")) an_busy_begin(g_busy);
     if (strcmp(cmd, "finetune") == 0) return cmd_finetune(argc, argv);
@@ -1603,6 +2488,10 @@ int main(int argc, char **argv)
     if (strcmp(cmd, "deny") == 0) return cmd_approve(argc, argv, 0);
     if (strcmp(cmd, "measure") == 0) return cmd_measure(argc, argv);
     if (strcmp(cmd, "generate") == 0) return cmd_generate(argc, argv);
+    if (strcmp(cmd, "sort") == 0) return cmd_sort(argc, argv);
+    if (strcmp(cmd, "tell") == 0) return cmd_tell(argc, argv);
+    if (strcmp(cmd, "voice") == 0) return cmd_voice(argc, argv);
+    if (strcmp(cmd, "speak") == 0) return cmd_speak(argc, argv);
     if (strcmp(cmd, "serve") == 0) return cmd_serve(argc, argv);
     return usage();
 }

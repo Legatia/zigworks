@@ -268,6 +268,16 @@ int main(int argc, char **argv)
     }
 #endif
     CHECK(run_as(argv, "low") == 0);
+#if !defined(_WIN32)
+    { /* and started from a raised priority, where this program may raise its own and come back (root
+       * may): the copy has to end at the lowest all the same, and not 19 below where it started */
+        int was = getpriority(PRIO_PROCESS, 0);
+        if (was > -15 && setpriority(PRIO_PROCESS, 0, -15) == 0) {
+            CHECK(run_as(argv, "low") == 0);
+            CHECK(setpriority(PRIO_PROCESS, 0, was) == 0);
+        }
+    }
+#endif
     CHECK(run_as(argv, "two") == 2);
     CHECK(run_as(argv, "many") == -1);
     CHECK(run_as(argv, "crash") == -1);

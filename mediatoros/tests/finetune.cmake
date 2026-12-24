@@ -72,6 +72,43 @@ if(NOT "${all}" MATCHES "21 pieces to train on, 2 kept aside.*before +103.*after
 endif()
 generates("${PLAIN}" bcdefg)
 generates("${PLAIN}" aaaaaa --adapter "${D}/repeats.gguf")
+# With chance. The scores are evened out (a temperature of 100), so whatever a
+# rule lets in comes about as often as the rest. With only the highest let in,
+# by each of the three rules that can do that, it is what comes without chance.
+generates("${PLAIN}" bcdefg --temp 100 --top-k 1)
+generates("${PLAIN}" bcdefg --temp 100 --top-p 0.5)
+generates("${PLAIN}" bcdefg --temp 100 --min-p 0.5)
+generates("${PLAIN}" bcdefg --temp 0.4 --top-p 0.9 --min-p 0.05 --repeat 1.1 --repeat-last 64 --top-k 40 --seed 9)
+# With the two highest let in it is something else: the same for the same
+# seed, and not for another. The repeat rule changes it, unless it looks back
+# at nothing.
+function(chance var)
+  execute_process(COMMAND "${MEDIATOROS}" generate --llama "${PLAIN}" --gguf "${D}/toy.gguf" --prompt a --n-out 24
+                          --temp 100 --top-k 2 ${ARGN}
+                  TIMEOUT 60 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT rc EQUAL 0 OR NOT "${err}" MATCHES "1 prompt tokens in ")
+    message(FATAL_ERROR "generate with chance, ${ARGN}: ${rc}:\n${out}${err}")
+  endif()
+  string(HEX "${out}" hex)
+  set(${var} "${hex}" PARENT_SCOPE)
+endfunction()
+chance(first --seed 3)
+chance(again --seed 3)
+chance(other --seed 4)
+chance(unseeded)
+chance(one --seed 1)
+chance(held --seed 3 --repeat 100 --repeat-last 1024)
+chance(unheld --seed 3 --repeat 100 --repeat-last 0)
+string(HEX "bcdefghijklmnopqrstuvwxy\n" plain)
+if(NOT "${first}" STREQUAL "${again}" OR "${first}" STREQUAL "${other}" OR "${first}" STREQUAL "${plain}" OR "${other}" STREQUAL "${plain}")
+  message(FATAL_ERROR "generate with chance: seed 3 gave ${first} and ${again}, seed 4 ${other}; without chance it is ${plain}")
+endif()
+if(NOT "${unseeded}" STREQUAL "${one}")
+  message(FATAL_ERROR "generate with chance: without --seed it is seed 1, but gave ${unseeded} and not ${one}")
+endif()
+if("${held}" STREQUAL "${first}" OR NOT "${unheld}" STREQUAL "${first}")
+  message(FATAL_ERROR "generate with chance: the repeat rule gave ${held}, looking back at nothing ${unheld}; without it ${first}")
+endif()
 
 finetune(never 1 "nothing was kept")
 finetune(breaks 1 "a training step failed: the library or the device gave no usable result: fake: device lost")

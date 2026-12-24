@@ -16,9 +16,9 @@ are plain C, so any language can call them; from Zig, `zig translate-c` works.
 ## Status
 
 Built and tested on Linux x86_64 (Zig 0.17.1 as the C compiler) and Windows 11
-(Zig, and Visual Studio 2022). On a Mac (arm64) its tests passed on 2026-12-23,
-as it was before the training engine; the engine has not run there, and neither
-has a real model.
+(Zig, and Visual Studio 2022). On a Mac (arm64) its tests passed on 2026-12-24,
+pictures, a voice and the sound codec with them, in the review before those
+were merged; no real model has run there.
 **One real model has run**, Qwen3 0.6B through llama.cpp release b13604, on one
 Windows PC: on its CPU, on its integrated GPU, and on both at once. The
 automatic tests use a stand-in for that library. No NPU, no discrete GPU and no
@@ -35,6 +35,8 @@ step takes 2 seconds there, where the library used before takes 16 to 18.
 | Reference CPU backend | done; a real transformer with random weights, single-threaded |
 | llama.cpp backend | done; run for real on Windows with release b13604, on a CPU and an integrated GPU |
 | Fine-tuning by a small adapter, from a text or from questions and answers | done; on the CPU only, with its own training engine for five kinds of model (Qwen3, Qwen2, Llama, SmolLM3, Gemma 3; only Qwen3 tried on a real model), or through a fork of llama.cpp that can train; run for real on Windows |
+| Telling kinds of pictures apart, and fine-tuning on questions about pictures | done; tried with one real model (SmolVLM-256M) on drawn pictures of three shapes: all 15 unseen ones told right, and training taught it an answer it got wrong before. **Photographs were not tried** |
+| One voice for a speech model that writes sound tokens (OuteTTS 1.0) | done, from recordings to a sound file, with the model's sound codec in the program: `voice` makes speaker profiles and lines to train on out of recordings, `finetune` trains, `speak` says a text into a file. **One voice was trained and comes out as that voice, by measuring** (2026-12-24: a voice Windows has built in, 72 sentences, about an hour on eight threads; nobody has heard it, and a person's voice is untried) |
 | Agent tools, permissions, audit, JSON-RPC daemon | done, tested and fuzzed |
 | Approvals by a person | done, from the command line |
 | Sandboxing the daemon | Linux: files, programs, network. Windows: writing and programs only. macOS: nothing |
@@ -404,6 +406,323 @@ What it needs, and what it does not do yet:
   pair has to fit in one step (256 tokens, or more with `--ctx`). Agents that call
   the model through the daemon do not use the chat format yet.
 
+#### Pictures
+
+For a model that reads pictures, llama.cpp has two files: the model, and the
+part of it that looks at pictures, which llama.cpp calls the mmproj and this
+program `--eyes`. The eyes turn a picture into rows of numbers. Two things can
+be learned from those rows. Neither changes the eyes.
+
+**Telling kinds of pictures apart.** `mediatoros sort` looks at every picture
+once, takes the mean of its rows, and trains one small layer on those means: a
+row of weights for each kind. The model is not trained at all, so once the
+pictures are looked at it takes seconds.
+
+    mediatoros sort --llama LIBRARY --gguf MODEL --eyes MMPROJ --folder pictures --out kinds.gguf
+    mediatoros tell --llama LIBRARY --gguf MODEL --eyes MMPROJ --sorter kinds.gguf --picture new.jpg
+
+`pictures` has a folder for each kind, named as the kind, with at least five
+pictures in it (or `--list FILE` with lines of
+`{"picture": "FILE", "kind": "NAME"}`). A fifth of each kind is kept aside, and
+the report says how many of those it tells right, beside what always saying
+the most frequent kind would get. The layer notes which eyes made its rows, by
+what is in the file and not by its name, and `tell` refuses any other.
+
+**Questions about pictures.** A line of pairs may name a picture:
+`{"picture": "FILE", "question": "...", "answer": "..."}`. With
+`finetune --pairs FILE --eyes MMPROJ` the rows of the picture stand where
+tokens go, in front of the question, and the text half of the model learns the
+answers. `generate --question TEXT --picture FILE --eyes MMPROJ` asks.
+
+- Models that read a picture all at once, or place it in two directions
+  (Gemma 3 and Qwen2-VL do), are refused for training and asking. `sort` and
+  `tell` take them.
+- `sort`, `tell` and training with pictures load the model in full, mapped and
+  on the CPU, though they never run it: llama.cpp reads how wide a model's rows
+  are only then, and only then checks that the eyes fit the model.
+- **Tried with one real model, on drawn pictures** (2026-12-24):
+  SmolVLM-256M-Instruct (Q8_0, with its eyes) and llama.cpp b13604, on 60 PNG
+  files of 224 by 224 that `scripts/draw-shapes.py` draws: a circle, a square
+  or stripes, in random colours, sizes and places. Measured on the desktop this
+  was built on, with two threads, once:
+  - looking at a picture takes 3.0 s and gives 128 rows of 576 numbers;
+  - `sort` on 45 pictures took 2 min 21 s, nearly all of it looking. Of the 9
+    kept aside it told 9 right, and `tell` told all 15 right that it had never
+    seen;
+  - asked "What shape is in this picture? Answer with one word." about six
+    of them, the model as it comes said "Circle." and "Square." rightly, and
+    "Rectangle." for the stripes. After `finetune --pairs --eyes` on the 45 pictures (two rounds, 82 steps of
+    1.4 to 1.5 s; 4 min 38 s with the looking; run twice, with the same
+    answers) it says "Stripes." for all 5 striped
+    pictures it had never seen, and still "Circle." and "Square." for the 4
+    others it was asked about.
+
+  Shapes like these are easy. **Photographs were not tried**, nor kinds that
+  look alike, nor more than three kinds.
+- The real model showed two faults that the stand-in of the tests had hidden,
+  both repaired, and the stand-in now behaves as the library does: a model
+  opened for its words alone was handed to the eyes, and the library then says
+  its rows are 0 wide; and SmolVLM's chat format puts a space before an answer
+  that is there and none where one is to come, which was refused for training.
+  The space is now learned as the start of the answer, as the model writes it.
+
+#### A voice
+
+Some speech models are language models. OuteTTS 1.0 writes speech as it writes
+text: two sound tokens for each 75th of a second, which a sound codec (DAC)
+turns into sound. Teaching such a model one voice is therefore the training
+above, on lines that hold a text and the tokens of someone saying it. From
+recordings to a sound file it is three commands:
+
+    mediatoros voice --recordings DIR --codec CODEC --out voice.jsonl [--profiles DIR2] [--llama LIBRARY --gguf OUTETTS]
+    mediatoros finetune --llama LIBRARY --gguf OUTETTS --pairs voice.jsonl --ctx N --out voice.gguf
+    mediatoros speak --llama LIBRARY --gguf OUTETTS --adapter voice.gguf --codec CODEC --text "Good day." --out said.wav
+
+`CODEC` is the weights file of the model's sound codec as its makers give it
+out (`weights_24khz_1.5kbps_v1.0.pth` of `ibm-research/DAC.speech.v1.0` on
+Hugging Face, 296 MB). Nothing plays sound: all of it reads and writes files.
+
+**Recordings.** `DIR` holds a `NAME.wav` for each sentence, at any number of
+samples a second, and beside it a `NAME.txt`: on its first line what is said,
+then a line for each word, with the second it starts at, or the seconds it
+starts and ends at:
+
+    Good day to you.
+    0.20    Good
+    0.91    day
+    1.51    1.90    to
+    2.20    you.
+
+`voice` takes each recording as the model's library does: brought to the
+24,000 samples a second the codec works at, levelled to one loudness
+(-18 LUFS), turned into tokens by the codec, and cut into words, with what
+the model is told of each word: how long it is, how loud, how bright and how
+high. That is a speaker profile, the JSON file the model's library writes
+for a recording; `--profiles DIR2` keeps them. `--out` gets one line to train
+on for each, in the layout that library trains on, with the text evened out
+by its rules. A text file that does not fit its recording is refused, and it
+is said why: a word that is not the text's, a time after the end of the
+sound, words out of order. Nothing is written over a file that is there:
+`voice` and `speak` look at the names of everything they are to write before
+they start, as `sort` and `finetune` do, and say which one exists already.
+Given the model, `voice` refuses one that lacks a
+mark the lines use, and says which `--ctx` the longest line needs. Training
+needs at least ten recordings. `voice --folder DIR2 --out FILE` makes the
+lines from profiles that are there already, the library's own among them.
+
+When each word starts has to come from somewhere. A voice that Windows has
+built in reports it as it speaks into a file, and
+`scripts/voice/say-into-files.ps1` writes such a folder. For a recording of
+a person there is `scripts/voice/word-times.ps1`: Windows' own speech
+recognition is told the sentence, says where in the sound it finds each of
+its words, and the script writes the text files. Measured on the two
+built-in voices, whose true starts are known (2026-12-24, 84 sentences of
+each, the British recogniser): of the 764 words that are not the first of
+their sentence, 97 % (Hazel) and 98 % (Zira) are found within 0.05 s of
+their start, the middle one 0.00 s off. First words are found 0.09 s late
+and 0.04 s early; a first word gets a quarter of a second in front of it
+anyway. With 0.7 s of silence put in front of 30 of the recordings it was
+the same (96 %). Profiles made with the found times cut the tokens into
+words within 4 steps (0.05 s) of where the true times cut them, for 97 % of
+the words. The recogniser gives a time a hundredth of a second differently
+from one run to the next, which is less than a token lasts. It has to know
+the language: Windows here has it for British English and Japanese, and the
+script names what there is. **No recording of a person was tried**, and a
+person speaks less evenly than these two.
+
+**Speaking.** `speak` evens out the text, has the model write the tokens with
+the chance its makers say it needs (below), and turns them into a sound file
+of 24,000 samples a second through the codec. With `--adapter` it speaks in
+the voice that was trained. With `--voice PROFILE.json` and no adapter it is
+the library's way to a voice without training: the sentence of the profile
+goes in front, its text and its tokens, and the model carries on in that
+voice. A long text is said a sentence at a time. `--texts FILE --folder DIR2`
+says each line of a file into a sound file of its own, with the model loaded
+once, and puts the tokens the model wrote beside each. `--seed N` gives other
+draws. `speak --codec CODEC --written FILE --out SOUND.wav` makes the sound of
+tokens a model wrote before, and needs no model.
+
+**The codec is in the program** (`src/pth.c`, `src/dac.c`, `src/sound.c`), so
+none of this needs Python or another program. The weights file is one that
+PyTorch wrote: a zip with a pickle in it, and a pickle is a small program
+that Python runs. Here it is read by a reader that knows the instructions
+and the names such a file needs, refuses anything else, and runs nothing.
+What the file says of its layers is multiplied into the length of every
+sound the codec makes, so a codec with more than 16,384 samples to a step
+of tokens, or one whose sound depends on more than 256 steps around it, is
+refused when it is loaded (the real one has 320 samples to a step). A sound
+file in floating point may go above full scale; a number beyond 1,000 times
+full scale, or without end, is refused as no sound.
+The codec is written out after the model's library and checked against a
+second writing of it in NumPy (`scripts/voice/dac.py`): in the tests on a
+small made-up codec, and by hand on the real one (2026-12-24, on the desktop
+this was built on, eight threads):
+
+- 84 recordings (299 s of speech, 848 words) became profiles in 82 s.
+  Against the NumPy way none of their 44,806 sound tokens differs, none of
+  the 2,796 measurements of how loud, bright and high, and no length; the
+  lines to train on are the same file, byte for byte.
+- The tokens of 12 sentences were turned into sound by both: of 1,024,544
+  samples 2,470 differ, by one step of the 65,536 a sample has.
+- A sentence of 3.0 to 4.4 s is said in 17 to 24 s, of which the codec takes
+  1.2 to 2.2 s and the model the rest. A text of three sentences came out as
+  one file of 10.2 s in 54 s, and Windows' speech recognition wrote down 27
+  of its 29 words, in their order.
+
+What is left in `scripts/voice/` stands beside the way, not on it. `dac.py`
+and `profiles.py` are the NumPy writing that the program was checked against
+(`check-codec.py` checks that one against a profile the real codec made, and
+`make-test-codec.py` makes the small codec of the tests and what to expect
+of it). `speak.py` and `with-profile.py` were the first way to speak, before
+the program could. `measure.py` says how near sound files are to each of two
+voices, and `hear.ps1` with `heard.py` what Windows' speech recognition
+understands of them.
+
+The lines to train on are of a third form that `--pairs` takes, also without
+a voice: `{"prompt": "...", "completion": "..."}` is a text as it stands. No
+chat format is put around it, marks of the model in it (such as
+`<|im_end|>`) are read as marks, and the completion is what is learned.
+`generate --given TEXT` goes on from such a text and writes out the marks the
+model writes.
+
+A speech model needs chance in its choices: with the most likely token every
+time it writes the same sound over and over. So `generate` can choose each
+token with chance, by the rules and in the terms of llama.cpp, which is how
+the makers of such a model say what it needs. For OuteTTS 1.0 they say:
+
+    mediatoros generate --llama LIBRARY --gguf OUTETTS --given TEXT --n-out N \
+        --temp 0.4 --top-k 40 --top-p 0.9 --min-p 0.05 --repeat 1.1 --repeat-last 64 [--seed N]
+
+`--temp` turns it on, and the others go with it: `--repeat` holds a token
+against itself that is among the last `--repeat-last` chosen (64 if not
+given), `--top-k`, `--top-p` and `--min-p` each let only the likelier tokens
+in, and one of those is drawn. The draws are this program's own, from
+`--seed` (1 if not given): the same seed and the same scores give the same
+tokens on every computer, but not the tokens llama.cpp's own tools would
+draw. The scores are llama.cpp's, and whether two computers get the same
+ones from it was not tried: one computer was. It works with `--prompt` and
+`--question` as well.
+
+- **Tried with the real model** (2026-12-24, OuteTTS-1.0-0.6B Q4_0, llama.cpp
+  b13604, six threads, once for each of two seeds): given the text
+  "hello there, this is a test" and the settings above, the model wrote all
+  six words, each with exactly as many pairs of codes as the time it gave the
+  word, and ended the line itself: 362 tokens for 1.95 s of sound with one
+  seed, 454 for 2.56 s with the other, 42 tokens a second. Without chance it
+  had repeated two codes until the room ran out.
+- **Tried with a real voice** (2026-12-24; OuteTTS-1.0-0.6B Q4_0, llama.cpp
+  b13604, the desktop this was built on, eight threads, one training). The
+  voice is Hazel, one that Windows has built in. It said 84 sentences into
+  files (341 s); 72 were learned from (255 s, 727 words, 47,852 tokens, the
+  longest line 877, `--ctx 1024`) and 12 kept back. Three rounds, 195 steps
+  at 17.4 s, 65 minutes with its pauses in. The loss on the seven lines the
+  training set aside fell from 3.51 to 2.85, 2.71 and 2.68, and stayed where
+  it was on other text (3.20, then 3.23). The adapter is 20 MB.
+
+  The 12 sentences kept back were then spoken, with chance as above, and
+  measured in two ways, neither of them an ear:
+
+  | | far from Hazel | far from Zira | pitch | taken for the right sentence | words written down |
+  |---|---|---|---|---|---|
+  | Hazel, recorded | 6.8 | 20.3 | 199 Hz | 12 of 12 | 86 % |
+  | Zira, another built-in voice, recorded | 19.7 | 7.2 | 189 Hz | 12 of 12 | 52 % |
+  | the model, untrained | 25.1 | 28.9 | 367 Hz | 8 of 12 | 33 % |
+  | untrained, a recorded sentence of Hazel in front | 10.1 | 22.3 | 188 Hz | 12 of 12 | 74 % |
+  | after round 1 | 8.6 | 21.8 | 194 Hz | 12 of 12 | 78 % |
+  | after round 2 | 7.3 | 20.2 | 190 Hz | 12 of 12 | 88 % |
+  | after round 3 | 7.8 | 20.7 | 197 Hz | 12 of 12 | 83 % |
+  | after round 3, other draws | 7.2 | 20.7 | 197 Hz | 12 of 12 | 88 % |
+  | after round 3, said by `speak` | 7.4 | 20.8 | 195 Hz | 12 of 12 | 87 % |
+  | untrained, a recorded sentence in front, said by `speak` | 10.7 | 23.3 | 188 Hz | 12 of 12 | 88 % |
+  | trained anew on what the program made of the recordings, said by `speak` | 7.0 | 20.7 | 194 Hz | 12 of 12 | 83 % |
+
+  "Far from" is `measure.py`: the shape of the spectrum over the stretches
+  with speech (the mean and the spread of 20 cepstral numbers), against the
+  same of 24 recorded sentences of each voice, the middle one of the twelve;
+  the two voices are 18.7 apart. The recordings went through the codec first,
+  so that like is compared with like. "Taken for the right sentence" is
+  Windows' own speech recognition (British English) choosing among the 84
+  sentences, and "words written down" is how many of the sentence's words it
+  wrote when free to write anything (`hear.ps1`, `heard.py`). The rows
+  "said by `speak`" are the program with the codec in it; the rows above
+  them were said through `speak.py` and the NumPy codec, with other draws.
+
+  So after training, what the model says is about as near to the voice as
+  the voice's own recordings are, and understood as well. The way without
+  training gets most of the way (10.1 and 10.7), and needs the recorded
+  sentence read again before every text: several hundred tokens more, 21 to
+  29 s for a sentence here against 17 to 24 s.
+
+  **The whole way in the program** (2026-12-24, a second training, once).
+  The same 84 recordings as the voice spoke them into files, 16,000 samples
+  a second, and no other program between: `voice --recordings` made the
+  profiles and the lines (101 s), `finetune` trained on the same 72 of them
+  (three rounds, 195 steps of usually 16.7 s; 75 minutes, with seven pauses
+  for other work in them), and `speak` said the 12 kept back (16 to 23 s
+  each). The loss on the lines set aside fell from 3.52 to 2.87, 2.73 and
+  2.69, and stayed where it was on other text (3.20, then 3.23). What came
+  of it is the last row of the table: as near to the voice as after the
+  first training, and understood as well. The program brings a recording to
+  24,000 samples a second with a filter of its own, which gives other
+  samples than the program used the first time (ffmpeg), and so other tokens
+  for the same sound: 36 % of them differ (16,206 of 44,660). The voice that
+  comes of them measures the same.
+
+  **What this does not show.** Nobody has heard it: the files are there, and
+  a spectrum that fits can still sound wrong. Hazel is a machine's voice, the
+  same every time and with no room around it; a person's is harder and
+  untried. It was two trainings of one voice, twelve sentences, a few sets
+  of draws: the differences between the rows after training are within what
+  other draws give. The recogniser is of the same maker and country as Hazel
+  (Zira, American, gets 52 %). And the times are of one PC, once each: a
+  sentence takes about five times as long to say as it lasts, nearly all of
+  it the model writing tokens.
+
+  On the way: the starts that a built-in voice reports fit the sound when
+  the file is 16 kHz. Into the 22 kHz file that comes if nothing is said they
+  were late by a third (the sound at 0.74 of the reported time, near
+  16000/22050), and the first profiles were wrong. At 16 kHz, where the voice
+  pauses after a comma, the sound comes back 0.04 s after the reported start
+  of the next word (17 pauses, 0.05 s spread). And while the model spoke, the
+  training stood back each of the twelve times and went on afterwards, which
+  is this program's rule, here between two real commands.
+
+  The NumPy codec was checked first (`check-codec.py`): the 10 s of the
+  profile that comes with the model's library, turned into sound, measure
+  word by word as that profile says of the recording (how loud, how bright
+  and how high go with it at 0.96, 0.98 and 0.95 over its 26 words), and
+  encoded again give 93 % of the codes of the first book and 86 % of the
+  second (0.1 % by chance). Of 18 mistakes planted in that codec one at a
+  time, the check noticed 17; the other changes nothing (evening out what
+  is compared does not change which entry of a book is nearest). The codec
+  in the program was then held against the NumPy one, as said above.
+- **Tried with the real model, on made-up profiles** (2026-12-24):
+  OuteTTS-1.0-0.6B (Q4_0) and llama.cpp b13604, on the twelve profiles that
+  `scripts/made-up-profiles.py` writes. Their sound codes are random numbers:
+  nobody's voice. On the desktop this was built on, with two threads, once:
+  - the model has every mark the lines use: all 1,025 codes of both books, the
+    levels 0 to 100, and times up to 10.00 s. A word that takes longer is
+    refused, and said to be that;
+  - given the start of a line, the model goes on in the layout that `voice`
+    writes: the features of the whole, then word after word with its time, its
+    features and its codes;
+  - the lines came to 189 tokens for a second of speech (5,202 for 27.5 s;
+    the words are as short as spoken ones), the longest of the twelve to 589.
+    A five-second recording is then a line of roughly 950;
+  - the engine trains the model: a step on these lines took 21 s, and llama.cpp
+    loads the adapter that comes of it.
+
+  Whether a voice is learned, random codes cannot show: the real voice above
+  does.
+- The text rules were compared with the library's own, run in Python, on
+  100,000 made-up texts: none differed. Left out: mending text that was read
+  in the wrong character set, and most of the evening out of letters that mean
+  the same (a letter followed by a loose accent is not joined into one).
+
+Not within reach on a CPU with what there is: recognising speech (models of the
+Whisper kind have a part that listens, which this engine cannot train, and
+need hours of sound), and making pictures (a different kind of training).
+
 ### 6. Run a workload for real
 
     mediatoros run --duration 20 --irate 0.6 --brate 0.4 --policy all
@@ -545,7 +864,7 @@ the script that measures them, `scripts/bench.sh`. In short, on one desktop with
 
 ## Tests
 
-`ctest` and `zig build test` run the same 21 tests. On Linux `zig build test`
+`ctest` and `zig build test` run the same 31 tests. On Linux `zig build test`
 adds one: the daemon with an audit log that is full (`/dev/full`).
 
 - unit tests for each module, including placement and scheduling checked
@@ -564,6 +883,28 @@ adds one: the daemon with an audit log that is full (`/dev/full`).
   the long way; and a small real model trained through the command;
 - questions and answers: what is not understood is refused, only answers are
   learned, and text that looks like part of the chat format is not taken for it;
+- pictures: the layer that sorts, against sums worked out the long way; rows
+  where tokens go, against llama.cpp on seven small models; a stand-in for the
+  picture library whose every row says which byte of the toy picture it came
+  from; and the commands `sort`, `tell` and `finetune --eyes`;
+- a voice: the text rules against what the speech model's library makes of the
+  same texts, a line to train on compared letter for letter, every kind of
+  broken profile refused, and a small real model trained on such lines;
+- the sound codec: a weights file as PyTorch writes one, read, and refused
+  in each way it can be broken (with one byte changed, in 6,229 places, it is
+  read or refused, and never stops the program); the codec's tokens and its
+  sound against a second writing of it in NumPy, on a small made-up codec,
+  whole and in pieces; sound files of every kind, another rate, loudness and
+  the three measurements of a word, against NumPy's;
+- files that are someone else's: a weights file whose layers ask for more
+  than any codec has, one whose settings hold themselves, and a sound file
+  with numbers that are no sound, each refused or read without harm;
+- outputs: `sort`, `voice` and `speak` leave a file that is there as it was,
+  and the file of the name they would write under first;
+- recordings and speaking: the time of each word read, and refused where it
+  does not fit; a profile cut out of tokens, against ranges worked out by
+  hand; one sound at two volumes, which has to give the same tokens; and
+  `speak` with a stand-in for the model that writes the tokens it is told to;
 - background work that stops while a model is in use, goes on after, and does
   not outlive the program that started it;
 - approvals answered from another thread and another process;
@@ -573,24 +914,51 @@ adds one: the daemon with an audit log that is full (`/dev/full`).
 - command lines that are not understood, which have to be refused;
 - end-to-end runs of the daemon, of `mediatoros run` and of `mediatoros finetune`.
 
-They pass on Windows with both compilers and on Linux under WSL. There the last
-four were started from Windows, one command at a time, since they need CMake.
+They pass on Windows with both compilers and on Linux under WSL. The checks of
+the command need CMake, which the WSL used here lacks, so they are run against
+the Linux build from Windows: `scripts/wsl/checks.sh` builds under WSL, lets
+CMake on Windows run a check, and starts the Linux program for it through a
+small relay. That way `speak`, `voice`, `pictures`, `finetune` and `run`
+passed on 2026-12-24. The checks `args` and `daemon` cannot be run that way
+(one looks for a path in what the program says, the other chooses its policy
+by the system CMake runs on); they passed on Linux on 2026-12-23, started one
+command at a time.
 They pass under UBSan; the executor, the approvals, the llama.cpp backend and
 the training engine also pass under ThreadSanitizer.
-AddressSanitizer last ran on the first version of the code, on Linux; it does
-not work on the Windows PC used since.
+AddressSanitizer does not work on the Windows PC used here. On a Mac (arm64)
+the session that reviewed pictures and a voice ran it on 2026-12-24, on the
+code as it was before the repairs its review led to, and reported: `zig build
+test` 78 of 78 steps, plain and with ReleaseSafe; CMake in Release, under ASan
+and UBSan, and with unsigned `char`, 31 of 31 each; and 66,000 changed or cut
+files through the readers under ASan, UBSan and LeakSanitizer, with no report.
+That was the first run of the sound codec on ARM, and of the checks
+`pictures`, `voice` and `speak` on a Mac.
 
 To check the tests themselves, deliberate bugs are planted one at a time. Of
 those tried so far, every one that changes what the program does was caught,
-some only after a test was added for it.
+some only after a test was added for it. For pictures and a voice that was 116
+(20 in the layer that sorts, 5 in the rows the engine takes, 78 in the rest,
+13 in what the real models led to repair), of which five were caught only
+after a test was added. For choosing a token with chance it was 33: one
+changes nothing (a score of exactly 0 is the same multiplied or divided), one
+was caught only after a test was added, the rest at once. For the sound
+codec, recordings and speaking it was 84: 74 were caught at once and 9 only
+after a test was added. The last led to simpler code instead: each piece of a
+long text had draws of its own, which nothing could show, and it now has the
+one seed. In the repairs that a review of this led to (limits on what a
+weights file may ask for, outputs that leave other files alone, sound files
+with numbers that are no sound) it was 13, all caught at once.
+`zig build test -Donly=voice,cli-voice` runs only the tests named,
+which makes this quick.
 
 ## Layout
 
-    include/mediatoros/   public headers: json, caps, plan, cost, sched, exec, backend, tune, train, tools, approve
+    include/mediatoros/   public headers: json, caps, plan, cost, sched, exec, backend, tune, train, sort, tools, approve
     src/             implementation and the `mediatoros` command
     tests/           test programs
     profiles/        the synthetic machines as JSON
     examples/        permission policies for Linux/macOS and Windows, a workload trace, and texts and pairs to train on
+    THIRD-PARTY.md   the projects that parts of this were written from, with their notices and licences
 
 ## Next
 
@@ -599,6 +967,8 @@ some only after a test was added for it.
 2. Run and fine-tune a real model on Linux, with the sandbox on for the daemon,
    and on a discrete GPU.
 3. Training a small model from scratch.
-4. An NPU backend, which needs a machine with an NPU.
-5. Reading and network limits for the daemon on Windows (an AppContainer,
+4. Photographs for the picture sorter. For the voice: a person's, which needs
+   someone to record, and someone to hear what comes out.
+5. An NPU backend, which needs a machine with an NPU.
+6. Reading and network limits for the daemon on Windows (an AppContainer,
    which means starting a second process), and a sandbox on macOS.

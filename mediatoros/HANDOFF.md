@@ -32,7 +32,7 @@ Direction so far:
 ## State
 
 - **Windows 11 works**, built with Zig (`zig build test`) or Visual Studio
-  2022 (`ctest`), 21 tests each. **Linux works**: every test program passes under
+  2022 (`ctest`), 31 tests each (2026-12-24, with pictures, a voice, choosing with chance and the sound codec in). **Linux works**: every test program passes under
   WSL, built with Zig for musl and glibc. The four CMake checks of the command
   (`tests/*.cmake`) passed there on 2026-12-23, with CMake on Windows starting the
   Linux program through a small relay. That run found two faults no Windows run
@@ -53,9 +53,17 @@ Direction so far:
   2026-12-23, as the program was before the training engine (zigworks
   `84d4200`), also under ASan and UBSan: all passed but one line of
   `test_tools.c`, which took a Mac's disk for one that tells capitals apart and
-  is repaired. **The engine has not run on a Mac or on any ARM**, and no real
-  model has run there. What the Metal probe in `src/accel_macos.c` finds has
-  not been looked at.
+  is repaired. It read the code again on 2026-12-24, with pictures, a voice
+  and the sound codec in (zigworks `9d9f4743`), and reported from an arm64
+  Mac: `zig build test` 78 of 78 steps, Debug and ReleaseSafe; CMake in
+  Release, under ASan and UBSan, and with unsigned `char`, 31 of 31 each;
+  66,000 changed or cut files through the readers under ASan, UBSan and
+  LeakSanitizer with no report. That was the first run of the codec's
+  arithmetic on ARM and of the checks `pictures`, `voice` and `speak` on a
+  Mac. What it found is the list under "Repairs after the review" below.
+  **No real model, no real codec weights and no training have run on a Mac
+  or on any ARM.** What the Metal probe in `src/accel_macos.c` finds has not
+  been looked at.
 - **The probe** finds and measures GPUs on Windows, finds GPUs on Linux and
   macOS, and NPUs on Windows and Linux. The only accelerator it has met is
   one integrated GPU on Windows. Other cases are tested with made-up
@@ -87,6 +95,212 @@ Direction so far:
 - **Approvals** (`src/approve.c`) and a **sandbox** (`src/sandbox.c`) for
   `mediatoros serve`.
 
+- **Pictures** (branch `media`, 2026-12-23; `src/sort.c`, `src/pictures.c`, the
+  bridge at the end of `src/backend_llama.c`). The engine takes rows of numbers
+  where tokens go (`an_train_rows`: token `vocab + k` is row k, taken as it is
+  and never learned). `mediatoros sort` trains a small layer on the mean of the
+  rows the eyes make of each picture, `tell` uses it, `finetune --pairs --eyes`
+  trains the text half on questions about pictures, `generate --picture` asks.
+  Models whose pictures are read all at once or placed in two directions are
+  refused for training and asking. **Tried with one real model on
+  2026-12-24**, SmolVLM-256M with drawn pictures of three shapes
+  (`scripts/draw-shapes.py`): `sort` told 9 of 9 kept aside and `tell` 15 of
+  15 unseen right, and `finetune --pairs --eyes` taught it "Stripes." where it
+  said "Rectangle."; the numbers are in `README.md`. Photographs were not
+  tried. The real model showed two faults, repaired the same night: the
+  library says a model's rows are 0 wide when the model was opened for its
+  words alone, so the eyes now need one opened with `an_llama_open_sizes`
+  (loaded in full, mapped, on the CPU, never run); and SmolVLM's chat format
+  has a space before an answer that is there and none where one is to come,
+  which is now learned as the start of the answer (`chat_tokens`, `gap`).
+  llama.cpp's `no_alloc` setting is no way to get the sizes: with the model
+  mapped it stops the program at an internal check (`llama-model.cpp:2103`).
+  `scripts/against-llama.sh` still says "all alike" with rows in.
+- **A voice** (branch `media`; `src/voice.c`). `mediatoros voice` makes lines to
+  train on out of the speaker profiles of OuteTTS 1.0 (`interface_version` 3),
+  in the layout of that library's `get_training_prompt`. They are lines of a
+  third form for `--pairs`, `{"prompt", "completion"}`: a text as it stands,
+  marks read as marks, the completion learned (roles `given` and `wanted` in
+  `backend.h`). `generate --given` goes on from such a text. The text rules were
+  compared with the library's, run in Python, on 100,000 made-up texts
+  (the comparison is not in the repository: it needs Python). **Tried with
+  the real model on 2026-12-24**, OuteTTS-1.0-0.6B, on made-up profiles with
+  random sound codes (`scripts/made-up-profiles.py`): the model has every
+  mark, goes on from a line in the same layout, the engine trains it (21 s a
+  step on two threads) and llama.cpp loads the adapter. Its marks for the
+  length of a word end at 10.00 s, and `voice` now says so of a longer word.
+  At first the program read no recording and made no sound, and
+  `scripts/voice/` did both (next but one). Since 2026-12-24 it does both
+  itself (the one after that).
+- **Choosing with chance** (branch `media`, 2026-12-24; `src/pick.c`,
+  `include/mediatoros/pick.h`). `generate --temp T` with `--top-k`, `--top-p`,
+  `--min-p`, `--repeat`, `--repeat-last` and `--seed` chooses each token by
+  llama.cpp's rules of those names, in that library's order, with draws of
+  this program's own. `an_llama_pick` sets it for the sessions made of a
+  model from then on; a session keeps what it was made with. With the
+  settings its makers give, the real OuteTTS wrote a whole line of sound
+  codes and ended it (`README.md`, "A voice").
+- **A real voice** (branch `media`, 2026-12-24, owner: "Voice first", then
+  yes to three downloads; `scripts/voice/`, Python with NumPy only).
+  `dac.py` is the model's sound codec written out, read from the weights file
+  by a reader that lets nothing in it run (the file is a pickle);
+  `check-codec.py` says whether it is the codec, against a profile the real
+  one made, and stops with 1 if not. `say-into-files.ps1` has a built-in
+  Windows voice say `sentences.txt` into files and notes where each word
+  starts; `profiles.py` makes speaker profiles of them; `speak.py` has the
+  model write codes and writes a sound file; `with-profile.py` writes the
+  prompts of the library's way without training; `measure.py`, `hear.ps1` and
+  `heard.py` measure instead of hearing. **Result, measured and not heard**
+  (`README.md`, "A voice", has the table): trained for 65 minutes on 72
+  sentences of Hazel, the model says 12 sentences it never saw about as near
+  to that voice as its own recordings are (7.2 to 7.8 against 6.8; untrained
+  25.1) and Windows' speech recognition understands it as well (83 to 88 % of
+  the words against 86 %; untrained 33 %). One training, a machine's voice.
+  The order of work then: `say-into-files.ps1`, ffmpeg to 24 kHz,
+  `profiles.py`, `mediatoros voice`, `mediatoros finetune`, `speak.py` with
+  `--adapter`. The program now does all of it after the recording (next).
+  Two things that cost time: the word starts a built-in voice reports fit
+  the sound only when the file is 16 kHz (into the 22 kHz file that comes if
+  nothing is said, every start was a third late and the profiles wrong); and
+  PowerShell reads `$culture` and `$Culture` as one name. None of it is
+  tested by `zig build test`: it needs the weights, NumPy and Windows.
+- **The voice path in the program** (branch `media`, 2026-12-24, owner: "Go,
+  build everything end to end step by step"; `222cb04` and the commit after
+  it). Three commands go from recordings to a sound file, with no Python and
+  no other program between: `voice --recordings DIR --codec FILE` (speaker
+  profiles and the lines to train on), `finetune`, `speak` (`README.md`,
+  "A voice", has the commands and every number). What is new in the code:
+  - `src/pth.c`: a weights file as PyTorch writes it, read by a reader that
+    runs nothing in it (a zip of stored entries, zip64 records, a pickle of
+    protocol 2 that may name an ordered dictionary, a tensor and its
+    storage, and nothing else).
+  - `src/dac.c`: the codec both ways (encoder, the two books, decoder), in
+    pieces as the library does it: a recording 5 s at a time, tokens 2,048
+    steps at a time with fades of 15 ms. `speak` and `voice` refuse a codec
+    that has other than two books as the codec of another model.
+  - `src/sound.c`: WAV files in and out, another rate (a filter of its own,
+    cut off at 0.95 of the lower rate), loudness after BS.1770 and the
+    levelling to -18 LUFS, and the three measurements of a stretch.
+  - `src/voice.c`: `an_voice_words` (the text file beside a recording),
+    `an_voice_profile` (the library's rules: the first word from 20 steps
+    before its start, each word to `int(end * 75)`, the last 20 steps on),
+    `an_voice_prompt`, `an_voice_piece` (a long text a sentence at a time),
+    `an_voice_codes` and `an_voice_choice` (the makers' settings).
+  - `dac.c` and `sound.c` are a library of their own in both build files:
+    optimised in the program whatever the rest is built as (unoptimised, a
+    sentence takes minutes), and built with `-O2` and checks for the tests
+    `dac` and `sound`.
+  - The tests' codec is a made-up one of 51 KB, `tests/tiny_codec.pth`, with
+    `tiny_codec1.pth` (its first book alone), `far_codec.pth` and
+    `wide_codec.pth` (two codecs that are refused: more samples to a step,
+    and more steps around a sample, than the program takes), `loop.pth`
+    (settings that hold themselves) and `loud.wav` and `quiet.wav`
+    (one sound at two volumes). `scripts/voice/make-test-codec.py` writes
+    them and `tests/codec_expect.h`, with NumPy from `dac.py`:
+
+        python -I -X utf8 scripts/voice/make-test-codec.py
+
+    (a Python with NumPy). Run it again
+    after any change to what the codec or the measures should
+    do; nothing else writes those files, and it gives the same bytes each
+    time. `tests/fake_llama.c` writes the tokens named in `$FAKE_SAY`, which
+    is how `tests/speak.cmake` and `tests/voice.cmake` speak with no model.
+  - `scripts/voice/word-times.ps1` finds when each word of a recording is
+    said, with Windows' speech recognition (`GetAudioForWordRange`; the
+    place of a word counts from the start of what was recognised, so the
+    place of that in the file is added, which the first version left out
+    and was 0.2 s off for it). `say-into-files.ps1` now writes the folder
+    `voice --recordings` reads (16 kHz WAV and a text file each).
+  - **Checked on the real files** (2026-12-24, this desktop, eight threads;
+    all of it measured, none of it heard):
+    - the profiles of the 84 recordings of Hazel, brought to 24 kHz by
+      ffmpeg as for the first training: no token, no measurement and no
+      length differs from the NumPy way, and the lines to train on are the
+      same file; 82 s for 299 s of speech;
+    - the tokens of 12 sentences turned into sound: 2,470 of 1,024,544
+      samples differ from the NumPy decoder's, by one step of 65,536;
+    - `speak` with the adapter of the first training: 7.4 from Hazel and
+      20.8 from Zira, 12 of 12 sentences recognised, 87 % of the words
+      (through `speak.py`: 7.2 to 7.8, 83 to 88 %); 17 to 24 s for a
+      sentence of 3.0 to 4.4 s, of which the codec 1.2 to 2.2 s; a text of
+      three sentences as one file of 10.2 s in 54 s, 27 of its 29 words
+      written down by the recogniser;
+    - `speak --voice` with one recorded sentence in front and no training:
+      10.7 from Hazel, 12 of 12, 88 % of the words; 21 to 29 s a sentence;
+    - the whole way from the 16 kHz recordings as they were spoken
+      (`voice --recordings`, 101 s; `finetune`, 195 steps of usually 16.7 s,
+      75 minutes with its pauses; `speak`): the loss on the lines set aside
+      went from 3.52 to 2.69, and the 12 sentences kept back come out 7.0
+      from Hazel and 20.7 from Zira, 12 of 12 recognised, 83 % of the words.
+      The program's own way to 24 kHz gives other tokens than ffmpeg's for
+      the same sound (36 % differ), and the voice measures the same;
+    - `word-times.ps1` against the true word starts of Hazel and Zira: 97
+      and 98 % of the words after a first word within 0.05 s.
+  - 84 mistakes were planted in this code one at a time: 74 were noticed at
+    once, 9 after a test was added, and one led to simpler code (one seed
+    for all pieces of a long text). The lists are not in the repository.
+- **Repairs after the review** of pictures and a voice (zigworks pull
+  request 84, read by the Mac session on 2026-12-24; its list is in
+  `harness/HANDOFF-windows-platform.md` there):
+  - *A weights file could ask for any length.* The codec multiplied the
+    strides of the file's layers into an `int` with no limit: two strides of
+    32768 ended `speak` with a segmentation fault, and strides that multiply
+    to 2^32 made the step 0, so `voice --recordings` never ended. `load()` in
+    `src/dac.c` now takes the product a layer at a time in 64 bits
+    (`longer()`) and refuses more than 16,384 samples to a step (`MOST_HOP`;
+    the real codec has 320), and a codec whose sound depends on more than 256
+    steps to either side (`MOST_REACH`). With those two, nothing in there is
+    longer than an `int` counts; `conv_run` and `up_run` work their lengths
+    out in 64 bits and refuse more all the same. That last refusal cannot be
+    reached by any file, so no test shows it. `tests/far_codec.pth` and
+    `tests/wide_codec.pth` are refused for the two limits.
+  - *`sort --out X` removed a file `X.part` that was not its own.* One check
+    now, `name_taken()` in `src/main.c`: the name and the name it is first
+    written under both have to be free. `sort` uses it, and so do `voice`
+    (`--out`, and every profile of `--profiles`) and `speak` (`--out`, and
+    every sound and notes file of `--folder`), which used to write over what
+    was there. All of them look before they start.
+    `tests/pictures.cmake` had the file `mine.gguf.part` and no `sort` that
+    could have touched it; it has one now.
+  - *Settings that hold themselves* (`gather_numbers` in `src/pth.c`): a
+    dictionary is gone through once. `tests/loop.pth` holds itself nine
+    times.
+  - *A floating-point WAV file* (`src/sound.c`): a number beyond 1,000 (full
+    scale is 1) or without end is refused, where it used to go into the
+    arithmetic; what is no number is still silence. The three measurements
+    of a sound stay from 0 to 100 whatever they are given, so a recording
+    above full scale is no longer refused with the text file's message.
+  - `scripts/wsl/checks.sh` emptied whatever folder it was given, a drive's
+    root too. It takes a folder that is not there, an empty one, or one it
+    made (it leaves a file `made-by-checks.sh` in it).
+    `scripts/voice/check-times.py` read a position where the recordings'
+    text files now have the word; it finds the word in the sentence, and
+    gives the README's 0.04 s again on the same recordings.
+  - `THIRD-PARTY.md` is new: the notices of the four projects this was
+    written from (descript-audio-codec, OuteTTS, pyloudnorm, llama.cpp),
+    with their licence texts as their repositories had them on 2026-12-24.
+  - After these the real codec gives what it gave before: one sound file of
+    real tokens byte for byte, and all 84 profiles of the recordings.
+  - 13 mistakes were planted in the repairs, one at a time: all were noticed.
+- With pictures and a voice in (2026-12-23), after the repairs the real
+  models led to, and with choosing by chance in (both 2026-12-24): Windows
+  passes with Zig (78 of 78 steps) and Visual Studio 2022 (31 of 31 tests),
+  with the sound codec and speaking in (2026-12-24).
+  Under WSL the unit tests pass in Debug and ReleaseSafe (71 of 71 steps
+  each). WSL has no CMake here, so the checks of the command run against
+  the Linux build from Windows, with `scripts/wsl/checks.sh` (it builds
+  under WSL, lets CMake on Windows run `tests/NAME.cmake`, and starts the
+  Linux program through `scripts/wsl/relay.c`, which turns `D:/x` into
+  `/mnt/d/x`): `speak`, `voice`, `pictures`, `finetune` and `run` passed
+  that way on 2026-12-24, `pictures` for the first time on Linux. `args` and
+  `daemon` cannot run that way. The script's first lines say how it is
+  started; the folder it works in has to be new, empty, or one it made.
+  On a Mac all of it passed on 2026-12-24 (above). It compiles for aarch64-linux-musl, x86_64-linux-gnu,
+  aarch64-macos and x86_64-macos, which found an include (`limits.h`) that
+  Windows had hidden.
+- `zig build test -Donly=voice,cli-voice` runs only the named tests (a check of
+  the command is `cli-NAME`), which makes planting mistakes quick.
+
 - **Benchmarks** (`scripts/bench.sh`, `docs/benchmarks.md`): one run on one Windows
   desktop. The script has not run on Linux or macOS yet. The website's page about
   this project takes its numbers from the JSON in `docs/benchmarks/`, and a test
@@ -95,8 +309,8 @@ Direction so far:
 ## Building and testing
 
 `zig build test --summary all` builds and runs everything, in about 20 seconds on
-a desktop. The four checks of the command need CMake; `-Dcmake=PATH` names one that
-is not on PATH. A fifth, the daemon with a full audit log, is in `build.zig`
+a desktop. The seven checks of the command need CMake; `-Dcmake=PATH` names one that
+is not on PATH. One more, the daemon with a full audit log, is in `build.zig`
 itself and runs on Linux only, which has `/dev/full`. Zig starts as many compilers as there are cores. With 20 of them
 and little free memory that failed here and left a broken cache; `-j4` avoids it,
 and deleting `.zig-cache` repairs it.
@@ -157,6 +371,48 @@ agent-facing parts could then live on its side.
    questions and training on its answers as well. A lower rate, fewer blocks
    (`--blocks`) and a larger model are worth trying too. The default rate is
    0.0002, the careful one; the runs that learned facts used 0.001.
+   **Pictures and a voice, further.** Both met a real model on 2026-12-24
+   (`README.md` has what ran). What that left open, most useful first:
+   photographs, and kinds that look alike, for `sort` (the drawn shapes were
+   easy: 15 of 15); a second model that reads pictures (InternVL3-1B, kind
+   `qwen2`); looking at pictures with all cores, by day, since 3 s a picture
+   on two threads is most of the time `sort` takes; and keeping the rows of
+   pictures already looked at, so a second `sort` or a training does not look
+   again.
+
+   **A real voice** (owner 2026-12-24: "Voice first"). The model's own
+   library is not needed for it, and neither are PyTorch or Whisper. Read in
+   its source on 2026-12-24 (`outetts` 0.4.4, `version/v3/audio_processor.py`
+   and `dac/interface.py`): a profile is the codes of the sound codec's
+   encoder, three measurements of the sound (how loud, how bright, how high)
+   and the time of each word; sound is the codec's decoder. So what it takes
+   is the codec's weights (`weights_24khz_1.5kbps_v1.0.pth`, 296 MB, of
+   `ibm-research/DAC.speech.v1.0` on Hugging Face) and the codec written out:
+   convolutions, the two code books, and the loudness rule the library
+   applies before and after (to -18 LUFS). The library itself asks for
+   twenty-eight packages, among them one that plays sound. Where the time of
+   each word comes from: a voice that Windows has built in reports where
+   each word starts when it speaks into a file (`System.Speech`,
+   `SpeakProgress`), which stands in for Whisper as long as the voice is
+   such a one. A person's recording needs the times from elsewhere.
+   **Where it stands:** done for a built-in voice, on 2026-12-24, and since
+   that evening with the codec in the program, from recordings to a sound
+   file (see "State"). What is left, most useful first:
+   - **The owner listens.** Sound files were sent to them twice; nobody has
+     heard what the model says, and by rule nothing is played on this PC.
+   - **A person's voice.** The owner would read the 84 sentences of
+     `scripts/voice/sentences.txt` into WAV files, about six minutes, each
+     with a text file of its sentence beside it; `word-times.ps1` then finds
+     the words (measured on the two built-in voices only), and the three
+     commands do the rest. Unknown: how well the recogniser finds the words
+     of a person, and whether an hour of training is enough for a voice that
+     is not the same every time.
+   - A real model, the real codec weights and a training on a Mac or
+     another ARM computer: only the tests have run there.
+   - Speed. A sentence takes about five times as long to say as it lasts
+     (16 to 24 s for 3 to 4.5 s, eight threads). Nearly all of it is the
+     model writing tokens, two for each 75th of a second and more around
+     them; the codec is under a tenth.
 2. **Run a real model on Linux**, which needs a Linux build of llama.cpp. Above
    all check that `serve` still works with `--sandbox on` and a GPU: drivers
    may open files late. Then try a discrete GPU, on any system.
@@ -350,6 +606,63 @@ Looked up and tried on 2026-12-23.
 
 ## Known gaps
 
+- `generate` chooses with chance only when asked (`--temp`). With a speech
+  model and without it, the same two sound codes come over and over (seen
+  2026-12-24); with the settings of the model's library OuteTTS writes a whole
+  line and ends it. The draws are this program's own (`src/pick.c`): the rules
+  are llama.cpp's, the numbers drawn are not, so a seed here and the same seed
+  in llama.cpp's tools give different texts. Only tokens chosen count for the
+  repeat rule, not the text given: llama.cpp's own tools count that text too.
+- `sort` and `tell` look at every picture anew on each run, 3 s each on two
+  threads with SmolVLM-256M. Nothing keeps the rows of a picture between runs.
+- The tests' stand-in for llama.cpp gave a model its row width also when the
+  model was opened for its words alone, and wrote one chat format only; the
+  real library does neither, and two faults stayed hidden until a real model
+  was tried. The stand-in now does as the library does in both. Other places
+  where it is kinder than the library are not known, and are to be expected.
+- The background copy of a training puts itself at the lowest priority
+  outright (`setpriority`, in `src/giveway.c`). Until 2026-12-23 it lowered its
+  priority by 19 (`nice`), which is not the lowest for a program started at a
+  raised one: on GitHub's Mac, where jobs start raised, the copy stayed above
+  the usual priority and `test_giveway` failed. Found by the Mac session. The
+  test tries it from a raised priority only where it may raise its own and come
+  back, which root may: under WSL here it does, in most other places it cannot.
+  The copy in PR 80 has the repair as `997f43dd`, put in by the other session
+  from the Mac's note; `src/giveway.c` is the same file in both. That check
+  from a raised priority is only here and goes to zigworks with pictures and a
+  voice, so that PR 80 is not held up by one more round.
+- `tests/test_tune.c` ran out of stack when built with Visual Studio (without
+  optimizing it keeps 64 KB for every made-up model a function hands back, and
+  the checks added on 2026-12-23 made that more than 1 MB). Repaired on the
+  branch `media` the same day; the Visual Studio build had not been run between.
+  Carried over to the copy in PR 80 of zigworks as commit `61e0d156`, pushed
+  by the other session on 2026-12-23 (the branch stood at `b41371e0` then).
+- Pictures were tried with one real model on drawn shapes; no photographs.
+  A voice was trained once, on a voice Windows has built in, and measured:
+  no person's voice, and nobody has heard the result. The two measures can
+  both be met by sound that is unpleasant to hear.
+- `scripts/voice/` is not in any test round. `check-codec.py` is its only
+  check with a verdict: of 18 mistakes planted in `dac.py` it noticed 17, and
+  the other changes nothing. A mistake in `profiles.py`, `speak.py` or the
+  measuring scripts is noticed by nothing but results that look wrong.
+  `dac.py` is what the program's codec is checked against, so a mistake the
+  two share is noticed by neither; what speaks against one is that the
+  NumPy codec gives back the profile the real codec made, and that the
+  trained voice measures as the voice.
+- The codec in the program was compared with the real one only through
+  `dac.py`, on one PC, with AVX2. On ARM and on a processor without AVX it
+  has only been compiled.
+- `word-times.ps1` was measured on two voices that Windows has built in.
+  They speak evenly and clearly; a person does not, and no recording of a
+  person was tried.
+- The text rules of `voice` do a small part of what Unicode calls NFKC: spaces,
+  full-width letters and a few signs. A letter followed by a loose accent is
+  not joined into one letter, and text read in the wrong character set is not
+  mended (the library uses `ftfy` for that). What counts as a letter beyond
+  ASCII is roughly right, not by the tables.
+- A speaker profile of twenty seconds is a line of about 3,000 tokens. The
+  engine has not trained on steps that long; time and memory for it were not
+  measured.
 - The mark that someone is waiting is a file `/tmp/NAME-UID` on Linux and
   macOS. If another user made a file or folder of that name first, the mark
   is kept as `.NAME` in the home folder, and once that file is there every
@@ -464,6 +777,10 @@ Looked up and tried on 2026-12-23.
 | `src/backend_ref.c`, `backend_llama.c` | Reference CPU transformer; llama.cpp |
 | `src/tune.c`, `pairs.c`, `giveway.c` | Fine-tuning: what is trained on, checked and kept; reading questions and answers; running it in the background |
 | `src/train.c`, `tkernel.c`, `gguf.c` | The training engine: the model forwards and backwards; its sums and threads; model files read, adapter files written |
+| `src/sort.c`, `pictures.c`, `voice.c` | The layer that tells kinds of pictures apart; folders and lists of pictures, their rows, the pictures of a training; a voice: profiles out of recordings, lines to train on, what the model is asked to say |
+| `src/pth.c`, `dac.c`, `sound.c` | A weights file of PyTorch read without running it; the sound codec (DAC), sound to tokens and back; sound files, another rate, loudness and the measurements of a word |
+| `src/pick.c` | Which token comes next, chosen with chance: llama.cpp's rules, this program's own draws. |
+| `scripts/voice/` | Beside the program: the codec a second time in NumPy (`dac.py`), which the program's is checked against and which makes the tests' small codec; recordings of a built-in Windows voice, word times for a recording, and measuring a voice without hearing it. |
 | `src/files.c`, `threads.c` | Paths and reading files safely; threads, per platform |
 | `src/tools.c`, `rpc.c`, `approve.c`, `sandbox.c` | Tools, permissions, audit; JSON-RPC; approvals; sandbox |
 | `src/main.c` | The `mediatoros` command |
