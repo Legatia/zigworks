@@ -53,9 +53,17 @@ Direction so far:
   2026-12-23, as the program was before the training engine (zigworks
   `84d4200`), also under ASan and UBSan: all passed but one line of
   `test_tools.c`, which took a Mac's disk for one that tells capitals apart and
-  is repaired. **The engine has not run on a Mac or on any ARM**, and no real
-  model has run there. What the Metal probe in `src/accel_macos.c` finds has
-  not been looked at.
+  is repaired. It read the code again on 2026-12-24, with pictures, a voice
+  and the sound codec in (zigworks `9d9f4743`), and reported from an arm64
+  Mac: `zig build test` 78 of 78 steps, Debug and ReleaseSafe; CMake in
+  Release, under ASan and UBSan, and with unsigned `char`, 31 of 31 each;
+  66,000 changed or cut files through the readers under ASan, UBSan and
+  LeakSanitizer with no report. That was the first run of the codec's
+  arithmetic on ARM and of the checks `pictures`, `voice` and `speak` on a
+  Mac. What it found is the list under "Repairs after the review" below.
+  **No real model, no real codec weights and no training have run on a Mac
+  or on any ARM.** What the Metal probe in `src/accel_macos.c` finds has not
+  been looked at.
 - **The probe** finds and measures GPUs on Windows, finds GPUs on Linux and
   macOS, and NPUs on Windows and Linux. The only accelerator it has met is
   one integrated GPU on Windows. Other cases are tested with made-up
@@ -183,13 +191,16 @@ Direction so far:
     sentence takes minutes), and built with `-O2` and checks for the tests
     `dac` and `sound`.
   - The tests' codec is a made-up one of 51 KB, `tests/tiny_codec.pth`, with
-    `tiny_codec1.pth` (its first book alone) and `loud.wav` and `quiet.wav`
+    `tiny_codec1.pth` (its first book alone), `far_codec.pth` and
+    `wide_codec.pth` (two codecs that are refused: more samples to a step,
+    and more steps around a sample, than the program takes), `loop.pth`
+    (settings that hold themselves) and `loud.wav` and `quiet.wav`
     (one sound at two volumes). `scripts/voice/make-test-codec.py` writes
     them and `tests/codec_expect.h`, with NumPy from `dac.py`:
 
         python -I -X utf8 scripts/voice/make-test-codec.py
 
-    (a Python with NumPy; `THIS-PC.md` has the one here). Run it again
+    (a Python with NumPy). Run it again
     after any change to what the codec or the measures should
     do; nothing else writes those files, and it gives the same bytes each
     time. `tests/fake_llama.c` writes the tokens named in `$FAKE_SAY`, which
@@ -228,6 +239,49 @@ Direction so far:
   - 84 mistakes were planted in this code one at a time: 74 were noticed at
     once, 9 after a test was added, and one led to simpler code (one seed
     for all pieces of a long text). The lists are not in the repository.
+- **Repairs after the review** of pictures and a voice (zigworks pull
+  request 84, read by the Mac session on 2026-12-24; its list is in
+  `harness/HANDOFF-windows-platform.md` there):
+  - *A weights file could ask for any length.* The codec multiplied the
+    strides of the file's layers into an `int` with no limit: two strides of
+    32768 ended `speak` with a segmentation fault, and strides that multiply
+    to 2^32 made the step 0, so `voice --recordings` never ended. `load()` in
+    `src/dac.c` now takes the product a layer at a time in 64 bits
+    (`longer()`) and refuses more than 16,384 samples to a step (`MOST_HOP`;
+    the real codec has 320), and a codec whose sound depends on more than 256
+    steps to either side (`MOST_REACH`). With those two, nothing in there is
+    longer than an `int` counts; `conv_run` and `up_run` work their lengths
+    out in 64 bits and refuse more all the same. That last refusal cannot be
+    reached by any file, so no test shows it. `tests/far_codec.pth` and
+    `tests/wide_codec.pth` are refused for the two limits.
+  - *`sort --out X` removed a file `X.part` that was not its own.* One check
+    now, `name_taken()` in `src/main.c`: the name and the name it is first
+    written under both have to be free. `sort` uses it, and so do `voice`
+    (`--out`, and every profile of `--profiles`) and `speak` (`--out`, and
+    every sound and notes file of `--folder`), which used to write over what
+    was there. All of them look before they start.
+    `tests/pictures.cmake` had the file `mine.gguf.part` and no `sort` that
+    could have touched it; it has one now.
+  - *Settings that hold themselves* (`gather_numbers` in `src/pth.c`): a
+    dictionary is gone through once. `tests/loop.pth` holds itself nine
+    times.
+  - *A floating-point WAV file* (`src/sound.c`): a number beyond 1,000 (full
+    scale is 1) or without end is refused, where it used to go into the
+    arithmetic; what is no number is still silence. The three measurements
+    of a sound stay from 0 to 100 whatever they are given, so a recording
+    above full scale is no longer refused with the text file's message.
+  - `scripts/wsl/checks.sh` emptied whatever folder it was given, a drive's
+    root too. It takes a folder that is not there, an empty one, or one it
+    made (it leaves a file `made-by-checks.sh` in it).
+    `scripts/voice/check-times.py` read a position where the recordings'
+    text files now have the word; it finds the word in the sentence, and
+    gives the README's 0.04 s again on the same recordings.
+  - `THIRD-PARTY.md` is new: the notices of the four projects this was
+    written from (descript-audio-codec, OuteTTS, pyloudnorm, llama.cpp),
+    with their licence texts as their repositories had them on 2026-12-24.
+  - After these the real codec gives what it gave before: one sound file of
+    real tokens byte for byte, and all 84 profiles of the recordings.
+  - 13 mistakes were planted in the repairs, one at a time: all were noticed.
 - With pictures and a voice in (2026-12-23), after the repairs the real
   models led to, and with choosing by chance in (both 2026-12-24): Windows
   passes with Zig (78 of 78 steps) and Visual Studio 2022 (31 of 31 tests),
@@ -239,9 +293,9 @@ Direction so far:
   Linux program through `scripts/wsl/relay.c`, which turns `D:/x` into
   `/mnt/d/x`): `speak`, `voice`, `pictures`, `finetune` and `run` passed
   that way on 2026-12-24, `pictures` for the first time on Linux. `args` and
-  `daemon` cannot run that way (`THIS-PC.md` has the command line).
-  **`tests/pictures.cmake`, `tests/voice.cmake` and `tests/speak.cmake` have
-  never run on a Mac.** It compiles for aarch64-linux-musl, x86_64-linux-gnu,
+  `daemon` cannot run that way. The script's first lines say how it is
+  started; the folder it works in has to be new, empty, or one it made.
+  On a Mac all of it passed on 2026-12-24 (above). It compiles for aarch64-linux-musl, x86_64-linux-gnu,
   aarch64-macos and x86_64-macos, which found an include (`limits.h`) that
   Windows had hidden.
 - `zig build test -Donly=voice,cli-voice` runs only the named tests (a check of
@@ -255,8 +309,8 @@ Direction so far:
 ## Building and testing
 
 `zig build test --summary all` builds and runs everything, in about 20 seconds on
-a desktop. The four checks of the command need CMake; `-Dcmake=PATH` names one that
-is not on PATH. A fifth, the daemon with a full audit log, is in `build.zig`
+a desktop. The seven checks of the command need CMake; `-Dcmake=PATH` names one that
+is not on PATH. One more, the daemon with a full audit log, is in `build.zig`
 itself and runs on Linux only, which has `/dev/full`. Zig starts as many compilers as there are cores. With 20 of them
 and little free memory that failed here and left a broken cache; `-j4` avoids it,
 and deleting `.zig-cache` repairs it.
@@ -353,8 +407,8 @@ agent-facing parts could then live on its side.
      commands do the rest. Unknown: how well the recogniser finds the words
      of a person, and whether an hour of training is enough for a voice that
      is not the same every time.
-   - The checks of the command for a voice and for speaking on a Mac, and
-     the codec on ARM, where it has only been compiled.
+   - A real model, the real codec weights and a training on a Mac or
+     another ARM computer: only the tests have run there.
    - Speed. A sentence takes about five times as long to say as it lasts
      (16 to 24 s for 3 to 4.5 s, eight threads). Nearly all of it is the
      model writing tokens, two for each 75th of a second and more around

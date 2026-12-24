@@ -16,9 +16,9 @@ are plain C, so any language can call them; from Zig, `zig translate-c` works.
 ## Status
 
 Built and tested on Linux x86_64 (Zig 0.17.1 as the C compiler) and Windows 11
-(Zig, and Visual Studio 2022). On a Mac (arm64) its tests passed on 2026-12-23,
-as it was before the training engine; the engine has not run there, and neither
-has a real model.
+(Zig, and Visual Studio 2022). On a Mac (arm64) its tests passed on 2026-12-24,
+pictures, a voice and the sound codec with them, in the review before those
+were merged; no real model has run there.
 **One real model has run**, Qwen3 0.6B through llama.cpp release b13604, on one
 Windows PC: on its CPU, on its integrated GPU, and on both at once. The
 automatic tests use a stand-in for that library. No NPU, no discrete GPU and no
@@ -502,7 +502,10 @@ for a recording; `--profiles DIR2` keeps them. `--out` gets one line to train
 on for each, in the layout that library trains on, with the text evened out
 by its rules. A text file that does not fit its recording is refused, and it
 is said why: a word that is not the text's, a time after the end of the
-sound, words out of order. Given the model, `voice` refuses one that lacks a
+sound, words out of order. Nothing is written over a file that is there:
+`voice` and `speak` look at the names of everything they are to write before
+they start, as `sort` and `finetune` do, and say which one exists already.
+Given the model, `voice` refuses one that lacks a
 mark the lines use, and says which `--ctx` the longest line needs. Training
 needs at least ten recordings. `voice --folder DIR2 --out FILE` makes the
 lines from profiles that are there already, the library's own among them.
@@ -544,6 +547,12 @@ none of this needs Python or another program. The weights file is one that
 PyTorch wrote: a zip with a pickle in it, and a pickle is a small program
 that Python runs. Here it is read by a reader that knows the instructions
 and the names such a file needs, refuses anything else, and runs nothing.
+What the file says of its layers is multiplied into the length of every
+sound the codec makes, so a codec with more than 16,384 samples to a step
+of tokens, or one whose sound depends on more than 256 steps around it, is
+refused when it is loaded (the real one has 320 samples to a step). A sound
+file in floating point may go above full scale; a number beyond 1,000 times
+full scale, or without end, is refused as no sound.
 The codec is written out after the model's library and checked against a
 second writing of it in NumPy (`scripts/voice/dac.py`): in the tests on a
 small made-up codec, and by hand on the real one (2026-12-24, on the desktop
@@ -587,9 +596,12 @@ the makers of such a model say what it needs. For OuteTTS 1.0 they say:
 `--temp` turns it on, and the others go with it: `--repeat` holds a token
 against itself that is among the last `--repeat-last` chosen (64 if not
 given), `--top-k`, `--top-p` and `--min-p` each let only the likelier tokens
-in, and one of those is drawn. The same `--seed` (1 if not given) gives the
-same text again, on any computer; it does not give the text llama.cpp's own
-tools would draw. It works with `--prompt` and `--question` as well.
+in, and one of those is drawn. The draws are this program's own, from
+`--seed` (1 if not given): the same seed and the same scores give the same
+tokens on every computer, but not the tokens llama.cpp's own tools would
+draw. The scores are llama.cpp's, and whether two computers get the same
+ones from it was not tried: one computer was. It works with `--prompt` and
+`--question` as well.
 
 - **Tried with the real model** (2026-12-24, OuteTTS-1.0-0.6B Q4_0, llama.cpp
   b13604, six threads, once for each of two seeds): given the text
@@ -884,6 +896,11 @@ adds one: the daemon with an audit log that is full (`/dev/full`).
   sound against a second writing of it in NumPy, on a small made-up codec,
   whole and in pieces; sound files of every kind, another rate, loudness and
   the three measurements of a word, against NumPy's;
+- files that are someone else's: a weights file whose layers ask for more
+  than any codec has, one whose settings hold themselves, and a sound file
+  with numbers that are no sound, each refused or read without harm;
+- outputs: `sort`, `voice` and `speak` leave a file that is there as it was,
+  and the file of the name they would write under first;
 - recordings and speaking: the time of each word read, and refused where it
   does not fit; a profile cut out of tokens, against ranges worked out by
   hand; one sound at two volumes, which has to give the same tokens; and
@@ -908,8 +925,14 @@ by the system CMake runs on); they passed on Linux on 2026-12-23, started one
 command at a time.
 They pass under UBSan; the executor, the approvals, the llama.cpp backend and
 the training engine also pass under ThreadSanitizer.
-AddressSanitizer last ran on the first version of the code, on Linux; it does
-not work on the Windows PC used since.
+AddressSanitizer does not work on the Windows PC used here. On a Mac (arm64)
+the session that reviewed pictures and a voice ran it on 2026-12-24, on the
+code as it was before the repairs its review led to, and reported: `zig build
+test` 78 of 78 steps, plain and with ReleaseSafe; CMake in Release, under ASan
+and UBSan, and with unsigned `char`, 31 of 31 each; and 66,000 changed or cut
+files through the readers under ASan, UBSan and LeakSanitizer, with no report.
+That was the first run of the sound codec on ARM, and of the checks
+`pictures`, `voice` and `speak` on a Mac.
 
 To check the tests themselves, deliberate bugs are planted one at a time. Of
 those tried so far, every one that changes what the program does was caught,
@@ -922,7 +945,10 @@ was caught only after a test was added, the rest at once. For the sound
 codec, recordings and speaking it was 84: 74 were caught at once and 9 only
 after a test was added. The last led to simpler code instead: each piece of a
 long text had draws of its own, which nothing could show, and it now has the
-one seed. `zig build test -Donly=voice,cli-voice` runs only the tests named,
+one seed. In the repairs that a review of this led to (limits on what a
+weights file may ask for, outputs that leave other files alone, sound files
+with numbers that are no sound) it was 13, all caught at once.
+`zig build test -Donly=voice,cli-voice` runs only the tests named,
 which makes this quick.
 
 ## Layout
@@ -932,6 +958,7 @@ which makes this quick.
     tests/           test programs
     profiles/        the synthetic machines as JSON
     examples/        permission policies for Linux/macOS and Windows, a workload trace, and texts and pairs to train on
+    THIRD-PARTY.md   the projects that parts of this were written from, with their notices and licences
 
 ## Next
 

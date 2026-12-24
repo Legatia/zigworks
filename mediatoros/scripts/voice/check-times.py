@@ -22,7 +22,17 @@ for d in sys.argv[1:]:
                 if j - i >= 15: gaps.append((i * 0.01, j * 0.01))
                 i = j
             else: i += 1
-        after = [float(marks[k + 1][0]) for k in range(len(marks) - 1) if text[int(marks[k][1]):int(marks[k + 1][1])].strip().endswith(',')]
+        # where each word stands in the sentence: looked for after the word before it. A line is the
+        # word's start and the word (say-into-files.ps1), or start, end and word (word-times.ps1)
+        place = []; at = 0
+        for m in marks:
+            at = text.find(m[-1], at)
+            if at < 0: break
+            place.append(at); at += len(m[-1])
+        if len(place) < len(marks):
+            print('%s: a word of %s.txt is not in its sentence; left out' % (os.path.basename(d), os.path.basename(wav)[:-4]))
+            continue
+        after = [float(marks[k + 1][0]) for k in range(len(marks) - 1) if text[place[k]:place[k + 1]].strip().endswith(',')]
         if len(after) == len(gaps):
             for r, (g0, g1) in zip(after, gaps): R.append(r); T.append(g1)
         ends.append((float(marks[-1][0]), (last + 1) * 0.01))
