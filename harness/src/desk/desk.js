@@ -6,6 +6,7 @@
 // The bridge tells the desk app the count of items, an urgent arrival and
 // a lost session.
 
+import "/desk/static/bidi.js";
 import { createAvatar, createVoice } from "/desk/static/avatar.js";
 
 const $ = (id) => document.getElementById(id);
@@ -215,7 +216,8 @@ function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
-  return e;
+  // (what another direction's letters do to a line: bidi.js)
+  return bidi.text(e, "label");
 }
 
 /**
@@ -279,7 +281,22 @@ const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** `e`'s text, written only when it differs (a live region isn't said again for the same words). */
 function put(e, text) {
-  if (e.textContent !== text) e.textContent = text;
+  if (e.textContent === text) return;
+  e.textContent = text;
+  bidi.text(e, "label");
+}
+
+/** The same for a name that has a line for itself: it runs its own way, and is cut at its own end. */
+function putName(e, text) {
+  if (e.textContent === text) return;
+  e.textContent = text;
+  bidi.name(e);
+}
+
+/** What someone wrote, put into `e`: each paragraph runs its own way. */
+function putProse(e, text) {
+  e.textContent = text;
+  return bidi.text(e);
 }
 
 /** Hides or shows a control. Hidden with the focus on it, the focus goes to the message field, not to nowhere. */
@@ -666,6 +683,7 @@ function noteNow(id, text, bad) {
   }
   p.hidden = false;
   p.textContent = text;
+  bidi.text(p, "label");
   p.classList.toggle("bad", !!bad);
 }
 
@@ -701,7 +719,7 @@ function setLink(to, why) {
   const text = to === "ok" ? "" : to === "out" ? OUT : ended(why || "harness isn't answering") + " Trying again…";
   note("linkNote", text);
   // (two lines at most in the bar: the whole of a longer one is in its tip)
-  $("linkNote").title = text;
+  $("linkNote").title = bidi.line(text);
   document.querySelector(".top").classList.toggle("lost", to !== "ok");
   document.body.dataset.link = to;
   // No answer can be given while harness isn't there. On again, a row is as
@@ -780,9 +798,9 @@ function renderCard() {
   // (the portrait has no look of its own for a live session: harness is at work)
   if (S.avatar) S.avatar.setState(st === "live" ? "working" : st);
   put($("stateLabel"), link === "ok" ? labels[st] : link === "out" ? "Signed out" : "Not connected");
-  put($("whoShown"), S.who.name || "");
+  putName($("whoShown"), S.who.name || "");
   // (a long name is cut short in the card: whole in its tip)
-  $("whoShown").title = S.who.name || "";
+  $("whoShown").title = bidi.line(S.who.name, "name");
   $("whoShown").hidden = !S.who.name;
   let one = "";
   let two = "";
@@ -817,7 +835,7 @@ function renderCard() {
     two = S.data && S.data.next ? "Next: " + S.data.next : "";
   }
   put($("line1"), one);
-  $("line1").title = one;
+  $("line1").title = bidi.line(one);
   $("line1").hidden = !one;
   put($("line2"), two);
   // Read out when the state or this line changes; not the minutes under it, nor the words of the buttons.
@@ -943,7 +961,7 @@ function renderLive() {
     // harness's clock, as the messages' times are; the keys by their names
     const until = "until " + clock(l.until);
     const how = [l.paused ? "paused" : "", l.dry ? "dry run" : ""].filter(Boolean).join(" · ");
-    put($("liveApp"), l.app);
+    putName($("liveApp"), l.app);
     // (a narrow window has no room for the desktop: it is in the tip and in what is read out)
     put($("liveDesk"), " on " + l.desk);
     put($("liveUntil"), until);
@@ -954,7 +972,7 @@ function renderLive() {
     const talk = inMacApp() && S.settings.voice ? "Hold " + keys + " to talk." : "";
     put($("liveLast"), liveSaid || (l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk));
     // (a line each, cut short when long: whole in the tip)
-    $("liveWords").title = "Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + $("liveLast").textContent;
+    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + $("liveLast").textContent);
     $("liveLast").classList.toggle("bad", !!liveSaid);
   }
   // It stands in the top bar's free middle, and the bar is as tall with it
@@ -977,8 +995,8 @@ function renderHeader() {
   // (nothing until the conversations are known: no name that may be another's)
   const title = c ? c.title : S.convs.length ? S.conv : "";
   // the conversation by its title, in the chat's heading as in Conversations (a long one is cut short: whole in its tip)
-  put($("chatTitle"), title);
-  $("chatTitle").title = title;
+  putName($("chatTitle"), title);
+  $("chatTitle").title = bidi.line(title, "name");
   newWords();
   // deep research here: harness's own setting for this conversation
   if (!deepPending) $("deepBtn").setAttribute("aria-checked", String(!!(c && c.deep)));
@@ -1422,8 +1440,8 @@ async function answer(box, it, key, text, pressed) {
  * and "Show all" shows the whole of it in its place; one that is open stays
  * open when its box is drawn again.
  */
-function itemText(text, draft, shut) {
-  const d = paths(spell(el("div", draft ? "body draft" : "body"), text), true);
+function itemText(text, draft, shut, under) {
+  const d = bidi.text(paths(spell(el("div", draft ? "body draft" : "body"), text), true), under);
   if (!shut) return [d];
   d.classList.add("folds");
   d.addEventListener("scroll", () => fade(d));
@@ -1501,9 +1519,12 @@ function itemBox(it, inChat, shut) {
   // (one with no title is titled by its kind, as in the bar and the Inbox)
   const kind = capital(String(it.kind || "item"));
   const [title, body] = titled(it.title, it.body || "");
-  box.append(paths(spell(el("div", "title"), title || kind)));
+  const head = bidi.text(paths(spell(el("div", "title"), title || kind)), bidi.call(title));
+  // (its last line ends on the left then: "Show all" stands there, desk.css)
+  if (bidi.side(head.textContent) === "rtl") head.dir = "rtl";
+  box.append(head);
   box.append(titleFoot(box));
-  if (body) box.append(...itemText(body, false, shut && "text " + it.id));
+  if (body) box.append(...itemText(body, false, shut && "text " + it.id, bidi.call(title, body)));
   if (it.draft) box.append(...itemText(it.draft, true, shut && "draft " + it.id));
   // an app's save: its review page (a link, no answer; only an open item has one)
   if (/^[0-9a-f]{16}$/.test(it.review)) {
@@ -1519,10 +1540,10 @@ function itemBox(it, inChat, shut) {
   const meta = el("div", "meta");
   if (it.urgent) meta.append(el("span", "urg", "Urgent"), facts ? " · " : "");
   meta.append(facts);
-  if (meta.textContent) box.append(meta);
+  if (meta.textContent) box.append(bidi.text(meta, "label"));
   const row = el("div", "choices");
   (it.choices || []).forEach((c) => {
-    const b = spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || "");
+    const b = bidi.text(spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || ""), "label");
     b.type = "button";
     b.addEventListener("click", () => answer(box, it, c.key, null, b));
     row.append(b);
@@ -1531,6 +1552,7 @@ function itemBox(it, inChat, shut) {
     const wrap = el("div", "answer");
     const input = el("input");
     input.type = "text";
+    input.dir = "auto";
     input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
     input.setAttribute("aria-label", input.placeholder);
     // (a reason goes with "Deny")
@@ -1992,8 +2014,8 @@ function renderTopics() {
       if (on) b.setAttribute("aria-current", "true");
       else b.removeAttribute("aria-current");
       b.querySelector(".news-dot").classList.toggle("on", news);
-      b.querySelector(".name").textContent = c.title;
-      b.querySelector(".line").textContent = line;
+      putName(b.querySelector(".name"), c.title);
+      put(b.querySelector(".line"), line);
       b.querySelector(".line").hidden = !line;
     };
     const make = () => {
@@ -2024,7 +2046,7 @@ function renderApps() {
       sig: JSON.stringify([app.title, !!app.changed, twin]),
       make: () => {
         const li = el("li");
-        const link = el("a", null, app.title);
+        const link = bidi.apart(el("a", null, app.title));
         // (its files changed outside harness: it isn't served, and the page behind its link says why)
         if (app.changed) link.append(" ", el("small", null, "changed"));
         else if (twin) link.append(" ", el("small", null, app.name));
@@ -2063,7 +2085,7 @@ function renderLately() {
       make: () => {
         const li = el("li");
         li.append(el("span", "at", at), document.createTextNode(l.text));
-        return li;
+        return bidi.text(li, "label");
       },
     });
   }
@@ -2334,9 +2356,9 @@ function msgEl(m) {
   const open = msgItem(m);
   if (open) li.append(itemBox(open, true));
   else {
-    const text = el("div", "text", formed(m) ? null : m.text);
-    if (formed(m)) text.append(drawForms(m.text));
-    li.append(text);
+    const text = el("div", "text");
+    text.append(formed(m) ? drawForms(m.text) : m.text);
+    li.append(bidi.text(text));
     // a long reply shows its start; the rest is one press away
     if (m.from === "harness" && !m.urgent && (m.text.length > 1400 || m.text.split("\n").length > 18)) {
       const more = el("button", "link more");
@@ -2578,7 +2600,7 @@ function logDrawn(change, stick) {
 /** A message on its way to harness: the owner's row, marked, at the log's end. */
 function pendingEl(p) {
   const li = el("li", "msg you pending");
-  li.append(el("span", "who", "You, sending…"), el("div", "text", p.text));
+  li.append(el("span", "who", "You, sending…"), putProse(el("div", "text"), p.text));
   return li;
 }
 
@@ -2839,7 +2861,7 @@ function showLost(conv, text) {
   const box = $("stray");
   const row = el("div");
   row.lost = { conv, text };
-  const words = el("div", "words", text);
+  const words = putProse(el("div", "words"), text);
   const acts = el("div", "actions");
   const b = el("button", "link", "Dismiss");
   b.type = "button";
@@ -3264,7 +3286,7 @@ async function speakMsg(m, conv) {
   S.speaking = true;
   S.lastSpoken = m;
   if (conv) S.speakingConv = conv;
-  $("captionText").textContent = spoken(m);
+  putProse($("captionText"), spoken(m));
   renderCard();
   try {
     if (S.settings.speak === "browser") {
@@ -3631,7 +3653,7 @@ async function ensureAvatar() {
 /** Why the chosen avatar isn't drawn, or is drawn as its portrait only. */
 function avatarNote() {
   const text = S.avatarError || (S.avatar && S.avatar.problem) || "";
-  $("avatarNote").textContent = text;
+  put($("avatarNote"), text);
   $("avatarNote").hidden = !text;
 }
 
@@ -4607,7 +4629,7 @@ function renderWho() {
       r.addEventListener("change", () => { if (r.checked) listChanged(box, "whoPickOutcome", () => pickWho(c)); });
       const words = el("span");
       const kind = [c.name && c.title ? c.title : "", c.own ? "yours" : "", c.id === w.default ? "default" : ""].filter(Boolean).join(", ");
-      words.append(el("span", "name", whoLabel(c)), el("span", "kind", kind.charAt(0).toUpperCase() + kind.slice(1)));
+      words.append(bidi.name(el("span", "name", whoLabel(c))), el("span", "kind", kind.charAt(0).toUpperCase() + kind.slice(1)));
       lab.append(r, words);
       box.append(lab);
     }
@@ -4615,7 +4637,7 @@ function renderWho() {
   if (!busy("whoPickOutcome") && !waiting.has(box)) for (const r of box.querySelectorAll("input")) r.checked = r.value === w.id;
   const now = (w.choices || []).find((c) => c.id === w.id);
   $("whoText").hidden = !(now && now.text);
-  $("whoTextBody").textContent = now ? now.text : "";
+  putProse($("whoTextBody"), now ? now.text : "");
   note("whoNote", w.note || "", true);
   $("whoNote").hidden = !w.note;
   // never under the owner's typing, nor over a refused value still to be corrected
@@ -4906,6 +4928,7 @@ function renderSystem() {
   keepModels();
   $("sysVersion").textContent = S.version || "";
   $("sysHome").textContent = sys.home || "";
+  bidi.text($("sysHome"), "code");
   const sel = $("sysProvider");
   // the list is the elements it is until the providers change; never built under the focus
   if (rebuilt(sel, sys.providers || [])) {
@@ -5056,7 +5079,7 @@ function renderConnectors() {
     const [said, how] = connStates[c.state] || connStates.off;
     const li = el("li", c.state === "off" ? null : connTodo.includes(c.state) ? "todo" : "on");
     const head = el("div", "conn-head");
-    head.append(el("span", "name", c.title), el("span", "conn-state", said));
+    head.append(bidi.name(el("span", "name", c.title)), el("span", "conn-state", said));
     const line = el("p", "conn-how");
     withCommands(line, how(c));
     li.append(head, el("p", "fine", c.about + (c.local ? " Runs on this computer." : "")), line);
@@ -5138,7 +5161,7 @@ function undoSaid(n, said, ok) {
     if (b) b.setAttribute("aria-describedby", "chgWhat" + n + " " + p.id);
     return cutRow(li);
   }
-  facts.title = said;
+  facts.title = bidi.line(said);
   // the button goes; the focus stays with the row when it was here
   if (document.activeElement === b) {
     facts.tabIndex = -1;
@@ -5404,7 +5427,7 @@ function renderSettings() {
       r.value = name;
       r.addEventListener("change", () => { if (r.checked) listChanged(box, "avatarOutcome", () => pickAvatar(name)); });
       const words = el("span");
-      words.append(el("span", "name", name === "none" ? "None" : name));
+      words.append(bidi.name(el("span", "name", name === "none" ? "None" : name)));
       if (shown[i - 1]) words.append(el("span", "kind", shown[i - 1]));
       lab.append(r, words);
       box.append(lab);
@@ -5644,7 +5667,7 @@ function gateUploads() {
   waitsFor("fitBtn", fitting || upNeeds.length > 0 || !again || again.name !== name || again.photo !== $("upFile").files[0]);
   // each chosen photo, by its file's name
   for (const [file, shown] of [["upFile", "upFileName"], ["closedFile", "closedFileName"]]) {
-    $(shown).textContent = $(file).files.length === 1 ? $(file).files[0].name : "No photo chosen.";
+    putName($(shown), $(file).files.length === 1 ? $(file).files[0].name : "No photo chosen.");
   }
 }
 for (const id of ["upName", "upFile", "upConsent", "closedFile"]) {

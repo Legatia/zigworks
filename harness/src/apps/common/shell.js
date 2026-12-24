@@ -52,7 +52,8 @@
     var e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
-    return e;
+    // (what another direction's letters do to a line: bidi.js)
+    return bidi.text(e, "label");
   }
 
   // The characters that hide or reorder text: the same ones as in what
@@ -131,7 +132,9 @@
   // An element's words, shown-or-not and attributes are set only when they
   // change: a poll that brings nothing new touches nothing on the page.
   function setText(e, text) {
-    if (e.textContent !== text) e.textContent = text;
+    if (e.textContent === text) return;
+    e.textContent = text;
+    bidi.text(e, "label");
   }
   function setHidden(e, yes) {
     if (e.hidden !== yes) e.hidden = yes;
@@ -1006,7 +1009,7 @@
   }
 
   function put(b, text, bad) {
-    mark(b.note, text);
+    bidi.text(mark(b.note, text), "label");
     b.note.className = bad ? "note bad" : "note";
   }
 
@@ -1306,14 +1309,14 @@
     // a private item is titled as the Inbox titles it; one with no title, by its kind
     var both = titled(it.title, typeof it.body === "string" ? it.body : "");
     var body = both[1];
-    box.append(paths(mark(el("div", "title"), words(both[0]) || kind)));
+    box.append(bidi.text(paths(mark(el("div", "title"), words(both[0]) || kind)), bidi.call(both[0])));
     // (a private text that is not the title's own is said by its size too)
     if (it.body && typeof it.body !== "string" && !(it.title && it.title.hmac && it.title.hmac === it.body.hmac)) body = words(it.body);
     var draft = words(it.draft);
-    [["body", body], ["draft", draft]].forEach(function (x) {
+    [["body", body, bidi.call(both[0], body)], ["draft", draft]].forEach(function (x) {
       if (!x[1]) return;
       var text = el("div", "text");
-      text.append(paths(mark(el("div", x[0]), x[1]), true));
+      text.append(bidi.text(paths(mark(el("div", x[0]), x[1]), true), x[2]));
       box.append(text);
     });
     Array.prototype.forEach.call(box.children, function (e) {
@@ -1329,6 +1332,7 @@
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
+    bidi.text(meta, "label");
     if (it.urgent) meta.prepend(el("span", "urg", "Urgent"), document.createTextNode(" · "));
     meta.title = "Item " + it.id;
     b.all = el("button", "link all");
@@ -1340,7 +1344,7 @@
     });
     var row = el("div", "choices");
     (it.choices || []).forEach(function (c) {
-      var btn = mark(el("button"), c.label);
+      var btn = bidi.text(mark(el("button"), c.label), "label");
       btn.type = "button";
       btn.addEventListener("click", function (e) {
         if (stray(e, b)) return;
@@ -1353,6 +1357,7 @@
     if (it.text && it.text !== "none") {
       var input = el("input");
       input.type = "text";
+      input.dir = "auto";
       input.placeholder = it.text === "reason" ? "Deny, and say why" : it.text === "draft" ? "Your own version" : "Your answer";
       input.setAttribute("aria-label", input.placeholder);
       var send = el("button", null, "Send");
@@ -1411,6 +1416,7 @@
   function keepWords(b, from) {
     b.kept = el("input", "kept");
     b.kept.type = "text";
+    b.kept.dir = "auto";
     b.kept.value = from.value;
     b.kept.readOnly = true;
     b.kept.setAttribute("aria-label", from.getAttribute("aria-label"));
@@ -1604,7 +1610,7 @@
     }
     if (why && !/[.!?…]$/.test(why)) why += ".";
     var line = why ? (final ? why : why + " Trying again…") : "";
-    if (lost.textContent !== line) mark(lost, line);
+    if (lost.textContent !== line) bidi.text(mark(lost, line), "label");
     // (its strip takes room at the foot of the list)
     settled(function () {
       setHidden(lost, !why);
@@ -1717,16 +1723,16 @@
     var end = new Date((s.until + offset * 60) * 1000).toISOString().slice(11, 16);
     var until = " until " + end + (s.paused ? ", paused" : "") + (s.dry ? ", dry run" : "");
     var said = "Live session: " + app + until;
-    if (live && live.title === said) return;
+    if (live && live.getAttribute("aria-label") === said) return;
     if (!live) {
       live = el("a", "live");
       live.setAttribute("href", "/desk");
       header.insertBefore(live, toggle);
     }
-    live.title = said;
+    live.title = bidi.line(said);
     live.setAttribute("aria-label", said);
     var more = el("span", "more", ": ");
-    more.append(mark(el("span", "app"), app), document.createTextNode(until));
+    more.append(bidi.name(mark(el("span", "app"), app)), document.createTextNode(until));
     live.textContent = "";
     live.append(el("span", "what", "Live session"), more);
     fitLive();
@@ -1779,7 +1785,7 @@
     if (fits) return;
     name.style.webkitLineClamp = String(Math.round(was.height / parseFloat(getComputedStyle(name).lineHeight)) || 1);
     name.classList.add("cut");
-    name.title = name.textContent;
+    name.title = bidi.line(name.textContent);
   }
 
   // The owner's theme, as the desk has it: this page and the app in its
@@ -1942,6 +1948,17 @@
     frame.addEventListener("load", tint);
     enter();
   }
+
+  // What harness wrote into the page of an app: its title in the header, each
+  // app's on the page of apps, and a save's files.
+  bidi.apart(header.querySelector("h1"));
+  document.querySelectorAll("body > .under > main li span").forEach(function (e) {
+    bidi.name(e);
+  });
+  document.querySelectorAll("main.review h2, main.review pre").forEach(function (e) {
+    bidi.text(e, "code");
+  });
+
   // The review of a save and the page of apps scroll in themselves, so there
   // the keys go to that part (the review is a stop of the Tab key too; the
   // apps' rows are). Its focus from the start is no move of the reader's: it

@@ -1,0 +1,321 @@
+// The order in which text stands: every page of harness has it (the desk and
+// its floating window, the shell round the apps, the built-in apps).
+//
+// A line of prose runs from the side its own first letter asks for. In a line
+// of either direction what is written the other way stands apart (a <bdi>), so
+// it turns nothing beside it: a name in Hebrew letters leaves the amount after
+// it where it was written, and in an Arabic line a command, an address or an
+// amount reads from left to right. The letters stay as they were, for a copy
+// and a screen reader. A text with no right-to-left letter is left alone.
+//
+//   bidi.text(e)            prose: each line of `e` by its own first letter
+//   bidi.text(e, "label")   a sentence or label of the page's own, with names
+//                           and titles in it: from left to right
+//   bidi.text(e, "code")    a command, code: from left to right, word by word
+//   bidi.text(e, bidi.call(title, text))  an item's title, and the text under it:
+//                           the lines of a tool's call as they are, else prose
+//   bidi.name(e)            a name that has a line for itself: it runs its own
+//                           way, is cut at its own end, and stays on the left
+//   bidi.apart(e)           a name beside something else in `e` (a sign before
+//                           it): it alone runs its own way
+//   bidi.line(s, as)        the same for a plain string (a tooltip); `as` may
+//                           be "name" too
+//   bidi.side(s)            "rtl", "ltr" or "": which way its first letter runs
+(function () {
+  "use strict";
+  // the letters of Unicode's classes R and AL
+  var R = "[\\u0590\\u05be\\u05c0\\u05c3\\u05c6\\u05c8-\\u05ff\\u0608\\u060b\\u060d\\u061b-\\u064a\\u066d-\\u066f\\u0671-\\u06d5\\u06e5\\u06e6\\u06ee\\u06ef\\u06fa-\\u0710\\u0712-\\u072f\\u074b-\\u07a5\\u07b1-\\u07ea\\u07f4\\u07f5\\u07fa-\\u07fc\\u07fe-\\u0815\\u081a\\u0824\\u0828\\u082e-\\u0858\\u085c-\\u088f\\u0892-\\u0896\\u08a0-\\u08c9\\u200f\\ufb1d\\ufb1f-\\ufb28\\ufb2a-\\ufbc2\\ufbd3-\\ufd3d\\ufd50-\\ufd8f\\ufd92-\\ufdc7\\ufdf0-\\ufdfc\\ufe70-\\ufefe\\u{10800}-\\u{1091e}\\u{10920}-\\u{10a00}\\u{10a10}-\\u{10a37}\\u{10a40}-\\u{10ae4}\\u{10ae7}-\\u{10b38}\\u{10b40}-\\u{10d23}\\u{10d4a}-\\u{10d68}\\u{10d6f}-\\u{10e5f}\\u{10e80}-\\u{10ecf}\\u{10ed9}-\\u{10fff}\\u{1e800}-\\u{1e8cf}\\u{1e8d7}-\\u{1e943}\\u{1e94b}-\\u{1eeef}\\u{1eef2}-\\u{1efff}]";
+  // the digits written with the Arabic letters: two numbers of them change places at a sign between them
+  var AN = "[\\u0660-\\u0669\\u066b\\u066c]";
+  var MARK = "[\\p{Mn}\\u200c\\u200d]";
+  var ANY = new RegExp(R + "|" + AN, "u");
+  var FIRST = new RegExp("(" + R + ")|\\p{L}", "u");
+  var WORD = R + "(?:" + MARK + "|['\"\\u2019-]?" + R + ")*";
+  var QUOTED = "\\u201c[^\\u201c\\u201d]*\\u201d|\\u201e[^\\u201c-\\u201e]*[\\u201c\\u201d]|\\u00ab[^\\u00ab\\u00bb]*\\u00bb";
+  // from left to right: a few words of the other direction are one part, in a command each word is its own
+  var IN_LTR = new RegExp("`[^`]+`|" + QUOTED + "|" + WORD + "(?:[,.!?\\u2026\\u060c]?[ \\t\\u00a0]+" + WORD + ")*|" + AN + "+", "gu");
+  var IN_CODE = new RegExp(WORD + "|" + AN + "+", "gu");
+  // from right to left: what may hold such letters and still is no part of the sentence
+  var IN_RTL = new RegExp("`[^`]+`|" + QUOTED + "|[^\\s`\\u201c-\\u201e\\u00ab\\u00bb]+", "gu");
+  var PATH = new RegExp("^([(\\['\"{]*(?:" + R + "{1,3}-(?=[~./\\w]))?)((?:~?/|\\.{1,2}/|--)?.*)$", "u");
+  var LETTERS = new RegExp("(?:" + R + MARK + "*)+", "gu");
+  // a picture; one at the start of a part, with the blanks and signs there, and one at its end
+  var PICTURE = "(?![\u00a9\u00ae\u2122])\\p{Extended_Pictographic}[\\ufe0f\\u200d\\u{1f3fb}-\\u{1f3ff}]*";
+  var LEAD = new RegExp("^(?:\\s|[-–—=+|&<>*,;:•·←-⇿]+(?=\\s)|" + PICTURE + ")*", "u");
+  var LAST = new RegExp("(?:" + PICTURE + ")+$", "u");
+  // letters, or a flag; and the signs that make one amount or sum of the numbers beside them ("500 €", "5%", "2 × 3")
+  var LETTER = /[\p{L}\p{Mc}\p{Nl}\u{1f1e6}-\u{1f1ff}]/u;
+  var SIGN = /[\p{Sc}\p{Sm}\p{No}%‰°#@&*\/\\_^№←-⇿[\]{}]/u;
+  // a call of a tool as harness writes its question (askshow.zig), whose lines are the call's own
+  var CALL = /^[^\n]*(?:Run a command|Use a connected service|Spend or move money|Run a tool it wrote) \(/;
+  var SHELL = /^[^\n]*Run a command \(/;
+
+  /** What an item's lines are: "shell" (a command's), "call" (another tool's), or undefined: prose. (`text` says it itself where the title is another.) */
+  function call(title, text) {
+    return SHELL.test(title) ? "shell" : CALL.test(title) ? "call" : text ? call(text) : undefined;
+  }
+
+  /** "rtl" or "ltr" by the first letter of `s`; "" when it has none. */
+  function side(s) {
+    var m = FIRST.exec(s);
+    return m ? (m[1] ? "rtl" : "ltr") : "";
+  }
+
+  var same = function (n) { return new Array(n + 1).join("\u05d0"); };
+  var count = function (s, c) { return s.split(c).length - 1; };
+
+  /** Whether a word with right-to-left letters in it is a path, an address or an option, not a word of the sentence. */
+  function pathlike(w) {
+    return /^(?:~?\/.|\.{1,2}\/|--)/.test(w) || /:\/\//.test(w) || (/[A-Za-z0-9]/.test(w) && /[\/\\@=]/.test(w));
+  }
+
+  /**
+   * The part of `t` between `a` and `b` (it holds no right-to-left letter)
+   * that is written from left to right: without the hyphen that ties it to the
+   * word before or after it, the sign that ends the sentence, a bracket whose
+   * other half stands elsewhere, a picture at its end, and a dash or a bullet
+   * that stands alone.
+   */
+  function trimmed(t, a, b) {
+    var was, turns = 0;
+    var lead = function (re) { a += re.exec(t.slice(a, b))[0].length; };
+    if (a > 0) lead(/^(?:[)\]}.,:;!?…]|["'’](?=[\s.,:;!?)\]}-]|$))*(?:-(?!-\w\w)|[–—])?/);
+    if (b < t.length && b > a && /[-–—]/.test(t[b - 1])) b--;
+    // (a text of brackets alone is no sentence: some turns are enough, and a long one takes no time)
+    do {
+      was = b - a;
+      lead(LEAD);
+      b = back(t, a, b);
+      var end = ends(t, a, b, /[.,:;!?…]/);
+      if (end > a && !/\s/.test(t[end - 1])) b = end;
+      ["()", "[]", "{}", "\"\""].forEach(function (p) {
+        if (b <= a || (t[a] !== p[0] && t[b - 1] !== p[1])) return;
+        var x = t.slice(a, b), more = p === "\"\"" ? count(x, "\"") % 2 : count(x, p[0]) - count(x, p[1]);
+        if (more > 0 && t[a] === p[0]) a++;
+        else if ((more < 0 || p === "\"\"") && more && t[b - 1] === p[1]) b--;
+      });
+    } while (b > a && b - a !== was && ++turns < 16);
+    return b > a ? [a, b] : null;
+  }
+
+  /** Where the signs `re` that end `t` before `b` begin (not before `a`). */
+  function ends(t, a, b, re) {
+    while (b > a && re.test(t[b - 1])) b--;
+    return b;
+  }
+
+  /** `b` without the blanks before it, the signs after a blank and the pictures. */
+  function back(t, a, b) {
+    for (;;) {
+      var i = ends(t, a, b, /\s/);
+      if (i === b) {
+        var j = ends(t, a, b, /[-–—=+|&<>,;:•·←-⇿]/), m;
+        if (j < b && j > a && /\s/.test(t[j - 1])) i = j;
+        else if ((m = LAST.exec(t.slice(Math.max(a, b - 32), b)))) i = b - m[0].length;
+      }
+      if (i === b) return b;
+      b = i;
+    }
+  }
+
+  /** Adds to `out` what stands apart in `s`, a line running to `dir` ("rtl", "ltr", or "code"), as [from, to, dir]; `at` is where `s` begins. */
+  function parts(s, dir, at, out) {
+    if (!ANY.test(s)) return;
+    if (dir !== "rtl") {
+      s.replace(dir === "code" ? IN_CODE : IN_LTR, function (m, i) {
+        if (typeof i !== "number") i = arguments[arguments.length - 2];
+        if (m[0] === "`") return parts(m.slice(1, -1), "code", at + i + 1, out);
+        if (/^[“„«]/.test(m)) {
+          if (!ANY.test(m)) return;
+          var own = side(m) || "ltr";
+          if (own === "rtl") out.push([at + i + 1, at + i + m.length - 1, "rtl"]);
+          return parts(m.slice(1, -1), own, at + i + 1, out);
+        }
+        out.push([at + i, at + i + m.length, ANY.exec(m) && side(m) === "rtl" ? "rtl" : "ltr"]);
+      });
+      return;
+    }
+    // `t`: every right-to-left letter as one and the same, and what holds some but is no part of the sentence without any
+    var t = s.replace(IN_RTL, function (m) {
+      var n = m.length;
+      if (!ANY.test(m)) return m;
+      var i = arguments[arguments.length - 2];
+      if (m[0] === "`") return new Array(n + 1).join("x");
+      if (/^[“„«]/.test(m)) {
+        if (side(m) === "ltr") return new Array(n + 1).join("x");
+        parts(m.slice(1, -1), "rtl", at + i + 1, out);
+        return same(n);
+      }
+      var p = PATH.exec(m);
+      if (!p || !pathlike(p[2])) return m;
+      // (the signs that end it may be the sentence's)
+      var end = ends(m, m.length - p[2].length, m.length, /[.,:;!?\u2026)\]}'"]/);
+      return p[1] + new Array(end - p[1].length + 1).join("x") + m.slice(end);
+    }).replace(LETTERS, function (m) { return same(m.length); });
+    t.replace(/[^\u05d0]+/g, function (m, i) {
+      var r = trimmed(t, i, i + m.length);
+      if (!r) return;
+      var x = t.slice(r[0], r[1]);
+      var add = function (a, b) {
+        out.push([at + a, at + b, "ltr"]);
+        parts(s.slice(a, b), "ltr", at + a, out);
+      };
+      if (LETTER.test(x)) return add(r[0], r[1]);
+      // without letters: each amount or sum of a list ("5 %, 20 €") alone,
+      var from = 0;
+      x.replace(/[.,:;!?…](?=\s)|$/g, function (m, j) {
+        var own = trimmed(t, from ? r[0] + from : i, r[0] + j);
+        from = j + m.length;
+        if (!own) return;
+        var y = t.slice(own[0], own[1]);
+        if (/\p{N}/u.test(y) && SIGN.test(y)) return add(own[0], own[1]);
+        // and the numbers, as they were written ("-500", "2026-12-24", "1 500")
+        y.replace(/((?:^|[\s(])[-−])?\p{N}+(?:[.,:'’ \u00a0\u2009\u202f–-]\p{N}+)*/gu, function (n, sign, k) {
+          var lead = /^[\s(]/.test(n) ? 1 : 0;
+          if (/[^\d\s]|\d\s\d/.test(n)) add(own[0] + k + lead, own[0] + k + n.length);
+        });
+      });
+    });
+  }
+
+  /** What stands apart in the lines of `s`, from the first to the last, the outer before the inner. `plain`: `s` with what doesn't count for a line's direction as blanks; `turned(from, to)` is told each line that runs from the right. */
+  function all(s, as, plain, turned) {
+    var out = [], at = 0;
+    s.split("\n").forEach(function (l) {
+      if (ANY.test(l)) {
+        // (in a call, a text of several lines is set in by two blanks: prose)
+        var own = as && !(as === "call" && /^ {2}/.test(l)) ? as : side(plain ? plain.slice(at, at + l.length) : l) || side(l);
+        parts(l, own === "rtl" || own === "code" ? own : own === "shell" || SHELL.test(l) ? "code" : "ltr", at, out);
+        if (turned && own === "rtl") turned(at, at + l.length);
+      }
+      at += l.length + 1;
+    });
+    return out.sort(function (x, y) { return x[0] - y[0] || y[1] - x[1]; });
+  }
+
+  /** The text in `e` piece by piece: { node, from, to, whole }. What stands apart already (a link, code, a character's code) is one piece. */
+  function pieces(e) {
+    var list = [], opts = [], s = "", plain = "";
+    (function walk(p) {
+      for (var n = p.firstChild; n; n = n.nextSibling) {
+        var len = n.nodeType === 3 || n.nodeType === 1 ? n.textContent.length : 0;
+        if (!len) continue;
+        if (n.nodeType === 3) {
+          list.push({ node: n, from: s.length, to: s.length + len });
+          s += n.data;
+          plain += n.data;
+        } else if (/^(?:A|CODE|PRE|BDI)$/.test(n.tagName) || n.classList.contains("spelled") || n.classList.contains("host")) {
+          var kind = n.tagName === "PRE" ? "\n" : /^(?:A|BDI)$/.test(n.tagName) && side(n.textContent) === "rtl" ? "\u05d0" : "x";
+          if (n.tagName === "A") name(n, true);
+          else if (n.tagName === "CODE" || n.tagName === "PRE") text(n, "code");
+          list.push({ node: n, from: s.length, to: s.length + len, whole: true });
+          s += new Array(len + 1).join(kind);
+          plain += new Array(len + 1).join(kind === "\n" ? "\n" : " ");
+        } else {
+          if (n.classList.contains("opt")) opts.push([s.length, n]);
+          walk(n);
+        }
+      }
+    })(e);
+    return { list: list, opts: opts, text: s, plain: plain };
+  }
+
+  /** `e` with what stands apart in it in a <bdi> each. */
+  function text(e, as) {
+    if (!ANY.test(e.textContent) || e.tagName === "OPTION" || e.tagName === "TEXTAREA") return e;
+    var got = pieces(e), list = got.list;
+    // (no rule of a stylesheet is needed for it: with letters of one direction alone nothing changes)
+    if (!as || as === "call") {
+      e.style.unicodeBidi = "plaintext";
+      e.style.textAlign = "start";
+    }
+    var turned = [];
+    // (lines and words both come from the first to the last)
+    var next = 0, turn = function (from, to) {
+      for (; next < got.opts.length && got.opts[next][0] < to; next++) if (got.opts[next][0] >= from) turned.push(got.opts[next][1]);
+    };
+    var where = function (at) {
+      var lo = 0, hi = list.length - 1;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (list[mid].to <= at) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    // a place in the middle of a piece of text parts it in two
+    var parted = function (at) {
+      var i = where(at), x = list[i];
+      if (at <= x.from || at >= x.to || x.whole) return;
+      list.splice(i + 1, 0, { node: x.node.splitText(at - x.from), from: at, to: x.to });
+      x.to = at;
+    };
+    var range = null;
+    all(got.text, as, got.plain, turn).reverse().forEach(function (w) {
+      parted(w[1]);
+      parted(w[0]);
+      var i = where(w[0]), j = where(w[1] - 1), a = list[i].node, b = list[j].node;
+      if (list[i].from !== w[0] || list[j].to !== w[1] || (i === j && a.tagName === "BDI")) return;
+      // an element that begins or ends with it goes along whole
+      while (a !== b && !a.previousSibling && a.parentNode !== e && !a.parentNode.contains(b)) a = a.parentNode;
+      while (a !== b && !b.nextSibling && b.parentNode !== e && !b.parentNode.contains(a)) b = b.parentNode;
+      var box = document.createElement("bdi");
+      box.dir = w[2];
+      // (an argument's name before its value: a box, or the browser puts the line to the right for its letters)
+      if (as === "call" && w[2] === "rtl" && (!w[0] || got.text[w[0] - 1] === "\n")) box.style.display = "inline-block";
+      // (a range is slow in a long text: only where it takes parts of two elements)
+      if (a.parentNode === b.parentNode) {
+        a.before(box);
+        while (box.lastChild !== b) box.append(box.nextSibling);
+      } else {
+        range = range || document.createRange();
+        range.setStartBefore(a);
+        range.setEndAfter(b);
+        box.append(range.extractContents());
+        range.insertNode(box);
+      }
+      list.splice(i, j - i + 1, { node: box, from: w[0], to: w[1], whole: true });
+    });
+    // (a word kept whole is a box of its own: it runs as its line does)
+    turned.forEach(function (o) { if (!o.closest("bdi")) o.dir = "rtl"; });
+    return e;
+  }
+
+  /** A name on its own. `flows`: it is a link in a text, and stands where the text puts it. */
+  function name(e, flows) {
+    var own = side(e.textContent);
+    if (own !== "rtl") {
+      e.removeAttribute("dir");
+      return text(e, "label");
+    }
+    e.dir = "rtl";
+    if (!flows) e.style.textAlign = "left";
+    return text(e, "rtl");
+  }
+
+  /** `e`'s words, where they begin with a right-to-left letter, in an element of their own: `e` itself, and what its stylesheet puts before them, stay as they are. */
+  function apart(e) {
+    if (!e || side(e.textContent) !== "rtl") return e && text(e, "label");
+    var box = document.createElement("bdi");
+    while (e.firstChild) box.append(e.firstChild);
+    name(box, true);
+    e.append(box);
+    return e;
+  }
+
+  /** `s` with what stands apart in it between the characters that say so (they are in no text a person copies: tooltips and the like). */
+  function line(s, as) {
+    s = String(s == null ? "" : s);
+    if (!ANY.test(s)) return s;
+    if (as === "name") return side(s) === "rtl" ? "\u2067" + line(s, "rtl") + "\u2069" : line(s);
+    var marks = [];
+    all(s, as || "label").forEach(function (w) {
+      marks.push([w[0], 1, w[2] === "rtl" ? "\u2067" : "\u2066"], [w[1], 0, "\u2069"]);
+    });
+    marks.sort(function (x, y) { return y[0] - x[0] || y[1] - x[1]; });
+    marks.forEach(function (m) { s = s.slice(0, m[0]) + m[2] + s.slice(m[0]); });
+    return s;
+  }
+
+  globalThis.bidi = { text: text, name: name, apart: apart, line: line, side: side, call: call, all: all };
+})();

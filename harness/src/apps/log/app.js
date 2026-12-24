@@ -126,6 +126,12 @@
     return e;
   }
 
+  // the same as a line of this page, a name in Hebrew or Arabic apart in it
+  // (bidi.js); `as`: "code" for what holds a tool's call
+  function say(e, s, as) {
+    return bidi.text(put(e, s), as || "label");
+  }
+
   // the same where there is only text
   function plain(s) {
     return String(s).replace(HIDDEN, function (all, hidden) {
@@ -350,7 +356,7 @@
       .reverse()
       .map(function (d) {
         var l = d.l;
-        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: put(el("div", "what"), d.what), meta: put(el("div", "meta"), d.meta), more: null };
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code"), meta: say(el("div", "meta"), d.meta), more: null };
         m.li.append(m.what, m.meta);
         lines.append(m.li);
         return m;
@@ -378,7 +384,7 @@
     var why = none && !slowly ? unread : "";
     var line = why || (slowly || (none && waited && !trouble.away) ? "Loading…" : none ? "" : counted);
     state.className = why ? "state bad" : "state";
-    if (state.textContent !== plain(line)) put(state, line);
+    if (state.textContent !== plain(line)) say(state, line);
   }
 
   // The times are written anew when the day changes ("23:58" is "21 Dec
@@ -392,7 +398,7 @@
     held(function () {
       made.forEach(function (m) {
         m.d = drawn(m.d.l);
-        put(m.meta, m.d.meta);
+        say(m.meta, m.d.meta);
       });
       runList.forEach(function (r) {
         var b = button(r.rid);
@@ -457,7 +463,7 @@
     var out = [];
     if (runsRead && runsLine) out.push(runsLine);
     else if (runsLine) {
-      put(runsState, runsLine);
+      say(runsState, runsLine);
       runsState.className = "state bad";
     } else if (runsState.className === "state bad") {
       // (it is still being asked for)
@@ -471,7 +477,7 @@
     if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log didn't load", trouble.runs) + again];
     if (trouble.run) out.push(trouble.run);
     var line = out.join(" ");
-    if (lost.textContent !== plain(line)) put(lost, line);
+    if (lost.textContent !== plain(line)) say(lost, line);
     lost.hidden = !line;
     document.body.classList.toggle("lost", !!line);
   }
@@ -610,11 +616,11 @@
   function facts(r) {
     var said = ["Run" + TIE + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + TIE + (r.steps === 1 ? "step" : "steps") : ""];
     var m = el("span", "meta");
-    put(m, said.filter(Boolean).join(SEP));
+    say(m, said.filter(Boolean).join(SEP));
     // how it ended: "Answered", or the sentence that says why it did not;
     // a run still going says so
     if (r.running && !r.end) m.append(document.createTextNode(SEP), el("span", null, "Running"));
-    if (r.end) m.append(document.createTextNode(SEP), put(el("span", endedBadly(r.end) ? "bad" : null), r.end === "answered" ? "Answered" : text(r.end)));
+    if (r.end) m.append(document.createTextNode(SEP), say(el("span", endedBadly(r.end) ? "bad" : null), r.end === "answered" ? "Answered" : text(r.end)));
     return m;
   }
 
@@ -665,7 +671,7 @@
       var b = el("button", "open");
       b.type = "button";
       b.setAttribute("data-run", String(r.rid));
-      b.append(put(el("span", "name"), text(r.label) || "Run " + r.rid));
+      b.append(bidi.name(put(el("span", "name"), text(r.label) || "Run " + r.rid)));
       b.append(facts(r));
       b.addEventListener("click", function (e) {
         if (!early(e)) openRun(r.rid, "press");
@@ -794,7 +800,7 @@
         if (!loaded) tell();
         // (a run older than the list has its label from its first line)
         var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
-        put(title, "Run " + rid + (label ? ": " + label : ""));
+        say(title, "Run " + rid + (label ? ": " + label : ""));
         back.hidden = false;
         if (how === "press") step("#run-" + rid);
         take();
@@ -965,7 +971,7 @@
         uncheckedGone = !!e.gone;
         verified.className = "bad";
         verified.textContent = "";
-        verified.append(put(el("span"), because("Not checked", e.message)));
+        verified.append(say(el("span"), because("Not checked", e.message)));
       })
       .then(function () {
         verify.setAttribute("aria-disabled", "false");

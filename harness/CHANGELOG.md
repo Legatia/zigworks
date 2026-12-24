@@ -302,6 +302,15 @@ under `harness-vVERSION`.
   keyboard goes to is no longer under the panel's faded foot.
 - With letters set wider in your browser the small portrait's line has a
   second row where it would be cut.
+- Arabic, Hebrew and other text from right to left stands in the order it
+  was written, on the desk, in the floating window, in the bar, in the
+  built-in apps and in Settings: each line runs from the side its own first
+  letter asks for, in an open item, in the chat, and in the fields while you
+  type. Commands, addresses and amounts with their currency keep reading
+  from left to right inside it.
+- A name or title in such letters no longer changes the place of what stands
+  beside it: "Send to X 500 PLN" and "X, 21:52" read in that order whatever
+  letters X has. One that is too long for its place is cut at its own end.
 
 ### iMessage
 
