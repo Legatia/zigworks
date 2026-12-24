@@ -947,6 +947,7 @@ function renderLive() {
     // (a narrow window has no room for the desktop: it is in the tip and in what is read out)
     put($("liveDesk"), " on " + l.desk);
     put($("liveUntil"), until);
+    put($("liveDot"), how && " · ");
     put($("liveHow"), how);
     $("liveHow").parentNode.hidden = !how;
     const keys = (S.settings.hold_to_talk || "control+option+space").split("+").map(capital).join("+");
