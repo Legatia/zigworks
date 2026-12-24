@@ -4225,6 +4225,8 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     // a note and no list is a list that didn't load, not an empty one
     try expectHas(js, "if (got.note && !(got.entries || []).length) failed = got.note;");
     try expectHas(js, "if (got.note && !(got.changes || []).length) failed = got.note;");
+    // by title, the numbers in it by their value
+    try expectHas(js, "x.title.localeCompare(y.title, \"en\", { sensitivity: \"base\", numeric: true })");
 }
 
 test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_click" {
@@ -4237,10 +4239,12 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     const at = std.mem.indexOf(u8, html, tab).?;
     try t.expect(std.mem.indexOf(u8, html, "id=\"tabConn\"").? < at);
     try t.expect(at < std.mem.indexOf(u8, html, "id=\"tabSystem\"").?);
-    // asked for when its tab opens and nowhere else: an Undo changes only its
-    // own row, so no other row moves and no other question is lost
+    // shown when its tab opens and nowhere else: an Undo changes only its own
+    // row, so no other row moves and no other question is lost. Asked for once
+    // more when the answer to an Undo broke off, for what became of that row
     try expectHas(js, "if (tab.id === \"tabChanges\") loadChanges();");
-    try t.expectEqual(1, std.mem.count(u8, js, "api(\"changes\")"));
+    try t.expectEqual(2, std.mem.count(u8, js, "api(\"changes\")"));
+    try expectHas(js, "c = (await api(\"changes\")).changes.find((x) => x.n === n);");
     try t.expectEqual(2, std.mem.count(u8, js, "loadChanges();"));
     try expectHas(js, "undoSaid(c.n, outcome.said, outcome.ok);");
     try expectHas(js, "li.style.height = li.offsetHeight + \"px\";");
@@ -4294,7 +4298,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try t.expect(drop < std.mem.indexOfPos(u8, js, esc, "closeSettings();").?);
     // a dropped field posts nothing, whatever fires as it loses the focus,
     // until it has the focus again or is typed in
-    try expectHas(js, "if (dropped || v === going) return;");
+    try expectHas(js, "if (dropped || (v === going && !lost)) return;");
     try expectHas(js, "dropped = true;\n    input.value = now();");
     try expectHas(js, "input.addEventListener(\"focus\", () => { dropped = false; input.title = \"\"; });");
     // a dialog's own cancel is refused and answered the same way, once
@@ -4304,7 +4308,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "if (!wordsChanged() && !wordsGoing) {\n    $(\"settings\").close();");
     try expectHas(js, "$(\"settingsClose\").addEventListener(\"click\", closeSettings);");
     try t.expectEqual(1, std.mem.count(u8, js, "$(\"settings\").close()"));
-    try expectHas(js, "\"Not saved. Save or discard first.\"");
+    try expectHas(js, "(wordsLost ? AWAY : \"Not saved.\") + \" Save or discard first.\"");
     // asked to close while the words are on their way: closed once they are taken
     try expectHas(js, "if (wordsLeave) closeSettings();");
     // what the owner typed last wins until harness has answered that value: a
@@ -4314,7 +4318,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "return () => turns.get(at) === mine;");
     // a one-line field nobody edited follows harness also with the focus in
     // it, and posts nothing; an edited one is left alone
-    try expectHas(js, "if (!edited(input) && input.getAttribute(\"aria-invalid\") !== \"true\") return;");
+    try expectHas(js, "if (!edited(input) && !lost && input.getAttribute(\"aria-invalid\") !== \"true\") return;");
     try expectHas(js, "const leftAlone = (input) => (document.activeElement === input && edited(input)) || underway.has(input) || input.getAttribute(\"aria-invalid\") === \"true\";");
     try expectHas(js, "dropped = false;\n    filled.delete(input);");
     // a list is compared with the choice asked for last, one thing's posts go
@@ -4360,7 +4364,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Upload a photo</h3> <span class=\"info\">");
     try expectHas(deskFile("index.html").?, "<div class=\"headed\"><h3>Add an eyes-closed version</h3> <span class=\"info\">");
     // refused words are marked as a refused field is
-    try expectHas(js, "if (changed && wordsRefused) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
+    try expectHas(js, "if (changed && wordsRefused && !wordsLost) $(\"whoWords\").setAttribute(\"aria-invalid\", \"true\");");
     try expectHas(js, "else $(\"whoWords\").removeAttribute(\"aria-invalid\");");
     // a refusal's "Show all", and an open bubble, follow the size of the window, the dialog and its pane
     try expectHas(js, "if (fits === !more) return;");
@@ -4399,7 +4403,7 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     // what an upload would replace is said before it, inline
     try expectHas(js, "typed + \" is there already: Upload replaces it.\"");
     // a portrait refused once Settings is closed is said under the chat
-    try expectHas(js, "sayOnDesk(at, refusal(e, \"\"), \"Portrait not saved: \");");
+    try expectHas(js, "sayOnDesk(at, refusal(e, \"\"), unless(e, \"Portrait not saved: \"));");
     // "Fit again" has its place always, and none of the three is disabled
     // while it works (a disabled button loses the focus)
     try expectHas(html, "<button type=\"button\" id=\"fitBtn\" class=\"btn cut-s\" aria-disabled=\"true\">Fit again</button>");
@@ -4446,6 +4450,31 @@ test "zoomed_into_the_desk_a_box_at_its_end_lets_the_view_move" {
     try std.testing.expect(std.mem.find(u8, css, "overscroll-behavior: contain") == null);
     try expectHas(js, "classList.toggle(\"zoomed\", visualViewport.scale > 1.01);");
     try expectHas(js, "visualViewport.addEventListener(\"resize\", zoomed);");
+    // a pane isn't at its end: it holds still under a bubble of its own, or it took the move before the view
+    try expectHas(css, "#settings.held { --pane: hidden; }\n#settings.held.gutter { --bar: stable; }");
+    try std.testing.expectEqual(2, std.mem.count(u8, css, "overflow-y: var(--pane, auto); overscroll-behavior: var(--ends); scrollbar-gutter: var(--bar, auto);"));
+    try std.testing.expectEqual(4, std.mem.count(u8, js, "holdPane()")); // where it is, on a zoom, and as a bubble opens and shuts
+}
+
+test "the_desk_reads_an_answer_in_one_place" {
+    const js = deskFile("desk.js").?;
+    try expectHas(js, "  return readAnswer(r, ANSWERS[path.split(\"?\")[0]]);\n}");
+    try expectHas(js, "const audio = await readAnswer(r, ANSWERS.speech);");
+    // not JSON, or in another shape than the page needs: said in its own words
+    try expectHas(js, "  if (r.ok && !file && fits(body, like)) return body;");
+    try t.expect(std.mem.find(u8, js, ".json()") == null);
+    // no body is read past the one place that knows an answer that broke off
+    for ([_][]const u8{ ".text()", ".blob()" }) |read| try t.expect(std.mem.find(u8, js, read) == null);
+    try expectHas(js, "    return await r[as]();\n  } catch (_) {\n    throw new BrokeOff(AWAY);");
+}
+
+test "after_an_answer_that_broke_off_the_desk_claims_nothing_until_it_has_the_facts" {
+    const js = deskFile("desk.js").?;
+    try expectHas(js, "class BrokeOff extends NoAnswer {}");
+    try expectHas(js, "const unless = (e, what) => (e instanceof BrokeOff ? \"\" : what);");
+    // only facts asked for after it tell; a poll that was out already doesn't
+    try expectHas(js, "if (asked < brokeAt) return askBack();");
+    try expectHas(js, "outcome = { said: refusal(e, \"\"), ok: e instanceof BrokeOff ? null : false };");
 }
 
 test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {

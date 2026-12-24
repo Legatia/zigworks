@@ -355,6 +355,20 @@ under `harness-vVERSION`.
   open.
 - A long name in one word over a message breaks in its place. It made the
   conversation scroll sideways in a narrow window.
+- Zoomed in, a finger or a wheel over an open bubble in Settings moves the
+  view. It scrolled the pane under the bubble, and that shut the bubble.
+- In a very small window a bubble opened with the pointer lies inside
+  Settings, and its last line can be scrolled to.
+- When an answer of harness breaks off, the desk says "harness isn't
+  answering." and no longer the browser's own error. After a change in
+  Settings it doesn't say that the change was or wasn't saved, and shows what
+  harness has once it answers again.
+- An answer the desk can't read, such as an error page of a proxy, is said in
+  one plain sentence, with "Try again" where a list would stand. It showed
+  the page's source, or "undefined".
+- In "Name" and "Addresses you as" the limit is said at the first letter
+  that doesn't go in, also in a field that was full already.
+- Connectors with a number in their title are in the order of the numbers.
 
 ### Times
 
