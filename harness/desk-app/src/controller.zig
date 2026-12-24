@@ -215,7 +215,7 @@ pub const Controller = struct {
                     // the page stays; the next check tries again
                     c.reentering = true;
                 } else {
-                    try c.show(.connecting, "No answer from harness yet. Trying again.", &fx);
+                    try c.show(.connecting, "No answer from harness yet. Trying again…", &fx);
                 }
             },
             .message => |m| switch (m.source) {

@@ -677,11 +677,15 @@ static void limit_least(void) {
     gtk_widget_set_size_request(GTK_WIDGET(web), w, h);
 }
 
-// `f` made to fit into `r`, title bar and all, when it is larger; whether
-// it was.
+// `f` made to fit into `r`, title bar and all, when it is larger, and
+// moved into it when none of it that could be taken hold of is there (a
+// frame kept from a screen that is gone); whether it was. One that only
+// hangs over an edge stays where the owner put it.
 static int fit_into(GdkRectangle r, GdkRectangle *f) {
     int h = r.height - TITLE_H;
-    if (f->width <= r.width && f->height <= h) return 0;
+    GdkRectangle on;
+    int lost = !gdk_rectangle_intersect(&r, f, &on) || on.width < TITLE_H || on.height < TITLE_H;
+    if (!lost && f->width <= r.width && f->height <= h) return 0;
     f->width = MIN(f->width, r.width);
     f->height = MIN(f->height, h);
     f->x = CLAMP(f->x, r.x, r.x + r.width - f->width);
@@ -689,8 +693,9 @@ static int fit_into(GdkRectangle r, GdkRectangle *f) {
     return 1;
 }
 
-// The screens changed: a window larger than its own is made to fit. Never
-// while it is being moved.
+// The screens changed: a window larger than its own is made to fit, and
+// one left where no screen is any more comes onto it. Never while it is
+// being moved.
 static gboolean keep_on_screen(gpointer d) {
     (void)d;
     limit_least();
