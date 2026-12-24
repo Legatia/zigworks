@@ -3189,6 +3189,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(float, "if (Math.abs(top - stoodAt) < 2) return;\n  stoodAt = top;\n  settle();\n  movedAt = drawnAt;");
     try expectHas(float, "if (showing) rolled();\n  const b = e.target.closest?.(\".choices button\");\n  begun.set(k, ");
     try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
+    // (and where the app puts the window lower, or higher again)
+    try expectHas(float, "window.footMoved = (px) => {\n  if (point) point.up += px;\n  settle();\n  movedAt = drawnAt;\n  left();\n};");
     try expectHas(float, "if (offBefore && !off) settle();");
     try expectHas(float, "waits = at > 0 && handOn();");
     try expectHas(float, "if (hold && hold.over && asked > hold.at) {");

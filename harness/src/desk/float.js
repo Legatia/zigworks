@@ -887,11 +887,13 @@ async function showAvatar(name) {
 
 // Where its head would be over the screen's top, the app moves the window
 // down instead, and up again later: it says so as it does (px: how far down),
-// for the answers go with it, away from the pointer that rests on them.
+// for the answers go with it, away from the pointer that rests on them (what
+// waited for it to leave is drawn: it may send no event of its own).
 window.footMoved = (px) => {
   if (point) point.up += px;
   settle();
   movedAt = drawnAt;
+  left();
 };
 
 // So a reply, over the item, comes and goes without moving its answers on
