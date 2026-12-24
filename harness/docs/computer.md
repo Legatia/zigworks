@@ -100,8 +100,12 @@ asks for nothing either: a computer set to sleep after a while still does.
   Windows counts the system as needed while a run goes and no longer
   after it. Not checked: a real time-out held off for hours; the PC it
   was built on never goes to sleep by itself.
-- Linux and macOS: nothing is asked yet. A Raspberry Pi or a server does
-  not go to sleep by itself.
+- macOS: a power assertion with the same words, as `caffeinate -i` makes
+  (`pmset -g assertions` lists it). Checked on macOS 15: it is listed
+  while it is held, gone when it is let go, and gone when the program ends
+  without letting go. Not checked: a Mac's own time-out held off by it.
+- Linux: nothing is asked. A Raspberry Pi or a server does not go to sleep
+  by itself.
 - `harness chat`, `harness task run` and the other commands that run once
   ask for nothing.
 
@@ -135,7 +139,9 @@ everyone wants.
   brief holds it for as long as it goes; a `say` line is out long before.
 - Not covered: goals, reminders, the diary and the other things harness
   does at a time of its own. They run when the computer is awake.
-- Windows only so far. The power plan's "Allow wake timers" must be on;
+- Windows only. macOS takes a wake time from an administrator only
+  (`pmset schedule`), and harness doesn't ask for that. On Linux nothing
+  is built. The Windows power plan's "Allow wake timers" must be on;
   that setting is Windows's and yours. harness asks Windows whether the
   timer was taken, and `harness doctor` says when it was not.
 - Checked on Windows 11: the timer is set for the right minute, moved
@@ -157,5 +163,6 @@ Sleep: this computer goes to sleep after 30 minutes without use; harness run kee
 ```
 
 `Computer` never counts as a piece that doesn't work: what it says is
-yours to act on. `Sleep` comes on Windows, where the power plan is read;
-elsewhere it comes only to say that `wake = on` does nothing there.
+yours to act on. `Sleep` comes on Windows, where the power plan is read,
+and on macOS, where `pmset -g` is; on Linux it comes only to say that
+`wake = on` does nothing there.

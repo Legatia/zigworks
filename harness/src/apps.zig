@@ -21,6 +21,7 @@ const Io = std.Io;
 const askshow = @import("askshow.zig");
 const config = @import("config.zig");
 const conversations = @import("conversations.zig");
+const recall = @import("recall.zig");
 const rules = @import("rules.zig");
 const util = @import("util.zig");
 const who = @import("who.zig");
@@ -560,7 +561,8 @@ pub fn fileAbove(m: Manifest, rel: []const u8) bool {
 
 /// Whether `x` stands before `y` in a list of names, in the order the
 /// computer's own file windows list them: capitals among the small letters,
-/// a number by its value ("file-2" before "file-10"). Names that are the
+/// letters with an accent among those without ("Émile" before "Emma"), a
+/// number by its value ("file-2" before "file-10"). Names that are the
 /// same but for that ("a" and "A", "1" and "01") go by their bytes, so a
 /// folder always lists the same way.
 pub fn nameBefore(x: []const u8, y: []const u8) bool {
@@ -590,12 +592,23 @@ fn number(s: []const u8, at: *usize) []const u8 {
     return std.mem.trimStart(u8, s[from..at.*], "0");
 }
 
-/// The letter at `at.*`, small, and past it; a byte that is no text as it is.
+/// The letter at `at.*`, small and without its accent, and past it; a byte
+/// that is no text as it is.
 fn letter(s: []const u8, at: *usize) u21 {
-    const n = std.unicode.utf8ByteSequenceLength(s[at.*]) catch 1;
+    const n = std.unicode.utf8ByteSequenceLength(s[at.*]) catch {
+        at.* += 1;
+        return s[at.* - 1];
+    };
     if (at.* + n <= s.len) if (std.unicode.utf8Decode(s[at.*..][0..n])) |cp| {
         at.* += n;
-        return who.lowerLetter(cp);
+        // a Mac may keep the accent as a character of its own (0x300 to
+        // 0x36F, two bytes each) after the letter
+        while (at.* + 2 <= s.len) : (at.* += 2) {
+            if (s[at.*] != 0xCC and s[at.*] != 0xCD) break;
+            const mark = std.unicode.utf8Decode2(s[at.*..][0..2].*) catch break;
+            if (mark > 0x36F) break;
+        }
+        return recall.foldCp(who.lowerLetter(cp));
     } else |_| {};
     at.* += 1;
     return s[at.* - 1];
@@ -2507,7 +2520,9 @@ test "names_go_without_regard_to_case_and_numbers_by_value" {
         &.{ "v1.2", "v1.10", "v1.10.1", "V2" },
         // a number of more digits than any integer holds
         &.{ "n99999999999999999999999999999999999999998", "n99999999999999999999999999999999999999999", "n100000000000000000000000000000000000000000" },
-        &.{ "zebra", "\u{17d}aba 2", "\u{17e}aba 10" },
+        // a letter with an accent among those without, in one piece or two
+        &.{ "eagle", "e\u{301}mile 2", "\u{c9}mile 10", "Emma", "\u{17d}aba 2", "z\u{30c}aba 10", "zebra" },
+        &.{ "lamp", "\u{141}\u{f3}d\u{17a}", "log", "resume", "r\u{e9}sum\u{e9}", "resume 2" },
         // bytes that are no text, and a letter cut short
         &.{ "a", "a\x80", "a\xc5", "a\xff" },
     };

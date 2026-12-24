@@ -15,12 +15,18 @@
 //! Windows: a power request (PowerCreateRequest: `powercfg /requests`
 //! names it) and a waitable timer that resumes the system (it needs
 //! "Allow wake timers" in the power plan, which is Windows's to decide).
-//! Elsewhere nothing is asked yet: a Raspberry Pi or a server does not go
-//! to sleep by itself, and macOS has its own way (`caffeinate`, `pmset`).
+//! macOS: a power assertion, as `caffeinate -i` makes (`pmset -g
+//! assertions` names it). It ends with the program, however that ends. A
+//! wake time is taken from an administrator only, so none is set.
+//! Elsewhere nothing is asked: a Raspberry Pi or a server does not go to
+//! sleep by itself.
 const std = @import("std");
 const builtin = @import("builtin");
 
 const is_windows = builtin.os.tag == .windows;
+const is_macos = builtin.os.tag == .macos;
+/// The systems that are asked to stay awake.
+const asks = is_windows or is_macos;
 
 /// The computer is woken this long before the set time: its network is
 /// back by then.
@@ -57,6 +63,8 @@ var holds: u32 = 0;
 var asked = false;
 var request: ?*anyopaque = null;
 var timer: ?*anyopaque = null;
+/// macOS: the assertion that is held; 0: none.
+var assertion: u32 = 0;
 var wake_at: i64 = 0;
 var wake_state: Wake = .none;
 
@@ -133,6 +141,14 @@ pub fn holding() bool {
 }
 
 fn osHold() void {
+    if (is_macos) {
+        const kind = mac.CFStringCreateWithCString(null, "PreventUserIdleSystemSleep", mac.utf8) orelse return;
+        defer mac.CFRelease(kind);
+        const why = mac.CFStringCreateWithCString(null, "harness is working", mac.utf8) orelse return;
+        defer mac.CFRelease(why);
+        asked = mac.IOPMAssertionCreateWithName(kind, mac.level_on, why, &assertion) == 0;
+        return;
+    }
     if (!is_windows) return;
     if (request == null) {
         var ctx: win.ReasonContext = .{ .version = 0, .flags = win.reason_simple_string, .reason = .{ .simple = std.unicode.utf8ToUtf16LeStringLiteral("harness is working") } };
@@ -150,6 +166,11 @@ fn osHold() void {
 
 fn osRelease() void {
     asked = false;
+    if (is_macos) {
+        _ = mac.IOPMAssertionRelease(assertion);
+        assertion = 0;
+        return;
+    }
     if (!is_windows) return;
     const h = request orelse return;
     _ = win.PowerClearRequest(h, win.request_system_required);
@@ -197,7 +218,20 @@ pub fn wakeSet() struct { at: i64, state: Wake } {
 
 /// When this computer goes to sleep by itself, by its power plan (on
 /// mains or on battery, as it is now).
-pub fn sleeps() Sleeps {
+pub fn sleeps(a: std.mem.Allocator, io: std.Io) Sleeps {
+    if (is_macos) {
+        // The setting itself. IOKit's own call tells what is in force
+        // right now: "never", as long as any program holds the Mac awake.
+        const r = std.process.run(a, io, .{
+            .argv = &.{ "/usr/bin/pmset", "-g" },
+            .stdout_limit = .limited(1 << 16),
+            .stderr_limit = .limited(1 << 12),
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+        }) catch return .unknown;
+        defer a.free(r.stdout);
+        defer a.free(r.stderr);
+        return pmsetSleeps(r.stdout);
+    }
     if (!is_windows) return .unknown;
     const dll = win.LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll"), null, win.load_system32) orelse return .unknown;
     defer _ = win.FreeLibrary(dll);
@@ -214,9 +248,30 @@ pub fn sleeps() Sleeps {
     return if (secs == 0) .never else .{ .after = secs };
 }
 
+/// The `sleep` line of `pmset -g`, in minutes: "sleep  10", or "sleep  1
+/// (sleep prevented by caffeinate)". The Mac's settings as they are in use
+/// on its present power, so on battery the battery's.
+fn pmsetSleeps(text: []const u8) Sleeps {
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var it = std.mem.tokenizeAny(u8, line, " \t\r");
+        // not "disksleep", "displaysleep" or "Sleep On Power Button"
+        if (!std.mem.eql(u8, it.next() orelse continue, "sleep")) continue;
+        const minutes = std.fmt.parseInt(u32, it.next() orelse return .unknown, 10) catch return .unknown;
+        return if (minutes == 0) .never else .{ .after = minutes *| 60 };
+    }
+    return .unknown;
+}
+
 /// Whether Windows counts the system as required right now, by any
-/// program's asking (null: not told). For the tests.
+/// program's asking (null: not told); on macOS whether it knows of this
+/// program's asking. For the tests.
 pub fn systemRequired() ?bool {
+    if (is_macos) {
+        const told = mac.IOPMAssertionCopyProperties(assertion) orelse return false;
+        mac.CFRelease(told);
+        return true;
+    }
     if (!is_windows) return null;
     const dll = win.LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("powrprof.dll"), null, win.load_system32) orelse return null;
     defer _ = win.FreeLibrary(dll);
@@ -316,12 +371,12 @@ pub const DoctorLine = struct { text: []const u8, ok: bool = true };
 /// itself and what harness does about it, by `[computer]`'s `awake` and
 /// `wake`. Null where there is nothing to say. Not ok: `wake = on` where
 /// nothing can wake the computer.
-pub fn doctorLine(a: std.mem.Allocator, awake_on: bool, wake_on: bool) !?DoctorLine {
-    if (!is_windows) {
-        if (wake_on) return .{ .text = "[computer] wake = on does nothing on this system: waking is built for Windows so far. Take the line out", .ok = false };
+/// `s`: what `sleeps` read.
+pub fn doctorLine(a: std.mem.Allocator, s: Sleeps, awake_on: bool, wake_on: bool) !?DoctorLine {
+    if (!asks) {
+        if (wake_on) return .{ .text = "[computer] wake = on does nothing on this system: waking is built for Windows only. Take the line out", .ok = false };
         return null;
     }
-    const s = sleeps();
     if (s == .unknown and !wake_on) return null;
     var o: std.ArrayList(u8) = .empty;
     var ok = true;
@@ -338,7 +393,10 @@ pub fn doctorLine(a: std.mem.Allocator, awake_on: bool, wake_on: bool) !?DoctorL
         },
     }
     if (wake_on) {
-        if (canWake() == false) {
+        if (is_macos) {
+            ok = false;
+            try o.appendSlice(a, "; [computer] wake = on does nothing here: macOS takes a wake time only from an administrator (pmset)");
+        } else if (canWake() == false) {
             ok = false;
             try o.appendSlice(a, "; [computer] wake = on, but Windows says this computer can't be woken by a timer");
         } else if (modernStandby() == true) {
@@ -347,11 +405,22 @@ pub fn doctorLine(a: std.mem.Allocator, awake_on: bool, wake_on: bool) !?DoctorL
         } else try o.appendSlice(a, "; asleep, it is woken a minute before a trigger's set time ([computer] wake = on)");
     } else if (s == .after) {
         try o.appendSlice(a, "; a trigger's set time waits until it is awake");
-        // no word of waking where it is untried
-        if (modernStandby() != true) try o.appendSlice(a, " ([computer] wake = on wakes it)");
+        // no word of waking where it is untried, or can't be had
+        if (!is_macos and modernStandby() != true) try o.appendSlice(a, " ([computer] wake = on wakes it)");
     }
     return .{ .text = o.items, .ok = ok };
 }
+
+const mac = struct {
+    const utf8: u32 = 0x08000100;
+    const level_on: u32 = 255;
+
+    extern "CoreFoundation" fn CFStringCreateWithCString(alloc: ?*anyopaque, text: [*:0]const u8, encoding: u32) callconv(.c) ?*anyopaque;
+    extern "CoreFoundation" fn CFRelease(cf: *anyopaque) callconv(.c) void;
+    extern "IOKit" fn IOPMAssertionCreateWithName(kind: *anyopaque, level: u32, name: *anyopaque, id: *u32) callconv(.c) i32;
+    extern "IOKit" fn IOPMAssertionRelease(id: u32) callconv(.c) i32;
+    extern "IOKit" fn IOPMAssertionCopyProperties(id: u32) callconv(.c) ?*anyopaque;
+};
 
 // ---- tests ----
 
@@ -376,16 +445,17 @@ test "runs_hold_the_computer_awake_only_under_harness_run_and_the_setting" {
     hold();
     hold();
     try t.expectEqual(2, count());
-    // asked of Windows; elsewhere there is nothing to ask
-    try t.expectEqual(is_windows, holding());
-    if (is_windows) try t.expectEqual(true, systemRequired().?);
+    // asked of Windows and of macOS; elsewhere there is nothing to ask
+    try t.expectEqual(asks, holding());
+    if (asks) try t.expectEqual(true, systemRequired().?);
     release();
     // the other run still goes
-    try t.expectEqual(is_windows, holding());
+    try t.expectEqual(asks, holding());
     release();
     try t.expect(!holding());
-    // let go: unless another program asks, Windows no longer counts it
-    if (is_windows and before.? == false) try t.expectEqual(false, systemRequired().?);
+    // let go: unless another program asks, Windows no longer counts it;
+    // macOS is asked for this program's own word
+    if (asks and before.? == false) try t.expectEqual(false, systemRequired().?);
 
     // the setting off: nothing asked, and switched off in a run it lets go
     setWanted(false);
@@ -394,12 +464,12 @@ test "runs_hold_the_computer_awake_only_under_harness_run_and_the_setting" {
     release();
     setWanted(true);
     hold();
-    try t.expectEqual(is_windows, holding());
+    try t.expectEqual(asks, holding());
     setWanted(false);
     try t.expect(!holding());
     // and switched on again in the same run it holds again
     setWanted(true);
-    try t.expectEqual(is_windows, holding());
+    try t.expectEqual(asks, holding());
     release();
     try t.expect(!holding());
 }
@@ -431,18 +501,34 @@ test "doctor_says_when_this_computer_sleeps_and_a_wake_setting_that_does_nothing
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    if (is_macos) {
+        // read from this Mac, never set; a Mac that doesn't tell gets no line
+        const read = sleeps(a, t.io);
+        try t.expectEqual(read == .unknown, try doctorLine(a, read, true, false) == null);
+        const line = (try doctorLine(a, .{ .after = 600 }, true, false)).?;
+        try t.expect(line.ok);
+        try t.expectEqualStrings("this computer goes to sleep after 10 minutes without use; harness run keeps it awake while the agent works; a trigger's set time waits until it is awake", line.text);
+        try t.expectEqualStrings("this computer does not go to sleep by itself", (try doctorLine(a, .never, true, false)).?.text);
+        const off = (try doctorLine(a, .{ .after = 60 }, false, false)).?;
+        try t.expect(std.mem.indexOf(u8, off.text, "after 1 minute without use; [computer] awake = off: it may go to sleep in the middle of a run") != null);
+        // no waking is offered here, and one that is asked for is named
+        const woken = (try doctorLine(a, .{ .after = 600 }, true, true)).?;
+        try t.expect(!woken.ok);
+        try t.expect(std.mem.endsWith(u8, woken.text, "; [computer] wake = on does nothing here: macOS takes a wake time only from an administrator (pmset)"));
+        return;
+    }
     if (!is_windows) {
-        try t.expectEqual(null, try doctorLine(a, true, false));
-        const off = (try doctorLine(a, true, true)).?;
+        try t.expectEqual(null, try doctorLine(a, sleeps(a, t.io), true, false));
+        const off = (try doctorLine(a, sleeps(a, t.io), true, true)).?;
         try t.expect(!off.ok);
         try t.expect(std.mem.startsWith(u8, off.text, "[computer] wake = on does nothing on this system"));
         return;
     }
     // a Windows whose power plan can't be read says nothing without wake
-    const line = (try doctorLine(a, true, false)) orelse return;
+    const line = (try doctorLine(a, sleeps(a, t.io), true, false)) orelse return;
     try t.expect(line.ok);
     try t.expect(std.mem.startsWith(u8, line.text, "this computer "));
-    const woken = (try doctorLine(a, false, true)).?;
+    const woken = (try doctorLine(a, sleeps(a, t.io), false, true)).?;
     try t.expectEqual(canWake() != false, woken.ok);
     try t.expect(std.mem.indexOf(u8, woken.text, "[computer] wake = on") != null);
     // Windows always tells which kind of sleep this computer has, and the
@@ -452,10 +538,30 @@ test "doctor_says_when_this_computer_sleeps_and_a_wake_setting_that_does_nothing
         try t.expectEqual(modern, std.mem.indexOf(u8, woken.text, "modern standby, where waking by a timer is not yet tried") != null);
         try t.expectEqual(!modern, std.mem.indexOf(u8, woken.text, "asleep, it is woken a minute before") != null);
     }
-    if (sleeps() == .after) {
+    if (sleeps(a, t.io) == .after) {
         try t.expect(std.mem.indexOf(u8, line.text, "keeps it awake while the agent works") != null);
         try t.expect(std.mem.indexOf(u8, line.text, "a trigger's set time waits until it is awake") != null);
         try t.expectEqual(!modern, std.mem.indexOf(u8, line.text, "[computer] wake = on wakes it") != null);
         try t.expect(std.mem.indexOf(u8, woken.text, "[computer] awake = off") != null);
     }
+}
+
+test "the_sleep_setting_of_a_mac_is_read_from_pmset_and_not_what_holds_it_now" {
+    const text =
+        \\System-wide power settings:
+        \\Currently in use:
+        \\ standby              1
+        \\ Sleep On Power Button 1
+        \\ disksleep            10
+        \\ sleep                {s}
+        \\ displaysleep         0
+        \\
+    ;
+    try t.expectEqual(Sleeps{ .after = 60 }, pmsetSleeps(std.fmt.comptimePrint(text, .{"1 (sleep prevented by powerd, caffeinate)"})));
+    try t.expectEqual(Sleeps{ .after = 1800 }, pmsetSleeps(std.fmt.comptimePrint(text, .{"30"})));
+    try t.expectEqual(Sleeps.never, pmsetSleeps(std.fmt.comptimePrint(text, .{"0"})));
+    try t.expectEqual(Sleeps.unknown, pmsetSleeps(std.fmt.comptimePrint(text, .{"soon"})));
+    // no such line: not told, not "never"
+    try t.expectEqual(Sleeps.unknown, pmsetSleeps(" disksleep            10\n displaysleep         0\n"));
+    try t.expectEqual(Sleeps.unknown, pmsetSleeps(""));
 }

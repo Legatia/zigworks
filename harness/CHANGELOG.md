@@ -24,11 +24,11 @@ under `harness-vVERSION`.
 
 - `harness run` keeps the computer from going to sleep by itself while the
   agent works, and for the whole of a brief (`[computer] awake`, on by
-  default; Windows so far). The screen may still go dark, and putting it
-  to sleep yourself still works.
+  default; Windows and macOS). The screen may still go dark, and putting
+  it to sleep yourself still works.
 - `[computer] wake = on` wakes the computer a minute before the next set
   time of a brief, a schedule or a read in triggers.ini, and the log says
-  for when. Off by default, Windows only so far, and not yet tried on a
+  for when. Off by default, Windows only, and not yet tried on a
   computer that is really asleep.
 - A server inside harness, `computer`, reads the computer: free disk space,
   free memory, the Wi-Fi signal, how long it has run, and on Linux the
@@ -190,8 +190,9 @@ under `harness-vVERSION`.
   and the page of an app changed outside harness has the command with its name.
 - The page that says why an app isn't shown has the theme of `[desk] theme`,
   as the pages around it.
-- Files lists names without regard to case and numbers by their value, as
-  Finder and Windows Explorer do: file-2.txt stands before file-10.txt.
+- Files lists names without regard to case or accents and numbers by their
+  value, as Finder and Windows Explorer do: file-2.txt stands before
+  file-10.txt, Émile before Emma.
 - The review page of an app's save shows app.ini's size and SHA-256, as it
   does for every other file.
 - Open apps follow a change of `[desk] theme`. In the Log and in Files the
