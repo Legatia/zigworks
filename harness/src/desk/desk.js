@@ -180,6 +180,60 @@ function reenter() {
 class SignedOut extends Error {}
 /** No answer came at all (harness isn't running, the computer slept): what was sent may not have got there. */
 class NoAnswer extends Error {}
+/** An answer had begun and broke off: what was asked for may have been done or not. Only harness's facts, read again, tell (see onceKnown). */
+class BrokeOff extends NoAnswer {}
+
+// What the page can't do without in an answer, by the path it asks; every
+// other path answers that it is done. A list says it for each of its own;
+// an expression is the kind of a file.
+const ANSWERS = {
+  state: { seq: 0, items: [{}], conversations: [{ name: "", title: "" }], settings: {}, personality: {} },
+  events: { seq: 0, events: [{}] },
+  history: { messages: [{}] },
+  connectors: { entries: [{ name: "", title: "", about: "", state: "" }] },
+  changes: { changes: [{ n: 0, at: 0, said: "" }] },
+  "change-undo": { ok: true, said: "" },
+  answer: {},
+  press: {},
+  voice: { text: "" },
+  speech: /^audio\//,
+};
+const plainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const fits = (v, like) => {
+  if (Array.isArray(like)) return Array.isArray(v) && v.every((x) => fits(x, like[0]));
+  if (plainObject(like)) return plainObject(v) && Object.keys(like).every((k) => fits(v[k], like[k]));
+  return typeof v === typeof like;
+};
+
+/** The body of `r`, whole: its "text", or as a "blob". */
+async function bodyOf(r, as) {
+  try {
+    return await r[as]();
+  } catch (_) {
+    throw new BrokeOff(AWAY);
+  }
+}
+
+/**
+ * What `r` answers, to be used as `like` says (see ANSWERS): the one place
+ * where the page reads an answer. One that harness refused is thrown in
+ * harness's own words: an {"error": …}, or one plain sentence. Whatever else
+ * comes (a page of something between, nothing, another shape) is said in the
+ * desk's words, and nothing of it is shown.
+ */
+async function readAnswer(r, like = { ok: true }) {
+  const type = r.headers.get("content-type") || "";
+  const file = like instanceof RegExp;
+  if (r.ok && file && like.test(type)) return bodyOf(r, "blob");
+  const text = await bodyOf(r, "text");
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch (_) {}
+  if (r.ok && !file && fits(body, like)) return body;
+  const own = body && typeof body.error === "string" ? body.error : type.startsWith("text/plain") && /^[^<\n]{1,300}\.$/.test(text) ? text : "";
+  throw Object.assign(new Error((!r.ok && own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ").")), { status: r.status });
+}
 
 async function api(path, opts = {}) {
   let r;
@@ -193,13 +247,7 @@ async function api(path, opts = {}) {
     reenter();
     throw new SignedOut("signed out");
   }
-  const type = r.headers.get("content-type") || "";
-  const body = type.startsWith("application/json") ? await r.json() : await r.text();
-  if (!r.ok) {
-    const why = body && body.error ? body.error : typeof body === "string" ? body : "It didn't work (" + r.status + ").";
-    throw Object.assign(new Error(why), { status: r.status });
-  }
-  return body;
+  return readAnswer(r, ANSWERS[path.split("?")[0]]);
 }
 
 // the page is being left: what it posts from then on must outlive it (see goOut)
@@ -272,7 +320,7 @@ function minutes(started) {
 const ended = (s) => (/[.!?…]$/.test(s) ? s : s + ".");
 
 /** What is said under the chat of a change that wasn't made (harness's own sentence may start so already). */
-const notChanged = (e) => (/^Not changed\b/.test(e.message) ? e.message : "Not changed: " + ended(e.message));
+const notChanged = (e) => (e instanceof BrokeOff || /^Not changed\b/.test(e.message) ? e.message : "Not changed: " + ended(e.message));
 
 /** `s` with a capital first letter. */
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -751,11 +799,12 @@ function linkFailed(e) {
   if (misses > 1 || !S.data) setLink("lost", e && e.message);
 }
 
-function linkOk() {
+/** harness answered; `asked`: when its facts were asked for, if it is they that came. */
+function linkOk(asked) {
   const back = misses > 0 || link !== "ok";
   misses = 0;
   if (link !== "ok") setLink("ok");
-  if (back) settingsBack();
+  if (back) settingsBack(asked);
 }
 
 function quietEnd() {
@@ -1599,6 +1648,7 @@ const openItems = () => [...document.querySelectorAll("#needs .item:not(.gone), 
 /** Zoomed into with two fingers: a box at its end then lets the view move (--ends in desk.css). */
 function zoomed() {
   document.documentElement.classList.toggle("zoomed", visualViewport.scale > 1.01);
+  holdPane();
 }
 if (globalThis.visualViewport) {
   visualViewport.addEventListener("resize", zoomed);
@@ -3112,8 +3162,8 @@ $("floatBtn").addEventListener("click", async () => {
     await inTurn("float", () => post("settings", { float: on }));
     floatShut = false;
   } catch (err) {
-    // (not kept: the button and the window are as they were)
-    S.settings.float = !on;
+    // (not kept: the button and the window are as they were; broken off, the next facts say)
+    if (!(err instanceof BrokeOff)) S.settings.float = !on;
     renderHeader();
     sayFloat();
     if (!(err instanceof SignedOut)) note("composeNote", notChanged(err), true);
@@ -3183,7 +3233,7 @@ $("deepBtn").addEventListener("click", async () => {
     deepPending = false;
     renderHeader();
     if (err instanceof SignedOut) setLink("out");
-    else note("composeNote", "Not changed: " + ended(err.message), true);
+    else note("composeNote", notChanged(err), true);
   }
   deepPending = false;
   loadState();
@@ -3278,16 +3328,9 @@ async function speakMsg(m, conv) {
         reenter();
         throw new SignedOut("signed out");
       }
-      if (!r.ok) {
-        let why = await r.text();
-        try {
-          why = JSON.parse(why).error || why;
-        } catch (_) {}
-        // (it may be "Off", chosen in another window or answered a moment later: then there is nothing to say)
-        if (r.status === 409 && turn === S.speakTurn) await loadState();
-        throw new Error(why);
-      }
-      const audio = await r.blob();
+      // (it may be "Off", chosen in another window or answered a moment later: then there is nothing to say)
+      if (r.status === 409 && turn === S.speakTurn) await loadState();
+      const audio = await readAnswer(r, ANSWERS.speech);
       if (turn !== S.speakTurn) return;
       // the audio itself: the page may fetch only harness, not a blob: address
       await voice().speak({ text: spoken(m), audio });
@@ -3710,7 +3753,7 @@ async function loadState() {
     } catch (_) {}
   }
   if (!S.seq) S.seq = d.seq;
-  linkOk();
+  linkOk(asked);
   renderHeader();
   renderNeeds();
   renderTopics();
@@ -3862,12 +3905,27 @@ function askBack() {
   }, 2000);
 }
 
+// An answer that broke off (BrokeOff) leaves open whether the change was
+// made. Until harness's facts, asked for after that (`brokeAt`), have come,
+// nothing says it was or wasn't, and what was set here stays; `unknown` is
+// what is to be done then.
+let brokeAt = 0;
+let unknown = [];
+function onceKnown(f) {
+  brokeAt = performance.now();
+  unknown.push(f);
+  askBack();
+}
+/** `what` says that a change wasn't made; nothing does when that isn't known. */
+const unless = (e, what) => (e instanceof BrokeOff ? "" : what);
+
 /**
  * Why harness didn't take a change, as a sentence for its setting. With the
  * session gone the bar says so at once, and the line in the bar's words,
  * after what came of the change (`what`).
  */
 function refusal(e, what = "Not saved. ") {
+  if (e instanceof BrokeOff) brokeAt = performance.now();
   if (e instanceof NoAnswer) askBack();
   if (!(e instanceof SignedOut)) return e.message;
   setLink("out");
@@ -3893,11 +3951,11 @@ function sayOnDesk(at, text, what = "Not saved: ") {
  * ofProvider) leaves that one's reason there, for as long as it stands at
  * its own setting (`e.cause`).
  */
-function notSaved(at, e, what) {
+function notSaved(at, e, what = "Not saved: ") {
   tell(at, refusal(e), true);
   if ($("settings").open) return;
   const first = e.cause && $(e.cause);
-  if (!first || first.hidden || !first.classList.contains("bad")) return sayOnDesk(at, refusal(e, ""), what);
+  if (!first || first.hidden || !first.classList.contains("bad")) return sayOnDesk(at, refusal(e, ""), unless(e, what));
   if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);
   deskSaid.behind = at;
 }
@@ -3905,10 +3963,16 @@ function notSaved(at, e, what) {
 /**
  * harness answers again: what is said here only because it was away goes,
  * and a list that didn't load, and is being looked at, is asked for again.
- * A field keeps what was typed and its mark: that is still not saved.
+ * A field keeps what was typed and its mark: that is still not saved. Where
+ * an answer broke off, that waits for facts asked for (`asked`) after it.
  */
-function settingsBack() {
+function settingsBack(asked = 0) {
+  if (asked < brokeAt) return askBack();
+  brokeAt = 0;
   clearTimeout(backTimer);
+  const known = unknown;
+  unknown = [];
+  for (const f of known) f();
   const only = (text) => text === AWAY || text === AWAY + " Not saved." || text.endsWith(OUT);
   const kept = (id) => document.querySelector('#settings [aria-invalid="true"][aria-describedby~="' + id + '"]');
   const desk = deskSaid; // (a setting's line that goes takes it away)
@@ -3917,7 +3981,10 @@ function settingsBack() {
     if (p.id === "whoWordsOutcome") {
       wordsRefused = "Not saved.";
       wordsSaid();
-    } else if (p.closest("#chgList")) undoClear(p.closest("li"));
+    } else if (p.closest("#chgList")) {
+      // (whether that one was undone is being asked)
+      if (!undoLost.has(Number(p.closest("li").dataset.n))) undoClear(p.closest("li"));
+    }
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
     else tell(p.id, "");
   }
@@ -4106,6 +4173,7 @@ function keepAnswered(d, asked) {
  * line `at`. `send` posts it and notes it in S (true: it waits, and that is
  * said for as long as it does, see waitsUnder); refused, `back` shows what
  * harness has again. Said is only what is true of the choice that `stands`.
+ * When the answer broke off the choice stays until harness says which it has.
  */
 async function saveChoice(at, send, back, stands = () => true) {
   const last = turnAt(at);
@@ -4121,6 +4189,7 @@ async function saveChoice(at, send, back, stands = () => true) {
     done();
     refused = true;
     if (last()) notSaved(at, e);
+    if (e instanceof BrokeOff) return onceKnown(() => saving.set(at, saving.get(at) - 1));
   }
   saving.set(at, saving.get(at) - 1);
   if (refused && last() && stands()) back();
@@ -4142,13 +4211,19 @@ function saveList(of, at, has, send, back) {
   const on = askedOf.get(of);
   // walked through the options and back to where it was: nothing to save
   if (to === (on ? on.to : has())) return;
-  const mine = { to };
+  const mine = { to, lost: false };
+  const over = () => { if (askedOf.get(of) === mine) askedOf.delete(of); };
   askedOf.set(of, mine);
   saveChoice(at, async () => {
     try {
       return await send(to);
+    } catch (e) {
+      // (harness may have it: the one from before, chosen again, is a change)
+      mine.lost = e instanceof BrokeOff;
+      if (mine.lost) onceKnown(over);
+      throw e;
     } finally {
-      if (askedOf.get(of) === mine) askedOf.delete(of);
+      if (!mine.lost) over();
     }
   }, back, () => standsAt(of) === to);
 }
@@ -4168,6 +4243,8 @@ function ofProvider(what, sel, id, has, send) {
   return inTurn(what, async () => {
     if (to === undefined || has() !== to) {
       if (to !== undefined) typedFor.set(id, to);
+      // (whether it was changed isn't known: the field is still to be sent)
+      if (on && on.lost) throw new NoAnswer(AWAY);
       throw new Error("Not saved: the provider wasn't changed.", { cause: what === "system" ? "sysProviderOutcome" : "speakOutcome" });
     }
     typedFor.delete(id);
@@ -4237,28 +4314,33 @@ const dropOf = new Map();
  * focus again nothing it fires posts anything, in whatever order a web
  * view sends blur, change and the dialog's cancel. A value typed while
  * another is on its way is saved after it, also when it is the one from
- * before; the answer to the last one is the one that counts.
+ * before; the answer to the last one is the one that counts. When that
+ * broke off the value counts as on its way until harness says what it has,
+ * which the field then shows; it can be sent again until then.
  */
 function savedOnChange(id, at, now, send) {
   const input = $(id);
   let dropped = false;
   let going = null; // the value on its way to harness, or taken and not yet in the state
+  let lost = false; // the answer to it broke off
   const commit = async () => {
     const v = input.value.trim();
-    if (dropped || v === going) return;
+    if (dropped || (v === going && !lost)) return;
     // as the page filled it: no change (a refused value is sent again)
-    if (!edited(input) && input.getAttribute("aria-invalid") !== "true") return;
+    if (!edited(input) && !lost && input.getAttribute("aria-invalid") !== "true") return;
     filled.set(input, input.value);
     tell(at, "");
     input.removeAttribute("aria-invalid");
     // what harness has is there already, unless another value is on its way
     if (going === null && v === now()) return;
     going = v;
+    lost = false;
     underway.add(input);
     const last = turnAt(at);
     const done = slow(at, last);
     const arrived = () => {
       going = null;
+      lost = false;
       underway.delete(input);
     };
     try {
@@ -4268,8 +4350,12 @@ function savedOnChange(id, at, now, send) {
     } catch (e) {
       done();
       if (!last()) return;
-      arrived();
-      input.setAttribute("aria-invalid", "true");
+      lost = e instanceof BrokeOff;
+      if (lost) onceKnown(() => { if (last()) arrived(); });
+      else {
+        arrived();
+        input.setAttribute("aria-invalid", "true");
+      }
       return notSaved(at, e);
     }
     const drawn = await loadState();
@@ -4442,11 +4528,13 @@ async function setTheme(choice) {
   } catch (e) {
     done();
     if (!last()) return;
+    // (an answer that broke off: the one chosen stays until harness says which it has)
+    if (e instanceof BrokeOff) themeHad = choice;
     if (!waiting.has(themes)) showTheme(themeHad);
     if (S.settings) S.settings.theme = themeHad;
     // said where the press was: in Settings while it is open, else under the chat
     if ($("settings").open) tell("themeOutcome", refusal(e), true);
-    else sayOnDesk("themeOutcome", refusal(e, ""));
+    else sayOnDesk("themeOutcome", refusal(e, ""), unless(e, "Not saved: "));
   }
   themeAsked = null;
   if (!waiting.has(themes)) themeHad = null;
@@ -4515,12 +4603,14 @@ async function setAvatarSize(size) {
   } catch (e) {
     done();
     if (!last()) return;
+    // (as the theme)
+    if (e instanceof BrokeOff) sizeHad = size;
     showAvatarSize(sizeHad);
     if (S.settings) S.settings.avatar_size = sizeHad;
     renderSizeChoice();
     // said where the press was: in Settings while it is open, else under the chat
     if ($("settings").open) tell("sizeOutcome", refusal(e), true);
-    else sayOnDesk("sizeOutcome", refusal(e, ""));
+    else sayOnDesk("sizeOutcome", refusal(e, ""), unless(e, "Not saved: "));
   }
   sizeHad = null;
 }
@@ -4651,10 +4741,20 @@ for (const [id, at, key, has] of whoFields) {
     if (has === "own_name") S.who.name = v || ((S.who.choices || []).find((c) => c.id === S.who.id) || {}).name || "";
   }));
 }
-// a name as long as it may be: the limit is said under it, where the next letter did not go
+// a name as long as it may be: the limit is said under it from the first
+// letter that doesn't go in, however the field got full, until there is room
 for (const id of ["whoName", "whoAddress"]) {
-  $(id).addEventListener("input", () => { $(id + "Hint").hidden = $(id).value.length < $(id).maxLength; });
-  $(id).addEventListener("blur", () => { $(id + "Hint").hidden = true; });
+  const input = $(id);
+  const hint = $(id + "Hint");
+  const room = () => input.maxLength - input.value.length + input.selectionEnd - input.selectionStart;
+  const goesIn = (text, left) => { hint.hidden = text.replace(/[\r\n]/g, "").length <= left; };
+  // (letters being composed are cut to the room there was once they are done; a correction stands for letters that are there)
+  let composed = 0;
+  input.addEventListener("beforeinput", (e) => { if (e.data && !e.isComposing && e.inputType !== "insertReplacementText") goesIn(e.data, room()); });
+  input.addEventListener("compositionstart", () => { composed = room(); });
+  input.addEventListener("compositionend", (e) => goesIn(e.data, composed));
+  input.addEventListener("input", () => { if (input.value.length < input.maxLength) hint.hidden = true; });
+  input.addEventListener("blur", () => { hint.hidden = true; });
 }
 
 /** Another personality answers; its portrait comes with it, where that portrait is installed (bringPortrait). */
@@ -4723,9 +4823,11 @@ const ownLeft = () => (ownBack !== null ? ownBack : S.data && wordsChanged() ? $
 const wordsChanged = () => $("whoWords").value.trim() !== (S.who.words || "").trim();
 // "Save words" pressed and harness not answered yet; harness's refusal of the
 // words in the field; Settings asked to close with words not saved, or while
-// they are on their way (it then closes when they are taken)
+// they are on their way (it then closes when they are taken); the press whose
+// answer broke off: whether harness has those words isn't known
 let wordsGoing = false;
 let wordsRefused = "";
+let wordsLost = null;
 let wordsAsked = false;
 let wordsLeave = false;
 
@@ -4756,7 +4858,7 @@ function wordsBtn() {
 function wordsSaid() {
   const p = $("whoWordsOutcome");
   const changed = wordsChanged();
-  if (changed && wordsRefused) $("whoWords").setAttribute("aria-invalid", "true");
+  if (changed && wordsRefused && !wordsLost) $("whoWords").setAttribute("aria-invalid", "true");
   else $("whoWords").removeAttribute("aria-invalid");
   const drop = $("whoWordsDrop");
   // gone with the focus on it, the focus goes to the words
@@ -4766,12 +4868,13 @@ function wordsSaid() {
   drop.removeAttribute("aria-disabled");
   if (!changed) {
     wordsRefused = "";
+    wordsLost = null;
     wordsAsked = false;
     if (!p.classList.contains("ok")) tell("whoWordsOutcome", "");
     return;
   }
   // (asked to close, that is answered first; harness's refusal is there again at the next keystroke)
-  const text = wordsAsked ? "Not saved. Save or discard first." : wordsRefused || "Not saved";
+  const text = wordsAsked ? (wordsLost ? AWAY : "Not saved.") + " Save or discard first." : wordsRefused || "Not saved";
   if (p.textContent === text) return;
   tell("whoWordsOutcome", wordsRefused || wordsAsked ? text : "", true);
   if (wordsRefused || wordsAsked) return;
@@ -4790,6 +4893,7 @@ $("whoWordsBtn").addEventListener("click", () => once($("whoWordsBtn"), async ()
   const words = field.value.trim();
   wordsGoing = true;
   wordsRefused = "";
+  wordsLost = null;
   wordsAsked = false;
   // (what the page put there is these words now: the ones from before, typed again meanwhile, are the owner's)
   const put = wordsPut;
@@ -4807,6 +4911,16 @@ $("whoWordsBtn").addEventListener("click", () => once($("whoWordsBtn"), async ()
     tell("whoWordsOutcome", "");
     // refused: what was typed stays, with harness's sentence beside the button
     wordsRefused = refusal(e);
+    if (e instanceof BrokeOff) {
+      const mine = (wordsLost = {});
+      onceKnown(() => {
+        if (wordsLost !== mine) return;
+        wordsLost = null;
+        wordsRefused = "";
+        wordsBtn();
+        wordsSaid();
+      });
+    }
     return wordsSaid();
   }
   wordsGoing = false;
@@ -4829,6 +4943,7 @@ $("whoWordsDrop").addEventListener("click", () => {
   field.value = S.who.words || "";
   wordsPut = field.value;
   wordsRefused = "";
+  wordsLost = null;
   wordsAsked = false;
   field.focus();
   wordsBtn();
@@ -5051,7 +5166,7 @@ function renderConnectors() {
   // the connected first, each state's by title
   // (each word by itself: "google cloud" finds Google's Cloud SQL)
   const shown = all.filter((c) => q.split(/\s+/).every((w) => (c.name + " " + c.title + " " + c.about).toLowerCase().includes(w)));
-  shown.sort((x, y) => (x.state === "off") - (y.state === "off") || x.title.localeCompare(y.title, "en", { sensitivity: "base" }));
+  shown.sort((x, y) => (x.state === "off") - (y.state === "off") || x.title.localeCompare(y.title, "en", { sensitivity: "base", numeric: true }));
   for (const c of shown) {
     const [said, how] = connStates[c.state] || connStates.off;
     const li = el("li", c.state === "off" ? null : connTodo.includes(c.state) ? "todo" : "on");
@@ -5103,15 +5218,15 @@ retry("chgAgain", loadChanges, "tabChanges");
  * says when, and the row's words have the button's room too (the change the
  * Undo made is listed when the pane is opened next). Refused, the facts line
  * says "Not undone" and harness's sentence stands where the change's did, cut
- * at the row's height with "Show all".
+ * at the row's height with "Show all". When the answer broke off (`ok` is
+ * null) only that stands there, until the list says it (undoAsk).
  */
-function undoSaid(n, said, ok) {
-  const at = Date.now() / 1000;
+function undoSaid(n, said, ok, at = Date.now() / 1000) {
   const c = changes && (changes.changes || []).find((x) => x.n === n);
   // (a list read since the press may say so already)
   const known = !!c && !!c.undone_at;
   if (ok && c && !known) c.undone_at = at;
-  if (!ok && !$("settings").open) sayOnDesk("chgSaid" + n, said, "Not undone: ");
+  if (!ok && !$("settings").open) sayOnDesk("chgSaid" + n, said, ok === null ? "" : "Not undone: ");
   // (taken after all: what the desk says of it no longer holds)
   if (ok && deskSaid && deskSaid.at === "chgSaid" + n) sayOnDesk(deskSaid.at, "");
   const li = $("chgList").querySelector('li[data-n="' + n + '"]');
@@ -5127,12 +5242,12 @@ function undoSaid(n, said, ok) {
   put(tag, "");
   tag.hidden = true;
   if (b) b.removeAttribute("aria-disabled");
-  if (!(ok && known)) {
+  if (ok !== null && !(ok && known)) {
     // (a line too narrow for it breaks before it, at its dot: a part is never broken)
     facts.append(el("span", "came", " "), el("span", "came part", ok ? "· Undone " + when(at) : "· Not undone"));
   }
   note(p.id, said, !ok);
-  p.classList.toggle("sr", ok);
+  p.classList.toggle("sr", !!ok);
   if (!ok) {
     li.classList.add("refused");
     if (b) b.setAttribute("aria-describedby", "chgWhat" + n + " " + p.id);
@@ -5145,6 +5260,26 @@ function undoSaid(n, said, ok) {
     facts.focus({ preventScroll: true });
   }
   li.classList.add("undone");
+}
+
+// the changes whose Undo broke off, by number, until harness's list says what came of it
+const undoLost = new Set();
+/** The Undo of change `n` broke off. Once harness is back its list is asked, and only this row says what is in it. */
+function undoAsk(n) {
+  undoLost.add(n);
+  onceKnown(async () => {
+    let c = null;
+    try {
+      c = (await api("changes")).changes.find((x) => x.n === n);
+    } catch (e) {
+      if (e instanceof NoAnswer && undoLost.has(n)) return undoAsk(n);
+    }
+    // (pressed again meanwhile: what comes of that is said)
+    if (!undoLost.delete(n)) return;
+    const li = $("chgList").querySelector('li[data-n="' + n + '"]');
+    if (li && c && c.undone_at) undoSaid(n, "Undone.", true, c.undone_at);
+    else if (li) undoClear(li);
+  });
 }
 
 /** The change's own words again in its row; the row keeps the height it has. */
@@ -5259,17 +5394,19 @@ function undoButton(c, what) {
     if (performance.now() - askedAt < 500) return;
     // a press on a button is answered at once
     undoing.add(c.n);
+    undoLost.delete(c.n);
     ask(false, true);
     let outcome = null;
     try {
       const d = await post("change-undo", { n: c.n });
       outcome = { said: d.said, ok: d.ok };
     } catch (e) {
-      outcome = { said: refusal(e, ""), ok: false };
+      outcome = { said: refusal(e, ""), ok: e instanceof BrokeOff ? null : false };
     }
     ask(false);
     undoing.delete(c.n);
     undoSaid(c.n, outcome.said, outcome.ok);
+    if (outcome.ok === null) undoAsk(c.n);
   }));
   // leaving it takes the question back
   b.addEventListener("blur", () => { if (armed) ask(false); });
@@ -5709,10 +5846,10 @@ async function frontOf(name) {
     return r.ok ? r : null;
   };
   const ini = await get("avatar.ini");
-  const still = ini && ((await ini.text()).match(/^still\s*=\s*(\S+)/m) || [])[1];
+  const still = ini && ((await bodyOf(ini, "text")).match(/^still\s*=\s*(\S+)/m) || [])[1];
   const photo = still && (await get(still));
   if (!photo) throw new Error("The portrait didn't load: its photo isn't in avatars/" + name + "/.");
-  return photo.blob();
+  return bodyOf(photo, "blob");
 }
 
 /** The line `at`, where a press will be answered, comes into view: gliding, but at once after a key and with reduced motion. */
@@ -5724,8 +5861,14 @@ function toView(at) {
 /** A photo not taken: why, in the line `at`; once Settings is closed also under the chat. (`part`: harness has the new photo, and only its fit is missing.) */
 function photoRefused(at, e, part) {
   const why = refusal(e, part ? "" : undefined);
-  tell(at, part || e instanceof SignedOut ? why : ended(why) + " Not saved.", true);
-  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), "Portrait not saved: ");
+  tell(at, part || e instanceof SignedOut ? why : ended(why) + unless(e, " Not saved."), true);
+  photoUnknown(at, e);
+  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), unless(e, "Portrait not saved: "));
+}
+
+/** The answer to a photo broke off: that goes from the line `at` once harness is back, and nothing is said of what came of it. */
+function photoUnknown(at, e) {
+  if (e instanceof BrokeOff) onceKnown(() => { if (!fitting && $(at).textContent === AWAY) photoClear(at); });
 }
 
 /** The fit's files didn't come. Is harness there at all? If it isn't, that is what is said. */
@@ -5789,6 +5932,7 @@ async function runFit(name, at, photo, closed, fresh) {
     await loadState();
   } catch (e) {
     notSaved(at, e, "Portrait not saved: ");
+    photoUnknown(at, e);
   }
   S.avatarName = null;
   ensureAvatar();
@@ -5838,10 +5982,29 @@ photoPress("closedBtn", "fitOutcome", "closedFile", async (name, photo) => runFi
 // the focus anywhere else, another tab, and the dialog closing.
 let bubbleOf = null; // the "i" whose bubble is open
 
+/**
+ * A bubble lies in its pane, so what it can't use of a move goes to the
+ * pane, and only what that can't use to the view. Zoomed in the move is the
+ * view's: the pane holds still for as long as a bubble in it is open
+ * (desk.css), and keeps the width its scrollbar takes.
+ */
+function holdPane() {
+  const dlg = $("settings");
+  // (`open` first: the page is zoomed into before anything here is set)
+  const on = dlg.open && document.documentElement.classList.contains("zoomed") && dlg.contains(bubbleOf);
+  if (on === dlg.classList.contains("held")) return;
+  const box = scroller();
+  const wide = box.clientWidth;
+  dlg.classList.remove("gutter");
+  dlg.classList.toggle("held", on);
+  dlg.classList.toggle("gutter", on && box.clientWidth !== wide);
+}
+
 function closeBubble(back) {
   const b = bubbleOf;
   if (!b) return;
   bubbleOf = null;
+  holdPane();
   unplace($(b.getAttribute("aria-controls")));
   b.setAttribute("aria-expanded", "false");
   if (back) b.focus();
@@ -5893,9 +6056,14 @@ function placeBubble(b) {
   bubble.hidden = false;
   b.setAttribute("aria-expanded", "true");
   bubbleOf = b;
+  holdPane();
   // the room there is: from under the tabs to the dialog's foot
-  const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom) + 8;
+  const roof = () => Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom) + 8;
+  const top = roof();
   const low = view.bottom - 12;
+  // (in a short window the heading over the tabs goes up with the pane first: that much more room there is over the line)
+  const head = dlg === $("settings") ? -parseFloat(getComputedStyle(dlg.querySelector(".dlg-top")).top) : 0;
+  const up = Math.max(0, head - dlg.scrollTop);
   const line = bubble.previousElementSibling.getBoundingClientRect();
   let box = bubble.getBoundingClientRect();
   const need = box.bottom - low; // what is missing under the line, in the dialog's box
@@ -5904,24 +6072,27 @@ function placeBubble(b) {
   let above = false;
   if (inPane && need <= 0) above = false;
   else if (lack <= 0) above = true;
-  else if (inPane && need <= Math.min(further, line.top - top)) dlg.scrollTop += need;
-  else if (lack <= Math.min(dlg.scrollTop, low - line.bottom)) {
+  else if (inPane && need <= Math.min(further, line.top - top + up)) dlg.scrollTop += need;
+  else if (lack <= Math.min(dlg.scrollTop - head, low - line.bottom)) {
     dlg.scrollTop -= lack;
     above = true;
   } else {
     // whole neither way: under its line with the pane as high as it goes, and scrolling in itself
-    const by = Math.max(0, Math.min(need, further, line.top - top));
-    dlg.scrollTop += by;
-    end -= by;
+    // (the line right under the tabs where not even the least height is left)
+    const least = 96;
+    const was = dlg.scrollTop;
+    const by = Math.max(0, Math.min(need, line.top - top + up));
+    dlg.scrollTop += by + Math.min(8, Math.max(0, least - (low - box.top + by)));
+    end -= dlg.scrollTop - was;
     box = bubble.getBoundingClientRect();
-    scrollsInItself(bubble, b, Math.max(96, Math.min(low, end - 8) - box.top));
+    scrollsInItself(bubble, b, Math.max(least, Math.min(low, end - 8) - box.top));
   }
   if (above) {
     const at = bubble.previousElementSibling.getBoundingClientRect();
     box = bubble.getBoundingClientRect();
     bubble.style.marginTop = parseFloat(getComputedStyle(bubble).marginTop) + (at.top - 6 - box.height - box.top) + "px";
   }
-  snapBubble(bubble, b, above, top, Math.min(low, end - 8));
+  snapBubble(bubble, b, above, roof(), Math.min(low, end - 8));
   box = bubble.getBoundingClientRect();
   const from = b.getBoundingClientRect();
   bubble.style.transformOrigin = Math.round(from.left + from.width / 2 - box.left) + "px " + (above ? "100%" : "0");
