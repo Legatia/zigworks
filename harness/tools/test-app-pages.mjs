@@ -1179,7 +1179,8 @@ await check('inbox/app.js: at harness\'s midnight the times take their date, wit
     eq(end(), before, how + ', the same day:');
     p.ahead += 24 * 3600 * 1000;
     await p.poll();
-    eq(/\d [A-Z][a-z]{2} \d\d:\d\d/.test(end()), true, how + ', the next day (' + end() + '):');
+    // (no-break spaces: a date is never parted)
+    eq(/\d\u00a0[A-Z][a-z]{2}\u00a0\d\d:\d\d/.test(end()), true, how + ', the next day (' + end() + '):');
   }
 });
 
@@ -1992,12 +1993,12 @@ await check('log/app.js: at harness\'s midnight the times take their date, the r
   const p = await log({ lines: [L(1, { kind: 'turn', rid: 1, run: 'chat', by: 'owner', text: 'hello', time: new Date().toISOString() })] });
   const row = p.rows()[0], meta = () => row.querySelector('.meta').textContent;
   const before = meta();
-  if (/[A-Z][a-z]{2} \d\d:\d\d/.test(before)) throw new Error('a line of today has its date: ' + before);
+  if (/[A-Z][a-z]{2}\s\d\d:\d\d/.test(before)) throw new Error('a line of today has its date: ' + before);
   await p.next();
   eq(meta(), before, 'the same day:');
   p.later(24 * 3600 * 1000);
   await p.next();
-  eq(/\d+ [A-Z][a-z]{2} \d\d:\d\d/.test(meta()), true, 'the next day (' + meta() + '):');
+  eq(/\d+\u00a0[A-Z][a-z]{2}\u00a0\d\d:\d\d/.test(meta()), true, 'the next day (' + meta() + '):');
   eq(p.rows()[0] === row, true, 'the same row:');
 });
 
@@ -2019,7 +2020,7 @@ await check('log/app.js: the check says when it was made and what it found; harn
   // at midnight its time takes its date, like the times beside it
   p.later(24 * 3600 * 1000);
   await p.next();
-  eq(/^Checked at \d+ [A-Z][a-z]{2} \d\d:\d\d: line 17, or one before it, /.test(p.el('verified').textContent) + ' ' + p.el('verified').className, 'true bad', 'the next day: ' + p.el('verified').textContent);
+  eq(/^Checked at \d+\u00a0[A-Z][a-z]{2}\u00a0\d\d:\d\d: line 17, or one before it, /.test(p.el('verified').textContent) + ' ' + p.el('verified').className, 'true bad', 'the next day: ' + p.el('verified').textContent);
   // harness gone: the check says it was not made; the lines stay and this page adds nothing
   p.st.down = true;
   p.press(p.el('verify'));
@@ -2112,7 +2113,7 @@ await check("common/style.css: under the system's contrast theme what a fill or 
   const at = css.indexOf('@media (forced-colors: active)'), last = css.indexOf('@media (prefers-reduced-motion: reduce)');
   eq(at > 0 && at < last && css.lastIndexOf('@media') === last, true, 'its place:');
   const block = css.slice(at, last);
-  for (const rule of ['ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight;', 'button.open[aria-current="true"] { border-left: 4px solid Highlight;', 'ul.rows li + li::before { height: 0; border-top: 1px solid; }', 'button.btn { clip-path: none; border: 1px solid ButtonText; }', 'button.btn:focus-visible { outline: 2px solid Highlight;', '.spelled { outline: 1px solid currentColor;']) if (!block.includes(rule)) throw new Error('missing: ' + rule);
+  for (const rule of ['ul.list li.wanted::before, ul.list li.urgent::before { width: 4px; background: Highlight; }', 'button.open[aria-current="true"] { border-left: 4px solid Highlight;', 'ul.rows li + li::before { height: 0; border-top: 1px solid; }', 'button.btn { clip-path: none; border: 1px solid ButtonText; }', 'button.btn:focus-visible { outline: 2px solid Highlight;', '.spelled { outline: 1px solid currentColor;']) if (!block.includes(rule)) throw new Error('missing: ' + rule);
 });
 
 await check('common/style.css: no ligatures in code, a file or a log line, whatever a "font" says after it', () => {

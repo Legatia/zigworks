@@ -56,12 +56,17 @@
   // the lines shown whole, by seq; the rows as drawn
   var whole = {};
   var made = [];
-  // the count as last said (a slow run's "Loading…" gives way to it again)
+  // the count as last said; a run on its way takes long ("Loading…" stands for
+  // the count); why the lines could not be read, while none ever were
   var counted = "";
+  var slowly = false;
+  var unread = "";
   // a run in the list ended since it was read: the list does not say so yet
   var ended = false;
   // the filter over all lines, while a run is open (which has its own)
   var typed = "";
+  // the run the page's address asks for, while it is on its way
+  var opening = 0;
   // why the runs, the lines or a run could not be read ("": they could)
   // `away`: harness gave no answer while nothing at all had been read yet
   var trouble = { runs: "", lines: "", run: "", away: "" };
@@ -73,6 +78,8 @@
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
+  // inside a fact that is read as one (a date, a count and its word, "Run 9"): it goes on to the next line whole
+  var TIE = "\u00a0";
   var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   // at most this many runs are read, this many rows drawn, and this many lines kept
   var RUNS = 100;
@@ -183,12 +190,17 @@
   }
 
   // the log's time (2026-12-21T22:37:50Z) as the desk writes it: "23:37"
-  // today, "21 Dec 23:37" on any other day; a line's with its seconds
+  // today, "21 Dec 23:37" on any other day, "19 Nov 2025 18:20" on one of
+  // another year more than 180 days away; a line's with its seconds
   function when(iso, seconds) {
     var ms = Date.parse(iso);
     if (!iso || isNaN(ms)) return iso || "";
+    var now = Date.now();
+    var away = Math.abs(dayOf(now) - dayOf(ms));
+    if (!away) return clock(ms, seconds);
     var d = local(ms);
-    return dayOf(ms) === dayOf(Date.now()) ? clock(ms, seconds) : d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + clock(ms, seconds);
+    var year = d.getUTCFullYear();
+    return [d.getUTCDate(), months[d.getUTCMonth()]].concat(away > 180 && year !== local(now).getUTCFullYear() ? year : [], clock(ms, seconds)).join(TIE);
   }
 
   // what started a run, in words: "you", "the schedule “morning”"
@@ -203,9 +215,9 @@
   // alone (which the runs' list has as "(private, N bytes)")
   function text(v) {
     if (v == null) return "";
-    if (typeof v === "object" && v.bytes != null) return "Private, " + v.bytes + " bytes";
+    if (typeof v === "object" && v.bytes != null) return "Private, " + v.bytes + TIE + "bytes";
     var m = /^\(private, (\d+) bytes\)$/.exec(String(v));
-    return m ? "Private, " + m[1] + " bytes" : String(v);
+    return m ? "Private, " + m[1] + TIE + "bytes" : String(v);
   }
 
   // how a run ended is "answered", or the sentence that says why it did not
@@ -234,8 +246,8 @@
     // a run's last line: its answer, or why it ended without one
     if (l.ended_by) add("ended: " + text(l.ended_by), true);
     else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
-    if (l.steps != null) add(l.steps + (l.steps === 1 ? " step" : " steps"), false);
-    var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run " + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
+    if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
+    var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
     var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP) };
     var hay = d.what + " " + d.meta;
     var read = plain(hay);
@@ -354,7 +366,19 @@
       else counted = (part ? "The newest " : "") + total + (total === 1 ? " line" : " lines");
     } else if (n === 0) counted = "No line matches.";
     else counted = n + " of " + (part ? "the newest " : "") + total + (total === 1 ? " line" : " lines") + (n > ROWS ? SEP + "the newest " + ROWS + " shown" : "");
-    state.textContent = counted;
+    status();
+  }
+
+  // The line over the lines: their count. While none were ever read there is
+  // nothing to count, whatever is typed: why they could not be read, or that
+  // they are on their way (after the desk's 300 ms; with harness gone the
+  // runs' line has said it for the page). The filter applies as they come.
+  function status() {
+    var none = !run && !loaded;
+    var why = none && !slowly ? unread : "";
+    var line = why || (slowly || (none && waited && !trouble.away) ? "Loading…" : none ? "" : counted);
+    state.className = why ? "state bad" : "state";
+    if (state.textContent !== plain(line)) put(state, line);
   }
 
   // The times are written anew when the day changes ("23:58" is "21 Dec
@@ -414,19 +438,8 @@
   function busy(on) {
     lines.classList.toggle("busy", on);
     lines.setAttribute("aria-busy", on ? "true" : "false");
-    state.textContent = on ? "Loading…" : counted;
-  }
-
-  // nothing read yet: a failure is said in the place's own line, whose room is there
-  function first(line, where) {
-    if (line) {
-      put(where, line);
-      where.className = "state bad";
-    } else if (where.className === "state bad") {
-      // (it is still being asked for)
-      where.textContent = waited ? "Loading…" : "";
-      where.className = "state";
-    }
+    slowly = on;
+    status();
   }
 
   // What could not be read. Before the first read of the runs or the lines:
@@ -442,11 +455,19 @@
       linesLine = "";
     }
     var out = [];
-    if (!runsRead) first(runsLine, runsState);
-    else if (runsLine) out.push(runsLine);
-    if (!loaded) first(linesLine, state);
-    else if (linesLine) out.push(linesLine);
-    if (!loaded && !linesLine && !run) state.textContent = waited && !trouble.away ? "Loading…" : "";
+    if (runsRead && runsLine) out.push(runsLine);
+    else if (runsLine) {
+      put(runsState, runsLine);
+      runsState.className = "state bad";
+    } else if (runsState.className === "state bad") {
+      // (it is still being asked for)
+      runsState.textContent = waited ? "Loading…" : "";
+      runsState.className = "state";
+    }
+    // (a run can be open before the lines were read: the line over its lines is its own)
+    unread = loaded || run ? "" : linesLine;
+    if (linesLine && !unread) out.push(linesLine);
+    status();
     if (out.length === 2 && trouble.runs === trouble.lines) out = [because("The log didn't load", trouble.runs) + again];
     if (trouble.run) out.push(trouble.run);
     var line = out.join(" ");
@@ -587,7 +608,7 @@
 
   // a run's facts, its row's second line
   function facts(r) {
-    var said = ["Run " + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + (r.steps === 1 ? " step" : " steps") : ""];
+    var said = ["Run" + TIE + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + TIE + (r.steps === 1 ? "step" : "steps") : ""];
     var m = el("span", "meta");
     put(m, said.filter(Boolean).join(SEP));
     // how it ended: "Answered", or the sentence that says why it did not;
@@ -634,9 +655,9 @@
     runsState.textContent = list.length ? "" : "No runs yet.";
     runsState.hidden = list.length > 0;
     runs.textContent = "";
-    // (the open run's row is always among those shown)
+    // (the open run's row is always among those shown, from the first drawing on)
     var some = list.filter(function (r, i) {
-      return runsAll || i < 5 || (run && r.rid === run.rid);
+      return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;
     });
     some.forEach(function (r) {
       var li = el("li");
@@ -684,6 +705,7 @@
           titles[c.name] = c.title;
         });
         var opens = runsRead ? 0 : asksFor();
+        opening = opens;
         runList = d.runs || [];
         runsRead = true;
         // (at the first answer nothing is under the list yet: the lines are asked for after it)
@@ -707,11 +729,13 @@
       });
   }
 
-  // The lines are asked for once the runs' first answer is in, so the page
-  // is drawn from its top down and nothing drawn is pushed away.
+  // The filter and the lines are drawn, and the lines asked for, once the
+  // runs' first answer is in, so the page is drawn from its top down and
+  // nothing drawn is pushed away.
   function begin() {
     if (begun) return;
     begun = true;
+    $("linesPart").hidden = false;
     follow();
   }
 
@@ -765,6 +789,9 @@
         filter.value = "";
         // it follows while it runs: its lines written from now on wait behind "N new lines"
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
+        opening = 0;
+        // (why the lines were not read goes from the line over them to the page's foot)
+        if (!loaded) tell();
         // (a run older than the list has its label from its first line)
         var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
         put(title, "Run " + rid + (label ? ": " + label : ""));
@@ -781,6 +808,7 @@
       .catch(function (e) {
         if (mine !== asked) return;
         clearTimeout(slow);
+        opening = 0;
         busy(false);
         // what is shown stays as it is
         unopenedGone = !!e.gone;
@@ -947,7 +975,7 @@
   // a slow first answer is said, after the desk's 300 ms
   setTimeout(function () {
     waited = true;
-    if (!loaded && !state.textContent && !trouble.away) state.textContent = "Loading…";
+    status();
     if (!runsRead && !runsState.textContent) runsState.textContent = "Loading…";
   }, 300);
   // harness's page has the owner's theme and says when it changes: only that

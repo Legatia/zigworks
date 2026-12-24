@@ -852,8 +852,9 @@ pub const Server = struct {
         return out.items;
     }
 
-    /// The page of apps: each a row that opens it, or that says why it
-    /// can't be opened (its files changed). `from_desk`: asked for
+    /// The page of apps: the built-ins, then the others by title, each a
+    /// row that opens it, or that says why it can't be opened (its files
+    /// changed). `from_desk`: asked for
     /// with the desk's session, so its header has the way back to the desk.
     fn homeHtml(s: *Server, a: std.mem.Allocator, from_desk: bool) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
@@ -862,6 +863,11 @@ pub const Server = struct {
         try out.appendSlice(a, "<main><ul>");
         var rows: std.ArrayList(Found) = .empty;
         for (try s.approvedNames(a)) |name| if (try s.findApp(a, name)) |f| try rows.append(a, f);
+        std.mem.sort(Found, rows.items, {}, struct {
+            fn lt(_: void, x: Found, y: Found) bool {
+                return apps.titleBefore(x.title, x.name, y.title, y.name);
+            }
+        }.lt);
         for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in{s}</small></a></li>", .{ b.name, b.title, try twin(a, rows.items, b.name, b.title) });
         for (rows.items) |f| {
             const name = f.name;
@@ -1834,6 +1840,20 @@ test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
         "<span>Log</span><small>Built in</small>",
     }) |row| try expectHas(twins, row);
     for ([_][]const u8{ "my-inbox", "other" }) |x| try t.expect(try apps.remove(t.io, a, f.apps_dir, f.state_dir, x));
+    // the built-ins first, then by the title each row shows, numbers by value; not by the names, which it doesn't show
+    for ([_][2][]const u8{ .{ "alpha", "App 10" }, .{ "mike", "App 2" }, .{ "zulu", "app 1" }, .{ "aardvark", "Zebra" } }) |x| {
+        const at = try std.fmt.allocPrint(a, "apps/{s}", .{x[0]});
+        try d.createDirPath(t.io, at);
+        try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/app.ini", .{at}), .data = try std.fmt.allocPrint(a, "[app]\nname = {s}\ntitle = {s}\n", .{ x[0], x[1] }) });
+        try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/index.html", .{at}), .data = "<!doctype html>" });
+        _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, x[0], "owner", 1);
+    }
+    var listed = (try get(a, f.s.port, try f.shellPath(""), f.host)).body;
+    for ([_][]const u8{ "<span>Inbox</span>", "<span>Log</span>", "<span>Files</span>", "<span>app 1</span>", "<span>App 2</span>", "<span>App 10</span>", "<span>My &lt;Notes&gt;</span>", "<span>Zebra</span>" }) |x| {
+        try expectHas(listed, x);
+        listed = listed[std.mem.indexOf(u8, listed, x).?..];
+    }
+    for ([_][]const u8{ "alpha", "mike", "zulu", "aardvark" }) |x| try t.expect(try apps.remove(t.io, a, f.apps_dir, f.state_dir, x));
 
     // changed after its approval, its manifest too, or gone but for the
     // approval: said by its own name (its title is part of what changed),
@@ -1984,10 +2004,20 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
         try expectHas(js, "paths(mark(el(\"div\", \"title\"), words(both[0]) ||");
-        try expectHas(js, "if (i) e.insertBefore(el(\"wbr\"), n);");
+        // (the room a title's path has to break is an empty element, no letter)
+        try expectHas(js, "if (i) (option || e).insertBefore(el(\"wbr\"), option ? null : n);");
+        // a command reads as it will run: an option is never parted at its dashes, by elements alone
+        try expectHas(js, "var OPTION = /(^|[^\\w-])(--?[^\\s-]|--$)/;");
+        try expectHas(js, "var DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
+        try expectHas(js, "if (t) option.append(j % 2 ? el(\"span\", \"dash\", t) : document.createTextNode(t));");
     }
-    try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
-    try expectHas(shell_js, "text.append(mark(el(\"div\", x[0]), x[1]));");
+    for ([_]struct { []const u8, []const u8 }{ .{ shell_css, "\n#bar " }, .{ builtins[0].file("style.css").?, "\n" }, .{ deskFile("float.css").?, "\n.need " } }) |x| {
+        var buf: [96]u8 = undefined;
+        try expectHas(x[0], try std.fmt.bufPrint(&buf, "{s}.opt {{ display: inline-block; max-width: 100%; }}", .{x[1]}));
+        try expectHas(x[0], try std.fmt.bufPrint(&buf, "{s}.dash {{ white-space: nowrap; }}", .{x[1]}));
+    }
+    try expectHas(inbox_js, "var pre = paths(mark(el(\"pre\", cls), value), true);");
+    try expectHas(shell_js, "text.append(paths(mark(el(\"div\", x[0]), x[1]), true));");
     try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
     try expectHas(shell_js, "var btn = mark(el(\"button\"), c.label);");
     // no answer is filled, 12 px part them, and an input method's Enter sends nothing
@@ -2001,6 +2031,49 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // the item a link asks for: one taller than the window from its start
     try expectHas(inbox_js, "li.scrollIntoView({ block: li.offsetHeight > win.innerHeight ? \"start\" : \"center\" });");
     for (builtins) |b| try expectHas(b.file("style.css").?, "scroll-margin: 12px 0; }");
+}
+
+test "the_log_and_the_inbox_part_no_fact_and_the_log_counts_only_lines_it_has_read" {
+    const log_js: []const u8 = @embedFile("apps/log/app.js");
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    for ([_][]const u8{ log_js, inbox_js }) |js| {
+        // a date is one piece; its year stands where the day is of another one and more than 180 days away
+        try expectHas(js, "var TIE = \"\\u00a0\";");
+        try expectHas(js, "concat(away > 180 && year !== local(now).getUTCFullYear() ? year : [], clock");
+        try expectHas(js, ".join(TIE);");
+    }
+    try expectHas(inbox_js, "\"asked \" + it.count + TIE + \"times\"");
+    try expectHas(log_js, "l.steps + TIE + (l.steps === 1 ? \"step\" : \"steps\")");
+    try expectHas(log_js, "r.steps + TIE + (r.steps === 1 ? \"step\" : \"steps\")");
+    try expectHas(log_js, "[\"Run\" + TIE + r.rid, ");
+    // while no line was ever read, the line over them says why, never a count
+    try expectHas(log_js, "var none = !run && !loaded;");
+    try expectHas(log_js, "none ? \"\" : counted);");
+    try t.expectEqual(1, std.mem.count(u8, log_js, "put(state, "));
+    try t.expect(std.mem.indexOf(u8, log_js, "state.textContent = ") == null);
+    // the filter is drawn once the runs have answered, and stays where it is
+    try expectHas(@embedFile("apps/log/index.html"), "<div id=\"linesPart\" hidden>");
+    try expectHas(log_js, "$(\"linesPart\").hidden = false;");
+    const css = builtins[0].file("style.css").?;
+    try expectHas(css, "\n.fold + #linesPart > .row { margin-top: 12px; }");
+    try expectHas(css, "\n.meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;");
+    // the mark of an item stands in the page's edge, its words in the column
+    try expectHas(css, "ul.list li.urgent::before { content: \"\"; position: absolute; top: 0; bottom: 0; left: -12px; width: 2px;");
+    // the first line stands as high on every page of an app
+    try expectHas(css, "min-height: 44px; margin: -12px -8px 4px; }");
+    try expectHas(shell_css, "\nmain ul { list-style: none; margin: -12px -6px 0;");
+}
+
+test "the_header_of_the_app_pages_has_its_words_on_one_line_and_a_link_is_drawn_as_one" {
+    try expectHas(shell_css, "\nheader a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px 1px;");
+    try expectHas(shell_css, "min-width: 132px; min-height: 44px; padding: 0 8px 1px;");
+    try expectHas(shell_css, "\nheader .lost.in, header .newer.in p { padding-bottom: 1px; }");
+    try expectHas(shell_css, "\nheader .live:not(.two) { text-decoration: none; background: linear-gradient(currentColor, currentColor)");
+    // as wide as the window, the list has no edge of its own
+    try expectHas(shell_css, "@media (max-width: 460px) {\n  #bar, .over > .took { border-left: 0; }");
+    try expectHas(shell_css, "main li a:hover { background: var(--hover); color: var(--link-hi); }");
+    // signed out, the floating window's line opens the desk as in a live session
+    try expectHas(deskFile("float.js").?, "sayLine(line, text, st === \"live\" || S.out);");
 }
 
 test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_systems_contrast_theme" {
@@ -2028,7 +2101,7 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
         try t.expect(std.mem.startsWith(u8, css[last..], "@media (prefers-reduced-motion: reduce) {"));
         // the open run, an item the link asked for, an urgent one, the line between rows, a button's edge and ring
         try expectHas(css[contrast..last], "button.open[aria-current=\"true\"] { border-left: 4px solid Highlight;");
-        try expectHas(css[contrast..last], "ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight;");
+        try expectHas(css[contrast..last], "ul.list li.wanted::before, ul.list li.urgent::before { width: 4px; background: Highlight; }");
         try expectHas(css[contrast..last], "ul.rows li + li::before { height: 0; border-top: 1px solid; }");
         try expectHas(css[contrast..last], "button.btn { clip-path: none; border: 1px solid ButtonText; }");
         try expectHas(css[contrast..last], "button.btn:focus-visible { outline: 2px solid Highlight;");
@@ -2243,7 +2316,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     try expectHas(files_js, "if (target && document.hasFocus()) go(target, known || target === mark);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
-    try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");
+    try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;");
     try expectHas(@embedFile("apps/log/index.html"), "<button type=\"button\" class=\"link\" id=\"runsFresh\" hidden></button>");
     // the times are written anew when harness's day changes
     try expectHas(log_js, "var now = dayOf(Date.now());");
@@ -3667,7 +3740,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
     try expectHas(float, "paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
-    try expectHas(float, "const d = put(el(\"div\", cls), text);");
+    try expectHas(float, "const d = paths(put(el(\"div\", cls), text), true);");
     try expectHas(float, "const b = put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label);");
     try expectHas(float, "put(line, text);");
     const css = deskFile("float.css").?;
@@ -4310,7 +4383,9 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     // (the room a title's path has to break is an empty element, no letter)
     try expectHas(js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
     const float_js = deskFile("float.js").?;
-    try expectHas(float_js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
+    try expectHas(float_js, "const OPTION = /(^|[^\\w-])(--?[^\\s-]|--$)/;");
+    try expectHas(float_js, "const DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
+    try expectHas(float_js, "[...(i ? [el(\"wbr\")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el(\"span\", \"dash\", t) : t)) : [s])]");
     try expectHas(float_js, "const title = paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
     try expectHas(deskFile("float.css").?, "white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }");
     try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");

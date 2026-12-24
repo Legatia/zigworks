@@ -23174,7 +23174,7 @@ pub const Core = struct {
     }
 
     /// The apps the desk opens (`/desk/apps/NAME`): the built-ins, then the
-    /// approved ones, by name. One whose folder isn't what was approved is
+    /// approved ones, by title. One whose folder isn't what was approved is
     /// `changed`, and has its name for a title (the title is part of what
     /// changed): its page says why it isn't served.
     fn deskAppsJson(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
@@ -23189,30 +23189,34 @@ pub const Core = struct {
         }
         const apps_dir = try std.fs.path.join(a, &.{ c.paths.home, "apps" });
         const state_dir = try std.fs.path.join(a, &.{ c.paths.state, "apps" });
-        var names: std.ArrayList([]const u8) = .empty;
+        const Row = struct { name: []const u8, title: []const u8, changed: bool };
+        var rows: std.ArrayList(Row) = .empty;
         if (Io.Dir.cwd().openDir(c.io, state_dir, .{ .iterate = true })) |d_const| {
             var d = d_const;
             defer d.close(c.io);
             var it = d.iterate();
-            while (it.next(c.io) catch null) |e| if (e.kind == .directory and apps_mod.validName(e.name)) try names.append(a, try a.dupe(u8, e.name));
+            while (it.next(c.io) catch null) |e| if (e.kind == .directory and apps_mod.validName(e.name)) {
+                const name = try a.dupe(u8, e.name);
+                const stands = apps_mod.standing(c.io, a, apps_dir, state_dir, name) catch continue;
+                const title = switch (stands) {
+                    .none => continue,
+                    .changed => name,
+                    .approved => |as| if (as.folder.manifest.title.len > 0) as.folder.manifest.title else name,
+                };
+                try rows.append(a, .{ .name = name, .title = title, .changed = stands == .changed });
+            };
         } else |_| {}
-        std.mem.sort([]const u8, names.items, {}, struct {
-            fn lt(_: void, x: []const u8, y: []const u8) bool {
-                return std.mem.lessThan(u8, x, y);
+        std.mem.sort(Row, rows.items, {}, struct {
+            fn lt(_: void, x: Row, y: Row) bool {
+                return apps_mod.titleBefore(x.title, x.name, y.title, y.name);
             }
         }.lt);
-        for (names.items) |name| {
-            const stands = apps_mod.standing(c.io, a, apps_dir, state_dir, name) catch continue;
-            const title = switch (stands) {
-                .none => continue,
-                .changed => name,
-                .approved => |as| if (as.folder.manifest.title.len > 0) as.folder.manifest.title else name,
-            };
+        for (rows.items) |r| {
             if (n > 0) try out.append(a, ',');
             n += 1;
-            try out.print(a, "{{\"name\":\"{s}\",\"title\":", .{name});
-            try util.jsonString(out, a, title);
-            if (stands == .changed) try out.appendSlice(a, ",\"changed\":true");
+            try out.print(a, "{{\"name\":\"{s}\",\"title\":", .{r.name});
+            try util.jsonString(out, a, r.title);
+            if (r.changed) try out.appendSlice(a, ",\"changed\":true");
             try out.append(a, '}');
         }
         try out.append(a, ']');
@@ -54104,6 +54108,12 @@ test "the_desk_lists_the_apps" {
     const st = deskCall(&f, .GET, "state", "", "").body;
     try expectHas(st, "\"apps\":[{\"name\":\"inbox\",\"title\":\"Inbox\"}");
     try expectHas(st, "{\"name\":\"notes\",\"title\":\"My notes\"}");
+    // the built-ins first, then by title (what the list shows) with numbers by value, not by name
+    try installApp(&f, "alpha", "[app]\nname = alpha\ntitle = App 10\n", &.{.{ "index.html", "x" }});
+    try installApp(&f, "mike", "[app]\nname = mike\ntitle = App 2\n", &.{.{ "index.html", "x" }});
+    try installApp(&f, "zulu", "[app]\nname = zulu\ntitle = app 1\n", &.{.{ "index.html", "x" }});
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"name\":\"zulu\",\"title\":\"app 1\"},{\"name\":\"mike\",\"title\":\"App 2\"},{\"name\":\"alpha\",\"title\":\"App 10\"},{\"name\":\"notes\",\"title\":\"My notes\"}]");
+    for ([_][]const u8{ "alpha", "mike", "zulu" }) |name| try t.expect(try apps_mod.remove(t.io, f.e.arena.allocator(), try std.fs.path.join(f.e.arena.allocator(), &.{ f.core.paths.home, "apps" }), try std.fs.path.join(f.e.arena.allocator(), &.{ f.core.paths.state, "apps" }), name));
     // one whose files changed since is listed too, and marked: its page says
     // why it isn't served. Its title is part of what changed; so is one whose
     // folder is gone, while a folder nobody approved is not listed

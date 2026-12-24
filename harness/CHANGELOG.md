@@ -250,6 +250,24 @@ under `harness-vVERSION`.
 - The Enter that finishes a word of an input method (Japanese, Chinese,
   Korean) no longer sends the message or the answer in a WebKit from before
   April 2026.
+- A command that waits for your answer is never broken inside the dashes of
+  an option: `--save-dev` goes on to the next line whole, in the floating
+  window, in the bar over the apps and in the Inbox. What is copied is the
+  command as it is.
+- The Log says "No line matches." and "No lines yet." only of lines it has
+  read. Until then it says "Loading…" or why they didn't load, whatever is
+  typed in the filter.
+- The Log's filter and lines are drawn once the runs are there, so they no
+  longer move down as the page loads.
+- The page of apps and the desk's Apps list the apps by title, with numbers by
+  their value: "App 2" stands before "App 10". Until now they went by the
+  app's name, which isn't shown.
+- In the Log and the Inbox no date, count or "Run 9" is broken over two
+  lines, times stand under one another in figures of one width, and a day of
+  another year more than 180 days away has its year.
+- In the Inbox the words of an urgent item, and of one opened by a link,
+  stand in line with the others. Its mark is in the page's edge.
+- Signed out, "Open the desk." in the floating window opens the desk.
 
 ### iMessage
 
