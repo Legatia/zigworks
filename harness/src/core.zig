@@ -21867,12 +21867,19 @@ pub const Core = struct {
         }
     }
 
-    /// The open items and alerts, the owner's theme (a page that is open
+    /// The open items and alerts, how the last ones closed, the owner's theme (a page that is open
     /// follows it), and the live session as the desk's strip has it.
     fn barJson(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const items = try c.inboxJson(a, false);
         var out: std.ArrayList(u8) = .empty;
-        try out.appendSlice(a, items[0 .. items.len - 1]);
+        try out.appendSlice(a, "{\"closed\":");
+        {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            try inbox_mod.renderClosed(&out, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
+        }
+        try out.append(a, ',');
+        try out.appendSlice(a, items[1 .. items.len - 1]);
         try out.print(a, ",\"theme\":\"{s}\",\"live\":", .{@tagName(c.deskTheme())});
         try c.liveJson(a, &out);
         try out.append(a, '}');
@@ -21880,7 +21887,7 @@ pub const Core = struct {
     }
 
     /// The bar's calls (`/s/SHELL/api/...`): `GET inbox`, every open item
-    /// oldest first, with `alerts`, the urgent alerts nobody is on, `theme`,
+    /// oldest first, with `closed`, how those closed last did, `alerts`, the urgent alerts nobody is on, `theme`,
     /// the owner's, and `live`, the desk's own word on a live session (an
     /// app never gets it: it asks with its own token); `POST answer {"id","key","text"}`, through the one
     /// way an item is answered, via `bar`.
@@ -21905,7 +21912,7 @@ pub const Core = struct {
             const said: []const u8 = switch (took) {
                 .taken => "",
                 .unknown => "There is no such item.",
-                .closed => "That item was answered already.",
+                .closed => c.masks.scrubAlloc(a, c.tookText(a, @intCast(id), took)) catch "It is closed.",
                 .not_offered => "That is not one of the item's choices.",
                 .buttons_only => "That item takes its buttons only.",
                 .failed => "It is still open.",
@@ -22830,6 +22837,7 @@ pub const Core = struct {
         var urgent_n: usize = 0;
         var open_n: usize = 0;
         var items: std.ArrayList(u8) = .empty;
+        var closed: std.ArrayList(u8) = .empty;
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
@@ -22848,10 +22856,12 @@ pub const Core = struct {
                 if (it.urgent) urgent_n += 1;
             }
             open_n = open_items.items.len;
+            try inbox_mod.renderClosed(&closed, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
         }
         try out.appendSlice(a, ",\"items\":[");
         try out.appendSlice(a, c.masks.scrubAlloc(a, items.items) catch items.items);
-        try out.append(a, ']');
+        try out.appendSlice(a, "],\"closed\":");
+        try out.appendSlice(a, c.masks.scrubAlloc(a, closed.items) catch closed.items);
         const alerts_n = c.alerts.openCount();
         try out.print(a, ",\"alerts\":{d},\"runs\":", .{alerts_n});
         const runs_n = try c.deskRunsJson(a, &out);
@@ -22937,7 +22947,9 @@ pub const Core = struct {
     }
 
     /// The apps the desk opens (`/desk/apps/NAME`): the built-ins, then the
-    /// approved ones served as approved.
+    /// approved ones, by name. One whose folder isn't what was approved is
+    /// `changed`, and has its name for a title (the title is part of what
+    /// changed): its page says why it isn't served.
     fn deskAppsJson(c: *Core, a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
         try out.append(a, '[');
         var n: usize = 0;
@@ -22951,7 +22963,7 @@ pub const Core = struct {
         const apps_dir = try std.fs.path.join(a, &.{ c.paths.home, "apps" });
         const state_dir = try std.fs.path.join(a, &.{ c.paths.state, "apps" });
         var names: std.ArrayList([]const u8) = .empty;
-        if (Io.Dir.cwd().openDir(c.io, apps_dir, .{ .iterate = true })) |d_const| {
+        if (Io.Dir.cwd().openDir(c.io, state_dir, .{ .iterate = true })) |d_const| {
             var d = d_const;
             defer d.close(c.io);
             var it = d.iterate();
@@ -22963,12 +22975,17 @@ pub const Core = struct {
             }
         }.lt);
         for (names.items) |name| {
-            const as = (apps_mod.asApproved(c.io, a, apps_dir, state_dir, name) catch null) orelse continue;
-            const m = as.folder.manifest;
+            const stands = apps_mod.standing(c.io, a, apps_dir, state_dir, name) catch continue;
+            const title = switch (stands) {
+                .none => continue,
+                .changed => name,
+                .approved => |as| if (as.folder.manifest.title.len > 0) as.folder.manifest.title else name,
+            };
             if (n > 0) try out.append(a, ',');
             n += 1;
             try out.print(a, "{{\"name\":\"{s}\",\"title\":", .{name});
-            try util.jsonString(out, a, if (m.title.len > 0) m.title else name);
+            try util.jsonString(out, a, title);
+            if (stands == .changed) try out.appendSlice(a, ",\"changed\":true");
             try out.append(a, '}');
         }
         try out.append(a, ']');
@@ -39178,7 +39195,7 @@ test "bar_shows_every_open_item_and_answers_each_once" {
     const second = barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{ids[1]}));
     try t.expectEqualStrings("{\"took\":\"taken\",\"said\":\"\"}", second.body);
     const again = barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"deny\"}}", .{ids[1]}));
-    try t.expectEqualStrings("{\"took\":\"closed\",\"said\":\"That item was answered already.\"}", again.body);
+    try expectHas(again.body, "{\"took\":\"closed\",\"said\":\"Already answered: Approve, ");
     try expectHas(barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"maybe\"}}", .{ids[0]})).body, "\"took\":\"not_offered\"");
     try expectHas(barCall(&f, .POST, "answer", "{\"id\":999,\"key\":\"approve\"}").body, "\"took\":\"unknown\"");
     // the page says which item it showed: with that number given to another
@@ -39207,6 +39224,77 @@ test "bar_shows_every_open_item_and_answers_each_once" {
     try t.expectEqual(1, jv.arr(jv.get(jv.parse(a, open), "items")).?.len);
     try expectHas(open, "{\"v\":1,\"id\":");
     try t.expectEqual(3, jv.arr(jv.get(jv.parse(a, appCall(&f, "notes", .GET, "inbox", "state=all", "").body), "items")).?.len);
+}
+
+test "a_press_on_a_closed_item_is_told_how_it_closed" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const Case = struct { status: inbox_mod.Status, why: ?[]const u8 = null, private: bool = false, said: []const u8 };
+    for ([_]Case{
+        .{ .status = .expired, .said = "Already closed: no answer in time." },
+        .{ .status = .withdrawn, .why = "its run stopped", .said = "Already closed: withdrawn, its run stopped." },
+        .{ .status = .withdrawn, .why = "a newer one took its place", .said = "Already closed: withdrawn, a newer one took its place." },
+        .{ .status = .void, .why = "harness restarted", .said = "Already closed: void, harness restarted." },
+        // a private item's reason is not kept: none is said, not another one
+        .{ .status = .withdrawn, .why = "a newer one took its place", .private = true, .said = "Already closed: withdrawn." },
+        .{ .status = .void, .why = "harness restarted", .private = true, .said = "Already closed: void." },
+    }) |x| {
+        const id = try f.core.addItem(.{
+            .kind = "question",
+            .by = "workflow:w/s",
+            .conversation = "main",
+            .waiter = "harness",
+            .private = x.private,
+            .title = "Which one?",
+            .body = "Which one?",
+            .choices = &.{ .{ .key = "approve", .label = "Approve" }, .{ .key = "deny", .label = "Deny" } },
+        });
+        try t.expect(f.core.settle(id, x.status, .{ .text = x.why, .at = f.core.now(), .via = .harness }));
+        const body = try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{id});
+        const want = try std.fmt.allocPrint(a, "{{\"took\":\"closed\",\"said\":\"{s}\"}}", .{x.said});
+        // from the bar, the desk and the floating window, as in the chat
+        try t.expectEqualStrings(want, barCall(&f, .POST, "answer", body).body);
+        try t.expectEqualStrings(want, deskCall(&f, .POST, "answer", "", body).body);
+        try t.expectEqualStrings(x.said, f.core.tookText(a, id, .closed));
+    }
+    // answered from another place, and harness still at it: not closed yet
+    const id = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "main", .waiter = "harness", .title = "Which one?", .body = "Which one?", .choices = &.{.{ .key = "approve", .label = "Approve" }} });
+    {
+        f.core.inbox.mutex.lockUncancelable(f.core.io);
+        defer f.core.inbox.mutex.unlock(f.core.io);
+        f.core.inbox.find(id).?.settling = true;
+    }
+    try t.expectEqualStrings("{\"took\":\"closed\",\"said\":\"It is being answered already.\"}", barCall(&f, .POST, "answer", try std.fmt.allocPrint(a, "{{\"id\":{d},\"key\":\"approve\"}}", .{id})).body);
+}
+
+test "the_desk_and_the_bar_are_told_how_an_item_closed_and_an_app_is_not" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    var ids: [3]u64 = undefined;
+    for (&ids) |*id| id.* = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "main", .waiter = "harness", .title = "Which one?", .body = "Which one?", .text = .answer });
+    try expectHas(barCall(&f, .GET, "inbox", "").body, "{\"closed\":[],\"items\":[");
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, ",\"closed\":[]");
+    const made = jv.str(jv.get(jv.arr(jv.get(jv.parse(a, barCall(&f, .GET, "inbox", "").body), "items")).?[0], "created")).?;
+    try t.expect(f.core.settle(ids[0], .withdrawn, .{ .text = "its run stopped", .at = f.core.now(), .via = .harness }));
+    try t.expectEqual(.taken, f.core.answerItem(ids[1], "", "the blue one", .telegram));
+    const want = try std.fmt.allocPrint(a, "{{\"id\":{d},\"created\":\"{s}\",\"said\":\"Withdrawn: its run stopped.\"}}", .{ ids[0], made });
+    // the bar's own call, and the desk's, which the floating window reads too
+    for ([_][]const u8{ barCall(&f, .GET, "inbox", "").body, deskCall(&f, .GET, "state", "", "").body }) |body| {
+        try expectHas(body, want);
+        try t.expectEqual(1, jv.arr(jv.get(jv.parse(a, body), "items")).?.len);
+        const closed = jv.arr(jv.get(jv.parse(a, body), "closed")).?;
+        try t.expectEqual(2, closed.len);
+        for (closed) |x| if (jv.int(jv.get(x, "id")).? == ids[1]) try t.expectEqualStrings("Answered elsewhere.", jv.str(jv.get(x, "said")).?);
+        try t.expect(std.mem.indexOf(u8, body, "the blue one") == null);
+        try t.expect(std.mem.indexOf(u8, body, "\"token\"") == null);
+    }
+    // an app's own read of the inbox has its items and no such list
+    try installApp(&f, "notes", "[app]\nname = notes\nreads = inbox\n", &.{.{ "index.html", "x" }});
+    for ([_][]const u8{ "state=open", "state=all" }) |query| try t.expect(std.mem.indexOf(u8, appCall(&f, "notes", .GET, "inbox", query, "").body, "\"closed\"") == null);
 }
 
 test "app_save_asks_every_time_and_installs_what_was_shown" {
@@ -53268,6 +53356,19 @@ test "the_desk_lists_the_apps" {
     const st = deskCall(&f, .GET, "state", "", "").body;
     try expectHas(st, "\"apps\":[{\"name\":\"inbox\",\"title\":\"Inbox\"}");
     try expectHas(st, "{\"name\":\"notes\",\"title\":\"My notes\"}");
+    // one whose files changed since is listed too, and marked: its page says
+    // why it isn't served. Its title is part of what changed; so is one whose
+    // folder is gone, while a folder nobody approved is not listed
+    const a = f.e.arena.allocator();
+    const apps_dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ apps_dir, "notes", "app.ini" }), .data = "[app]\nname = notes\ntitle = Your bank\n" });
+    try installApp(&f, "gone", "[app]\nname = gone\n", &.{.{ "index.html", "x" }});
+    try Io.Dir.cwd().deleteTree(t.io, try std.fs.path.join(a, &.{ apps_dir, "gone" }));
+    try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ apps_dir, "stray" }));
+    const now = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(now, ",{\"name\":\"gone\",\"title\":\"gone\",\"changed\":true},{\"name\":\"notes\",\"title\":\"notes\",\"changed\":true}]");
+    try t.expect(std.mem.indexOf(u8, now, "Your bank") == null);
+    try t.expect(std.mem.indexOf(u8, now, "\"stray\"") == null);
 }
 
 test "the_port_falls_back_to_a_free_one_when_the_next_ten_are_taken" {

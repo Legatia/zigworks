@@ -180,12 +180,12 @@ static SIZE outer(int w, int h) {
 
 // ---- the room on the screen ----
 
-// The work area of `w`'s screen: all a window can use of it.
-static RECT work_area(HWND w) {
+// The work area of a screen: all a window can use of it.
+static RECT work_on(HMONITOR screen) {
     MONITORINFO mi;
     memset(&mi, 0, sizeof mi);
     mi.cbSize = sizeof mi;
-    GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTOPRIMARY), &mi);
+    GetMonitorInfoW(screen, &mi);
 #ifdef HDESK_TEST_HOOKS
     // "X Y W H": a small screen, pretended
     wchar_t t[64];
@@ -195,6 +195,8 @@ static RECT work_area(HWND w) {
 #endif
     return mi.rcWork;
 }
+
+static RECT work_area(HWND w) { return work_on(MonitorFromWindow(w, MONITOR_DEFAULTTOPRIMARY)); }
 
 // The least size of the window: the pages' own, or what the screen has.
 static SIZE least(HWND w) {
@@ -967,7 +969,9 @@ static void start_web_view(void) {
 // environment and profile, so the desk's session is its session too. Closed,
 // its web view and window are let go: off, it costs nothing. The page is
 // dragged by its head (CSS app-region, IsNonClientRegionSupportEnabled);
-// its height follows the page's, the window's lower edge kept where it is.
+// its height follows the page's, the window's lower edge kept where it is;
+// where its head would then be over the top of the screen, the window stands
+// lower for as long as it is that high (float_fit).
 
 enum { FLOAT_W = 300, FLOAT_MARGIN = 16 };
 static HWND float_hwnd;
@@ -975,6 +979,11 @@ static ICoreWebView2Controller *fctl;
 static ICoreWebView2 *fweb;
 static int float_on;
 static int float_css_h = 90;
+// how much lower than its kept lower edge it stands now, for want of room
+static int float_down;
+// a hand drags it; where it was when that began
+static BOOL float_moving;
+static RECT float_from;
 static wchar_t float_url[512];
 static const wchar_t float_cls[] = L"harness-desk-float";
 
@@ -985,7 +994,7 @@ static void float_frame_path(wchar_t *out, size_t len) {
     free(home);
 }
 
-// Where it was: its left edge and its lower edge.
+// Where it is kept: its left edge and its lower edge.
 static void float_save(void) {
     if (!float_hwnd) return;
     RECT r;
@@ -994,7 +1003,7 @@ static void float_save(void) {
     float_frame_path(path, sizeof path / sizeof path[0]);
     FILE *f = _wfopen(path, L"w");
     if (!f) return;
-    fprintf(f, "%ld %ld\n", r.left, r.bottom);
+    fprintf(f, "%ld %ld\n", r.left, r.bottom - float_down);
     fclose(f);
 }
 
@@ -1030,6 +1039,40 @@ static RECT float_rect(int css_h, UINT d) {
     r.right = r.left + w;
     r.top = r.bottom - h;
     return r;
+}
+
+// Its lower edge, and the answers on it, is about to move by `px` without the
+// owner's hand: the page holds what is pressed meanwhile (footMoved).
+static void float_tell(int px) {
+    if (!fweb) return;
+    wchar_t js[64];
+    _snwprintf(js, 64, L"window.footMoved&&window.footMoved(%d)", MulDiv(px, 96, (int)dpi_of(float_hwnd)));
+    js[63] = 0;
+    ICoreWebView2_ExecuteScript(fweb, js, NULL);
+}
+
+// The window as high as its page asks, and never higher than its screen's
+// work area: on the lower edge it is kept at, or, where its head would be
+// over the work area's top, as much lower as it takes. When it opens, when
+// its page or its screen changes, and when the hand lets go of it.
+static void float_fit(void) {
+    RECT r;
+    if (!float_hwnd || !GetWindowRect(float_hwnd, &r)) return;
+    int d = (int)dpi_of(float_hwnd), w = MulDiv(FLOAT_W, d, 96), h = MulDiv(float_css_h, d, 96);
+    int foot = float_moving ? r.bottom : r.bottom - float_down;
+    POINT corner = { r.left + w / 2, foot - 8 };
+    RECT room = work_on(MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST));
+    if (IsRectEmpty(&room)) return;
+    if (h > room.bottom - room.top) h = room.bottom - room.top;
+    int top = foot - h;
+    // (in the hand it goes where the hand does: brought down when let go)
+    if (!float_moving) {
+        if (top < room.top) top = room.top;
+        float_down = top + h - foot;
+    }
+    if (top == r.top && h == r.bottom - r.top && w == r.right - r.left) return;
+    if (top + h != r.bottom) float_tell(top + h - r.bottom);
+    SetWindowPos(float_hwnd, NULL, r.left, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void float_release(void) {
@@ -1198,15 +1241,37 @@ static LRESULT CALLBACK float_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOVE:
         if (fctl) ICoreWebView2Controller_NotifyParentWindowPositionChanged(fctl);
         return 0;
-    case WM_EXITSIZEMOVE:
+    case WM_ENTERSIZEMOVE:
+        float_moving = TRUE;
+        GetWindowRect(w, &float_from);
+        return 0;
+    case WM_EXITSIZEMOVE: {
+        // where the hand left it, it is kept from now on (a press on its head
+        // that moved nothing leaves it kept where it was)
+        RECT r;
+        float_moving = FALSE;
+        if (GetWindowRect(w, &r) && (r.left != float_from.left || r.bottom != float_from.bottom)) float_down = 0;
+        float_fit();
         float_save();
         return 0;
+    }
+    // (posted, as the desk's: Windows moves windows itself while a screen changes)
+    case WM_HD_FIT:
+        float_fit();
+        return 0;
+    case WM_DISPLAYCHANGE:
+        PostMessageW(w, WM_HD_FIT, 0, 0);
+        break;
+    case WM_SETTINGCHANGE:
+        if (wp == SPI_SETWORKAREA) PostMessageW(w, WM_HD_FIT, 0, 0);
+        break;
     case WM_SETFOCUS:
         if (fctl) ICoreWebView2Controller_MoveFocus(fctl, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)lp;
-        SetWindowPos(w, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (float_moving) SetWindowPos(w, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        else float_fit();
         return 0;
     }
     // Alt+F4 on it: as its own close button
@@ -1249,6 +1314,8 @@ void hdesk_float_open(const char *url) {
         if (!RegisterClassExW(&wc)) return;
         registered = 1;
     }
+    float_down = 0;
+    float_moving = FALSE;
     RECT r = float_rect(float_css_h, dpi());
     // on top of the others, not in the taskbar or Alt+Tab
     float_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, float_cls, L"Gweyn Harness", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
@@ -1256,6 +1323,7 @@ void hdesk_float_open(const char *url) {
     // its own screen's scale, if it isn't the desk's
     RECT again = float_rect(float_css_h, dpi_of(float_hwnd));
     SetWindowPos(float_hwnd, NULL, again.left, again.top, again.right - again.left, again.bottom - again.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    float_fit();
     // round corners where Windows draws them (11 and later)
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
     if (dwm) {
@@ -1288,12 +1356,7 @@ void hdesk_float_height(int css_px) {
     if (css_px < 48) css_px = 48;
     if (css_px > 640) css_px = 640;
     float_css_h = css_px;
-    if (!float_hwnd) return;
-    RECT r;
-    if (!GetWindowRect(float_hwnd, &r)) return;
-    int h = MulDiv(css_px, (int)dpi_of(float_hwnd), 96);
-    if (h == r.bottom - r.top) return;
-    SetWindowPos(float_hwnd, NULL, r.left, r.bottom - h, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    float_fit();
 }
 
 void hdesk_show_main(void) {
@@ -1838,6 +1901,21 @@ void hdesk_test_float_js(const char *js) {
     free(w);
 #else
     (void)js;
+#endif
+}
+
+// The floating window dragged to a place on its screen's work area (the
+// smoke's `fdrag`), as Windows tells of a drag.
+void hdesk_test_float_drag(int x, int y) {
+#ifdef HDESK_TEST_HOOKS
+    if (!float_hwnd) return;
+    RECT room = work_area(float_hwnd);
+    SendMessageW(float_hwnd, WM_ENTERSIZEMOVE, 0, 0);
+    SetWindowPos(float_hwnd, NULL, room.left + x, room.top + y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SendMessageW(float_hwnd, WM_EXITSIZEMOVE, 0, 0);
+#else
+    (void)x;
+    (void)y;
 #endif
 }
 

@@ -205,7 +205,7 @@ body[data-state="lost"] .state { color: var(--bad); }
    ended (as tall as they were); where the line under them was, the
    way to put it away. Nothing else in the window moves. */
 .need .ended { display: flex; align-items: center; min-height: 44px; margin-top: 8px; }
-.need .ended .said { margin: 0; min-height: 0; }
+.need .ended .said { flex: 0 1 auto; margin: 0; min-height: 0; }
 /* what an answer came to: the line's room is always there, so its coming
    moves nothing */
 .need .said { margin: 2px 0 0; min-height: 18px; font-size: 13px; line-height: 18px; color: var(--soft); overflow-wrap: anywhere; }

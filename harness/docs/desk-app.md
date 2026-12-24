@@ -182,11 +182,12 @@ harness isn't answering, "Signed out" when the session has ended) and its
 line, a new reply for 20 seconds, and under it the first open item (urgent
 ones first) whole, with its choices. An urgent item that comes while the
 pointer or the keyboard is on those choices waits until it has left them;
-the line says "Urgent: 1 more". An item answered elsewhere, or expired,
-while the pointer is on its choices or the keyboard in its box keeps its
-box, without them: "Answered elsewhere." or "Expired." stands in their place until the pointer has left
-the box, or until "Dismiss". The next item's choices take no press in
-their first half second. A press counts by when and where it began: held
+the line says "Urgent: 1 more". An item that closes while the pointer is on
+its choices or the keyboard in its box keeps its box, without them: how it
+closed stands in their place, in the desk's words ("Answered elsewhere.",
+"Withdrawn: its run stopped.", "It is closed."), until the pointer has left
+the box, or until "Dismiss". The next item's choices take no press in their
+first half second. A press counts by when and where it began: held
 until after that half second, or until its text or its choice has come into
 view, it gives nothing, whatever other key is pressed meanwhile. A key
 held down presses once, a choice or a link. Another item that comes or goes
@@ -218,7 +219,9 @@ in words on the desk · 1 more"). Drag it by its top; it keeps its place
 (`desk-webview\float-frame`) and grows with what it shows (up to 640 px,
 then what is over the choices scrolls), its lower edge staying put: a
 reply moves no choice on the screen, and one that leaves the item no room
-goes (it is on the desk). Its × (or Alt+F4) closes it. The
+goes (it is on the desk). Where it would grow over the top of the screen it
+stands lower for as long as it is that high, and goes back after; a press
+under way as it moves counts for nothing, and the item says so. Its × (or Alt+F4) closes it. The
 choice is `[desk] float` in config.ini, so it opens again at the next
 start. It is a web view of its own in the desk's InPrivate
 session, loads harness's `/desk/float` and nothing else, gets no

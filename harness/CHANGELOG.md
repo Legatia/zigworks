@@ -81,6 +81,10 @@ under `harness-vVERSION`.
   pressed meanwhile, a held key presses once, and text counts as read only
   in the part of the window in view, zoomed with two fingers too.
 - There what an answer came to is no longer shown under another item.
+- Near the top of the screen that window grew past the edge when an item
+  came, and its title and text could be out of sight with "Allow once" still
+  in reach. It now comes down for as long as it is that high, is never higher
+  than the screen, and goes back to where you put it.
 - The item whose text is being read there stays under the pointer while
   others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in
@@ -139,6 +143,9 @@ under `harness-vVERSION`.
   lost.
 - A personality's portrait comes with it also when the page is loaded anew
   before the personality is saved, or when one chosen after it is refused.
+- An item that closes while you are on it says how it closed, as harness
+  recorded it ("Withdrawn: its run stopped."), on the desk, in the bar and
+  in the floating window, and so does the answer to a press on a closed one.
 - An open task of a case is called "your task" under its conversation, in
   `/overview` and in the summaries: "waiting on you" says only what needs
   an answer, the same items the desk lists under Needs you.

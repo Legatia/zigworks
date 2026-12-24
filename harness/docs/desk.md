@@ -149,7 +149,12 @@ other list too. An item that is answered elsewhere or runs out while its
 field holds your words, or while the focus is in it, stays until you dismiss
 it; with only the pointer (a mouse's or a pen's) on its answers, until that
 has left it; and between two items you are on in one of these ways, until
-you are on neither. What
+you are on neither. In place of its answers stands how it closed, as harness
+recorded it ("Answered elsewhere.", "No answer in time.", "Withdrawn: its
+run stopped."), and only "It is closed." when it is not among the last
+twenty of the past hour, or when your own answer from here had no reply and
+may have been the one. A press on an item that has closed is told how, as in
+Telegram and the terminal: "Already answered: allowed once, 14:03." What
 comes after it is held for half a second, as every new item is. One without
 a title is titled by its kind. A title is the first line of its item's text;
 where harness cut that line (at 200 bytes) the title ends at its last whole

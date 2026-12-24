@@ -219,11 +219,13 @@ for (const file of [SHELL, INBOX]) {
 // ---- "Needs you" on harness's pages: what it keeps, what an answer does, what it says ----
 
 const approval = (id, extra = {}) => ({ id, kind: 'approval', by: 'owner', status: 'open', title: 'Run it? ' + id, body: 'Run it? ' + id + '\nAll of it.', choices: [{ key: 'once', label: 'Allow once' }, { key: 'deny', label: 'Deny' }], text: 'none', ...extra });
+// how harness says an item closed, in its list of those closed last
+const ended = (it, said = 'Answered elsewhere.') => ({ id: it.id, created: it.created, said });
 // the list with `items`, and its boxes' parts
 async function bar(items, answer, fresh = false, { state: first = {}, ...more } = {}) {
   const state = { items, conversations: [], ...first };
   // (all of the list is in view, but for what a check puts somewhere else)
-  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, utc_offset: 60, conversations: state.conversations, ...('live' in state ? { live: state.live } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}), ...('theme' in state ? { theme: state.theme } : {}) }), '', { window: windowOf({ innerWidth: 390 }), ...more });
+  const p = page(SHELL, false, (url, opts) => (opts.method === 'POST' ? answer(JSON.parse(opts.body)) : { items: state.items, closed: state.closed || [], utc_offset: 60, conversations: state.conversations, ...('live' in state ? { live: state.live } : {}), ...('alerts' in state ? { alerts: state.alerts } : {}), ...('theme' in state ? { theme: state.theme } : {}) }), '', { window: windowOf({ innerWidth: 390 }), ...more });
   p.document.place = { top: 0, bottom: 44, left: 0, right: 0 };
   p.el('bar').getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 0, right: 0 });
   await p.settle();
@@ -612,17 +614,17 @@ await check('shell.js: a refusal\'s sentence stays in the box, the buttons work 
 });
 
 await check('shell.js: a refusal on an item that is closed stays until it is dismissed; then the focus goes to the next box', async () => {
-  const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+  const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'Already answered: allowed once, 14:03.' }));
   const [a, b] = p.rows();
   const answers = p.parts(a).buttons;
   answers[0].focus();
   answers[0].click();
   p.state.items = [approval(12)];
   await p.settle();
-  eq(p.parts(a).note.textContent, 'That item was answered already.', 'the box says:');
+  eq(p.parts(a).note.textContent, 'Already answered: allowed once, 14:03.', 'the box says:');
   eq(a.classList.contains('gone'), true, 'it is marked as closed:');
   eq(a.querySelector('.choices'), null, 'its answers are put away:');
-  eq(a.querySelector('.ended').textContent, 'That item was answered already.', 'in their place, what harness said:');
+  eq(a.querySelector('.ended').textContent, 'Already answered: allowed once, 14:03.', 'in their place, what harness said:');
   eq(a.querySelectorAll('.note').length, 1, 'and the way to put it away where the line under them was:');
   const away = p.parts(a).away;
   eq(away.textContent, 'Dismiss', 'the way to put it away:');
@@ -659,7 +661,7 @@ await check('shell.js: a refusal on an item that is closed stays until it is dis
 
 await check('shell.js: the page moves the focus: unseen it scrolls nothing, with its ring it is brought into view and the answers that moved are held', async () => {
   for (const seen of [false, true]) {
-    const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'That item was answered already.' }));
+    const p = await bar([approval(11), approval(12)], () => ({ took: 'closed', said: 'Already answered: allowed once, 14:03.' }));
     const [a, b] = p.rows();
     // (what is brought into view moves the second item's answers by 40 px)
     for (const e of [p.parts(b).note.previousElementSibling]) e.getBoundingClientRect = () => ({ top: 200 - 40 * p.document.scrolled.length, bottom: 244 - 40 * p.document.scrolled.length, left: 0, right: 0 });
@@ -789,6 +791,7 @@ await check('shell.js: a box with typed words, or the focus, stays when its item
   const [a, b] = p.rows();
   p.parts(a).input.value = 'wait for the invoice';
   p.parts(b).buttons[0].focus();
+  p.state.closed = [ended(p.state.items[1], 'No answer in time; not allowed.'), ended(p.state.items[0])];
   p.state.items = [];
   await p.poll();
   eq(p.rows().length, 2, 'the box nobody is in goes, the two others stay:');
@@ -796,7 +799,7 @@ await check('shell.js: a box with typed words, or the focus, stays when its item
   eq(p.parts(a).input.readOnly, true, 'to read and copy:');
   eq(p.parts(a).buttons.every((x) => p.off(x)), true, 'its answers off:');
   eq(p.parts(a).note.textContent, 'Answered elsewhere.Dismiss', 'it says:');
-  eq(p.parts(b).note.textContent, 'Expired.Dismiss', 'and one past its time:');
+  eq(p.parts(b).note.textContent, 'No answer in time; not allowed.Dismiss', 'and one past its time:');
   eq(p.document.activeElement === p.parts(b).buttons[0], true, 'the focus is where it was:');
   eq(p.toggle().querySelector('.count').textContent, '', 'they count as open no more:');
   p.later(600);
@@ -813,6 +816,7 @@ await check("shell.js: an item closed elsewhere stays, its answers off, while th
     const p = await bar([approval(11), approval(12)], () => ({ took: 'taken', said: '' }));
     const a = p.rows()[0], deny = p.parts(a).buttons[1];
     p.point(deny, kind);
+    p.state.closed = [ended(approval(11))];
     p.state.items = [approval(12)];
     await p.poll();
     eq(p.rows().length + ' ' + (p.rows()[0] === a), '2 true', kind + ': the box stays where it is:');
@@ -840,9 +844,10 @@ await check("shell.js: an item closed elsewhere stays, its answers off, while th
   // past its time
   const e = await bar([approval(11, { expires: '2020-01-01T00:00:00Z' }), approval(12)], () => ({ took: 'taken', said: '' }));
   e.point(e.parts(e.rows()[0]).buttons[0]);
+  e.state.closed = [ended(approval(11), 'No answer in time; not allowed.')];
   e.state.items = [approval(12)];
   await e.poll();
-  eq(e.parts(e.rows()[0]).note.textContent, 'Expired.Dismiss', 'one past its time:');
+  eq(e.parts(e.rows()[0]).note.textContent, 'No answer in time; not allowed.Dismiss', 'one past its time:');
   // with the focus in it by the time the pointer leaves, it is put away with "Dismiss"
   e.parts(e.rows()[0]).away.focus();
   e.point(e.el('header'));
@@ -878,10 +883,11 @@ await check("shell.js: an item closed elsewhere stays, its answers off, while th
     if (on === 'pointer') s.point(s.parts(was).buttons[0]);
     if (on === 'focus') s.parts(was).buttons[0].focus();
     if (on === 'words') s.parts(was).input.value = 'the blue one';
+    s.state.closed = [ended(s.state.items[0], 'Withdrawn: a newer one took its place.')];
     s.state.items = [approval(11, { created: '2026-12-21T08:00:00Z', text: 'reason', title: 'Another one?' })];
     await s.poll();
     eq(s.rows().length + ' ' + s.rows().filter((x) => x === was).length, '2 1', on + ': the box that was there stays, the other item has its own:');
-    eq(s.parts(was).note.textContent, 'Answered elsewhere.Dismiss', on + ': it says:');
+    eq(s.parts(was).note.textContent, 'Withdrawn: a newer one took its place.Dismiss', on + ': it says:');
     const other = s.rows().filter((x) => x !== was)[0];
     eq(other.contains(s.document.activeElement) + ' ' + JSON.stringify(s.parts(other).input.value || ''), 'false ""', on + ': the other one has neither the focus nor the words:');
     s.parts(other).buttons[0].click();
@@ -899,9 +905,31 @@ await check("shell.js: an item closed elsewhere stays, its answers off, while th
   u.point(u.parts(u.rows()[0]).buttons[0]);
   u.parts(u.rows()[0]).buttons[0].click();
   await u.settle();
+  u.state.closed = [ended(approval(11))];
   u.state.items = [approval(12)];
   await u.poll();
   eq(u.parts(u.rows()[0]).note.textContent, 'It is closed.Dismiss', 'after an answer without a reply:');
+});
+
+await check('shell.js: a box whose item closed says how only as harness recorded it, for that very item, and else that it is closed', async () => {
+  const made = '2026-12-20T08:00:00Z';
+  const says = async (closed, { extra = {}, unsure = false } = {}) => {
+    const p = await bar([approval(11, { created: made, ...extra })], () => { throw new TypeError('no connection'); });
+    const box = p.rows()[0];
+    p.point(p.parts(box).buttons[0]);
+    if (unsure) p.parts(box).buttons[0].click();
+    await p.settle();
+    p.state.closed = closed;
+    p.state.items = [];
+    await p.poll();
+    return p.parts(box).note.textContent;
+  };
+  const it = { id: 11, created: made };
+  eq(await says([ended(it, 'Withdrawn: its run stopped.')]), 'Withdrawn: its run stopped.Dismiss', 'one harness withdrew:');
+  eq(await says([ended(it, 'Withdrawn: its run stopped.')], { unsure: true }), 'Withdrawn: its run stopped.Dismiss', 'also after an answer without a reply:');
+  eq(await says([]), 'It is closed.Dismiss', 'one it does not name:');
+  eq(await says([], { extra: { expires: '2020-01-01T00:00:00Z' } }), 'It is closed.Dismiss', "past its time by the page's clock alone:");
+  eq(await says([ended({ id: 11, created: '2026-12-19T08:00:00Z' }), ended({ id: 12, created: made })]), 'It is closed.Dismiss', 'only others are named, one under its number:');
 });
 
 await check("shell.js: a live session is said before \"Needs you\" and leads to the desk; it goes when harness says so, or when its time is over", async () => {
@@ -1300,6 +1328,7 @@ await check('shell.js: words that were on their way as the page was left come ba
   const r = await at();
   const was = r.rows();
   eq(was.map((row) => r.parts(row).input.value).join('|') + ' ' + r.posted.length, 'sent|typed 0', 'back in their fields, nothing sent:');
+  r.state.closed = items.map((it) => ended(it));
   r.state.items = [];
   await r.poll();
   eq(was.map((row) => r.parts(row).note.textContent).join('|'), 'Answered.Dismiss|Answered elsewhere.Dismiss', 'closed, they say:');

@@ -31,6 +31,7 @@ const S = {
   // drawn once: from then on a row of answers that appears or moves is held still for a moment
   drawn: false,
   items: [],
+  closed: [],
   alerts: 0,
   runs: [],
   quiet: { now: false, hours: "" },
@@ -1159,6 +1160,11 @@ function answersOver(asked) {
  * `stays`: whether the box is still in its list.
  */
 function keepUsed(list, stays) {
+  // (the chat hears that an item closed from its message, before harness's list says how)
+  for (const box of list.querySelectorAll(".item.gone")) {
+    const p = saidOf(box);
+    if (p && p.firstChild.data === "It is closed.") p.firstChild.data = closedSaid(box.it, box.unsure ? "It is closed." : "");
+  }
   for (const box of list.querySelectorAll(".item.between")) {
     if (stands(box)) continue;
     rowOf(box).dataset.sig = "";
@@ -1180,7 +1186,7 @@ function keepUsed(list, stays) {
     box.classList.toggle("hovered", !used && !between);
     box.classList.toggle("between", between);
     // (an answer from here that got no reply may have been the one)
-    closeBox(box, box.unsure ? "It is closed." : "");
+    closeBox(box, closedSaid(box.it, box.unsure ? "It is closed." : ""));
   }
 }
 
@@ -1211,11 +1217,17 @@ function pointerLeft() {
 }
 document.addEventListener("focusout", () => setTimeout(pointerLeft));
 
-/** The answers of `box` go off, the text in its field staying; its line says why (`said`, or what is known of it), with "Dismiss". */
+/** How the item `it` closed, as harness says it among those closed last; of one it doesn't name, only that it is closed. `own`: what is said of one that was answered, when that may have been here. */
+function closedSaid(it, own) {
+  const c = S.closed.find((x) => x.id === it.id && x.created === it.created);
+  return !c ? "It is closed." : (c.said === "Answered elsewhere." && own) || c.said;
+}
+
+/** The answers of `box` go off, the text in its field staying; its line says why, with "Dismiss". */
 function closeBox(box, said) {
   still(box, true);
   box.classList.add("gone");
-  say(box, said || (Date.now() >= Number(box.dataset.expires || Infinity) ? "Expired." : "Answered elsewhere."));
+  say(box, said);
   saidOf(box).append(dismissBtn(box));
 }
 
@@ -1380,7 +1392,6 @@ function itemBox(it, inChat, shut) {
   const box = el("div", "item " + (it.urgent ? "urgent" : "open"));
   box.it = it;
   box.dataset.item = String(it.id);
-  if (it.expires) box.dataset.expires = String(Date.parse(it.expires));
   // (one with no title is titled by its kind, as in the bar and the Inbox)
   const kind = capital(String(it.kind || "item"));
   const [title, body] = titled(it.title, it.body || "");
@@ -1837,7 +1848,7 @@ function giveWords(list) {
     apart(old);
     list.append(old);
     // (its own answer was on its way when the page was left: not said to be another's)
-    closeBox(old, w.said || (w.sent ? "Answered." : ""));
+    closeBox(old, w.said || closedSaid(w.it, w.sent ? "Answered." : ""));
   }
 }
 
@@ -1884,10 +1895,12 @@ function renderTopics() {
 function renderApps() {
   steady(() => sync($("apps"), ((S.data && S.data.apps) || []).map((app) => ({
     key: app.name,
-    sig: app.title,
+    sig: JSON.stringify([app.title, !!app.changed]),
     make: () => {
       const li = el("li");
       const link = el("a", null, app.title);
+      // (its files changed outside harness: it isn't served, and the page behind its link says why)
+      if (app.changed) link.append(" ", el("small", null, "changed"));
       link.href = "/desk/apps/" + encodeURIComponent(app.name);
       li.append(link);
       return li;
@@ -3438,6 +3451,7 @@ function emptyStage(none) {
 function take(d) {
   S.data = d;
   S.items = d.items || [];
+  S.closed = d.closed || [];
   S.alerts = d.alerts || 0;
   S.runs = d.runs || [];
   S.quiet = d.quiet || { now: false, hours: "" };
