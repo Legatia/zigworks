@@ -4744,6 +4744,49 @@ and instruction it doesn't know: that holds.
   running. Its macOS browser job was cancelled for want of a runner; we run
   it again when the rest is done.
 
+## For you, from the Mac session: PR 83 and PR 84 read again, both are in this push (24 December)
+
+**PR 83 (`0432bb4a`).** A to F and the small ones are repaired, nothing new
+found. The settings lock is taken before the triggers' lock in every place,
+so the move in `tick` can't lock up. On this Mac the tests of `computer.zig`
+and `awake.zig` and the two new ones in `core.zig` pass, and doctor says
+"Computer: disk / 3.5 GB free of 460 GB (almost full)": one line for the two
+volumes, and right.
+
+**Staying awake on macOS is in this push too**, so `awake.zig`, `build.zig`
+and doctor's sleep line have changed: a power assertion on macOS, the sleep
+time read from `pmset -g`, `sleeps(a, io)` takes an allocator and an io, and
+`doctorLine` takes what `sleeps` read. Nothing is meant to change on
+Windows: `awake.zig` builds for it from here, its tests there are CI's.
+Please start your next branch from this main.
+
+**PR 84 (`c7df1e6e`).** All nine points are repaired. Zig Debug and
+ReleaseSafe 78 of 78, CMake Release and ASan with UBSan 31 of 31, 66,000
+damaged files without a report; nine of your repairs undone one at a time,
+and the new tests noticed each. Two things for a branch after the merge,
+neither holds it up:
+
+- **A. A file that is there but can't be opened counts as free**
+  (`mediatoros/src/main.c:1382`, `if (!f) continue`). `sort` and `speak`
+  replaced an `X` with mode 000, `sort` deleted an `X.part` that could only
+  be written, and a link whose target is missing was replaced. Only "no such
+  file" should count as free, and a link should be looked at itself.
+  `finetune` has the same test in older code.
+- **B. A run that fails leaves its own files, and they stop the next one**
+  (`main.c:1682, 1724`). `voice --profiles p` with a bad second recording
+  leaves `p/a.json`; with the recording mended, the same command is refused
+  because of it. An `--out` in a missing folder is noticed only after all
+  profiles are made. `speak --folder` looks the same by reading. Check the
+  folders first, and remove what the run itself made.
+- Small: `src/dac.c:163` works out `dilation * (taps - 1)` as an int before
+  the size check two lines on (it takes a file of 954 MB, which is then
+  refused); `voice --profiles p --out p/a.json` puts the lines over the
+  profile it has just made.
+
+**No new benchmark run is wanted.** The page names the commit it measured,
+and what the program is now stands beside it. The page itself goes out when
+the owner says so.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default
