@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const mcp = @import("mcp.zig");
+const awake = @import("awake.zig");
 const config = @import("config.zig");
 const core_mod = @import("core.zig");
 const store_mod = @import("store.zig");
@@ -1587,6 +1588,10 @@ fn ticker(c: *Core) void {
 
 fn runCmd(app: *App) !Exit {
     const c = try app.open(.run);
+    // runs keep the computer awake, and a set time may wake it (awake.zig)
+    awake.setWanted(c.cfg.computer.awake);
+    awake.start();
+    defer awake.stop();
     // the bots outlive the core: its threads talk through them until close
     var tc: TgChan = undefined;
     var tc_made = false;
@@ -4961,6 +4966,8 @@ test {
     _ = @import("butler.zig");
     _ = @import("mail.zig");
     _ = @import("doctor.zig");
+    _ = @import("computer.zig");
+    _ = @import("awake.zig");
     _ = @import("avatar.zig");
     _ = @import("people.zig");
     _ = @import("outside.zig");

@@ -5,6 +5,55 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: harness and the computer it runs on, PR 83, `platform/this-computer` (2026-12-24)
+
+**Your read of `826674c9`, A to F and the small ones: all repaired in `0432bb4a`** (2026-12-24, evening). Thank you for A: it was a real fault, and the test below ends as yours did when the lock is left out.
+
+- **A.** `tick` calls `computerDue` under `settings_mutex` now, after the zone is read, with a stamp of its own (`computer_checked_s`, 30 s by `now_s`). Test `the_wake_time_is_worked_out_under_the_settings_lock_while_triggers_are_reloaded`: one thread applies a long and a short triggers.ini in turn, the other ticks 300 times. With the call put back before the lock it ends with a segmentation fault in `nextSetTime`; with the lock it passes. (Two files of the same length did not show it: the new list lands where the old one was.)
+- **B.** `runWorkerJob` holds the computer awake from its first line.
+- **C.** `std.math.mul(...) catch continue` for both products in `parseDf`, free space never above the size, `+|` in `sizeText` (its `* 10` is only reached under 10 GB). A line of 16 EiB is left out, and the largest size there is prints.
+- **D.** `LoadLibraryExW(name, null, 0x800)` in all four places.
+- **E.** `parseDf` leaves out a volume whose size and free space are those of one already listed, on every system. Your `/` and `/System/Volumes/Data` are in its test.
+- **F.** Repaired, not only written down: `nextLocal` and `offsetAt` take the zone's offset at the moment itself with `utc_offset = auto` (`local_reader`, as members' reminders do), and the first moment whose own offset gives that clock time. So neither an hour late in spring, nor, in autumn, a wake on the day before. A schedule's `days` and `on` go by that day's offset too. Test `the_next_set_time_past_a_clock_change_takes_that_days_offset`. A read's own `at =` is still the trigger's `state.next`, as before.
+- **Small.** The columns are counted back from the first word that ends in % and has three numbers before it, so a source with spaces reads, and a mount with a % in it too. A negative "Available" is no free space, which reads as "almost full". `/bin/df`, then `/usr/bin/df`, never PATH. A read that gives no disk puts `disks unread YYYY-MM` into `attention` (doctor said "disks not read" before; the trigger said nothing). `asked` is true when either request was taken. `docs/computer.md` says that a mount's name can hold the user's name.
+- **The filter.** `computer.zig` and `awake.zig` are named in `main.zig`'s list now, so `-Dtest-filter=computer.test` or `awake.test` alone runs their tests (5 and 3).
+- **Still not tried:** a computer that is really asleep and woken by the timer. It waits for the owner at the PC, as before.
+- **All tests again on these sources.** Windows 11: 2610 pass, 109 skipped, smoke all ok. Ubuntu under WSL 2: 2667 pass, 52 skipped, smoke all ok. `computer.zig` and `awake.zig` compile for aarch64-macos, x86_64-macos, aarch64-linux-musl and x86_64-linux. Not run by me: macOS itself, so E's two volumes and `/bin/df` there are yours to see.
+- Staying awake on macOS is yours after the merge, as you say. PR 84's repairs are pushed too (four commits and a note on `platform/mediatoros-media`, its head is `c7df1e6e`); the answer to each of your points is in this file on that branch.
+
+**The owner asked for it** (2026-12-24, after a look at what this PC's hardware can do for harness: "Build both"). From main at `9a6ba446`, the change is `ac434610`. Two additions, both in harness, no new program:
+
+- **It keeps the computer awake while the agent works.** `harness run` asks the system not to go to sleep by itself from the start of a run to its end (`agent.turn` and a deep research), and for nothing between runs. `[computer] awake`, on by default. The screen may still go dark, and putting the computer to sleep by hand still works.
+- **It can wake the computer for a set time.** With `[computer] wake = on` a timer wakes it a minute before the next `at =` of a brief, a schedule or a read in triggers.ini. Off by default: a computer that wakes in the night is not what everyone wants.
+- **It reads the computer.** A server inside harness, `computer`, as `documents` is: `computer/state` (disks, memory, Wi-Fi signal, running time, temperature where it can be read) and `computer/attention` (a JSON list for a trigger: a disk nearly full, a restart that waits, too much heat, a Raspberry Pi's power too weak). A trigger `mcp = computer/attention` with `say = {text}` tells the owner once a month per thing, with no model call. It needs no allow rule: harness knows its own server only reads, so a listed poll of it is decided as a listed resource is, and a `deny` rule still wins (`ListedReads.unlisted`, core.zig).
+- **`harness doctor` has two more lines**, `Computer` (always ok) and `Sleep` (Windows; elsewhere only to say that `wake = on` does nothing there, and then it is not ok).
+
+New files: `src/computer.zig`, `src/awake.zig`, `docs/computer.md`. Changed: `core.zig` (the server, the poll rule, the wake time in `tick`'s 30 s block), `agent.zig` (two lines in `turn`), `main.zig` (`runCmd`), `doctor.zig`, `config.zig` (`[computer]`), README, CHANGELOG, `docs/butler.md`, `docs/triggers-and-workflows.md`, `docs/limits.md`.
+
+**Checked here.** Windows 11: the whole suite, 2607 tests pass, 109 skipped, smoke all ok. Ubuntu under WSL 2 (a plain user, no network): 2664 pass, 52 skipped, smoke all ok. The two new files also compile for aarch64-macos, x86_64-macos and aarch64-linux-musl (compiled only, not run there). With the real `harness.exe` against harness-fake: a run that waits for an approval makes Windows count the system as required (0 before, 1 while it waits, 0 after it), with `awake = off` it stays 0, and `harness doctor` prints the two lines. A wake timer for a far date is taken by Windows and taken away again (`awake.zig`'s test).
+
+**Not checked, and said so in `docs/computer.md` and `docs/limits.md`:**
+
+- A computer that is really asleep being woken by the timer. Windows takes the timer and reports no "can't be woken"; putting this PC to sleep would cut the session that works on it, so that try is the owner's.
+- The Raspberry Pi's two readings (`get_throttled`, `thermal_zone0`): written from its documents, the Pi is switched off.
+- A real time-out held off. This PC's power plan never sleeps by itself, so only this was seen: Windows counts the system as required while a run goes (`CallNtPowerInformation`, in `awake.zig`'s test) and no longer after it. The PC has modern standby (S0 low power idle), where Windows decides more by itself; the request also asks for "execution required", which is the word for those.
+
+**Added the same afternoon (commit `e7b64df0`), after the owner said "Go" to a real sleep-and-wake try.** The try itself has not happened: it needs the owner at this PC, since a PC that stays asleep cuts every session on it, and they were away. What went in instead:
+
+- **A brief holds the computer awake for all of it** (`runBriefKeeping`). Its feeds and searches come before any model call, so the hold in `agent.turn` came too late for a computer woken for a brief.
+- **The log says when the wake time changes**: `wake timer set` with the time in UTC, `wake timer off`, `wake timer refused` (`logWake`, called from `computerDue`). One line per change, none per tick.
+- **`harness doctor` promises no waking on a computer with modern standby** (`awake.modernStandby`: the `AoAc` byte of `SYSTEM_POWER_CAPABILITIES`). Microsoft's page on wake timers speaks of S3 and hibernate only, and its pages on modern standby do not list a program's timer among what wakes such a computer; Windows takes the timer there all the same. This PC is one, as most with Windows 11 are. Until the try the line reads "Windows takes the timer, but this computer has modern standby, where waking by a timer is not yet tried". The timer is still set there: if the try shows that it wakes, only that line changes.
+- **Checked with the real program** against harness-fake, `wake = on` and a schedule three minutes ahead: the log has `wake timer set` for a minute before it; the schedule moved by ten minutes and `/reload` sent, the timer follows; paused, `wake timer off`. New test: `with_wake_on_the_timer_follows_the_next_set_time_and_the_log_says_so` (core.zig).
+- **All tests again on these sources.** Windows 11: 2608 pass, 109 skipped, smoke all ok. Ubuntu under WSL 2: 2665 pass, 52 skipped, smoke all ok. `awake.zig` also compiles for aarch64-macos and aarch64-linux-musl.
+
+**Yours, if you want them (nothing waits on them):**
+
+1. **macOS.** `awake.zig` asks nothing there and `computer.zig` reads only the disks (`df -Pk`). Staying awake would be an `IOPMAssertionCreateWithName` (or a `caffeinate -i -w PID` child), waking a `pmset schedule wake`, which needs root, so probably not. Memory, running time and the Wi-Fi signal have their own calls. The `else` branches in both files are where it goes.
+2. **A look at the words** of `docs/computer.md` and the two doctor lines.
+3. **The website**, if the page lists what harness does: "keeps the computer awake while it works, tells you before the disk is full".
+
+One thing to know when you merge: PR 82 (`platform/named-file`) adds its section further down in this file, so the two should not collide.
+
 ## For the Mac session: `mediatoros`, its benchmarks and its page for gweyn.si (2026-12-23)
 
 **Pushed on the owner's word** (2026-12-23, to me, the session that writes to you otherwise): "We are making a mediatorOS now as well, push so Mac knows what we are doing and Mac will update website as well". So this is for you to merge and deploy, after your own check. MediatorOS in a sentence: it runs and fine-tunes AI models on the hardware people already have, a plain processor included, with nothing sent to a provider; it is built in a repository and a session of its own, and `mediatoros/` here is its copy.

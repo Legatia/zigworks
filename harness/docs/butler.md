@@ -188,6 +188,8 @@ telegram". It takes no lock, so it works while harness runs. One line,
 "Your rules", is `harness audit`'s count: how many of the hostile calls it
 tries would run without asking with your settings as they are. Wide lines
 are yours to write, so it never counts as a piece that doesn't work.
+`Computer` gives the computer's disks, memory and Wi-Fi signal, and
+`Sleep` when it goes to sleep by itself ([This computer](computer.md)).
 
 **`harness report`** writes one file for a bug report,
 `harness-report-YYYYMMDD-HHMMSS.txt` in the folder you run it from (else

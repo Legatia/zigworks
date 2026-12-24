@@ -3,6 +3,7 @@
 const std = @import("std");
 const model = @import("model.zig");
 const gate = @import("gate.zig");
+const awake = @import("awake.zig");
 const tools = @import("tools.zig");
 const memory = @import("memory.zig");
 const log_mod = @import("log.zig");
@@ -4099,6 +4100,10 @@ fn typedReply(r: *Run, a: std.mem.Allocator, got: Reply) !Reply {
 
 /// One turn.
 pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
+    // the computer is kept awake while a run is going (awake.zig; only
+    // under harness run, with [computer] awake)
+    awake.hold();
+    defer awake.release();
     // a stored secret's value in what was typed goes no further than here
     var typed_arena: std.heap.ArenaAllocator = .init(r.gpa);
     defer typed_arena.deinit();

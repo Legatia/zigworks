@@ -250,6 +250,8 @@ Each file names the sections it holds.
 - [Deep research](docs/research.md): `/deep` and `harness research`: many searches, pages read in full, a cited report (phase 1, not yet run against a real search engine or model).
 - [Documents](docs/documents.md): Documents; Reading; Text in pictures;
   Files that come in; Forms and packets.
+- [This computer](docs/computer.md): The reading; A trigger for it;
+  Staying awake; Waking for a set time; What `harness doctor` says.
 - [Desktop use](docs/desktop.md): Desktop use (deskmcp).
 - [Apps](docs/apps.md): Apps.
 - [The desk](docs/desk.md): Desk; Speech; The desk's paths; Avatar

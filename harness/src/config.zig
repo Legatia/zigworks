@@ -45,6 +45,7 @@ pub const Config = struct {
     imessage: IMessage = .{},
     phone: Phone = .{},
     desk: Desk = .{},
+    computer: Computer = .{},
     proxy: Proxy = .{},
     /// The `[client NAME]` sections, in the order their names first
     /// appear (not a section of its own: `parse` reads them apart).
@@ -616,6 +617,17 @@ pub const Config = struct {
         /// Minutes before a flight to be at the airport (the leave-by
         /// comes this much earlier, and the way there before it).
         airport: u32 = 120,
+    };
+    /// The computer harness runs on (docs/computer.md): kept awake while
+    /// the agent works, woken for a set time.
+    pub const Computer = struct {
+        /// `harness run` asks the system not to go to sleep by itself
+        /// while a run of the agent is going (awake.zig).
+        awake: bool = true,
+        /// It is woken a minute before the next set time (`at =`) of a
+        /// trigger. Off unless asked for: a computer that wakes in the
+        /// night is not what everyone wants.
+        wake: bool = false,
     };
 };
 
@@ -2415,6 +2427,10 @@ pub const defaults_ini =
     \\; float = off                       ; the Windows desk app: a small window on top of the others, the avatar and what needs you
     \\; hold_to_talk = control+option+space ; the Mac desk app: held to talk in a live session; modifiers and space or f1 to f19
     \\
+    \\[computer]                          ; the computer harness runs on (docs/computer.md)
+    \\awake = on                          ; harness run keeps it from going to sleep by itself while the agent works
+    \\wake = off                          ; on: it is woken a minute before a trigger's set time (at = ...); Windows so far
+    \\
     \\[butler]
     \\; quiet = 22:00-07:00                ; quiet hours, your time: posts of schedules, triggers and workflows come without a sound
     \\; homemcp = /usr/local/bin/homemcp   ; /setup home runs it; default: next to harness, else on PATH
@@ -3426,6 +3442,23 @@ test "butler_travel_maps_and_calmcp_read" {
     try t.expectEqualStrings("maps/travel_time", c.butler.maps);
     try t.expectEqualStrings("/opt/calmcp", c.butler.calmcp);
     try t.expectError(error.BadConfig, parse(a, "[butler]\nmaps = travel_time\n"));
+}
+
+test "computer_section_keeps_awake_and_does_not_wake_unless_asked" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // awake while the agent works; waking stays off until switched on
+    const none = try parse(a, "");
+    try t.expect(none.computer.awake);
+    try t.expect(!none.computer.wake);
+    const from_template = try parse(a, defaults_ini);
+    try t.expect(from_template.computer.awake);
+    try t.expect(!from_template.computer.wake);
+    const set = try parse(a, "[computer]\nawake = off\nwake = on\n");
+    try t.expect(!set.computer.awake);
+    try t.expect(set.computer.wake);
+    try t.expectError(error.BadConfig, parse(a, "[computer]\nwake = at night\n"));
 }
 
 test "butler_warm_below_reads" {
