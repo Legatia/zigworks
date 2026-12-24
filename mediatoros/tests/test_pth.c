@@ -257,14 +257,35 @@ static void not_what_it_says(const unsigned char *b, size_t len)
     free(c);
 }
 
+/* tests/loop.pth: its settings hold themselves nine times, with "early" in
+ * them and "late" after them. Each is found, once. A reader that went
+ * through the settings again at each place would fill its list with "early"
+ * and never come to "late"; with more of them it would not end. */
+static void holds_itself(const char *path)
+{
+    char err[300] = "";
+    long v[8];
+    an_pth *p = an_pth_open(path, err, sizeof(err));
+    CHECK(p != NULL);
+    if (!p) {
+        fprintf(stderr, "%s\n", err);
+        return;
+    }
+    CHECK(an_pth_count(p) == 1 && an_pth_find(p, "w") && an_pth_find(p, "w")->count == 4);
+    CHECK(an_pth_numbers(p, "early", v, 8) == 1 && v[0] == 1);
+    CHECK(an_pth_numbers(p, "late", v, 8) == 1 && v[0] == 5);
+    an_pth_free(p);
+}
+
 int main(int argc, char **argv)
 {
     size_t len = 0;
     unsigned char *b;
-    if (argc < 2) {
-        fprintf(stderr, "usage: test_pth tests/tiny_codec.pth\n");
+    if (argc < 3) {
+        fprintf(stderr, "usage: test_pth tests/tiny_codec.pth tests/loop.pth\n");
         return 2;
     }
+    holds_itself(argv[2]);
     b = whole(argv[1], &len);
     CHECK(b && len == TINY_BYTES);
     if (b && len == TINY_BYTES) {

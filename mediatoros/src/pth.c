@@ -588,21 +588,25 @@ static char *text_of(const value *v)
     return s;
 }
 
-/* The whole numbers that stand under text keys, here and in dicts below. */
-static int gather_numbers(const vm *m, int dict, int depth, an_pth *p)
+/* The whole numbers that stand under text keys, here and in dicts below.
+ * A dict is gone through once (seen[] marks it): a file can hold one in
+ * many places, and in itself, and going through it at each would take
+ * longer than anybody waits. */
+static int gather_numbers(const vm *m, int dict, int depth, unsigned char *seen, an_pth *p)
 {
     const value *d = &m->v[dict];
-    if (d->kind != V_DICT || depth > 6) return 0;
+    if (d->kind != V_DICT || depth > 6 || seen[dict]) return 0;
+    seen[dict] = 1;
     for (int i = 0; i + 1 < d->n; i += 2) {
         const value *k = &m->v[d->items[i]], *val = &m->v[d->items[i + 1]];
-        int n = val->kind == V_INT ? 1 : val->kind == V_LIST || val->kind == V_TUPLE ? val->n : -1, whole = n > 0;
+        int n = val->kind == V_INT ? 1 : val->kind == V_LIST || val->kind == V_TUPLE ? val->n : -1, whole = n > 0 && n <= 64;
         if (k->kind != V_STR) continue;
         if (val->kind == V_DICT) {
-            if (gather_numbers(m, d->items[i + 1], depth + 1, p) != 0) return -1;
+            if (gather_numbers(m, d->items[i + 1], depth + 1, seen, p) != 0) return -1;
             continue;
         }
         for (int j = 0; whole && val->kind != V_INT && j < n; j++) whole = m->v[val->items[j]].kind == V_INT;
-        if (!whole || n > 64 || p->n_num >= 4096) continue;
+        if (!whole || p->n_num >= 4096) continue;
         if (p->n_num % 64 == 0) {
             numbers *nn = (numbers *)realloc(p->num, (size_t)(p->n_num + 64) * sizeof(numbers));
             if (!nn) return -1;
@@ -719,8 +723,12 @@ an_pth *an_pth_read(const unsigned char *bytes, size_t len, char *err, size_t er
         }
         p->n++;
     }
-    if (gather_numbers(&m, root, 0, p) != 0) bad(&m, "out of memory");
-    else if (p->n == 0) bad(&m, "the weights file holds no tensors by name");
+    {
+        unsigned char *seen = (unsigned char *)calloc((size_t)m.nv + 1, 1);
+        if (!seen || gather_numbers(&m, root, 0, seen, p) != 0) bad(&m, "out of memory");
+        else if (p->n == 0) bad(&m, "the weights file holds no tensors by name");
+        free(seen);
+    }
 out:
     for (int i = 0; i < m.nv; i++) free(m.v[i].items);
     free(m.v);

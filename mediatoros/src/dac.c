@@ -8,7 +8,9 @@
 #include "sound.h"
 #include "tkernel.h"
 
+#include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,11 @@
 #define MOST_BLOCKS 8 /* the codec has four */
 #define MOST_BOOKS 32 /* and two */
 #define UNITS 3
+/* What a weights file may ask for. The numbers below are worked out of the
+ * file's layers, and a file can be made to say anything: with these two no
+ * length of sound in here comes near what an int holds. */
+#define MOST_HOP 16384  /* samples to one step of codes; the codec has 320 */
+#define MOST_REACH 256  /* steps of codes to either side that a sample depends on */
 
 static int imin(int a, int b) { return a < b ? a : b; }
 
@@ -268,12 +275,24 @@ void an_dac_free(an_dac *d)
     free(d);
 }
 
+/* One more layer that makes the steps longer: *hop times its stride, which
+ * is refused where it is more than any codec has. Asked layer by layer, so
+ * that the product is never a number that does not fit. */
+static int longer(loader *l, int64_t *hop, int stride)
+{
+    if (stride < 1 || *hop * stride > MOST_HOP) /* a stride fits an int, and *hop is no more than MOST_HOP */
+        return lfail(l, "the weights file is of a codec with more samples to a step than this one takes%s", "");
+    *hop *= stride;
+    return 0;
+}
+
 static int load(loader *l, an_dac *d)
 {
     static const int DILATION[UNITS] = {1, 3, 9};
     char name[200];
     long numbers[4];
-    int ch, enc_hop = 1, dec_hop = 1;
+    int ch;
+    int64_t enc_hop = 1, dec_hop = 1;
     double reach, per_step;
     /* sound to codes */
     if (load_conv(l, "encoder.block.0", &d->enc_first, 1, 1) != 0) return -1;
@@ -294,7 +313,7 @@ static int load(loader *l, an_dac *d)
         if (load_conv(l, name, &b->down, 0, 1) != 0) return -1;
         if (b->down.in != ch) return lfail(l, "the layers of %s in the weights file do not fit each other", name);
         ch = b->down.out;
-        enc_hop *= b->down.stride;
+        if (longer(l, &enc_hop, b->down.stride) != 0) return -1;
     }
     if (d->n_enc < 1) return lfail(l, "the weights file is not that of a sound codec of this kind%s", "");
     snprintf(name, sizeof(name), "encoder.block.%d.alpha", d->n_enc + 1);
@@ -349,7 +368,7 @@ static int load(loader *l, an_dac *d)
         ch = b->up.out;
         reach += 1 / per_step;
         per_step *= b->up.stride;
-        dec_hop *= b->up.stride;
+        if (longer(l, &dec_hop, b->up.stride) != 0) return -1;
         for (int j = 0; j < UNITS; j++) {
             snprintf(name, sizeof(name), "decoder.model.%d.block.%d", d->n_dec + 1, j + 2);
             if (load_unit(l, name, &b->u[j], ch, DILATION[j]) != 0) return -1;
@@ -363,7 +382,8 @@ static int load(loader *l, an_dac *d)
     if (d->dec_last.in != ch || d->dec_last.out != 1) return lfail(l, "the layers of %s in the weights file do not fit each other", name);
     reach += d->dec_last.pad / per_step;
     if (enc_hop != dec_hop) return lfail(l, "the weights file is of a codec that does not give back as many samples as it takes%s", "");
-    d->hop = enc_hop;
+    if (!(reach <= MOST_REACH)) return lfail(l, "the weights file is of a codec whose layers reach further than this one takes%s", "");
+    d->hop = (int)enc_hop;
     d->context = (int)ceil(reach) + 2;
     if (an_pth_numbers(l->w, "sample_rate", numbers, 4) != 1 || numbers[0] < 1000 || numbers[0] > 768000)
         return lfail(l, "the weights file does not say how many samples a second its sound has%s", "");
@@ -448,14 +468,14 @@ static void conv_item(void *arg, int item, int worker)
         float *strip = bp + (size_t)(s0 / NC) * k_all * NC;
         int live = imin(NC, cols - s0);
         for (int k = 0; k < c->taps; k++) {
-            long t0 = (long)(j0 + s0) * c->stride + (long)k * c->dilation - c->pad;
+            int64_t t0 = (int64_t)(j0 + s0) * c->stride + (int64_t)k * c->dilation - c->pad;
             for (int i = 0; i < c->in; i++) {
                 float *dst = strip + ((size_t)k * c->in + i) * NC;
                 const float *src = j->x + (size_t)i * j->n_in;
                 if (c->stride == 1 && live == NC && t0 >= 0 && t0 + NC <= j->n_in) memcpy(dst, src + t0, NC * sizeof(float));
                 else
                     for (int q = 0; q < NC; q++) {
-                        long t = t0 + (long)q * c->stride;
+                        int64_t t = t0 + (int64_t)q * c->stride;
                         dst[q] = q < live && t >= 0 && t < j->n_in ? src[t] : 0.0f;
                     }
             }
@@ -471,9 +491,10 @@ static void conv_item(void *arg, int item, int worker)
 static int conv_run(an_dac *d, const conv *c, const act *in, act *out)
 {
     conv_job j;
-    long span = (long)in->n + 2L * c->pad - (long)c->dilation * (c->taps - 1) - 1;
-    int n_out = span < 0 ? 0 : (int)(span / c->stride) + 1;
-    if (act_new(out, c->out, n_out) != 0) return -1;
+    int64_t span = (int64_t)in->n + 2 * (int64_t)c->pad - (int64_t)c->dilation * (c->taps - 1) - 1;
+    int n_out = span < 0 ? 0 : span / c->stride < INT_MAX ? (int)(span / c->stride) + 1 : -1;
+    out->x = NULL;
+    if (n_out < 0 || act_new(out, c->out, n_out) != 0) return -1; /* longer than an int counts: nothing in here is */
     if (n_out == 0) return 0;
     j.pool = d->pool, j.c = c, j.x = in->x, j.y = out->x, j.n_in = in->n, j.n_out = n_out, j.cols = columns(c->taps * c->in);
     if (an_pool_reserve(d->pool, 0, (size_t)j.cols * c->taps * c->in * sizeof(float)) != 0) {
@@ -521,7 +542,7 @@ static void up_item(void *arg, int item, int worker)
             float *row = j->y + (size_t)o * j->n_out, b = u->bias[o];
             const float *got = tmp + (size_t)o * j->cols;
             for (int q = 0; q < cols; q++) {
-                long p = (long)(q0 + q) * u->stride + r - u->pad;
+                int64_t p = (int64_t)(q0 + q) * u->stride + r - u->pad;
                 if (p >= 0 && p < j->n_out) row[p] = got[q] + b;
             }
         }
@@ -531,9 +552,10 @@ static void up_item(void *arg, int item, int worker)
 static int up_run(an_dac *d, const upconv *u, const act *in, act *out)
 {
     up_job j;
-    long n_out = ((long)in->n + 1) * u->stride - 2L * u->pad;
+    int64_t n_out = ((int64_t)in->n + 1) * u->stride - 2 * (int64_t)u->pad;
+    out->x = NULL;
     if (in->n < 1 || n_out < 1) return act_new(out, u->out, 0);
-    if (act_new(out, u->out, (int)n_out) != 0) return -1;
+    if (n_out > INT_MAX || act_new(out, u->out, (int)n_out) != 0) return -1; /* longer than an int counts: nothing in here is */
     j.pool = d->pool, j.u = u, j.x = in->x, j.y = out->x, j.n_in = in->n, j.n_out = (int)n_out, j.cols = columns(2 * u->in);
     if (an_pool_reserve(d->pool, 0, (size_t)j.cols * 2 * u->in * sizeof(float)) != 0 || an_pool_reserve(d->pool, 1, (size_t)j.cols * u->out * sizeof(float)) != 0) {
         free(out->x);

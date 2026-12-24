@@ -203,11 +203,24 @@ int main(int argc, char **argv)
     an_dac *d, *one;
     unsigned char *b;
     size_t len = 0;
-    if (argc < 3) {
-        fprintf(stderr, "usage: test_dac tests/tiny_codec.pth tests/tiny_codec1.pth\n");
+    if (argc < 5) {
+        fprintf(stderr, "usage: test_dac tests/tiny_codec.pth tests/tiny_codec1.pth tests/far_codec.pth tests/wide_codec.pth\n");
         return 2;
     }
     one_book(argv[2]);
+    /* tests/far_codec.pth is of a codec with 128 * 129 samples to a step of
+     * codes: more than this one takes, and it says so before any sound is
+     * asked of it. What a file says of its layers is multiplied into the
+     * lengths of everything the codec makes. */
+    CHECK(an_dac_open(argv[3], 1, err, sizeof(err)) == NULL && strstr(err, "far_codec.pth") && strstr(err, "more samples to a step"));
+    if (!strstr(err, "more samples to a step")) fprintf(stderr, "  far_codec.pth: %s\n", err);
+    err[0] = '\0';
+    /* and tests/wide_codec.pth of one whose sound depends on 257 steps of
+     * codes to either side: sound is made a stretch at a time with that much
+     * around it, so this has a limit too */
+    CHECK(an_dac_open(argv[4], 1, err, sizeof(err)) == NULL && strstr(err, "wide_codec.pth") && strstr(err, "reach further"));
+    if (!strstr(err, "reach further")) fprintf(stderr, "  wide_codec.pth: %s\n", err);
+    err[0] = '\0';
     d = an_dac_open(argv[1], 3, err, sizeof(err));
     one = an_dac_open(argv[1], 1, err, sizeof(err));
     CHECK(d && one);

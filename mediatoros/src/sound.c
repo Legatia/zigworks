@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define PI 3.14159265358979323846
+#define FAR 1000.0f /* a sample of a floating-point file is not further from 0 than this */
 
 static void *fail(char *err, size_t errlen, const char *msg)
 {
@@ -60,6 +61,12 @@ float *an_wav_parse(const unsigned char *b, size_t len, size_t *n, long *rate, c
                 float f;
                 uint32_t u = rd32(p);
                 memcpy(&f, &u, 4);
+                /* full scale is 1. A number far beyond it, or without end, is not sound,
+                 * and no arithmetic is done with it; what is no number counts as silence */
+                if (f > FAR || f < -FAR) {
+                    free(x);
+                    return (float *)fail(err, errlen, "a WAV file whose numbers are not those of sound: full scale is 1, and one of them is beyond 1000");
+                }
                 sum += f == f ? f : 0;
             } else if (bits == 8) sum += ((int)p[0] - 128) / 128.0;
             else if (bits == 16) sum += (int16_t)(uint16_t)rd16(p) / 32768.0;
@@ -466,6 +473,12 @@ static double mean_pitch(const float *x, size_t n, long rate)
     return sum / (double)count;
 }
 
+/* A share as a whole number from 0 to 100, whatever it is given. */
+static int hundredths(double share)
+{
+    return share > 0 ? share < 1 ? (int)rint(share * 100) : 100 : 0;
+}
+
 int an_sound_features(const float *x, size_t n, long rate, int *energy, int *centroid, int *pitch)
 {
     double squares = 0, weighted, total, p;
@@ -477,8 +490,9 @@ int an_sound_features(const float *x, size_t n, long rate, int *energy, int *cen
     }
     if (spectrum_sums(x, n, &weighted, &total) != 0) return -1;
     p = (mean_pitch(x, n, rate) - 75.0) / (600.0 - 75.0);
-    *energy = (int)rint((double)(float)sqrt(squares / (double)n) * 100);
-    *centroid = (int)rint(weighted / (total + 1e-10) * 100);
-    *pitch = (int)rint((p < 0 ? 0 : p > 1 ? 1 : p) * 100);
+    /* each from 0 to 100: a sound above full scale is as loud as the scale goes */
+    *energy = hundredths((double)(float)sqrt(squares / (double)n));
+    *centroid = hundredths(weighted / (total + 1e-10));
+    *pitch = hundredths(p);
     return 0;
 }

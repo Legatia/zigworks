@@ -103,7 +103,10 @@ pub fn build(b: *std.Build) void {
         if (std.mem.eql(u8, name, "pictures")) r.addArtifactArg(fakes[0]);
         // a tiny sound codec, written by scripts/voice/make-test-codec.py
         if (std.mem.eql(u8, name, "pth") or std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/tiny_codec.pth"));
+        if (std.mem.eql(u8, name, "pth")) r.addFileArg(b.path("tests/loop.pth")); // settings that hold themselves
         if (std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/tiny_codec1.pth")); // the same with one book alone
+        if (std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/far_codec.pth")); // more samples to a step than any codec has
+        if (std.mem.eql(u8, name, "dac")) r.addFileArg(b.path("tests/wide_codec.pth")); // and one whose sound depends on too much around it
         r.setCwd(folders.add(b.fmt("{s}/x", .{name}), "").dirname());
         r.has_side_effects = true;
         r.expectExitCode(0);

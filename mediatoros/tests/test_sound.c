@@ -85,6 +85,12 @@ static void features(const float *voice)
     odd[2] = (float)NAN;
     e = c = p = 7;
     CHECK(an_sound_features(odd, 4, 24000, &e, &c, &p) == 0 && e == 0 && c == 0 && p == 0);
+    /* a sound above full scale, as a floating-point file can hold: each is still from 0 to 100,
+     * which is all the marks a profile has */
+    if (zero) {
+        for (int k = 0; k < 1000; k++) zero[k] = (float)(900.0 * sin(2 * 3.141592653589793 * 200 * k / 24000.0));
+        CHECK(an_sound_features(zero, 1000, 24000, &e, &c, &p) == 0 && e == 100 && c >= 0 && c <= 100 && p >= 0 && p <= 100);
+    }
     free(zero);
 }
 
@@ -202,6 +208,25 @@ static void files(void)
         x = an_wav_parse(b, len, &n, &rate, err, sizeof(err));
         CHECK(x && n == 2 && x[0] == 0.25f && x[1] == -0.75f);
         free(x);
+        /* what is no number is silence; above full scale it is still sound, up to a point */
+        two[0] = (float)NAN, two[1] = 999.0f;
+        memcpy(d, two, 8);
+        len = make_wav(b, 3, 1, 24000, 32, d, 8, 0);
+        x = an_wav_parse(b, len, &n, &rate, err, sizeof(err));
+        CHECK(x && n == 2 && x[0] == 0.0f && x[1] == 999.0f);
+        free(x);
+        /* and beyond that point, or without end, it is no sound: nothing is worked out of it */
+        for (int i = 0; i < 4; i++) {
+            static const unsigned long no_sound[4] = {0x447A4000ul /* 1001 */, 0xF149F2CAul /* -1e30 */, 0x7F800000ul /* without end */, 0xFF800000ul};
+            two[0] = 0.5f;
+            memcpy(d, two, 4);
+            for (int k = 0; k < 4; k++) d[4 + k] = (unsigned char)(no_sound[i] >> (8 * k) & 255);
+            len = make_wav(b, 3, 1, 24000, 32, d, 8, 0);
+            err[0] = '\0';
+            x = an_wav_parse(b, len, &n, &rate, err, sizeof(err));
+            CHECK(x == NULL && strstr(err, "beyond 1000"));
+            free(x);
+        }
     }
     /* a file that says it has more sound than it has: what is there */
     memset(d, 0, sizeof(d));

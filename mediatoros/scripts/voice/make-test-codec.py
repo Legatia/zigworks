@@ -65,7 +65,7 @@ def test_sound(n, p1, p2, seed):
 
 # ---------- the tiny codec's weights -----------------------------------------
 
-def weights():
+def weights(KW=KW, first_taps=7):
     r = Numbers(20261224)
     t = collections.OrderedDict()
 
@@ -105,7 +105,7 @@ def weights():
         layer(q + ".out_proj", KW["latent_dim"], KW["codebook_dim"], 1)
         t[q + ".codebook.weight"] = values((KW["codebook_size"], KW["codebook_dim"]), -1.0, 1.0)
     ch = KW["decoder_dim"]
-    layer("decoder.model.0", ch, KW["latent_dim"], 7)
+    layer("decoder.model.0", ch, KW["latent_dim"], first_taps)
     for i, rate in enumerate(KW["decoder_rates"]):
         n = "decoder.model.%d" % (i + 1)
         alpha(n + ".block.0.alpha", ch)
@@ -204,7 +204,9 @@ def zip_as_pytorch(entries):
     return out.getvalue()
 
 
-def weights_file(t, kw=KW):
+def weights_file(t, kw=KW, one_place=False, metadata=None):
+    """one_place: every tensor in one stretch of the file, each further in than the last, which
+    makes a small file of many tensors. metadata: what stands beside the tensors, in place of kw."""
     sys.modules["torch"], sys.modules["torch._utils"] = _torch, _utils
     try:
         entries = []
@@ -216,7 +218,9 @@ def weights_file(t, kw=KW):
             name = names[at]
             # one layer's two smaller tensors share a place, the second after the first
             together = [name]
-            if name.endswith(".weight_g") and name == "encoder.block.1.block.0.block.1.weight_g":
+            if one_place:
+                together = names
+            elif name.endswith(".weight_g") and name == "encoder.block.1.block.0.block.1.weight_g":
                 together = [name, names[at + 1]]
             data = b"".join(t[n].astype("<f4").tobytes() for n in together)
             storage = Storage(FloatStorage, str(key), len(data) // 4)
@@ -231,7 +235,7 @@ def weights_file(t, kw=KW):
         count = np.array([7], dtype="<i8")
         state["extra.steps_seen"] = Tensor(Storage(LongStorage, str(key), 1), 0, ())
         entries.insert(0, ("data/%d" % key, count.tobytes()))
-        whole = {"state_dict": state, "metadata": {"kwargs": dict(kw)}}
+        whole = {"state_dict": state, "metadata": metadata if metadata is not None else {"kwargs": dict(kw)}}
         f = io.BytesIO()
         Writer(f, protocol=2).dump(whole)
     finally:
@@ -274,6 +278,28 @@ def main():
     codec = dac.Codec(path, speech=False)
     for name, value in t.items():  # the file gives back what went in
         assert np.array_equal(codec.t[name], value), name
+
+    # a codec with more samples to a step than any has: 128 * 129, where the program takes 16384.
+    # Its layers are as narrow as they come, and its tensors lie in one place, to keep the file small
+    far = collections.OrderedDict(KW)
+    far.update(encoder_dim=1, encoder_rates=[128, 129], latent_dim=1, decoder_dim=4, decoder_rates=[129, 128], n_codebooks=1,
+               codebook_size=2, codebook_dim=1)
+    with open(os.path.join(TESTS, "far_codec.pth"), "wb") as f:
+        f.write(weights_file(weights(far), far, one_place=True))
+    # and one whose first layer on the way back takes 515 steps of codes for each it makes: a sample of
+    # its sound would depend on 257 steps to either side, where the program takes 256
+    wide = collections.OrderedDict(KW)
+    wide.update(encoder_dim=1, latent_dim=1, decoder_dim=4, n_codebooks=1, codebook_size=2, codebook_dim=1)
+    with open(os.path.join(TESTS, "wide_codec.pth"), "wb") as f:
+        f.write(weights_file(weights(wide, first_taps=515), wide, one_place=True))
+    # and a file whose settings hold themselves: a reader that walks them again each time it meets
+    # them fills its list with the first number and never comes to the last
+    loop = collections.OrderedDict()
+    for i in range(9):
+        loop["again%d" % i] = loop
+    loop["early"] = 1
+    with open(os.path.join(TESTS, "loop.pth"), "wb") as f:
+        f.write(weights_file(collections.OrderedDict([("w", np.arange(4, dtype=np.float32))]), metadata=collections.OrderedDict([("kwargs", loop), ("late", 5)])))
     rate, hop = codec.rate, codec.hop
     h = ["/* Written by scripts/voice/make-test-codec.py: what the codec in NumPy",
          " * (scripts/voice/dac.py) makes of tests/tiny_codec.pth. Do not edit: run",

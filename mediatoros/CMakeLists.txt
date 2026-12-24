@@ -81,9 +81,10 @@ foreach(t json caps plan cost sched exec backend tools approve sandbox fuzz tune
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE mediatoroscore)
   if(t STREQUAL "dac") # a tiny sound codec, and the same with one book alone, written by scripts/voice/make-test-codec.py
-    add_test(NAME ${t} COMMAND test_${t} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec.pth ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec1.pth)
+    add_test(NAME ${t} COMMAND test_${t} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec.pth ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec1.pth
+                                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/far_codec.pth ${CMAKE_CURRENT_SOURCE_DIR}/tests/wide_codec.pth)
   elseif(t STREQUAL "pth")
-    add_test(NAME ${t} COMMAND test_${t} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec.pth)
+    add_test(NAME ${t} COMMAND test_${t} ${CMAKE_CURRENT_SOURCE_DIR}/tests/tiny_codec.pth ${CMAKE_CURRENT_SOURCE_DIR}/tests/loop.pth)
   else()
     add_test(NAME ${t} COMMAND test_${t})
   endif()
