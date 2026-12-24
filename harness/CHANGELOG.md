@@ -80,7 +80,8 @@ under `harness-vVERSION`.
   hidden until the list closes, and a line says so.
 - The question about an app's save has a link "Review every file", on the
   desk, in the bar, in the floating window and in the Inbox. It showed a
-  marker there that led nowhere; the link was only in Telegram.
+  marker there that led nowhere; the link was only in Telegram. Once it is
+  answered, its message in the desk's chat has no line about it either.
 - An open app whose next version you allow says "This app has a new
   version." with "Reload"; until now it went on with nothing it saved or
   read reaching harness, and said nothing. It is never loaded again by

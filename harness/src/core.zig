@@ -354,6 +354,9 @@ pub const Place = struct {
     /// the desk keeps this in place of the text, which may have its marks
     /// taken out for the channel. "": nothing, a later part brings it whole.
     written: ?[]const u8 = null,
+    /// The review a save's question leads to (`inbox.Item.review`): the
+    /// desk leaves the line about it out.
+    review: []const u8 = "",
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -653,10 +656,10 @@ const DeskTee = struct {
     /// entities.
     fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
         if (!place.item) if (place.written) |w| {
-            if (w.len > 0) d.core.deskNoteAs(place.name, w, item, urgent, chan, bs, false);
+            if (w.len > 0) d.core.deskNoteAs(place.name, w, item, urgent, chan, bs, false, "");
             return;
         };
-        d.core.deskNoteAs(place.name, text, item, urgent, chan, bs, place.item or d.inner.rich != null);
+        d.core.deskNoteAs(place.name, text, item, urgent, chan, bs, place.item or d.inner.rich != null, place.review);
     }
 
     /// A post Telegram has nobody to send to yet (error.NotPaired): once
@@ -715,7 +718,7 @@ const DeskTee = struct {
         else
             std.fmt.bufPrint(&buf, "A file: {s}", .{util.cut(name, 100)}) catch "A file.";
         // (a file's name is shown as it is)
-        d.core.deskNoteAs(place.name, line, 0, false, d.chanOf(id), &.{}, true);
+        d.core.deskNoteAs(place.name, line, 0, false, d.chanOf(id), &.{}, true, "");
         return id;
     }
 
@@ -6229,11 +6232,13 @@ pub const Core = struct {
         var bs: []const [2][]const u8 = &.{};
         var conv: []const u8 = "main";
         var quiet = false;
+        var review: []const u8 = "";
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(id) orelse return false;
             if (it.status != .open) return false;
+            review = a.dupe(u8, it.review orelse "") catch return false;
             parts = inbox_mod.messageParts(a, it) catch return false;
             // the app that shows it: its link, with the item as its view
             if (it.app) |app_name| if (parts.len > 0) {
@@ -6255,6 +6260,7 @@ pub const Core = struct {
         var place = where.place;
         place.quiet = quiet;
         place.item = true;
+        place.review = review;
         const prefix = if (where.prefix) |p| std.fmt.allocPrint(a, "[{s}] ", .{p}) catch "" else "";
         for (parts[0 .. parts.len - 1]) |part| {
             _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShown(id);
@@ -6345,12 +6351,14 @@ pub const Core = struct {
         var conv: []const u8 = "";
         var title: []const u8 = "";
         var quiet = false;
+        var review: []const u8 = "";
         var bs: []const [2][]const u8 = &.{};
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(id) orelse return;
             if (it.status != .open) return;
+            review = a.dupe(u8, it.review orelse "") catch return;
             conv = a.dupe(u8, it.conversation) catch return;
             title = a.dupe(u8, inbox_mod.readable(a, it.title) catch return) catch return;
             quiet = std.mem.eql(u8, it.waiter, "harness");
@@ -6366,6 +6374,7 @@ pub const Core = struct {
         var place = where.place;
         place.quiet = quiet;
         place.item = true;
+        place.review = review;
         const msg = (if (line.ents.items.len > 0) if (ch.buttons_rich) |f| f(ch.ctx, place, line.buf.items, line.ents.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs)) orelse return;
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
@@ -21953,9 +21962,9 @@ pub const Core = struct {
 
     /// Harness's post `text` in `conv` got through: into the desk's
     /// history, and its feed, with the channel's id of the message, the
-    /// buttons the desk alone shows under it, and whether it is shown as
-    /// typed.
-    fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool) void {
+    /// buttons the desk alone shows under it, whether it is shown as
+    /// typed, and the review its line leads to.
+    fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool, review: []const u8) void {
         if (!c.deskShows(conv)) return;
         // the desk alone: a post past what one message keeps goes in several
         // (as Telegram would split it), the marks and buttons on the last
@@ -21966,7 +21975,7 @@ pub const Core = struct {
             _ = c.deskRecord(conv, .{ .from = .harness, .text = rest[0..cut], .at = c.now(), .plain = plain }) catch {};
             rest = rest[cut..];
         };
-        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs }) catch {};
+        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs, .review = review }) catch {};
     }
 
     /// The desk alone's message `chan` changed (an outcome in place of
@@ -39472,6 +39481,34 @@ test "a_pages_item_of_a_save_has_its_review_and_not_the_line_about_it" {
     try t.expectEqualStrings(text, f.core.inbox.find(id).?.body);
     _ = f.core.answerItem(id, "deny", null, .bar);
     try t.expect(std.mem.indexOf(u8, try f.core.inboxJson(a, true), "00000000000000aa") == null);
+}
+
+test "the_desks_chat_shows_no_line_about_the_review_of_a_save" {
+    // the desk alone, where an answer rewrites the message, and beside
+    // another channel, where the desk keeps it as it was sent
+    for ([_]bool{ true, false }) |alone| {
+        var f: Fix = undefined;
+        if (alone) try f.initAlone("", "") else try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        _ = try f.core.startApps(a);
+        const s = f.core.app_server.?;
+        const text = "Install an app (app_save): notes v2\n+ Every file in full: {app-review:00000000000000bb}\nEvery file in full: {app-review:00000000000000aa}";
+        const id = (try f.core.openRunItem(a, "main", .{ .text = text, .review = "00000000000000aa" }, 0)).?;
+        try t.expect(f.core.showItem(id, null));
+        // where it is sent, the line has the link, as before
+        if (!alone) try f.rec.waitFor(try std.fmt.allocPrint(a, "\nEvery file in full: http://127.0.0.1:{d}/s/{s}/review/00000000000000aa", .{ s.port, &s.shell_token }));
+        for ([_]bool{ false, true }) |answered| {
+            if (answered) _ = f.core.answerItem(id, "deny", null, .bar);
+            for ([_][]const u8{ deskCall(&f, .GET, "history", "conv=main", "").body, deskCall(&f, .GET, "events", "after=0&wait=0", "").body }) |shown| {
+                try expectHas(shown, "Install an app (app_save): notes v2\\n+ Every file in full: ");
+                try t.expectEqual(null, std.mem.indexOf(u8, shown, "\\nEvery file in full"));
+                try t.expectEqual(null, std.mem.indexOf(u8, shown, "app-review:00000000000000aa"));
+                try t.expectEqual(null, std.mem.indexOf(u8, shown, "/review/00000000000000aa"));
+                if (alone and answered) try expectHas(shown, "\\nDenied");
+            }
+        }
+    }
 }
 
 test "app_placeholder_filled_only_when_sent" {
