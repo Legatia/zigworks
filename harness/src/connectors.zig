@@ -153,6 +153,14 @@ pub fn find(entries: []const Entry, name: []const u8) ?Entry {
     return null;
 }
 
+/// The id of the owner's own client for entry `e` where mcp.ini (`cfgs`)
+/// has it already, in another section with the same secret ("": nowhere).
+pub fn clientId(cfgs: []const mcp.ServerConfig, e: Entry) []const u8 {
+    if (e.client_secret.len == 0) return "";
+    for (cfgs) |c| if (c.client_id.len > 0 and std.mem.eql(u8, c.client_secret, e.client_secret)) return c.client_id;
+    return "";
+}
+
 /// The mcp.ini section for entry `e` (a token is the stored secret of its
 /// name; `client_id`, the owner's client, for an entry with one), with a
 /// comment saying where it came from.
@@ -268,6 +276,21 @@ test "every_directory_entry_makes_an_mcp_ini_section_harness_reads" {
         try t.expectEqual(e.sign_in == .oauth, cfgs[0].login);
         if (e.sign_in == .token) try t.expectEqualStrings(e.name, cfgs[0].token);
         if (e.client_help.len > 0) try t.expectEqualStrings("test-client.example", cfgs[0].client_id);
+    }
+    // what a row is called stands by itself: no word said twice in a row, and
+    // none that points at another row
+    for (entries) |e| {
+        try t.expect(!std.mem.startsWith(u8, e.about, "The same "));
+        for ([_][]const u8{ e.title, e.about }) |said| {
+            var words = std.mem.tokenizeAny(u8, said, " ,.:;()");
+            var last: []const u8 = "";
+            while (words.next()) |w| : (last = w) {
+                if (std.ascii.eqlIgnoreCase(w, last)) {
+                    std.debug.print("{s}: \"{s}\" twice: {s}\n", .{ e.name, w, said });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
     }
     // Google's: the owner's client, the addresses with no tool that sends
     // or deletes, a refresh token asked for, scopes no wider than named

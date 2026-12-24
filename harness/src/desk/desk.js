@@ -4972,8 +4972,11 @@ async function loadConnectors() {
   if (!connectors) note("connCount", "Loading…");
   let failed = "";
   try {
-    connectors = await api("connectors");
-    note("connNote", connectors.note || "", true);
+    const got = await api("connectors");
+    // (a note and no list: it didn't load, and what was there stays)
+    if (got.note && !(got.entries || []).length) failed = got.note;
+    else connectors = got;
+    note("connNote", failed || !got.note ? "" : ended(got.note), true);
   } catch (e) {
     failed = refusal(e, "");
   }
@@ -4985,13 +4988,21 @@ retry("connAgain", loadConnectors, "tabConn");
 // each state: what it is called, and how to change it, as a sentence with
 // its command (every second part is a command)
 const connStates = {
-  off: ["Not connected", (c) => ["", "harness connect " + c.name, " turns it on."]],
+  // (some services take no registration: the command says which client of the owner's to make first)
+  off: ["Not connected", (c) => ["", "harness connect " + c.name, c.needs_client ? " says what it needs: a client of your own." : " turns it on."]],
   on: ["Connected", (c) => ["", "harness disconnect " + c.name, " turns it off."]],
   signed_in: ["Connected, signed in", (c) => ["", "harness disconnect " + c.name, " turns it off."]],
   not_signed_in: ["In mcp.ini, not signed in", (c) => ["", "/connect " + c.name, " in the chat, or ", "harness mcp login " + c.name, ", signs it in."]],
   token_stored: ["Connected, token stored", (c) => ["", "harness disconnect " + c.name, " turns it off."]],
   no_token: ["In mcp.ini, token not stored", (c) => ["", "harness secret add " + (c.token || c.name), " stores the token."]],
 };
+/** A line of facts, `parts`, in `e`: each whole, and with its dot before it (a second line begins with one, none ends on one). */
+function putParts(e, parts) {
+  if (e.textContent === parts.join(" · ")) return;
+  e.textContent = "";
+  parts.forEach((p, i) => e.append(i ? " " : "", el("span", "part", (i ? "· " : "") + p)));
+}
+
 // in mcp.ini but not finished: a sign-in or a token is still to come
 const connTodo = ["not_signed_in", "no_token"];
 
@@ -5006,12 +5017,13 @@ function renderConnectors() {
   // as their rows say it: one that is not finished is not connected
   const todo = all.filter((c) => connTodo.includes(c.state)).length;
   const on = all.filter((c) => c.state !== "off").length - todo;
-  put($("connCount"), all.length === 0 ? "" : all.length + (all.length === 1 ? " connector" : " connectors") + " · " + on + " connected" + (todo ? " · " + todo + " not signed in or without a token" : ""));
+  putParts($("connCount"), all.length === 0 ? [] : [all.length + (all.length === 1 ? " connector" : " connectors"), on + " connected"].concat(todo ? todo + " not signed in or without a token" : []));
   $("connCount").hidden = all.length === 0;
   const q = $("connFind").value.trim().toLowerCase();
-  // the connected first, then the directory's order
-  const shown = all.filter((c) => !q || (c.name + " " + c.title + " " + c.about).toLowerCase().includes(q));
-  shown.sort((x, y) => (x.state === "off") - (y.state === "off"));
+  // the connected first, each state's by title
+  // (each word by itself: "google cloud" finds Google's Cloud SQL)
+  const shown = all.filter((c) => q.split(/\s+/).every((w) => (c.name + " " + c.title + " " + c.about).toLowerCase().includes(w)));
+  shown.sort((x, y) => (x.state === "off") - (y.state === "off") || x.title.localeCompare(y.title, "en", { sensitivity: "base" }));
   for (const c of shown) {
     const [said, how] = connStates[c.state] || connStates.off;
     const li = el("li", c.state === "off" ? null : connTodo.includes(c.state) ? "todo" : "on");
@@ -5024,7 +5036,8 @@ function renderConnectors() {
   }
   const none = all.length === 0 ? "No connectors yet." : shown.length === 0 ? "No connector matches." : "";
   put($("connEmpty"), none);
-  $("connEmpty").hidden = !none;
+  // ("didn't load" stands there instead)
+  $("connEmpty").hidden = !none || (all.length === 0 && !$("connFailed").hidden);
 }
 
 $("connFind").addEventListener("input", renderConnectors);
@@ -5043,8 +5056,11 @@ async function loadChanges() {
   if (!changes) note("chgCount", "Loading…");
   let failed = "";
   try {
-    changes = await api("changes");
-    note("chgFail", changes.note || "", true);
+    const got = await api("changes");
+    // (as the connectors)
+    if (got.note && !(got.changes || []).length) failed = got.note;
+    else changes = got;
+    note("chgFail", failed || !got.note ? "" : ended(got.note), true);
   } catch (e) {
     failed = refusal(e, "");
   }
@@ -5072,7 +5088,7 @@ function undoSaid(n, said, ok) {
   if (ok && deskSaid && deskSaid.at === "chgSaid" + n) sayOnDesk(deskSaid.at, "");
   const li = $("chgList").querySelector('li[data-n="' + n + '"]');
   // its change is not in the list any more: said above it
-  if (!li) return note("chgFail", said, !ok);
+  if (!li) return note("chgFail", ended(said), !ok);
   if (li.offsetHeight) li.style.height = li.offsetHeight + "px";
   undoClear(li);
   const b = li.querySelector("button.btn");
@@ -5084,9 +5100,8 @@ function undoSaid(n, said, ok) {
   tag.hidden = true;
   if (b) b.removeAttribute("aria-disabled");
   if (!(ok && known)) {
-    // (a line too narrow for it breaks before it, after the dot: a part is never broken)
-    facts.querySelector(".part").append(el("span", "came", " ·"));
-    facts.append(el("span", "came", " "), el("span", "came part", ok ? "Undone " + when(at) : "Not undone"));
+    // (a line too narrow for it breaks before it, at its dot: a part is never broken)
+    facts.append(el("span", "came", " "), el("span", "came part", ok ? "· Undone " + when(at) : "· Not undone"));
   }
   note(p.id, said, !ok);
   p.classList.toggle("sr", ok);
@@ -5110,28 +5125,37 @@ function undoClear(li) {
   for (const e of li.querySelectorAll(".came, .more")) e.remove();
   const p = $("chgSaid" + li.dataset.n);
   p.style.maxHeight = "";
-  p.classList.remove("cut");
+  p.classList.remove("cut", "under");
   note(p.id, "");
   const b = li.querySelector("button.btn");
   if (b) b.setAttribute("aria-describedby", "chgWhat" + li.dataset.n);
 }
 
-/** A refused row's sentence, cut to the lines its row has room for; "Show all" gives it the height it needs, and the change's words back. */
+/**
+ * A refused row's sentence, cut to the lines its row has room for; "Show
+ * all" gives it the height it needs, and the change's words back. The
+ * button stands beside the last line; where that leaves no column to read
+ * in, it takes that line for itself.
+ */
 function cutRow(li) {
   const p = $("chgSaid" + li.dataset.n);
   const held = li.style.height;
   // (the facts line above it, and 2 px of air at either end)
-  const lines = Math.max(1, Math.floor((li.clientHeight - 4 - li.querySelector(".chg-meta").offsetHeight) / 18));
-  if (!li.offsetHeight || p.scrollHeight <= lines * 18 + 1) return;
+  const line = parseFloat(getComputedStyle(p).lineHeight) || 18;
+  const lines = Math.max(1, Math.floor((li.clientHeight - 4 - li.querySelector(".chg-meta").offsetHeight) / line));
+  if (!li.offsetHeight || p.scrollHeight <= lines * line + 1) return;
+  const tight = p.clientWidth - 70 < 90;
+  const room = (tight ? lines - 1 : lines) * line + "px";
   const more = el("button", "link more", "Show all");
   more.type = "button";
-  p.style.maxHeight = lines * 18 + "px";
+  p.style.maxHeight = room;
   p.classList.add("cut");
+  p.classList.toggle("under", tight);
   more.addEventListener("click", () => {
     const whole = li.classList.toggle("whole");
     more.textContent = whole ? "Show less" : "Show all";
     li.style.height = whole ? "" : held;
-    p.style.maxHeight = whole ? "" : lines * 18 + "px";
+    p.style.maxHeight = whole ? "" : room;
   });
   p.after(more);
 }
@@ -5152,10 +5176,17 @@ let armedUndo = null;
 
 const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/** "8 Dec", in harness's time; with its year, "19 Nov 2024", in another year than today and more than 180 days from it. */
+function dayName(at) {
+  const now = Date.now() / 1000;
+  const [d, today] = [at, now].map((s) => new Date((s + S.offset * 60) * 1000));
+  const far = d.getUTCFullYear() !== today.getUTCFullYear() && Math.abs(dayOf(now) - dayOf(at)) > 180;
+  return d.getUTCDate() + " " + monthNames[d.getUTCMonth()] + (far ? " " + d.getUTCFullYear() : "");
+}
+
 /** "8 Dec 14:02", in harness's time. */
 function dayClock(at) {
-  const d = new Date((at + S.offset * 60) * 1000);
-  return d.getUTCDate() + " " + monthNames[d.getUTCMonth()] + " " + clock(at);
+  return dayName(at) + " " + clock(at);
 }
 
 /**
@@ -5225,27 +5256,29 @@ function renderChanges() {
   if (!changes) return note("chgCount", "");
   const all = changes.changes || [];
   // a count, and the order
-  put($("chgCount"), all.length === 0 ? "" : (all.length >= 100 ? "Latest 100 changes" : all.length + (all.length === 1 ? " change" : " changes")) + " · newest first");
+  putParts($("chgCount"), all.length === 0 ? [] : [all.length >= 100 ? "Latest 100 changes" : all.length + (all.length === 1 ? " change" : " changes"), "newest first"]);
   $("chgCount").hidden = all.length === 0;
-  $("chgEmpty").hidden = all.length > 0;
+  // ("didn't load" stands there instead)
+  $("chgEmpty").hidden = all.length > 0 || !$("chgFailed").hidden;
   for (const c of all) {
     const li = el("li");
     li.dataset.n = c.n;
     const head = el("div", "conn-head");
     // its number, as harness's sentences name it, its time, and when it was undone: facts in a row over the sentence
-    const facts = el("span", "chg-meta", "Change " + c.n + " · ");
-    const made = el("span", "part");
-    made.append(el("span", "at", when(c.at)), c.undone_at ? " ·" : "");
-    facts.append(made);
+    const facts = el("span", "chg-meta");
+    const made = el("span", "part", "· ");
+    made.append(el("span", "at", when(c.at)));
+    facts.append(el("span", "part", "Change " + c.n), " ", made);
     if (c.undone_at) {
-      const undone = el("span", "part", "Undone ");
+      const undone = el("span", "part", "· Undone ");
       undone.append(el("span", "at", when(c.undone_at)));
       facts.append(" ", undone);
     }
     const what = el("span", "chg-what", /[.!?]$/.test(c.said) ? c.said : c.said + ".");
     what.id = "chgWhat" + c.n;
     // what came of its Undo (undoSaid), and what its Undo asks (a tag on the row's corner)
-    const said = el("p", "outcome");
+    // (no paragraph: a space the reader's own sheet gives those isn't the row's)
+    const said = el("div", "outcome");
     said.id = "chgSaid" + c.n;
     const tag = el("p", "ask");
     const words = el("div", "chg-text");

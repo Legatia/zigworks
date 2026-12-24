@@ -40,7 +40,7 @@ words, on top of `plain` (a Hermes or OpenClaw `SOUL.md` has that shape).
 `preset:` reads as `personality:` did before, with `butler` for alfie and
 `assistant` for plain; a `preset: butler` with no `name:` now answers to
 Alfie (`name: none` keeps it nameless). A name or an address is up to 40
-letters, spaces, `.`, `'` and `-`.
+letters (of any alphabet), spaces, `.`, `'` and `-`.
 
 The desk's Settings has it under Personality: the choice, the name, how
 you're addressed, the language, your words and the portrait. Choosing a

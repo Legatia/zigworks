@@ -318,7 +318,7 @@
         </ul>
       </div>
       <dl class="facts-list">
-        <dt>Transcription provider</dt><dd id="micProvider"></dd>
+        <dt>Provider</dt><dd id="micProvider"></dd>
       </dl>
       <p class="disclose" id="micFact" hidden></p>
     </fieldset>
@@ -327,7 +327,7 @@
       <legend><span id="speakLegend">Read replies aloud</span> <span class="info"><button type="button" aria-expanded="false" aria-controls="speakInfo" aria-label="About Read replies aloud">i</button></span></legend>
       <div class="bubble" id="speakInfo" role="note" hidden>
         <ul>
-          <li>New replies in the conversation you have open are read aloud once. A long one reads its first two sentences.</li>
+          <li>New replies in the conversation you have open are read aloud once. Of a long one, only the first two sentences are read.</li>
           <li>Urgent alerts are always read while the desk is open and not muted; in quiet hours, only they are. With Off, nothing is read, urgent alerts included.</li>
           <li>A provider's voice is fetched by harness, so its key stays in harness.</li>
           <li>Model and Voice belong to the chosen provider. Left empty, its default (in grey) is used. Choosing a provider of another kind clears them.</li>
@@ -423,9 +423,7 @@
     <fieldset aria-labelledby="instLegend">
       <legend><span id="instLegend">This install</span> <span class="info"><button type="button" aria-expanded="false" aria-controls="instInfo" aria-label="About This install">i</button></span></legend>
       <div class="bubble" id="instInfo" role="note" hidden>
-        <ul>
-          <li>Mail, calendar and other providers are set with <span class="mono">/setup</span> in the chat, or in <span class="mono">config.ini</span> in the data folder.</li>
-        </ul>
+        <p>Mail, calendar and other providers are set with <span class="mono">/setup</span> in the chat, or in <span class="mono">config.ini</span> in the data folder.</p>
       </div>
       <dl class="facts-list">
         <dt>Version</dt><dd id="sysVersion"></dd>

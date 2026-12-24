@@ -655,7 +655,7 @@ button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; colo
 }
 
 /* ---- settings ---- */
-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-hi); background: var(--panel); color: var(--text); }
+dialog { width: min(680px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-hi); background: var(--panel); color: var(--text); }
 /* the page behind the dialog is dimmed and held still (desk.js sets .modal
    on the page while Settings is open). In bright it is dimmed more than the
    page's --backdrop: the desk's text must not read on beside the dialog's. */
@@ -712,6 +712,8 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .setting.hinted { margin-bottom: 16px; }
 .outcome { margin: 10px 0 0; font-size: 14px; color: var(--soft); overflow-wrap: anywhere; }
 .setting > .outcome, .setting > .hint { position: absolute; left: 0; right: 0; top: calc(100% - var(--said) - 1px); max-height: calc(var(--said) + 2px); margin: 0; padding: 3px 0; font-size: 13px; line-height: 18px; overflow: hidden; pointer-events: none; }
+/* (in the reader's own line height, when that is another one) */
+@supports (height: 1lh) { .setting > .outcome, .setting > .hint { max-height: calc(var(--lines) * 1lh + 6px); } }
 .setting > .outcome.bad, .setting > .hint.bad { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); line-clamp: var(--lines); }
 .setting > .outcome.bad:not([hidden]) ~ .hint { visibility: hidden; }
 .outcome.bad, .disclose.bad, .hint.bad { color: var(--bad); }
@@ -740,7 +742,7 @@ html.modal.gutter { scrollbar-gutter: stable; }
 .dlg fieldset.bare:disabled .consent { cursor: default; }
 .missing { margin: 4px 0 18px; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--line-hi); }
 .missing-line { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-.missing .mono { overflow-wrap: anywhere; color: var(--soft); }
+.missing > .fine .mono { overflow-wrap: anywhere; color: var(--soft); }
 /* Settings' tabs: one pane at a time. The heading, Close and the tabs stay
    put; the pane under them is what scrolls (.dlg-body), so the scrollbar
    runs beside the pane only, and a field the focus moves to comes into
@@ -778,7 +780,7 @@ html.modal.gutter { scrollbar-gutter: stable; }
    the setup pages' way (--field: in bright, lighter than the dialog). */
 .dlg input[type="text"], .dlg input[type="search"], .dlg select, .dlg textarea { -webkit-appearance: none; appearance: none; width: 100%; min-width: 0; height: 44px; margin: 0; padding: 0 10px; background-color: var(--field); border: 1px solid var(--field-line); border-radius: 0; font: inherit; color: inherit; text-overflow: ellipsis; }
 /* a value harness refused: marked until the next attempt */
-.dlg input[aria-invalid="true"], .dlg select[aria-invalid="true"], .dlg textarea[aria-invalid="true"] { border-color: var(--bad); }
+.dlg input[aria-invalid="true"], .dlg select[aria-invalid="true"], .dlg textarea[aria-invalid="true"] { border-color: var(--bad); outline-color: var(--bad); }
 .form + .disclose { margin-top: 4px; }
 .form + .consent { margin-top: 0; }
 label.block { display: block; margin: 2px 0 6px; }
@@ -804,10 +806,13 @@ label.block { display: block; margin: 2px 0 6px; }
 /* (nothing in it to be seen: what follows, "didn't load", stands where the next tab's does) */
 .list-top:not(:has(> :not([hidden], .sr))) { padding-bottom: 0; }
 .tally { margin: 0; }
+/* (a line too narrow for all of its parts breaks before one, at its dot, not inside it) */
+.tally .part { display: inline-block; }
 #chgCount { margin-bottom: 10px; }
 .dlg .empty { margin: 0; }
 /* a list that didn't load: the sentence, and the way to ask again */
-.outcome.failed { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; }
+.outcome.failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin: 0; }
+.outcome.failed .link { font-size: inherit; }
 .conn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .conn-list li { padding: 10px 12px; border: 1px solid var(--line); }
 .conn-list li.on, .conn-list li.todo { border-color: var(--line-hi); }
@@ -842,13 +847,19 @@ label.block { display: block; margin: 2px 0 6px; }
 #chgList .refused.whole .outcome { padding-right: 0; }
 #chgList .more { position: absolute; right: 0; bottom: -3px; height: 24px; min-height: 24px; padding: 0; }
 #chgList .whole .more { position: static; align-self: flex-start; }
+/* (a row with no room beside the words: under them, in the last of their lines) */
+#chgList .cut.under { padding-right: 0; }
+#chgList .cut.under + .more { position: static; align-self: flex-start; margin: -3px 0; }
 #chgList .came { color: var(--soft); }
 #chgList .refused .came { color: var(--bad); }
 #chgFail, #connNote { margin: 0 0 10px; }
 .chg-text { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .chg-meta { font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
-/* (the line breaks between its parts, not inside a date or a time) */
-.chg-meta .part { white-space: nowrap; }
+/* the focus goes there when Undo went: its ring stands off the words */
+.chg-meta:focus-visible { outline-offset: 2px; }
+/* (the line breaks between its parts; inside a date or a time only where the
+   whole column can't take it, beside Undo in a very narrow window) */
+.chg-meta .part { display: inline-block; }
 .chg-what { font-size: 14px; overflow-wrap: anywhere; }
 #chgList .ask { position: absolute; top: -9px; right: 8px; margin: 0; padding: 0 6px; background: var(--panel); font: 600 12px/18px var(--display); letter-spacing: 0.04em; color: var(--magenta); pointer-events: none; }
 #chgList button.armed { --edge: var(--magenta); border-color: var(--magenta); }
@@ -905,6 +916,7 @@ label.block { display: block; margin: 2px 0 6px; }
 .bubble { --band: var(--panel); --pad: 12px; --side: 14px; position: absolute; z-index: 3; left: 14px; right: 14px; max-width: 380px; margin: 6px 0 0; padding: var(--pad) var(--side); background: var(--raised); border: 1px solid var(--field-line); box-shadow: 0 0 0 6px var(--band), 0 12px 28px rgba(0, 0, 0, 0.4); font: 400 14px/1.5 var(--body); letter-spacing: 0; color: var(--text); overflow-wrap: anywhere; }
 .dlg legend + .bubble { margin-top: -8px; }
 .dlg .headed + .bubble { margin-top: 0; }
+.bubble p { margin: 0; }
 .bubble ul { margin: 0; padding-left: 18px; }
 .bubble li + li { margin-top: 6px; }
 /* a command in a bubble is no larger than the words around it */

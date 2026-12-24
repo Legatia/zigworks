@@ -45,8 +45,6 @@ pub const neutral_id = "plain";
 
 /// The owner's words: at most this many bytes.
 pub const max_body = 4096;
-/// A name or an address: at most this many bytes.
-pub const max_line = 40;
 /// Read at most this much of the file (frontmatter and body).
 const max_file = 64 * 1024;
 
@@ -292,9 +290,9 @@ fn valueOf(raw: []const u8) []const u8 {
 }
 
 /// A name or an address: evening.zig's rule (letters, spaces, `.`, `'`
-/// and `-`, at most 40 bytes, nothing like a token).
+/// and `-`, at most 40 of them, nothing like a token).
 pub fn lineOk(s: []const u8) bool {
-    return s.len <= max_line and evening.addressOk(s);
+    return evening.addressOk(s);
 }
 
 /// A language's code: letters and `-`, 2 to 16 bytes ("en", "pt-BR").
@@ -548,6 +546,14 @@ test "persona_bad_lines_are_refused" {
     try t.expectError(error.BadName, parse(a, "---\nname: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n---\n"));
     try t.expectError(error.BadName, parse(a, "---\nname: " ++ long41 ++ "\n---\n"));
     try t.expectError(error.BadAddress, parse(a, "---\naddress: {alex}\n---\n"));
+    // 40 letters are 40 letters in any script
+    const cyrillic = "ЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖ";
+    const long = try parse(a, "---\nname: " ++ cyrillic ++ "\naddress: " ++ cyrillic ++ "\n---\n");
+    try t.expectEqualStrings(cyrillic, long.name);
+    try t.expectEqualStrings(cyrillic, long.address);
+    try t.expectError(error.BadName, parse(a, "---\nname: " ++ cyrillic ++ "Ж\n---\n"));
+    try t.expectError(error.BadAddress, parse(a, "---\naddress: " ++ cyrillic ++ "Ж\n---\n"));
+    try t.expectError(error.BadName, parse(a, "---\nname: Zo\xeb\n---\n"));
     try t.expectError(error.BadLanguage, parse(a, "---\nlanguage: English please\n---\n"));
     // how the owner likes replies: one of two words each, none clears
     const liked = try parse(a, "---\nlength: short\nlists: never\nemoji: no\n---\n");

@@ -4089,9 +4089,10 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     try expectHas(html, "None is used until you connect it.");
     // asked for when its tab opens; nothing on the page turns one on
     try expectHas(js, "if (tab.id === \"tabConn\") loadConnectors();");
-    try expectHas(js, "connectors = await api(\"connectors\");");
-    // each row says how to change it, as a sentence with its command
-    try expectHas(js, "off: [\"Not connected\", (c) => [\"\", \"harness connect \" + c.name, \" turns it on.\"]],");
+    try expectHas(js, "const got = await api(\"connectors\");");
+    // each row says how to change it, as a sentence with its command; where
+    // the service takes no registration, that a client of one's own comes first
+    try expectHas(js, "off: [\"Not connected\", (c) => [\"\", \"harness connect \" + c.name, c.needs_client ? \" says what it needs: a client of your own.\" : \" turns it on.\"]],");
     try t.expect(std.mem.indexOf(u8, js, "post(\"connectors\"") == null);
     // one not signed in or without a token is not counted as connected
     try expectHas(js, "const on = all.filter((c) => c.state !== \"off\").length - todo;");
@@ -4099,6 +4100,9 @@ test "settings_have_a_connectors_tab_that_lists_the_directory_and_says_how_to_tu
     try expectHas(js, "loadFailed($(\"connFailed\"), failed && \"The connectors didn't load: \" + ended(failed));");
     try expectHas(js, "loadFailed($(\"chgFailed\"), failed && \"The changes didn't load: \" + ended(failed));");
     try t.expectEqual(2, std.mem.count(u8, js, "failed = refusal(e, \"\");"));
+    // a note and no list is a list that didn't load, not an empty one
+    try expectHas(js, "if (got.note && !(got.entries || []).length) failed = got.note;");
+    try expectHas(js, "if (got.note && !(got.changes || []).length) failed = got.note;");
 }
 
 test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_click" {
@@ -4121,13 +4125,14 @@ test "settings_have_a_changes_tab_that_asks_when_opened_and_undoes_on_a_second_c
     // undone, the row says so and when at every width: its facts line breaks
     // between its parts, is not cut, and has the room of the button that went
     const css = deskFile("desk.css").?;
-    try expectHas(css, ".chg-meta .part { white-space: nowrap; }");
+    try expectHas(css, ".chg-meta .part { display: inline-block; }");
     try expectHas(css, "#chgList li.undone button { position: absolute; visibility: hidden; }");
     try t.expect(std.mem.indexOf(u8, css, "#chgList li.undone .chg-meta") == null);
-    try expectHas(js, "el(\"span\", \"came part\", ok ? \"Undone \" + when(at) : \"Not undone\")");
+    try expectHas(js, "el(\"span\", \"came part\", ok ? \"· Undone \" + when(at) : \"· Not undone\")");
     // (refused with Settings closed it is said under the chat: until that same Undo is taken)
     try expectHas(js, "if (ok && deskSaid && deskSaid.at === \"chgSaid\" + n) sayOnDesk(deskSaid.at, \"\");");
-    try expectHas(js, "const undone = el(\"span\", \"part\", \"Undone \");");
+    // (the dot belongs to the part after it: a second line begins with one, none ends on one)
+    try expectHas(js, "const undone = el(\"span\", \"part\", \"· Undone \");");
     // the first click only asks (a tag on the row, the button's size and
     // place as they were); the second posts, and what harness said is shown
     try expectHas(js, "if (!armed) return ask(true);");
