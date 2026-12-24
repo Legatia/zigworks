@@ -219,7 +219,7 @@ const ANSWERS = {
   connectors: { entries: [{ name: "", title: "", about: "", state: "" }] },
   changes: { changes: [{ n: 0, at: 0, said: "" }] },
   "change-undo": { ok: true, said: "" },
-  answer: {},
+  answer: { took: "", said: "" },
   press: {},
   voice: { text: "" },
   speech: /^audio\//,
@@ -258,7 +258,7 @@ async function readAnswer(r, like = { ok: true }) {
   } catch (_) {}
   if (r.ok && !file && fits(body, like)) return body;
   const own = body && typeof body.error === "string" ? body.error : type.startsWith("text/plain") && /^[^<\n]{1,300}\.$/.test(text) ? text : "";
-  throw Object.assign(new Error((!r.ok && own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ").")), { status: r.status });
+  throw Object.assign(new Error((!r.ok && own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ").")), { status: r.status, own: !r.ok && !!own });
 }
 
 async function api(path, opts = {}) {
@@ -1147,7 +1147,7 @@ function say(box, text, bad) {
   if (!p) return;
   settled(() => put(p, text || ""));
   p.classList.toggle("bad", !!text && !!bad);
-  if (text === UNREACHED || text === UNPRESSED) awayNote(() => { if (p.textContent === text) say(box, ""); });
+  if ([UNREACHED, UNPRESSED, AWAY].includes(text)) awayNote(() => { if (p.textContent === text) say(box, ""); });
 }
 const UNREACHED = "The answer didn't reach harness.";
 const UNPRESSED = "The press didn't reach harness.";
@@ -1483,8 +1483,13 @@ async function answer(box, it, key, text, pressed) {
   try {
     d = await post("answer", { id: it.id, created: it.created, key, text });
   } catch (e) {
+    // (only harness's own words say that nothing came of it)
+    unsure = !(e instanceof SignedOut) && !e.own;
     if (e instanceof SignedOut) why = refusal(e, "Not answered. ");
-    else if (e instanceof NoAnswer) unsure = true;
+    else if (e instanceof NoAnswer) {
+      // (harness had begun to say what came of it: it did get there)
+      if (e instanceof BrokeOff) why = AWAY;
+    }
     // harness answered, with an error: its own sentence
     else why = "Not answered: " + ended(e.message);
   }
@@ -1492,7 +1497,7 @@ async function answer(box, it, key, text, pressed) {
   // the box that was pressed went with its conversation: what came of it stays in the one under Needs you
   if (!box.isConnected) sent.box = box = copies(it).pop() || box;
   const row = rowOf(box);
-  if (d && (d.took ? d.took === "taken" : !d.said)) {
+  if (d && d.took === "taken") {
     // harness's words where it has any; else which answer it was. Its box stays, its answers off, while the line is read
     const label = pressed.textContent.trim();
     sent.said = d.said || (key ? "Answered: " + ended(label) : "Answered.");
@@ -2565,7 +2570,7 @@ async function press(m, n, pressed) {
   try {
     said = (await post("press", { id: m.id, n })).said || "";
   } catch (e) {
-    said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
+    said = e instanceof SignedOut ? refusal(e, "Not pressed. ") : e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? UNPRESSED : "Not pressed: " + ended(e.message);
   }
   clearTimeout(slow);
   tell(said, true);

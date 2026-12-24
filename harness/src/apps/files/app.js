@@ -322,6 +322,57 @@
     ask(path, how, from, ++asked, false);
   }
 
+  // No answer came, or it broke off on its way.
+  function away() {
+    // (the browser's own words differ from one web view to the next)
+    var e = new Error("harness isn't answering.");
+    e.gone = true;
+    throw e;
+  }
+
+  // a list of objects, as harness's lists all are
+  function objects(v) {
+    return (
+      Array.isArray(v) &&
+      v.every(function (x) {
+        return !!x && typeof x === "object";
+      })
+    );
+  }
+
+  // a folder with its entries, a text, an image, or what the page only names
+  function shows(d) {
+    if (!d || typeof d.path !== "string") return false;
+    if (d.kind === "folder")
+      return (
+        objects(d.entries) &&
+        d.entries.every(function (x) {
+          return typeof x.name === "string";
+        })
+      );
+    if (typeof d.size !== "number") return false;
+    if (d.kind === "file") return typeof d.text === "string";
+    if (d.kind === "image") return typeof d.data === "string" && typeof d.mime === "string";
+    return d.kind === "big" || d.kind === "binary";
+  }
+
+  // What harness answered, `t` its whole text. What is none of these (a page
+  // of something between, another shape) is not a file that can't be shown: it
+  // is said, in harness's own words where it has any, and nothing of it is shown.
+  function answered(r, t) {
+    var d = null;
+    try {
+      d = JSON.parse(t);
+    } catch (_) {}
+    if (r.ok && shows(d)) return d;
+    var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
+    var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+    // (harness could not answer, a 5xx: the same as no answer; a
+    // refusal, a 4xx, is one)
+    e.gone = r.status >= 500;
+    throw e;
+  }
+
   // `again`: harness gave no answer, and the page asks once more by itself.
   // Until there is one the page stays as it is, but for what it says.
   function ask(path, how, from, mine, again) {
@@ -331,29 +382,11 @@
           if (mine === asked) busy(true);
         }, 300);
     fetch("api/files?path=" + encodeURIComponent(path))
-      .then(
-        function (r) {
-          return r
-            .json()
-            .catch(function () {
-              return {};
-            })
-            .then(function (d) {
-              if (r.ok) return d;
-              var e = new Error(d.error || String(r.status));
-              // (harness could not answer, a 5xx: the same as no answer; a
-              // refusal, a 4xx, is one)
-              e.gone = r.status >= 500;
-              throw e;
-            });
-        },
-        function () {
-          // (the browser's own words differ from one web view to the next)
-          var e = new Error("harness isn't answering.");
-          e.gone = true;
-          throw e;
-        },
-      )
+      .then(function (r) {
+        return r.text().then(function (t) {
+          return answered(r, t);
+        }, away);
+      }, away)
       .then(function (data) {
         if (mine !== asked) return;
         clearTimeout(slow);

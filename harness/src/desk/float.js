@@ -23,18 +23,52 @@ function bridge(msg) {
 class SignedOut extends Error {}
 /** No answer came at all: what was sent may not have got there. */
 class NoAnswer extends Error {}
+/** An answer that broke off on its way: what was sent did get there, what came of it isn't known. */
+class BrokeOff extends NoAnswer {}
+// (the browser's own words, "Failed to fetch" and the like, say nothing)
+const AWAY = "harness isn't answering.";
 
+// What the window can't do without in an answer, by the path it asks, as
+// the desk has it (desk.js, ANSWERS): a list says it for each of its own.
+const ANSWERS = {
+  state: { seq: 0, items: [{}], conversations: [{ name: "", title: "" }], settings: {}, personality: {} },
+  events: { seq: 0, events: [{}] },
+  answer: { took: "", said: "" },
+};
+const plainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const fits = (v, like) => {
+  if (Array.isArray(like)) return Array.isArray(v) && v.every((x) => fits(x, like[0]));
+  if (plainObject(like)) return plainObject(v) && Object.keys(like).every((k) => fits(v[k], like[k]));
+  return typeof v === typeof like;
+};
+
+/**
+ * What harness answers to `path`, whole and as ANSWERS says. A refusal is
+ * thrown in harness's own words: an {"error": …}, or one plain sentence.
+ * Whatever else comes (a page of something between, another shape) is said
+ * in the desk's words, and nothing of it is shown.
+ */
 async function api(path, opts = {}) {
-  let r;
+  let r, text;
   try {
     r = await fetch(API + path, { credentials: "same-origin", ...opts });
   } catch (_) {
-    throw new NoAnswer("harness isn't answering.");
+    throw new NoAnswer(AWAY);
   }
   if (r.status === 401) throw new SignedOut("signed out");
-  const body = (r.headers.get("content-type") || "").startsWith("application/json") ? await r.json() : await r.text();
-  if (!r.ok) throw new Error(body && body.error ? body.error : "It didn't work (" + r.status + ").");
-  return body;
+  try {
+    text = await r.text();
+  } catch (_) {
+    throw new BrokeOff(AWAY);
+  }
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch (_) {}
+  if (r.ok && fits(body, ANSWERS[path.split("?")[0]])) return body;
+  const plain = (r.headers.get("content-type") || "").startsWith("text/plain") && /^[^<\n]{1,300}\.$/.test(text);
+  const own = body && typeof body.error === "string" ? body.error : plain ? text : "";
+  throw Object.assign(new Error((!r.ok && own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ").")), { own: !r.ok && !!own });
 }
 
 const post = (path, data) => api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
@@ -342,7 +376,9 @@ let unsure = null;
 // meanwhile.
 let answering = false;
 let hold = null;
-let holdTimer = 0;
+let againTimer = 0;
+// the feed failed and asks for the state in its own time (see poll)
+let asking = false;
 /** Urgent items wait behind the one the box shows. */
 const behind = () => shownId !== null && !shownUrgent && urgents() > 0;
 // the press came with the focus in the box: the focus stays in it
@@ -819,16 +855,17 @@ async function answer(box, it, c, pressed, e) {
   let text = "", bad = true, gone = false, taken = false, unreached = false;
   try {
     const d = await post("answer", { id: it.id, created: it.created, key: c.key, text: null });
-    taken = d.took ? d.took === "taken" : !d.said;
+    taken = d.took === "taken";
     gone = d.took === "closed" || d.took === "unknown";
     text = taken ? "Answered: " + c.label + (/[.!?…]$/.test(c.label) ? "" : ".") : d.said || (gone ? "It is closed." : "It is still open.");
     bad = !taken;
   } catch (e) {
     // harness answered, with an error: its own sentence, as the desk says it
-    text = e instanceof SignedOut ? "Signed out. Open the desk." : e instanceof NoAnswer ? "The answer didn't reach harness." : "Not answered: " + e.message + (/[.!?…]$/.test(e.message) ? "" : ".");
+    text = e instanceof SignedOut ? "Signed out. Open the desk." : e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? "The answer didn't reach harness." : "Not answered: " + e.message + (/[.!?…]$/.test(e.message) ? "" : ".");
     if (e instanceof SignedOut) S.out = true;
     unreached = e instanceof SignedOut || e instanceof NoAnswer;
-    if (e instanceof NoAnswer) unsure = it;
+    // (only harness's own words say that nothing came of it)
+    if (!(e instanceof SignedOut) && !e.own) unsure = it;
   }
   clearTimeout(slow);
   answering = false;
@@ -1065,7 +1102,7 @@ function miss(e) {
     return;
   }
   misses++;
-  const why = (e && e.message) || "harness isn't answering.";
+  const why = (e && e.message) || AWAY;
   if (misses > 1 || !S.loaded) S.lost = /[.!?…]$/.test(why) ? why : why + ".";
 }
 
@@ -1083,9 +1120,10 @@ async function loadState() {
     miss(e);
   }
   render();
-  // (an answered item's box waits for a read that succeeds)
-  clearTimeout(holdTimer);
-  if (hold && hold.over) holdTimer = setTimeout(loadState, S.out ? 15000 : 4000);
+  // a read that failed is made again, also while the feed waits for news (its
+  // answer may be 25 s away); an answered item's box waits for one that succeeds
+  clearTimeout(againTimer);
+  if (!asking && (misses > 0 || S.out || (hold && hold.over))) againTimer = setTimeout(loadState, S.out ? 15000 : 4000);
 }
 
 let stateTimer = 0;
@@ -1123,10 +1161,13 @@ async function poll() {
       // state again in a while, not at once, until it answers
       miss(e);
       render();
+      asking = true;
+      clearTimeout(againTimer);
       do {
         await new Promise((ok) => setTimeout(ok, S.out ? 15000 : 3000));
         await loadState();
       } while (S.out || misses > 0);
+      asking = false;
     }
   }
 }

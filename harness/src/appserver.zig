@@ -1664,7 +1664,7 @@ test "the_bar_asks_which_version_of_its_app_is_approved_now" {
     try expectHas(shell_js, "var room = strip() ? newer.getBoundingClientRect().height + \"px\" : \"\";\n    if (frame.style.marginBottom === room) return;\n    frame.style.marginBottom = room;\n    cover();");
     try t.expectEqual(1, std.mem.count(u8, shell_js, "location.reload"));
     // the page of apps reads its rows again after a save's question is closed
-    try expectHas(shell_js, "newVersion();\n        rows(Array.isArray(d.items) ? d.items : []);");
+    try expectHas(shell_js, "newVersion();\n        rows(d.items);");
     try expectHas(shell_js, "if (tooSoon(rowsAt, e)) e.preventDefault();");
 }
 
@@ -3926,7 +3926,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "closeBox(box, closedSaid(box.it, box.unsure ? \"It is closed.\" : \"\"));");
     // a press harness refused as the session had ended says so: it did get there
     try expectHas(js, "if (e instanceof SignedOut) why = refusal(e, \"Not answered. \");");
-    try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof NoAnswer ? UNPRESSED");
+    try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? UNPRESSED");
     // an item without a title is titled by its kind
     try expectHas(js, "title || kind)), bidi.call(title));");
     // another item under the same number is a new row, and so is one drawn
@@ -4466,6 +4466,43 @@ test "the_desk_reads_an_answer_in_one_place" {
     // no body is read past the one place that knows an answer that broke off
     for ([_][]const u8{ ".text()", ".blob()" }) |read| try t.expect(std.mem.find(u8, js, read) == null);
     try expectHas(js, "    return await r[as]();\n  } catch (_) {\n    throw new BrokeOff(AWAY);");
+}
+
+test "the_other_pages_read_an_answer_in_one_place_too" {
+    // whole, or it is no answer; of the shape the page needs, or that is
+    // said: never "no items", nor a line of the log that was changed
+    const js = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ @embedFile("apps/inbox/app.js"), "    if (r.ok && d && objects(d.items)) return d;", "        }, away);\n      }, away)" },
+        .{ @embedFile("apps/files/app.js"), "    if (r.ok && shows(d)) return d;", "        }, away);\n      }, away)" },
+        .{ @embedFile("apps/log/app.js"), "        if (r.ok && d && fits(d)) return d;", "      }, away);\n    }, away);" },
+        .{ @embedFile("apps/common/shell.js"), "      if (r.ok && d && fits(d)) return d;", "    }, unanswered);" },
+        .{ deskFile("float.js").?, "  if (r.ok && fits(body, ANSWERS[path.split(\"?\")[0]])) return body;", "    text = await r.text();\n  } catch (_) {\n    throw new BrokeOff(AWAY);" },
+    };
+    for (js) |x| {
+        try expectHas(x[0], x[1]);
+        try expectHas(x[0], x[2]);
+    }
+    // (the bar and the small window read two more quietly, a new version of
+    // an app and a picture's file: nothing is said of those)
+    for (js[0..3]) |x| {
+        try t.expectEqual(1, std.mem.count(u8, x[0], ".text()"));
+        try t.expect(std.mem.find(u8, x[0], ".json()") == null);
+    }
+    // an answer whose reply broke off did reach harness
+    try expectHas(js[3][0], "(e && e.message === AWAY ? AWAY : UNREACHED)");
+    try expectHas(js[4][0], "e instanceof BrokeOff ? AWAY : e instanceof NoAnswer ? \"The answer didn't reach harness.\"");
+    try expectHas(deskFile("desk.js").?, "if (e instanceof BrokeOff) why = AWAY;");
+    // and only harness's own words say that nothing came of it
+    try expectHas(js[3][0], "b.unsure = !(e && e.own);");
+    try expectHas(js[4][0], "if (!(e instanceof SignedOut) && !e.own) unsure = it;");
+    try expectHas(deskFile("desk.js").?, "unsure = !(e instanceof SignedOut) && !e.own;");
+    // a read of the state that failed is made again while the feed waits, by one of the two
+    try expectHas(js[4][0], "if (!asking && (misses > 0 || S.out || (hold && hold.over))) againTimer = setTimeout(loadState, S.out ? 15000 : 4000);");
+    // what came of an answer is harness's word, never a guess from an empty one
+    for ([_][]const u8{ js[3][0], js[4][0], deskFile("desk.js").? }) |x| {
+        try expectHas(x, "d.took === \"taken\"");
+        try t.expect(std.mem.find(u8, x, "!d.said") == null);
+    }
 }
 
 test "after_an_answer_that_broke_off_the_desk_claims_nothing_until_it_has_the_facts" {

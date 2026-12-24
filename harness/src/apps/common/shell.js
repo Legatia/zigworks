@@ -961,23 +961,44 @@
       if (page) location.assign(page);
     });
 
-  // harness's answer as JSON. One that isn't (an error, or the plain line a
-  // link from an earlier start gets) is thrown in harness's own words;
-  // `final`: asking again would get the same (the page is an old start's).
-  function read(r) {
+  // No answer came, or it broke off on its way. (The browser's own words for
+  // it differ from one web view to the next.)
+  function unanswered() {
+    throw new Error(AWAY);
+  }
+
+  // harness's answer, whole and as `fits` needs it. A refusal is thrown in
+  // harness's own words (`said`): an {"error": …}, or one plain sentence, as
+  // a link from an earlier start gets; then `final`: asking again would get
+  // the same. Whatever else comes (a page of something between, another
+  // shape) is said in the desk's words, and nothing of it is shown.
+  function read(r, fits) {
     return r.text().then(function (t) {
       var d = null;
       try {
         d = JSON.parse(t);
       } catch (_) {}
-      var json = d && typeof d === "object";
-      if (r.ok && json) return d;
-      var said = plain((json ? d.error : typeof d === "string" ? d : t && t.length < 200 ? t : "") || "");
-      var e = new Error(said || AWAY);
-      e.said = said;
-      e.final = !json && r.status === 404;
+      if (r.ok && d && fits(d)) return d;
+      var line = d === null && /^[^<\n]{1,300}\.$/.test(t);
+      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : line ? t : "";
+      var e = new Error(plain(own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+      e.said = e.message;
+      e.own = !!own;
+      e.final = line && r.status === 404;
       throw e;
-    });
+    }, unanswered);
+  }
+
+  function withItems(d) {
+    return (
+      Array.isArray(d.items) &&
+      d.items.every(function (it) {
+        return !!it && typeof it === "object";
+      })
+    );
+  }
+  function result(d) {
+    return typeof d.took === "string" && typeof d.said === "string";
   }
 
   function put(b, text, bad) {
@@ -1214,10 +1235,12 @@
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ id: b.id, created: b.created, key: key, text: text }),
     })
-      .then(read)
+      .then(function (r) {
+        return read(r, result);
+      })
       .then(function (d) {
-        var taken = d.took ? d.took === "taken" : !d.said;
-        var said = plain(d.said || "");
+        var taken = d.took === "taken";
+        var said = plain(d.said);
         clearTimeout(slow);
         b.busy = false;
         if (!taken && (d.took === "closed" || d.took === "unknown")) return gone(b, said || "It is closed.");
@@ -1235,9 +1258,12 @@
       .catch(function (e) {
         clearTimeout(slow);
         b.busy = false;
-        b.unsure = !(e && e.said);
-        // harness answered, with an error: its own sentence, as the desk says it
-        say(b, e && e.said ? "Not answered: " + e.said + (/[.!?…]$/.test(e.said) ? "" : ".") : UNREACHED, true);
+        // (only harness's own words say that nothing came of it)
+        b.unsure = !(e && e.own);
+        // harness answered, with an error: its own sentence, as the desk says it;
+        // or its answer broke off (AWAY): what was sent did get there
+        var said = e && e.said ? "Not answered: " + e.said + (/[.!?…]$/.test(e.said) ? "" : ".") : "";
+        say(b, said || (e && e.message === AWAY ? AWAY : UNREACHED), true);
         offs(b);
       });
   }
@@ -1868,9 +1894,9 @@
   function load() {
     var asked = Date.now();
     fetch(api + "inbox")
-      .then(read, function () {
-        throw new Error(AWAY);
-      })
+      .then(function (r) {
+        return read(r, withItems);
+      }, unanswered)
       .then(function (d) {
         misses = 0;
         link("");
@@ -1885,11 +1911,11 @@
         // give it back; its strip takes room at the foot of the list: one step)
         settled(function () {
           session(d.live, d.live ? offsetAt(d, d.live.until) : 0);
-          sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
+          sync(d.items, typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
           fitLost();
         });
         newVersion();
-        rows(Array.isArray(d.items) ? d.items : []);
+        rows(d.items);
       })
       .catch(function (e) {
         misses += 1;

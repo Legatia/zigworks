@@ -141,27 +141,51 @@
     });
   }
 
-  // harness's answer; a failure in its own words, or `gone`: it isn't answering
-  function get(path) {
-    return fetch(path).then(
-      function (r) {
-        return r
-          .json()
-          .catch(function () {
-            return {};
-          })
-          .then(function (d) {
-            if (!r.ok) throw new Error(d.error || String(r.status));
-            return d;
-          });
-      },
-      function () {
-        // (the browser's own words differ from one web view to the next)
-        var e = new Error("harness isn't answering.");
-        e.gone = true;
-        throw e;
-      },
+  // No answer came, or it broke off on its way.
+  function away() {
+    // (the browser's own words differ from one web view to the next)
+    var e = new Error("harness isn't answering.");
+    e.gone = true;
+    throw e;
+  }
+
+  // a list of objects, as harness's lists all are
+  function objects(v) {
+    return (
+      Array.isArray(v) &&
+      v.every(function (x) {
+        return !!x && typeof x === "object";
+      })
     );
+  }
+
+  // what the page needs of an answer: the runs, some lines, what the check found
+  function withRuns(d) {
+    return objects(d.runs);
+  }
+  function withLines(d) {
+    return objects(d.lines) && typeof d.last === "number";
+  }
+  function checked(d) {
+    return typeof d.ok === "boolean" && typeof d.lines === "number" && (d.ok || d.broken_at > 0);
+  }
+
+  // harness's answer to `path`, whole and as `fits` needs it; a failure in its
+  // own words, or `gone`: it isn't answering. What doesn't fit (a page of
+  // something between, another shape) is not "no lines", and no finding of
+  // the check: it is said, and nothing of it is shown.
+  function get(path, fits) {
+    return fetch(path).then(function (r) {
+      return r.text().then(function (t) {
+        var d = null;
+        try {
+          d = JSON.parse(t);
+        } catch (_) {}
+        if (r.ok && d && fits(d)) return d;
+        var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
+        throw new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+      }, away);
+    }, away);
   }
 
   function cap(s) {
@@ -644,7 +668,7 @@
   // that started since wait, as the lines do. The row being read stays where
   // it is should another grow by a line.
   function endings() {
-    get("api/log/runs?limit=" + RUNS)
+    get("api/log/runs?limit=" + RUNS, withRuns)
       .then(function (d) {
         ended = false;
         var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
@@ -716,7 +740,7 @@
   // `wanted`: the reader pressed "N new runs"; the list's top stays where it is
   function showRuns(wanted) {
     runsStale = false;
-    get("api/log/runs?limit=" + RUNS)
+    get("api/log/runs?limit=" + RUNS, withRuns)
       .then(function (d) {
         answers();
         trouble.runs = "";
@@ -795,7 +819,7 @@
     }, 300);
     trouble.run = "";
     tell();
-    get("api/log/session/" + rid)
+    get("api/log/session/" + rid, withLines)
       .then(function (d) {
         if (mine !== asked) return;
         clearTimeout(slow);
@@ -843,7 +867,7 @@
   // does not wait (an empty log is said at once), nor does one after a miss
   // (harness being back shows at once).
   function follow() {
-    get("api/log?after=" + last + "&limit=" + ROWS + "&wait=" + (loaded && !misses ? 20 : 0))
+    get("api/log?after=" + last + "&limit=" + ROWS + "&wait=" + (loaded && !misses ? 20 : 0), withLines)
       .then(function (d) {
         var got = d.lines || [];
         last = d.last || last;
@@ -978,7 +1002,7 @@
     verified.textContent = "Checking…";
     found = null;
     uncheckedGone = false;
-    get("api/log/verify")
+    get("api/log/verify", checked)
       .then(function (d) {
         found = { at: new Date(Date.now()).toISOString(), d: d };
         sayFound();

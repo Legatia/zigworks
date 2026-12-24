@@ -539,31 +539,48 @@
     draw(items, first, last.alerts || 0);
   }
 
+  // No answer came, or it broke off on its way.
+  function away() {
+    // (the browser's own words differ from one web view to the next)
+    var e = new Error("harness isn't answering.");
+    e.gone = true;
+    throw e;
+  }
+
+  // a list of objects, as harness's lists all are
+  function objects(v) {
+    return (
+      Array.isArray(v) &&
+      v.every(function (x) {
+        return !!x && typeof x === "object";
+      })
+    );
+  }
+
+  // What harness answered, `t` its whole text. What isn't its list of items (a
+  // page of something between, another shape) is not "no items": it is said,
+  // in harness's own words where it has any, and nothing of it is shown.
+  function answered(r, t) {
+    var d = null;
+    try {
+      d = JSON.parse(t);
+    } catch (_) {}
+    if (r.ok && d && objects(d.items)) return d;
+    var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
+    var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+    // harness could not answer (a 5xx): its page's header reads the
+    // same list and says so; only a refusal (4xx) is this page's own
+    e.gone = r.status >= 500;
+    throw e;
+  }
+
   function load() {
     fetch("api/inbox?state=all")
-      .then(
-        function (r) {
-          return r
-            .json()
-            .catch(function () {
-              return {};
-            })
-            .then(function (d) {
-              if (r.ok) return d;
-              var e = new Error(d.error || String(r.status));
-              // harness could not answer (a 5xx): its page's header reads the
-              // same list and says so; only a refusal (4xx) is this page's own
-              e.gone = r.status >= 500;
-              throw e;
-            });
-        },
-        function () {
-          // (the browser's own words differ from one web view to the next)
-          var e = new Error("harness isn't answering.");
-          e.gone = true;
-          throw e;
-        },
-      )
+      .then(function (r) {
+        return r.text().then(function (t) {
+          return answered(r, t);
+        }, away);
+      }, away)
       .then(function (data) {
         misses = 0;
         say("");

@@ -366,6 +366,14 @@ under `harness-vVERSION`.
 - An answer the desk can't read, such as an error page of a proxy, is said in
   one plain sentence, with "Try again" where a list would stand. It showed
   the page's source, or "undefined".
+- The Inbox, the Log, Files, the bar over an app and the small window do the
+  same. After an answer that broke off, the Inbox said "No open items.", the
+  Log "No runs yet." and its check that a line had been changed, and an
+  answer from something between could read as "Answered".
+- An answer that reached harness, and whose reply broke off, is no longer said
+  not to have reached it.
+- The small window reads harness's state again 4 seconds after a read that
+  failed; it could take 25.
 - In "Name" and "Addresses you as" the limit is said at the first letter
   that doesn't go in, also in a field that was full already.
 - Connectors with a number in their title are in the order of the numbers.

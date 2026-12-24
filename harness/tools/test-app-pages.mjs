@@ -134,7 +134,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     let got;
     try { got = p.answer(String(url), opts || {}); } catch (e) { return Promise.reject(e); }
     const status = got && got.status ? got.status : 200;
-    const text = JSON.stringify(got && got.status ? got.body : got);
+    // (a plain line, as harness sends one, isn't JSON)
+    const body = got && got.status ? got.body : got, text = typeof body === 'string' ? body : JSON.stringify(body);
     return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
   };
   const ctx = {
