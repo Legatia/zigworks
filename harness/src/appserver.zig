@@ -198,11 +198,13 @@ fn fontFile(rel: []const u8) ?[]const u8 {
 }
 
 /// The page that says one sentence (notePage): whole in itself. Its few
-/// rules are harness's colours and sizes by the system's scheme, in the
-/// system's font; it asks this server for nothing.
+/// rules are harness's colours and sizes in the owner's theme (the
+/// system's scheme where harness doesn't know who asks), in the system's
+/// font; it asks this server for nothing.
 const note_style =
     \\:root { color-scheme: dark; --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --link-hi: #9AF3FF; }
-    \\@media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --link-hi: #004E66; } }
+++ "\n:root[data-theme=\"bright\"] { " ++ note_bright ++ " }\n" ++
+    "@media (prefers-color-scheme: light) { :root[data-theme=\"system\"] { " ++ note_bright ++ " } }\n" ++
     \\* { box-sizing: border-box; }
     \\html, body { margin: 0; }
     \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -218,6 +220,9 @@ const note_style =
     \\@media (max-width: 720px) { .mark { display: none; } }
     \\@media (hover: hover) and (pointer: fine) { a:hover { color: var(--link-hi); } }
 ;
+
+/// Its colours in the bright theme, for the owner's choice and the system's.
+const note_bright = "color-scheme: light; --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --link-hi: #004E66;";
 
 /// What a draft's API answers: it is shown, and reads and does nothing.
 const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks harness for nothing\"}";
@@ -637,7 +642,7 @@ pub const Server = struct {
     fn deskApp(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
         const req = rq.req;
         if (std.mem.startsWith(u8, name, "review/")) return s.reviewPage(a, rq, name["review/".len..], "<a href=\"/desk\">Desk</a>");
-        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
+        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, s.look().theme, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
         if (found.changed) return s.changedPage(a, rq, found.name, "<a href=\"/desk\">Desk</a>");
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
@@ -687,7 +692,7 @@ pub const Server = struct {
         if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
         if (std.mem.startsWith(u8, sub, "review/")) return s.reviewPage(a, rq, sub["review/".len..], apps_link);
         const found = try s.findApp(a, sub);
-        const app_ = found orelse return s.notePage(a, rq, .not_found, "No such app", apps_link, "No app by that name; the page of apps lists them.");
+        const app_ = found orelse return s.notePage(a, rq, .not_found, s.look().theme, "No such app", apps_link, "No app by that name; the page of apps lists them.");
         if (app_.changed) return s.changedPage(a, rq, app_.name, apps_link);
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
@@ -735,10 +740,13 @@ pub const Server = struct {
     /// It is whole in itself: its rules are in it, it loads nothing and
     /// runs nothing, and its own policy says so. `title` and `text` are
     /// harness's own words (or the name of an app it knows) and `back` its
-    /// own link: nothing of the request is written into the page.
-    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, status: std.http.Status, title: []const u8, back: []const u8, text: []const u8) !bool {
+    /// own link: nothing of the request is written into the page. `theme`:
+    /// the owner's where harness knows who asks.
+    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, status: std.http.Status, theme: Theme, title: []const u8, back: []const u8, text: []const u8) !bool {
         const page = try std.mem.concat(a, u8, &.{
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
+            "<!doctype html><html lang=\"en\" data-theme=\"",
+            @tagName(theme),
+            "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
             title,
             " · Gweyn Harness</title>\n<style>\n",
             note_style,
@@ -757,7 +765,7 @@ pub const Server = struct {
     /// because the app's frame can't say it: no refusal may be framed.
     fn changedPage(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8, back: []const u8) !bool {
         s.changedOutside(name);
-        return s.notePage(a, rq, .forbidden, name, back, changed_outside);
+        return s.notePage(a, rq, .forbidden, s.look().theme, name, back, changed_outside);
     }
 
     /// A link this start never gave: one from an earlier start, or none
@@ -767,7 +775,8 @@ pub const Server = struct {
     /// session asks.
     fn oldLink(s: *Server, a: std.mem.Allocator, rq: Rq, api: bool) !bool {
         if (api) return s.respond(rq.req, .not_found, old_link, "text/plain; charset=utf-8", "", .plain, null);
-        return s.notePage(a, rq, .not_found, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
+        const known = s.deskSession(rq.cookie);
+        return s.notePage(a, rq, .not_found, if (known) s.look().theme else .system, "Old link", if (known) "<a href=\"/desk\">Desk</a>" else "", old_link);
     }
 
     /// Whether the request comes with the desk's session.
@@ -866,7 +875,7 @@ pub const Server = struct {
     /// `back`: the way back to where the page was opened.
     fn reviewPage(s: *Server, a: std.mem.Allocator, rq: Rq, id: []const u8, back: []const u8) !bool {
         const html = (try s.reviewHtml(a, id, back)) orelse
-            return s.notePage(a, rq, .not_found, "Review", back, "That save is not waiting any more: it was answered, or harness started again.");
+            return s.notePage(a, rq, .not_found, s.look().theme, "Review", back, "That save is not waiting any more: it was answered, or harness started again.");
         return s.shellPage(rq.req, html, rq.own_origin);
     }
 
@@ -3781,6 +3790,21 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
         try expectHas(b.file("style.css").?, ":root[data-theme=\"bright\"] {");
         try expectHas(b.file("style.css").?, ":root[data-theme=\"system\"], :root:not([data-theme]) {");
     }
+    // so does a page of one sentence, where harness knows who asks: from
+    // its own pages and the desk; an old link of nobody it knows follows
+    // the system
+    for ([_]Theme{ .bright, .dark, .system }) |theme| {
+        fh.look_now.theme = theme;
+        const mark = try std.fmt.allocPrint(a, "<html lang=\"en\" data-theme=\"{s}\">", .{@tagName(theme)});
+        try expectHas((try get(a, f.s.port, try f.shellPath("none"), f.host)).body, mark);
+        try expectHas((try get(a, f.s.port, try f.shellPath("review/0000000000000000"), f.host)).body, mark);
+        try expectHas((try get(a, f.s.port, "/desk/apps/none", with)).body, mark);
+        const old = "/s/AAAAAAAAAAAAAAAAAAAAAA/inbox";
+        try expectHas((try get(a, f.s.port, old, with)).body, mark);
+        try expectHas((try get(a, f.s.port, old, f.host)).body, "<html lang=\"en\" data-theme=\"system\">");
+    }
+    try expectHas(note_style, ":root[data-theme=\"bright\"] { " ++ note_bright ++ " }");
+    try expectHas(note_style, "@media (prefers-color-scheme: light) { :root[data-theme=\"system\"] { " ++ note_bright ++ " } }");
     fh.look_now.theme = .dark;
     try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"large\">");
     // the floating window's page the same way, and only signed in

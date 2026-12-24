@@ -135,6 +135,8 @@ under `harness-vVERSION`.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
+- The page that says why an app isn't shown has the theme of `[desk] theme`,
+  as the pages around it.
 - Open apps follow a change of `[desk] theme`. In the Log and in Files the
   second press of a double click opens nothing, and a list that has just
   been drawn takes no press for half a second.
