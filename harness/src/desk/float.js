@@ -230,30 +230,47 @@ for (const on of ["pointerup", "keyup"]) addEventListener(on, (e) => {
   b.on = null;
 }, true);
 // Where the answers alone are taller than the window, the browser scrolls the
-// box by itself to the one the Tab key comes to. The owner has scrolled
-// nothing, so what it moved is held as after any other move. The key has two
-// frames for it (`showing`: those left).
+// box by itself to what the Tab key or a script gives the focus, and in a
+// page that is zoomed into it pans. The owner has scrolled nothing, so what
+// it moved is held as after any other move. Each such step has two frames for
+// it (`showing`: those left).
 let showing = 0;
-let stoodAt = 0;
+/** What moves the answers on the screen and not in the page, in pixels there: the box's scroll and, zoomed into with two fingers, the part of the window that is seen (from its left and its foot). */
+function seenAt() {
+  const v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, height: innerHeight, scale: 1 };
+  return [$("need").scrollTop, v.offsetLeft, innerHeight - v.offsetTop - v.height].map((n) => n * v.scale);
+}
+const shifted = (a, b) => a.some((n, i) => Math.abs(n - b[i]) >= 2);
+let stoodAt = seenAt();
 function rolled() {
-  const top = $("need").scrollTop;
-  if (Math.abs(top - stoodAt) < 2) return;
-  stoodAt = top;
+  const now = seenAt();
+  if (!shifted(stoodAt, now)) return;
+  stoodAt = now;
   settle();
   movedAt = drawnAt;
+}
+/** The owner's own scroll, pan or pinch: nothing is held for it. */
+function ownRoll() {
+  if (!showing) stoodAt = seenAt();
 }
 function eachFrame() {
   rolled();
   showing -= 1;
   if (showing) requestAnimationFrame(eachFrame);
 }
+function twoFrames() {
+  if (!showing) requestAnimationFrame(eachFrame);
+  showing = 2;
+}
 addEventListener("keydown", (e) => {
   if (e.key !== "Tab") return;
   if (showing) rolled();
-  else requestAnimationFrame(eachFrame);
-  stoodAt = $("need").scrollTop;
-  showing = 2;
+  stoodAt = seenAt();
+  twoFrames();
 }, true);
+// (a script's has no key before it: where they stood is known from the last
+// scroll. A press gives its own answer the focus too, and scrolls nothing.)
+addEventListener("focusin", (e) => { if (!pressing.has("pointer") || begun.get("pointer")?.on !== e.target) twoFrames(); }, true);
 /** The beginnings of the press or presses click `e` may be the end of; none is a script's, or a screen reader's. */
 const begins = (e) => (e.detail > 0 ? ["pointer"] : ["Enter", " "].filter((k) => pressing.has(k))).map((k) => begun.get(k)).filter(Boolean);
 const early = (e, at) => tooSoon(at) || begins(e).some((b) => b.at - at < 500);
@@ -1095,13 +1112,14 @@ $("need").addEventListener("scroll", () => {
   // (the answers went with the owner's scroll: no move to be told of when something arrives later)
   rowWas.up += top - rowWas.top;
   rowWas.top = top;
+  ownRoll();
   if (!ended()) fade($("need"));
   look();
 });
 // (under the keyboard's ring a text's foot isn't faded)
 $("need").addEventListener("focusin", look);
 // (zoomed or moved with two fingers)
-if (window.visualViewport) for (const on of ["resize", "scroll"]) visualViewport.addEventListener(on, look);
+if (window.visualViewport) for (const on of ["resize", "scroll"]) visualViewport.addEventListener(on, () => { ownRoll(); look(); });
 document.addEventListener("visibilitychange", look);
 
 // on which item's answers a press began (see answer)

@@ -3185,8 +3185,13 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // answers that moved on the screen or came on again are new ones; an
     // urgent item waits while the hand is on the answers of the one shown;
     // an answered item's box waits for a read made after the answer
-    // (so is what the browser scrolls to where the Tab key comes)
-    try expectHas(float, "if (Math.abs(top - stoodAt) < 2) return;\n  stoodAt = top;\n  settle();\n  movedAt = drawnAt;");
+    // (so is what the browser scrolls, or in a zoomed page pans, to where the
+    // Tab key or a script's focus goes; the owner's own scroll or pan isn't)
+    try expectHas(float, "return [$(\"need\").scrollTop, v.offsetLeft, innerHeight - v.offsetTop - v.height].map((n) => n * v.scale);");
+    try expectHas(float, "if (!shifted(stoodAt, now)) return;\n  stoodAt = now;\n  settle();\n  movedAt = drawnAt;");
+    try expectHas(float, "if (showing) rolled();\n  stoodAt = seenAt();\n  twoFrames();");
+    try expectHas(float, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.on !== e.target) twoFrames(); }, true);");
+    try expectHas(float, "function ownRoll() {\n  if (!showing) stoodAt = seenAt();\n}");
     try expectHas(float, "if (showing) rolled();\n  const b = e.target.closest?.(\".choices button\");\n  begun.set(k, ");
     try expectHas(float, "if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {\n    settle();\n    movedAt = drawnAt;");
     // (and where the app puts the window lower, or higher again)
@@ -3300,8 +3305,8 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js[look..reads], "requestAnimationFrame(() => {");
     try t.expectEqual(1, std.mem.count(u8, js, "  reads();"));
     // of a page zoomed with two fingers the part in view counts, down and across
-    try expectHas(js, "const v = window.visualViewport || {");
-    try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, look);");
+    try expectHas(js, "const v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: innerHeight, width: innerWidth };");
+    try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, () => { ownRoll(); look(); });");
     // a character that isn't drawn is no letter; a text without any is its box
     try expectHas(js, "const LETTER = /[^\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]/u;");
     try expectHas(js, "  if (!end) return [d];");
