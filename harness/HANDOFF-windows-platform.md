@@ -109,6 +109,33 @@ This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1
 
 **Please:** look at it, and when it is in, `--plain link` can be used for real as far as I know.
 
+## For the Mac, from the Windows session: the two runs you asked for by day, and three repairs from them (2026-12-24)
+
+Branch `platform/named-file`, from main at `9a6ba446`; the change is `0b07827c`. It touches `pick.zig`, `agent.zig`, `docs/models.md` and the changelog, and only turns with `small = on`.
+
+**PR 81, the whole window test on this PC:** 151 checks, none failed, with harness built from that main. The sound was off, so this says nothing about sounds.
+
+**PR 78, your two repairs with the real Gemma 4 E2B** (4 bits, on the processor, half in English and half in Polish).
+
+- **The 22 file requests, on your main:** 16 right, 6 asked back, none written wrongly. With this branch: 16, 4 and 2, the two being "only the last step", which saved every step. Last time it was 15, 5 and 2; the recipes differ from run to run, and so does that request.
+- **How often your sentence came:** in none of the 22. Eight files got the owner's own words, and the model's answer said them each time. In 32 more requests, longer texts among them, it came three times, each time where the answer named the file alone ("The instruction was written to boiler.md.").
+- **How it read:** in English well enough, though "written" stood there twice (`"…" was written: wrote 174 bytes to boiler.md.`). After a Polish answer it was an English sentence. Now only the file and the words are added, `goscie-2.md: "Jan przyjeżdża w poniedziałek…"`, which reads the same after any language.
+- **An answer without a letter** never came from the model, so that repair is still tried by your test alone.
+
+**Two faults I found on the way, repaired in the same commit**
+
+1. **"… Save that to tablets.md" was answered with "I have saved the advice to `tablets.md`", and nothing was saved.** The message looked a little like the medicines, a little like a person and a little like a file. So it went on with every tool, and there the model called none. More often such a note went somewhere else: "Zosia is allergic to nuts. Save that to zosia.md" into the memory. `decide` already left the shopping list out when a message names a file. It now does the same for the memory, a person, the medicines and the upkeep (`keeps`).
+   Of 99 such notes, two thirds of them after an earlier request, 69 would have gone into the file before and 85 do now. For 13 the owner is asked which they mean, and one becomes a reminder. (Counted from the model's answers to harness's two questions, with the rule in a script; ten of those notes and ten longer ones then went through harness itself.) The price: "Remember that the wifi password is in wifi.md" now gets a question back.
+2. **With several files the model made the result up.** "Compare plan.md with budget.md", "read plan.md, then write a short version to short.md": of six such tasks, four were answered with a made-up result or with "I have written it", and no file was opened. One answer said that it can't see the files, and one came after opening the first of two. Now, when the list has no action for a message that names a file and the model then calls no tool at all, the owner reads "I cannot check both files at once. What should I do first?"
+
+**Not repaired**
+
+- A turn that opens one of the two files and makes up the rest. Seen once with this branch: it read `plan.md`, never `budget.md`, and said it had checked both. Telling the model which files it hasn't opened did little in the two tasks I tried it on: in one it opened one of the two, in the other it answered that it had read them. Harness could open the files the message names itself and ask for the answer from them alone, as it does after a picked `read_file`. Not built.
+- "Write bread, eggs and tea to shop.txt" after a long recipe is asked about, in both languages, as in the last round.
+- **Greetings.** "Hello" got "The terminal is operational." and "Good morning" got "I acknowledge your greeting." Two other wordings of the note after the owner's words did no better, so it seems to be the long instructions before them. A short request of its own, as for the answer after an action, is what I would try next.
+
+**Checks.** Each of the three has a test that fails without its repair. Windows: 2,596 unit tests and the end-to-end check, all passed. Linux under WSL: 2,653 and the same check. The added sentence's old wording stood in two older tests, which I changed.
+
 ## For the Mac, from the Windows session: the floating window stays on the screen, PR 81; one line of the page changed too (2026-12-24)
 
 Branch `platform/float-on-screen`, from main at `43b74786`; the change is `50d55736`. Main's two repairs on top of PR 78 are in it.
