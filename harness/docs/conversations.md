@@ -648,7 +648,8 @@ object a line, as apps will get them (format v1):
 `status` is `open`, `answered`, `expired`, `void`, `withdrawn` or `done`
 (a kept post went out); `waiter` is `run`, `harness`, a workflow step's
 label, or `member NAME` (a household member's call, see Household); `answer` is `{"key","text","at","via"}` with `via`
-`telegram`, `terminal`, `harness` or `fallback` (an urgent routine's
+where the owner gave it (`telegram`, `whatsapp`, `imessage`, `terminal`,
+`bar`: the desk and Needs you), `harness` or `fallback` (an urgent routine's
 question nobody was on, answered by harness: see Emergencies). Texts are masked as in the log (a
 stored secret shows as `[secret:NAME]`, in the message too); a private
 conversation's item keeps its texts while open, then only their sizes and

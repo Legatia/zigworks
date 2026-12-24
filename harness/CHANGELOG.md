@@ -129,6 +129,9 @@ under `harness-vVERSION`.
 - The Inbox shows an answered item where it went when no other was in view,
   and leaves no empty room over a row nobody was looking at. "Show less"
   there and in the Log stays under the pointer.
+- An answer in words, sent in the desk's chat or with `/answer`, is kept and
+  shown in the Inbox as given there. Until now it said "in Telegram", also
+  where no Telegram is connected.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
