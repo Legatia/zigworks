@@ -1595,17 +1595,32 @@
   // there; else it is a strip at the page's foot, clear of the header (the
   // list leaves room under its last box: "off"). One line at a time: while
   // harness isn't answering, "Reload" would load nothing (newVersion).
+  // "Reload" that came, or now stands elsewhere, takes no press that began
+  // before: it was for what lay there (newerAt).
+  // The app ends where the strip of a new version begins, for that one
+  // stays: the app's own last row is never under it. While harness isn't
+  // answering the app keeps the height it had.
   function fitLost() {
     if (newer && newer.hidden !== away()) {
       if (away() && newer.contains(document.activeElement)) go(toggle);
       setHidden(newer, away());
-      newerAt = Date.now();
     }
     var line = away() ? lost : newer;
     var wide = !!line && typeof window !== "undefined" && window.innerWidth >= 700;
     if (line) line.classList.toggle("in", wide);
     if (wide && line.offsetHeight > 44) line.classList.remove("in");
     bar.classList.toggle("off", !!strip());
+    if (!newer || away()) {
+      newerWas = null;
+      return;
+    }
+    var at = newer.lastChild.getBoundingClientRect();
+    if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();
+    newerWas = at;
+    var room = strip() ? newer.getBoundingClientRect().height + "px" : "";
+    if (frame.style.marginBottom === room) return;
+    frame.style.marginBottom = room;
+    cover();
   }
 
   // The app in the frame is the version it was opened as. harness serves no
@@ -1615,6 +1630,7 @@
   // the app. (An app taken away has no new version: nothing is said.)
   var newer = null;
   var newerAt = 0;
+  var newerWas = null;
   function newVersion() {
     var name = !newer && frame && frame.getAttribute("data-app");
     if (!name) return;
@@ -1636,7 +1652,6 @@
         newer.append(said, again);
         header.insertBefore(newer, live || toggle);
         said.textContent = "This app has a new version.";
-        newerAt = Date.now();
         settled(fitLost);
       })
       // (no answer: load says so)
