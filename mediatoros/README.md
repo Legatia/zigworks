@@ -959,7 +959,8 @@ one seed. In the repairs that a review of this led to (limits on what a
 weights file may ask for, outputs that leave other files alone, sound files
 with numbers that are no sound) it was 13, all caught at once. In the two
 repairs that a second read led to (what counts as a file that is there, and
-a failed run taking back what it wrote) it was 29: 28 caught at once, three
+a failed run taking back what it wrote, a file that opens and cannot be
+read) it was 31: 30 caught at once, four
 of them on Linux, where the mistake shows. The one not caught takes the size
 check of a codec's layer away, which only a weights file with a layer of
 more than a million numbers reaches: no test has one.

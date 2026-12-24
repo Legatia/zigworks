@@ -116,6 +116,16 @@ finetune(crashes 1 "stopped the program")
 finetune(short 1 "too short to learn from and check with: 9 tokens, and at least 1025")
 finetune(latin1 1 "not a text in UTF-8")
 finetune(missing 1 "cannot read")
+# A folder of the text's name opens like a file on Linux and macOS, and only
+# the reading fails: that is no text with nothing in it. And a file with
+# nothing in it is said to be that.
+file(MAKE_DIRECTORY "${D}/afolder.txt")
+finetune(afolder 1 "afolder.txt")
+if(NOT "${all}" MATCHES "cannot read [^\n]*afolder\\.txt")
+  message(FATAL_ERROR "a folder in place of the text should be said to be unreadable:\n${all}")
+endif()
+file(WRITE "${D}/nothing.txt" "")
+finetune(nothing 1 "nothing.txt is empty")
 set(able "${TRAIN}")
 set(TRAIN "${PLAIN}")
 finetune(repeats2 1 "cannot fine-tune, as it has no function llama_lora_training_init")

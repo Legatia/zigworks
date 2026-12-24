@@ -313,12 +313,31 @@ Direction so far:
   - `src/dac.c`: the size check of a layer comes before the arithmetic with
     its taps. No test shows either: it takes a layer of more than a million
     numbers.
-  - Not tried on a Mac. On Linux the unit test ran as root and as a plain
-    user, which differ here: root opens a file that may not be read and
-    looks into any folder. The checks of the command cannot make such a file
-    or a link from Windows, so those cases are in `tests/test_tools.c` only.
-  - 29 mistakes were planted, one at a time: 28 were noticed, the other is
-    the size check above.
+  - On Linux the unit test ran as root and as a plain user, which differ
+    here: root opens a file that may not be read and looks into any folder.
+    The checks of the command cannot make such a file or a link from
+    Windows, so those cases are in `tests/test_tools.c` only.
+  - *The Mac session ran all of it on macOS* (zigworks `05d2f73f`, a plain
+    user, on a disk that ignores capitals) and reported: the cases above
+    each refused with the message meant for it, each file as it was, nothing
+    written through a link, also `--out` under a profile's name written in
+    other capitals; and `zig build test` at 76 of 78 steps, for one fault:
+  - *A file that opens and cannot be read was a file of nothing.* On Linux
+    and macOS a folder opens like a file, and only the reading fails.
+    `read_file` in `src/main.c`, which reads the JSON files and the text to
+    train on, did not ask whether it had: `measure --out FOLDER` said
+    "unexpected end of input" with no name, and a file whose reading breaks
+    off would have been taken for all of it. It is `an_read_whole` now, the
+    reader the rest uses, which asks, names the file, and says of an empty
+    one that it is empty. **The new check of `measure` in `tests/args.cmake`
+    had only run on Windows**, where a folder does not open: `args` is one
+    of the two checks the Linux run from Windows cannot do, and WSL here has
+    no CMake. `tests/finetune.cmake` has the same case now, where that run
+    reaches it: with the fault put back, Windows passes and Linux does not.
+    By hand on Linux, `measure --out FOLDER` says "cannot read FOLDER" as
+    root and as a plain user.
+  - 31 mistakes were planted, one at a time: 30 were noticed, four of them
+    only on Linux; the other is the size check above.
 - With pictures and a voice in (2026-12-23), after the repairs the real
   models led to, and with choosing by chance in (both 2026-12-24): Windows
   passes with Zig (78 of 78 steps) and Visual Studio 2022 (31 of 31 tests),

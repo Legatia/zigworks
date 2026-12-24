@@ -129,32 +129,21 @@ static const char *word(int argc, char **argv, int n)
 
 static int flag(int argc, char **argv, const char *key) { return find_opt(argc, argv, key) != 0; }
 
-static char *read_file(const char *path, size_t *len)
+/* A whole file of up to 4 MB. NULL with the reason in err, which names the
+ * file: it cannot be read, it is empty, or it is larger. A file that opens
+ * and whose reading then fails cannot be read either: on Linux and macOS a
+ * folder opens like a file, and what was read of it until then, nothing, is
+ * not what it holds. */
+static char *read_file(const char *path, size_t *len, char *err, size_t errlen)
 {
-    FILE *f = an_fopen(path, "rb");
-    if (!f) return NULL;
-    char *buf = (char *)malloc(AN_JSON_MAX_BYTES + 1);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
-    *len = fread(buf, 1, AN_JSON_MAX_BYTES + 1, f);
-    fclose(f);
-    if (*len > AN_JSON_MAX_BYTES) {
-        free(buf);
-        return NULL;
-    }
-    return buf;
+    return (char *)an_read_whole(path, AN_JSON_MAX_BYTES, len, err, errlen);
 }
 
 static an_jdoc *parse_file(const char *path, char *err, size_t errlen)
 {
     size_t len = 0;
-    char *text = read_file(path, &len);
-    if (!text) {
-        snprintf(err, errlen, "cannot read %s (missing, or larger than 4 MB)", path);
-        return NULL;
-    }
+    char *text = read_file(path, &len, err, errlen);
+    if (!text) return NULL;
     an_jdoc *doc = an_json_parse(text, len, err, errlen);
     free(text);
     return doc;
@@ -1228,9 +1217,10 @@ static int finetune(int argc, char **argv, const tune_args *a)
     o.ctx = count_opt(argc, argv, "--ctx", 0);
     o.threads = count_opt(argc, argv, "--threads", 0);
     if (o.ctx < 0 || o.threads < 0) return 1;
-    char *text = read_file(a->data, &len);
+    char unread[1200] = "";
+    char *text = read_file(a->data, &len, unread, sizeof(unread));
     if (!text) {
-        fprintf(stderr, "mediatoros: cannot read %s (missing, or larger than 4 MB)\n", a->data);
+        fprintf(stderr, "mediatoros: %s\n", unread);
         return 1;
     }
     if (len == 0 || memchr(text, 0, len) || an_utf8_valid_len(text, len) != len) {
