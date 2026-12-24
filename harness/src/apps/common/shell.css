@@ -183,7 +183,8 @@ header .newer.in { justify-content: flex-end; }
 /* (how it closed, said by itself while someone is on it, must move nothing:
    a second row of it takes the gap above and the room below the line) */
 #bar .item.gone > .note:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0; line-height: 17px; }
-#bar .item.gone > .note .away { flex: none; align-self: center; }
+/* (its 44 px reach over the foot of the field above, which is only read by now) */
+#bar .item.gone > .note .away { flex: none; align-self: center; position: relative; z-index: 1; }
 
 /* An answer's button, as the desk's: 44 px, cut corners. A cut corner clips
    a border and an outline alike, so its edge is one drawn frame that

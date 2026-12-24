@@ -88,6 +88,26 @@
     return e;
   }
 
+  // `e` with room to break: a path or an address in it (a word with two
+  // slashes or more) may go on to the next line after a slash. The room is
+  // an empty element: the letters stay.
+  function paths(e) {
+    [].slice.call(e.childNodes).forEach(function (n) {
+      if (n.nodeType !== 3) return;
+      n.data.split(/(\s+)/).forEach(function (w) {
+        // ("~/" and a slash that begins the word stay with the first name)
+        var parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+        (parts || [w]).forEach(function (s, i) {
+          if (i) e.insertBefore(el("wbr"), n);
+          e.insertBefore(document.createTextNode(s), n);
+        });
+      });
+      e.removeChild(n);
+    });
+    e.normalize();
+    return e;
+  }
+
   function two(n) {
     return n < 10 ? "0" + n : String(n);
   }
@@ -223,7 +243,7 @@
     var drawn = { said: said, li: li, folds: [] };
     li.setAttribute("data-item", String(it.id));
     var both = titled(it.title, typeof it.body === "string" ? it.body : "");
-    li.append(mark(el("div", "title"), words(both[0]) || cap(it.kind)));
+    li.append(paths(mark(el("div", "title"), words(both[0]) || cap(it.kind))));
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
     var facts = [cap(it.kind), "started by " + starter(it.by), it.conversation && it.conversation !== "main" ? "in " + (titles[it.conversation] || it.conversation) : "", when(it.created)];
     if (it.count > 1) facts.push("asked " + it.count + " times");

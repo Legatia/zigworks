@@ -419,8 +419,10 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* The title's foot (titleFoot): a short fade while a line of the item's text
    is behind it, and "Show all" beside its last line until the text is read.
    It lies over the title and takes no room of its own; the room beside the
-   title's words is always kept, so nothing moves when it comes and goes. */
-.item > .title::after { content: "\2060"; padding-right: 66px; }
+   title's words is always kept, by the same words unseen (so it is as wide
+   as they are in a reader's own spacing), and nothing moves when it comes
+   and goes. */
+.item > .title::after { content: "\2060Show\00a0all"; visibility: hidden; padding-left: 17px; font: 500 13px/0 var(--display); white-space: nowrap; }
 .title-foot { position: sticky; top: var(--over, 0px); z-index: 3; height: 0; margin-top: -6px; }
 .item.gone > .title-foot { display: none; }
 .item.covers > .title-foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: linear-gradient(to bottom, var(--ground), transparent); pointer-events: none; }

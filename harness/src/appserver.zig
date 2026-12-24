@@ -3526,7 +3526,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "  all.hidden = !waits || !seenOf(box).drawn;");
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px);");
     try expectHas(css, "z-index: 3; height: 0; margin-top: -6px; }");
-    try expectHas(css, ".item > .title::after { content: \"\\2060\"; padding-right: 66px; }");
+    try expectHas(css, ".item > .title::after { content: \"\\2060Show\\00a0all\"; visibility: hidden; padding-left: 17px; font: 500 13px/0 var(--display); white-space: nowrap; }");
     // (that room takes no word down alone, and a path in a title goes on to
     // the next line after a slash, so no line of a title is empty)
     try expectHas(css, "overflow-wrap: anywhere; text-wrap: balance; }");
@@ -3734,7 +3734,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(@embedFile("desk/desk.css"), ".item.gone > .said:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0;");
     try expectHas(@embedFile("apps/common/shell.css"), "#bar .item.gone > .note:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0;");
     // ("Dismiss" stands on the middle of that line, not at its top)
-    try expectHas(shell_css, "#bar .item.gone > .note .away { flex: none; align-self: center; }");
+    try expectHas(shell_css, "#bar .item.gone > .note .away { flex: none; align-self: center; position: relative; z-index: 1; }");
     // the pointer on its answers is the hand too, a mouse's or a pen's: the
     // box stays under it and goes once it has left, and what comes after it
     // is held as every new row is (renderNeeds draws through settled)
