@@ -236,7 +236,10 @@ is open again.
   `connectors.ini` over it, and a filter. Each entry says whether it is
   set up here (in mcp.ini, signed in, its token stored) and the command
   that changes that: `harness connect NAME` to turn it on, `harness
-  disconnect NAME` to turn it off. None is used until you connect it,
+  disconnect NAME` to turn it off. Of one that takes no registration it
+  says that `harness connect NAME` names what it needs, a client of your
+  own. The connected are listed first, both parts by title. None is used
+  until you connect it,
   and the tab only shows them: connecting stays on the computer harness
   runs on. `GET /desk/api/connectors` is the list.
 - **Changes:** what the agent changed about its own setup with its
@@ -250,8 +253,10 @@ is open again.
   it (when it was undone, or why harness did nothing). The row keeps
   its height then, so no other row moves; undone, its words have the
   button's room, and a narrow window breaks the line of number and times
-  between them, never inside a date or a time. What was
-  written is not on the page: `/change N` in the chat shows it, masked.
+  between them, inside one only where it doesn't fit whole. A day of
+  another year, more than 180 days ago, has its year ("19 Nov 2025
+  18:20"). What was written is not on the page: `/change N` in the chat
+  shows it, masked.
   `GET /desk/api/changes` is the newest 100; `POST /desk/api/change-undo`
   with `{"n":N}` is `/change undo N`.
 - **System:** the provider and the three models (the agent's, the

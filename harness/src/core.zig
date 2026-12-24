@@ -22518,7 +22518,10 @@ pub const Core = struct {
     /// connectors.ini over it), each entry with what is set up of it here.
     /// None runs until the owner connects it (`harness connect NAME`).
     /// `state`: off (not in mcp.ini), on (in mcp.ini, nothing to sign in),
-    /// signed_in, not_signed_in, token_stored, no_token.
+    /// signed_in, not_signed_in, token_stored, no_token. `needs_client`:
+    /// `harness connect` asks for a client of the owner's own first (none
+    /// here yet for a service with the same one); never which, nor the name
+    /// of its secret.
     fn deskConnectors(c: *Core, a: std.mem.Allocator) ![]u8 {
         const d = connectors_mod.forHome(a, c.io, c.paths.home) catch |e| return std.fmt.allocPrint(a, "{{\"entries\":[],\"note\":\"harness's directory doesn't read ({s})\"}}", .{@errorName(e)});
         const cfgs = (try mcpSections(a, c.readOr(a, c.paths.mcp))).cfgs;
@@ -22539,12 +22542,14 @@ pub const Core = struct {
                 .token => if (c.store) |st| (if ((st.get(c.io, a, sc.token) catch null) != null) "token_stored" else "no_token") else "no_token",
                 else => "on",
             } else "off";
+            const needs_client = cfg == null and e.client_help.len > 0 and
+                (connectors_mod.clientId(cfgs, e).len == 0 or c.store == null or (c.store.?.get(c.io, a, e.client_secret) catch null) == null);
             if (i > 0) try out.append(a, ',');
             inline for (.{ "name", "title", "about" }, 0..) |k, n| {
                 try out.appendSlice(a, (if (n == 0) "{" else ",") ++ "\"" ++ k ++ "\":");
                 try util.jsonString(&out, a, @field(e, k));
             }
-            try out.print(a, ",\"sign_in\":\"{s}\",\"local\":{s},\"state\":\"{s}\"", .{ @tagName(e.sign_in), if (e.command.len > 0) "true" else "false", state });
+            try out.print(a, ",\"sign_in\":\"{s}\",\"local\":{},\"needs_client\":{},\"state\":\"{s}\"", .{ @tagName(e.sign_in), e.command.len > 0, needs_client, state });
             try out.appendSlice(a, ",\"token\":");
             try util.jsonString(&out, a, if (cfg) |sc| sc.token else "");
             try out.append(a, '}');
@@ -53336,7 +53341,7 @@ test "desk_connectors_list_the_directory_with_what_is_connected_here" {
     const none = deskCall(&f, .GET, "connectors", "", "").body;
     try expectHas(none, "{\"note\":\"\",\"entries\":[");
     try expectHas(none, "{\"name\":\"monid\",\"title\":\"Monid\",\"about\":\"Reddit, TikTok and YouTube");
-    try expectHas(none, "\"sign_in\":\"oauth\",\"local\":false,\"state\":\"off\",\"token\":\"\"}");
+    try expectHas(none, "\"sign_in\":\"oauth\",\"local\":false,\"needs_client\":false,\"state\":\"off\",\"token\":\"\"}");
     try t.expect(std.mem.indexOf(u8, none, "\"state\":\"off\"") != null);
     for ([_][]const u8{ "\"state\":\"on\"", "\"state\":\"signed_in\"", "\"state\":\"not_signed_in\"", "\"state\":\"token_stored\"", "\"state\":\"no_token\"" }) |s|
         try t.expect(std.mem.indexOf(u8, none, s) == null);
@@ -53358,6 +53363,40 @@ test "desk_connectors_list_the_directory_with_what_is_connected_here" {
     try expectHas(stored, "\"state\":\"token_stored\",\"token\":\"github-pat\"}");
     // the token's value is never in the answer, only its name
     try t.expect(std.mem.indexOf(u8, stored, "fake-token-for-tests") == null);
+}
+
+test "desk_connectors_say_which_need_a_client_of_the_owners_own" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // whether entry `name` says so in the desk's list
+    const needs = struct {
+        fn of(fx: *Fix, name: []const u8) !bool {
+            const body = deskCall(fx, .GET, "connectors", "", "").body;
+            // (neither the client nor the name of its secret is in the answer)
+            for ([_][]const u8{ "client_id", "client_secret", "client_help", "google-client", "test-client", "fake-secret" }) |s|
+                try t.expect(std.mem.indexOf(u8, body, s) == null);
+            const v = jv.parse(fx.e.arena.allocator(), body).?;
+            for (jv.get(v, "entries").?.array.items) |e|
+                if (std.mem.eql(u8, jv.get(e, "name").?.string, name)) return jv.get(e, "needs_client").?.bool;
+            return error.NotListed;
+        }
+    }.of;
+    // from the directory: gmail takes no registration, notion does
+    try t.expect(try needs(&f, "gmail") and try needs(&f, "google-calendar"));
+    try t.expect(!try needs(&f, "notion") and !try needs(&f, "github"));
+    // as `harness connect` finds it: the client another service with the
+    // same secret has, and that secret stored. Either alone is not enough
+    f.core.store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    try f.core.store.?.put(t.io, "google-client", "fake-secret");
+    try t.expect(try needs(&f, "gmail"));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.mcp, .data = "[google-calendar]\nurl = https://calendarmcp.googleapis.com/mcp/v1\nlogin = oauth\nclient_id = test-client\nclient_secret = google-client\n" });
+    try t.expect(!try needs(&f, "gmail"));
+    // (one that is in mcp.ini asks for nothing; another service's client is another)
+    try t.expect(!try needs(&f, "google-calendar") and try needs(&f, "box"));
+    f.core.store = null;
+    try t.expect(try needs(&f, "gmail"));
 }
 
 test "desk_changes_list_the_record_without_what_was_written_and_undo_one_once" {

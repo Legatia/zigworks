@@ -250,6 +250,26 @@ under `harness-vVERSION`.
 - The Enter that finishes a word of an input method (Japanese, Chinese,
   Korean) no longer sends the message or the answer in a WebKit from before
   April 2026.
+- Connectors and Changes that harness can't read say "didn't load", with
+  the reason and "Try again", not "No connectors yet." or "No changes yet."
+- A connector that takes no registration says that `harness connect NAME`
+  names what it needs, a client of your own, not that it turns it on.
+- Settings list the connectors by title, the connected first. Google
+  Cloud's have their own names ("Cloud SQL", not "Google Cloud Cloud SQL"),
+  and the filter looks for each word by itself.
+- A name or an address in `persona.md` and in Settings is up to 40 letters
+  of any alphabet. Letters such as "é" or "Ж" counted as two.
+- Under Changes, a refused Undo has a column wide enough to read in a
+  narrow window, with "Show all" under it.
+- Under Changes, a day of another year, more than 180 days ago, has its
+  year.
+- A line of facts in Settings that needs a second line breaks before a "·",
+  and not inside a count.
+- A refused field in Settings has its outline in the red of the refusal
+  while the focus is in it.
+- In a narrow window Settings keep 16 px on either side.
+- With wider text spacing set in the browser, the lines under a field in
+  Settings are no longer cut through.
 
 ### iMessage
 

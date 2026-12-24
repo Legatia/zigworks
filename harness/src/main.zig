@@ -2997,12 +2997,7 @@ fn connectCmd(app: *App, rest: []const []const u8) !Exit {
         return .failed;
     }
     if (entry.client_help.len > 0) {
-        if (client_id.len == 0 and entry.client_secret.len > 0) for (cfgs) |c| {
-            if (eql(c.client_secret, entry.client_secret) and c.client_id.len > 0) {
-                client_id = c.client_id;
-                break;
-            }
-        };
+        if (client_id.len == 0) client_id = connectors.clientId(cfgs, entry);
         // a client with no secret (PKCE only) has nothing stored
         const stored = entry.client_secret.len == 0 or (s.get(app.io, a, entry.client_secret) catch null) != null;
         if (client_id.len == 0 or !stored) {
