@@ -3659,7 +3659,7 @@ fn inboxText(a: std.mem.Allocator, box: *const inbox_mod.Box, json: bool, now_s:
     var out: std.ArrayList(u8) = .empty;
     for (box.items.items) |it| {
         if (json) {
-            try inbox_mod.render(&out, a, it, false);
+            try inbox_mod.render(&out, a, it, .terminal);
             try out.append(a, '\n');
         } else if (it.status == .open) try out.print(a, "{s}\n", .{try inbox_mod.listLine(a, it, now_s)});
     }

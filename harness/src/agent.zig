@@ -101,6 +101,9 @@ pub const Question = struct {
     /// In a marked conversation, the line naming its outside text (also
     /// the last line of `text`); "": none.
     outside: []const u8 = "",
+    /// An app's save: the id of the checked copy, whose review page shows
+    /// every file; "": none.
+    review: []const u8 = "",
 
     pub const Kind = enum { approval, question, draft };
 };
@@ -2157,6 +2160,8 @@ pub const AppStaged = struct {
     /// The copy's id (`state/apps/pending/ID`), and its digest.
     id: []const u8 = "",
     sha: []const u8 = "",
+    /// The app the question compared it with, for `install` to know again.
+    base: []const u8 = "",
     version: u32 = 0,
     /// What the owner is asked: the version, app.ini, what widens, each
     /// file's size and SHA-256, the review page.
@@ -2174,8 +2179,9 @@ pub const AppDesk = struct {
     /// Checks the workspace folder `from` as app `name` and copies it.
     stage: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, from: []const u8, asked_by: []const u8) AppStaged,
     /// Installs the copy `id` (the owner allowed it) when its digest is
-    /// still `sha`, as `stage` gave it; null, or why not.
-    install: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, saved: Saved) ?[]const u8,
+    /// still `sha` and the app still `base`, as `stage` gave them; null, or
+    /// why not.
+    install: *const fn (ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, base: []const u8, saved: Saved) ?[]const u8,
     /// Takes the copy `id` away (denied, or never answered).
     drop: *const fn (ctx: *anyopaque, a: std.mem.Allocator, id: []const u8) void,
 };
@@ -6289,12 +6295,13 @@ fn appSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
         }
         var item: u64 = 0;
-        if (try decideAndAskWith(r, a, .app_save, "app_save", name, st.detail, r.now(), .{ .item = &item })) |why| {
+        if (try decideAndAskWith(r, a, .app_save, "app_save", name, st.detail, r.now(), .{ .item = &item, .review = st.id })) |why| {
             desk.drop(desk.ctx, a, st.id);
             break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
         }
-        if (desk.install(desk.ctx, a, name, st.id, st.sha, .{ .mark = "", .by = r.who.by, .agent = r.who.agent, .item = item })) |why| {
+        if (desk.install(desk.ctx, a, name, st.id, st.sha, st.base, .{ .mark = "", .by = r.who.by, .agent = r.who.agent, .item = item })) |why| {
             desk.drop(desk.ctx, a, st.id);
+            try r.logRun(.app, false, .{ .event = "refused", .name = util.cut(name, 64), .why = why });
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
         }
         recordChange(r, a, .app, name, if (st.version > 1) .change else .add, .{ .item = item, .text = st.detail, .undo = if (st.version > 1) try std.fmt.allocPrint(a, "By hand: /app revert {s} {d} makes the version before it the newest again; /app rm {s} removes the app, its data and its versions.", .{ name, st.version - 1, name }) else try std.fmt.allocPrint(a, "By hand: /app rm {s} removes the app, its data and its versions.", .{name}) });
@@ -7163,6 +7170,8 @@ fn decideAndAskIn(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const 
 
 /// What a call adds to the gate's decision.
 const AskExtra = struct {
+    /// An app's save: the id of the copy it is about (Question.review).
+    review: []const u8 = "",
     /// A desktop's acting call that the owner's live session covers
     /// (gate.Ctx.live).
     live: bool = false,
@@ -7431,6 +7440,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .tool = tool,
             .arg = arg,
             .outside = outside_line,
+            .review = extra.review,
         }));
         if (extra.item) |p| p.* = got.item;
         if (extra.asked) |p| p.* = true;
@@ -9202,6 +9212,7 @@ const Fix = struct {
     last_allow_day: bool = false,
     /// The last question asked (in the arena), and its deadline.
     last_what: []const u8 = "",
+    last_review: []const u8 = "",
     /// Every question asked, one after another (in the arena).
     asked_texts: std.ArrayList(u8) = .empty,
     last_deadline: i64 = 0,
@@ -9262,6 +9273,7 @@ const Fix = struct {
             f.ask_mutex.lockUncancelable(t.io);
             defer f.ask_mutex.unlock(t.io);
             f.last_what = f.e.arena.allocator().dupe(u8, q.text) catch "";
+            f.last_review = f.e.arena.allocator().dupe(u8, q.review) catch "";
             f.asked_texts.print(f.e.arena.allocator(), "{s}\n---\n", .{q.text}) catch {};
             f.last_deadline = q.deadline_s;
             f.last_allow_day = q.allow_day;
@@ -14915,6 +14927,8 @@ const FakeAppDesk = struct {
     dropped: u32 = 0,
     item: u64 = 0,
     sha: []const u8 = "",
+    base_kept: bool = false,
+    refuses: ?[]const u8 = null,
 
     fn desk(d: *FakeAppDesk) AppDesk {
         return .{ .ctx = d, .draft = draft, .stage = stage, .install = install, .drop = drop };
@@ -14928,12 +14942,14 @@ const FakeAppDesk = struct {
         const d: *FakeAppDesk = @ptrCast(@alignCast(ctx));
         d.staged += 1;
         if (std.mem.eql(u8, name, "bad")) return .{ .why = "app-drafts/bad: it has no index.html" };
-        return .{ .id = "00000000000000aa", .sha = "asked about", .version = 2, .detail = std.fmt.allocPrint(a, "{s} v2 (was v1), asked by {s}\nfrom {s}\nEvery file in full: {{app-review:00000000000000aa}}", .{ name, asked_by, from }) catch "", .inline_in = &.{"index.html"} };
+        return .{ .id = "00000000000000aa", .sha = "asked about", .base = "compared with", .version = 2, .detail = std.fmt.allocPrint(a, "{s} v2 (was v1), asked by {s}\nfrom {s}\nEvery file in full: {{app-review:00000000000000aa}}", .{ name, asked_by, from }) catch "", .inline_in = &.{"index.html"} };
     }
 
-    fn install(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, sha: []const u8, saved: Saved) ?[]const u8 {
+    fn install(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, sha: []const u8, base: []const u8, saved: Saved) ?[]const u8 {
         const d: *FakeAppDesk = @ptrCast(@alignCast(ctx));
+        if (d.refuses) |why| return why;
         d.installed += 1;
+        d.base_kept = std.mem.eql(u8, base, "compared with");
         d.sha = if (std.mem.eql(u8, sha, "asked about")) "asked about" else "another";
         d.item = saved.item;
         return null;
@@ -14965,8 +14981,11 @@ test "app_save_asked_every_time" {
     try t.expect(!f.last_allow_day);
     try t.expectEqual(0, f.grants.items.items.len);
     try t.expect(std.mem.startsWith(u8, f.last_what, "Install an app (app_save): notes, notes v2 (was v1), asked by main\nfrom work/notes\nEvery file in full: {app-review:00000000000000aa}"));
+    // the question names its review itself: no page has to read it out of the text
+    try t.expectEqualStrings("00000000000000aa", f.last_review);
     try t.expectEqual(2, desk.installed);
     try t.expectEqualStrings("asked about", desk.sha);
+    try t.expect(desk.base_kept);
     const req4 = try f.e.request(4);
     try t.expect(std.mem.indexOf(u8, req4, "saved app notes as v2; it is served now. Write {app:notes} in a message to the owner for its link. Scripts or on...= handlers written into index.html never run in an app: move them to a .js file.") != null);
     // a folder that doesn't check goes back unasked
@@ -14982,6 +15001,17 @@ test "app_save_asked_every_time" {
     try t.expectEqual(1, desk.dropped);
     try t.expect(std.mem.indexOf(u8, try f.e.request(6), "refused by the gate") != null);
     try t.expect(std.mem.indexOf(u8, try f.logText(), "\"tool\":\"app_save\"") != null);
+    // allowed, and not installed: the copy is dropped, and the log says why
+    f.answer = .once;
+    desk.refuses = "notes changed after this question was asked. Nothing was installed.";
+    try f.e.script(7, model.toolReply("tu_7", "app_save", "{\"name\":\"notes\"}"));
+    try f.e.script(8, model.textReply("not saved"));
+    r = try f.say("and again");
+    freeResult(&f.run, r);
+    try t.expectEqual(2, desk.installed);
+    try t.expectEqual(2, desk.dropped);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(8), "not saved: notes changed after this question was asked. Nothing was installed.") != null);
+    try t.expect(std.mem.indexOf(u8, try f.logText(), "\"event\":\"refused\",\"name\":\"notes\",\"why\":\"notes changed after") != null);
 }
 
 test "a_clients_money_call_is_refused_without_money_on" {

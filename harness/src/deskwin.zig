@@ -11,6 +11,7 @@ const markdown = @import("markdown.zig");
 const config = @import("config.zig");
 const aloud = @import("aloud.zig");
 const inbox = @import("inbox.zig");
+const apps = @import("apps.zig");
 const Io = std.Io;
 
 // ---- entry: the one-time code ----
@@ -249,6 +250,9 @@ pub const Msg = struct {
     /// Its buttons (label, data) when the desk is the only way in; the page
     /// gets the labels, a press names one by its place.
     buttons: []const [2][]const u8 = &.{},
+    /// The review a save's question leads to; "": none. Never sent to the
+    /// page, and neither is the line about it.
+    review: []const u8 = "",
 };
 
 /// The last 50 messages of each conversation, in memory only: a private
@@ -286,6 +290,7 @@ pub const History = struct {
     fn freeMsg(h: *History, m: Msg) void {
         h.gpa.free(m.text);
         h.gpa.free(m.via);
+        h.gpa.free(m.review);
         freeButtons(h.gpa, m.buttons);
     }
 
@@ -307,6 +312,8 @@ pub const History = struct {
         errdefer h.gpa.free(own.text);
         own.via = try h.gpa.dupe(u8, m.via);
         errdefer h.gpa.free(own.via);
+        own.review = try h.gpa.dupe(u8, m.review);
+        errdefer h.gpa.free(own.review);
         own.buttons = try dupeButtons(h.gpa, m.buttons);
         errdefer freeButtons(h.gpa, own.buttons);
         own.id = h.next_id;
@@ -380,6 +387,7 @@ pub const History = struct {
         var o = m;
         o.text = try a.dupe(u8, m.text);
         o.via = try a.dupe(u8, m.via);
+        o.review = try a.dupe(u8, m.review);
         o.buttons = try dupeButtons(a, m.buttons);
         return o;
     }
@@ -411,6 +419,7 @@ pub const History = struct {
 pub fn msgJson(out: *std.ArrayList(u8), a: std.mem.Allocator, msg: Msg) !void {
     var m = msg;
     if (m.item != 0) m.text = try withoutHint(a, m.text);
+    if (m.review.len > 0) m.text = try withoutReview(a, m.text, m.review);
     try out.print(a, "{{\"id\":{d},\"from\":\"{s}\",\"text\":", .{ m.id, @tagName(m.from) });
     try util.jsonString(out, a, m.text);
     try out.print(a, ",\"at\":{d}", .{m.at});
@@ -458,6 +467,23 @@ fn withoutHint(a: std.mem.Allocator, text: []const u8) ![]const u8 {
             const cut_to = if (at == 0 and end < text.len) end + 1 else end;
             return std.mem.concat(a, u8, &.{ text[0..cut_from], text[cut_to..] });
         }
+    }
+    return text;
+}
+
+/// A save's message without the line that leads to review `id`, as it was
+/// asked (apps.reviewLine) or with the link it was sent with: the item has
+/// a link of the page's own while it is open, and none once answered. Only
+/// the last such line, and only with this very id.
+fn withoutReview(a: std.mem.Allocator, text: []const u8, id: []const u8) ![]const u8 {
+    const own = try apps.reviewLine(a, id);
+    const head = own[0..std.mem.indexOfScalar(u8, own, '{').?];
+    const link = try std.mem.concat(a, u8, &.{ "/review/", id });
+    var end = text.len;
+    while (std.mem.lastIndexOfScalar(u8, text[0..end], '\n')) |at| : (end = at) {
+        const line = text[at + 1 .. end];
+        if (std.mem.eql(u8, line, own) or (std.mem.startsWith(u8, line, head) and std.mem.endsWith(u8, line, link)))
+            return std.mem.concat(a, u8, &.{ text[0..at], text[end..] });
     }
     return text;
 }
@@ -779,6 +805,30 @@ test "history_keeps_the_last_50_per_conversation" {
     for (0..History.max_convs) |i| _ = try h.add(try std.fmt.allocPrint(a, "t{d}", .{i}), .{ .from = .harness, .text = "x", .at = 1 });
     try t.expectEqual(0, (try h.list(a, "main")).len);
     try t.expectEqual(1, (try h.list(a, "t63")).len);
+}
+
+test "a_saves_message_has_no_line_about_its_review_on_the_desk" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = "00000000000000aa";
+    const link = "http://127.0.0.1:1/s/x/review/";
+    for ([_][]const u8{ "{app-review:" ++ id ++ "}", link ++ id }) |end| {
+        const line = try std.mem.concat(a, u8, &.{ "Every file in full: ", end });
+        try t.expectEqualStrings("Save it?\nDenied, 18:51", try withoutReview(a, try std.mem.concat(a, u8, &.{ "Save it?\n", line, "\nDenied, 18:51" }), id));
+        try t.expectEqualStrings("Save it?", try withoutReview(a, try std.mem.concat(a, u8, &.{ "Save it?\n", line }), id));
+        // the same words higher up are the app's own, and stay
+        try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ "Save it?\n", line, "\napp.ini" }), try withoutReview(a, try std.mem.concat(a, u8, &.{ "Save it?\n", line, "\napp.ini\n", line }), id));
+    }
+    // nothing else goes: another review, a line with more in it, a message of no review
+    for ([_][]const u8{ "Save it?\nEvery file in full: " ++ link ++ "00000000000000bb", "Save it?\n+ Every file in full: {app-review:" ++ id ++ "}", "Save it?\nEvery file in full: {app-review:" ++ id ++ "} and more", "Save it?" }) |text|
+        try t.expectEqualStrings(text, try withoutReview(a, text, id));
+    var out: std.ArrayList(u8) = .empty;
+    try msgJson(&out, a, .{ .from = .harness, .text = "Save it?\nEvery file in full: {app-review:" ++ id ++ "}", .at = 1, .item = 1 });
+    try t.expect(std.mem.indexOf(u8, out.items, "Every file in full") != null);
+    out.clearRetainingCapacity();
+    try msgJson(&out, a, .{ .from = .harness, .text = "Save it?\nEvery file in full: {app-review:" ++ id ++ "}", .at = 1, .item = 1, .review = id });
+    try t.expectEqualStrings("{\"id\":0,\"from\":\"harness\",\"text\":\"Save it?\",\"at\":1,\"item\":1,\"say\":\"Save it?\"}", out.items);
 }
 
 test "an_items_message_shows_no_reply_hint_on_the_desk" {

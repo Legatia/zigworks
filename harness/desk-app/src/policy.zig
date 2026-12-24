@@ -45,6 +45,15 @@ pub fn floatAllows(url: []const u8, port: ?u16) bool {
     return std.mem.eql(u8, path[0..stop], "/desk/float");
 }
 
+/// What the desk's page runs to go to the review page of the save `id`,
+/// which the floating page names: the desk's own address on its own origin
+/// (one of the built-in pages has none, and stays). Null: no save's id.
+pub fn reviewJs(buf: *[64]u8, id: []const u8) ?[:0]const u8 {
+    if (id.len != 16) return null;
+    for (id) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return null;
+    return std.fmt.bufPrintSentinel(buf, "location.assign(\"/desk/apps/review/{s}\")", .{id}, 0) catch null;
+}
+
 /// The main frame's document, as far as the app can know it: the built-in
 /// pages load as `about:blank`, which says nothing about whose page it is.
 pub const Doc = struct {
@@ -259,4 +268,11 @@ test "the_floating_window_loads_harnesss_floating_page_only" {
         "about:blank",
     }) |u| try std.testing.expect(!floatAllows(u, 47900));
     try std.testing.expect(!floatAllows("http://127.0.0.1:47900/desk/float", null));
+}
+
+test "the_floating_page_names_a_save_by_its_id_only" {
+    var buf: [64]u8 = undefined;
+    try t.expectEqualStrings("location.assign(\"/desk/apps/review/00000000000000af\")", reviewJs(&buf, "00000000000000af").?);
+    for ([_][]const u8{ "", "00000000000000a", "00000000000000aff", "00000000000000AF", "0000000\");alert(", "../../../../evil" }) |id|
+        try t.expect(reviewJs(&buf, id) == null);
 }

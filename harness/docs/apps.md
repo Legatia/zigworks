@@ -25,7 +25,8 @@ and storage, and whose rules let it load nothing from anywhere but
 harness. Requests under another name for this machine (localhost) or
 from another site are refused. An app's files may be HTML, scripts,
 styles, JSON, images, fonts, text and Markdown, 200 files and 4 MiB at
-most. A script or an `on...=` handler written into a page never runs:
+most. What Finder and Windows Explorer leave in a folder (`.DS_Store`,
+`Thumbs.db`, `desktop.ini`) is no part of the app. A script or an `on...=` handler written into a page never runs:
 scripts go in files of their own.
 
 **Needs you.** The header of harness's page, above every app, says how
@@ -41,7 +42,9 @@ been in view, and while the answer itself is; "Show all" leads to the lines
 not seen yet. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field
-holds text. While a field holds text only its "Send" answers. Words typed
+holds text. The keyboard goes to the app only by a press on it or with
+Tab: an app that takes it by itself is hidden until the list closes, and
+a line says so. While a field holds text only its "Send" answers. Words typed
 and not sent go with the tab, as on the desk and in the same place: they
 stand in the same item's field again after a reload, above another app and
 on the desk (docs/desk.md). An item that
@@ -82,7 +85,9 @@ since wait behind "1 new run".
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
-`/a/TOKEN/fonts/NAME.woff2`). Nothing answers without this start's token,
+`/a/TOKEN/fonts/NAME.woff2`). An app of yours that asks for one of these
+names and has no such file gets harness's, so a fork looks as the app it was
+made from. Nothing answers without this start's token,
 a font and the stylesheet included: an old link, an unknown app or a save
 that is no longer waiting gets a 404 page that says so, holds its own few
 rules and loads nothing.
@@ -97,7 +102,7 @@ secrets masked):
 | `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset`, `conversations` and `alerts`, how many urgent alerts nobody is on yet |
 | `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N, with `utc_offset`; `wait` holds up to 25 s for a new line |
 | `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the runs with `utc_offset`, `conversations` and which are `running` now, a session's lines with `utc_offset` |
-| `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more), a text file up to 1 MiB, or an image |
+| `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more; `"links":N` when it holds links, which are never followed), a text file up to 1 MiB, or an image |
 | `GET api/data`, `GET\|PUT\|DELETE api/data/KEY` | its own data: 1000 keys of 256 KiB, in `apps/NAME/data/` |
 | `POST api/act {"tool","input"}`, `GET api/act/ID?wait=S` | one tool call; `running`, `asked`, `done` or `refused`, with its output |
 | `POST api/run {"agent","text"}`, `GET api/run/ID?wait=S` | a run of a definition; its answer goes to the app |
@@ -131,8 +136,10 @@ change it with `write_file`, and ask to install it (`app_save`). Harness
 checks the folder, copies it, and asks you every time (no "Allow 24 h",
 no rule lifts it): the question shows the version, what it reads and may
 do and how that changes, app.ini in full, and each file's size and
-SHA-256, with a link to a review page that shows every file in full and
-the draft running with no reads or acts. A character that hides or
+SHA-256, with a link ("Review every file") to a review page that shows
+every file in full and the draft running with no reads or acts. The link
+is there while the save waits, wherever the question is, and answers
+nothing. A character that hides or
 reorders code is marked there and written as its code (`\u{202E}`), as it
 is under Needs you, in the Inbox, the Log and Files. What was copied when
 you were asked is what is installed, whatever happens to the draft

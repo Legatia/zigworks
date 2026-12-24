@@ -86,6 +86,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     // where every element is that a check gives no place of its own
     place: { top: 0, bottom: 0, left: 0, right: 0 },
     get hidden() { return p.hidden; },
+    // `elsewhere`: the keyboard is in another part of the window
+    hasFocus: () => !p.elsewhere,
     getElementById: (id) => (byId[id] = byId[id] || node(document, 'div')),
     createElement: (tag) => node(document, tag),
     createTextNode: (t) => { const x = node(document, '#text'); x.text = String(t); return x; },
@@ -1435,8 +1437,10 @@ await check('files/app.js: a folder is rows that open, each with what it is; siz
 
 await check('files/app.js: a file, an empty one, and what is not shown, each said in one sentence with its stop', async () => {
   const p = await files({
-    '': folder(['empty'], ['secret'], ['a.txt', 4], ['none.txt', 0], ['big.tar', 3565158], ['data.bin', 20480], ['lost.txt', 9], ['gone.txt', 9]),
+    '': folder(['empty'], ['linked'], ['both'], ['secret'], ['a.txt', 4], ['none.txt', 0], ['big.tar', 3565158], ['data.bin', 20480], ['lost.txt', 9], ['gone.txt', 9]),
     empty: folder(),
+    linked: { ...folder(), links: 1 },
+    both: { ...folder(['sub'], ['x.txt', 1]), links: 2 },
     secret: { error: "refused by the gate: an app's reads are not asked; a rule can allow this path" },
     'a.txt': { kind: 'file', size: 4, text: 'a\nb\n' },
     'none.txt': { kind: 'file', size: 0, text: '' },
@@ -1447,6 +1451,12 @@ await check('files/app.js: a file, an empty one, and what is not shown, each sai
   const back = async () => { p.press(p.el('crumbs').children[0].querySelector('button')); await p.settle(); };
   await p.open('empty');
   eq(p.el('state').textContent, 'This folder is empty.', 'an empty folder:');
+  await back();
+  await p.open('linked');
+  eq(plain(p.el('state').textContent), '1 link, not shown', 'a folder of links alone:');
+  await back();
+  await p.open('both');
+  eq(plain(p.el('state').textContent), '1 folder · 1 file · 2 links, not shown', 'links beside the rest:');
   await back();
   await p.open('a.txt');
   eq(plain(p.el('state').textContent), '4 B · 2 lines', 'a file (its last line\'s own end starts no third line):');
@@ -1676,6 +1686,20 @@ await check('files/app.js: the trail takes a press at once, but waits where the 
   await up(1);
   eq(where(), 'Workspace', 'and half a second later:');
   eq(win.scrollY, 300, 'back where the reader was:');
+  // the focus goes along, but not while the keyboard is in another part of the window
+  p.later(600);
+  const row = p.document.activeElement;
+  eq(row.getAttribute('data-name'), 'a', 'the focus is on the folder the reader came out of:');
+  p.elsewhere = true;
+  await p.open('a');
+  eq(where(), 'Workspace a', 'the folder opens:');
+  eq(p.document.activeElement === p.last(), false, 'the focus is not taken to its name:');
+  p.later(600);
+  p.elsewhere = false;
+  await up(1);
+  p.later(600);
+  await p.open('a');
+  eq(p.document.activeElement === p.last(), true, 'and is, with the keyboard here:');
 });
 
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {

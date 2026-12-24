@@ -308,6 +308,7 @@
   // under them: beside the answers, never on one.
   var looking = false;
   function look() {
+    stands();
     if (looking) return;
     looking = true;
     requestAnimationFrame(function () {
@@ -513,17 +514,28 @@
     look();
   }
 
+  // Where a row of answers is for the eye and the hand, in pixels on screen:
+  // zoomed into the page with two fingers, the part of it that is seen can
+  // go to another place, and every row in the page stays where it was.
+  function seenAt(r) {
+    var q = r.getBoundingClientRect();
+    var v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, scale: 1 };
+    return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };
+  }
+  function shifted(a, b) {
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 2;
+  }
   // where each item's answers stand now, and whether any of them left such a place
   function places() {
     var rows = [];
     every(function (b) {
-      rows.push([b.row, topOf(b.row)]);
+      rows.push([b.row, seenAt(b.row)]);
     });
     return rows;
   }
   function went(rows) {
     return rows.some(function (x) {
-      return list.contains(x[0]) && Math.abs(topOf(x[0]) - x[1]) >= 2;
+      return list.contains(x[0]) && shifted(seenAt(x[0]), x[1]);
     });
   }
   // Runs `change`, and holds the answers when it put one of them at another place.
@@ -535,18 +547,24 @@
     if (stood) stood = places();
   }
 
-  // The browser scrolls the list by itself too: to the caret when something
-  // is typed, pasted or the caret is moved in a field that stands partly out
-  // of view, and to what the Tab key comes to. The reader has scrolled
-  // nothing, so the answers it moved are held as after any other move, but
-  // for the Enter of the field it scrolled to: that goes where the letters
-  // went. The rows' places before it are kept for two frames, and looked at
-  // again in each and at every press. (A key that scrolls is the reader's
-  // own, in a field as well.)
+  // The browser scrolls the list by itself too, and pans in a page that is
+  // zoomed into: to the caret when something is typed, pasted or the caret is
+  // moved in a field that stands partly out of view, and to what the Tab key
+  // or a script gives the focus. The reader has scrolled nothing, so the
+  // answers it moved are held as after any other move, but for the Enter of
+  // the field it scrolled to: that goes where the letters went. Each such
+  // step has two frames (`frames`: those left). The rows' places before it
+  // (`stood`) are looked at again in each and at every press; with no step
+  // on its way they follow whatever else moves the rows, the reader's own
+  // scroll, pan and pinch too (stands, from look). (A key that scrolls is
+  // the reader's own, in a field as well.)
   var stood = null;
   var frames = 0;
+  function stands() {
+    if (!frames) stood = bar.hidden ? null : places();
+  }
   function shown() {
-    if (!stood || !went(stood)) return;
+    if (!frames || !stood || !went(stood)) return;
     rolled = { at: Date.now(), to: document.activeElement };
     stood = places();
     dim();
@@ -554,6 +572,9 @@
   function shows() {
     shown();
     stood = places();
+    twoFrames();
+  }
+  function twoFrames() {
     if (!frames) requestAnimationFrame(eachFrame);
     frames = 2;
   }
@@ -561,7 +582,7 @@
     shown();
     frames -= 1;
     if (frames) requestAnimationFrame(eachFrame);
-    else stood = null;
+    else stands();
   }
   document.addEventListener("keydown", function (e) {
     var types = e.target.tagName === "INPUT" && !/^(Page|Arrow[UD]|Home|End)/.test(e.key);
@@ -569,6 +590,11 @@
   }, true);
   document.addEventListener("beforeinput", function () {
     if (!bar.hidden) shows();
+  }, true);
+  // (told once the browser has gone there: the places kept are those from
+  // before. A press of the pointer gives the focus too, and scrolls nothing.)
+  document.addEventListener("focusin", function () {
+    if (!bar.hidden && (!pressing.pointer || pressing.pointer.over)) twoFrames();
   }, true);
   function settled(change) {
     watched(function () {
@@ -730,11 +756,14 @@
     // (the room it was given is of the drawing that is over)
     clearTimeout(roomTimer);
     room(0, 0, 0);
+    guard();
     if (!yes) return;
     settle();
     fade();
     look();
   }
+  // (its answers stand once the motion it opens with is over)
+  bar.addEventListener("animationend", look);
 
   toggle.addEventListener("click", function (e) {
     // (a click from the keyboard carries no count of presses: no motion then)
@@ -748,17 +777,182 @@
     show(false);
     if (inside) go(toggle);
   });
-  // A press in the app closes the list: the focus is in its frame then (and
-  // its Escape is the app's own). Not while a field in the list holds text.
-  function pressedApp() {
-    var a = document.activeElement;
-    if (bar.hidden || !a || a.tagName !== "IFRAME") return;
-    var words = false;
-    every(function (b) {
-      if (typed(b) || b.kept) words = true;
-    });
-    if (!words) show(false);
+  // The app under the list, in its frame (on the review of a save, the draft).
+  // With the list open the keyboard is the list's until the owner gives it to
+  // the app, by a press on it or by Tab: what is typed for harness never
+  // reaches the app. An app can take the focus by itself, and the page only
+  // learns that it is in the frame. So a clear layer lies over the frame: a
+  // press on that is the owner's for certain. It opens for the mouse while no
+  // field of the list has the focus (the press goes to the app then), and
+  // while the wheel turns, which it can't pass on.
+  var app = document.querySelector(".under iframe");
+  var layer = null;
+  // what of this page had the focus last; whether the app was given the
+  // keyboard; whether the mouse is over it with the layer open; when Tab was
+  // pressed, until the focus is somewhere in this page; the wheel's time
+  var last = null;
+  var given = false;
+  var over = false;
+  var tabbed = 0;
+  var wheeling = 0;
+  // the line that says why the app is hidden, and the look at the focus of
+  // an engine that doesn't tell (or tells it to no window in the background)
+  var took = null;
+  var watch = 0;
+
+  function inField() {
+    return !!last && last.tagName === "INPUT" && bar.contains(last);
   }
+  function anyWords() {
+    var some = false;
+    every(function (b) {
+      if (typed(b) || b.kept) some = true;
+    });
+    return some;
+  }
+  // The layer as it should be: over the frame, open or not.
+  function cover() {
+    if (!layer) return;
+    setHidden(layer, bar.hidden);
+    layer.classList.toggle("open", given || over || !!wheeling);
+    if (bar.hidden || app.hidden) return;
+    layer.style.top = app.offsetTop + "px";
+    layer.style.left = app.offsetLeft + "px";
+    layer.style.width = app.offsetWidth + "px";
+    layer.style.height = app.offsetHeight + "px";
+  }
+  // The list opened or closed: closed, the app is there again as it was.
+  function guard() {
+    if (!app) return;
+    clearInterval(watch);
+    clearTimeout(wheeling);
+    given = over = false;
+    tabbed = wheeling = 0;
+    if (bar.hidden && took) {
+      took.remove();
+      took = null;
+      app.hidden = false;
+    }
+    if (!bar.hidden) watch = setInterval(entered, 250);
+    cover();
+  }
+
+  // The focus is in the app's frame. The owner's doing: the list closes (the
+  // app's Escape is its own then), unless a field in it holds text. The app's:
+  // the focus goes back, and the app is hidden until the list closes, the
+  // one thing that keeps it from taking the focus again. (While the wheel
+  // turns it may have been a press: the focus goes back, no more.)
+  function entered() {
+    if (bar.hidden || given || !app || document.activeElement !== app) return;
+    if (over || Date.now() - tabbed < 500) return give();
+    if (!wheeling) hide();
+    var to = last && document.contains(last) && !last.disabled ? last : toggle;
+    var from = to.selectionStart;
+    var end = to.selectionEnd;
+    var back = function () {
+      var now = document.activeElement;
+      if (bar.hidden || given || (now && now !== document.body && now !== app && now !== to)) return;
+      to.blur();
+      to.focus({ preventScroll: true });
+      if (typeof from === "number") to.setSelectionRange(from, end);
+    };
+    // (while the focus still moves, Chromium only seems to take it back: once more when it has)
+    back();
+    setTimeout(back, 0);
+  }
+  function give() {
+    given = true;
+    if (anyWords()) cover();
+    else show(false);
+  }
+  function hide() {
+    if (took) return;
+    took = el("p", "took");
+    took.setAttribute("role", "status");
+    // in its place, or over the list where that takes the whole window's width
+    var beside = window.innerWidth >= 700;
+    if (beside) took.style.minHeight = app.offsetHeight + "px";
+    settled(function () {
+      app.hidden = true;
+      if (beside) app.after(took);
+      else bar.before(took);
+      mark(took, plain(app.title) + " took the keyboard. It's hidden while this list is open.");
+    });
+  }
+
+  if (app) {
+    layer = el("div", "layer");
+    layer.hidden = true;
+    app.after(layer);
+    // (the focus stays where it is until the press is over)
+    layer.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+    });
+    layer.addEventListener("click", function () {
+      if (app.hidden && anyWords()) return;
+      give();
+      go(app);
+    });
+    ["pointerover", "pointermove"].forEach(function (kind) {
+      layer.addEventListener(kind, function (e) {
+        if (over || inField() || e.pointerType === "touch") return;
+        over = true;
+        cover();
+      });
+    });
+    // (an app in a process of its own doesn't hear a wheel that began on the
+    // layer: the page does, as the frame's, until it rests)
+    document.addEventListener(
+      "wheel",
+      function (e) {
+        if (e.target !== layer && !(e.target === app && wheeling)) return;
+        clearTimeout(wheeling);
+        wheeling = setTimeout(function () {
+          wheeling = 0;
+          cover();
+        }, 1000);
+        cover();
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener("pointerover", function (e) {
+      if (!over || e.target === app || e.target === layer) return;
+      over = false;
+      cover();
+    });
+    document.addEventListener("focusin", function (e) {
+      if (e.target === app) return;
+      last = e.target;
+      given = false;
+      tabbed = 0;
+      if (inField()) over = false;
+      cover();
+    });
+    document.addEventListener("focusout", function () {
+      setTimeout(function () {
+        if (!document.activeElement || document.activeElement === document.body) last = null;
+      }, 0);
+    });
+    document.addEventListener(
+      "keydown",
+      function (e) {
+        tabbed = e.key === "Tab" ? Date.now() : 0;
+        if (!wheeling) return;
+        clearTimeout(wheeling);
+        wheeling = 0;
+        cover();
+      },
+      true
+    );
+  }
+
+  // The Inbox asks for the review page of a save, which its frame can't open
+  // itself. Only harness's own Inbox is heard: no other app opens under that name.
+  if (app && /\/inbox$/.test(location.pathname))
+    window.addEventListener("message", function (e) {
+      var page = e.source === app.contentWindow && e.data ? reviewPage(e.data.review) : "";
+      if (page) location.assign(page);
+    });
 
   // harness's answer as JSON. One that isn't (an error, or the plain line a
   // link from an earlier start gets) is thrown in harness's own words;
@@ -916,9 +1110,13 @@
   // does not go by itself. It stays as it is, its answers off, the text
   // still there to select; its line says why, with Dismiss.
   function keep(b, text, bad) {
+    var way = dismiss(b);
+    var had = b.review && document.activeElement === b.review;
     close(b);
     put(b, "", bad);
-    b.note.append(mark(el("span"), text), dismiss(b));
+    b.note.append(mark(el("span"), text), way);
+    // (a closed item has no review: its link goes, and leaves its room)
+    if (had) go(way);
   }
 
   // The item that closed while the pointer was on its answers: its box
@@ -1060,6 +1258,15 @@
     return [title.slice(0, at) + "…", "…" + body.slice(at)];
   }
 
+  // The review page of an app's save, where this page may look at it: on the
+  // desk's pages by the desk's own address, which has the way back there.
+  // None on that very page.
+  function reviewPage(id) {
+    if (!/^[0-9a-f]{16}$/.test(id)) return "";
+    var page = (/^\/desk\//.test(location.pathname) ? "/desk/apps/" : api.replace(/api\/$/, "")) + "review/" + id;
+    return page === location.pathname ? "" : page;
+  }
+
   function make(it) {
     var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
@@ -1080,6 +1287,13 @@
     Array.prototype.forEach.call(box.children, function (e) {
       b.ends = b.ends.concat(ends(e));
     });
+    // (a link beside the texts: it answers nothing, and is none of what is read)
+    if (reviewPage(it.review)) {
+      b.review = el("a", "link review");
+      b.review.href = reviewPage(it.review);
+      b.review.append(el("span", null, "Review every file"));
+      box.append(b.review);
+    }
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
@@ -1260,7 +1474,9 @@
   // items in sessionStorage under the desk's own key and in its shape,
   // beside what the desk has there. The first list drawn takes those of
   // its items out again, so words typed in one place stand in the item's
-  // field in the other; the rest stays there for the desk. Nothing is put
+  // field in the other; the rest stays there for the desk, also what this
+  // page knows nothing of (the desk's `own`, or one added later): it is
+  // handed on as it stands. Nothing is put
   // there while the page is open, and never in localStorage. (An app's
   // frame has no origin and can't read it.)
   var LEFT = "desk.unsent";
@@ -1273,17 +1489,21 @@
     try {
       k = JSON.parse(sessionStorage.getItem(LEFT));
     } catch (_) {}
-    k = k && typeof k === "object" ? k : {};
+    k = k && typeof k === "object" && !Array.isArray(k) ? k : {};
     ["drafts", "lost", "items"].forEach(function (x) {
       if (!Array.isArray(k[x])) k[x] = [];
     });
-    return { drafts: k.drafts, lost: k.lost, items: k.items, rec: k.rec };
+    return k;
   }
 
   // False: the browser's storage is full, or there is none.
   function putUnsent(k) {
     try {
-      if (k.drafts.length + k.lost.length + k.items.length || k.rec) sessionStorage.setItem(LEFT, JSON.stringify(k));
+      // (null and an empty list are nothing)
+      var some = Object.keys(k).some(function (x) {
+        return Array.isArray(k[x]) ? k[x].length : k[x] != null;
+      });
+      if (some) sessionStorage.setItem(LEFT, JSON.stringify(k));
       else sessionStorage.removeItem(LEFT);
       return true;
     } catch (_) {
@@ -1365,13 +1585,54 @@
 
   // The line stands in the header from 700 px up, where it has the room
   // there; else it is a strip at the page's foot, clear of the header (the
-  // list leaves room under its last box: "off").
+  // list leaves room under its last box: "off"). One line at a time: while
+  // harness isn't answering, "Reload" would load nothing (newVersion).
   function fitLost() {
-    if (!lost) return;
-    var wide = away() && typeof window !== "undefined" && window.innerWidth >= 700;
-    lost.classList.toggle("in", wide);
-    if (wide && lost.offsetHeight > 44) lost.classList.remove("in");
-    bar.classList.toggle("off", away() && !lost.classList.contains("in"));
+    if (newer && newer.hidden !== away()) {
+      if (away() && newer.contains(document.activeElement)) go(toggle);
+      setHidden(newer, away());
+      newerAt = Date.now();
+    }
+    var line = away() ? lost : newer;
+    var wide = !!line && typeof window !== "undefined" && window.innerWidth >= 700;
+    if (line) line.classList.toggle("in", wide);
+    if (wide && line.offsetHeight > 44) line.classList.remove("in");
+    bar.classList.toggle("off", !!line && !line.classList.contains("in"));
+  }
+
+  // The app in the frame is the version it was opened as. harness serves no
+  // file of an older one and answers none of its calls, so where another is
+  // approved meanwhile, that is said, with a way to it, where the line above
+  // stands. The page never goes there by itself: something may be typed in
+  // the app. (An app taken away has no new version: nothing is said.)
+  var newer = null;
+  var newerAt = 0;
+  function newVersion() {
+    var name = !newer && frame && frame.getAttribute("data-app");
+    if (!name) return;
+    fetch(api + "app/" + name)
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (d) {
+        if (newer || !d || !d.version || String(d.version) === frame.getAttribute("data-version")) return;
+        newer = el("div", "newer");
+        var said = el("p");
+        said.setAttribute("role", "status");
+        var again = el("button", null, "Reload");
+        again.type = "button";
+        // (a press that began before it was there was for what lay under it)
+        again.addEventListener("click", function (e) {
+          if (!tooSoon(newerAt, e)) location.reload();
+        });
+        newer.append(said, again);
+        header.insertBefore(newer, live || toggle);
+        said.textContent = "This app has a new version.";
+        newerAt = Date.now();
+        settled(fitLost);
+      })
+      // (no answer: load says so)
+      .catch(function () {});
   }
 
   // A live session (harness clicks and types in an app of a desktop): said
@@ -1477,6 +1738,58 @@
     tint();
   }
 
+  // The page of apps is as it was loaded too, and an answer to a save may
+  // bring an app, or a new version of one, a moment after its question is
+  // closed. So the rows are read again with the next few lists, and once as
+  // the page comes back into view. A row that is as it was stays in place;
+  // nothing moves under a press, and one that began before the rows moved
+  // opens none.
+  var saves = [];
+  var readRows = 0;
+  var rowsAt = 0;
+  function rows(items) {
+    if (!part || part.className === "review") return;
+    var open = items.filter(function (it) {
+      return it.review;
+    }).map(keyOf);
+    if (saves.some(function (k) {
+      return open.indexOf(k) < 0;
+    })) readRows = 5;
+    saves = open;
+    if (!readRows) return;
+    readRows -= 1;
+    fetch(location.pathname)
+      .then(function (r) {
+        return r.ok ? r.text() : "";
+      })
+      .then(function (html) {
+        var now = new DOMParser().parseFromString(html, "text/html").querySelector("main > ul");
+        var was = part.querySelector("ul");
+        if (!now || !was || now.innerHTML === was.innerHTML) return;
+        if (left || Object.keys(pressing).length) {
+          readRows = Math.max(readRows, 1);
+          return;
+        }
+        var on = was.contains(document.activeElement) ? document.activeElement.getAttribute("href") : "";
+        var had = [].slice.call(was.children);
+        var next = [].slice.call(now.children).map(function (li) {
+          return had.filter(function (x) {
+            return x.outerHTML === li.outerHTML;
+          })[0] || document.importNode(li, true);
+        });
+        had.forEach(function (li) {
+          if (next.indexOf(li) < 0) li.remove();
+        });
+        next.forEach(function (li, i) {
+          if (was.children[i] !== li) was.insertBefore(li, was.children[i] || null);
+        });
+        rowsAt = Date.now();
+        // (the row that had the focus, in its new words)
+        if (on && !was.contains(document.activeElement)) go(was.querySelector('a[href="' + on + '"]') || part);
+      })
+      .catch(function () {});
+  }
+
   function load() {
     var asked = Date.now();
     fetch(api + "inbox")
@@ -1493,10 +1806,14 @@
         });
         wear(d.theme);
         session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
+        // (the live session's words take of the line's room, and give it back)
+        if (newer) fitLost();
         leave();
         settled(function () {
           sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
         });
+        newVersion();
+        rows(Array.isArray(d.items) ? d.items : []);
       })
       .catch(function (e) {
         misses += 1;
@@ -1522,6 +1839,7 @@
       fitLost();
       fade();
       look();
+      cover();
     });
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", look);
@@ -1530,7 +1848,9 @@
     window.addEventListener("blur", function () {
       delete pressing.Enter;
       delete pressing[" "];
-      setTimeout(pressedApp, 0);
+      // (some engines name the frame only after this)
+      entered();
+      setTimeout(entered, 0);
     });
     window.addEventListener("pagehide", leaving);
     window.addEventListener("pageshow", function (e) {
@@ -1575,6 +1895,12 @@
     });
     header.addEventListener("blur", function () {
       header.removeAttribute("tabindex");
+    });
+    part.addEventListener("click", function (e) {
+      if (tooSoon(rowsAt, e)) e.preventDefault();
+    });
+    document.addEventListener("visibilitychange", function () {
+      readRows = Math.max(readRows, 1);
     });
   }
   poll();

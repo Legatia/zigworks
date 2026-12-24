@@ -354,6 +354,9 @@ pub const Place = struct {
     /// the desk keeps this in place of the text, which may have its marks
     /// taken out for the channel. "": nothing, a later part brings it whole.
     written: ?[]const u8 = null,
+    /// The review a save's question leads to (`inbox.Item.review`): the
+    /// desk leaves the line about it out.
+    review: []const u8 = "",
 };
 
 /// The messages a text went out in: the first one's id and how many.
@@ -653,10 +656,10 @@ const DeskTee = struct {
     /// entities.
     fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
         if (!place.item) if (place.written) |w| {
-            if (w.len > 0) d.core.deskNoteAs(place.name, w, item, urgent, chan, bs, false);
+            if (w.len > 0) d.core.deskNoteAs(place.name, w, item, urgent, chan, bs, false, "");
             return;
         };
-        d.core.deskNoteAs(place.name, text, item, urgent, chan, bs, place.item or d.inner.rich != null);
+        d.core.deskNoteAs(place.name, text, item, urgent, chan, bs, place.item or d.inner.rich != null, place.review);
     }
 
     /// A post Telegram has nobody to send to yet (error.NotPaired): once
@@ -715,7 +718,7 @@ const DeskTee = struct {
         else
             std.fmt.bufPrint(&buf, "A file: {s}", .{util.cut(name, 100)}) catch "A file.";
         // (a file's name is shown as it is)
-        d.core.deskNoteAs(place.name, line, 0, false, d.chanOf(id), &.{}, true);
+        d.core.deskNoteAs(place.name, line, 0, false, d.chanOf(id), &.{}, true, "");
         return id;
     }
 
@@ -3300,7 +3303,7 @@ pub const Core = struct {
         if (m.reply_to != 0) Emergency.touched(c, m.chat, m.reply_to, "reply");
         if (m.reply_to != 0 and !is_command and c.replyAnswer(conv, m.chat, m.reply_to, text, m.message_id)) return;
         c.deskOwner(conv, text, "telegram");
-        return c.textInFrom(conv, text, m.chat, m.message_id, m.reply_to);
+        return c.textInFrom(conv, text, .telegram, m.chat, m.message_id, m.reply_to);
     }
 
     /// The conversation of topic `m.thread` in the owner's chat: made, and
@@ -3401,7 +3404,7 @@ pub const Core = struct {
             var abuf: [agents_name_max]u8 = undefined;
             return c.queueItem(conv, c.convAgent(&abuf, conv), text, null, null, true);
         }
-        return c.textIn(conv, text);
+        return c.textIn(conv, text, .whatsapp);
     }
 
     /// One of the owner's WhatsApp numbers pressed button `data` of
@@ -3430,7 +3433,7 @@ pub const Core = struct {
     /// as typed in Telegram.
     pub fn imessageText(c: *Core, conv: []const u8, text: []const u8) !void {
         c.deskOwner(conv, text, "imessage");
-        return c.textIn(conv, text);
+        return c.textIn(conv, text, .imessage);
     }
 
     /// One of the owner's iMessage handles sent a choice's number of the
@@ -5042,32 +5045,33 @@ pub const Core = struct {
     /// goes there), or a message for the chat queue. The desk shows it.
     pub fn handleTextIn(c: *Core, conv: []const u8, text_in: []const u8) !void {
         c.deskOwner(conv, text_in, if (std.mem.eql(u8, conv, "terminal")) "terminal" else "telegram");
-        return c.textIn(conv, text_in);
+        return c.textIn(conv, text_in, c.viaOf(conv));
     }
 
-    /// `handleTextIn`, not shown again on the desk.
-    fn textIn(c: *Core, conv: []const u8, text_in: []const u8) !void {
-        return c.textInFrom(conv, text_in, 0, 0, 0);
+    /// `handleTextIn`, not shown again on the desk; `via`: where the owner
+    /// wrote it, for an item it answers.
+    fn textIn(c: *Core, conv: []const u8, text_in: []const u8, via: inbox_mod.Via) !void {
+        return c.textInFrom(conv, text_in, via, 0, 0, 0);
     }
 
     /// `textIn` of the owner's Telegram message `msg` in `chat` (0: from
     /// elsewhere), a reply to message `reply_to` (0: none): kept with its
     /// turn, so an edit of it finds that.
-    fn textInFrom(c: *Core, conv: []const u8, text_in: []const u8, chat: i64, msg: i64, reply_to: i64) !void {
+    fn textInFrom(c: *Core, conv: []const u8, text_in: []const u8, via: inbox_mod.Via, chat: i64, msg: i64, reply_to: i64) !void {
         const text = std.mem.trim(u8, text_in, " \t\r\n");
         if (text.len == 0) return;
         c.touch(conv);
         if (text[0] == '/') {
             var arena: std.heap.ArenaAllocator = .init(c.gpa);
             defer arena.deinit();
-            const reply = try c.commandIn(arena.allocator(), conv, text);
+            const reply = try c.commandFrom(arena.allocator(), conv, text, via);
             if (reply.len > 0) c.sayIn(conv, reply);
             return;
         }
         // words while a call of a run here waits for the owner: its answer
         // (a reply is to the message it replies to: to no item's, or to a
         // reminder's without saying it is done, it is a message)
-        if (reply_to == 0 and c.wordsAnswer(conv, text, chat, msg)) return;
+        if (reply_to == 0 and c.wordsAnswer(conv, text, via, chat, msg)) return;
         // a workflow's phrase ("goodnight") starts it, no model call (Ruling 2)
         if (c.phraseStart(conv, text)) return;
         // a plain command in a live session ("scroll down"): done at once
@@ -5078,7 +5082,14 @@ pub const Core = struct {
         return c.queueItemAt(conv, c.convAgent(&abuf, conv), text, null, null, false, true, chat, msg, false);
     }
 
-    /// Where the owner's words in `conv` come from, for an item they answer.
+    /// Where a button pressed in `chat` was.
+    fn pressVia(chat: i64) inbox_mod.Via {
+        if (conversations.whatsappNumber(chat) != null) return .whatsapp;
+        return if (conversations.isImessage(chat)) .imessage else .telegram;
+    }
+
+    /// Where the owner's words in `conv` come from, for an item they answer,
+    /// when only the conversation is known (the desk writes in any of them).
     fn viaOf(c: *Core, conv: []const u8) inbox_mod.Via {
         if (std.mem.eql(u8, conv, "terminal")) return .terminal;
         c.convs.mutex.lockUncancelable(c.io);
@@ -5097,7 +5108,7 @@ pub const Core = struct {
     /// message would be (the call is not made; the run goes on with the
     /// words). With several waiting there, which one is asked. False when
     /// none waits there (or it closed meanwhile): a message like any.
-    fn wordsAnswer(c: *Core, conv: []const u8, text: []const u8, chat: i64, msg: i64) bool {
+    fn wordsAnswer(c: *Core, conv: []const u8, text: []const u8, via: inbox_mod.Via, chat: i64, msg: i64) bool {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -5120,7 +5131,7 @@ pub const Core = struct {
             c.sayIn(conv, std.fmt.allocPrint(a, "Several questions wait here ({s}): reply to the one your words are for, or send /answer ID and your words.", .{ids.items}) catch "Several questions wait here: reply to the one your words are for.");
             return true;
         }
-        const took = c.answerItem(id, "", text, c.viaOf(conv));
+        const took = c.answerItem(id, "", text, via);
         switch (took) {
             .taken => if (msg != 0) {
                 c.queue_mutex.lockUncancelable(c.io);
@@ -6008,6 +6019,7 @@ pub const Core = struct {
             .expires = expires,
             .private = q.private,
             .urgent = c.quiet.isUrgent(q.who.by),
+            .review = if (q.review.len > 0) q.review else null,
         }, c.now(), c.newToken());
         c.saveInbox();
         c.logOpen(it);
@@ -6220,11 +6232,13 @@ pub const Core = struct {
         var bs: []const [2][]const u8 = &.{};
         var conv: []const u8 = "main";
         var quiet = false;
+        var review: []const u8 = "";
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(id) orelse return false;
             if (it.status != .open) return false;
+            review = a.dupe(u8, it.review orelse "") catch return false;
             parts = inbox_mod.messageParts(a, it) catch return false;
             // the app that shows it: its link, with the item as its view
             if (it.app) |app_name| if (parts.len > 0) {
@@ -6246,6 +6260,7 @@ pub const Core = struct {
         var place = where.place;
         place.quiet = quiet;
         place.item = true;
+        place.review = review;
         const prefix = if (where.prefix) |p| std.fmt.allocPrint(a, "[{s}] ", .{p}) catch "" else "";
         for (parts[0 .. parts.len - 1]) |part| {
             _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShown(id);
@@ -6283,7 +6298,7 @@ pub const Core = struct {
         if (dropped) |d| ch.clear(ch.ctx, .{ .chat = d.chat, .thread = d.thread }, d.message);
         if (closed_meanwhile) |text| if (ch.edit) |f| f(ch.ctx, place, msg, text) else ch.clear(ch.ctx, place, msg);
         if (early_elsewhere) |m| c.tellOutOfDate(place.chat, place.thread, m);
-        if (early_take) |k| _ = c.answerItem(id, k, null, .telegram);
+        if (early_take) |k| _ = c.answerItem(id, k, null, pressVia(place.chat));
         // shown in the topic it was filed in: a pointer in main
         if (pointer) c.pointItem(id);
         return true;
@@ -6336,12 +6351,14 @@ pub const Core = struct {
         var conv: []const u8 = "";
         var title: []const u8 = "";
         var quiet = false;
+        var review: []const u8 = "";
         var bs: []const [2][]const u8 = &.{};
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(id) orelse return;
             if (it.status != .open) return;
+            review = a.dupe(u8, it.review orelse "") catch return;
             conv = a.dupe(u8, it.conversation) catch return;
             title = a.dupe(u8, inbox_mod.readable(a, it.title) catch return) catch return;
             quiet = std.mem.eql(u8, it.waiter, "harness");
@@ -6357,6 +6374,7 @@ pub const Core = struct {
         var place = where.place;
         place.quiet = quiet;
         place.item = true;
+        place.review = review;
         const msg = (if (line.ents.items.len > 0) if (ch.buttons_rich) |f| f(ch.ctx, place, line.buf.items, line.ents.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs)) orelse return;
         c.inbox.mutex.lockUncancelable(c.io);
         defer c.inbox.mutex.unlock(c.io);
@@ -6415,7 +6433,7 @@ pub const Core = struct {
                 var buf: [conversations.max_name]u8 = undefined;
                 c.sayIn(c.convAt(&buf, chat, thread), text);
             },
-            .take => switch (c.answerItem(p.id, p.key, null, if (conversations.whatsappNumber(chat) != null) .whatsapp else if (conversations.isImessage(chat)) .imessage else .telegram)) {
+            .take => switch (c.answerItem(p.id, p.key, null, pressVia(chat))) {
                 // another answer came first
                 .closed => {
                     const text = blk: {
@@ -7541,13 +7559,13 @@ pub const Core = struct {
     }
 
     /// `/answer ID TEXT`: the text answer to item ID.
-    fn answerCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+    fn answerCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
         const usage = "Use /answer ID TEXT: the item's number, then your words.";
         var words = std.mem.tokenizeAny(u8, rest, " \t");
         const id = std.fmt.parseInt(u64, words.next() orelse return usage, 10) catch return usage;
         const text = std.mem.trim(u8, words.rest(), " \t");
         if (text.len == 0) return usage;
-        return c.tookText(a, id, c.answerItem(id, "", text, if (std.mem.eql(u8, conv, "terminal")) .terminal else .telegram));
+        return c.tookText(a, id, c.answerItem(id, "", text, via));
     }
 
     /// `/inbox`: a line per open item, oldest first, each with a Show
@@ -15157,7 +15175,7 @@ pub const Core = struct {
     }
 
     /// `/race N`, `/race keep N JOB`.
-    fn raceCommand(c: *Core, a: std.mem.Allocator, rest: []const u8) ![]const u8 {
+    fn raceCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
         const usage = "Usage: /race N shows a race's jobs side by side; /race keep N JOB applies that job's changes and drops the others'. /jobs names each job's race.";
         var words = std.mem.tokenizeAny(u8, rest, " \t");
         const first = words.next() orelse return usage;
@@ -15179,7 +15197,7 @@ pub const Core = struct {
             return std.fmt.allocPrint(a, "{s}/race keep {d} JOB applies one job's changes to the workspace and drops the others' copies. Show on a job's inbox item shows what it changed.", .{ table, race });
         }
         const job_n = std.fmt.parseInt(u32, words.next() orelse return usage, 10) catch return usage;
-        return c.raceKeep(a, race, job_n, .terminal).text;
+        return c.raceKeep(a, race, job_n, via).text;
     }
 
     /// The open inbox item of a kept copy; null: none.
@@ -16431,14 +16449,13 @@ pub const Core = struct {
     }
 
     /// `/workflow start|stop|resume|rm …`, or `/workflow NAME[#N]`.
-    fn workflowCommand(c: *Core, a: std.mem.Allocator, conv: []const u8, rest: []const u8) ![]const u8 {
+    fn workflowCommand(c: *Core, a: std.mem.Allocator, rest: []const u8, via: inbox_mod.Via) ![]const u8 {
         const usage = "Use /workflow NAME or NAME#N, /workflow start NAME [text], /workflow stop NAME#N or NAME, /workflow resume NAME#N, /workflow rm NAME.";
         if (rest.len == 0) return usage;
         const sp = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
         const word = rest[0..sp];
         const arg = std.mem.trim(u8, rest[sp..], " \t");
         const eql = std.mem.eql;
-        const via: inbox_mod.Via = if (eql(u8, conv, "terminal")) .terminal else .telegram;
         if (eql(u8, word, "start")) {
             if (arg.len == 0) return usage;
             const nsp = std.mem.indexOfAny(u8, arg, " \t\r\n") orelse arg.len;
@@ -19352,9 +19369,9 @@ pub const Core = struct {
         \\/workers: the outside harnesses that do jobs; /worker check NAME starts one and says whether it answers
     ;
 
-    /// A command sent in `main` (or from the command line).
+    /// A command from the command line, as one sent in `main`.
     pub fn command(c: *Core, a: std.mem.Allocator, text: []const u8) ![]const u8 {
-        return c.commandIn(a, "main", text);
+        return c.commandFrom(a, "main", text, .terminal);
     }
 
     /// `/workflow`'s words as the log keeps them: a start's text is left
@@ -19377,8 +19394,13 @@ pub const Core = struct {
         return std.fmt.allocPrint(a, "start {s} (withheld)", .{name}) catch "start (withheld)";
     }
 
-    /// A command sent in conversation `conv`; returns its reply.
+    /// A command sent in conversation `conv` itself; returns its reply.
     fn commandIn(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8) ![]const u8 {
+        return c.commandFrom(a, conv, text, c.viaOf(conv));
+    }
+
+    /// `commandIn`; `via`: where the owner sent it, for an item it answers.
+    fn commandFrom(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, via: inbox_mod.Via) ![]const u8 {
         var words = std.mem.tokenizeAny(u8, text, " \t");
         const cmd = c.commandWord(words.next() orelse return "");
         const rest = std.mem.trim(u8, words.rest(), " \t");
@@ -19614,19 +19636,19 @@ pub const Core = struct {
         if (eql(u8, cmd, "/workflows")) return c.workflowsText(a);
         if (eql(u8, cmd, "/jobs")) return c.jobsText(a, null);
         if (eql(u8, cmd, "/job")) return c.jobCommand(a, rest);
-        if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest);
+        if (eql(u8, cmd, "/race")) return c.raceCommand(a, rest, via);
         if (eql(u8, cmd, "/workers")) return c.workersText(a);
         if (eql(u8, cmd, "/reach")) return c.reachText(a, rest);
         if (eql(u8, cmd, "/connect")) return c.connectCommand(a, conv, rest);
         if (eql(u8, cmd, "/worker")) return c.workerCommand(a, rest);
-        if (eql(u8, cmd, "/workflow")) return c.workflowCommand(a, conv, rest);
+        if (eql(u8, cmd, "/workflow")) return c.workflowCommand(a, rest, via);
         if (eql(u8, cmd, "/logins")) return c.loginsText(a);
         if (eql(u8, cmd, "/conversations")) return c.conversationsText(a);
         if (eql(u8, cmd, "/session")) return c.sessionText(a, conv, rest);
         if (eql(u8, cmd, "/receipt")) return c.receiptText(a, conv, rest);
         if (eql(u8, cmd, "/history")) return c.historyText(a, conv, rest);
         if (eql(u8, cmd, "/inbox")) return c.inboxCommand(a, conv);
-        if (eql(u8, cmd, "/answer")) return c.answerCommand(a, conv, rest);
+        if (eql(u8, cmd, "/answer")) return c.answerCommand(a, rest, via);
         if (eql(u8, cmd, "/grants")) return c.grantsText(a);
         if (eql(u8, cmd, "/grant")) return c.grantCommand(a, rest);
         if (eql(u8, cmd, "/conversation")) return c.conversationCommand(a, conv, rest);
@@ -20837,7 +20859,7 @@ pub const Core = struct {
             }
             const dir = try std.fs.path.join(a, &.{ apps_dir, name });
             const f = apps_mod.checkFolder(c.io, a, dir, name) catch |e| {
-                try out.print(a, "{s}: not served: {s}\n", .{ name, apps_mod.folderReason(e) });
+                try out.print(a, "{s}: not served: {s}\n", .{ name, apps_mod.folderWhy(c.io, a, dir, name, e) });
                 continue;
             };
             const ap = try apps_mod.readApproved(c.io, a, state_dir, name);
@@ -20872,9 +20894,10 @@ pub const Core = struct {
                 error.BadAppName => "An app's name is a-z, 0-9 and -, up to 32.",
                 error.ReservedAppName => "inbox, log, files, api, home, review, pending and desk are harness's own names.",
                 error.AppExists => std.fmt.allocPrint(a, "There is an apps/{s} already.", .{new}),
-                error.ChangedOutside => appserver.changed_outside,
+                error.ChangedOutside => appserver.changedSays(a, name),
+                error.AppChanged => std.fmt.allocPrint(a, "There is an app {s} already.", .{new}),
                 error.NotApproved => std.fmt.allocPrint(a, "Not forked: {s} is not approved yet. /app approve {s} serves it.", .{ name, name }),
-                else => std.fmt.allocPrint(a, "Not forked: {s}.", .{c.notInstalled(a, state_dir, new, e)}),
+                else => std.fmt.allocPrint(a, "Not forked: {s}.", .{c.notInstalled(a, state_dir, new, null, e)}),
             };
             try c.log.write(.app, false, .{ .event = "forked", .name = new, .from = name, .by = "owner" });
             return std.fmt.allocPrint(a, "Forked {s} as {s}: a copy to change in apps/{s} (not its data). After a change by hand, /app approve {s} serves it.", .{ name, new, new, new });
@@ -20882,7 +20905,7 @@ pub const Core = struct {
         for (appserver.builtins) |b| if (eql(u8, b.name, name)) return std.fmt.allocPrint(a, "{s} is built in: it changes with harness, and isn't yours to approve or remove. /app fork {s} NEW makes a copy that is.", .{ name, name });
         if (!apps_mod.validName(name)) return "An app's name is a-z, 0-9 and -.";
         if (eql(u8, op, "approve")) {
-            const version = apps_mod.approve(c.io, a, apps_dir, state_dir, name, "owner", c.now()) catch |e| return std.fmt.allocPrint(a, "Not approved: {s}.", .{appWhy(e)});
+            const version = apps_mod.approve(c.io, a, apps_dir, state_dir, name, "owner", c.now()) catch |e| return std.fmt.allocPrint(a, "Not approved: {s}.", .{c.appWhy(a, .{ .dir = try std.fs.path.join(a, &.{ apps_dir, name }) }, name, e)});
             try c.log.write(.app, false, .{ .event = "approved", .name = name, .version = version, .by = "owner" });
             return std.fmt.allocPrint(a, "Approved {s} as v{d}: it is served as its files are now.", .{ name, version });
         }
@@ -20915,8 +20938,9 @@ pub const Core = struct {
             const version = apps_mod.revert(c.io, a, apps_dir, state_dir, name, n, &c.newToken(), "owner", c.now()) catch |e| return switch (e) {
                 error.NoSuchVersion => std.fmt.allocPrint(a, "No version {d} of {s} is kept: /app versions {s} lists them.", .{ n, name, name }),
                 error.VersionChanged => std.fmt.allocPrint(a, "Version {d}'s files changed outside harness after it was approved, so it can't be brought back.", .{n}),
+                error.AppChanged => std.fmt.allocPrint(a, "{s} changed after this was asked. Nothing was installed.", .{name}),
                 error.VersionWithoutRecord => std.fmt.allocPrint(a, "Version {d} was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/{s}/versions/{d} into apps/{s} and run /app approve {s}.", .{ n, name, n, name, name }),
-                else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{c.notInstalled(a, state_dir, name, e)}),
+                else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{c.notInstalled(a, state_dir, name, null, e)}),
             };
             try c.log.write(.app, false, .{ .event = "reverted", .name = name, .version = version, .to = n, .by = "owner" });
             return std.fmt.allocPrint(a, "{s} is v{d} now, with the files of v{d}; its data is as it was.", .{ name, version, n });
@@ -20930,10 +20954,10 @@ pub const Core = struct {
         return use;
     }
 
-    /// Why an app's folder was not taken, in words.
-    fn appWhy(e: anyerror) []const u8 {
+    /// Why the files of app `name` in `from` were not taken, in words.
+    fn appWhy(c: *Core, a: std.mem.Allocator, from: ?apps_mod.Source, name: []const u8, e: anyerror) []const u8 {
         return switch (e) {
-            error.NoManifest, error.BadManifest, error.NameNotFolder, error.NoIndex, error.BadFileName, error.SymbolicLink, error.TooManyFiles, error.TooBig, error.FileTooBig, error.CaseClash => apps_mod.folderReason(e),
+            error.NoManifest, error.BadManifest, error.NameNotFolder, error.NoIndex, error.BadFileName, error.SymbolicLink, error.TooManyFiles, error.TooBig, error.FileTooBig, error.CaseClash, error.Unexpected => if (from != null and from.? == .dir) apps_mod.folderWhy(c.io, a, from.?.dir, name, e) else apps_mod.folderReason(e),
             error.InstallCut => "a save of this app stopped halfway and couldn't be taken back. Harness finishes it at its next start; until then the app can't be opened",
             error.CopyChanged => "the files changed after the question was asked",
             else => @errorName(e),
@@ -20941,11 +20965,11 @@ pub const Core = struct {
     }
 
     /// Why app `name` wasn't installed, and how it stands.
-    fn notInstalled(c: *Core, a: std.mem.Allocator, state_dir: []const u8, name: []const u8, e: anyerror) []const u8 {
-        if (e == error.InstallCut) return appWhy(e);
+    fn notInstalled(c: *Core, a: std.mem.Allocator, state_dir: []const u8, name: []const u8, from: ?apps_mod.Source, e: anyerror) []const u8 {
+        if (e == error.InstallCut) return c.appWhy(a, null, name, e);
         const why = switch (e) {
             error.AccessDenied, error.PermissionDenied, error.FileBusy => std.fmt.allocPrint(a, "a file of the app is in use or not allowed to be moved ({s})", .{@errorName(e)}) catch @errorName(e),
-            else => appWhy(e),
+            else => c.appWhy(a, from, name, e),
         };
         if ((apps_mod.readApproved(c.io, a, state_dir, name) catch null) == null) return why;
         return std.fmt.allocPrint(a, "{s}; the app is as it was", .{why}) catch why;
@@ -21295,7 +21319,7 @@ pub const Core = struct {
                 if (!all and it.status != .open) continue;
                 if (n > 0) try out.append(a, ',');
                 n += 1;
-                try inbox_mod.render(&out, a, it, false);
+                try inbox_mod.render(&out, a, it, .page);
                 try convs.append(a, try a.dupe(u8, it.conversation));
             }
         }
@@ -21478,11 +21502,17 @@ pub const Core = struct {
             var it = d.iterate();
             // an answer carries 2000 entries; a folder with more says so (`more`)
             var more = false;
+            // links are never followed; how many there are is said (`links`)
+            var links: usize = 0;
             while (try it.next(c.io)) |e| {
-                if (e.kind != .directory and e.kind != .file) continue;
+                if (e.kind != .directory and e.kind != .file and e.kind != .sym_link) continue;
                 const rel = if (cf.rel.len == 0) try a.dupe(u8, e.name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ cf.rel, e.name });
                 // only what the app may open or pass through
                 if (!apps_mod.fileListed(m, rel) and !(e.kind == .directory and apps_mod.fileAbove(m, rel))) continue;
+                if (e.kind == .sym_link) {
+                    links += 1;
+                    continue;
+                }
                 if (names.items.len >= 2000) {
                     more = true;
                     break;
@@ -21504,7 +21534,10 @@ pub const Core = struct {
                 try util.jsonString(&out, a, e.name);
                 try out.print(a, ",\"kind\":\"{s}\",\"size\":{d}}}", .{ if (e.folder) "folder" else "file", e.size });
             }
-            try out.appendSlice(a, if (more) "],\"more\":true}" else "]}");
+            try out.append(a, ']');
+            // (a list cut short has not counted them all)
+            if (more) try out.appendSlice(a, ",\"more\":true") else if (links > 0) try out.print(a, ",\"links\":{d}", .{links});
+            try out.append(a, '}');
             return .{ .body = try c.masks.scrubAlloc(a, out.items) };
         }
         if (!listed) return appErr(a, .forbidden, "this path is not in the app's files");
@@ -21936,9 +21969,9 @@ pub const Core = struct {
 
     /// Harness's post `text` in `conv` got through: into the desk's
     /// history, and its feed, with the channel's id of the message, the
-    /// buttons the desk alone shows under it, and whether it is shown as
-    /// typed.
-    fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool) void {
+    /// buttons the desk alone shows under it, whether it is shown as
+    /// typed, and the review its line leads to.
+    fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool, review: []const u8) void {
         if (!c.deskShows(conv)) return;
         // the desk alone: a post past what one message keeps goes in several
         // (as Telegram would split it), the marks and buttons on the last
@@ -21949,7 +21982,7 @@ pub const Core = struct {
             _ = c.deskRecord(conv, .{ .from = .harness, .text = rest[0..cut], .at = c.now(), .plain = plain }) catch {};
             rest = rest[cut..];
         };
-        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs }) catch {};
+        _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs, .review = review }) catch {};
     }
 
     /// The desk alone's message `chan` changed (an outcome in place of
@@ -22757,7 +22790,7 @@ pub const Core = struct {
             if (reply.len > 0) c.sayIn(conv, reply);
             return .{ .body = "{\"ok\":true}" };
         }
-        try c.textIn(conv, text);
+        try c.textIn(conv, text, .bar);
         return .{ .body = "{\"ok\":true}" };
     }
 
@@ -22852,7 +22885,7 @@ pub const Core = struct {
             }.lt);
             for (open_items.items, 0..) |it, i| {
                 if (i > 0) try items.append(a, ',');
-                try inbox_mod.render(&items, a, it, false);
+                try inbox_mod.render(&items, a, it, .page);
                 if (it.urgent) urgent_n += 1;
             }
             open_n = open_items.items.len;
@@ -23153,7 +23186,7 @@ pub const Core = struct {
             error.BadAppName => "a draft's name is a-z, 0-9 and -, up to 32",
             error.ReservedAppName => "inbox, log, files, api, home, review, pending and desk are harness's own names: give the draft another",
             error.AppExists => std.fmt.allocPrint(a, "app-drafts/{s} is there already: change it, or pick another name", .{as}) catch "the draft is there already",
-            else => appWhy(e),
+            else => c.appWhy(a, src, name, e),
         };
         return null;
     }
@@ -23172,19 +23205,23 @@ pub const Core = struct {
                 const ini = Io.Dir.cwd().readFileAlloc(c.io, std.fs.path.join(a, &.{ cf.path, "app.ini" }) catch "", a, .limited(64 << 10)) catch "";
                 if (apps_mod.parse(a, ini)) |_| {} else |pe| if (apps_mod.reason(pe)) |why| return .{ .why = std.fmt.allocPrint(a, "{s}/app.ini: {s}", .{ cf.rel, why }) catch why };
             }
-            return .{ .why = std.fmt.allocPrint(a, "{s}: {s}", .{ cf.rel, appWhy(e) }) catch appWhy(e) };
+            const why = c.appWhy(a, .{ .dir = cf.path }, name, e);
+            return .{ .why = std.fmt.allocPrint(a, "{s}: {s}", .{ cf.rel, why }) catch why };
         };
         // a question holds 12 KB; the rest of a long list is on the review page
         const detail = apps_mod.describe(a, s, asked_by, 9000) catch return .{ .why = "OutOfMemory" };
-        return .{ .id = s.id, .sha = a.dupe(u8, &s.digest) catch return .{ .why = "OutOfMemory" }, .version = s.version, .detail = detail, .inline_in = s.inline_in };
+        return .{ .id = s.id, .sha = a.dupe(u8, &s.digest) catch return .{ .why = "OutOfMemory" }, .base = s.base, .version = s.version, .detail = detail, .inline_in = s.inline_in };
     }
 
-    fn appDeskInstall(ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, saved: agent.Saved) ?[]const u8 {
+    fn appDeskInstall(ctx: *anyopaque, a: std.mem.Allocator, name: []const u8, id: []const u8, sha: []const u8, base: []const u8, saved: agent.Saved) ?[]const u8 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         const apps_dir = std.fs.path.join(a, &.{ c.paths.home, "apps" }) catch return "OutOfMemory";
         const state_dir = std.fs.path.join(a, &.{ c.paths.state, "apps" }) catch return "OutOfMemory";
         const by = std.fmt.allocPrint(a, "agent:{s}", .{saved.agent}) catch return "OutOfMemory";
-        const version = apps_mod.install(c.io, a, apps_dir, state_dir, name, id, sha, by, c.now()) catch |e| return c.notInstalled(a, state_dir, name, e);
+        const version = apps_mod.install(c.io, a, apps_dir, state_dir, name, id, sha, base, by, c.now()) catch |e| return if (e == error.AppChanged)
+            std.fmt.allocPrint(a, "{s} changed after this question was asked. Nothing was installed.", .{name}) catch "OutOfMemory"
+        else
+            c.notInstalled(a, state_dir, name, .{ .dir = std.fs.path.join(a, &.{ state_dir, "pending", id }) catch return "OutOfMemory" }, e);
         const ap = (apps_mod.readApproved(c.io, a, state_dir, name) catch null);
         const files = if (apps_mod.checkFolder(c.io, a, std.fs.path.join(a, &.{ apps_dir, name }) catch "", name)) |f| f.files.len else |_| 0;
         c.log.write(.app, false, .{
@@ -27554,6 +27591,49 @@ test "words_answer_only_their_own_conversations_one_question" {
     try expectHas(try inboxFile(&f), "\"answer\":{\"key\":\"deny\",\"text\":\"use the other door\",");
 }
 
+test "an_answer_in_words_keeps_where_it_was_given" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const choices = [_]inbox_mod.Choice{ .{ .key = "once", .label = "Allow once" }, .{ .key = "deny", .label = "Deny" } };
+    const Way = enum { desk, desk_command, telegram, telegram_reply, telegram_command, terminal_command, command_line, whatsapp, whatsapp_command, imessage };
+    for ([_]struct { Way, []const u8 }{
+        .{ .desk, "bar" },                  .{ .desk_command, "bar" },
+        .{ .telegram, "telegram" },         .{ .telegram_reply, "telegram" },
+        .{ .telegram_command, "telegram" }, .{ .terminal_command, "terminal" },
+        .{ .command_line, "terminal" },     .{ .whatsapp, "whatsapp" },
+        .{ .whatsapp_command, "whatsapp" }, .{ .imessage, "imessage" },
+    }) |w| {
+        const id = try f.core.addItem(.{ .kind = "approval", .by = "owner", .conversation = "main", .waiter = "run", .title = "Run a command (shell): make", .body = "Run a command (shell): make", .choices = &choices, .text = .reason, .expires = f.core.now() + 600 });
+        const cmd = try std.fmt.allocPrint(a, "/answer {d} not now", .{id});
+        switch (w[0]) {
+            .desk => _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"not now\"}"),
+            .desk_command => _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{cmd})),
+            .telegram => try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "not now", .message_id = 900 }),
+            .telegram_reply => {
+                try t.expect(f.core.showItem(id, null));
+                try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "not now", .message_id = 901, .reply_to = f.lastButtons().msg });
+            },
+            .telegram_command => try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = cmd, .message_id = 902 }),
+            .terminal_command => try f.core.handleTextIn("terminal", cmd),
+            .command_line => _ = try f.core.command(a, cmd),
+            .whatsapp => try f.core.whatsappText("main", "not now", false),
+            .whatsapp_command => try f.core.whatsappText("main", cmd, false),
+            .imessage => try f.core.imessageText("main", "not now"),
+        }
+        t.expectEqual(0, f.core.itemsWaiting()) catch |e| {
+            std.debug.print("{t}: not answered\n", .{w[0]});
+            return e;
+        };
+        // the log's line, and the item as harness 0.5.1 reads it too
+        expectHas(try logText(&f), try std.fmt.allocPrint(a, "\"event\":\"answered\",\"item\":{d},\"key\":\"deny\",\"via\":\"{s}\"", .{ id, w[1] })) catch |e| {
+            std.debug.print("{t} is not kept as {s}\n", .{ w[0], w[1] });
+            return e;
+        };
+    }
+}
+
 test {
     _ = @import("askshow.zig");
     _ = @import("edits.zig");
@@ -31624,6 +31704,24 @@ test "apps_are_listed_approved_and_removed_from_the_chat" {
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/apps"), "notes: v1, changed outside harness") != null);
     try t.expectEqualStrings("Approved notes as v2: it is served as its files are now.", try f.core.command(a, "/app approve notes"));
     try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/app approve inbox"), "inbox is built in"));
+    // Finder's own file is no change; another one is named where it is refused
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, ".DS_Store" }), .data = "x" });
+    try expectHas(try f.core.command(a, "/apps"), "notes: v2");
+    const odd = try std.fs.path.join(a, &.{ dir, "old notes.db" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = odd, .data = "x" });
+    try expectHas(try f.core.command(a, "/apps"), "notes: not served: the name or kind of \"old notes.db\" isn't one an app's file may have (parts of ");
+    try expectHas(try f.core.command(a, "/app approve notes"), "Not approved: the name or kind of \"old notes.db\" isn't one an app's file may have (parts of ");
+    try Io.Dir.cwd().deleteFile(t.io, odd);
+    // an app.ini harness can't read: what is wrong in it
+    const ini = try std.fs.path.join(a, &.{ dir, "app.ini" });
+    const approved_ini = try Io.Dir.cwd().readFileAlloc(t.io, ini, a, .unlimited);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ini, .data = "[app]\nname = notes\nreadz = inbox\n" });
+    const why = "its app.ini has an error: " ++ comptime apps_mod.reason(error.BadAppKey).?;
+    try expectHas(try f.core.command(a, "/apps"), "notes: not served: " ++ why ++ "\n");
+    try expectHas(try f.core.command(a, "/app approve notes"), "Not approved: " ++ why ++ ".");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = ini, .data = approved_ini });
+    try expectHas(try f.core.command(a, "/app fork notes copy"), "Forked notes as copy");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "copy", ".DS_Store" }), .{}));
     try t.expectEqualStrings("Removed notes: its files, its data and its versions.", try f.core.command(a, "/app rm notes"));
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, dir, .{}));
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"approved\"") != null);
@@ -38803,7 +38901,7 @@ fn installApp(f: *Fix, name: []const u8, ini: []const u8, files: []const [2][]co
     const state_dir = try std.fs.path.join(a, &.{ f.core.paths.state, "apps" });
     const id = f.core.newToken();
     const s = try apps_mod.stage(t.io, a, apps_dir, state_dir, name, .{ .dir = dir }, &id);
-    _ = try apps_mod.install(t.io, a, apps_dir, state_dir, name, &id, &s.digest, "owner", 1);
+    _ = try apps_mod.install(t.io, a, apps_dir, state_dir, name, &id, &s.digest, s.base, "owner", 1);
     try Io.Dir.cwd().deleteTree(t.io, dir);
 }
 
@@ -39002,6 +39100,18 @@ test "app_files_follow_the_manifest_and_the_file_rules" {
         try t.expectEqual(.forbidden, got.status);
     }
     try t.expectEqual(.not_found, appCall(&f, "reader", .GET, "files", "path=reading/none.md", "").status);
+    // a link is counted and no more: neither its name nor where it leads,
+    // and one the app's files don't reach isn't told at all
+    if (builtin.os.tag != .windows) {
+        const ws = f.core.workspace;
+        try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ ws, "reading/only" }));
+        for ([_][2][]const u8{ .{ "../../private", "reading/only/one" }, .{ "nowhere", "reading/only/two" }, .{ "a.md", "reading/other-name" }, .{ "private", "to-private" } }) |l|
+            try Io.Dir.cwd().symLink(t.io, l[0], try std.fs.path.join(a, &.{ ws, l[1] }), .{});
+        try t.expectEqualStrings("{\"path\":\"reading/only\",\"kind\":\"folder\",\"entries\":[],\"links\":2}", appCall(&f, "reader", .GET, "files", "path=reading/only", "").body);
+        const with = appCall(&f, "reader", .GET, "files", "path=reading", "").body;
+        try t.expect(std.mem.endsWith(u8, with, "],\"links\":1}") and std.mem.indexOf(u8, with, "other-name") == null);
+        try t.expectEqualStrings(root.body, appCall(&f, "reader", .GET, "files", "path=", "").body);
+    }
     // a file rule decides as for read_file, for app:reader
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "deny read_file reading/sub/*\n" });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
@@ -39378,6 +39488,12 @@ test "app_save_denied_or_unreadable_installs_nothing" {
     try expectHas(desk.stage(desk.ctx, a, "inbox", "app-drafts/bad", "main").why.?, "harness's own names");
     try expectHas(desk.stage(desk.ctx, a, "bad", "../apps", "main").why.?, "outside the workspace");
     try expectHas(desk.stage(desk.ctx, a, "none", "app-drafts/none", "main").why.?, "it has no app.ini");
+    // a file it may not hold is named
+    const odd = try std.fs.path.join(a, &.{ f.core.workspace, "app-drafts", "odd" });
+    try Io.Dir.cwd().createDirPath(t.io, odd);
+    for ([_][2][]const u8{ .{ "app.ini", "[app]\nname = odd\n" }, .{ "index.html", "x" }, .{ "list.db", "x" } }) |file|
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ odd, file[0] }), .data = file[1] });
+    try expectHas(desk.stage(desk.ctx, a, "odd", "app-drafts/odd", "main").why.?, "app-drafts/odd: the name or kind of \"list.db\" isn't one an app's file may have (parts of ");
     // a draft of a built-in, saved under its own name; then dropped
     try t.expectEqual(null, desk.draft(desk.ctx, a, "log", "my-log"));
     try expectHas(desk.draft(desk.ctx, a, "log", "my-log").?, "is there already");
@@ -39418,7 +39534,7 @@ test "an_app_that_could_not_be_saved_says_how_it_stands" {
         defer apps.setPermissions(t.io, .fromMode(0o755)) catch {};
         // (as root the folder isn't closed)
         if (apps.writeFile(t.io, .{ .sub_path = "root", .data = "" })) return error.SkipZigTest else |_| {}
-        const why = desk.install(desk.ctx, a, name, st.id, st.sha, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }).?;
+        const why = desk.install(desk.ctx, a, name, st.id, st.sha, st.base, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }).?;
         desk.drop(desk.ctx, a, st.id);
         try t.expectEqualStrings(if (std.mem.eql(u8, name, "new")) "a file of the app is in use or not allowed to be moved (AccessDenied)" else "a file of the app is in use or not allowed to be moved (AccessDenied); the app is as it was", why);
         try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ state, "pending", st.id }), .{}));
@@ -39436,6 +39552,50 @@ test "an_app_that_could_not_be_saved_says_how_it_stands" {
         try expectHas(try f.core.command(a, "/app revert notes 1"), "Not reverted: a save of this app stopped halfway and couldn't be taken back. Harness finishes it at its next start; until then the app can't be opened.");
         try Io.Dir.cwd().deleteFile(t.io, marker);
         try Io.Dir.cwd().deleteTree(t.io, copy);
+    }
+}
+
+test "a_pages_item_of_a_save_has_its_review_and_not_the_line_about_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const text = "Install an app (app_save): notes v2\nEvery file in full: {app-review:00000000000000aa}";
+    const id = (try f.core.openRunItem(a, "main", .{ .text = text, .review = "00000000000000aa" }, 0)).?;
+    const shown = try f.core.inboxJson(a, true);
+    try t.expect(std.mem.indexOf(u8, shown, ",\"review\":\"00000000000000aa\"") != null);
+    try t.expect(std.mem.indexOf(u8, shown, "app-review") == null);
+    // where it is sent, the line becomes the link, as before
+    try t.expectEqualStrings(text, f.core.inbox.find(id).?.body);
+    _ = f.core.answerItem(id, "deny", null, .bar);
+    try t.expect(std.mem.indexOf(u8, try f.core.inboxJson(a, true), "00000000000000aa") == null);
+}
+
+test "the_desks_chat_shows_no_line_about_the_review_of_a_save" {
+    // the desk alone, where an answer rewrites the message, and beside
+    // another channel, where the desk keeps it as it was sent
+    for ([_]bool{ true, false }) |alone| {
+        var f: Fix = undefined;
+        if (alone) try f.initAlone("", "") else try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        _ = try f.core.startApps(a);
+        const s = f.core.app_server.?;
+        const text = "Install an app (app_save): notes v2\n+ Every file in full: {app-review:00000000000000bb}\nEvery file in full: {app-review:00000000000000aa}";
+        const id = (try f.core.openRunItem(a, "main", .{ .text = text, .review = "00000000000000aa" }, 0)).?;
+        try t.expect(f.core.showItem(id, null));
+        // where it is sent, the line has the link, as before
+        if (!alone) try f.rec.waitFor(try std.fmt.allocPrint(a, "\nEvery file in full: http://127.0.0.1:{d}/s/{s}/review/00000000000000aa", .{ s.port, &s.shell_token }));
+        for ([_]bool{ false, true }) |answered| {
+            if (answered) _ = f.core.answerItem(id, "deny", null, .bar);
+            for ([_][]const u8{ deskCall(&f, .GET, "history", "conv=main", "").body, deskCall(&f, .GET, "events", "after=0&wait=0", "").body }) |shown| {
+                try expectHas(shown, "Install an app (app_save): notes v2\\n+ Every file in full: ");
+                try t.expectEqual(null, std.mem.indexOf(u8, shown, "\\nEvery file in full"));
+                try t.expectEqual(null, std.mem.indexOf(u8, shown, "app-review:00000000000000aa"));
+                try t.expectEqual(null, std.mem.indexOf(u8, shown, "/review/00000000000000aa"));
+                if (alone and answered) try expectHas(shown, "\\nDenied");
+            }
+        }
     }
 }
 
@@ -39486,10 +39646,17 @@ test "the_app_commands_fork_list_versions_and_revert" {
     const st = desk.stage(desk.ctx, a, "my-log", "app-drafts/my-log", "main");
     try t.expectEqual(null, st.why);
     try expectHas(st.detail, "my-log v3 (was v2)");
-    try t.expectEqual(null, desk.install(desk.ctx, a, "my-log", st.id, st.sha, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }));
+    try t.expectEqual(null, desk.install(desk.ctx, a, "my-log", st.id, st.sha, st.base, .{ .mark = "", .by = "owner", .agent = "main", .item = 3 }));
     try expectHas(try f.core.command(a, "/app versions my-log"), "my-log is at v3. Earlier versions kept: 2. /app revert my-log N");
     try expectHas(try f.core.command(a, "/app revert my-log 2"), "my-log is v4 now, with the files of v2");
     try t.expectEqualStrings("<p>by hand</p>", try Io.Dir.cwd().readFileAlloc(t.io, index, a, .unlimited));
+    // the owner approves another by hand while a save is asked: it stays
+    const late = desk.stage(desk.ctx, a, "my-log", "app-drafts/my-log", "main");
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = index, .data = "<p>by hand again</p>" });
+    try expectHas(try f.core.command(a, "/app approve my-log"), "Approved my-log as v5");
+    try t.expectEqualStrings("my-log changed after this question was asked. Nothing was installed.", desk.install(desk.ctx, a, "my-log", late.id, late.sha, late.base, .{ .mark = "", .by = "owner", .agent = "main", .item = 4 }).?);
+    try t.expectEqualStrings("<p>by hand again</p>", try Io.Dir.cwd().readFileAlloc(t.io, index, a, .unlimited));
+    try expectHas(try f.core.command(a, "/apps"), "my-log: v5");
     try expectHas(try f.core.command(a, "/app revert my-log 9"), "No version 9 of my-log is kept");
     try expectHas(try f.core.command(a, "/app revert my-log"), "Use /app approve NAME");
     try expectHas(try f.core.command(a, "/app rm my-log"), "Removed my-log");
@@ -39528,7 +39695,7 @@ test "an_app_is_forked_only_as_it_was_approved" {
     const dir = try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "notes" });
     const approved_ini = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .unlimited);
     const before = try appFolders(&f);
-    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    const why = "This app's files changed outside harness; /app approve notes serves it again.";
     // a file changed, a file added, the manifest asking for more, a file gone
     const cases = [_]struct { []const u8, ?[]const u8, ?[]const u8 }{
         .{ "app.js", "changed()", "approved()" },
@@ -39671,7 +39838,7 @@ test "an_open_app_whose_manifest_changed_outside_reads_and_does_nothing" {
     for (asked) |q| {
         const got = try appHttp(a, s.port, q[0], try std.fmt.allocPrint(a, "{s}api/{s}", .{ app, q[1] }), q[2]);
         try t.expectEqual(403, got.status);
-        try t.expectEqualStrings("{\"error\":\"This app's files changed outside harness; /app approve NAME serves it again.\"}", got.body);
+        try t.expectEqualStrings("{\"error\":\"This app's files changed outside harness; /app approve notes serves it again.\"}", got.body);
     }
     // nothing was asked of the owner, and nothing written
     try t.expect(std.mem.indexOf(u8, barCall(&f, .GET, "inbox", "").body, "not-approved") == null);

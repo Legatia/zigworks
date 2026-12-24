@@ -190,19 +190,22 @@ const shell_js = @embedFile("apps/common/shell.js");
 
 /// One of the desk's fonts by the path the stylesheets ask for it under
 /// (`fonts/NAME.woff2`, relative to `/s/TOKEN/shell.css` and to an app's
-/// `/a/TOKEN/style.css`); null: not one. Looked up by its whole name in
-/// what the binary holds, so no path leads anywhere else.
+/// `/a/TOKEN/style.css`, the owner's apps' too); null: not one. Looked up
+/// by its whole name in what the binary holds, so no path leads anywhere
+/// else.
 fn fontFile(rel: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, rel, "fonts/") or !std.mem.endsWith(u8, rel, ".woff2")) return null;
     return deskFile(rel);
 }
 
 /// The page that says one sentence (notePage): whole in itself. Its few
-/// rules are harness's colours and sizes by the system's scheme, in the
-/// system's font; it asks this server for nothing.
+/// rules are harness's colours and sizes in the owner's theme (the
+/// system's scheme where harness doesn't know who asks), in the system's
+/// font; it asks this server for nothing.
 const note_style =
     \\:root { color-scheme: dark; --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --link-hi: #9AF3FF; }
-    \\@media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --link-hi: #004E66; } }
+++ "\n:root[data-theme=\"bright\"] { " ++ note_bright ++ " }\n" ++
+    "@media (prefers-color-scheme: light) { :root[data-theme=\"system\"] { " ++ note_bright ++ " } }\n" ++
     \\* { box-sizing: border-box; }
     \\html, body { margin: 0; }
     \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -219,6 +222,9 @@ const note_style =
     \\@media (hover: hover) and (pointer: fine) { a:hover { color: var(--link-hi); } }
 ;
 
+/// Its colours in the bright theme, for the owner's choice and the system's.
+const note_bright = "color-scheme: light; --bg: #EEF0F6; --panel: #F7F8FC; --fg: #10122B; --muted: #5A5E7C; --soft: #3A3D58; --line: #CDD1DF; --line-hi: #A4A9C0; --accent: #006C8A; --link-hi: #004E66;";
+
 /// What a draft's API answers: it is shown, and reads and does nothing.
 const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks harness for nothing\"}";
 
@@ -227,8 +233,10 @@ const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks ha
 const old_link = "This link is from an earlier start of harness. Ask for the app again.";
 
 /// What an app whose files aren't as approved answers, its API in JSON.
-pub const changed_outside = "This app's files changed outside harness; /app approve NAME serves it again.";
-const changed_outside_api = "{\"error\":\"" ++ changed_outside ++ "\"}";
+/// `name` is an app harness knows, so a-z, 0-9 and - only.
+pub fn changedSays(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "This app's files changed outside harness; /app approve {s} serves it again.", .{name});
+}
 
 const Refusal = enum { host, origin, token, frame, desk };
 
@@ -632,15 +640,17 @@ pub const Server = struct {
         return s.respondEx(req, .ok, body, contentType(rel), o, .plain, null, .{ .cache = cache, .headers = &.{.{ .name = "etag", .value = &tag }} });
     }
 
-    /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it.
+    /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it;
+    /// `/desk/apps/review/ID`: the review page of a save.
     fn deskApp(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
         const req = rq.req;
-        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
+        if (std.mem.startsWith(u8, name, "review/")) return s.reviewPage(a, rq, name["review/".len..], "<a href=\"/desk\">Desk</a>");
+        const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, s.look().theme, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
         if (found.changed) return s.changedPage(a, rq, found.name, "<a href=\"/desk\">Desk</a>");
         const token = s.appToken(found.name, found.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, found.title, try std.fmt.allocPrint(a, "<a href=\"/desk\">Desk</a><h1>{s}</h1>", .{found.heading}));
-        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, viewOf(rq.query), try escape(a, found.title) });
+        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\"{s} src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ try frameOf(a, found), &token, viewOf(rq.query), try escape(a, found.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, rq.own_origin);
     }
@@ -672,6 +682,7 @@ pub const Server = struct {
         if (std.mem.startsWith(u8, sub, "api/")) {
             const h = s.host orelse return s.respond(req, .not_found, "{\"error\":\"not here\"}", "application/json", own_origin, .plain, null);
             if (rq.method == .OPTIONS) return s.plain(req, .method_not_allowed, "Only GET and POST.", own_origin, null);
+            if (std.mem.startsWith(u8, sub, "api/app/")) return s.versionNow(a, rq, sub["api/app/".len..]);
             const got = h.shell(h.ctx, a, .{ .method = rq.method, .path = sub["api/".len..], .query = rq.query, .body = rq.body });
             return s.respond(req, got.status, got.body, got.content_type, own_origin, .plain, null);
         }
@@ -682,21 +693,34 @@ pub const Server = struct {
         if (std.mem.eql(u8, sub, "shell.js")) return s.respond(req, .ok, shell_js, "text/javascript; charset=utf-8", own_origin, .shell, null);
         // the desk's fonts, beside the stylesheet that asks for them
         if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
-        if (std.mem.startsWith(u8, sub, "review/")) {
-            const html = (try s.reviewHtml(a, sub["review/".len..])) orelse
-                return s.notePage(a, rq, .not_found, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
-            return s.shellPage(req, html, own_origin);
-        }
+        if (std.mem.startsWith(u8, sub, "review/")) return s.reviewPage(a, rq, sub["review/".len..], apps_link);
         const found = try s.findApp(a, sub);
-        const app_ = found orelse return s.notePage(a, rq, .not_found, "No such app", apps_link, "No app by that name; the page of apps lists them.");
+        const app_ = found orelse return s.notePage(a, rq, .not_found, s.look().theme, "No such app", apps_link, "No app by that name; the page of apps lists them.");
         if (app_.changed) return s.changedPage(a, rq, app_.name, apps_link);
         const view = viewOf(rq.query);
         const token = s.appToken(app_.name, app_.version);
         var out: std.ArrayList(u8) = .empty;
         try s.pageHead(&out, a, app_.title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, app_.heading }));
-        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\" src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ &token, view, try escape(a, app_.title) });
+        try out.print(a, "<iframe sandbox=\"allow-scripts allow-forms\" referrerpolicy=\"no-referrer\" allow=\"\"{s} src=\"/a/{s}/?in=page&amp;view={s}\" title=\"{s}\"></iframe>", .{ try frameOf(a, app_), &token, view, try escape(a, app_.title) });
         try s.pageTail(&out, a);
         return s.shellPage(req, out.items, own_origin);
+    }
+
+    /// `api/app/NAME`: the version of app `name` that is approved now, by
+    /// its record alone. The bar asks it about the app it shows, which stays
+    /// the version it was opened as (shell.js: newVersion).
+    fn versionNow(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
+        if (rq.method != .GET) return s.plain(rq.req, .method_not_allowed, "Only GET.", rq.own_origin, null);
+        const ap = (if (apps.validName(name)) try apps.readApproved(s.io, a, s.state_dir, name) else null) orelse
+            return s.respond(rq.req, .not_found, "{\"error\":\"no such app\"}", "application/json", rq.own_origin, .plain, null);
+        return s.respond(rq.req, .ok, try std.fmt.allocPrint(a, "{{\"version\":{d}}}", .{ap.version}), "application/json", rq.own_origin, .plain, null);
+    }
+
+    /// What an app's frame says of itself to the page around it: whose it is
+    /// and which version. Nothing for a built-in: its version is this start's.
+    fn frameOf(a: std.mem.Allocator, app_: Found) ![]const u8 {
+        if (app_.builtin != null) return "";
+        return std.fmt.allocPrint(a, " data-app=\"{s}\" data-version=\"{s}\"", .{ app_.name, app_.version });
     }
 
     /// The start of one of harness's own pages: its header and, laid over
@@ -719,10 +743,13 @@ pub const Server = struct {
     /// It is whole in itself: its rules are in it, it loads nothing and
     /// runs nothing, and its own policy says so. `title` and `text` are
     /// harness's own words (or the name of an app it knows) and `back` its
-    /// own link: nothing of the request is written into the page.
-    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, status: std.http.Status, title: []const u8, back: []const u8, text: []const u8) !bool {
+    /// own link: nothing of the request is written into the page. `theme`:
+    /// the owner's where harness knows who asks.
+    fn notePage(s: *Server, a: std.mem.Allocator, rq: Rq, status: std.http.Status, theme: Theme, title: []const u8, back: []const u8, text: []const u8) !bool {
         const page = try std.mem.concat(a, u8, &.{
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
+            "<!doctype html><html lang=\"en\" data-theme=\"",
+            @tagName(theme),
+            "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
             title,
             " · Gweyn Harness</title>\n<style>\n",
             note_style,
@@ -741,7 +768,7 @@ pub const Server = struct {
     /// because the app's frame can't say it: no refusal may be framed.
     fn changedPage(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8, back: []const u8) !bool {
         s.changedOutside(name);
-        return s.notePage(a, rq, .forbidden, name, back, changed_outside);
+        return s.notePage(a, rq, .forbidden, s.look().theme, name, back, try changedSays(a, name));
     }
 
     /// A link this start never gave: one from an earlier start, or none
@@ -751,7 +778,8 @@ pub const Server = struct {
     /// session asks.
     fn oldLink(s: *Server, a: std.mem.Allocator, rq: Rq, api: bool) !bool {
         if (api) return s.respond(rq.req, .not_found, old_link, "text/plain; charset=utf-8", "", .plain, null);
-        return s.notePage(a, rq, .not_found, "Old link", if (s.deskSession(rq.cookie)) "<a href=\"/desk\">Desk</a>" else "", old_link);
+        const known = s.deskSession(rq.cookie);
+        return s.notePage(a, rq, .not_found, if (known) s.look().theme else .system, "Old link", if (known) "<a href=\"/desk\">Desk</a>" else "", old_link);
     }
 
     /// Whether the request comes with the desk's session.
@@ -832,24 +860,46 @@ pub const Server = struct {
         const header: []const u8 = if (from_desk) "<a href=\"/desk\">Desk</a><h1>Apps</h1>" else "<h1>Apps</h1>";
         try s.pageHead(&out, a, "Apps", header);
         try out.appendSlice(a, "<main><ul>");
-        for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in</small></a></li>", .{ b.name, b.title });
-        for (try s.approvedNames(a)) |name| {
-            const f = (try s.findApp(a, name)) orelse continue;
+        var rows: std.ArrayList(Found) = .empty;
+        for (try s.approvedNames(a)) |name| if (try s.findApp(a, name)) |f| try rows.append(a, f);
+        for (builtins) |b| try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>Built in{s}</small></a></li>", .{ b.name, b.title, try twin(a, rows.items, b.name, b.title) });
+        for (rows.items) |f| {
+            const name = f.name;
             if (f.changed) {
-                try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, changed_outside });
+                try out.print(a, "<li class=\"changed\"><span>{s}</span><small>changed</small><p>{s}</p></li>", .{ f.heading, try changedSays(a, name) });
                 continue;
             }
-            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}</small></a></li>", .{ name, f.heading, f.version });
+            try out.print(a, "<li><a href=\"{s}\"><span>{s}</span><small>v{s}{s}</small></a></li>", .{ name, f.heading, f.version, try twin(a, rows.items, name, f.title) });
         }
         try out.appendSlice(a, "</ul></main>");
         try s.pageTail(&out, a);
         return out.items;
     }
 
+    /// The name of app `name` for its row on the page of apps, where a
+    /// built-in or another of `rows` has the same title (large and small
+    /// letters alike), as a copy of an app has at first; else "".
+    fn twin(a: std.mem.Allocator, rows: []const Found, name: []const u8, title: []const u8) ![]const u8 {
+        const same = for (rows) |f| {
+            if (std.ascii.eqlIgnoreCase(f.title, title) and !std.mem.eql(u8, f.name, name)) break true;
+        } else for (builtins) |b| {
+            if (std.ascii.eqlIgnoreCase(b.title, title) and !std.mem.eql(u8, b.name, name)) break true;
+        } else false;
+        return if (same) std.fmt.allocPrint(a, " · {s}", .{name}) else "";
+    }
+
+    /// The review page of the save `id`, or the word that it is over;
+    /// `back`: the way back to where the page was opened.
+    fn reviewPage(s: *Server, a: std.mem.Allocator, rq: Rq, id: []const u8, back: []const u8) !bool {
+        const html = (try s.reviewHtml(a, id, back)) orelse
+            return s.notePage(a, rq, .not_found, s.look().theme, "Review", back, "That save is not waiting any more: it was answered, or harness started again.");
+        return s.shellPage(rq.req, html, rq.own_origin);
+    }
+
     /// The review page of the save `id`: what it would install, every
     /// file in full, and the draft in a frame, where it reads nothing and
     /// asks harness for nothing. Null: no such save is waiting.
-    fn reviewHtml(s: *Server, a: std.mem.Allocator, id: []const u8) !?[]const u8 {
+    fn reviewHtml(s: *Server, a: std.mem.Allocator, id: []const u8, back: []const u8) !?[]const u8 {
         if (!apps.validId(id)) return null;
         const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", id });
         const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
@@ -858,7 +908,7 @@ pub const Server = struct {
         const m = f.manifest;
         var out: std.ArrayList(u8) = .empty;
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
-        try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
+        try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "{s}<h1>{s}</h1>", .{ back, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
         try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, f.ini)});
         for (f.files) |file| {
@@ -926,7 +976,8 @@ pub const Server = struct {
             if (v == null or v.? != std.fmt.parseInt(u32, found.version, 10) catch 0) return s.refuse(req, .token, .not_found, old_link);
             if (now == .changed) {
                 s.changedOutside(found.name);
-                return if (api) s.respond(req, .forbidden, changed_outside_api, "application/json", own_origin, .plain, cors) else s.plain(req, .forbidden, changed_outside, own_origin, cors);
+                const why = try changedSays(a, found.name);
+                return if (api) s.respond(req, .forbidden, try std.fmt.allocPrint(a, "{{\"error\":\"{s}\"}}", .{why}), "application/json", own_origin, .plain, cors) else s.plain(req, .forbidden, why, own_origin, cors);
             }
             folder = now.approved.folder;
         }
@@ -957,12 +1008,14 @@ pub const Server = struct {
         }
         if (found.draft) {
             const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", found.name });
-            const body = (try readFileIn(s.io, a, dir, rel)) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+            const body = (try readFileIn(s.io, a, dir, rel)) orelse fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
             return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
         }
-        const file = folder.?.file(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
+        // (harness's fonts for an app that asks for them by name and brings no
+        // file of that name: a copy of a built-in one looks as the built-in does)
+        const body = if (folder.?.file(rel)) |file| file.content else fontFile(rel) orelse return s.plain(req, .not_found, "No such file.", own_origin, cors);
         if (is_html) if (s.host) |h| h.opened(h.ctx, manifest.?, found.version);
-        return s.respond(req, .ok, file.content, contentType(rel), own_origin, .app, cors);
+        return s.respond(req, .ok, body, contentType(rel), own_origin, .app, cors);
     }
 
     /// A built-in app's page with the owner's theme where it says
@@ -1557,10 +1610,57 @@ test "app_paths_refuse_tricks_over_http" {
     }
 }
 
+test "the_bar_asks_which_version_of_its_app_is_approved_now" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    var fh: FakeHost = .{};
+    try withHost(&f, &fh);
+    // the frame says whose it is and which version; harness's own app says neither
+    try expectHas((try get(a, f.s.port, try f.shellPath("notes"), f.host)).body, " allow=\"\" data-app=\"notes\" data-version=\"1\" src=\"/a/");
+    try expectHas((try get(a, f.s.port, try f.shellPath("inbox"), f.host)).body, " allow=\"\" src=\"/a/");
+    const ask = try f.shellPath("api/app/notes");
+    const first = try get(a, f.s.port, ask, f.host);
+    try t.expectEqual(200, first.status);
+    try expectHas(first.head, "content-type: application/json");
+    try t.expectEqualStrings("{\"version\":1}", first.body);
+    // changed outside is no new version; approved, it is the next
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
+    try t.expectEqualStrings("{\"version\":1}", (try get(a, f.s.port, ask, f.host)).body);
+    try t.expectEqual(2, try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2));
+    try t.expectEqualStrings("{\"version\":2}", (try get(a, f.s.port, ask, f.host)).body);
+    // none by that name (a save being asked and harness's own app are none), nor by one that is no name
+    for ([_][]const u8{ "", "nosuch", "inbox", "pending", "..", "notes/approved", "Notes" }) |name| {
+        const none = try get(a, f.s.port, try f.shellPath(try std.mem.concat(a, u8, &.{ "api/app/", name })), f.host);
+        try t.expectEqual(404, none.status);
+    }
+    // only this page's own script asks, and only asks
+    try t.expectEqual(405, (try send(a, f.s.port, "POST", ask, f.host, "{}")).status);
+    try t.expectEqual(404, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/s/{s}/api/app/notes", .{&f.s.appToken("notes", "2")}), f.host)).status);
+    try t.expectEqual(403, (try get(a, f.s.port, ask, try std.fmt.allocPrint(a, "{s}Origin: null\r\n", .{f.host}))).status);
+    try expectHas((try get(a, f.s.port, try f.appPath("notes", "2", "api/app/notes"), f.host)).body, "\"app\":\"notes\"");
+    try t.expectEqual(0, fh.shell_calls);
+    // the page goes to the new version by the owner's press alone, no sooner than half a second after the line came
+    try expectHas(shell_js, "if (!tooSoon(newerAt, e)) location.reload();");
+    try t.expectEqual(1, std.mem.count(u8, shell_js, "location.reload"));
+    // the page of apps reads its rows again after a save's question is closed
+    try expectHas(shell_js, "newVersion();\n        rows(Array.isArray(d.items) ? d.items : []);");
+    try expectHas(shell_js, "if (tooSoon(rowsAt, e)) e.preventDefault();");
+}
+
 test "app_changed_outside_not_served_until_approved" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
+    // what Finder and Explorer leave in a folder is no change, and served to nobody
+    for ([_][]const u8{ ".DS_Store", "Thumbs.db", "desktop.ini" }) |name| {
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(f.a, "apps/notes/{s}", .{name}), .data = "of the system" });
+        try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", "1", ""), try f.frame())).status);
+        const it = try get(f.a, f.s.port, try f.appPath("notes", "1", name), try f.frame());
+        try t.expectEqual(404, it.status);
+        try t.expect(std.mem.indexOf(u8, it.body, "of the system") == null);
+    }
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
     const got = try get(f.a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
     try t.expectEqual(403, got.status);
@@ -1575,7 +1675,7 @@ test "app_changed_outside_not_served_until_approved" {
 /// words, with nothing of the change in it, and the host not asked.
 fn expectChanged(f: *Fix, fh: *FakeHost, version: []const u8) !void {
     const a = f.a;
-    const why = "This app's files changed outside harness; /app approve NAME serves it again.";
+    const why = "This app's files changed outside harness; /app approve notes serves it again.";
     const calls = fh.api_calls;
     const opened = fh.opened;
     for ([_][]const u8{ "", "js/app.js", "js/new.js", "index.html" }) |rel| {
@@ -1707,10 +1807,27 @@ test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
     const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
     const shell_page = try f.shellPath("notes");
     const apps_link = try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a>", .{&f.s.shell_token});
-    const why = "<main><p>This app's files changed outside harness; /app approve NAME serves it again.</p></main>";
+    const why = "<main><p>This app's files changed outside harness; /app approve notes serves it again.</p></main>";
     // as approved: in its frame, by the name of its manifest
     try expectHas((try get(a, f.s.port, shell_page, f.host)).body, "/?in=page&amp;view=\" title=\"My &lt;Notes&gt;\"></iframe>");
     try expectHas((try get(a, f.s.port, try f.shellPath(""), f.host)).body, "<li><a href=\"notes\"><span>My &lt;Notes&gt;</span><small>v1</small></a></li>");
+    // two rows of one title have the app's name beside it, a built-in's too
+    for ([_][2][]const u8{ .{ "my-inbox", "inbox" }, .{ "other", "My <Notes>" } }) |x| {
+        const at = try std.fmt.allocPrint(a, "apps/{s}", .{x[0]});
+        try d.createDirPath(t.io, at);
+        try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/app.ini", .{at}), .data = try std.fmt.allocPrint(a, "[app]\nname = {s}\ntitle = {s}\n", .{ x[0], x[1] }) });
+        try d.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/index.html", .{at}), .data = "<!doctype html>" });
+        _ = try apps.approve(t.io, a, f.apps_dir, f.state_dir, x[0], "owner", 1);
+    }
+    const twins = (try get(a, f.s.port, try f.shellPath(""), f.host)).body;
+    for ([_][]const u8{
+        "<span>Inbox</span><small>Built in · inbox</small>",
+        "<span>inbox</span><small>v1 · my-inbox</small>",
+        "<span>My &lt;Notes&gt;</span><small>v1 · notes</small>",
+        "<span>My &lt;Notes&gt;</span><small>v1 · other</small>",
+        "<span>Log</span><small>Built in</small>",
+    }) |row| try expectHas(twins, row);
+    for ([_][]const u8{ "my-inbox", "other" }) |x| try t.expect(try apps.remove(t.io, a, f.apps_dir, f.state_dir, x));
 
     // changed after its approval, its manifest too, or gone but for the
     // approval: said by its own name (its title is part of what changed),
@@ -1730,13 +1847,13 @@ test "an_app_that_is_refused_is_said_on_harnesss_own_page_and_in_no_frame" {
         try expectSaid(try get(a, f.s.port, "/desk/apps/notes", with), 403, "<a href=\"/desk\">Desk</a><h1>notes</h1>", why);
         const home = try get(a, f.s.port, try f.shellPath(""), f.host);
         try t.expectEqual(200, home.status);
-        try expectHas(home.body, "<li class=\"changed\"><span>notes</span><small>changed</small><p>This app's files changed outside harness; /app approve NAME serves it again.</p></li>");
+        try expectHas(home.body, "<li class=\"changed\"><span>notes</span><small>changed</small><p>This app's files changed outside harness; /app approve notes serves it again.</p></li>");
         try t.expect(std.mem.indexOf(u8, home.body, "href=\"notes\"") == null);
         try t.expect(std.mem.indexOf(u8, home.body, "Bank") == null);
         // the frame's own request is asked again, and refused as before
         const framed = try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
         try t.expectEqual(403, framed.status);
-        try t.expectEqualStrings(changed_outside, framed.body);
+        try t.expectEqualStrings(try changedSays(a, "notes"), framed.body);
         try expectHas(framed.head, "content-security-policy: default-src 'none'; frame-ancestors 'none'");
         if (change[0].len == 0) try d.rename("away", d, "apps/notes", t.io);
         try d.writeFile(t.io, .{ .sub_path = "apps/notes/app.ini", .data = ini });
@@ -1880,6 +1997,8 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     try expectHas(files_js, "e.gone = r.status >= 500;");
     // an empty line is there in a copy too
     try expectHas(files_js, "if (!line) words.append(el(\"br\"));");
+    // links aren't followed, and that they are there is said
+    try expectHas(files_js, "if (data.links) facts.push(count(data.links, \"link\", \"links\") + \", not shown\");");
     // a picture's clear parts stand on two greys, in every theme
     try expectHas(@embedFile("apps/common/style.css"), "repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%)");
     try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");
@@ -1931,7 +2050,20 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (boxes[b.key] !== b || b.box.contains(document.activeElement)) return;");
     try expectHas(shell_js, "    tally();\n    settle();\n    fade();");
     // the page moves the focus in one place alone: it scrolls only to a focus that shows its ring, and holds what that moved
-    try t.expectEqual(1, std.mem.count(u8, shell_js, ".focus("));
+    // (the second puts it back where it was when the app took it: in the event, and once more when it has moved)
+    try t.expectEqual(2, std.mem.count(u8, shell_js, ".focus("));
+    // with the list open the keyboard is the app's only by a press on it or by Tab: else it is hidden until the list closes
+    try expectHas(shell_js, "if (bar.hidden || given || !app || document.activeElement !== app) return;\n    if (over || Date.now() - tabbed < 500) return give();\n    if (!wheeling) hide();");
+    try expectHas(shell_js, "to.blur();\n      to.focus({ preventScroll: true });");
+    try expectHas(shell_js, "back();\n    setTimeout(back, 0);");
+    try expectHas(shell_js, "entered();\n      setTimeout(entered, 0);");
+    try expectHas(shell_js, "watch = setInterval(entered, 250);");
+    // the layer over the app opens for the mouse alone, and never while a field of the list has the focus
+    try expectHas(shell_js, "if (over || inField() || e.pointerType === \"touch\") return;");
+    try expectHas(shell_js, "if (inField()) over = false;");
+    try expectHas(shell_js, "app.after(layer);");
+    try expectHas(shell_css, ".layer { position: absolute; }\n.layer.open { pointer-events: none; }");
+    try expectHas(shell_css, "main.review { position: relative;");
     try expectHas(shell_js, "e.focus({ preventScroll: true });");
     try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
@@ -1958,6 +2090,16 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (!bar.hidden && (e.key === \"Tab\" || types)) shows();");
     try expectHas(shell_js, "document.addEventListener(\"beforeinput\", function () {\n    if (!bar.hidden) shows();");
     try expectHas(shell_js, "var own = e.currentTarget === b.input && rolled.to === b.input;");
+    // (a place is the one on screen: zoomed into the page, a pan moves every row and none in the page; and what a script
+    // gives the focus is gone to as well. The reader's own pan, pinch and scroll only change where the next step starts from)
+    try expectHas(shell_js, "return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };");
+    try expectHas(shell_js, "rows.push([b.row, seenAt(b.row)]);");
+    try expectHas(shell_js, "return list.contains(x[0]) && shifted(seenAt(x[0]), x[1]);");
+    try expectHas(shell_js, "document.addEventListener(\"focusin\", function () {\n    if (!bar.hidden && (!pressing.pointer || pressing.pointer.over)) twoFrames();\n  }, true);");
+    try expectHas(shell_js, "if (!frames || !stood || !went(stood)) return;");
+    try expectHas(shell_js, "if (!frames) stood = bar.hidden ? null : places();");
+    try expectHas(shell_js, "function look() {\n    stands();");
+    try expectHas(shell_js, "bar.addEventListener(\"animationend\", look);");
     try expectHas(shell_js, "b.on = Date.now();");
     try t.expectEqual(2, std.mem.count(u8, shell_js, "if (stray(e, b)) return;"));
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
@@ -2025,6 +2167,10 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
     // words typed in an item's field: with the tab alone, as the page is left, under the desk's key
     try expectHas(deskFile("desk.js").?, "const LEFT = \"desk.unsent\";");
     try expectHas(shell_js, "var LEFT = \"desk.unsent\";");
+    // the bar hands on every field the desk has there, also one it doesn't
+    // know, and removes the key only when none holds anything
+    try expectHas(shell_js, "      if (!Array.isArray(k[x])) k[x] = [];\n    });\n    return k;");
+    try expectHas(shell_js, "return Array.isArray(k[x]) ? k[x].length : k[x] != null;");
     try t.expectEqual(1, std.mem.count(u8, shell_js, "Storage.setItem("));
     try t.expectEqual(1, std.mem.count(u8, shell_js, "sessionStorage.setItem(LEFT, "));
     try t.expectEqual(1, std.mem.count(u8, shell_js, " leaving("));
@@ -2047,6 +2193,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "return e.detail > 1 || Date.now() - drawnAt < HOLD;");
         try expectHas(js, "if (e.key === \"Enter\" && e.repeat) e.preventDefault();");
     }
+    // a list that comes late takes the keyboard from no other part of the window
+    try expectHas(log_js, "if (document.hasFocus()) title.focus(");
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
@@ -2063,7 +2211,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
     }
     try expectHas(log_js, "    go(b || filter);");
-    try expectHas(files_js, "if (target) go(target, known || target === mark);");
+    try expectHas(files_js, "if (target && document.hasFocus()) go(target, known || target === mark);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");
@@ -2118,8 +2266,29 @@ test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_app
         try t.expectEqualStrings(bytes, got.body);
         for ([_][]const u8{ "content-type: font/woff2", "cache-control: no-store", "access-control-allow-origin: null" }) |h| try expectHas(got.head, h);
     }
-    // an app of the owner's serves its own files alone
-    try t.expectEqual(404, (try get(a, f.s.port, try f.appPath("notes", "1", font), f.host)).status);
+    // and to an app of the owner's that has no such file, a copy of a
+    // built-in one say, and to its draft; nothing else of the desk's
+    const own = try get(a, f.s.port, try f.appPath("notes", "1", font), null_origin);
+    try t.expectEqual(200, own.status);
+    try t.expectEqualStrings(bytes, own.body);
+    for ([_][]const u8{ "content-type: font/woff2", "cache-control: no-store", "access-control-allow-origin: null" }) |h| try expectHas(own.head, h);
+    try f.tmp.dir.createDirPath(t.io, "draft/fonts");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "draft/app.ini", .data = "[app]\nname = notes\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "draft/index.html", .data = "<!doctype html>" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "draft/fonts/chakra-petch-latin-500-normal.woff2", .data = "its own" });
+    const draft_dir = try f.tmp.dir.realPathFileAlloc(t.io, "draft", a);
+    const id = "00000000000000d5";
+    _ = try apps.stage(t.io, a, f.apps_dir, f.state_dir, "notes", .{ .dir = draft_dir }, id);
+    const draft_token = f.s.appToken(id, "draft");
+    try t.expectEqualStrings(bytes, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/{s}", .{ &draft_token, font }), null_origin)).body);
+    // its own file of that name is the one it gets
+    try t.expectEqualStrings("its own", (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/fonts/chakra-petch-latin-500-normal.woff2", .{&draft_token}), null_origin)).body);
+    try f.tmp.dir.createDirPath(t.io, "apps/notes/fonts");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/" ++ font, .data = "its own" });
+    // (changed and not approved: no font either)
+    try t.expectEqual(403, (try get(a, f.s.port, try f.appPath("notes", "1", "fonts/jetbrains-mono-latin-400-normal.woff2"), null_origin)).status);
+    try t.expectEqual(2, try apps.approve(t.io, a, f.apps_dir, f.state_dir, "notes", "owner", 2));
+    try t.expectEqualStrings("its own", (try get(a, f.s.port, try f.appPath("notes", "2", font), null_origin)).body);
     // a name that is no font of the desk's, and tricks: nothing
     for ([_][]const u8{
         "fonts/nothing.woff2",
@@ -2135,7 +2304,7 @@ test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_app
         "FONTS/chakra-petch-latin-600-normal.woff2",
         "fonts\\chakra-petch-latin-600-normal.woff2",
     }) |tr| {
-        for ([_][]const u8{ try f.shellPath(tr), try f.appPath("inbox", "0.3.0", tr) }) |p| {
+        for ([_][]const u8{ try f.shellPath(tr), try f.appPath("inbox", "0.3.0", tr), try f.appPath("notes", "2", tr) }) |p| {
             const got = try get(a, f.s.port, p, f.host);
             if (got.status != 404) std.debug.print("{s}: {d}\n", .{ p, got.status });
             try t.expectEqual(404, got.status);
@@ -2314,6 +2483,25 @@ test "app_api_calls_reach_the_host_from_the_apps_own_paths" {
     _ = try get(a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
     _ = try get(a, f.s.port, try f.appPath("notes", "1", "js/app.js"), f.host);
     try t.expectEqual(1, fh.opened);
+}
+
+test "every_page_with_the_question_about_a_save_leads_to_its_review" {
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    const desk_js = deskFile("desk.js").?;
+    const float_js = deskFile("float.js").?;
+    // the bar: a link, by the address this page may use itself, and none on the review page
+    try expectHas(shell_js, "if (!/^[0-9a-f]{16}$/.test(id)) return \"\";");
+    try expectHas(shell_js, "return page === location.pathname ? \"\" : page;");
+    try expectHas(shell_js, "b.review.href = reviewPage(it.review);");
+    // an app's frame opens no page: harness's own Inbox alone may ask for this one, by the save's id
+    try expectHas(shell_js, "if (app && /\\/inbox$/.test(location.pathname))");
+    try expectHas(shell_js, "var page = e.source === app.contentWindow && e.data ? reviewPage(e.data.review) : \"\";");
+    try expectHas(inbox_js, "win.parent.postMessage({ review: it.review }, location.origin);");
+    // the desk (Needs you and the chat draw one box) and the floating page
+    try expectHas(desk_js, "every.href = \"/desk/apps/review/\" + it.review;");
+    try expectHas(float_js, "() => bridge({ open: true, review: it.review })");
+    // no page reads the marker, and none is given it (inbox.zig)
+    for ([_][]const u8{ shell_js, inbox_js, desk_js, float_js }) |js| try t.expect(std.mem.indexOf(u8, js, "app-review") == null);
 }
 
 test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
@@ -2979,6 +3167,20 @@ test "an_app_opens_from_the_desk_in_its_frame" {
     const none = try get(f.a, f.s.port, "/desk/apps/nothing", with);
     try t.expectEqual(404, none.status);
     try expectHas(none.body, "<a href=\"/desk\">Desk</a><h1>No such app</h1>");
+    // the review page of a save, by the desk's own address: its session only, with the way back to it
+    try f.tmp.dir.createDirPath(t.io, "ws/draft");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/app.ini", .data = "[app]\nname = notes\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/index.html", .data = "<!doctype html><p>draft</p>" });
+    const root = try f.tmp.dir.realPathFileAlloc(t.io, ".", f.a);
+    _ = try apps.stage(t.io, f.a, f.apps_dir, f.state_dir, "notes", .{ .dir = try std.fs.path.join(f.a, &.{ root, "ws", "draft" }) }, "00000000000000d3");
+    const review = try get(f.a, f.s.port, "/desk/apps/review/00000000000000d3", with);
+    try t.expectEqual(200, review.status);
+    try expectHas(review.body, "<a href=\"/desk\">Desk</a><h1>Review: notes v2</h1>");
+    try expectHas(review.body, "&lt;p&gt;draft&lt;/p&gt;");
+    try t.expectEqual(401, (try get(f.a, f.s.port, "/desk/apps/review/00000000000000d3", f.host)).status);
+    const over = try get(f.a, f.s.port, "/desk/apps/review/00000000000000d4", with);
+    try t.expectEqual(404, over.status);
+    try expectHas(over.body, "<a href=\"/desk\">Desk</a><h1>Review</h1>");
     try expectHas(none.body, "<main><p>No app by that name. The desk lists them under Apps.</p></main>");
     try expectHas(none.head, note_csp);
     // the page of apps and an old link's page have the way back to the
@@ -3678,6 +3880,21 @@ test "the_desk_and_harnesss_pages_carry_the_theme_from_their_first_byte" {
         try expectHas(b.file("style.css").?, ":root[data-theme=\"bright\"] {");
         try expectHas(b.file("style.css").?, ":root[data-theme=\"system\"], :root:not([data-theme]) {");
     }
+    // so does a page of one sentence, where harness knows who asks: from
+    // its own pages and the desk; an old link of nobody it knows follows
+    // the system
+    for ([_]Theme{ .bright, .dark, .system }) |theme| {
+        fh.look_now.theme = theme;
+        const mark = try std.fmt.allocPrint(a, "<html lang=\"en\" data-theme=\"{s}\">", .{@tagName(theme)});
+        try expectHas((try get(a, f.s.port, try f.shellPath("none"), f.host)).body, mark);
+        try expectHas((try get(a, f.s.port, try f.shellPath("review/0000000000000000"), f.host)).body, mark);
+        try expectHas((try get(a, f.s.port, "/desk/apps/none", with)).body, mark);
+        const old = "/s/AAAAAAAAAAAAAAAAAAAAAA/inbox";
+        try expectHas((try get(a, f.s.port, old, with)).body, mark);
+        try expectHas((try get(a, f.s.port, old, f.host)).body, "<html lang=\"en\" data-theme=\"system\">");
+    }
+    try expectHas(note_style, ":root[data-theme=\"bright\"] { " ++ note_bright ++ " }");
+    try expectHas(note_style, "@media (prefers-color-scheme: light) { :root[data-theme=\"system\"] { " ++ note_bright ++ " } }");
     fh.look_now.theme = .dark;
     try expectHas((try get(a, f.s.port, "/desk", with)).body, "<html lang=\"en\" data-theme=\"dark\" data-avatar=\"large\">");
     // the floating window's page the same way, and only signed in

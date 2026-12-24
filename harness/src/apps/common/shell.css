@@ -102,9 +102,16 @@ header h1.cut { display: -webkit-box; -webkit-box-orient: vertical; overflow: hi
 
 /* the line that says harness isn't answering, where its coming moves
    nothing: a strip laid over the page's foot, and in a wide window (.in, by
-   shell.js) in the header, in the room between the page's name and "Needs you" */
+   shell.js) in the header, in the room between the page's name and "Needs
+   you". So stands the line that says an app has a new version, with its
+   "Reload" (as the header's links, without their colour). */
 header .lost { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; margin: 0; padding: 6px 20px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; color: var(--bad); overflow-wrap: anywhere; }
-header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; line-height: 1.3; text-align: right; }
+header .newer { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 0 12px; padding: 4px 12px 4px 20px; border-top: 1px solid var(--line); background: var(--panel); }
+header .newer p { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.3; color: var(--soft); }
+header .newer button { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px 1px; border: 0; background: none; color: var(--fg); font: 500 13px var(--display); letter-spacing: 0.02em; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+header .lost.in, header .newer.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; }
+header .lost.in { line-height: 1.3; text-align: right; }
+header .newer.in { justify-content: flex-end; }
 
 /* ---- under the header: the page (an app's frame, the list of apps, a
    review), and laid over its top, pushing nothing: the "Needs you" list
@@ -221,6 +228,8 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
    height, so its coming and going moves none of them. With that line
    scrolled out of view it stands at the end of the one under them (.under,
    by shell.js), and where a very low window shows neither, at the list's head. */
+/* the review page of an app's save; a closed item has none, and its room stays */
+#bar .gone .link.review { visibility: hidden; }
 #bar .link.all { position: sticky; z-index: 1; top: 0; align-self: flex-end; margin: -38px 0 -12px; }
 #bar .link.all span { padding-left: 8px; background: var(--panel-2); }
 #bar .item.urgent .link.all span { background: var(--urgent-bg); }
@@ -248,7 +257,19 @@ iframe { flex: 1; width: 100%; border: 0; }
 /* (the app has the focus from the start: no ring round all of it) */
 .under > iframe:focus-visible { outline: none; }
 main.arrived:focus-visible { outline: none; }
-main.review { display: flex; flex-direction: column; }
+/* with the list open: a clear layer over the app, so that a press there is
+   the owner's for certain (shell.js: layer) */
+.layer { position: absolute; }
+.layer.open { pointer-events: none; }
+/* an app that took the keyboard is hidden while the list is open: the line in
+   its place says so, or in a narrow window over the list, which gives it the room */
+.took { flex: 1; margin: 0; padding: 16px 20px; color: var(--soft); overflow-wrap: anywhere; }
+.under > .took { padding-right: 480px; }
+main.review > .took { flex: none; padding: 0; }
+.over > .took { flex: none; width: min(460px, 100%); padding: 10px 12px; background: var(--panel); border: solid var(--line); border-width: 0 0 1px 1px; }
+.over:has(.took) { display: flex; flex-direction: column; align-items: flex-end; }
+.took + #bar { position: relative; min-height: 0; }
+main.review { position: relative; display: flex; flex-direction: column; }
 main.review > * { flex: none; width: 100%; max-width: 1100px; }
 main.review p { margin: 0 0 4px; color: var(--soft); overflow-wrap: anywhere; }
 main.review h2 { margin: 18px 0 6px; font: 600 15px/1.4 var(--display); letter-spacing: 0.04em; overflow-wrap: anywhere; }

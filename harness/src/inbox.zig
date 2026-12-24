@@ -8,6 +8,7 @@
 //! Transport-free: the core shows items and takes their answers; this
 //! file says what an item is and how it reads.
 const std = @import("std");
+const apps_mod = @import("apps.zig");
 const askshow = @import("askshow.zig");
 const jv = @import("jv.zig");
 const util = @import("util.zig");
@@ -119,6 +120,10 @@ pub const Item = struct {
     /// From an urgent post, trigger or workflow (`"urgent":true` only
     /// when set).
     urgent: bool = false,
+    /// A save of an app: the id of the copy it is about, whose review
+    /// page a page links to while the item is open (`"review"` only when
+    /// set).
+    review: ?[]const u8 = null,
 
     // kept in the file only
 
@@ -197,6 +202,8 @@ pub const New = struct {
     private: bool = false,
     /// From an urgent post, trigger or workflow: the desk shows it first.
     urgent: bool = false,
+    /// The copy of an app the question is about (`Item.review`).
+    review: ?[]const u8 = null,
 };
 
 /// The items, and `state/inbox`. Callers hold `mutex` for every call but
@@ -284,7 +291,7 @@ pub const Box = struct {
         defer out.deinit(b.gpa);
         try out.print(b.gpa, "{{\"next\":{d},\"reminded\":{d}}}\n", .{ b.next, b.reminded });
         for (b.items.items) |it| {
-            try render(&out, b.gpa, it, true);
+            try render(&out, b.gpa, it, .file);
             try out.append(b.gpa, '\n');
         }
         // whole or not at all, even while another program holds it open
@@ -344,6 +351,7 @@ pub const Box = struct {
         it.skip = try dupeOpt(a, n.skip);
         it.private = n.private;
         it.urgent = n.urgent;
+        it.review = try dupeOpt(a, n.review);
         try b.items.append(b.gpa, it);
         b.next += 1;
         return it;
@@ -455,10 +463,16 @@ pub fn readable(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 
 // ---- the file and format v1 ----
 
-/// Appends `it` as one JSON object: format v1, and with `kept` the fields
-/// kept in the file only. Without `kept` it is for the owner to read: its
-/// title, body, draft and labels as `readable` writes them.
-pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, kept: bool) !void {
+/// Who reads an item's JSON: `state/inbox`, a page of harness's, or
+/// `harness inbox --json` in the terminal.
+pub const To = enum { file, page, terminal };
+
+/// Appends `it` as one JSON object: format v1, and in the file the fields
+/// kept there only. Elsewhere it is for the owner to read: its title,
+/// body, draft and labels as `readable` writes them. A page gets the
+/// review of an app's save as `"review"` while the item is open, in place
+/// of the body's line about it (`withoutReview`).
+pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, to: To) !void {
     var tb: [20]u8 = undefined;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -477,20 +491,20 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     try field(out, gpa, "waiter", it.waiter);
     try fieldOpt(out, gpa, "app", it.app);
     try out.appendSlice(gpa, ",\"title\":");
-    try textOrMark(out, gpa, if (kept) it.title else try readable(a, it.title), if (h) |x| x.title else null);
+    try textOrMark(out, gpa, if (to == .file) it.title else try readable(a, it.title), if (h) |x| x.title else null);
     try out.appendSlice(gpa, ",\"body\":");
-    try textOrMark(out, gpa, if (kept) it.body else try readable(a, it.body), if (h) |x| x.body else null);
+    try textOrMark(out, gpa, if (to == .file) it.body else try readable(a, if (to == .page) try withoutReview(a, it) else it.body), if (h) |x| x.body else null);
     try out.appendSlice(gpa, ",\"choices\":[");
     for (it.choices, 0..) |c, i| {
         if (i > 0) try out.append(gpa, ',');
         try out.appendSlice(gpa, "{\"key\":");
         try util.jsonString(out, gpa, c.key);
         try out.appendSlice(gpa, ",\"label\":");
-        try util.jsonString(out, gpa, if (kept) c.label else try readable(a, c.label));
+        try util.jsonString(out, gpa, if (to == .file) c.label else try readable(a, c.label));
         try out.append(gpa, '}');
     }
     try out.print(gpa, "],\"text\":\"{s}\",\"draft\":", .{@tagName(it.text)});
-    if (h != null and h.?.draft != null) try writeMark(out, gpa, h.?.draft.?) else if (it.draft) |d| try util.jsonString(out, gpa, if (kept) d else try readable(a, d)) else try out.appendSlice(gpa, "null");
+    if (h != null and h.?.draft != null) try writeMark(out, gpa, h.?.draft.?) else if (it.draft) |d| try util.jsonString(out, gpa, if (to == .file) d else try readable(a, d)) else try out.appendSlice(gpa, "null");
     try out.print(gpa, ",\"count\":{d},\"answer\":", .{it.count});
     if (it.answer) |an| {
         try out.appendSlice(gpa, "{\"key\":");
@@ -500,7 +514,8 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
         try out.print(gpa, ",\"at\":\"{s}\",\"via\":\"{s}\"}}", .{ util.isoTime(&tb, an.at), @tagName(an.via) });
     } else try out.appendSlice(gpa, "null");
     if (it.urgent) try out.appendSlice(gpa, ",\"urgent\":true");
-    if (kept) {
+    if (it.review) |id| if (to == .file or (to == .page and it.status == .open)) try field(out, gpa, "review", id);
+    if (to == .file) {
         try out.print(gpa, ",\"token\":\"{s}\",\"shown\":[", .{&it.token});
         for (it.shown.items, 0..) |s, i| try out.print(gpa, "{s}{{\"chat\":{d},\"thread\":{d},\"message\":{d}{s}}}", .{ if (i > 0) "," else "", s.chat, s.thread, s.message, if (s.short) ",\"short\":true" else "" });
         try out.appendSlice(gpa, "],\"post\":");
@@ -532,6 +547,18 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
         try out.print(gpa, ",\"private\":{s}", .{if (it.private) "true" else "false"});
     }
     try out.append(gpa, '}');
+}
+
+/// The body without the line that leads to its review page
+/// (apps.reviewLine): a page draws a link for `Item.review`, and an
+/// answered item has none any more. Only the line with this very id goes,
+/// and only its last one: nothing else of a question is ever kept back.
+fn withoutReview(a: std.mem.Allocator, it: *const Item) ![]const u8 {
+    const line = try std.mem.concat(a, u8, &.{ "\n", try apps_mod.reviewLine(a, it.review orelse return it.body) });
+    const at = std.mem.lastIndexOf(u8, it.body, line) orelse return it.body;
+    const rest = it.body[at + line.len ..];
+    if (rest.len > 0 and rest[0] != '\n') return it.body;
+    return std.mem.concat(a, u8, &.{ it.body[0..at], rest });
 }
 
 fn field(out: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []const u8, s: []const u8) !void {
@@ -651,6 +678,7 @@ fn parseItem(gpa: std.mem.Allocator, v: jv.Value) !*Item {
     it.skip = try dupeOpt(a, jv.str(jv.get(v, "skip")));
     it.private = jv.boolean(jv.get(v, "private")) orelse false;
     it.urgent = jv.boolean(jv.get(v, "urgent")) orelse false;
+    it.review = try dupeOpt(a, jv.str(jv.get(v, "review")));
     if (any_mark) it.hidden = hidden;
     return it;
 }
@@ -972,8 +1000,55 @@ test "an_urgent_item_keeps_its_mark" {
     try t.expect(b.find(1).?.urgent);
     try t.expect(!b.find(2).?.urgent);
     var out: std.ArrayList(u8) = .empty;
-    try render(&out, a, b.find(1).?, false);
+    try render(&out, a, b.find(1).?, .page);
     try t.expect(std.mem.indexOf(u8, out.items, ",\"urgent\":true") != null);
+}
+
+test "a_save_of_an_app_names_its_review_to_a_page_while_it_is_open" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" });
+    const id = "00000000000000a1";
+    // (what the draft says of itself may look like the line, and the line isn't always the last)
+    const body = "Install an app (app_save): notes v2\n+ Every file in full: {app-review:00000000000000b2}\nEvery file in full: {app-review:" ++ id ++ "}\nfrom outside: a page";
+    {
+        var b = try testBox(path);
+        defer b.deinit();
+        var n = approval(body);
+        n.title = "Install an app";
+        n.review = id;
+        _ = try b.add(n, test_now, test_token);
+        _ = try b.add(approval(body), test_now, test_token);
+        try b.save(test_now);
+    }
+    var b = try testBox(path);
+    defer b.deinit();
+    const it = b.find(1).?;
+    const has = struct {
+        fn of(al: std.mem.Allocator, x: *const Item, to: To, what: []const u8) !bool {
+            var out: std.ArrayList(u8) = .empty;
+            try render(&out, al, x, to);
+            return std.mem.indexOf(u8, out.items, what) != null;
+        }
+    }.of;
+    // the page has the id as a field, and the body without that line: every other line stays
+    try t.expect(try has(a, it, .page, ",\"review\":\"" ++ id ++ "\""));
+    try t.expect(try has(a, it, .page, "\\n+ Every file in full: {app-review:00000000000000b2}\\nfrom outside: a page\""));
+    // the terminal's is as it was, and the file keeps both
+    try t.expect(!try has(a, it, .terminal, "\"review\""));
+    try t.expect(try has(a, it, .terminal, "{app-review:" ++ id ++ "}"));
+    try t.expect(try has(a, it, .file, ",\"review\":\"" ++ id ++ "\""));
+    try t.expect(try has(a, it, .file, "{app-review:" ++ id ++ "}"));
+    // no line is ever kept back from an item that isn't a save's
+    try t.expect(try has(a, b.find(2).?, .page, "{app-review:" ++ id ++ "}"));
+    try t.expect(!try has(a, b.find(2).?, .page, "\"review\""));
+    // closed: no review any more, and no line about one
+    b.close(it, .answered, .{ .key = "deny", .at = test_now, .via = .bar });
+    try t.expect(!try has(a, it, .page, "\"review\""));
+    try t.expect(!try has(a, it, .page, id));
 }
 
 test "items_are_written_whole_and_read_back" {
@@ -1036,7 +1111,7 @@ test "items_are_written_whole_and_read_back" {
     try t.expectEqual(2, b.next);
     // format v1, as apps get it: without the fields kept in the file only
     var out: std.ArrayList(u8) = .empty;
-    try render(&out, a, it, false);
+    try render(&out, a, it, .page);
     try t.expect(std.mem.startsWith(u8, out.items, "{\"v\":1,\"id\":1,"));
     for ([_][]const u8{ "\"token\"", "\"shown\"", "\"post\"", "\"grant\"", "\"skip\"", "\"private\"" }) |k| try t.expect(std.mem.indexOf(u8, out.items, k) == null);
     try t.expect(std.mem.endsWith(u8, out.items, "\"text\":\"reason\",\"draft\":null,\"count\":1,\"answer\":null}"));
@@ -1131,7 +1206,7 @@ test "a_private_item_keeps_its_text_until_it_closes" {
         var c = try testBox(path);
         defer c.deinit();
         var out: std.ArrayList(u8) = .empty;
-        try render(&out, a, c.find(1).?, false);
+        try render(&out, a, c.find(1).?, .page);
         try t.expect(std.mem.indexOf(u8, out.items, "diary words") == null);
         try t.expect(std.mem.indexOf(u8, out.items, "\"title\":{\"bytes\":11") != null);
     }
@@ -1209,7 +1284,7 @@ test "what_the_owner_reads_of_an_item_spells_out_characters_that_hide_or_reorder
     const it = try b.add(n, test_now, test_token);
     // as pages and apps get it, in a chat's message, in a list's line
     var out: std.ArrayList(u8) = .empty;
-    try render(&out, a, it, false);
+    try render(&out, a, it, .page);
     const said = try std.mem.concat(a, u8, try messageParts(a, it));
     const line = try listLine(a, it, test_now);
     for ([_][]const u8{ out.items, said, line }) |shown| {
@@ -1224,7 +1299,7 @@ test "what_the_owner_reads_of_an_item_spells_out_characters_that_hide_or_reorder
     try t.expect(std.mem.indexOf(u8, out.items, "Use\\\\u{200B} it") != null);
     // what is kept, and what is sent once it is allowed, is as it came
     out.clearRetainingCapacity();
-    try render(&out, a, it, true);
+    try render(&out, a, it, .file);
     try t.expect(std.mem.indexOf(u8, out.items, "\u{202E}001") != null);
     try t.expectEqualStrings(n.draft.?, it.draft.?);
 }

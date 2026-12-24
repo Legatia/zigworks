@@ -74,6 +74,19 @@ under `harness-vVERSION`.
   sends nothing. Nor does one that began while the answer was out of view,
   or Space pressed with the Command or Windows key. A press lost because
   the answers moved says so in the item's line.
+- While Needs you is open over an app, what you type goes to the list until
+  you press the app or go there with Tab. Until now an app could take the
+  keyboard then and got what was meant for harness. An app that does is
+  hidden until the list closes, and a line says so.
+- The question about an app's save has a link "Review every file", on the
+  desk, in the bar, in the floating window and in the Inbox. It showed a
+  marker there that led nowhere; the link was only in Telegram. Once it is
+  answered, its message in the desk's chat has no line about it either.
+- An open app whose next version you allow says "This app has a new
+  version." with "Reload"; until now it went on with nothing it saved or
+  read reaching harness, and said nothing. It is never loaded again by
+  itself. The page of apps shows an app allowed there, or its new version,
+  by itself.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.
@@ -92,6 +105,11 @@ under `harness-vVERSION`.
   it. Until now this held for its pages only.
 - Such an app's page says so and what serves it again, where an empty area
   stood, and the page of apps marks the app "changed".
+- What Finder and Windows Explorer leave in an app's folder (`.DS_Store`,
+  `Thumbs.db`, `desktop.ini`) is no part of the app. Until now an app whose
+  folder was opened there could count as changed outside harness, and
+  `/app approve` refused it. When harness refuses a folder for one of its
+  files, it says which one.
 - `/app fork` copies an app only as it was approved. Until now it copied one
   whose files were changed outside harness too, and the copy was served.
 - `/app revert` brings an earlier version back only as it was approved.
@@ -104,6 +122,11 @@ under `harness-vVERSION`.
   `/app fork` do the same, and the answer says how the app stands.
 - A save of an app installs what the question showed. When its copy changed
   after the question was asked, nothing is installed, and the answer says so.
+- A save of an app is compared again with the version you use when you
+  answer. When you approved another one meanwhile, brought an earlier one
+  back or removed the app, nothing is installed, and the answer says so.
+  Until now such a save replaced your version, and a later save could delete
+  its files. A kept version is never overwritten by another one now.
 - The question to save an app whose files were changed outside harness says
   that they were, and lists all the app would read and do.
 - A browser too old to open apps (Safari before 16.4) says so in the app's
@@ -111,9 +134,18 @@ under `harness-vVERSION`.
 - The Inbox shows an answered item where it went when no other was in view,
   and leaves no empty room over a row nobody was looking at. "Show less"
   there and in the Log stays under the pointer.
+- An answer in words, sent in the desk's chat or with `/answer`, is kept and
+  shown in the Inbox as given there. Until now it said "in Telegram", also
+  where no Telegram is connected.
 - The bar says "Urgent" while an urgent alert is open, and the Inbox says
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
+- A fork of a built-in app is shown in the same fonts, and where two apps have
+  one title the page of apps shows their names beside it.
+- `/apps` and `/app approve` say what is wrong in an app.ini they can't take,
+  and the page of an app changed outside harness has the command with its name.
+- The page that says why an app isn't shown has the theme of `[desk] theme`,
+  as the pages around it.
 - Open apps follow a change of `[desk] theme`. In the Log and in Files the
   second press of a double click opens nothing, and a list that has just
   been drawn takes no press for half a second.
@@ -129,6 +161,10 @@ under `harness-vVERSION`.
 - Under Changes, "Undone" and its time can be read in a narrow window too,
   and no date or time is broken over two lines.
 - In the Log and the Inbox no full stop stands before " · ".
+- A folder that opens late in Files leaves the keyboard where it is, under
+  Needs you in the bar for example.
+- Files says how many links a folder holds. It doesn't show or follow them,
+  and a folder with links alone was called empty.
 - Text copied from Files keeps its empty lines, and the clear parts of a
   picture show a checkerboard, so dark ink can be seen on the dark theme.
 - Page Down and the arrows scroll the review of a save and the page of apps
