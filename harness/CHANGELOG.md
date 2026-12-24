@@ -58,6 +58,10 @@ under `harness-vVERSION`.
 - A question or a reminder that names an app says "the notes app" on the
   desk's Inbox page and in `/inbox`, not `{app:notes}`; main's line about a
   question in a topic has the link.
+- The name you are called by can no longer hold characters nobody sees: line
+  separators, marks that turn text round, zero-width and tag characters. It
+  is part of the agent's instructions. Joiners and form selectors that a
+  script needs to spell a name still pass.
 
 ### Household members
 

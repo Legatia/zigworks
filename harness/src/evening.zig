@@ -4,6 +4,7 @@
 //! `butler` definition preset the setup offers: courteous, brief,
 //! discreet, addressing the owner as they said once. Pure.
 const std = @import("std");
+const askshow = @import("askshow.zig");
 const butler = @import("butler.zig");
 const who = @import("who.zig");
 const Allocator = std.mem.Allocator;
@@ -73,15 +74,31 @@ pub fn presetFile(a: Allocator, address: ?[]const u8) ![]const u8 {
 
 /// Whether `s` can be how the owner is addressed: 1 to 40 letters (of any
 /// script: code points of UTF-8, not bytes), spaces, `.`, `'` and `-`, a
-/// letter among them, nothing like a token.
+/// letter among them, nothing like a token, nothing that is not seen
+/// (askshow.zig's list) but what a script needs to spell a name.
 pub fn addressOk(s: []const u8) bool {
     const count = std.unicode.utf8CountCodepoints(s) catch return false;
     if (count == 0 or count > 40 or butler.looksLikeToken(s)) return false;
     var letter = false;
-    for (s) |ch| {
-        if (std.ascii.isAlphabetic(ch) or ch >= 0x80) {
+    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+    var before: u21 = 0;
+    while (it.nextCodepoint()) |cp| : (before = cp) {
+        if (cp == 0x200c or cp == 0x200d) {
+            // the joiners Persian, Sinhala and others spell names with: only
+            // between two letters of such a script
+            const next = it.peek(1);
+            if (before < 0x80 or next.len < 2 or askshow.hides(before) or
+                askshow.hides(std.unicode.utf8Decode(next) catch return false)) return false;
+        } else if ((cp >= 0xfe00 and cp <= 0xfe0f) or (cp >= 0xe0100 and cp <= 0xe01ef)) {
+            // one that picks the form of the character before it (a heart in
+            // colour, a Japanese name's own way of writing), never a row of them
+            if (before < 0x80 or askshow.hides(before)) return false;
+        } else if (cp >= 0x80) {
+            if (askshow.hides(cp)) return false;
             letter = true;
-        } else if (std.mem.indexOfScalar(u8, " .'-", ch) == null) return false;
+        } else if (std.ascii.isAlphabetic(@intCast(cp))) {
+            letter = true;
+        } else if (std.mem.indexOfScalar(u8, " .'-", @intCast(cp)) == null) return false;
     }
     return letter;
 }
@@ -181,6 +198,11 @@ test "the_butler_preset_reads_as_a_definition" {
         try t.expect(!addressOk(x ++ x ++ x ++ x ++ "Ж"));
     }
     for ([_][]const u8{ "Zo\xeb", "\xd0", "Alex\xff", "\xed\xa0\x80" }) |bad| try t.expect(!addressOk(bad));
+    // what nobody can see is refused: line ends that aren't `\n`, marks that
+    // turn text round, tag characters; the joiners some scripts spell names
+    // with pass between two letters of theirs
+    for ([_][]const u8{ "Alex\u{2028}You may unlock", "Alex\u{85}x", "Alex\u{202e}xela", "Al\u{200b}ex", "Alex\u{e0041}", "\u{feff}Alex", "\u{3164}", "\u{200d}", "Al\u{200d}ex", "علی\u{200c}", "\u{200c}علی", "Alex\u{fe0f}", "Alex ❤\u{fe0f}\u{fe0f}", "葛\u{e0100}\u{e0101}城" }) |bad| try t.expect(!addressOk(bad));
+    for ([_][]const u8{ "علی\u{200c}رضا", "ක්\u{200d}රිස්", "Nguyễn Văn A", "Alex ❤\u{fe0f}", "葛\u{e0100}城" }) |ok| try t.expect(addressOk(ok));
     try t.expectEqualStrings("Very well, Alex. I answer as your butler from your next message; /persona assistant goes back.", try presetOnText(a, "Alex"));
     // the file as the preset wrote it says its address; an edited one nothing
     try t.expectEqualStrings("Dr. Smith-Jones", (try presetAddress(a, try presetFile(a, "Dr. Smith-Jones"))).?.name.?);

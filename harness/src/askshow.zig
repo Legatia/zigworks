@@ -354,7 +354,8 @@ fn joins(cp: u21) bool {
     };
 }
 
-fn hides(cp: u21) bool {
+/// Nothing of it is seen, or it moves what is (evening.zig asks too).
+pub fn hides(cp: u21) bool {
     return switch (cp) {
         '\n', '\t' => false,
         // control characters: C0 but the line break and the tab, DEL, C1
