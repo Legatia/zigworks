@@ -1815,7 +1815,8 @@ function apart(box) {
 }
 
 /**
- * The words of items that came with the tab (takeBack). Each goes back into
+ * The words of items that came with the tab (takeBack), or whose row has
+ * gone from the log (renderChat). Each goes back into
  * the field of the very same item and nowhere else; when that is closed or
  * its number is another item's, they stand in a box of their own, closed as
  * one is whose item was answered elsewhere (keepUsed). Nothing is answered
@@ -2463,14 +2464,39 @@ function renderChat(mine) {
       const m = S.msgs.find((x) => "m" + x.id === rowOf(box).dataset.key);
       return !m || (!!msgItem(m) && sameItem(msgItem(m), box.it));
     });
+    // The words typed in a row that goes now (another conversation is opened,
+    // its message is out of the last fifty) are the item's: they go into its
+    // field under Needs you, in this same task, so its other answers are
+    // never on in between.
+    const keys = new Set(rows.map((r) => r.key));
+    const going = [...log.children].filter((li) => !li.dataset.hold && !keys.has(li.dataset.key));
+    wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(".item")])));
     sync(log, rows);
   }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
+  if (wordsLeft.length && S.data) renderNeeds();
   // what came in below the place being read
   const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
   if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest && m.from !== "you").length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
 }
+
+// In one column the chat's copy of an item has no field (desk.css): the words
+// typed in it go into the one under Needs you as the window is made narrow.
+matchMedia("(max-width: 900px)").addEventListener("change", (e) => {
+  const boxes = [...$("log").querySelectorAll(".item")].filter(typed);
+  if (!e.matches || !boxes.length) return;
+  wordsLeft.push(...wordsOf(boxes));
+  for (const box of boxes) {
+    box.querySelector(".answer input").value = "";
+    // (a closed one stood for its words alone)
+    if (!box.classList.contains("gone")) continue;
+    rowOf(box).dataset.sig = "";
+    delete rowOf(box).dataset.hold;
+  }
+  renderNeeds();
+  renderChat();
+});
 
 // The newest messages kept in the log (as many as harness gives of a
 // conversation), and the most while older ones are being read: what is read
@@ -2680,8 +2706,15 @@ function showLost(conv, text) {
 // gone at once. Never in localStorage, and never while the page is open.
 // (An app's frame has no origin and can't read it.)
 const LEFT = "desk.unsent";
-// the words of items that came with the tab, until harness's facts say what became of the items: { it, words, said, sent }
+// the words of items that came with the tab, until harness's facts say what became of the items, and those of rows that have just gone from the log: { it, words, said, sent }
 const wordsLeft = [];
+/** The words typed in the fields of `boxes`, as wordsLeft has them: `said`, what a closed box's line says. */
+function wordsOf(boxes) {
+  const closed = (box) => box.classList.contains("gone");
+  // (harness has taken it: nothing is unsent)
+  return [...boxes].filter((box) => typed(box) && (closed(box) || !answered.has(box.it.id)))
+    .map((box) => ({ it: box.it, words: box.querySelector(".answer input").value, said: closed(box) ? saidOf(box).firstChild.data : "", sent: box.classList.contains("sent") }));
+}
 // what this page itself has put under the key, as it was left last
 let putAway = null;
 // the page is about to be loaded anew for what is under the key now
@@ -2693,16 +2726,9 @@ function leaving() {
   const texts = {
     drafts: [...(open ? [[S.conv, open]] : []), ...drafts].map(([conv, d]) => [conv, titleOf(conv), d]),
     lost: [...$("stray").children].map((row) => [row.lost.conv, titleOf(row.lost.conv), row.lost.text]),
-    items: [...wordsLeft],
+    items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))],
     own: ownLeft(),
   };
-  for (const box of document.querySelectorAll("#needs .item, #log .item")) {
-    const closed = box.classList.contains("gone");
-    // (harness has taken it: nothing is unsent)
-    if (!typed(box) || (!closed && answered.has(box.it.id))) continue;
-    const line = saidOf(box);
-    texts.items.push({ it: box.it, words: box.querySelector(".answer input").value, said: closed ? line.firstChild.data : "", sent: box.classList.contains("sent") });
-  }
   const r = recKept && recKept.why && recKept.data ? recKept : null;
   const rec = r && { conv: r.conv, title: titleOf(r.conv), type: r.type, full: r.full, why: r.why, data: r.data };
   putAway = null;

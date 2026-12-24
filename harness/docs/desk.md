@@ -132,6 +132,10 @@ Settings while they are not saved: the page puts it in the tab's own
 storage (`sessionStorage`) only as it is left, and the next desk
 in that tab takes it back and removes it there. An item's words go back
 only into the same item: the same number and the same time it was made.
+While the page is open they stay the item's as well: words typed in the
+chat's copy of an item stand in its field under Needs you as soon as that
+copy goes (another conversation is opened, or the window is made narrow),
+after any that are there already, and its other answers stay off.
 "Needs you" above an app (docs/apps.md) keeps its items' words in the same
 place, so what was typed in one stands in the other.
 A reply's Markdown is shown as Telegram shows it: bold, italic, code, code

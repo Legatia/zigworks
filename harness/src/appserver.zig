@@ -3913,6 +3913,14 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // a draft for each conversation, in memory: it is private text
     try expectHas(js, "const drafts = new Map();");
     try expectHas(js, "if (was !== name) swapDraft(was);");
+    // an item's words are the item's: those of a row that goes from the log
+    // (another conversation is opened, a message is out of its last fifty)
+    // are in the item's field under Needs you before anything else can run
+    const drawn = std.mem.indexOf(u8, js, "wordsLeft.push(...wordsOf(going.flatMap((li) => [...li.querySelectorAll(\".item\")])));\n    sync(log, rows);").?;
+    try t.expect(drawn < std.mem.indexOfPos(u8, js, drawn, "\n  if (wordsLeft.length && S.data) renderNeeds();\n").?);
+    try expectHas(js, "items: [...wordsLeft, ...wordsOf(document.querySelectorAll(\"#needs .item, #log .item\"))],");
+    // (in one column the chat's copy has no field: its words go there too)
+    try expectHas(js, "matchMedia(\"(max-width: 900px)\").addEventListener(\"change\", (e) => {\n  const boxes = [...$(\"log\").querySelectorAll(\".item\")].filter(typed);");
     // (what the page stores is Mute, which lists are folded, and, as it is
     // left, what is typed and not sent: that goes with the tab alone, under
     // one key, which the next desk removes as it takes it)
