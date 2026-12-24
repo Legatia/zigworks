@@ -2097,6 +2097,10 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
     // words typed in an item's field: with the tab alone, as the page is left, under the desk's key
     try expectHas(deskFile("desk.js").?, "const LEFT = \"desk.unsent\";");
     try expectHas(shell_js, "var LEFT = \"desk.unsent\";");
+    // the bar hands on every field the desk has there, also one it doesn't
+    // know, and removes the key only when none holds anything
+    try expectHas(shell_js, "      if (!Array.isArray(k[x])) k[x] = [];\n    });\n    return k;");
+    try expectHas(shell_js, "return Array.isArray(k[x]) ? k[x].length : k[x] != null;");
     try t.expectEqual(1, std.mem.count(u8, shell_js, "Storage.setItem("));
     try t.expectEqual(1, std.mem.count(u8, shell_js, "sessionStorage.setItem(LEFT, "));
     try t.expectEqual(1, std.mem.count(u8, shell_js, " leaving("));

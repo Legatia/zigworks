@@ -1434,7 +1434,9 @@
   // items in sessionStorage under the desk's own key and in its shape,
   // beside what the desk has there. The first list drawn takes those of
   // its items out again, so words typed in one place stand in the item's
-  // field in the other; the rest stays there for the desk. Nothing is put
+  // field in the other; the rest stays there for the desk, also what this
+  // page knows nothing of (the desk's `own`, or one added later): it is
+  // handed on as it stands. Nothing is put
   // there while the page is open, and never in localStorage. (An app's
   // frame has no origin and can't read it.)
   var LEFT = "desk.unsent";
@@ -1447,17 +1449,21 @@
     try {
       k = JSON.parse(sessionStorage.getItem(LEFT));
     } catch (_) {}
-    k = k && typeof k === "object" ? k : {};
+    k = k && typeof k === "object" && !Array.isArray(k) ? k : {};
     ["drafts", "lost", "items"].forEach(function (x) {
       if (!Array.isArray(k[x])) k[x] = [];
     });
-    return { drafts: k.drafts, lost: k.lost, items: k.items, rec: k.rec };
+    return k;
   }
 
   // False: the browser's storage is full, or there is none.
   function putUnsent(k) {
     try {
-      if (k.drafts.length + k.lost.length + k.items.length || k.rec) sessionStorage.setItem(LEFT, JSON.stringify(k));
+      // (null and an empty list are nothing)
+      var some = Object.keys(k).some(function (x) {
+        return Array.isArray(k[x]) ? k[x].length : k[x] != null;
+      });
+      if (some) sessionStorage.setItem(LEFT, JSON.stringify(k));
       else sessionStorage.removeItem(LEFT);
       return true;
     } catch (_) {
