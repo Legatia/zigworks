@@ -514,9 +514,11 @@ const shifted = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 
 // Where the page last found each row of answers: on screen (`seen`), in the
 // window (`top`), and in what it is scrolled in (`at`: a scroll of the
 // owner's leaves that as it is, and a pan leaves both). `foundIn`: the sizes
-// it was found in.
+// it was found in; `windowIs`: the window's own among them, which no pinch
+// changes.
 let stood = new Map();
 let foundIn = "";
+let windowIs = "";
 function found() {
   const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
   stood = new Map([...rows()].map((r) => {
@@ -524,21 +526,25 @@ function found() {
     return [r, { seen: seenAt(r), top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
   }));
   foundIn = [innerWidth, innerHeight, page.scrollHeight, ...[log, side].flatMap((e) => [e.clientHeight, e.scrollHeight])].join();
+  windowIs = [page.clientWidth, page.clientHeight].join();
 }
 /**
  * Whatever else moves a row of answers (the window made smaller, a field that
  * grows, a line in the top bar) holds it as well: it is at another place than
  * the page last found it, and no scroll of the owner's has brought it there.
- * (Where a size has changed, what scrolls may have been moved for it.)
+ * (Where a size has changed, what scrolls may have been moved for it. The
+ * window's moves it sideways too, and the part that is seen of a page that is
+ * zoomed into: there its place on screen counts as well.)
  */
 function moved() {
-  const [was, sizes] = [stood, foundIn];
+  const [was, sizes, size] = [stood, foundIn, windowIs];
   found();
   const by = sizes === foundIn ? "at" : "top";
   for (const [r, now] of stood) {
     if (!was.has(r)) continue;
-    if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);
-    else if (showing && shifted(was.get(r).seen, now.seen)) {
+    const gone = shifted(was.get(r).seen, now.seen);
+    if (Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs)) holdMoved(r, S.drawn);
+    else if (showing && gone) {
       r.rolledAt = Date.now();
       rolledTo = document.activeElement;
       if (S.drawn) dim(r);
@@ -1954,19 +1960,25 @@ function renderTopics() {
 }
 
 function renderApps() {
-  steady(() => sync($("apps"), ((S.data && S.data.apps) || []).map((app) => ({
-    key: app.name,
-    sig: JSON.stringify([app.title, !!app.changed]),
-    make: () => {
-      const li = el("li");
-      const link = el("a", null, app.title);
-      // (its files changed outside harness: it isn't served, and the page behind its link says why)
-      if (app.changed) link.append(" ", el("small", null, "changed"));
-      link.href = "/desk/apps/" + encodeURIComponent(app.name);
-      li.append(link);
-      return li;
-    },
-  }))));
+  const all = (S.data && S.data.apps) || [];
+  steady(() => sync($("apps"), all.map((app) => {
+    // two of one title have their names beside them, as on the page of apps (one that changed has its name for a title)
+    const twin = !app.changed && all.some((x) => x.name !== app.name && x.title.toLowerCase() === app.title.toLowerCase());
+    return {
+      key: app.name,
+      sig: JSON.stringify([app.title, !!app.changed, twin]),
+      make: () => {
+        const li = el("li");
+        const link = el("a", null, app.title);
+        // (its files changed outside harness: it isn't served, and the page behind its link says why)
+        if (app.changed) link.append(" ", el("small", null, "changed"));
+        else if (twin) link.append(" ", el("small", null, "· " + app.name));
+        link.href = "/desk/apps/" + encodeURIComponent(app.name);
+        li.append(link);
+        return li;
+      },
+    };
+  })));
 }
 
 /**
@@ -4017,7 +4029,7 @@ function keepAnswered(d, asked) {
   if (d.settings && old("avatar")) keep(d.settings, S.settings, ["avatar"]);
   if (d.settings && old("speak")) keep(d.settings, S.settings, ["speak", "speak_model", "speak_voice"]);
   if (d.settings && old("system")) keep(d.settings.system, S.settings.system, ["provider", "model", "worker_model", "memory_model", "waits"]);
-  if (d.settings && !d.settings.float) floatShut = false;
+  if (d.settings && !d.settings.float && !old("float")) floatShut = false;
   if (d.settings && (old("float") || floatShut)) keep(d.settings, S.settings, ["float"]);
   // (what became of a change whose answer never came is known now)
   if (d.settings && !old("speak")) speakSent = speakSent.filter((x) => !x.lost || asked <= x.lost);
