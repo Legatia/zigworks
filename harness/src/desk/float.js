@@ -51,13 +51,20 @@ function put(e, s) {
   return e;
 }
 
-/** `e` with room to break: a path or an address in it (a word with two slashes or more) may go on to the next line after a slash. */
-function paths(e) {
-  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE)) {
+// an option as it stands in a word, and its dashes with the letter after them
+const OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
+const DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+
+/** `e` with its places to break. An option in it ("--save-dev", "`-rf`") is never parted at its dashes, or the command would read as another one: its word goes on to the next line whole, and one longer than a line keeps its dashes with the letter after them ("--" alone is one word too). In a title a path or an address (a word with two slashes or more) may go on to the next line after a slash; `asIs` leaves those of a text as they are. All of it is elements: the letters stay, and what is copied is what was written. */
+function paths(e, asIs) {
+  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /[-/]/.test(n.data))) {
     n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
       // ("~/" and a slash that begins the word stay with the first name)
-      const parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
-      return parts ? parts.flatMap((s, i) => (i ? [el("wbr"), s] : [s])) : [w];
+      const parts = (!asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g)) || [w];
+      const option = OPTION.test(w) && el("span", "opt");
+      const all = parts.flatMap((s, i) => [...(i ? [el("wbr")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el("span", "dash", t) : t)) : [s])]);
+      if (option) option.append(...all);
+      return option ? [option] : all;
     }));
   }
   e.normalize();
@@ -136,7 +143,7 @@ function render() {
   $("state").textContent = S.out ? "Signed out" : S.lost ? "Not connected" : labels[st];
   const text = lineNow(st);
   const line = $("line");
-  sayLine(line, text, st === "live");
+  sayLine(line, text, st === "live" || S.out);
   line.hidden = !text;
   line.classList.toggle("urg", st === "urgent" && behind());
   // (harness isn't answering: in the error's colour, and whole)
@@ -379,7 +386,7 @@ function titled(title, body) {
 
 /** A text of the item that scrolls in itself past eight lines: its foot fades while more is below, and the keyboard can scroll it. */
 function scroller(k, cls, text = "") {
-  const d = put(el("div", cls), text);
+  const d = paths(put(el("div", cls), text), true);
   d.dataset.k = k;
   d.addEventListener("scroll", () => { fade(d); look(); });
   return d;

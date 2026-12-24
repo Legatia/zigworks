@@ -585,6 +585,15 @@ pub fn nameBefore(x: []const u8, y: []const u8) bool {
     return std.mem.lessThan(u8, x, y);
 }
 
+/// Whether the app titled `x_title` stands before the one titled `y_title`
+/// in a list of apps: by the titles, which are what the list shows, as the
+/// names in a folder go ("App 2" before "App 10"); two of the same title by
+/// their names.
+pub fn titleBefore(x_title: []const u8, x_name: []const u8, y_title: []const u8, y_name: []const u8) bool {
+    if (std.mem.eql(u8, x_title, y_title)) return nameBefore(x_name, y_name);
+    return nameBefore(x_title, y_title);
+}
+
 /// The digits at `at.*` without their leading zeros; `at` moves past them.
 fn number(s: []const u8, at: *usize) []const u8 {
     const from = at.*;
@@ -2529,6 +2538,22 @@ test "names_go_without_regard_to_case_and_numbers_by_value" {
     for (lists) |names| for (names, 0..) |x, i| for (names, 0..) |y, j| {
         t.expectEqual(i < j, nameBefore(x, y)) catch |e| {
             std.debug.print("\"{s}\" and \"{s}\"\n", .{ x, y });
+            return e;
+        };
+    };
+}
+
+test "apps_are_listed_by_title_with_numbers_by_value_and_by_name_when_titles_are_the_same" {
+    // (title, name): each before all that follow it, whichever way round it is asked
+    const rows = [_][2][]const u8{
+        .{ "App 1", "zulu" },     .{ "App 2", "mike" },   .{ "App 10", "alpha" },
+        .{ "budget", "x-9" },     .{ "Mail", "outlook" }, .{ "Notes", "notes-2" },
+        .{ "Notes", "notes-10" }, .{ "Notes", "other" },  .{ "notes", "a" },
+        .{ "Zebra", "aardvark" },
+    };
+    for (rows, 0..) |x, i| for (rows, 0..) |y, j| {
+        t.expectEqual(i < j, titleBefore(x[0], x[1], y[0], y[1])) catch |e| {
+            std.debug.print("\"{s}\" ({s}) and \"{s}\" ({s})\n", .{ x[0], x[1], y[0], y[1] });
             return e;
         };
     };

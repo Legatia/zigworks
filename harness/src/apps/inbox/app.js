@@ -42,6 +42,8 @@
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
+  // inside a fact that is read as one (a date, a count and its word): it goes on to the next line whole
+  var TIE = "\u00a0";
   var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var ends = { answered: "Answered", done: "Done", expired: "Expired", void: "Cancelled", withdrawn: "Withdrawn" };
   // the closed ones' groups, in this order whatever closed last
@@ -88,18 +90,29 @@
     return e;
   }
 
-  // `e` with room to break: a path or an address in it (a word with two
-  // slashes or more) may go on to the next line after a slash. The room is
-  // an empty element: the letters stay.
-  function paths(e) {
+  // `e` with its places to break. An option in it ("--save-dev", "`-rf`") is
+  // never parted at its dashes, or the command would read as another one: its
+  // word goes on to the next line whole, and one longer than a line keeps its
+  // dashes with the letter after them ("--" alone is one word too). In a title
+  // a path or an address (a word with two slashes or more) may go on to the
+  // next line after a slash; `asIs` leaves those of a text as they are. All of
+  // it is elements: the letters stay, and what is copied is what was written.
+  var OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
+  var DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+  function paths(e, asIs) {
     [].slice.call(e.childNodes).forEach(function (n) {
-      if (n.nodeType !== 3) return;
+      if (n.nodeType !== 3 || !/[-/]/.test(n.data)) return;
       n.data.split(/(\s+)/).forEach(function (w) {
+        var option = OPTION.test(w) && e.insertBefore(el("span", "opt"), n);
         // ("~/" and a slash that begins the word stay with the first name)
-        var parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+        var parts = !asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
         (parts || [w]).forEach(function (s, i) {
-          if (i) e.insertBefore(el("wbr"), n);
-          e.insertBefore(document.createTextNode(s), n);
+          if (i) (option || e).insertBefore(el("wbr"), option ? null : n);
+          if (!option) e.insertBefore(document.createTextNode(s), n);
+          else
+            s.split(DASHES).forEach(function (t, j) {
+              if (t) option.append(j % 2 ? el("span", "dash", t) : document.createTextNode(t));
+            });
         });
       });
       e.removeChild(n);
@@ -127,7 +140,11 @@
     if (!iso || isNaN(ms)) return iso || "";
     var d = local(ms);
     var clock = two(d.getUTCHours()) + ":" + two(d.getUTCMinutes());
-    return dayOf(ms) === dayOf(Date.now()) ? clock : d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + clock;
+    var now = Date.now();
+    var away = Math.abs(dayOf(now) - dayOf(ms));
+    if (!away) return clock;
+    var year = d.getUTCFullYear();
+    return [d.getUTCDate(), months[d.getUTCMonth()]].concat(away > 180 && year !== local(now).getUTCFullYear() ? year : [], clock).join(TIE);
   }
 
   function cap(s) {
@@ -178,7 +195,7 @@
   // One of an item's texts: at most 8 rows of it, the rest one press away
   // ("Show all", as on the desk). `first`: shown whole until the reader folds it.
   function text(m, key, cls, value, first) {
-    var pre = mark(el("pre", cls), value);
+    var pre = paths(mark(el("pre", cls), value), true);
     var more = el("button", "link more");
     more.type = "button";
     more.setAttribute("data-more", key);
@@ -246,7 +263,7 @@
     li.append(paths(mark(el("div", "title"), words(both[0]) || cap(it.kind))));
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
     var facts = [cap(it.kind), "started by " + starter(it.by), it.conversation && it.conversation !== "main" ? "in " + (titles[it.conversation] || it.conversation) : "", when(it.created)];
-    if (it.count > 1) facts.push("asked " + it.count + " times");
+    if (it.count > 1) facts.push("asked " + it.count + TIE + "times");
     var m = mark(el("div", "meta"), plain(facts.filter(Boolean).join(SEP)));
     if (urgent) m.prepend(el("span", "urgent", "Urgent"), document.createTextNode(SEP));
     m.title = "Item " + it.id;

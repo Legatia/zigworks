@@ -76,7 +76,7 @@ header a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); f
    control. It opens the list below over the page. "Live session" keeps
    clear of its widest words (shell.js: clear), so what it comes to say
    moves nothing. */
-header .needs { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 132px; min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.08em; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+header .needs { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 132px; min-height: 44px; padding: 0 8px 1px; border: 0; background: transparent; color: var(--muted); font: 600 13px var(--display); letter-spacing: 0.08em; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
 header .needs.some { color: var(--need); }
 header .needs .urg { color: var(--alert); }
 header .needs .count { min-width: 20px; padding: 1px 6px; font: 500 12px/1.5 var(--mono); letter-spacing: 0; text-align: center; color: var(--on-accent); background: var(--need); }
@@ -93,6 +93,9 @@ header .needs:active { transform: scale(0.97); }
 header .live { flex: none; margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
 header .live + .needs { margin-left: 0; }
 header .live.out { position: absolute; }
+/* (on one line its underline is drawn for the whole link: a text's own line
+   stops under the "…" of a long name) */
+header .live:not(.two) { text-decoration: none; background: linear-gradient(currentColor, currentColor) 8px calc(50% + 7.5px) / calc(100% - 16px) 1px no-repeat; }
 header .live .more { display: flex; font-weight: 500; }
 header .live .app { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
 header .live.brief .more { display: none; }
@@ -111,6 +114,7 @@ header .newer p { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13px; line
 header .newer button { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px 1px; border: 0; background: none; color: var(--fg); font: 500 13px var(--display); letter-spacing: 0.02em; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 header .lost.in, header .newer.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; }
 header .lost.in { line-height: 1.3; text-align: right; }
+header .lost.in, header .newer.in p { padding-bottom: 1px; }
 header .newer.in { justify-content: flex-end; }
 
 /* ---- under the header: the page (an app's frame, the list of apps, a
@@ -153,6 +157,9 @@ header .newer.in { justify-content: flex-end; }
    whole: an open item never folds, the list scrolls */
 #bar .text { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 #bar .draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
+/* an option in a title or a text goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
+#bar .opt { display: inline-block; max-width: 100%; }
+#bar .dash { white-space: nowrap; }
 #bar .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 #bar .meta .urg { color: var(--alert); }
 /* (12 px apart, and none of them filled: the page recommends no answer) */
@@ -238,7 +245,8 @@ main li a:active { transform: scale(0.99); }
 
 /* ---- the page of apps, the review of a save ---- */
 main { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
-main ul { list-style: none; margin: 0 -6px; padding: 0; max-width: 1112px; display: flex; flex-direction: column; gap: 2px; }
+/* (its first row reaches 12 px into the page's edge, so its words stand as high as the first line of an app) */
+main ul { list-style: none; margin: -12px -6px 0; padding: 0; max-width: 1112px; display: flex; flex-direction: column; gap: 2px; }
 /* an app: the whole row opens it, as a conversation's row does on the desk */
 main li a { display: grid; grid-template-columns: minmax(0, 320px) auto; justify-content: start; align-items: center; gap: 4px 24px; min-height: 44px; padding: 9px 6px; color: var(--fg); text-decoration: none; font: 600 15px/1.4 var(--display); overflow-wrap: anywhere; }
 main li a span { min-width: 0; }
@@ -286,6 +294,10 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
   header .needs { min-width: 0; }
   header .needs.urgent .lbl { display: none; }
 }
+/* (as wide as the window, the list has no edge at its left) */
+@media (max-width: 460px) {
+  #bar, .over > .took { border-left: 0; }
+}
 /* (at 320 px a built-in app's name and a live session still stand whole side
    by side, with room for a count of two figures: it takes the arrow's place) */
 @media (max-width: 360px) {
@@ -299,7 +311,7 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
 /* ---- hover: only where a pointer hovers, so a touch leaves none stuck on ---- */
 @media (hover: hover) and (pointer: fine) {
   a:hover, #bar .link:hover { color: var(--link-hi); }
-  main li a:hover { background: var(--hover); color: var(--fg); }
+  main li a:hover { background: var(--hover); color: var(--link-hi); }
   header .needs:hover { background: var(--raised); }
   header .needs[aria-expanded="true"]:hover { background: var(--hover); }
   /* (on that fill the bright theme's alert red is too light for words) */

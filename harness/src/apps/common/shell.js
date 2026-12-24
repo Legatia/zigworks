@@ -97,18 +97,29 @@
     return e;
   }
 
-  // `e` with room to break: a path or an address in it (a word with two
-  // slashes or more) may go on to the next line after a slash. The room is
-  // an empty element: the letters stay.
-  function paths(e) {
+  // `e` with its places to break. An option in it ("--save-dev", "`-rf`") is
+  // never parted at its dashes, or the command would read as another one: its
+  // word goes on to the next line whole, and one longer than a line keeps its
+  // dashes with the letter after them ("--" alone is one word too). In a title
+  // a path or an address (a word with two slashes or more) may go on to the
+  // next line after a slash; `asIs` leaves those of a text as they are. All of
+  // it is elements: the letters stay, and what is copied is what was written.
+  var OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
+  var DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+  function paths(e, asIs) {
     [].slice.call(e.childNodes).forEach(function (n) {
-      if (n.nodeType !== 3) return;
+      if (n.nodeType !== 3 || !/[-/]/.test(n.data)) return;
       n.data.split(/(\s+)/).forEach(function (w) {
+        var option = OPTION.test(w) && e.insertBefore(el("span", "opt"), n);
         // ("~/" and a slash that begins the word stay with the first name)
-        var parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+        var parts = !asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
         (parts || [w]).forEach(function (s, i) {
-          if (i) e.insertBefore(el("wbr"), n);
-          e.insertBefore(document.createTextNode(s), n);
+          if (i) (option || e).insertBefore(el("wbr"), option ? null : n);
+          if (!option) e.insertBefore(document.createTextNode(s), n);
+          else
+            s.split(DASHES).forEach(function (t, j) {
+              if (t) option.append(j % 2 ? el("span", "dash", t) : document.createTextNode(t));
+            });
         });
       });
       e.removeChild(n);
@@ -1302,7 +1313,7 @@
     [["body", body], ["draft", draft]].forEach(function (x) {
       if (!x[1]) return;
       var text = el("div", "text");
-      text.append(mark(el("div", x[0]), x[1]));
+      text.append(paths(mark(el("div", x[0]), x[1]), true));
       box.append(text);
     });
     Array.prototype.forEach.call(box.children, function (e) {

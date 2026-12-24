@@ -76,15 +76,22 @@ body.lost { padding-bottom: 84px; }
 ul.list { list-style: none; margin: 0; padding: 0; }
 ul.list li { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
 ul.list li:first-child { border-top: 0; }
-.meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+/* (its times stand one under the other: figures of one width) */
+.meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .title { font: 600 16px/1.35 var(--display); overflow-wrap: anywhere; text-wrap: balance; }
-/* an item the link asked for, and an urgent one: a rule at its left (urgent is said in words too) */
-ul.list li.wanted { box-shadow: inset 2px 0 0 var(--need); padding-left: 12px; scroll-margin: 12px 0; }
-ul.list li.urgent { box-shadow: inset 2px 0 0 var(--alert); padding-left: 12px; }
+/* an item the link asked for, and an urgent one: a rule at its left, in the
+   page's own edge, so its words stay in the column (urgent is said in words too) */
+ul.list li.wanted, ul.list li.urgent { position: relative; }
+ul.list li.wanted::before, ul.list li.urgent::before { content: ""; position: absolute; top: 0; bottom: 0; left: -12px; width: 2px; background: var(--need); }
+ul.list li.urgent::before { background: var(--alert); }
+ul.list li.wanted { scroll-margin: 12px 0; }
 .meta .urgent { color: var(--alert); }
 /* an item's text, and its draft with a rule at its left, as everywhere */
 pre.body, pre.draft { margin: 6px 0 0; color: var(--soft); font: 14px/1.5 var(--body); }
 pre.draft { border-left: 2px solid var(--line-hi); padding-left: 12px; }
+/* an option in a title or a text goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
+.opt { display: inline-block; max-width: 100%; }
+.dash { white-space: nowrap; }
 /* an item's last lines: an open one's facts, and where it is answered; how a closed one ended */
 .end { margin-top: 6px; }
 #closedTitle { color: var(--fg); }
@@ -140,8 +147,10 @@ input[type="search"] { flex: 1 1 300px; min-width: 0; max-width: 560px; height: 
 /* (A "/" stays with the part after it when the trail wraps. The room
    between the parts is each part's own, 8 px at each side of its words: a
    one-letter name is still 24 px to press. The "/" stands on the first row
-   of a name that takes several.) */
-#crumbs { display: flex; flex-wrap: wrap; align-items: flex-start; margin: 0 -8px 4px; }
+   of a name that takes several. Its first row reaches 12 px into the page's
+   edge, so its words stand as high as the first line of the Log; its room is
+   there before the folder is.) */
+#crumbs { display: flex; flex-wrap: wrap; align-items: flex-start; min-height: 44px; margin: -12px -8px 4px; }
 #crumbs .part { display: flex; align-items: flex-start; min-width: 0; max-width: 100%; }
 #crumbs .sep { flex: none; padding: 13px 0; color: var(--muted); font: 600 13px/18px var(--display); }
 #crumbs button.link { --pad: 8px; padding-left: 8px; padding-right: 8px; }
@@ -173,7 +182,7 @@ ul.runs button.open { flex-direction: column; align-items: stretch; gap: 2px; }
 .runs-title { display: flex; align-items: center; gap: 0 16px; min-height: 44px; margin-top: -12px; }
 .runs-title h2 { margin: 0; min-width: 0; }
 .runs-title button.link { flex: none; }
-.fold + .row { margin-top: 12px; }
+.fold + #linesPart > .row { margin-top: 12px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 44px; margin-bottom: 8px; }
 .row h2 { margin: 0; }
 p.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 4px; }
@@ -212,7 +221,7 @@ code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
   :focus-visible { outline-color: Highlight; }
   .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
   #image { background: Canvas; }
-  ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight; padding-left: 8px; }
+  ul.list li.wanted::before, ul.list li.urgent::before { width: 4px; background: Highlight; }
   button.link:focus-visible::after { border-color: Highlight; }
   ul.rows li + li::before { height: 0; border-top: 1px solid; }
   button.open[aria-current="true"] { border-left: 4px solid Highlight; padding-left: 6px; }

@@ -75,6 +75,11 @@ reads anyway; it then tells the app: `postMessage({ theme: "dark" })`
 (`system`, `bright` or `dark`). The built-in apps listen; an app of your
 own can, and should take it from `window.parent` alone.
 
+**The order of the apps.** On the page of apps and under the desk's Apps the
+built-in ones come first, then the others by title, in the way Files orders
+names (below): "App 2" before "App 10". Between two with the same title the
+name decides.
+
 **The order of Files.** Folders first, then files, each by name without
 regard to case and with numbers by their value: `file-2.txt` stands before
 `file-10.txt`.
