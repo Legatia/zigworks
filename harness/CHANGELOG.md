@@ -290,6 +290,9 @@ under `harness-vVERSION`.
 - In a narrow window the message field stays where it is while a
   conversation loads, and a wheel or a trackpad that comes to the end of the
   conversation no longer moves the page under it.
+- Zoomed in with two fingers, the desk can be moved about with the pointer or
+  a finger on Settings or a bubble too. Those took the movement and the view
+  stood still.
 - In a narrow window a live session has two rows in the top bar, the app and
   until when over "paused" and "dry run", so neither of those is cut.
   Everywhere they stand in that order.

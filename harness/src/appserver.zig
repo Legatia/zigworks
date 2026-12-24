@@ -4327,6 +4327,16 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     try expectHas(css, "@media (max-width: 360px) { .setting.roomy { --said: 58px; --lines: 3; } }");
 }
 
+test "zoomed_into_the_desk_a_box_at_its_end_lets_the_view_move" {
+    const css = deskFile("desk.css").?;
+    const js = deskFile("desk.js").?;
+    try expectHas(css, ":root { --ends: contain; }\n:root.zoomed { --ends: auto; }");
+    // every such box goes by it: "contain" by itself stops the fingers that move the view
+    try std.testing.expect(std.mem.find(u8, css, "overscroll-behavior: contain") == null);
+    try expectHas(js, "classList.toggle(\"zoomed\", visualViewport.scale > 1.01);");
+    try expectHas(js, "visualViewport.addEventListener(\"resize\", zoomed);");
+}
+
 test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const html = deskFile("index.html").?;
     const js = deskFile("desk.js").?;

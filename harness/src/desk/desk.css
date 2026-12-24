@@ -388,13 +388,18 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 @media (max-width: 900px) {
   .log.first { height: 100vh; }
 }
+/* A box that scrolls in itself keeps what it can't use at its end, and the
+   page behind it stays. Not while the page is zoomed into (desk.js says so):
+   there the same two fingers, or one, are what moves the view. */
+:root { --ends: contain; }
+:root.zoomed { --ends: auto; }
 /* In one column the log scrolls inside a page that scrolls: a wheel or a
    trackpad that comes to its end stops there, and the page stays. Not for a
    finger: a new swipe that begins at its end moves the page, or a phone's
    reader would be caught in it. (tabindex: only where it does scroll; the
    side panel does not in one column.) */
 @media (pointer: fine) {
-  .log[tabindex], .log-lines[tabindex] { overscroll-behavior: contain; }
+  .log[tabindex], .log-lines[tabindex] { overscroll-behavior: var(--ends); }
 }
 /* the keyboard's ring round it: outside its text, and on its neighbour, for the log's own would fade with its top and foot */
 .log:focus-visible { outline: none; }
@@ -786,7 +791,7 @@ html.modal.gutter { scrollbar-gutter: stable; }
 #settings { height: min(700px, calc(100vh - 32px)); overflow: hidden; --tabs: 45px; }
 .dlg { height: 100%; display: flex; flex-direction: column; }
 .dlg-top { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px 22px 0; background: var(--panel); }
-.dlg-body { flex: 1 1 auto; min-height: 0; padding: 0 22px 22px; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 10px 0 14px; }
+.dlg-body { flex: 1 1 auto; min-height: 0; padding: 0 22px 22px; overflow-y: auto; overscroll-behavior: var(--ends); scroll-padding: 10px 0 14px; }
 .tabs { display: flex; gap: 4px; margin: 0 -22px; padding: 0 22px; border-bottom: 1px solid var(--line); }
 .tabs [role="tab"] { flex: none; height: 44px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
 .tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--cyan); }
@@ -933,7 +938,7 @@ label.block { display: block; margin: 2px 0 6px; }
 @media (max-height: 480px) {
   /* A short window: the heading and Close scroll away with the pane, and
      only the tabs stay; the dialog is what scrolls. */
-  #settings { overflow-y: auto; overscroll-behavior: contain; scroll-padding: calc(var(--tabs) + 10px) 0 14px; }
+  #settings { overflow-y: auto; overscroll-behavior: var(--ends); scroll-padding: calc(var(--tabs) + 10px) 0 14px; }
   .dlg { display: block; height: auto; }
   .dlg-top { position: sticky; top: -68px; z-index: 4; }
   .dlg-body { overflow: visible; }
@@ -960,7 +965,7 @@ label.block { display: block; margin: 2px 0 6px; }
 /* Taller than the room there is (desk.js caps its height then), it scrolls
    in itself. While more is below, its last lines fade into its own ground:
    the ground stays whole, so nothing under the bubble shows through it. */
-.bubble { overflow-y: auto; overscroll-behavior: contain; }
+.bubble { overflow-y: auto; overscroll-behavior: var(--ends); }
 .bubble.more::after { content: ""; display: block; position: sticky; bottom: calc(-1 * var(--pad)); height: 32px; margin: -32px calc(-1 * var(--side)) calc(-1 * var(--pad)); background: linear-gradient(to bottom, transparent, var(--raised) 80%); pointer-events: none; }
 /* opened with the pointer it grows from its "i"; from the keyboard, and for those who ask for stillness, it is there at once */
 @keyframes bubble-in { from { opacity: 0; transform: scale(0.96); } }

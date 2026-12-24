@@ -1596,6 +1596,15 @@ const texts = (box) => [...box.children].filter((x) => x.matches(".title, .body"
 const isRead = (box) => [false, true].some((other) => seenOf(box, other).every((m) => m.to && m.end));
 const openItems = () => [...document.querySelectorAll("#needs .item:not(.gone), #log .item:not(.gone)")];
 
+/** Zoomed into with two fingers: a box at its end then lets the view move (--ends in desk.css). */
+function zoomed() {
+  document.documentElement.classList.toggle("zoomed", visualViewport.scale > 1.01);
+}
+if (globalThis.visualViewport) {
+  visualViewport.addEventListener("resize", zoomed);
+  zoomed();
+}
+
 /** The part of the window the owner can see: less than all of it while the page is zoomed into, or a keyboard lies over it. */
 function pane() {
   const v = globalThis.visualViewport;
