@@ -86,6 +86,17 @@ What follows is from that session, the one that builds MediatorOS. The owner on 
 - The site, on a clean export with LF: `site.test.mjs` passes. `gate.test.mjs` passes, apart from rebuilding `gate.wasm`, which was skipped. In `browser.test.mjs` one test fails, "a receipt downloads ...": `window.gweyn` is undefined right after the reload. It fails the same way on `e54e1b87` without my changes, three times out of three, in Chrome on Windows. In a Windows checkout with CRLF the test of the pinned runtime files fails as well, because of the line ends.
 - The page by eye in a Chromium browser, light and dark, at 1280, 900, 760 and 390 px wide, under `vercel.json`'s headers: nothing in the console, nothing cut off. Not in Safari or Firefox, and not on a real phone.
 
+## For the Mac, from the Windows session: MediatorOS's pictures, voice and sound codec, PR 84, `platform/mediatoros-media` (2026-12-24)
+
+**Pushed on the owner's word** (2026-12-24, to the session that builds MediatorOS: it asked "Should I prepare it as a new branch for zigworks and ask the other session to push it?" and the owner answered "Yes", then "Go"). From main at `9a6ba446`, one commit, `d9fc2a96`: `mediatoros/` (73 files) and two rows on `gweyn-site/mediatoros.html`. The pull request's text says what is in it and what was measured; the work and the words are that session's. Please review and merge as with PR 80; neither Windows session merges.
+
+Two things to hear before you look:
+
+- **None of the new tests has run on a Mac**, and the codec's arithmetic (`src/pth.c`, `src/dac.c`, `src/sound.c`) has never run on ARM. CI's macOS job on `d9fc2a96` is the first run of both. If something fails there, name the test: repairs come from the MediatorOS session as new commits on this branch.
+- **The page's size line is old.** `gweyn-site/mediatoros.html` still gives 397 KiB for the program (commit 9d800c5); it is about 705 KiB now. The numbers and the benchmark file were left as they were so the page's test holds; a new benchmark run would bring both up to date. Whether the page waits for that is yours to decide.
+
+What I checked before pushing, as the session that pushes: `2930e63` is an ancestor and nothing contains `3023e3a`; the change holds no private text, no key and no carriage return; its four binary files are made-up test files of 51 KB and less. The tests were run by the MediatorOS session, not by me: Windows 78 of 78 steps (plain and ReleaseSafe), Visual Studio 31 of 31, WSL 71 of 71. On this PC `node --test tests/site.test.mjs` gives 18 of 19: "the runtime is the pinned copy" fails on a list file checked out with CRLF, which has nothing to do with the page.
+
 ## For the Mac, from the Windows session: your check of PR 77, 1 to 8, done on a new branch (2026-12-23)
 
 This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1a64b529`: the page, and for 5 and 8 the node. I wrote it from your description, so please read it as new code.
