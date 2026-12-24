@@ -23,6 +23,7 @@ const config = @import("config.zig");
 const conversations = @import("conversations.zig");
 const rules = @import("rules.zig");
 const util = @import("util.zig");
+const who = @import("who.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Read = enum { memory, inbox, log, files };
@@ -555,6 +556,49 @@ pub fn fileAbove(m: Manifest, rel: []const u8) bool {
     if (rel.len == 0) return true;
     for (m.files) |p| if (p.len > rel.len and std.mem.startsWith(u8, p, rel) and p[rel.len] == '/') return true;
     return false;
+}
+
+/// Whether `x` stands before `y` in a list of names, in the order the
+/// computer's own file windows list them: capitals among the small letters,
+/// a number by its value ("file-2" before "file-10"). Names that are the
+/// same but for that ("a" and "A", "1" and "01") go by their bytes, so a
+/// folder always lists the same way.
+pub fn nameBefore(x: []const u8, y: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < x.len and j < y.len) {
+        if (std.ascii.isDigit(x[i]) and std.ascii.isDigit(y[j])) {
+            const m = number(x, &i);
+            const n = number(y, &j);
+            if (m.len != n.len) return m.len < n.len;
+            const by_value = std.mem.order(u8, m, n);
+            if (by_value != .eq) return by_value == .lt;
+            continue;
+        }
+        const p = letter(x, &i);
+        const q = letter(y, &j);
+        if (p != q) return p < q;
+    }
+    if (i < x.len or j < y.len) return i == x.len;
+    return std.mem.lessThan(u8, x, y);
+}
+
+/// The digits at `at.*` without their leading zeros; `at` moves past them.
+fn number(s: []const u8, at: *usize) []const u8 {
+    const from = at.*;
+    while (at.* < s.len and std.ascii.isDigit(s[at.*])) at.* += 1;
+    return std.mem.trimStart(u8, s[from..at.*], "0");
+}
+
+/// The letter at `at.*`, small, and past it; a byte that is no text as it is.
+fn letter(s: []const u8, at: *usize) u21 {
+    const n = std.unicode.utf8ByteSequenceLength(s[at.*]) catch 1;
+    if (at.* + n <= s.len) if (std.unicode.utf8Decode(s[at.*..][0..n])) |cp| {
+        at.* += n;
+        return who.lowerLetter(cp);
+    } else |_| {};
+    at.* += 1;
+    return s[at.* - 1];
 }
 
 pub fn actListed(m: Manifest, act: []const u8) bool {
@@ -2452,6 +2496,27 @@ test "an_apps_data_is_its_own_keys" {
     try t.expect(try dataDelete(t.io, a, f.apps_dir, "notes", "a.json"));
     try t.expect(!try dataDelete(t.io, a, f.apps_dir, "notes", "a.json"));
     try t.expectEqual(1, (try dataKeys(t.io, a, f.apps_dir, "notes")).len);
+}
+
+test "names_go_without_regard_to_case_and_numbers_by_value" {
+    // each before all that follow it, whichever way round it is asked
+    const lists = [_][]const []const u8{
+        &.{ "apples.txt", "Budget.md", "file-1.txt", "file-2.txt", "file-10.txt", "README.md", "zebra.txt" },
+        &.{ ".hidden", "2 cats", "10 dogs", "_drafts", "A", "a", "A1", "a2", "ab" },
+        &.{ "", "0", "00", "01", "1", "1a", "01b", "2", "10" },
+        &.{ "v1.2", "v1.10", "v1.10.1", "V2" },
+        // a number of more digits than any integer holds
+        &.{ "n99999999999999999999999999999999999999998", "n99999999999999999999999999999999999999999", "n100000000000000000000000000000000000000000" },
+        &.{ "zebra", "\u{17d}aba 2", "\u{17e}aba 10" },
+        // bytes that are no text, and a letter cut short
+        &.{ "a", "a\x80", "a\xc5", "a\xff" },
+    };
+    for (lists) |names| for (names, 0..) |x, i| for (names, 0..) |y, j| {
+        t.expectEqual(i < j, nameBefore(x, y)) catch |e| {
+            std.debug.print("\"{s}\" and \"{s}\"\n", .{ x, y });
+            return e;
+        };
+    };
 }
 
 test "an_apps_files_and_acts_follow_its_manifest" {

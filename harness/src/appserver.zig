@@ -910,9 +910,11 @@ pub const Server = struct {
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
         try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "{s}<h1>{s}</h1>", .{ back, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
-        try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, f.ini)});
+        // (each file's size as the Files app writes one; the hash on a row of its own, in the code font)
+        var sha: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(f.ini, &sha, .{});
+        try out.print(a, "<h2>app.ini</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p><pre>{s}</pre>", .{ try sizeText(a, f.ini.len), &std.fmt.bytesToHex(sha, .lower), try spelled(a, f.ini) });
         for (f.files) |file| {
-            // its size as the Files app writes one; the hash on a row of its own, in the code font
             try out.print(a, "<h2>{s}</h2><p class=\"fact\">{s} · SHA-256 <span class=\"hash\">{s}</span></p>", .{ try spelled(a, file.rel), try sizeText(a, file.size), &file.sha });
             if (!isText(file.rel)) {
                 try out.appendSlice(a, "<p>Not text (an image or a font); the draft below shows it.</p>");
@@ -1643,6 +1645,10 @@ test "the_bar_asks_which_version_of_its_app_is_approved_now" {
     try t.expectEqual(0, fh.shell_calls);
     // the page goes to the new version by the owner's press alone, no sooner than half a second after the line came
     try expectHas(shell_js, "if (!tooSoon(newerAt, e)) location.reload();");
+    // (nor sooner than that after the line went from the header to the foot or back: it is for what lay there)
+    try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n    if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();\n    newerWas = at;");
+    // while that line is a strip at the foot, the app ends where it begins
+    try expectHas(shell_js, "var room = strip() ? newer.getBoundingClientRect().height + \"px\" : \"\";\n    if (frame.style.marginBottom === room) return;\n    frame.style.marginBottom = room;\n    cover();");
     try t.expectEqual(1, std.mem.count(u8, shell_js, "location.reload"));
     // the page of apps reads its rows again after a save's question is closed
     try expectHas(shell_js, "newVersion();\n        rows(Array.isArray(d.items) ? d.items : []);");
@@ -2064,6 +2070,9 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "app.after(layer);");
     try expectHas(shell_css, ".layer { position: absolute; }\n.layer.open { pointer-events: none; }");
     try expectHas(shell_css, "main.review { position: relative;");
+    // the pages' text starts where the header's does, 16 px from the edge, the built-in apps' too
+    try expectHas(shell_css, "main { flex: 1; min-height: 0; overflow: auto; padding: 16px; }");
+    try expectHas(@embedFile("apps/common/style.css"), "body { margin: 0; padding: 16px 16px 28px; max-width: 1132px;");
     try expectHas(shell_js, "e.focus({ preventScroll: true });");
     try expectHas(shell_js, "if (still || !list.contains(e) || !e.matches(\":focus-visible\")) return;");
     try expectHas(shell_js, "e.scrollIntoView({ block: \"nearest\" });");
@@ -2107,6 +2116,17 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (!stray(e, b)) putAway(b);");
     // the line that says harness isn't answering takes room at the list's foot, and moves nothing either
     try expectHas(shell_js, "setHidden(lost, !why);\n      fitLost();\n    });");
+    // so do the other calls that can bring that room or take it: a session that begins or ends (by a read or by
+    // its own time), the line of a new version, the page's fonts; only a new size of the window holds by its places
+    try expectHas(shell_js, "settled(function () {\n          session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);\n          sync(");
+    try expectHas(shell_js, "Array.isArray(d.closed) ? d.closed : []);\n          fitLost();\n        });");
+    try expectHas(shell_js, "settled(function () {\n        session(null, 0);\n        fitLost();\n      });");
+    try expectHas(shell_js, "settled(function () {\n        fitLive();\n        fitLost();\n      });");
+    try expectHas(shell_js, "settled(fitLost);");
+    try t.expectEqual(5, std.mem.count(u8, shell_js, "fitLost();"));
+    // what is in view of the list ends at the strip that stands there, whichever of the two it is
+    try expectHas(shell_js, "var line = strip();\n    if (line) foot = Math.min(foot, topOf(line));");
+    try expectHas(shell_js, "return line && !line.hidden && !line.classList.contains(\"in\") ? line : null;");
     // whatever a read changes in the list holds the answers it moved: steady alone is for a box that goes, which holds them itself (drop)
     try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
@@ -2599,6 +2619,11 @@ test "the_review_page_shows_a_save_in_full_and_its_draft_reads_nothing" {
     try t.expectEqual(200, page.status);
     for ([_][]const u8{ "<title>Review: notes v2 · Gweyn Harness</title>", "reads = log", "&lt;p&gt;draft &amp; page&lt;/p&gt;", "fetch(&#39;api/log&#39;)", "<h2>dot.png</h2><p class=\"fact\">4 B · SHA-256 <span class=\"hash\">", "Not text", "<section id=\"bar\"", "under Needs you, above", "<h2>The draft</h2><p>Shown as it would look. Here it reads nothing and asks harness for nothing.</p>" }) |want| try expectHas(page.body, want);
     try t.expect(std.mem.indexOf(u8, page.body, "<p>draft") == null);
+    // app.ini says its size and its hash as every other file does: of the bytes that were copied
+    const ini = try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ f.state_dir, "pending", id, "app.ini" }), a, .limited(4096));
+    var sha: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(ini, &sha, .{});
+    try expectHas(page.body, try std.fmt.allocPrint(a, "<h2>app.ini</h2><p class=\"fact\">{d} B · SHA-256 <span class=\"hash\">{s}</span></p><pre>", .{ ini.len, &std.fmt.bytesToHex(sha, .lower) }));
     const token = f.s.appToken(id, "draft");
     try expectHas(page.body, try std.fmt.allocPrint(a, "src=\"/a/{s}/?in=review\"", .{&token}));
     // the draft runs in its frame, from the copy; its API answers nothing
@@ -3701,6 +3726,8 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (p && p.firstChild.data === \"It is closed.\") p.firstChild.data = closedSaid(box.it, box.unsure ? \"It is closed.\" : \"\");");
     try expectHas(@embedFile("desk/desk.css"), ".item.gone > .said:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0;");
     try expectHas(@embedFile("apps/common/shell.css"), "#bar .item.gone > .note:not(.bad) { flex-wrap: nowrap; align-items: center; height: 33px; margin: -6px 0;");
+    // ("Dismiss" stands on the middle of that line, not at its top)
+    try expectHas(shell_css, "#bar .item.gone > .note .away { flex: none; align-self: center; }");
     // the pointer on its answers is the hand too, a mouse's or a pen's: the
     // box stays under it and goes once it has left, and what comes after it
     // is held as every new row is (renderNeeds draws through settled)

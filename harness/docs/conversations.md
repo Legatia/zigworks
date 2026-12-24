@@ -606,7 +606,7 @@ Runs on this machine (host), in the workspace.
   its turn ends, a workflow's at its step's `timeout` (7 days unless it
   says; a reminder's 12 hours), others after 7 days. `/stop` withdraws
   the items of the runs it stops, and leaving `harness chat` withdraws
-  open questions; after a crash, a run's open items are void.
+  open questions; after a crash, a run's open items are cancelled.
 - **`/inbox`** lists what waits, oldest first (up to 20), with a Show
   button each that posts the item again where you are. Once a day at
   `[inbox] remind` (09:00, your time; `off` for never), if something has
@@ -645,7 +645,8 @@ object a line, as apps will get them (format v1):
 {"v":1,"id":41,"kind":"approval","status":"open","created":"2026-11-22T14:02:11Z","expires":"2026-11-22T14:12:11Z","by":"owner","agent":"main","rid":18234,"run":"chat","conversation":"research","waiter":"run","app":null,"title":"shell: git push origin main","body":"shell: git push origin main","choices":[{"key":"once","label":"Allow once"},{"key":"day","label":"Allow 24 h"},{"key":"deny","label":"Deny"}],"text":"reason","draft":null,"count":1,"answer":null}
 ```
 
-`status` is `open`, `answered`, `expired`, `void`, `withdrawn` or `done`
+`status` is `open`, `answered`, `expired`, `void` (its run is gone or it
+could not be shown; people read "Cancelled"), `withdrawn` or `done`
 (a kept post went out); `waiter` is `run`, `harness`, a workflow step's
 label, or `member NAME` (a household member's call, see Household); `answer` is `{"key","text","at","via"}` with `via`
 where the owner gave it (`telegram`, `whatsapp`, `imessage`, `terminal`,

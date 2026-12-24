@@ -829,7 +829,7 @@ pub fn outcome(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
     return switch (it.status) {
         .open => "open",
         .expired => if (eql(u8, it.kind, "approval")) "no answer in time; not allowed." else "no answer in time.",
-        .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "void: {s}.", .{why}) else "void.",
+        .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "cancelled: {s}.", .{why}) else "cancelled.",
         .withdrawn => if (whyClosed(it, "its run stopped")) |why| std.fmt.allocPrint(a, "withdrawn: {s}.", .{why}) else "withdrawn.",
         .done => std.fmt.allocPrint(a, "delivered, {s}", .{hm}),
         .answered => blk: {
@@ -878,7 +878,7 @@ pub fn already(a: std.mem.Allocator, it: *const Item, utc_offset: i32) ![]const 
             break :blk if (std.mem.startsWith(u8, how, "answered")) std.fmt.allocPrint(a, "Already {s}.", .{how}) else std.fmt.allocPrint(a, "Already answered: {s}.", .{how});
         },
         .expired => "Already closed: no answer in time.",
-        .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "Already closed: void, {s}.", .{why}) else "Already closed: void.",
+        .void => if (whyClosed(it, "it could not be shown")) |why| std.fmt.allocPrint(a, "Already closed: cancelled, {s}.", .{why}) else "Already closed: cancelled.",
         .withdrawn => if (whyClosed(it, "its run stopped")) |why| std.fmt.allocPrint(a, "Already closed: withdrawn, {s}.", .{why}) else "Already closed: withdrawn.",
         .done => std.fmt.allocPrint(a, "Already closed: delivered, {s}.", .{clock(&cb, ans.at, utc_offset)}),
     };
@@ -1523,7 +1523,8 @@ test "closed_lately_says_how_each_closed_and_nothing_of_the_owner" {
         .{ .status = .expired, .by = approval("shell: ls"), .ans = .{ .at = test_now, .via = .harness }, .said = "No answer in time; not allowed." },
         .{ .status = .withdrawn, .ans = .{ .text = "its run stopped", .at = test_now, .via = .harness }, .said = "Withdrawn: its run stopped." },
         .{ .status = .withdrawn, .by = private, .ans = .{ .text = "a newer line came", .at = test_now, .via = .harness }, .said = "Withdrawn." },
-        .{ .status = .void, .ans = .{ .text = "harness restarted", .at = test_now, .via = .harness }, .said = "Void: harness restarted." },
+        .{ .status = .void, .ans = .{ .text = "harness restarted", .at = test_now, .via = .harness }, .said = "Cancelled: harness restarted." },
+        .{ .status = .void, .by = private, .ans = .{ .text = "harness restarted", .at = test_now, .via = .harness }, .said = "Cancelled." },
         .{ .status = .done, .ans = .{ .at = test_now, .via = .harness }, .said = "Delivered, 14:03." },
     }) |x| {
         const it = try b.add(x.by, test_now, test_token);

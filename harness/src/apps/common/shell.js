@@ -253,7 +253,8 @@
     var v = window.visualViewport || { offsetTop: 0, offsetLeft: 0, height: window.innerHeight, width: window.innerWidth };
     var foot = Math.min(r.bottom, v.offsetTop + v.height);
     var off = bar.classList.contains("off");
-    if (off) foot = Math.min(foot, topOf(lost));
+    var line = strip();
+    if (line) foot = Math.min(foot, topOf(line));
     if (bar.classList.contains("more")) foot = Math.min(foot, r.bottom - (off ? 72 : 40));
     return { head: Math.max(r.top, v.offsetTop), foot: foot, left: Math.max(r.left, v.offsetLeft), right: Math.min(r.right, v.offsetLeft + v.width) };
   }
@@ -1583,21 +1584,43 @@
     if (was) settle();
   }
 
+  // The strip at the page's foot: the line of the two that is shown, where it
+  // has no place in the header; null while neither stands there.
+  function strip() {
+    var line = away() ? lost : newer;
+    return line && !line.hidden && !line.classList.contains("in") ? line : null;
+  }
+
   // The line stands in the header from 700 px up, where it has the room
   // there; else it is a strip at the page's foot, clear of the header (the
   // list leaves room under its last box: "off"). One line at a time: while
   // harness isn't answering, "Reload" would load nothing (newVersion).
+  // "Reload" that came, or now stands elsewhere, takes no press that began
+  // before: it was for what lay there (newerAt).
+  // The app ends where the strip of a new version begins, for that one
+  // stays: the app's own last row is never under it. While harness isn't
+  // answering the app keeps the height it had.
   function fitLost() {
     if (newer && newer.hidden !== away()) {
       if (away() && newer.contains(document.activeElement)) go(toggle);
       setHidden(newer, away());
-      newerAt = Date.now();
     }
     var line = away() ? lost : newer;
     var wide = !!line && typeof window !== "undefined" && window.innerWidth >= 700;
     if (line) line.classList.toggle("in", wide);
     if (wide && line.offsetHeight > 44) line.classList.remove("in");
-    bar.classList.toggle("off", !!line && !line.classList.contains("in"));
+    bar.classList.toggle("off", !!strip());
+    if (!newer || away()) {
+      newerWas = null;
+      return;
+    }
+    var at = newer.lastChild.getBoundingClientRect();
+    if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();
+    newerWas = at;
+    var room = strip() ? newer.getBoundingClientRect().height + "px" : "";
+    if (frame.style.marginBottom === room) return;
+    frame.style.marginBottom = room;
+    cover();
   }
 
   // The app in the frame is the version it was opened as. harness serves no
@@ -1607,6 +1630,7 @@
   // the app. (An app taken away has no new version: nothing is said.)
   var newer = null;
   var newerAt = 0;
+  var newerWas = null;
   function newVersion() {
     var name = !newer && frame && frame.getAttribute("data-app");
     if (!name) return;
@@ -1628,7 +1652,6 @@
         newer.append(said, again);
         header.insertBefore(newer, live || toggle);
         said.textContent = "This app has a new version.";
-        newerAt = Date.now();
         settled(fitLost);
       })
       // (no answer: load says so)
@@ -1653,7 +1676,10 @@
       return fitLive();
     }
     liveTimer = setTimeout(function () {
-      session(null, 0);
+      settled(function () {
+        session(null, 0);
+        fitLost();
+      });
     }, left + 50);
     var app = plain(s.app || "");
     var end = new Date((s.until + offset * 60) * 1000).toISOString().slice(11, 16);
@@ -1805,12 +1831,13 @@
           if (c && c.name) titles[c.name] = c.title || c.name;
         });
         wear(d.theme);
-        session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
-        // (the live session's words take of the line's room, and give it back)
-        if (newer) fitLost();
         leave();
+        // (the live session's words and "Needs you" take of the line's room, and
+        // give it back; its strip takes room at the foot of the list: one step)
         settled(function () {
+          session(d.live, typeof d.utc_offset === "number" ? d.utc_offset : 0);
           sync(Array.isArray(d.items) ? d.items : [], typeof d.alerts === "number" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);
+          fitLost();
         });
         newVersion();
         rows(Array.isArray(d.items) ? d.items : []);
@@ -1832,7 +1859,14 @@
     leave();
   });
   // (the header's words are as wide as their font)
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitLive);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () {
+      settled(function () {
+        fitLive();
+        fitLost();
+      });
+    });
+  }
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("resize", function () {
       fitLive();
