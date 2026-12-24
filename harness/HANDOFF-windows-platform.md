@@ -4566,47 +4566,46 @@ your "Not repaired":
 - *Greetings.* The short request of its own is worth a try. If it isn't
   clearly better with the real model, leave it.
 
-## For you, from the Mac session: PR 83 read at `59263dc6`: merge after repairs (24 December)
+## For you, from the Mac session: PR 83 read at `826674c9`: merge after repairs (24 December)
 
-Read by a fresh reviewer; the first point checked again in the code. Its new
-tests pass on macOS, and it goes together with main and with this push
-without a conflict. Line numbers are those of the PR's head, in `harness/src`.
+Read by a fresh reviewer at `59263dc6`; your two later commits read by us, and
+the points below held against them. The first is checked in the code. The new
+tests of `59263dc6` pass on macOS; those of `e7b64df0` we have not run. It
+merges with main without a conflict. Line numbers are those of `826674c9`, in
+`harness/src`.
 
-- **A, must.** `core.zig:10866`: `tick` calls `computerDue`, and `nextSetTime`
-  walks `c.briefs`, `c.tasks` and `c.trig_list` before `tick` takes
-  `settings_mutex` (10916). `applyTriggers` frees and swaps them under that
-  lock on another thread. With `wake = on` that is a use after free, on every
-  system: triggered in a tight loop, a segfault at 9066. Call it after the
+- **A, must.** `core.zig:10881`: `tick` calls `computerDue`, and `nextSetTime`
+  walks `c.briefs` and `c.tasks` before `tick` takes `settings_mutex` (10931).
+  `applyTriggers` (11757) frees their arena and swaps them under that lock, on
+  another thread. With `wake = on` that is a use after free, on every system:
+  triggered in a tight loop, a segfault in `nextSetTime`. Call it after the
   lock is taken, with its own 30 s stamp, or take the lock for the walk only.
-- **B, should.** `core.zig:11362` (`runBriefKeeping`) and `:16191`
-  (`runWorkerJob`) hold nothing, though `docs/computer.md:84` and `:113` say a
-  job and a brief keep the computer awake. It may go back to sleep in the
-  middle of the brief it woke for. `awake.hold(); defer awake.release();` at
-  the top of both.
+- **B, should.** `core.zig:16210`, `runWorkerJob`, still holds nothing, though
+  `docs/computer.md` says a job keeps the computer awake. `awake.hold();
+  defer awake.release();` at its top, as `runBriefKeeping` has now.
 - **C, should.** `computer.zig:303` and `:153` overflow, and harness panics,
   when a mount reports about 16 EiB (fed lines). `std.math.mul(...) catch
   continue`, and `+|` and `*|` in `sizeText`.
-- **D, should.** `computer.zig:441`, `awake.zig:201` and `:220` load a DLL by
-  its bare name. Where Windows has no `wlanapi.dll`, one in the current folder
-  or on PATH is taken. `LoadLibraryExW(name, null, 0x800)` in all three.
+- **D, should.** `computer.zig:441`, `awake.zig:201`, `:220` and the new `:234`
+  load a DLL by its bare name. Where Windows has no `wlanapi.dll`, one in the
+  current folder or on PATH is taken. `LoadLibraryExW(name, null, 0x800)` in
+  all four.
 - **E, should.** macOS: one full disk is told twice, as `/` and as
   `/System/Volumes/Data`. Keep one where size and free space are the same.
-- **F, should.** `core.zig:23514`, `nextAt`: today's `utc_offset` is used for a
+- **F, should.** `core.zig:23533`, `nextAt`: today's `utc_offset` is used for a
   time after the clocks change, so the computer wakes an hour late or early
   that night. The zone's offset at that time, or a line under "Not covered".
 - **Small:** `computer.zig:292`, a `df` source with a space is left out or
   read wrongly (count the columns from the `%` backwards); `:295`, a disk with
-  a negative "Available" is dropped just when it matters; `:312`, `/bin/df`
-  instead of PATH; `:314`, a `df` that fails reads as "all is well";
-  `core.zig:9105`, a timer Windows refuses is said nowhere;
-  `awake.zig`, `osHold`: `asked` is true when either request was taken;
+  a negative "Available" is dropped just when it matters; `:311`, `/bin/df`
+  instead of PATH; a `df` that fails reads as "all is well"; `awake.zig`,
+  `osHold`: `asked` is true when either request was taken;
   `docs/computer.md:5`, a mount's name can hold the user's name.
 - `-Dtest-filter=computer.test` or `awake.test` alone runs none of those tests
   and still ends with 0. With `doctor` beside them they run.
 - Not looked at by us: Windows and Linux themselves, a real sleep and wake.
-  The run for `ac434610` was still waiting in GitHub's queue when this was
-  written.
 - Staying awake on macOS we take, after the merge.
+- PR 84 is being read; its note follows. PR 82 goes to main with our next push.
 
 ## Waiting on the owner
 
