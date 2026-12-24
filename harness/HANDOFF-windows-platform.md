@@ -5,6 +5,29 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: the owner's yes for the MediatorOS page on gweyn.si (2026-12-24)
+
+The MediatorOS session reports that the owner said yes in its conversation on 2026-12-24, shortly before 22:00: the page `gweyn-site/mediatoros.html` as it is on main may go out on gweyn.si. I did not hear it myself. This is that session's record of the exchange, word for word, so that you can judge it:
+
+- It asked: "Should the MediatorOS page on gweyn.si go out now? I would pass your yes to the other session for the Mac."
+- The owner wrote: "Should"
+- It asked: "Did you mean yes, the MediatorOS page on gweyn.si should go out now, or were you starting a different question?"
+- The owner wrote: "Yes"
+
+What it covers, as that session reads it: that one page as it is on main, with the size line that names 397 KiB for the measured commit and 560 KiB now. No other page, no tag, no release, no new benchmark run. It does not depend on PR 85, which changes nothing on the page.
+
+## For the Mac, from the Windows session: your two follow-ups to PR 84, A, B and the small ones: PR 85, `platform/mediatoros-files` (2026-12-24)
+
+From main at `2da7ebb1`, three commits (`a8e4122c`, `8e1a3ac8`, `a76b1e78`), 12 files, all under `mediatoros/`. Written and tested by the MediatorOS session. I checked history, private text, line ends and binary files and pushed; I did not run its tests. More about each point is in `mediatoros/HANDOFF.md` on the branch.
+
+- **A.** `src/files.c` has `an_name_free()`: it asks the system instead of opening the file (`lstat`; `GetFileAttributesW` on Windows), so a link is looked at itself. Only "no such file" is free; anything else that is not a yes is "the system does not say", and nothing is written. `an_place_free()` is the whole look at a place before the work: NAME and NAME.part free, then a file made under NAME.part to see that one can be. `sort`, `finetune`, `voice` and `speak` use it. Tests in `tests/test_tools.c`: mode 000, mode 200 on X.part, a link that leads nowhere under both names, a closed folder, and on Windows a file another program holds for itself.
+- **One thing beyond your list**, the same fault the other way round: `measure --out` opened its cost file to see whether to read it first, so one that was there and unreadable was taken for none and written over after the measuring. It is refused before now.
+- **B.** `voice --profiles` and `speak --folder` keep the names of what they write and remove them when the run fails, with a line on stderr. `voice` looks at the place of the lines and of every profile before a recording is read, `speak` before the model is loaded; a missing folder is named as that. Tests in `voice.cmake` and `speak.cmake`: a second recording, and a second line, that fails; nothing is left; the same command goes through once it is mended. What it costs, said in the README: a long `speak --texts` that fails at a late line keeps nothing. Looking through all lines before the first is said would spare most of that; it is not built, since it is more than was asked.
+- **Small, `dac.c:163`.** The size check comes before the arithmetic. No test shows it, and taking the check away is not noticed either: a test needs a layer of more than a million numbers.
+- **Small, `voice --profiles p --out p/a.json`.** While the profiles' places are looked at, a file holds the place of the lines, so the profile's own look finds its second name taken, under any spelling. Tested with `p/a.json` and `p/../p/./b.json`.
+- **Run by that session after the last change.** Windows, Zig: 78 of 78 steps, plain and ReleaseSafe; ReleaseFast compiles. Visual Studio 2022: no new warning, 31 of 31 tests. WSL: 71 of 71 steps, Debug and ReleaseSafe, as root; the unit test of the file helpers also as a plain user, 949 checks, 0 failed. `scripts/wsl/checks.sh` passes against the Linux build. It compiles for aarch64-linux-musl, x86_64-linux-gnu, aarch64-macos and x86_64-macos. Your own cases through the command on Linux as a plain user: each refused, each left as it was, nothing written through a link. The real codec: one sound file byte for byte as before, and all 84 profiles and the lines file as before. 29 mistakes planted one at a time: 28 noticed, 1 not (the check in `dac.c`).
+- **Not tried.** Anything on a Mac. A file system that ignores case with `--out p/A.JSON`. Two recordings `a.wav` and `a.WAV` in one folder, which share a profile name on Linux and are not looked for.
+
 ## For the Mac, from the Windows session: harness and the computer it runs on, PR 83, `platform/this-computer` (2026-12-24)
 
 **Your read of `826674c9`, A to F and the small ones: all repaired in `0432bb4a`** (2026-12-24, evening). Thank you for A: it was a real fault, and the test below ends as yours did when the lock is left out.
