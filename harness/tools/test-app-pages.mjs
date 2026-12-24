@@ -42,6 +42,17 @@ function node(doc, tag) {
     prepend(...kids) { const at = this.children[0] || null; for (const k of kids) this.insertBefore(k, at); },
     insertBefore(k, ref) { if (k.parentNode) k.remove(); k.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(k); else this.children.splice(i, 0, k); },
     removeAttribute(k) { delete this.attrs[k]; },
+    // its texts as nodes, for what parts them (paths()): one set by textContent becomes a node when it is asked for, and normalize() joins them again
+    get nodeType() { return this.tagName === '#TEXT' ? 3 : 1; },
+    get data() { return this.text; },
+    get childNodes() { if (this.text && this.nodeType === 1) { const x = node(doc, '#text'); x.text = this.text; x.parentNode = this; this.text = ''; this.children.unshift(x); } return this.children; },
+    removeChild(k) { k.remove(); return k; },
+    normalize() {
+      const all = [];
+      for (const c of this.children) { const last = all[all.length - 1]; if (c.nodeType === 3 && last && last.nodeType === 3) last.text += c.text; else if (c.nodeType !== 3 || c.text) all.push(c); }
+      if (all.length === 1 && all[0].nodeType === 3) this.text = all.pop().text;
+      this.children = all;
+    },
     replaceWith(other) { const p = this.parentNode; if (other.parentNode) other.remove(); p.children[p.children.indexOf(this)] = other; other.parentNode = p; this.parentNode = null; },
     contains(other) { for (let x = other; x; x = x.parentNode) if (x === this) return true; return false; },
     get nextElementSibling() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; },
@@ -420,7 +431,7 @@ await check('shell.js: a page out of view reads nothing, a closed list neither; 
   eq(stopped({ key: ' ', target }, 'keyup'), 1, 'its end alone:');
 });
 
-await check('shell.js: an item says what it is in words, its text once, its field has a label, its first choice is marked', async () => {
+await check('shell.js: an item says what it is in words, its text once, its field has a label, no choice stands out', async () => {
   const p = await bar([approval(11, { text: 'reason', by: 'schedule:month-end', conversation: 'work', draft: 'Dear Mr Nowak,' }), approval(12, { conversation: 'main', body: 'Run it? 12' })], () => ({ took: 'taken', said: '' }));
   p.state.conversations = [{ name: 'work', title: 'Work' }, { name: 'main', title: 'Main' }];
   await p.poll();
@@ -432,7 +443,7 @@ await check('shell.js: an item says what it is in words, its text once, its fiel
   eq(texts.length, 2, 'the text and the draft fold each on its own:');
   eq(texts[1].querySelector('.draft').textContent, 'Dear Mr Nowak,', 'the draft is in the box:');
   eq(parts.input.getAttribute('aria-label'), 'Deny, and say why', 'label:');
-  eq(parts.buttons[0].className, 'first', 'first choice:');
+  eq(parts.buttons.some((b) => b.classList.contains('first')), false, 'one of its choices stands out:');
   const plain = p.parts(p.rows()[1]);
   eq(plain.meta.textContent, 'Approval · started by you', 'main is not said:');
   eq(plain.text, null, 'a body that is the title is not said twice:');
