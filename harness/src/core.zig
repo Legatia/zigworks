@@ -21872,13 +21872,14 @@ pub const Core = struct {
     fn barJson(c: *Core, a: std.mem.Allocator) ![]const u8 {
         const items = try c.inboxJson(a, false);
         var out: std.ArrayList(u8) = .empty;
-        try out.appendSlice(a, items[0 .. items.len - 1]);
-        try out.appendSlice(a, ",\"closed\":");
+        try out.appendSlice(a, "{\"closed\":");
         {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
             try inbox_mod.renderClosed(&out, a, &c.inbox, c.now(), c.cfg.chat.utc_offset);
         }
+        try out.append(a, ',');
+        try out.appendSlice(a, items[1 .. items.len - 1]);
         try out.print(a, ",\"theme\":\"{s}\",\"live\":", .{@tagName(c.deskTheme())});
         try c.liveJson(a, &out);
         try out.append(a, '}');
@@ -39275,7 +39276,7 @@ test "the_desk_and_the_bar_are_told_how_an_item_closed_and_an_app_is_not" {
     const a = f.e.arena.allocator();
     var ids: [3]u64 = undefined;
     for (&ids) |*id| id.* = try f.core.addItem(.{ .kind = "question", .by = "workflow:w/s", .conversation = "main", .waiter = "harness", .title = "Which one?", .body = "Which one?", .text = .answer });
-    try expectHas(barCall(&f, .GET, "inbox", "").body, ",\"closed\":[]");
+    try expectHas(barCall(&f, .GET, "inbox", "").body, "{\"closed\":[],\"items\":[");
     try expectHas(deskCall(&f, .GET, "state", "", "").body, ",\"closed\":[]");
     const made = jv.str(jv.get(jv.arr(jv.get(jv.parse(a, barCall(&f, .GET, "inbox", "").body), "items")).?[0], "created")).?;
     try t.expect(f.core.settle(ids[0], .withdrawn, .{ .text = "its run stopped", .at = f.core.now(), .via = .harness }));

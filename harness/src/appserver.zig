@@ -2015,7 +2015,7 @@ test "needs_you_in_the_bar_says_an_urgent_alert_keeps_typed_words_and_does_not_m
     const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
     // an urgent alert nobody is on: "Urgent" with no item too, and one sentence in the three places that say it
     try expectHas(shell_js, "var loud = urgent > 0 || alerts > 0;");
-    try expectHas(shell_js, "typeof d.alerts === \"number\" ? d.alerts : 0);");
+    try expectHas(shell_js, "typeof d.alerts === \"number\" ? d.alerts : 0, Array.isArray(d.closed) ? d.closed : []);");
     for ([_][]const u8{ deskFile("desk.js").?, shell_js, inbox_js }) |js| {
         try expectHas(js, "n === 1 ? \"1 urgent alert open\" : n + \" urgent alerts open\"");
         try expectHas(js, "n === 1 ? \"Answer it in Telegram, or under Needs you when it asks.\" : \"Answer them in Telegram, or under Needs you when they ask.\"");
