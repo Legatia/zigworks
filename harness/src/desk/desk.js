@@ -1960,19 +1960,25 @@ function renderTopics() {
 }
 
 function renderApps() {
-  steady(() => sync($("apps"), ((S.data && S.data.apps) || []).map((app) => ({
-    key: app.name,
-    sig: JSON.stringify([app.title, !!app.changed]),
-    make: () => {
-      const li = el("li");
-      const link = el("a", null, app.title);
-      // (its files changed outside harness: it isn't served, and the page behind its link says why)
-      if (app.changed) link.append(" ", el("small", null, "changed"));
-      link.href = "/desk/apps/" + encodeURIComponent(app.name);
-      li.append(link);
-      return li;
-    },
-  }))));
+  const all = (S.data && S.data.apps) || [];
+  steady(() => sync($("apps"), all.map((app) => {
+    // two of one title have their names beside them, as on the page of apps (one that changed has its name for a title)
+    const twin = !app.changed && all.some((x) => x.name !== app.name && x.title.toLowerCase() === app.title.toLowerCase());
+    return {
+      key: app.name,
+      sig: JSON.stringify([app.title, !!app.changed, twin]),
+      make: () => {
+        const li = el("li");
+        const link = el("a", null, app.title);
+        // (its files changed outside harness: it isn't served, and the page behind its link says why)
+        if (app.changed) link.append(" ", el("small", null, "changed"));
+        else if (twin) link.append(" ", el("small", null, "· " + app.name));
+        link.href = "/desk/apps/" + encodeURIComponent(app.name);
+        li.append(link);
+        return li;
+      },
+    };
+  })));
 }
 
 /**

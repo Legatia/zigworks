@@ -4325,4 +4325,7 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(js, "\"/desk/apps/\"");
     // (an app whose files changed outside harness is listed too, and marked)
     try expectHas(js, "if (app.changed) link.append(\" \", el(\"small\", null, \"changed\"));");
+    // (and two of one title have their names beside them, as on the page of apps)
+    try expectHas(js, "const twin = !app.changed && all.some((x) => x.name !== app.name && x.title.toLowerCase() === app.title.toLowerCase());");
+    try expectHas(js, "else if (twin) link.append(\" \", el(\"small\", null, \"\u{b7} \" + app.name));");
 }
