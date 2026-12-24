@@ -4,6 +4,8 @@
 // The app is told: {open: true} (bring the desk window up), {float: false}
 // (close this window), {height: N} (the page's height in CSS pixels).
 
+import "/desk/static/bidi.js";
+
 const $ = (id) => document.getElementById(id);
 const API = "/desk/api/";
 // out: the session is gone (401); lost: harness doesn't answer, or answers
@@ -41,7 +43,8 @@ function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
-  return e;
+  // (what another direction's letters do to a line: bidi.js)
+  return bidi.text(e, "label");
 }
 
 /** `s` written into `e`: a code harness writes for a character that hides or reorders text (`\u{202E}`, `\x{FF}`) stands in a box of its own, as in Files. Text and spans only, never HTML; read as a whole, the same letters. */
@@ -145,8 +148,9 @@ function render() {
   document.body.dataset.state = st;
   const name = $("name");
   name.textContent = who();
+  bidi.name(name);
   // a long name is cut short: whole on hover (and only then: no tooltip repeats what is on screen)
-  name.title = name.scrollWidth > name.clientWidth ? who() : "";
+  name.title = name.scrollWidth > name.clientWidth ? bidi.line(who(), "name") : "";
   $("state").textContent = S.out ? "Signed out" : S.lost ? "Not connected" : labels[st];
   const text = lineNow(st);
   const line = $("line");
@@ -156,7 +160,7 @@ function render() {
   // (harness isn't answering: in the error's colour, and whole)
   line.classList.toggle("bad", !S.out && !!S.lost);
   // (a run's label is cut after two rows: whole on hover then)
-  line.title = text && line.scrollHeight > line.clientHeight + 1 ? text : "";
+  line.title = text && line.scrollHeight > line.clientHeight + 1 ? bidi.line(text) : "";
   // (the session's end: the line goes by itself)
   clearTimeout(liveTimer);
   if (st === "live") liveTimer = setTimeout(render, liveLeft() + 50);
@@ -172,11 +176,14 @@ function render() {
 function sayLine(line, text, live) {
   const b = line.querySelector("button");
   if (live && b) {
-    if (b.textContent !== text) b.firstChild.textContent = text;
+    if (b.textContent === text) return;
+    b.firstChild.textContent = text;
+    bidi.text(b.firstChild, "label");
     return;
   }
   const had = !!b && b === document.activeElement;
   line.textContent = live ? "" : text;
+  bidi.text(line, "label");
   line.classList.toggle("live", live);
   if (live) line.append(link("live", "", text, () => bridge({ open: true })));
   if (had) focusOn($("face"));
@@ -359,7 +366,7 @@ const behind = () => shownId !== null && !shownUrgent && urgents() > 0;
 let refocus = "";
 
 function said(text, bad) {
-  const p = put(el("p", "said" + (bad ? " bad" : "")), text);
+  const p = bidi.text(put(el("p", "said" + (bad ? " bad" : "")), text), "label");
   p.setAttribute("role", "status");
   return p;
 }
@@ -392,8 +399,8 @@ function titled(title, body) {
 }
 
 /** A text of the item that scrolls in itself past eight lines: its foot fades while more is below, and the keyboard can scroll it. */
-function scroller(k, cls, text = "") {
-  const d = paths(put(el("div", cls), text), true);
+function scroller(k, cls, text = "", under) {
+  const d = bidi.text(paths(put(el("div", cls), text), true), under);
   d.dataset.k = k;
   d.addEventListener("scroll", () => { fade(d); look(); });
   return d;
@@ -547,7 +554,7 @@ function tell(why) {
   // (its room stays: the answers over it don't move)
   line.style.minHeight = line.offsetHeight + "px";
   line.textContent = "";
-  put(line, why || (o ? o.text : ""));
+  bidi.text(put(line, why || (o ? o.text : "")), "label");
   line.classList.toggle("bad", !why && !!o && o.bad);
 }
 
@@ -692,11 +699,11 @@ function renderNeed() {
   box.append(part);
   // (one with no title is titled by its kind, as in the bar)
   const [name, body] = titled(it.title, it.body || "");
-  const title = paths(put(el("div", "title"), name || kindOf(it)));
+  const title = bidi.text(paths(put(el("div", "title"), name || kindOf(it))), bidi.call(name));
   title.dataset.k = "title";
   part.append(title);
   texts = [];
-  if (body) texts.push(scroller("body", "body", body));
+  if (body) texts.push(scroller("body", "body", body, bidi.call(name, body)));
   if (it.draft) texts.push(scroller("draft", "draft", it.draft));
   part.append(...texts);
   // an app's save: its review page opens in the desk's window (a link, no answer)
@@ -721,7 +728,7 @@ function renderNeed() {
   } else {
     const row = el("div", "choices");
     (it.choices || []).forEach((c, i) => {
-      const b = put(el("button", REFUSING.includes(c.key) ? "" : "allows"), c.label);
+      const b = bidi.text(put(el("button", REFUSING.includes(c.key) ? "" : "allows"), c.label), "label");
       b.type = "button";
       b.dataset.k = "c" + i;
       b.addEventListener("click", (e) => answer(box, it, c, b, e));
@@ -767,6 +774,7 @@ function around(it, rest, where, outcome) {
   meta.textContent = "";
   if (it.urgent) meta.append(el("span", "urg", facts.shift()), facts.length ? " ·\u00a0" : "");
   meta.append(facts.join(" ·\u00a0"));
+  bidi.text(meta, "label");
   // a written answer and the other items are the desk's (both said where words are the only answer)
   const worded = it.text && it.text !== "none" && !ended();
   box.querySelector('[data-k="desk"] span').textContent = worded && rest > 0 && !(it.choices || []).length ? "Answer in words on the desk ·\u00a0" + rest + " more" : rest > 0 ? (rest === 1 ? "1 more on the desk" : rest + " more on the desk") : worded ? "Answer in words on the desk" : "Open the desk";
@@ -778,7 +786,7 @@ function around(it, rest, where, outcome) {
   if (told || line.textContent === text) return;
   line.style.minHeight = "";
   line.textContent = "";
-  put(line, text);
+  bidi.text(put(line, text), "label");
   line.classList.toggle("bad", !!text && outcome.bad);
 }
 
@@ -845,7 +853,7 @@ async function answer(box, it, c, pressed, e) {
   if (taken) {
     // the item is answered: its box stays, its buttons off, while the line is read
     line.textContent = "";
-    put(line, text);
+    bidi.text(put(line, text), "label");
     hold = { at: performance.now(), over: false };
     setTimeout(() => { hold.over = true; loadState(); }, 1600);
     fitHeight();
@@ -869,6 +877,8 @@ function showSaid(m) {
   const text = words.length > 400 ? words.slice(0, 400) + "…" : words;
   $("saidWho").textContent = who();
   $("saidText").textContent = text;
+  bidi.name($("saidWho"));
+  bidi.text($("saidText"));
   // (its name says what a press does)
   $("saidBtn").setAttribute("aria-label", "Open the desk: " + who() + " said: " + text);
   $("said").hidden = false;
@@ -1145,8 +1155,8 @@ $("close").addEventListener("click", () => bridge({ float: false }));
 // the window's size changed: what scrolls and what is cut are judged again
 window.addEventListener("resize", () => {
   const name = $("name"), line = $("line");
-  name.title = name.scrollWidth > name.clientWidth ? name.textContent : "";
-  line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? line.textContent : "";
+  name.title = name.scrollWidth > name.clientWidth ? bidi.line(name.textContent, "name") : "";
+  line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? bidi.line(line.textContent) : "";
   fitHeight();
   sized();
 });

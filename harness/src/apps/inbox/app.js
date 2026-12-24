@@ -56,7 +56,8 @@
     var e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
-    return e;
+    // (what another direction's letters do to a line: bidi.js)
+    return bidi.text(e, "label");
   }
 
   // The characters that hide or reorder text: the same ones as in what
@@ -222,8 +223,8 @@
 
   // One of an item's texts: at most 8 rows of it, the rest one press away
   // ("Show all", as on the desk). `first`: shown whole until the reader folds it.
-  function text(m, key, cls, value, first) {
-    var pre = paths(mark(el("pre", cls), value), true);
+  function text(m, key, cls, value, first, under) {
+    var pre = bidi.text(paths(mark(el("pre", cls), value), true), under);
     var more = el("button", "link more");
     more.type = "button";
     more.setAttribute("data-more", key);
@@ -288,16 +289,16 @@
     var drawn = { said: said, li: li, folds: [] };
     li.setAttribute("data-item", String(it.id));
     var both = titled(it.title, typeof it.body === "string" ? it.body : "");
-    li.append(paths(mark(el("div", "title"), words(both[0]) || cap(it.kind))));
+    li.append(bidi.text(paths(mark(el("div", "title"), words(both[0]) || cap(it.kind))), bidi.call(both[0])));
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
     var facts = [cap(it.kind), "started by " + starter(it.by), it.conversation && it.conversation !== "main" ? "in " + (titles[it.conversation] || it.conversation) : "", when(it.created)];
     if (it.count > 1) facts.push("asked " + it.count + TIE + "times");
-    var m = mark(el("div", "meta"), plain(facts.filter(Boolean).join(SEP)));
+    var m = bidi.text(mark(el("div", "meta"), plain(facts.filter(Boolean).join(SEP))), "label");
     if (urgent) m.prepend(el("span", "urgent", "Urgent"), document.createTextNode(SEP));
     m.title = "Item " + it.id;
     // (what waits says first what it asks, as everywhere: its facts are under its texts)
     if (!waiting) li.append(m);
-    if (both[1]) text(drawn, it.id + " body", "body", both[1], it.id === wanted);
+    if (both[1]) text(drawn, it.id + " body", "body", both[1], it.id === wanted, bidi.call(both[0], both[1]));
     if (typeof it.draft === "string" && it.draft) text(drawn, it.id + " draft", "draft", it.draft, it.id === wanted);
     if (waiting) {
       // the review page of an app's save: harness's page around this one opens it
@@ -333,7 +334,7 @@
     } else if (words(a.text)) end.push(words(a.text));
     end.push(when(a.at || (it.status === "expired" ? it.expires : "")));
     if (own) end.push(places[a.via] || (a.via ? "via " + plain(a.via) : ""));
-    li.append(mark(el("div", "meta end"), end.filter(Boolean).join(SEP)));
+    li.append(bidi.text(mark(el("div", "meta end"), end.filter(Boolean).join(SEP)), "label"));
     return drawn;
   }
 

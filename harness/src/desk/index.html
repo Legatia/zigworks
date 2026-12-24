@@ -98,7 +98,7 @@
         </div>
         <form class="compose" id="compose">
           <label class="sr" for="msg">Message</label>
-          <div class="field"><textarea id="msg" rows="1" autocomplete="off" placeholder="Message"></textarea></div>
+          <div class="field"><textarea id="msg" dir="auto" rows="1" autocomplete="off" placeholder="Message"></textarea></div>
           <button type="button" id="stopBtn" class="btn cut-s stop" aria-label="Stop everything running" title="Stop everything running" hidden>Stop</button>
           <button type="button" id="micBtn" class="icon cut-s" aria-pressed="false" aria-label="Record a message" title="Record a message" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><rect x="9" y="3" width="6" height="12"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
@@ -204,14 +204,14 @@
       <legend>Details</legend>
       <div class="form">
         <label for="whoName">Name</label>
-        <div class="setting"><input type="text" id="whoName" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="whoOutcome whoNameHint"><p class="outcome" id="whoOutcome" role="status" hidden></p><p class="hint" id="whoNameHint" hidden>Up to 40 characters.</p></div>
+        <div class="setting"><input type="text" id="whoName" dir="auto" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="whoOutcome whoNameHint"><p class="outcome" id="whoOutcome" role="status" hidden></p><p class="hint" id="whoNameHint" hidden>Up to 40 characters.</p></div>
         <label for="whoAddress">Addresses you as</label>
-        <div class="setting"><input type="text" id="whoAddress" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title" aria-describedby="whoAddressOutcome whoAddressHint"><p class="outcome" id="whoAddressOutcome" role="status" hidden></p><p class="hint" id="whoAddressHint" hidden>Up to 40 characters.</p></div>
+        <div class="setting"><input type="text" id="whoAddress" dir="auto" maxlength="40" autocomplete="off" spellcheck="false" placeholder="No name or title" aria-describedby="whoAddressOutcome whoAddressHint"><p class="outcome" id="whoAddressOutcome" role="status" hidden></p><p class="hint" id="whoAddressHint" hidden>Up to 40 characters.</p></div>
         <label for="whoLanguage">Language</label>
         <div class="setting hinted"><input type="text" id="whoLanguage" maxlength="16" autocomplete="off" spellcheck="false" placeholder="The one you write in" aria-describedby="whoLanguageOutcome whoLanguageHint"><p class="outcome" id="whoLanguageOutcome" role="status" hidden></p><p class="hint" id="whoLanguageHint">A code, like en or pl.</p></div>
       </div>
       <label class="block" for="whoWords">Your own words</label>
-      <textarea id="whoWords" rows="4" maxlength="4096" placeholder="None" aria-describedby="whoWordsHint whoWordsOutcome"></textarea>
+      <textarea id="whoWords" dir="auto" rows="4" maxlength="4096" placeholder="None" aria-describedby="whoWordsHint whoWordsOutcome"></textarea>
       <div class="row end words">
         <p class="hint" id="whoWordsHint">Up to 4 KB.</p>
         <p class="outcome" id="whoWordsOutcome" role="status" hidden></p>
@@ -362,7 +362,7 @@
       <div class="list-top" id="connTop">
         <p class="tally" id="connCount" role="status" hidden></p>
         <label class="sr" for="connFind">Filter connectors</label>
-        <input type="search" id="connFind" class="conn-find" placeholder="Filter" maxlength="40" autocomplete="off" spellcheck="false" hidden>
+        <input type="search" id="connFind" dir="auto" class="conn-find" placeholder="Filter" maxlength="40" autocomplete="off" spellcheck="false" hidden>
       </div>
       <p class="outcome bad" id="connNote" role="status" hidden></p>
       <p class="outcome bad failed" id="connFailed" role="status" hidden><span></span> <button type="button" class="link" id="connAgain">Try again</button></p>

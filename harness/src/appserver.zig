@@ -133,6 +133,7 @@ pub const desk_files = [_][2][]const u8{
     .{ "float.html", @embedFile("desk/float.html") },
     .{ "float.css", @embedFile("desk/float.css") },
     .{ "float.js", @embedFile("desk/float.js") },
+    .{ "bidi.js", @embedFile("apps/common/bidi.js") },
     .{ "vendor/three.module.min.js", @embedFile("desk/vendor/three.module.min.js") },
     .{ "fonts/chakra-petch-latin-400-normal.woff2", @embedFile("desk/fonts/chakra-petch-latin-400-normal.woff2") },
     .{ "fonts/chakra-petch-latin-500-normal.woff2", @embedFile("desk/fonts/chakra-petch-latin-500-normal.woff2") },
@@ -160,16 +161,19 @@ pub const builtins = [_]Builtin{
     .{ .name = "inbox", .title = "Inbox", .files = &.{
         .{ "index.html", @embedFile("apps/inbox/index.html") },
         .{ "app.js", @embedFile("apps/inbox/app.js") },
+        .{ "bidi.js", @embedFile("apps/common/bidi.js") },
         .{ "style.css", @embedFile("apps/common/style.css") },
     } },
     .{ .name = "log", .title = "Log", .files = &.{
         .{ "index.html", @embedFile("apps/log/index.html") },
         .{ "app.js", @embedFile("apps/log/app.js") },
+        .{ "bidi.js", @embedFile("apps/common/bidi.js") },
         .{ "style.css", @embedFile("apps/common/style.css") },
     } },
     .{ .name = "files", .title = "Files", .files = &.{
         .{ "index.html", @embedFile("apps/files/index.html") },
         .{ "app.js", @embedFile("apps/files/app.js") },
+        .{ "bidi.js", @embedFile("apps/common/bidi.js") },
         .{ "style.css", @embedFile("apps/common/style.css") },
     } },
 };
@@ -187,6 +191,7 @@ pub const Builtin = struct {
 
 const shell_css = @embedFile("apps/common/shell.css");
 const shell_js = @embedFile("apps/common/shell.js");
+const bidi_js = @embedFile("apps/common/bidi.js");
 
 /// One of the desk's fonts by the path the stylesheets ask for it under
 /// (`fonts/NAME.woff2`, relative to `/s/TOKEN/shell.css` and to an app's
@@ -692,6 +697,7 @@ pub const Server = struct {
         if (sub.len == 0) return s.shellPage(req, try s.homeHtml(a, s.deskSession(rq.cookie)), own_origin);
         if (std.mem.eql(u8, sub, "shell.css")) return s.respond(req, .ok, shell_css, "text/css; charset=utf-8", own_origin, .shell, null);
         if (std.mem.eql(u8, sub, "shell.js")) return s.respond(req, .ok, shell_js, "text/javascript; charset=utf-8", own_origin, .shell, null);
+        if (std.mem.eql(u8, sub, "bidi.js")) return s.respond(req, .ok, bidi_js, "text/javascript; charset=utf-8", own_origin, .shell, null);
         // the desk's fonts, beside the stylesheet that asks for them
         if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
         if (std.mem.startsWith(u8, sub, "review/")) return s.reviewPage(a, rq, sub["review/".len..], apps_link);
@@ -798,7 +804,7 @@ pub const Server = struct {
     }
 
     fn pageTail(s: *Server, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
-        try out.print(a, "</div><script src=\"/s/{s}/shell.js\"></script></body></html>", .{&s.shell_token});
+        try out.print(a, "</div><script src=\"/s/{s}/bidi.js\"></script><script src=\"/s/{s}/shell.js\"></script></body></html>", .{ &s.shell_token, &s.shell_token });
     }
 
     /// `title` as text (a page's title, a frame's name); `heading` the same
@@ -1943,6 +1949,7 @@ test "builtin_apps_from_the_binary" {
     for (builtins) |b| {
         const page = try get(f.a, f.s.port, try f.appPath(b.name, "0.3.0", ""), try f.frame());
         try t.expectEqual(200, page.status);
+        try expectHas(page.body, "<script src=\"bidi.js\"></script>");
         try expectHas(page.body, "<script src=\"app.js\"></script>");
         try t.expect(std.mem.indexOf(u8, page.body, "<script>") == null);
         try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath(b.name, "0.3.0", "app.js"), f.host)).status);
@@ -1988,6 +1995,31 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
     }
 }
 
+test "a_text_from_right_to_left_is_laid_out_by_one_helper_on_every_page" {
+    const js: []const u8 = bidi_js;
+    // the desk's modules import it, the other pages load it before what uses it
+    try t.expectEqualStrings(js, deskFile("bidi.js").?);
+    try expectHas(deskFile("desk.js").?, "import \"/desk/static/bidi.js\";");
+    try expectHas(deskFile("float.js").?, "import \"/desk/static/bidi.js\";");
+    for (builtins) |b| {
+        const page = b.file("index.html").?;
+        try t.expect(std.mem.indexOf(u8, page, "<script src=\"bidi.js\"></script>").? < std.mem.indexOf(u8, page, "<script src=\"app.js\"></script>").?);
+        try t.expectEqualStrings(js, b.file("bidi.js").?);
+    }
+    // what it takes for a tool's call is what `askshow` writes over one
+    var buf: [200]u8 = undefined;
+    try expectHas(js, try std.fmt.bufPrint(&buf, "(?:{s}|{s}|{s}|{s}) \\(/", .{ askshow.inWords(.shell), askshow.inWords(.mcp), askshow.inWords(.money), askshow.inWords(.own) }));
+    // no markup is parsed, and no character is added to a text on the page
+    for ([_][]const u8{ "innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "DOMParser", "document.write" }) |way|
+        try t.expect(std.mem.indexOf(u8, js, way) == null);
+    // the fields that take prose go by their own first letter
+    for ([_][]const u8{ "msg", "whoName", "whoAddress", "whoWords" }) |id| {
+        const at = std.mem.indexOf(u8, deskFile("index.html").?, try std.fmt.bufPrint(&buf, " id=\"{s}\"", .{id})).?;
+        const end = std.mem.indexOfScalarPos(u8, deskFile("index.html").?, at, '>').?;
+        try expectHas(deskFile("index.html").?[at..end], " dir=\"auto\"");
+    }
+}
+
 test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you" {
     // one set of characters: the Files app's line, as it stands there
     const files_js: []const u8 = @embedFile("apps/files/app.js");
@@ -1997,10 +2029,10 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     const inbox_js = @embedFile("apps/inbox/app.js");
     for ([_][]const u8{ log_js, inbox_js, shell_js }) |js| try expectHas(js, hidden);
     // the Log: what a line says, its second row, a run's name in the list and over its lines
-    try expectHas(log_js, "put(el(\"div\", \"what\"), d.what)");
-    try expectHas(log_js, "put(el(\"div\", \"meta\"), d.meta)");
+    try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\")");
+    try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta)");
     try expectHas(log_js, "put(el(\"span\", \"name\"), text(r.label) || \"Run \" + r.rid)");
-    try expectHas(log_js, "put(title, \"Run \" + rid + (label ? \": \" + label : \"\"));");
+    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"));");
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
@@ -2019,10 +2051,10 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
         try expectHas(x[0], try std.fmt.bufPrint(&buf, "{s}.opt {{ display: inline-block; max-width: 100%; }}", .{x[1]}));
         try expectHas(x[0], try std.fmt.bufPrint(&buf, "{s}.dash {{ white-space: nowrap; }}", .{x[1]}));
     }
-    try expectHas(inbox_js, "var pre = paths(mark(el(\"pre\", cls), value), true);");
-    try expectHas(shell_js, "text.append(paths(mark(el(\"div\", x[0]), x[1]), true));");
+    try expectHas(inbox_js, "var pre = bidi.text(paths(mark(el(\"pre\", cls), value), true), under);");
+    try expectHas(shell_js, "text.append(bidi.text(paths(mark(el(\"div\", x[0]), x[1]), true), x[2]));");
     try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
-    try expectHas(shell_js, "var btn = mark(el(\"button\"), c.label);");
+    try expectHas(shell_js, "var btn = bidi.text(mark(el(\"button\"), c.label), \"label\");");
     // no answer is filled, 12 px part them, and an input method's Enter sends nothing
     try t.expect(std.mem.indexOf(u8, shell_css, "button.first") == null);
     try t.expect(std.mem.indexOf(u8, shell_js, "\"first\"") == null);
@@ -2052,7 +2084,8 @@ test "the_log_and_the_inbox_part_no_fact_and_the_log_counts_only_lines_it_has_re
     // while no line was ever read, the line over them says why, never a count
     try expectHas(log_js, "var none = !run && !loaded;");
     try expectHas(log_js, "none ? \"\" : counted);");
-    try t.expectEqual(1, std.mem.count(u8, log_js, "put(state, "));
+    try t.expectEqual(1, std.mem.count(u8, log_js, "say(state, "));
+    try t.expect(std.mem.indexOf(u8, log_js, "put(state, ") == null);
     try t.expect(std.mem.indexOf(u8, log_js, "state.textContent = ") == null);
     // the filter is drawn once the runs have answered, and stays where it is
     try expectHas(@embedFile("apps/log/index.html"), "<div id=\"linesPart\" hidden>");
@@ -2474,7 +2507,7 @@ test "the_desks_fonts_are_served_beside_harnesss_stylesheet_and_the_built_in_app
     const other = try get(a, f.s.port, "/s/AAAAAAAAAAAAAAAAAAAAAA/inbox", f.host);
     try t.expectEqual(404, other.status);
     try t.expect(token_refusals.* != never);
-    for ([_][]const u8{ font, "shell.css", "shell.js", "fonts/jetbrains-mono-latin-400-normal.woff2" }) |sub| {
+    for ([_][]const u8{ font, "shell.css", "shell.js", "bidi.js", "fonts/jetbrains-mono-latin-400-normal.woff2" }) |sub| {
         token_refusals.* = never;
         const got = try get(a, f.s.port, try std.fmt.allocPrint(a, "/s/AAAAAAAAAAAAAAAAAAAAAA/{s}", .{sub}), f.host);
         try t.expectEqual(other.status, got.status);
@@ -2673,7 +2706,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
         try t.expectEqual(200, got.status);
         try expectHas(got.body, "<section id=\"bar\"");
         try expectHas(got.body, try std.fmt.allocPrint(a, "data-api=\"/s/{s}/api/\"", .{&f.s.shell_token}));
-        try expectHas(got.body, try std.fmt.allocPrint(a, "<script src=\"/s/{s}/shell.js\"></script>", .{&f.s.shell_token}));
+        try expectHas(got.body, try std.fmt.allocPrint(a, "<script src=\"/s/{s}/bidi.js\"></script><script src=\"/s/{s}/shell.js\"></script>", .{ &f.s.shell_token, &f.s.shell_token }));
         try t.expect(std.mem.indexOf(u8, got.body, "<script>") == null);
         // the list is named as the desk names it, and is laid over the page
         // under the header (closed until the header's control opens it): it
@@ -3657,7 +3690,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (that room takes no word down alone, and a path in a title goes on to
     // the next line after a slash, so no line of a title is empty)
     try expectHas(css, "overflow-wrap: anywhere; text-wrap: balance; }");
-    try expectHas(js, "  box.append(paths(spell(el(\"div\", \"title\"), title || kind)));");
+    try expectHas(js, "  const head = bidi.text(paths(spell(el(\"div\", \"title\"), title || kind)), bidi.call(title));");
     // an option in the title or the text is never parted at its dashes ("npm install -" / "-save-dev" reads as another command)
     try expectHas(deskFile("desk.css").?, ".item .opt { display: inline-block; max-width: 100%; }\n.item .dash { white-space: nowrap; }");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
@@ -3795,10 +3828,10 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     // code: marked in the title, the text, the draft, the answers and the
     // line that says which one was given
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-    try expectHas(float, "paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
-    try expectHas(float, "const d = paths(put(el(\"div\", cls), text), true);");
-    try expectHas(float, "const b = put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label);");
-    try expectHas(float, "put(line, text);");
+    try expectHas(float, "paths(put(el(\"div\", \"title\"), name || kindOf(it))), bidi.call(name));");
+    try expectHas(float, "const d = bidi.text(paths(put(el(\"div\", cls), text), true), under);");
+    try expectHas(float, "const b = bidi.text(put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label), \"label\");");
+    try expectHas(float, "bidi.text(put(line, text), \"label\");");
     const css = deskFile("float.css").?;
     try expectHas(css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
     try expectHas(css, ".need .choices button .spelled { color: inherit; }");
@@ -3883,7 +3916,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (e instanceof SignedOut) why = refusal(e, \"Not answered. \");");
     try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof NoAnswer ? UNPRESSED");
     // an item without a title is titled by its kind
-    try expectHas(js, "title || kind)));");
+    try expectHas(js, "title || kind)), bidi.call(title));");
     // another item under the same number is a new row, and so is one drawn
     // again after its "Dismiss": both are made anew, and held for it
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
@@ -4460,17 +4493,17 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     // a hidden character's code stands in a marked box in an item's title,
     // text, draft and answers, made of text and spans; the letters stay
     try expectHas(js, "if (t) e.append(i % 2 ? el(\"span\", \"spelled\", t) : t); });");
-    try expectHas(js, "const d = paths(spell(el(\"div\", draft ? \"body draft\" : \"body\"), text), true);");
-    try expectHas(js, "box.append(paths(spell(el(\"div\", \"title\"),");
+    try expectHas(js, "const d = bidi.text(paths(spell(el(\"div\", draft ? \"body draft\" : \"body\"), text), true), under);");
+    try expectHas(js, "bidi.text(paths(spell(el(\"div\", \"title\"), ");
     // (the room a title's path has to break is an empty element, no letter)
     try expectHas(js, "[...(i ? [el(\"wbr\")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el(\"span\", \"dash\", t) : t)) : [s])]");
     const float_js = deskFile("float.js").?;
     try expectHas(float_js, "const OPTION = /(^|[^\\w-])(--?[^\\s-]|--$)/;");
     try expectHas(float_js, "const DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
     try expectHas(float_js, "[...(i ? [el(\"wbr\")] : []), ...(option ? s.split(DASHES).map((t, j) => (j % 2 ? el(\"span\", \"dash\", t) : t)) : [s])]");
-    try expectHas(float_js, "const title = paths(put(el(\"div\", \"title\"), name || kindOf(it)));");
+    try expectHas(float_js, "const title = bidi.text(paths(put(el(\"div\", \"title\"), name || kindOf(it))), bidi.call(name));");
     try expectHas(deskFile("float.css").?, "white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }");
-    try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");
+    try expectHas(js, "const b = bidi.text(spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\"), \"label\");");
     try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
     // links: http and https only, no way back to this page, and the host
     // the address really has wherever the words don't show it

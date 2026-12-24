@@ -451,6 +451,9 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 .item.gone > .title-foot { display: none; }
 .item.covers > .title-foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: linear-gradient(to bottom, var(--ground), transparent); pointer-events: none; }
 .title-foot > .link { position: absolute; right: 0; bottom: -11px; }
+/* (a right-to-left title's last line ends on the left) */
+.item > .title[dir="rtl"]::after { unicode-bidi: isolate; padding: 0 17px 0 0; }
+.title[dir="rtl"] + .title-foot > .link { right: auto; left: 0; }
 /* (panTo, desk.js: there for one scroll) */
 .pan-mark { position: absolute; width: 1px; }
 /* (what the focus goes to is scrolled clear of the title and of the fade at the foot) */

@@ -14,11 +14,12 @@
 <div class="fold"><button type="button" class="link" id="runsMore" aria-controls="runs" hidden></button></div>
 <div id="linesPart" hidden>
 <div class="row"><h2 id="title">Lines, newest first</h2><button type="button" class="btn" id="back" hidden>All lines</button></div>
-<p class="tools"><input type="search" id="filter" placeholder="Filter" aria-label="Filter the lines"> <button type="button" class="btn" id="verify">Verify the log</button> <span id="verified" role="status"></span></p>
+<p class="tools"><input type="search" id="filter" dir="auto" placeholder="Filter" aria-label="Filter the lines"> <button type="button" class="btn" id="verify">Verify the log</button> <span id="verified" role="status"></span></p>
 <div class="count"><p class="state" id="state" role="status"></p><button type="button" class="link" id="fresh" hidden></button><span class="meta" id="going" hidden>Running</span></div>
 <ul class="list lines" id="lines" aria-labelledby="title"></ul>
 </div>
 <p class="lost" id="lost" role="status" hidden></p>
+<script src="bidi.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

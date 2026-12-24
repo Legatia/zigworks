@@ -327,6 +327,15 @@ under `harness-vVERSION`.
   sent at 00:30 had the day before. So it is on the desk, in the floating
   window, in Settings' Changes, and in the Inbox and Log apps. An app gets
   the clock's changes with its answers (`utc_changes`, docs/apps.md).
+- Arabic, Hebrew and other text from right to left stands in the order it
+  was written, on the desk, in the floating window, in the bar, in the
+  built-in apps and in Settings: each line runs from the side its own first
+  letter asks for, in an open item, in the chat, and in the fields while you
+  type. Commands, addresses and amounts with their currency keep reading
+  from left to right inside it.
+- A name or title in such letters no longer changes the place of what stands
+  beside it: "Send to X 500 PLN" and "X, 21:52" read in that order whatever
+  letters X has. One that is too long for its place is cut at its own end.
 
 ### Times
 

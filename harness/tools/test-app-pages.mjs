@@ -116,6 +116,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
       getBoundingClientRect() { const r = this.t.of.getBoundingClientRect(); return this.at ? { ...r, top: Math.max(r.top, r.bottom - 20) } : { ...r, bottom: Math.min(r.bottom, r.top + 20) }; },
     }),
     querySelector: (sel) => (sel === 'header' ? document.getElementById('header') : sel === 'body > .under > iframe' ? frame : null),
+    // (what harness wrote into the page: nothing here)
+    querySelectorAll: () => [],
     addEventListener(kind, fn) { (p.listeners[kind] = p.listeners[kind] || []).push(fn); },
     // what is under the pointer: what the check put there (p.point)
     elementFromPoint: () => p.pointed || null,
@@ -158,7 +160,10 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     ...more,
   };
   if (ready) ready(p);
-  vm.runInNewContext(code || readFileSync(here(file), 'utf8'), ctx, { filename: file });
+  // (bidi.js stands before every one of them, as in the pages)
+  vm.createContext(ctx);
+  vm.runInContext(readFileSync(here('../src/apps/common/bidi.js'), 'utf8'), ctx, { filename: 'bidi.js' });
+  vm.runInContext(code || readFileSync(here(file), 'utf8'), ctx, { filename: file });
   p.tick = () => p.timers.forEach((t) => t.fn());
   p.show = (visible) => {
     p.hidden = !visible;
@@ -2212,6 +2217,31 @@ await check('desk-app setup page: the second a warning is to be seen for is one 
   p.i('address');
   p.later(100);
   eq(p.go(), 1, 'seen before the bubble came:');
+});
+
+// Text from right to left (apps/common/bidi.js): what stands apart in a line.
+const bidi = vm.runInNewContext(readFileSync(here('../src/apps/common/bidi.js'), 'utf8') + ';bidi');
+const apart = (s, as) => bidi.all(s, as).map(([from, to, dir]) => s.slice(from, to) + (dir === 'rtl' ? ' <' : ' >')).join(' | ');
+await check('bidi.js: a command, an address and an amount in a Hebrew line stand apart whole, and so does a Hebrew name in an English one', () => {
+  eq(apart('גדי rm -rf /home/dana --keep 500 USD pay@evil.example'), 'rm -rf /home/dana --keep 500 USD pay@evil.example >', 'a command:');
+  eq(apart('העברה של 500 € ל-pay@evil.example, 5% עד 2026-12-24.'), "500 € > | pay@evil.example, 5% > | 2026-12-24 >", 'amounts:');
+  eq(apart('שילמתי 500 \u{1f642} תודה'), '', 'a picture beside a number:');
+  eq(apart('שילמתי 5 %, −20 ₪ -5, 10. תודה'), '5 % > | −20 ₪ -5 >', 'two amounts:');
+  eq(apart('שלום (-500) או -20, -5 %'), '-500 > | -20 > | -5 % >', 'a minus:');
+  eq(apart('Send 500 to גדי 900 PLN, שרה 10.'), 'גדי < | שרה <', 'names:');
+  eq(apart('Run a command (shell): cp גדי שרה 5 /tmp'), 'גדי < | שרה <', 'a command, word by word:');
+  eq(apart('Send 500 to X, 10-20.'), '', 'no such letter:');
+  eq(bidi.line('Open גדי 5', 'label').replace(/[\u2066-\u2069]/g, (c) => '{' + c.charCodeAt(0).toString(16) + '}'), 'Open {2067}גדי{2069} 5', 'a tooltip:');
+});
+
+// (a text of 40 KB of these took ten seconds and more, and the page stood still)
+await check('bidi.js: a long text of brackets, quotes, dashes or blanks takes no time', () => {
+  for (const c of [' ', '.', '(', ')', '"', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/']) for (const as of [undefined, 'label', 'code', 'call']) {
+    const at = performance.now();
+    bidi.all('א x' + c.repeat(40000 / c.length) + 'ב', as);
+    const ms = performance.now() - at;
+    if (ms > 2000) throw new Error(JSON.stringify(c) + ' took ' + Math.round(ms) + ' ms');
+  }
 });
 
 // Where a bubble of the desk names a file for more, the file is there and

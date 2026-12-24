@@ -99,7 +99,7 @@
   }
 
   function say(words, bad) {
-    put(state, words);
+    bidi.text(put(state, words), "label");
     state.className = bad ? "state bad" : "state";
   }
 
@@ -164,7 +164,7 @@
   // opening a path is an action of this page, not an address: a button, in
   // the desk's link form
   function link(label, path) {
-    var b = put(el("button", "link"), label);
+    var b = bidi.name(put(el("button", "link"), label));
     b.type = "button";
     b.addEventListener("click", function (e) {
       if (!stray(e)) open(path, "press");
@@ -194,7 +194,7 @@
       }
       if (i < parts.length || again) last = link(label, at);
       else {
-        last = put(el("span", "here"), label);
+        last = bidi.name(put(el("span", "here"), label));
         last.setAttribute("aria-current", "page");
         last.tabIndex = -1;
       }
@@ -208,7 +208,7 @@
   function outside(why, data, bad) {
     say(why + " (" + size(data.size) + ").", bad);
     note.textContent = "";
-    note.append(document.createTextNode("In the workspace folder: "), put(el("code"), data.path || ""));
+    note.append(document.createTextNode("In the workspace folder: "), bidi.text(put(el("code"), data.path || ""), "code"));
     note.hidden = false;
   }
 
@@ -228,7 +228,7 @@
         var b = el("button", "open");
         b.type = "button";
         b.setAttribute("data-name", e.name);
-        b.append(put(el("span", "name"), e.name), el("span", "meta", folder ? "Folder" : size(e.size)));
+        b.append(bidi.name(put(el("span", "name"), e.name)), el("span", "meta", folder ? "Folder" : size(e.size)));
         b.addEventListener("click", function (press) {
           if (!early(press)) open((path ? path + "/" : "") + e.name, "press");
         });
