@@ -303,7 +303,8 @@
     if (win.scrollY !== stood) movedAt = Date.now();
     if (how === "load" || still) return;
     // The focus: on the folder the reader came out of, else on where this
-    // is in the trail; never left on the page's body.
+    // is in the trail; never left on the page's body. (With the keyboard not
+    // here, the reader typing under Needs you say, it stays where it is.)
     var target = mark;
     if (up) {
       var name = from.slice(here ? here.length + 1 : 0).split("/")[0];
@@ -311,7 +312,7 @@
         if (b.getAttribute("data-name") === name) target = b;
       });
     }
-    if (target) go(target, known || target === mark);
+    if (target && document.hasFocus()) go(target, known || target === mark);
   }
 
   function open(path, how) {

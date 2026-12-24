@@ -86,6 +86,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     // where every element is that a check gives no place of its own
     place: { top: 0, bottom: 0, left: 0, right: 0 },
     get hidden() { return p.hidden; },
+    // `elsewhere`: the keyboard is in another part of the window
+    hasFocus: () => !p.elsewhere,
     getElementById: (id) => (byId[id] = byId[id] || node(document, 'div')),
     createElement: (tag) => node(document, tag),
     createTextNode: (t) => { const x = node(document, '#text'); x.text = String(t); return x; },
@@ -1647,6 +1649,20 @@ await check('files/app.js: the trail takes a press at once, but waits where the 
   await up(1);
   eq(where(), 'Workspace', 'and half a second later:');
   eq(win.scrollY, 300, 'back where the reader was:');
+  // the focus goes along, but not while the keyboard is in another part of the window
+  p.later(600);
+  const row = p.document.activeElement;
+  eq(row.getAttribute('data-name'), 'a', 'the focus is on the folder the reader came out of:');
+  p.elsewhere = true;
+  await p.open('a');
+  eq(where(), 'Workspace a', 'the folder opens:');
+  eq(p.document.activeElement === p.last(), false, 'the focus is not taken to its name:');
+  p.later(600);
+  p.elsewhere = false;
+  await up(1);
+  p.later(600);
+  await p.open('a');
+  eq(p.document.activeElement === p.last(), true, 'and is, with the keyboard here:');
 });
 
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {

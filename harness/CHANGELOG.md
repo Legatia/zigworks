@@ -150,6 +150,8 @@ under `harness-vVERSION`.
 - Under Changes, "Undone" and its time can be read in a narrow window too,
   and no date or time is broken over two lines.
 - In the Log and the Inbox no full stop stands before " · ".
+- A folder that opens late in Files leaves the keyboard where it is, under
+  Needs you in the bar for example.
 - Text copied from Files keeps its empty lines, and the clear parts of a
   picture show a checkerboard, so dark ink can be seen on the dark theme.
 - Page Down and the arrows scroll the review of a save and the page of apps

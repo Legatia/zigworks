@@ -2131,6 +2131,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "return e.detail > 1 || Date.now() - drawnAt < HOLD;");
         try expectHas(js, "if (e.key === \"Enter\" && e.repeat) e.preventDefault();");
     }
+    // a list that comes late takes the keyboard from no other part of the window
+    try expectHas(log_js, "if (document.hasFocus()) title.focus(");
     try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) drawnAt = Date.now();");
@@ -2147,7 +2149,7 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "if (win.scrollY !== y) drawnAt = movedAt = Date.now();");
     }
     try expectHas(log_js, "    go(b || filter);");
-    try expectHas(files_js, "if (target) go(target, known || target === mark);");
+    try expectHas(files_js, "if (target && document.hasFocus()) go(target, known || target === mark);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid);");
