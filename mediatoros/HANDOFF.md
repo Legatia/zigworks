@@ -282,6 +282,43 @@ Direction so far:
   - After these the real codec gives what it gave before: one sound file of
     real tokens byte for byte, and all 84 profiles of the recordings.
   - 13 mistakes were planted in the repairs, one at a time: all were noticed.
+- **Repairs after the second read** (the Mac session again, at zigworks
+  `c7df1e6e`, after the merge; same handoff file):
+  - *A file that is there but cannot be opened counted as free.* Whether a
+    name was taken was found out by opening it for reading. So `sort` and
+    `speak` took the place of a file that may not be read, `sort` removed a
+    file `X.part` that could only be written, and a link that leads nowhere
+    was written through. `an_name_free()` in `src/files.c` asks the system
+    instead, and looks at a link itself: only "no such file" is free, and
+    where the system does not say, nothing is written.
+    `an_place_free()` is the whole look at a place before the work (both
+    names free, and a file can be made there); `sort`, `finetune`, `voice`
+    and `speak` all use it, `finetune` in place of its own older lines.
+    `measure --out` had the same fault the other way round: a cost file that
+    was there and could not be read was taken for none and written over
+    after the measuring; it is refused before.
+  - *A run that failed left its files, and they stopped the next one.*
+    `voice --profiles` and `speak --folder` keep the names of what they
+    write (`made_files` in `src/main.c`) and remove them when the run fails,
+    with a line that says so. This costs a long `speak --texts` everything
+    it has said when a late line fails; looking through all the lines before
+    the first is said would spare most of that, and is not built.
+    Before a recording is read, `voice` now looks at the place of the lines
+    as well as of every profile, so a missing folder is seen at once, and
+    `speak` does the same before the model is loaded.
+  - *The lines under the name of a profile* (`voice --profiles p --out
+    p/a.json`): while the profiles' places are looked at, a file holds the
+    place of the lines, so the same file under any other spelling is seen
+    by the file system itself, and refused.
+  - `src/dac.c`: the size check of a layer comes before the arithmetic with
+    its taps. No test shows either: it takes a layer of more than a million
+    numbers.
+  - Not tried on a Mac. On Linux the unit test ran as root and as a plain
+    user, which differ here: root opens a file that may not be read and
+    looks into any folder. The checks of the command cannot make such a file
+    or a link from Windows, so those cases are in `tests/test_tools.c` only.
+  - 29 mistakes were planted, one at a time: 28 were noticed, the other is
+    the size check above.
 - With pictures and a voice in (2026-12-23), after the repairs the real
   models led to, and with choosing by chance in (both 2026-12-24): Windows
   passes with Zig (78 of 78 steps) and Visual Studio 2022 (31 of 31 tests),
