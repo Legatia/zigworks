@@ -488,26 +488,39 @@ function passing(change) {
 function heldRows(change, shown) {
   moved();
   const was = new Map();
-  for (const r of rows()) was.set(r, r.getBoundingClientRect().top);
+  for (const r of rows()) was.set(r, seenAt(r));
   change();
   for (const r of rows()) {
     if (!was.has(r)) hold(r, shown);
-    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);
+    else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);
   }
   found();
 }
 const rows = () => document.querySelectorAll("#needs .choices, #log .choices");
 
-// Where the page last found each row of answers: on screen (`top`), and in
-// what it is scrolled in (`at`: a scroll of the owner's leaves that as it
-// is). `foundIn`: the sizes it was found in.
+/**
+ * Where a row of answers is for the eye and the hand, in pixels on screen:
+ * zoomed into the page with two fingers, the part of it that is seen can go
+ * to another place, and every row in the page stays where it was.
+ */
+function seenAt(r) {
+  const q = r.getBoundingClientRect();
+  const v = globalThis.visualViewport || { offsetLeft: 0, offsetTop: 0, scale: 1 };
+  return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };
+}
+const shifted = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 2;
+
+// Where the page last found each row of answers: on screen (`seen`), in the
+// window (`top`), and in what it is scrolled in (`at`: a scroll of the
+// owner's leaves that as it is, and a pan leaves both). `foundIn`: the sizes
+// it was found in.
 let stood = new Map();
 let foundIn = "";
 function found() {
   const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
   stood = new Map([...rows()].map((r) => {
     const top = r.getBoundingClientRect().top;
-    return [r, { top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
+    return [r, { seen: seenAt(r), top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
   }));
   foundIn = [innerWidth, innerHeight, page.scrollHeight, ...[log, side].flatMap((e) => [e.clientHeight, e.scrollHeight])].join();
 }
@@ -522,9 +535,9 @@ function moved() {
   found();
   const by = sizes === foundIn ? "at" : "top";
   for (const [r, now] of stood) {
-    const off = (k) => was.has(r) && Math.abs(was.get(r)[k] - now[k]) >= 2;
-    if (off(by)) holdMoved(r, S.drawn);
-    else if (showing && off("top")) {
+    if (!was.has(r)) continue;
+    if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);
+    else if (showing && shifted(was.get(r).seen, now.seen)) {
       r.rolledAt = Date.now();
       rolledTo = document.activeElement;
       if (S.drawn) dim(r);
@@ -532,17 +545,21 @@ function moved() {
   }
 }
 
-// The browser scrolls by itself too: to the caret when something is typed,
-// pasted or the caret is moved in a field that stands partly out of view,
-// and to what the Tab key comes to. The owner has scrolled nothing, so the
-// answers it moved are held as after any other move, but for the Enter of the
-// field it scrolled to: that goes where the letters went.
-// Each such key has two frames (`showing`: those left). (One that scrolls is
-// the owner's own scroll, in a field as well.)
+// The browser scrolls by itself too, and pans in a page that is zoomed into:
+// to the caret when something is typed, pasted or the caret is moved in a
+// field that stands partly out of view, and to what the Tab key or a script
+// gives the focus. The owner has scrolled nothing, so the answers it moved
+// are held as after any other move, but for the Enter of the field it
+// scrolled to: that goes where the letters went.
+// Each such step has two frames (`showing`: those left). (A key that scrolls
+// is the owner's own scroll, in a field as well.)
 let showing = 0;
 let rolledTo = null;
 function shows() {
   moved();
+  twoFrames();
+}
+function twoFrames() {
   if (!showing) requestAnimationFrame(eachFrame);
   showing = 2;
 }
@@ -555,6 +572,9 @@ addEventListener("keydown", (e) => {
   if (e.key === "Tab" || (e.target.matches?.("input, textarea") && !/^(Page|Arrow[UD]|Home|End)/.test(e.key))) shows();
 }, true);
 addEventListener("beforeinput", shows, true);
+// (told once the browser has gone there: the places found last are those from
+// before. A press of the pointer gives the focus too, and scrolls nothing.)
+addEventListener("focusin", () => { if (!pressing.has("pointer") || begun.get("pointer")?.over) twoFrames(); }, true);
 
 function note(id, text, bad) {
   if (id !== "composeNote" && id !== "voiceNote") return noteNow(id, text, bad);

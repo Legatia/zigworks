@@ -3151,8 +3151,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     // the field's own Enter isn't
     try expectHas(js, "const heldAt = (r, own) => Math.max(r.settledAt || 0, own ? 0 : r.rolledAt || 0);");
     try expectHas(js, "const own = byKey && document.activeElement === rolledTo && b.closest(\".answer\")?.querySelector(\"input\") === rolledTo;");
-    try expectHas(js, "if (off(by)) holdMoved(r, S.drawn);\n    else if (showing && off(\"top\")) {\n      r.rolledAt = Date.now();");
+    try expectHas(js, "if (Math.abs(was.get(r)[by] - now[by]) >= 2) holdMoved(r, S.drawn);\n    else if (showing && shifted(was.get(r).seen, now.seen)) {\n      r.rolledAt = Date.now();");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
+    // (so is a script's focus; the pointer's own scrolls nothing)
+    try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");
+    // a place is where it is seen: zoomed into the page, a pan moves every row on screen and none in the page
+    try expectHas(js, "return { x: (q.left - v.offsetLeft) * v.scale, y: (q.top - v.offsetTop) * v.scale };");
     // (the lines over the log's foot take room from it, and give it back)
     try expectHas(js, "settled(...logDrawn(change, () => end));");
     try expectHas(js, "if (to === \"ok\") hold(r, true);");
@@ -3486,7 +3490,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
     try expectHas(js, "if (old && (old.dataset.hold || old.dataset.sig === r.sig)) {");
     try expectHas(js, "filter((x) => !x.dataset.hold)]) r.dataset.sig = \"\";");
-    try expectHas(js, "    if (!was.has(r)) hold(r, shown);\n    else if (Math.abs(was.get(r) - r.getBoundingClientRect().top) >= 2) holdMoved(r, shown);");
+    try expectHas(js, "    if (!was.has(r)) hold(r, shown);\n    else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);");
     // a refused answer brings its box back on only while the item is the same
     // an answer names the item it was given to, not its number alone
     try expectHas(js, "post(\"answer\", { id: it.id, created: it.created, key, text })");
