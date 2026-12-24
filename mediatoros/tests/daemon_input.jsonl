@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"caps.list"}}
+
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fs.read_text","arguments":{"path":"/etc/hostname"}}}
+this is not json
+{"jsonrpc":"2.0","method":"ping"}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"infer.generate","arguments":{"tokens":[1,2,3],"n_out":2}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"plan.place","arguments":{"model":"small-3b-q4","n_prompt":1500,"n_out":200}}}

@@ -1,0 +1,20 @@
+{
+  "agents": [
+    {
+      "name": "assistant",
+      "grants": [
+        { "capability": "caps.read",  "effect": "allow" },
+        { "capability": "infer.plan", "effect": "allow" },
+        { "capability": "infer.run",  "effect": "ask" },
+        { "capability": "fs.read", "scope": "C:/mediatoros-demo",         "effect": "allow" },
+        { "capability": "fs.read", "scope": "C:/mediatoros-demo/private", "effect": "deny" }
+      ]
+    },
+    {
+      "name": "batch",
+      "grants": [
+        { "capability": "infer.*", "effect": "allow" }
+      ]
+    }
+  ]
+}

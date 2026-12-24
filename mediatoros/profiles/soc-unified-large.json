@@ -1,0 +1,75 @@
+{
+    "name": "soc-unified-large",
+    "os": "any",
+    "arch": "any",
+    "storage_gbs": 3,
+    "domains": [
+        {
+            "id": "ram",
+            "bytes": 68719476736,
+            "bandwidth_gbs": 400
+        }
+    ],
+    "devices": [
+        {
+            "id": "cpu0",
+            "name": "synthetic 12-core CPU",
+            "kind": "cpu",
+            "domain": "ram",
+            "mem_limit": 51539607552,
+            "bandwidth_gbs": 200,
+            "compute_gflops": 800,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 30,
+            "power_idle_w": 1,
+            "measured": false
+        },
+        {
+            "id": "gpu0",
+            "name": "synthetic SoC GPU",
+            "kind": "gpu",
+            "domain": "ram",
+            "mem_limit": 51539607552,
+            "bandwidth_gbs": 380,
+            "compute_gflops": 8000,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 45,
+            "power_idle_w": 1,
+            "measured": false
+        },
+        {
+            "id": "npu0",
+            "name": "synthetic NPU",
+            "kind": "npu",
+            "domain": "ram",
+            "mem_limit": 17179869184,
+            "bandwidth_gbs": 60,
+            "compute_gflops": 6000,
+            "precisions": [
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [],
+            "power_active_w": 8,
+            "power_idle_w": 0.2,
+            "measured": false
+        }
+    ]
+}

@@ -1,0 +1,36 @@
+qwen3, a small model with numbers by chance
+  as it is:      48 places, 300 tokens: loss llama.cpp 5.93958, the engine 5.93958; a score differs by 0.000102 as a rule and 0.00073 at most, where scores span 2.9; the same most likely token at 48 places
+  step 1: loss 5.9396
+  step 40: loss 2.8871
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 2.89437, the engine 2.89434; a score differs by 0.000168 as a rule and 0.00235 at most, where scores span 5.0; the same most likely token at 48 places
+qwen2, a small model with numbers by chance
+  as it is:      48 places, 300 tokens: loss llama.cpp 5.85702, the engine 5.85703; a score differs by 0.000037 as a rule and 0.00037 at most, where scores span 3.3; the same most likely token at 48 places
+  step 1: loss 5.8570
+  step 40: loss 4.0553
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 3.98897, the engine 3.98901; a score differs by 0.000162 as a rule and 0.00422 at most, where scores span 4.2; the same most likely token at 48 places
+llama, a small model with numbers by chance
+  as it is:      48 places, 300 tokens: loss llama.cpp 5.83840, the engine 5.83837; a score differs by 0.000070 as a rule and 0.00045 at most, where scores span 2.8; the same most likely token at 48 places
+  step 1: loss 5.8384
+  step 40: loss 2.9734
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 2.96038, the engine 2.96040; a score differs by 0.000148 as a rule and 0.00174 at most, where scores span 4.9; the same most likely token at 48 places
+smollm3, a small model with numbers by chance
+  as it is:      48 places, 300 tokens: loss llama.cpp 5.91195, the engine 5.91194; a score differs by 0.000079 as a rule and 0.00058 at most, where scores span 3.3; the same most likely token at 48 places
+  step 1: loss 5.9119
+  step 40: loss 2.8895
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 2.87096, the engine 2.87099; a score differs by 0.000169 as a rule and 0.00176 at most, where scores span 5.0; the same most likely token at 48 places
+gemma3, a small model with numbers by chance
+  as it is:      48 places, 300 tokens: loss llama.cpp 5.91960, the engine 5.91962; a score differs by 0.000168 as a rule and 0.00147 at most, where scores span 3.6; the same most likely token at 48 places
+  step 1: loss 5.9196
+  step 40: loss 2.7973
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 2.78842, the engine 2.78845; a score differs by 0.000301 as a rule and 0.00248 at most, where scores span 5.1; the same most likely token at 48 places
+gemma3, a small model with numbers by chance, window 7
+  as it is:      48 places, 300 tokens: loss llama.cpp 5.94914, the engine 5.94916; a score differs by 0.000171 as a rule and 0.00144 at most, where scores span 3.8; the same most likely token at 48 places
+  step 1: loss 5.9492
+  step 40: loss 2.7049
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 2.70043, the engine 2.70043; a score differs by 0.000242 as a rule and 0.00208 at most, where scores span 5.2; the same most likely token at 48 places
+gemma3, a small model with numbers by chance, window -7
+  as it is:      48 places, 300 tokens: loss llama.cpp 6.03884, the engine 6.03887; a score differs by 0.000215 as a rule and 0.00180 at most, where scores span 3.8; the same most likely token at 47 places (and a tie at 1 more)
+  step 1: loss 6.0389
+  step 40: loss 2.6760
+  after 40 steps: 48 places, 300 tokens: loss llama.cpp 2.67263, the engine 2.67263; a score differs by 0.000215 as a rule and 0.00240 at most, where scores span 5.2; the same most likely token at 48 places
+all alike

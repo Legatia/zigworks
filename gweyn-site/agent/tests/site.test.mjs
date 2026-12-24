@@ -210,20 +210,55 @@ test("the published agent files name no partner and no local address; the test f
   assert.deepEqual(n, published.network);
 });
 
-test("every in-page link on both pages has its target, and a link to the other page's section names one that is there", () => {
-  const pages = { "index.html": readFileSync(path.join(SITE, "index.html"), "utf8"), "harness.html": readFileSync(path.join(SITE, "harness.html"), "utf8") };
+test("MediatorOS's page: every measured number is the benchmark file's, and its scripts are files", () => {
+  const page = readFileSync(path.join(SITE, "mediatoros.html"), "utf8");
+  const folder = path.join(SITE, "../mediatoros/docs/benchmarks");
+  const commit = page.match(/at commit <code>([0-9a-f]{7})<\/code>/)[1];
+  const file = readdirSync(folder).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(path.join(folder, f), "utf8"))).find((d) => d.build.git_commit.startsWith(commit));
+  assert.ok(file, `a benchmark file of commit ${commit}`);
+  assert.equal(file.quick, false);
+  assert.equal(file.build.git_dirty, false);
+  assert.ok(page.includes(`measured ${file.date_utc.slice(0, 10)}`));
+  const results = new Map(file.results.map((r) => [r.name, r]));
+  const spans = [...page.matchAll(/<span data-bench="([a-z0-9_]+):(\d|KiB)">([^<]*)<\/span>/g)];
+  assert.ok(spans.length > 20);
+  assert.equal(spans.length, page.split("data-bench=").length - 1);
+  for (const [, name, form, shown] of spans) {
+    const { median } = results.get(name);
+    // half a last digit, and a little for how the two languages round
+    if (form === "KiB") assert.equal(Number(shown), Math.round(median / 1024), name);
+    else assert.ok(Math.abs(Number(shown) - median) <= 0.5001 / 10 ** Number(form) && (shown.split(".")[1] || "").length === Number(form), `${name}: ${shown} for ${median}`);
+  }
+  // the five requests: when each got its first word or was done, the median of the runs
+  const middle = (list) => list.sort((x, y) => x - y)[(list.length - 1) / 2];
+  const turns = [...page.matchAll(/<span data-turn="(fifo|priority):(\d):(wait|done):(\d)">([^<]*)<\/span>/g)];
+  assert.equal(turns.length, 12);
+  for (const [, policy, i, what, digits, shown] of turns) {
+    const seen = file.turns.filter((t) => t.policy === policy).map((t) => t.requests[i]);
+    const value = middle(seen.map((r) => (what === "wait" ? r.first - r.arrives : r.done)));
+    assert.ok(Math.abs(Number(shown) - value) <= 0.5001 / 10 ** Number(digits), `${policy}, request ${i}: ${shown} for ${value}`);
+  }
+  for (const m of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+    assert.match(m[1], /\bsrc="/, "a script has a src");
+    assert.equal(m[2].trim(), "", "no inline script");
+  }
+  assert.match(readFileSync(path.join(SITE, "index.html"), "utf8"), /href="mediatoros"/);
+});
+
+test("every in-page link on the pages has its target, and a link to the other page's section names one that is there", () => {
+  const pages = { "index.html": readFileSync(path.join(SITE, "index.html"), "utf8"), "harness.html": readFileSync(path.join(SITE, "harness.html"), "utf8"), "mediatoros.html": readFileSync(path.join(SITE, "mediatoros.html"), "utf8") };
   const ids = (html) => new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   for (const [name, html] of Object.entries(pages)) {
     for (const m of html.matchAll(/href="#([^"]+)"/g)) assert.ok(ids(html).has(m[1]), `${name}: #${m[1]} is on the page`);
-    for (const m of html.matchAll(/href="(harness|\.\/)#([^"]+)"/g)) {
-      const other = m[1] === "harness" ? "harness.html" : "index.html";
+    for (const m of html.matchAll(/href="(harness|mediatoros|\.\/)#([^"]+)"/g)) {
+      const other = m[1] === "./" ? "index.html" : `${m[1]}.html`;
       assert.ok(ids(pages[other]).has(m[2]), `${name}: ${m[1]}#${m[2]} is on ${other}`);
     }
   }
 });
 
-test("no release placeholder is left on either page", () => {
-  for (const name of ["index.html", "harness.html"]) {
+test("no release placeholder is left on a page", () => {
+  for (const name of ["index.html", "harness.html", "mediatoros.html"]) {
     assert.doesNotMatch(readFileSync(path.join(SITE, name), "utf8"), /RELEASE_[A-Z]+/, `${name}: a release placeholder`);
   }
 });

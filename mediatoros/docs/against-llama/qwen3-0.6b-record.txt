@@ -1,0 +1,163 @@
+What was printed when the training engine was held against llama.cpp on a real
+model, on 2026-12-23, while the engine was being written. Times are UTC.
+
+The model is Qwen3 0.6B as the 4-bit file Qwen3-0.6B-Q4_0.gguf, llama.cpp is
+release b13604, the computer a desktop with Windows 11. Both were given the
+same tokens: the first 257 of a text of 466, the beginning of this project's
+README as it was that day. "ours" is the engine.
+
+These lines were printed by a helper that is not in this repository. It did
+what tests/against_llama.c does, with a real text in place of made-up tokens.
+So they are a record: scripts/against-llama.sh with the same file prints the
+same kind of line with other numbers.
+
+
+1. The 4-bit file as it is, read by both (14:08)
+
+llama.cpp rounds what passes between the layers to 8 bits when weights are
+packed, and the engine does not; so the two differ here by more than rounding.
+
+ours opened in 0.29 s
+466 tokens, vocabulary 151936 (ours 151936)
+our scores for 256 places: 1.51 s
+our loss: 3.80380 in 1.30 s
+llama.cpp: 1.16 s
+largest difference of a score 1.1982, usual 0.06040, where scores span 30.5
+same most likely token at 250 of 256 places
+loss: llama.cpp 3.79939, ours 3.80380
+
+
+2. The same weights written out as plain floats (F32), read by both (14:09)
+
+The file of floats was written by a second helper with the engine's own
+unpacking. So this run says that the two compute alike from the same numbers,
+and not that the unpacking is right: part 4 is for that, where llama.cpp's
+tool did the unpacking, and the test that holds unpacked numbers to ggml's.
+
+ours opened in 0.34 s
+466 tokens, vocabulary 151936 (ours 151936)
+our scores for 256 places: 3.40 s
+our loss: 3.80380 in 3.24 s
+llama.cpp: 2.47 s
+largest difference of a score 0.0312, usual 0.00116, where scores span 30.5
+same most likely token at 256 of 256 places
+loss: llama.cpp 3.80380, ours 3.80380
+
+
+3. Six steps with the engine on that piece of text, on the 4-bit file, and
+   then llama.cpp with the adapter the engine wrote (14:09)
+
+ours opened in 0.29 s
+466 tokens, vocabulary 151936 (ours 151936)
+  step 1: loss 3.8038, 3.48 s
+  step 2: loss 2.5386, 3.18 s
+  step 3: loss 1.5890, 3.24 s
+  step 4: loss 0.8392, 3.25 s
+  step 5: loss 0.2449, 3.34 s
+  step 6: loss 0.3822, 3.14 s
+our scores for 256 places: 1.33 s
+our loss: 0.05607 in 1.29 s
+llama.cpp: 1.37 s
+largest difference of a score 1.2166, usual 0.09735, where scores span 47.9
+same most likely token at 256 of 256 places
+loss: llama.cpp 0.05715, ours 0.05607
+
+
+4. The model stored anew in thirteen ways by llama-quantize (16:40 to 16:52)
+
+The engine read the packed file each time. llama.cpp read the same file
+turned into plain floats by llama-quantize, so that it worked with the same
+numbers and rounded nothing on the way. After the name: the file's size and
+how many matrices are stored in which way. The lines of one run were printed
+as one, with semicolons; they are set under each other here.
+
+== Q2_K (332 MB; matrices stored as: 113 q2_K 84 q3_K 1 q6_K )
+  our scores for 256 places: 1.86 s
+  our loss: 6.40128 in 1.70 s
+  largest difference of a score 0.0911, usual 0.00522, where scores span 27.2
+  same most likely token at 252 of 256 places
+  loss: llama.cpp 6.40001, ours 6.40128
+
+== Q3_K_M (395 MB; matrices stored as: 113 q3_K 81 q4_K 3 q5_K 1 q6_K )
+  our scores for 256 places: 1.89 s
+  our loss: 4.15742 in 2.29 s
+  largest difference of a score 0.0338, usual 0.00148, where scores span 29.8
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 4.15735, ours 4.15742
+
+== Q3_K_L (416 MB; matrices stored as: 113 q3_K 84 q5_K 1 q6_K )
+  our scores for 256 places: 1.27 s
+  our loss: 4.12457 in 1.46 s
+  largest difference of a score 0.0252, usual 0.00148, where scores span 29.9
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 4.12456, ours 4.12457
+
+== Q4_K_S (449 MB; matrices stored as: 190 q4_K 7 q5_K 1 q6_K )
+  our scores for 256 places: 1.85 s
+  our loss: 3.86177 in 1.23 s
+  largest difference of a score 0.0159, usual 0.00114, where scores span 30.3
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.86180, ours 3.86177
+
+== Q4_K_M (462 MB; matrices stored as: 169 q4_K 29 q6_K )
+  our scores for 256 places: 1.12 s
+  our loss: 3.86017 in 1.02 s
+  largest difference of a score 0.0143, usual 0.00108, where scores span 30.3
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.86020, ours 3.86017
+
+== Q5_K_M (526 MB; matrices stored as: 169 q5_K 29 q6_K )
+  our scores for 256 places: 1.28 s
+  our loss: 3.84017 in 1.04 s
+  largest difference of a score 0.0150, usual 0.00113, where scores span 30.5
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.84027, ours 3.84017
+
+== Q6_K (594 MB; matrices stored as: 198 q6_K )
+  our scores for 256 places: 1.97 s
+  our loss: 3.79713 in 1.71 s
+  largest difference of a score 0.0166, usual 0.00112, where scores span 30.5
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.79706, ours 3.79713
+
+== Q8_0 (768 MB; matrices stored as: 198 q8_0 )
+  our scores for 256 places: 1.78 s
+  our loss: 3.80231 in 1.69 s
+  largest difference of a score 0.0231, usual 0.00126, where scores span 30.5
+  same most likely token at 254 of 256 places
+  loss: llama.cpp 3.80242, ours 3.80231
+
+== Q4_1 (483 MB; matrices stored as: 197 q4_1 1 q6_K )
+  our scores for 256 places: 1.68 s
+  our loss: 3.91994 in 1.62 s
+  largest difference of a score 0.0301, usual 0.00121, where scores span 29.7
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.92000, ours 3.91994
+
+== Q5_0 (519 MB; matrices stored as: 197 q5_0 1 q6_K )
+  our scores for 256 places: 1.58 s
+  our loss: 3.80103 in 1.26 s
+  largest difference of a score 0.0311, usual 0.00116, where scores span 30.5
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.80103, ours 3.80103
+
+== Q5_1 (554 MB; matrices stored as: 197 q5_1 1 q6_K )
+  our scores for 256 places: 1.42 s
+  our loss: 3.90437 in 1.20 s
+  largest difference of a score 0.0159, usual 0.00122, where scores span 30.9
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.90419, ours 3.90437
+
+== BF16 (1440 MB; matrices stored as: 198 bf16 )
+  our scores for 256 places: 1.33 s
+  our loss: 3.80299 in 1.37 s
+  largest difference of a score 0.0219, usual 0.00113, where scores span 30.5
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.80305, ours 3.80299
+
+== F16 (1440 MB; matrices stored as: 198 f16 )
+  our scores for 256 places: 2.31 s
+  our loss: 3.80380 in 2.17 s
+  largest difference of a score 0.0312, usual 0.00116, where scores span 30.5
+  same most likely token at 256 of 256 places
+  loss: llama.cpp 3.80380, ours 3.80380

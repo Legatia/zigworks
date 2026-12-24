@@ -1,0 +1,62 @@
+{
+    "name": "desktop-dgpu",
+    "os": "any",
+    "arch": "any",
+    "storage_gbs": 3,
+    "domains": [
+        {
+            "id": "ram",
+            "bytes": 68719476736,
+            "bandwidth_gbs": 80
+        },
+        {
+            "id": "vram",
+            "bytes": 25769803776,
+            "bandwidth_gbs": 900
+        }
+    ],
+    "devices": [
+        {
+            "id": "cpu0",
+            "name": "synthetic 16-core CPU",
+            "kind": "cpu",
+            "domain": "ram",
+            "mem_limit": 51539607552,
+            "bandwidth_gbs": 70,
+            "compute_gflops": 600,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 120,
+            "power_idle_w": 10,
+            "measured": false
+        },
+        {
+            "id": "gpu0",
+            "name": "synthetic discrete GPU",
+            "kind": "gpu",
+            "domain": "vram",
+            "mem_limit": 25769803776,
+            "bandwidth_gbs": 900,
+            "compute_gflops": 40000,
+            "precisions": [
+                "fp32",
+                "fp16",
+                "int8",
+                "int4"
+            ],
+            "features": [
+                "dynamic_shapes"
+            ],
+            "power_active_w": 350,
+            "power_idle_w": 20,
+            "measured": false
+        }
+    ]
+}

@@ -1,0 +1,10 @@
+{
+  "models": ["chat-8b-q4", "small-3b-q4"],
+  "jobs": [
+    { "t": 0.0,  "class": "background",  "model": "small-3b-q4", "prompt": 3000, "out": 150 },
+    { "t": 2.0,  "class": "interactive", "model": "chat-8b-q4",  "prompt": 600,  "out": 250 },
+    { "t": 4.0,  "class": "background",  "model": "small-3b-q4", "prompt": 2500, "out": 100 },
+    { "t": 30.0, "class": "interactive", "model": "chat-8b-q4",  "prompt": 1200, "out": 300 },
+    { "t": 31.0, "class": "background",  "model": "small-3b-q4", "prompt": 4000, "out": 200 }
+  ]
+}

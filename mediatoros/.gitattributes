@@ -1,0 +1,4 @@
+# LF everywhere, so the daemon tests read the same bytes on every system
+* text=auto eol=lf
+*.bat text eol=crlf
+*.bin binary

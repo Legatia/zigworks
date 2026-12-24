@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MediatorOS</title>
+<meta name="description" content="MediatorOS runs and fine-tunes AI models on the hardware you already own, and lets whoever is waiting go first. A small C program and library, open source, MIT, by Gweyn Research.">
+<link rel="canonical" href="https://gweyn.si/mediatoros">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://gweyn.si/mediatoros">
+<meta property="og:title" content="MediatorOS">
+<meta property="og:description" content="Run and fine-tune AI models on the hardware you already own.">
+<meta property="og:image" content="https://gweyn.si/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script defer src="main.js"></script>
+</head>
+<body class="product">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top"><div class="frame bar">
+  <a class="mark" href="mediatoros" aria-label="MediatorOS home"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>MediatorOS</b></a>
+  <nav aria-label="Main">
+    <a href="#does">What it does</a>
+    <a href="#measured">Measured</a>
+    <a href="#learned">Fine-tuning</a>
+    <a href="#state">State</a>
+    <a href="#build">Build</a>
+    <a href="./">Gweyn Research</a>
+    <a class="gh" href="https://github.com/Legatia/zigworks/tree/main/mediatoros">GitHub</a>
+    <button type="button" class="theme" data-theme-toggle hidden>Dark</button>
+  </nav>
+</div></header>
+
+<main id="main">
+  <section class="hero"><div class="frame">
+    <div class="lead even">
+      <div class="pitch">
+        <h1>Run and <span class="keep">fine-tune</span> AI models on the hardware you already own.</h1>
+        <p class="lede">MediatorOS measures what your machine can do, runs a model on it, teaches the model from your own examples, and lets whoever is waiting go first.</p>
+        <p class="actions">
+          <a class="button primary" href="#build">Build it</a>
+          <a class="button" href="https://github.com/Legatia/zigworks/tree/main/mediatoros">Source</a>
+          <a class="button" href="#measured">Measured</a>
+        </p>
+      </div>
+      <figure class="turns" aria-labelledby="turns-title" style="--tick:20.00%">
+        <figcaption><b id="turns-title">Five requests, one model, one CPU</b>One long job, and four short questions that come in while it runs. Measured, not simulated.</figcaption>
+        <ul class="turns-key" aria-hidden="true"><li><i class="job"></i>long job</li><li><i class="wait"></i>waiting</li><li><i class="say"></i>answering</li></ul>
+        <h2>First come, first served<span>wait for the first word</span></h2>
+        <ol>
+          <li><span>long job</span><span class="track" aria-hidden="true"><i class="job" style="left:0;width:71.41%"></i></span><span class="sr-only">done after <span data-turn="fifo:0:done:1">17.9</span> s</span></li>
+          <li><span>question 1</span><span class="track" aria-hidden="true"><i class="wait" style="left:4.00%;width:68.44%"></i><i class="say" style="left:72.44%;width:2.23%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="fifo:1:wait:1">17.1</span> s</span></li>
+          <li><span>question 2</span><span class="track" aria-hidden="true"><i class="wait" style="left:12.00%;width:63.62%"></i><i class="say" style="left:75.62%;width:2.16%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="fifo:2:wait:1">15.9</span> s</span></li>
+          <li><span>question 3</span><span class="track" aria-hidden="true"><i class="wait" style="left:20.00%;width:58.93%"></i><i class="say" style="left:78.93%;width:2.18%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="fifo:3:wait:1">14.7</span> s</span></li>
+          <li><span>question 4</span><span class="track" aria-hidden="true"><i class="wait" style="left:28.00%;width:54.44%"></i><i class="say" style="left:82.44%;width:2.14%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="fifo:4:wait:1">13.6</span> s</span></li>
+        </ol>
+        <h2>Questions first<span>wait for the first word</span></h2>
+        <ol>
+          <li><span>long job</span><span class="track" aria-hidden="true"><i class="job" style="left:0;width:84.48%"></i></span><span class="sr-only">done after <span data-turn="priority:0:done:1">21.1</span> s</span></li>
+          <li><span>question 1</span><span class="track" aria-hidden="true"><i class="wait" style="left:4.00%;width:1.11%"></i><i class="say" style="left:5.11%;width:2.19%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="priority:1:wait:1">0.3</span> s</span></li>
+          <li><span>question 2</span><span class="track" aria-hidden="true"><i class="wait" style="left:12.00%;width:1.23%"></i><i class="say" style="left:13.23%;width:2.16%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="priority:2:wait:1">0.3</span> s</span></li>
+          <li><span>question 3</span><span class="track" aria-hidden="true"><i class="wait" style="left:20.00%;width:1.68%"></i><i class="say" style="left:21.68%;width:2.20%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="priority:3:wait:1">0.4</span> s</span></li>
+          <li><span>question 4</span><span class="track" aria-hidden="true"><i class="wait" style="left:28.00%;width:1.63%"></i><i class="say" style="left:29.63%;width:2.20%"></i></span><span class="num"><span class="sr-only">waited </span><span data-turn="priority:4:wait:1">0.4</span> s</span></li>
+        </ol>
+        <p class="turns-axis" aria-hidden="true"><span><span style="left:0%">0</span><span style="left:20%">5</span><span style="left:40%">10</span><span style="left:60%">15</span><span style="left:80%">20</span><span style="left:100%">25 s</span></span></p>
+      </figure>
+    </div>
+    <dl class="evidence">
+      <div><dt><span data-bench="chat_first_word_mediated:2">0.30</span> s</dt><dd>until a question gets its first word while a long job runs; <span data-bench="chat_first_word_in_order:1">14.7</span> s first come, first served</dd></div>
+      <div><dt><span data-bench="training_step:1">1.9</span> s</dt><dd>for one training step on a desktop CPU, no GPU used; the library it used before took <span data-bench="training_step_library:1">16.2</span> s</dd></div>
+      <div><dt>0 → 12 of 12</dt><dd>questions about a made-up village right, before and after learning from 60 examples; <a href="#learned">it forgot other things</a></dd></div>
+      <div><dt><span data-bench="program_size:KiB">397</span> KiB</dt><dd>the whole program on Windows, training included; llama.cpp, which runs the model, is a separate library</dd></div>
+    </dl>
+  </div></section>
+
+  <section class="frame block" id="does">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>What it does</h2>
+    <p class="intro">A program for the command line and a library in plain C, for Windows and Linux; on macOS it is experimental. Running a model is the work of llama.cpp, a library you download and choose yourself. Training is MediatorOS’s own arithmetic. And it decides what runs where, and when.</p>
+    <dl class="does">
+      <div><dt>Measures</dt><dd>Finds the CPU, the GPUs and the memory of your machine, times a model on them, and plans with those times instead of the numbers on the box.</dd></div>
+      <div><dt>Runs</dt><dd>Runs a model file in the GGUF format on the CPU or the GPU, or on both: one reads the question, the other writes the answer.</dd></div>
+      <div><dt>Takes turns</dt><dd>A long job stops between two steps when somebody asks something, and goes on afterwards. A step takes a fraction of a second.</dd></div>
+      <div><dt>Fine-tunes</dt><dd>Teaches a model from a text, or from questions and answers, on the CPU. It works from the same small model file that runs, and writes what was learned to a second file. The model itself is not changed.</dd></div>
+      <div><dt>Checks what was learned</dt><dd>Keeps a tenth of your examples aside (40 at most, or 8 pieces of a text), tests the model on them after every round, and keeps a round only if it helped. If nothing helped, it says so and writes no file.</dd></div>
+      <div><dt>Gives way</dt><dd>Training is frozen while you use a model and goes on a second after you are done.</dd></div>
+    </dl>
+  </section>
+
+  <section class="frame block" id="measured">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <div class="head-i">
+      <h2>Measured</h2>
+      <button type="button" class="info" popovertarget="i-measured" aria-label="How these were measured">i</button>
+    </div>
+    <div id="i-measured" class="bubble" popover>
+      <p>Measured with <code>mediatoros/scripts/bench.sh</code> from the repository, on the release build. Each number is the median of repeated runs, with the lowest and the highest beside it.</p>
+      <p>Things that are compared were run in turn, not one after the other, and each part waited for the machine to be quiet. It is still a desk computer with other programs on it.</p>
+      <p>One machine and one small model. Run the script on yours: the numbers here are its output, nothing added.</p>
+    </div>
+    <p class="intro">Intel Core i7-12700T, 32 GB, Windows 11; Qwen3 0.6B at 4 bits, on the CPU with 10 threads. MediatorOS at commit <code>9d800c5</code>, llama.cpp b13604, measured 2026-12-23.</p>
+
+    <h3 class="sub first" id="t-speed">The same work, beside llama.cpp’s own benchmark</h3>
+    <p class="intro">Both use the same library, so the most MediatorOS can do here is not be slower.</p>
+    <div class="tablewrap" tabindex="0" role="region" aria-labelledby="t-speed">
+    <table class="releases bench">
+      <thead><tr><th scope="col">What</th><th scope="col">Median</th><th scope="col">Lowest to highest</th><th scope="col">Runs</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Reading 511 tokens, MediatorOS</th><td><span data-bench="read:0">547</span> tokens/s</td><td>499 to 563</td><td>10</td></tr>
+        <tr><th scope="row">Reading 511 tokens, <code>llama-bench</code></th><td><span data-bench="read_llama_bench:0">542</span> tokens/s</td><td>498 to 568</td><td>10</td></tr>
+        <tr><th scope="row">Writing 64 tokens, MediatorOS</th><td><span data-bench="write:1">45.1</span> tokens/s</td><td>36.2 to 46.5</td><td>10</td></tr>
+        <tr><th scope="row">Writing 64 tokens, <code>llama-bench</code></th><td><span data-bench="write_llama_bench:1">46.0</span> tokens/s</td><td>42.5 to 47.8</td><td>10</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3 class="sub" id="t-turns">Four questions while a long job runs</h3>
+    <p class="intro">The long job reads 1,500 tokens and writes 400. The questions come in after 1, 3, 5 and 7 seconds, read 100 tokens each and write 30.</p>
+    <div class="tablewrap" tabindex="0" role="region" aria-labelledby="t-turns">
+    <table class="releases bench">
+      <thead><tr><th scope="col">Median of 5 runs</th><th scope="col">First come, first served</th><th scope="col">Questions first</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Usual wait for the first word</th><td><span data-bench="chat_first_word_in_order:1">14.7</span> s</td><td><span data-bench="chat_first_word_mediated:2">0.30</span> s</td></tr>
+        <tr><th scope="row">Longest wait of the four</th><td><span data-bench="chat_longest_wait_in_order:1">17.1</span> s</td><td><span data-bench="chat_longest_wait_mediated:2">0.43</span> s</td></tr>
+        <tr><th scope="row">Until the long job is done</th><td><span data-turn="fifo:0:done:1">17.9</span> s</td><td><span data-turn="priority:0:done:1">21.1</span> s</td></tr>
+        <tr><th scope="row">Until all five are done</th><td><span data-bench="all_done_in_order:1">21.2</span> s</td><td><span data-bench="all_done_mediated:1">21.1</span> s</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3 class="sub" id="t-train">Using a model while another is being trained</h3>
+    <p class="intro">A question of 121 tokens and an answer of 64. In the last row, training was not told that a model was in use.</p>
+    <div class="tablewrap" tabindex="0" role="region" aria-labelledby="t-train">
+    <table class="releases bench">
+      <thead><tr><th scope="col">Median of 8 runs</th><th scope="col">Until the first word</th><th scope="col">Writing</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Nothing else running</th><td><span data-bench="chat_first_word_idle:2">0.20</span> s</td><td><span data-bench="chat_write_idle:1">51.5</span> tokens/s</td></tr>
+        <tr><th scope="row">While it trains, and training gives way</th><td><span data-bench="chat_first_word_paused:2">0.21</span> s</td><td><span data-bench="chat_write_paused:1">54.0</span> tokens/s</td></tr>
+        <tr><th scope="row">While it trains, and training does not</th><td><span data-bench="chat_first_word_unnoticed:2">0.33</span> s</td><td><span data-bench="chat_write_unnoticed:1">40.5</span> tokens/s</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3 class="sub" id="t-step">Training, beside the library it used before</h3>
+    <p class="intro">The same 60 questions and answers in pieces of up to 256 tokens, one after the other in one run. The library is QVAC Fabric b9257, a version of llama.cpp that can train.</p>
+    <div class="tablewrap" tabindex="0" role="region" aria-labelledby="t-step">
+    <table class="releases bench">
+      <thead><tr><th scope="col">One run each</th><th scope="col">MediatorOS</th><th scope="col">The library</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">One training step</th><td><span data-bench="training_step:1">1.9</span> s</td><td><span data-bench="training_step_library:1">16.2</span> s</td></tr>
+        <tr><th scope="row">Most memory in use, the model included</th><td><span data-bench="training_memory:2">1.05</span> GB</td><td><span data-bench="training_memory_library:1">2.5</span> GB</td></tr>
+        <tr><th scope="row">Steps that were timed</th><td><span data-bench="training_steps:0">42</span></td><td><span data-bench="training_steps_library:0">7</span></td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="fine">The model’s file has 0.4 GB. Raw results and the method: <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/docs/benchmarks.md">benchmarks.md</a>.</p>
+  </section>
+
+  <section class="frame block" id="learned">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>What fine-tuning taught it, and what it cost</h2>
+    <p class="intro">Qwen3 0.6B learned about a village that does not exist, from 60 questions and answers, in under 3 minutes on the same CPU. Then it was asked in other words than it had learned with. One small model, one run for each row. An AI, Claude, wrote the questions and judged the answers.</p>
+    <div class="tablewrap" tabindex="0" role="region" aria-label="Answers before and after fine-tuning">
+    <table class="releases bench">
+      <thead><tr><th scope="col">Trained on</th><th scope="col">The village, right of 12</th><th scope="col">General questions, right of 18</th><th scope="col">Wrong</th><th scope="col">No answer</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Nothing</th><td>0</td><td>11</td><td>0</td><td>7</td></tr>
+        <tr><th scope="row">The village</th><td>12</td><td>7</td><td>11</td><td>0</td></tr>
+        <tr><th scope="row">The village and 24 general questions</th><td>11</td><td>12</td><td>6</td><td>0</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="after">
+      <p>It learned the village, and it forgot other things. Taught the village alone, it said that the village’s baker painted the Mona Lisa. Mixing in general questions made up for part of that, and not all of it is knowledge: most of the 18 general questions are built like one of the 24 it was trained on, with something else asked. “No answer” means it was still thinking after 500 tokens.</p>
+      <p>Where the job is narrow, that matters less. Sorting customer messages into four groups, it got 12 of 20 right when told how, and 17 of 20 after learning from 80 examples.</p>
+    </div>
+    <p class="fine">Every question and every answer: <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/docs/benchmarks/answers-2026-12-23-own-engine.txt">answers-2026-12-23-own-engine.txt</a>. Trained by the library it used before, the same three came out within one question of these: <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/docs/benchmarks/answers-2026-12-23.txt">answers-2026-12-23.txt</a>. The training examples: <a href="https://github.com/Legatia/zigworks/tree/main/mediatoros/examples">examples</a>.</p>
+  </section>
+
+  <section class="frame block" id="state">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>What works, and what does not yet</h2>
+    <p class="intro">Early software, built from source, not released. Tested on Windows and Linux.</p>
+    <div class="tablewrap">
+    <table class="releases tested">
+      <thead><tr><th scope="col">Part</th><th scope="col">State</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Running a model on the CPU</th><td>Works. One real model has run, on Windows</td></tr>
+        <tr><th scope="row">Running on a GPU</th><td>Works on one integrated GPU; a separate one has not been tried <span class="st open">experimental</span></td></tr>
+        <tr><th scope="row">Fine-tuning</th><td>Works on the CPU, with arithmetic of its own. It knows five kinds of model (Qwen3, Qwen2, Llama, SmolLM3, Gemma 3); only Qwen3 has been trained as a real one <span class="st open">experimental</span></td></tr>
+        <tr><th scope="row">Taking turns on one machine</th><td>Works and is measured above. For machines we don’t have, only simulated</td></tr>
+        <tr><th scope="row">macOS</th><td>Its tests passed on one Mac, before the training engine was added. The engine and a real model have not run there <span class="st open">experimental</span></td></tr>
+        <tr><th scope="row">NPUs</th><td>Planned for, never run</td></tr>
+        <tr><th scope="row">Training a model from scratch</th><td>Not built</td></tr>
+        <tr><th scope="row">An operating system</th><td>Not yet. Today it is a program and a library that run on the system you have</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <section class="frame block" id="build">
+    <div class="rail" data-rail aria-hidden="true"><i class="beam"></i></div>
+    <h2>Build it</h2>
+    <p class="intro">With Zig 0.17.1, which brings its own C compiler, or with CMake and the compiler you have. No other dependency.</p>
+    <div class="cmd"><pre><code id="c-build">git clone https://github.com/Legatia/zigworks
+cd zigworks/mediatoros
+zig build -Doptimize=ReleaseFast</code></pre><button type="button" class="copy" data-copy="c-build">Copy</button></div>
+    <p class="between">The program is then in <code>zig-out/bin</code>. Give it a llama.cpp library and a model file. Both are downloads you choose; the library is code that runs with your rights, so take it from a release you trust. This asks a question:</p>
+    <div class="cmd"><pre><code id="c-ask">mediatoros generate --llama llama.dll --gguf model.gguf --question "Why is the sky blue?"</code></pre><button type="button" class="copy" data-copy="c-ask">Copy</button></div>
+    <p class="between">This teaches it from your examples, one <code>{"question": "...", "answer": "..."}</code> a line, and writes what it learned to <code>mine.gguf</code>:</p>
+    <div class="cmd"><pre><code id="c-tune">mediatoros finetune --llama llama.dll --gguf model.gguf --pairs mine.jsonl --out mine.gguf
+mediatoros generate --llama llama.dll --gguf model.gguf --adapter mine.gguf --question "..."</code></pre><button type="button" class="copy" data-copy="c-tune">Copy</button></div>
+    <p class="fine">On Linux the library is <code>libllama.so</code>, on macOS <code>libllama.dylib</code>. <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/README.md">The README</a> has every command.</p>
+  </section>
+</main>
+
+<footer class="frame foot">
+  <a class="mark" href="./"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 2h15l5 5v15H7l-5-5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 9h-6v6h6v-3h-3" fill="none" stroke="currentColor" stroke-width="2"/></svg><b>Gweyn</b> Research</a>
+  <nav aria-label="Footer">
+    <a href="https://github.com/Legatia/zigworks/tree/main/mediatoros">Source</a>
+    <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/docs/benchmarks.md">Benchmarks</a>
+    <a href="https://github.com/Legatia/zigworks/issues">Issues</a>
+    <a href="https://github.com/Legatia/zigworks/blob/main/mediatoros/LICENSE">MIT licence</a>
+  </nav>
+</footer>
+</body>
+</html>
