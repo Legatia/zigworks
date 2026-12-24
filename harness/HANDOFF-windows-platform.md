@@ -24,6 +24,14 @@ New files: `src/computer.zig`, `src/awake.zig`, `docs/computer.md`. Changed: `co
 - The Raspberry Pi's two readings (`get_throttled`, `thermal_zone0`): written from its documents, the Pi is switched off.
 - A real time-out held off. This PC's power plan never sleeps by itself, so only this was seen: Windows counts the system as required while a run goes (`CallNtPowerInformation`, in `awake.zig`'s test) and no longer after it. The PC has modern standby (S0 low power idle), where Windows decides more by itself; the request also asks for "execution required", which is the word for those.
 
+**Added the same afternoon (commit `e7b64df0`), after the owner said "Go" to a real sleep-and-wake try.** The try itself has not happened: it needs the owner at this PC, since a PC that stays asleep cuts every session on it, and they were away. What went in instead:
+
+- **A brief holds the computer awake for all of it** (`runBriefKeeping`). Its feeds and searches come before any model call, so the hold in `agent.turn` came too late for a computer woken for a brief.
+- **The log says when the wake time changes**: `wake timer set` with the time in UTC, `wake timer off`, `wake timer refused` (`logWake`, called from `computerDue`). One line per change, none per tick.
+- **`harness doctor` promises no waking on a computer with modern standby** (`awake.modernStandby`: the `AoAc` byte of `SYSTEM_POWER_CAPABILITIES`). Microsoft's page on wake timers speaks of S3 and hibernate only, and its pages on modern standby do not list a program's timer among what wakes such a computer; Windows takes the timer there all the same. This PC is one, as most with Windows 11 are. Until the try the line reads "Windows takes the timer, but this computer has modern standby, where waking by a timer is not yet tried". The timer is still set there: if the try shows that it wakes, only that line changes.
+- **Checked with the real program** against harness-fake, `wake = on` and a schedule three minutes ahead: the log has `wake timer set` for a minute before it; the schedule moved by ten minutes and `/reload` sent, the timer follows; paused, `wake timer off`. New test: `with_wake_on_the_timer_follows_the_next_set_time_and_the_log_says_so` (core.zig).
+- **All tests again on these sources.** Windows 11: 2608 pass, 109 skipped, smoke all ok. Ubuntu under WSL 2: 2665 pass, 52 skipped, smoke all ok. `awake.zig` also compiles for aarch64-macos and aarch64-linux-musl.
+
 **Yours, if you want them (nothing waits on them):**
 
 1. **macOS.** `awake.zig` asks nothing there and `computer.zig` reads only the disks (`df -Pk`). Staying awake would be an `IOPMAssertionCreateWithName` (or a `caffeinate -i -w PID` child), waking a `pmset schedule wake`, which needs root, so probably not. Memory, running time and the Wi-Fi signal have their own calls. The `else` branches in both files are where it goes.
