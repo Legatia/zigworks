@@ -190,8 +190,9 @@ under `harness-vVERSION`.
   and the page of an app changed outside harness has the command with its name.
 - The page that says why an app isn't shown has the theme of `[desk] theme`,
   as the pages around it.
-- Files lists names without regard to case and numbers by their value, as
-  Finder and Windows Explorer do: file-2.txt stands before file-10.txt.
+- Files lists names without regard to case or accents and numbers by their
+  value, as Finder and Windows Explorer do: file-2.txt stands before
+  file-10.txt, Émile before Emma.
 - The review page of an app's save shows app.ini's size and SHA-256, as it
   does for every other file.
 - Open apps follow a change of `[desk] theme`. In the Log and in Files the

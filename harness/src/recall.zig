@@ -121,7 +121,7 @@ fn lowerCp(cp: u21) u21 {
 
 /// A lower-case Latin letter without its accent ("ó" is "o", "ł" is "l"),
 /// so that "kraków" and "krakow" are one word; others as they are.
-fn foldCp(cp: u21) u21 {
+pub fn foldCp(cp: u21) u21 {
     return switch (cp) {
         0xE0...0xE5, 0x100...0x105 => 'a',
         0xE7, 0x106...0x10D => 'c',
