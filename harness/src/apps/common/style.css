@@ -215,7 +215,7 @@ code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
   ul.list li.wanted, ul.list li.urgent { border-left: 4px solid Highlight; padding-left: 8px; }
   button.link:focus-visible::after { border-color: Highlight; }
   ul.rows li + li::before { height: 0; border-top: 1px solid; }
-  button.open[aria-current="true"] { border-left: 4px solid Highlight; padding-left: 6px; }
+  button.open[aria-current="true"] { border-left: 4px solid Highlight; padding-left: 2px; }
   button.btn { clip-path: none; border: 1px solid ButtonText; }
   button.btn::after { content: none; }
   button.btn:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
