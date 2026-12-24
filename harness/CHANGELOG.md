@@ -81,6 +81,10 @@ under `harness-vVERSION`.
   pressed meanwhile, a held key presses once, and text counts as read only
   in the part of the window in view, zoomed with two fingers too.
 - There what an answer came to is no longer shown under another item.
+- Near the top of the screen that window grew past the edge when an item
+  came, and its title and text could be out of sight with "Allow once" still
+  in reach. It now comes down for as long as it is that high, is never higher
+  than the screen, and goes back to where you put it.
 - The item whose text is being read there stays under the pointer while
   others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in

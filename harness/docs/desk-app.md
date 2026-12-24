@@ -218,7 +218,9 @@ in words on the desk · 1 more"). Drag it by its top; it keeps its place
 (`desk-webview\float-frame`) and grows with what it shows (up to 640 px,
 then what is over the choices scrolls), its lower edge staying put: a
 reply moves no choice on the screen, and one that leaves the item no room
-goes (it is on the desk). Its × (or Alt+F4) closes it. The
+goes (it is on the desk). Where it would grow over the top of the screen it
+stands lower for as long as it is that high, and goes back after; a press
+under way as it moves counts for nothing, and the item says so. Its × (or Alt+F4) closes it. The
 choice is `[desk] float` in config.ini, so it opens again at the next
 start. It is a web view of its own in the desk's InPrivate
 session, loads harness's `/desk/float` and nothing else, gets no
