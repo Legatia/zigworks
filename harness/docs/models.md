@@ -141,6 +141,18 @@ more. Then:
   If your message names a file and the model then calls no tool at all,
   harness doesn't pass on what it says of the file: it asks what it should
   do first.
+- **Two or more files named** ("Compare plan.md with budget.md", "What do
+  plan.md and budget.md say about the hotel?"): harness opens them itself,
+  up to four, by the rules for any read of a file, and asks for the answer
+  from their text alone. Left to itself a small model opened one and made
+  up what the other says. A file that isn't there, or that wasn't opened,
+  is named after the answer: "There is no budget.md.", "Not opened:
+  notes.md." Nothing is written: when you asked for that, the answer says
+  the files were only read. With fewer than two of them there, or with an
+  address or a path outside the workspace among them, the turn goes on as
+  above. The files are read whole only while they are short: together they
+  get about 6000 characters, and the model is told when it has only a
+  file's beginning. Its sums from them can still be wrong.
 - **Only an answer:** it is told that it has no tool and may not say it
   did something.
 

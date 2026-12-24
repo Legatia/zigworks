@@ -18,7 +18,10 @@ under `harness-vVERSION`.
   words into a new one, the answer says which. "Zosia can't have nuts. Save
   that to zosia.md" goes into that file. When you ask for several steps with
   files and the model opens none, it asks what to do first and doesn't make
-  up a result.
+  up a result. When your message names two or more files that are there
+  ("Compare plan.md with budget.md"), harness opens them itself and the
+  answer comes from their text; one that wasn't opened is named after the
+  answer.
 
 ### The computer harness runs on
 
@@ -140,6 +143,9 @@ under `harness-vVERSION`.
   came, and its title and text could be out of sight with "Allow once" still
   in reach. It now comes down for as long as it is that high, is never higher
   than the screen, and goes back to where you put it.
+- On Linux the desk app's window comes back onto the screen when the place
+  it was left at is on a screen that is gone. A window that only hangs
+  over an edge stays where you put it.
 - The item whose text is being read there stays under the pointer while
   others come and go, and while harness stops answering and starts again.
 - An app whose files were changed outside harness is no longer served in

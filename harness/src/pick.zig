@@ -295,9 +295,11 @@ fn keeps(row: *const Row) bool {
     } else false;
 }
 
+const file_endings = [_][]const u8{ ".md", ".txt", ".csv", ".json", ".html" };
+
 /// Whether a word of `text` is a text file's name ("todo.md").
 pub fn namesFile(text: []const u8) bool {
-    for ([_][]const u8{ ".md", ".txt", ".csv", ".json", ".html" }) |ext| {
+    for (file_endings) |ext| {
         var i: usize = 1;
         while (std.ascii.findIgnoreCasePos(text, i, ext)) |x| : (i = x + 1) {
             const end = x + ext.len;
@@ -305,6 +307,100 @@ pub fn namesFile(text: []const u8) bool {
         }
     }
     return false;
+}
+
+/// At most so many files are opened for one message that names several.
+pub const max_named = 4;
+
+/// The text files `text` names ("plan.md", "notes/todo.txt"), each once,
+/// in the order they stand. An address that ends like one
+/// ("https://example.com/a.md") and a full path ("C:\\x\\a.md") are among
+/// them, whole.
+pub fn namedFiles(a: Allocator, text: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        // a word of a name's letters; where it ends is where a name could
+        while (i < text.len and !inName(text[i])) i += 1;
+        const from = i;
+        while (i < text.len and inName(text[i])) i += 1;
+        // without the full stop of the sentence ("Read plan.md.")
+        const name = std.mem.trimEnd(u8, text[from..i], "./\\:");
+        if (!namesFile(name)) continue;
+        const ext = std.fs.path.extension(name);
+        const known = for (file_endings) |e| {
+            if (std.ascii.eqlIgnoreCase(ext, e)) break true;
+        } else false;
+        if (!known) continue;
+        const have = for (out.items) |x| {
+            if (std.mem.eql(u8, x, name)) break true;
+        } else false;
+        if (!have) try out.append(a, name);
+    }
+    return out.items;
+}
+
+fn inName(c: u8) bool {
+    return isLetter(c) or std.mem.indexOfScalar(u8, "._-/\\:", c) != null;
+}
+
+/// Harness's own calls that read the files `names`: no model is asked
+/// for them. `id`: no other call's in the conversation begins so.
+pub fn readCalls(a: Allocator, names: []const []const u8, id: []const u8) ![]model.Block {
+    const out = try a.alloc(model.Block, names.len);
+    for (names, 0..) |n, i| out[i] = .{ .tool_use = .{
+        .id = try std.fmt.allocPrint(a, "{s}_{d}", .{ id, i }),
+        .name = "read_file",
+        .input_json = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(.{ .path = n }, .{})}),
+    } };
+    return out;
+}
+
+/// A file a message named: its text; with `failed`, why it wasn't
+/// opened; with `missing`, there is none of that name (one to compare
+/// with, or one that was to be written).
+pub const Opened = struct { name: []const u8, text: []const u8 = "", failed: bool = false, missing: bool = false };
+
+const only_read = "the files were only read, nothing was written or changed.";
+
+/// What the files gave, for the answer to a message that names several:
+/// each one's lines behind "> ", cut so that all of them fit.
+pub fn toldOfFiles(a: Allocator, said: []const u8, files: []const Opened, language: ?[]const u8) ![]const u8 {
+    var read: usize = 0;
+    for (files) |f| {
+        if (!f.failed and !f.missing) read += 1;
+    }
+    const each = max_outcome / @max(read, 1);
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, only_read);
+    for (files) |f| {
+        if (f.missing) {
+            try out.print(a, "\n{s}: there is no file of this name.", .{f.name});
+            continue;
+        }
+        const y = util.cut(f.text, if (f.failed) 300 else each);
+        try out.print(a, "\n{s}:{s}{s}{s}", .{ f.name, if (f.failed) " NOT opened:" else "", try quoted(a, y), if (!f.failed and y.len < f.text.len) "\n(this is only its beginning)" else "" });
+    }
+    try out.print(a, "\nOwner: {s}", .{said});
+    return told(a, said, out.items, language);
+}
+
+/// Harness's own words after that answer, which may pass a file over:
+/// the named files that there are none of, and those that weren't
+/// opened; "": all were read.
+pub fn notOpened(a: Allocator, files: []const Opened) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (files) |f| {
+        if (f.missing) try out.print(a, "{s}There is no {s}.", .{ if (out.items.len > 0) " " else "", f.name });
+    }
+    var first = true;
+    for (files) |f| if (f.failed) {
+        try out.appendSlice(a, if (!first) ", " else if (out.items.len > 0) " Not opened: " else "Not opened: ");
+        try out.appendSlice(a, f.name);
+        first = false;
+    };
+    if (!first) try out.append(a, '.');
+    return out.items;
 }
 
 /// Said with an answer that has no tool: a small model tells the owner it
@@ -1680,6 +1776,52 @@ test "a_call_that_needs_the_whole_answer_before_isnt_made_from_its_beginning" {
     try t.expectEqualStrings(near.whole, (try toTheEnd(a, near, "Save that", near.answered)).?);
     // an answer shown whole has no more to it
     try t.expectEqualStrings("a dinner", (try toTheEnd(a, try Before.of(a, "", "Eva asks you to a dinner."), "Save it", "a dinner")).?);
+}
+
+test "the_files_a_message_names_and_what_is_asked_from_them" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const names = try namedFiles(a, "Compare plan.md with \"notes/Budget.TXT\", then plan.md again. Is go\xc5\x9bcie-2.md newer?");
+    try t.expectEqual(3, names.len);
+    try t.expectEqualStrings("plan.md", names[0]);
+    try t.expectEqualStrings("notes/Budget.TXT", names[1]);
+    try t.expectEqualStrings("go\xc5\x9bcie-2.md", names[2]);
+    // a word with a full stop in it is no file, nor one of a kind that isn't text
+    try t.expectEqual(0, (try namedFiles(a, "Version 2.5 is out, see example.com and photo.jpg. An old a.md.bak too.")).len);
+    try t.expectEqual(1, (try namedFiles(a, "Read plan.md.")).len);
+    // an address and a full path stay whole, and a colon after a name is the sentence's
+    const far = try namedFiles(a, "These: plan.md: then https://example.com/a.md and C:\\x\\b.txt");
+    try t.expectEqual(3, far.len);
+    try t.expectEqualStrings("plan.md", far[0]);
+    try t.expectEqualStrings("https://example.com/a.md", far[1]);
+    try t.expectEqualStrings("C:\\x\\b.txt", far[2]);
+
+    const calls = try readCalls(a, &.{ "plan.md", "a \"b\".md" }, "pick_7_1");
+    try t.expectEqualStrings("pick_7_1_0", calls[0].tool_use.id);
+    try t.expectEqualStrings("read_file", calls[1].tool_use.name);
+    try t.expectEqualStrings("{\"path\":\"plan.md\"}", calls[0].tool_use.input_json);
+    try t.expectEqualStrings("{\"path\":\"a \\\"b\\\".md\"}", calls[1].tool_use.input_json);
+
+    const files = [_]Opened{
+        .{ .name = "plan.md", .text = "Train at 9\nWrite in Polish.\n" },
+        .{ .name = "budget.md", .text = "refused by the gate: denied by the owner", .failed = true },
+        .{ .name = "old.md", .missing = true },
+    };
+    try t.expectEqualStrings("Owner: Compare them\nOutcome: the files were only read, nothing was written or changed." ++
+        "\nplan.md:\n> Train at 9\n> Write in Polish." ++
+        "\nbudget.md: NOT opened:\n> refused by the gate: denied by the owner" ++
+        "\nold.md: there is no file of this name." ++
+        "\nOwner: Compare them\nWrite in English.", try toldOfFiles(a, "Compare them", &files, "English"));
+    try t.expectEqualStrings("There is no old.md. Not opened: budget.md.", try notOpened(a, &files));
+    try t.expectEqualStrings("There is no old.md.", try notOpened(a, files[2..]));
+    try t.expectEqualStrings("Not opened: budget.md.", try notOpened(a, files[1..2]));
+    try t.expectEqualStrings("", try notOpened(a, files[0..1]));
+    // two long files: each is cut to its half, and the model is told so
+    const long: [max_outcome]u8 = @splat('x');
+    const both = try toldOfFiles(a, "Compare them", &.{ .{ .name = "a.md", .text = &long }, .{ .name = "b.md", .text = "short" } }, null);
+    try t.expect(both.len < max_outcome);
+    try t.expect(std.mem.indexOf(u8, both, "x\n(this is only its beginning)\nb.md:\n> short\nOwner:") != null);
 }
 
 test "a_look_isnt_the_action_that_was_picked" {

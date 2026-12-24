@@ -4341,7 +4341,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (small == .pick) small = try pickAction(&short, conv, user_text, defs, leave_private);
         const local = r.now() + @as(i64, r.utc_offset) * 60;
         // a picked action with nothing to fill in: no model is asked
-        const own_call: ?[]model.Block = if (small == .call and small.call.row.fields.len == 0) try pick.ownCall(a, small.call.row, try std.fmt.allocPrint(a, "pick_{d}_{d}", .{ r.rid, result.steps })) else null;
+        // nor for the files a message names, which harness opens itself
+        const own_call: ?[]model.Block = if (small != .call) null else if (small.call.named) |n| n.calls else if (small.call.row.fields.len == 0) try pick.ownCall(a, small.call.row, try std.fmt.allocPrint(a, "pick_{d}_{d}", .{ r.rid, result.steps })) else null;
         const stable = switch (small) {
             .call => |c| try pick.callSystem(a, c.row, local),
             .tell => pick.tell_system,
@@ -4518,6 +4519,9 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             if (!try pick.saysOwn(a, try reply.text(a), own.text))
                 reply.blocks = try std.mem.concat(a, model.Block, &.{ reply.blocks, &.{.{ .text = try own.line(a) }} });
         };
+        // files that were named and not opened: the owner reads which,
+        // whatever the answer says of them
+        if (small == .tell and small.tell.unread.len > 0) reply.blocks = try std.mem.concat(a, model.Block, &.{ reply.blocks, &.{.{ .text = small.tell.unread }} });
         // something was to be done, and with every tool it wasn't either:
         // then what it says was done is not true
         if (late) |row| {
@@ -4622,12 +4626,18 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             small = .{ .call = .{ .row = small.call.row, .tried = .{ .written = written } } };
         } else if (made) |row| {
             late = null;
-            small = if (pictures.items.len > 0 or (out.is_error and std.mem.indexOf(u8, out.content, askshow.as_instruction) != null))
+            const named = if (small == .call) small.call.named else null;
+            const instead = for (results.items) |x| {
+                if (x.tool_result.is_error and std.mem.indexOf(u8, x.tool_result.content, askshow.as_instruction) != null) break true;
+            } else false;
+            small = if (pictures.items.len > 0 or instead)
                 // a picture to look at, or the owner said what they want instead
                 .all
+            else if (named) |n|
+                try toldOfFiles(&short, user_text, reply.blocks, results.items, n.left)
             else
                 try toldOf(&short, row, user_text, if (out.is_error) out else .{ .id = out.id, .content = try pick.quoteOwn(a, row, user_text, reply.blocks, out.content) }, local);
-            if (small == .tell and !out.is_error) small.tell.own = try pick.ownText(a, row, user_text, reply.blocks);
+            if (named == null and small == .tell and !out.is_error) small.tell.own = try pick.ownText(a, row, user_text, reply.blocks);
         } else if (keep_files) for (reply.blocks) |b| if (b == .tool_use) {
             const u = b.tool_use;
             const x = for (results.items) |x| {
@@ -4692,15 +4702,71 @@ const Small = union(enum) {
     pick,
     /// The picked action is to be called; `tried`: the call that wasn't
     /// taken, as the model wrote it, and harness's answer to it, or null
-    /// for what the tool said to it, the turn's last message.
-    call: struct { row: *const pick.Row, tried: ?struct { written: []const model.Block, answer: ?model.Message = null } = null },
+    /// for what the tool said to it, the turn's last message. `named`: the
+    /// files the message names, which harness reads without asking a model.
+    call: struct { row: *const pick.Row, tried: ?struct { written: []const model.Block, answer: ?model.Message = null } = null, named: ?Named = null },
     /// An answer in the conversation, with no tools; the note it gets.
     say: []const u8,
     /// An answer to `text` alone: what came of the call, or what to ask.
     /// `plain`: the same for the owner, when no good answer comes.
-    /// `own`: the owner's own words that a file has now.
-    tell: struct { text: []const u8, plain: []const u8 = pick.nothing_done, own: ?pick.Own = null },
+    /// `own`: the owner's own words that a file has now. `unread`: said
+    /// after the answer, the named files that there are none of or that
+    /// weren't opened.
+    tell: struct { text: []const u8, plain: []const u8 = pick.nothing_done, own: ?pick.Own = null, unread: []const u8 = "" },
 };
+
+/// The files a message names: harness's calls that read those that are
+/// there, and `left`, the ones it doesn't open: there is none of that
+/// name, or it is one too many.
+const Named = struct { calls: []model.Block, left: []const pick.Opened };
+
+/// A message that names two or more files that are there (pick.zig
+/// `namedFiles`), where the answer is to come from reading: a small model
+/// opens one of them and makes the rest up, so harness opens them. Null:
+/// it names fewer, files can't be read in this run, or one of them is an
+/// address or lies outside the workspace: that one is not harness's to
+/// open unasked, and "there is none" could be untrue of it.
+fn severalFiles(s: *Short, text: []const u8, defs: []const model.ToolDef) !?Named {
+    const can = for (defs) |d| {
+        if (std.mem.eql(u8, d.name, "read_file")) break true;
+    } else false;
+    if (!can) return null;
+    var there: std.ArrayList([]const u8) = .empty;
+    var left: std.ArrayList(pick.Opened) = .empty;
+    for (try pick.namedFiles(s.a, text)) |name| {
+        if (std.mem.indexOfScalar(u8, name, ':') != null) return null;
+        _ = gate.confined(s.a, s.r.io, s.r.env.workspace, name) catch return null;
+        if (!try isThere(s.r, s.a, name)) {
+            try left.append(s.a, .{ .name = name, .missing = true });
+        } else if (there.items.len == pick.max_named) {
+            try left.append(s.a, .{ .name = name, .text = "more files than are read for one message", .failed = true });
+        } else try there.append(s.a, name);
+    }
+    if (there.items.len < 2) return null;
+    try s.r.logRun(.model, false, .{ .provider = s.r.client.provider, .event = "several files named: opened without asking the model" });
+    return .{ .calls = try pick.readCalls(s.a, there.items, try std.fmt.allocPrint(s.a, "pick_{d}_{d}", .{ s.r.rid, s.steps.* })), .left = left.items };
+}
+
+/// The answer to what those files gave: `blocks`, harness's calls, and
+/// what the tool said to each.
+fn toldOfFiles(s: *Short, said: []const u8, blocks: []const model.Block, results: []const model.Block, left: []const pick.Opened) !Small {
+    var files: std.ArrayList(pick.Opened) = .empty;
+    for (blocks) |b| if (b == .tool_use) {
+        const x = for (results) |x| {
+            if (std.mem.eql(u8, x.tool_result.id, b.tool_use.id)) break x.tool_result;
+        } else continue;
+        const name = if (jv.parse(s.a, b.tool_use.input_json)) |v| jv.str(jv.get(v, "path")) orelse "" else "";
+        try files.append(s.a, .{ .name = name, .text = x.content, .failed = x.is_error });
+    };
+    try files.appendSlice(s.a, left);
+    // text of others was read, nothing done: as after one read, no plain
+    // sentence stands in for the answer
+    return .{ .tell = .{
+        .text = try pick.toldOfFiles(s.a, said, files.items, try languageOf(s, said)),
+        .plain = "",
+        .unread = try pick.notOpened(s.a, files.items),
+    } };
+}
 
 /// The answer to what came of `row`'s call.
 fn toldOf(s: *Short, row: *const pick.Row, said: []const u8, out: model.ToolResult, local: i64) !Small {
@@ -4910,6 +4976,11 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
         .unsure => "unsure",
         .say, .other => @tagName(got),
     }, .percent = @as(u8, @intFromFloat(@round(share * 100))) });
+    // to be read, or nothing in the list: with several files named, they
+    // are opened first and the answer is asked from them alone
+    if (got == .other or (got == .call and std.mem.eql(u8, got.call.id, "read_file"))) {
+        if (try severalFiles(s, text, defs)) |named| return .{ .call = .{ .row = pick.rowOf("read_file"), .named = named } };
+    }
     return switch (got) {
         .call => |row| .{ .call = .{ .row = row } },
         .say => .{ .say = try pick.sayNote(a, try languageOf(s, text)) },
@@ -13840,6 +13911,72 @@ test "the_owner_reads_which_of_their_words_a_file_has" {
     defer freeResult(&f.run, r3);
     try t.expectEqualStrings("The poem is in sky.md.", r3.text);
     try t.expectEqualStrings("Blue all day", try f.e.tmp.dir.readFileAlloc(t.io, "ws/sky.md", a, .limited(100)));
+}
+
+test "the_files_a_message_names_are_opened_for_a_small_model_and_the_answer_is_from_them" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/plan.md", .data = "Train on Friday at 9\nHotel for two nights\n" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/budget.md", .data = "Train 240\nHotel 300\n" });
+    // nothing in the list for it: both are read with no request for it, and
+    // the answer is asked from what they hold
+    try picks(&f, 1, "other");
+    try f.e.script(3, model.oaTextReply("English"));
+    try f.e.script(4, model.oaTextReply("Both have the train and the hotel."));
+    const r1 = try f.say("Compare plan.md with budget.md");
+    defer freeResult(&f.run, r1);
+    try t.expectEqualStrings("Both have the train and the hotel.", r1.text);
+    const asked = try f.e.request(4);
+    try t.expect(std.mem.indexOf(u8, asked, "Outcome: the files were only read, nothing was written or changed.\\nplan.md:\\n> Train on Friday at 9\\n> Hotel for two nights\\nbudget.md:\\n> Train 240\\n> Hotel 300\\nOwner: Compare plan.md with budget.md\\nWrite in English.") != null);
+    // the conversation has the two calls and what they gave
+    const msgs = f.conv.turns.items[f.conv.turns.items.len - 1].messages.items;
+    try t.expectEqualStrings("read_file", msgs[1].blocks[0].tool_use.name);
+    try t.expectEqualStrings("{\"path\":\"budget.md\"}", msgs[1].blocks[1].tool_use.input_json);
+    try t.expect(!msgs[2].blocks[1].tool_result.is_error);
+
+    // picked as a read, with a third file that is not there: the two are
+    // read, and the owner reads which one wasn't, whatever the answer says
+    try picks(&f, 5, "read_file");
+    try f.e.script(7, model.oaTextReply("English"));
+    try f.e.script(8, model.oaTextReply("I checked all three. The hotel is 300."));
+    const r2 = try f.say("What do plan.md, budget.md and old.md say about the hotel?");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("I checked all three. The hotel is 300.\nThere is no old.md.", r2.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(8), "\\nold.md: there is no file of this name.\\nOwner: What do") != null);
+
+    // one that is there and one to be written: as before, the picked read
+    try picks(&f, 9, "read_file");
+    try f.e.script(11, try model.oaToolReply(a, "c1", "read_file", "{\"path\":\"plan.md\"}"));
+    try f.e.script(12, model.oaTextReply("English"));
+    try f.e.script(13, model.oaTextReply("A short version: train on Friday, two nights."));
+    const r3 = try f.say("Read plan.md, then write a short version to short.md");
+    defer freeResult(&f.run, r3);
+    try t.expectEqualStrings("A short version: train on Friday, two nights.", r3.text);
+    // and a plain answer stays one
+    try picks(&f, 14, "chat");
+    try f.e.script(16, model.oaTextReply("English"));
+    try f.e.script(17, model.oaTextReply("Plan and budget."));
+    const r4 = try f.say("Translate the names plan.md and budget.md");
+    defer freeResult(&f.run, r4);
+    try t.expectEqualStrings("Plan and budget.", r4.text);
+    // an address among them, or a path that leaves the workspace: harness
+    // opens none by itself, and the turn goes on with every tool
+    for ([_][]const u8{ "Compare plan.md and budget.md with https://example.com/plan.md", "Compare plan.md and budget.md with ../budget.md" }, 0..) |said, i| {
+        const n: u32 = @intCast(18 + 4 * i);
+        try picks(&f, n, "other");
+        try f.e.script(n + 2, try model.oaToolReply(a, "c9", "read_file", "{\"path\":\"plan.md\"}"));
+        try f.e.script(n + 3, model.oaTextReply("The plan has the train."));
+        const r5 = try f.say(said);
+        defer freeResult(&f.run, r5);
+        try t.expectEqualStrings("The plan has the train.", r5.text);
+        const last = f.conv.turns.items[f.conv.turns.items.len - 1].messages.items;
+        // the one call is the model's own
+        try t.expectEqual(1, last[2].blocks.len);
+        try t.expectEqualStrings("c9", last[2].blocks[0].tool_result.id);
+    }
 }
 
 test "what_is_said_of_a_file_nobody_opened_is_not_passed_on" {

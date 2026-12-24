@@ -573,6 +573,33 @@ else
 fi
 cmd "quit"
 wait_gone
+# its screen gone (a second one unplugged): a frame kept where no screen is
+# any more comes onto the one that is left, its size as it was. Linux only:
+# the file is its own way of keeping the frame.
+if [ $OS = linux ]; then
+    printf '5000 3000 700 400\n' > "$HP/desk-webview/window-frame"
+    HDESK_TEST_WORK="0 0 1000 600"
+    export HDESK_TEST_WORK
+    launch
+    unset HDESK_TEST_WORK
+    expect_log "ready" "the app starts with a frame kept from a screen that is gone" "$START_S"
+    if awk '$1 == "frame" { seen = 1; exit !($2 >= 0 && $3 >= 0 && $2 + $4 <= 1000 && $3 + $5 + 48 <= 600 && $4 == 700 && $5 == 400) } END { if (!seen) exit 1 }' "$TP/log"; then
+        ok "the window comes onto the screen that is left, its size kept"
+    else
+        not_ok "the window comes onto the screen that is left, its size kept ($(grep "^frame " "$TP/log" | head -1))"
+    fi
+    cmd "quit"
+    wait_gone
+    # one that only hangs over an edge stays where it was put
+    printf '700 300 700 400\n' > "$HP/desk-webview/window-frame"
+    HDESK_TEST_WORK="0 0 1000 600"
+    export HDESK_TEST_WORK
+    launch
+    unset HDESK_TEST_WORK
+    expect_log "frame 700 300 700 400" "a window that hangs over the screen's edge stays where it was put" "$START_S"
+    cmd "quit"
+    wait_gone
+fi
 launch
 expect_log "ready" "the app starts on the whole screen again" "$START_S"
 # a second start is the same window, not another
