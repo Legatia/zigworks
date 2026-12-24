@@ -794,10 +794,17 @@ fn sizeText(a: std.mem.Allocator, n: u64) ![]const u8 {
     return std.fmt.allocPrint(a, "{d}.{d} MB", .{ n >> 20, (n % (1 << 20)) * 10 >> 20 });
 }
 
+/// The line of a save's question that leads to its review page: the
+/// placeholder becomes the link in a message (`Core.fillLinks`).
+pub fn reviewLine(a: std.mem.Allocator, id: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "Every file in full: {{app-review:{s}}}", .{id});
+}
+
 /// What the owner is asked: the version, app.ini in full, what widens,
 /// each file's size, SHA-256 and whether it is new, changed, the same or
 /// removed (files that changed first; past `budget` bytes the rest are
-/// counted, and are on the review page), and where the review page is. An
+/// counted, and are on the review page), and where the review page is
+/// (harness's pages have a link in that line's place: inbox.render). An
 /// app changed outside harness is said to be, and all the save may read and
 /// do is listed: the folder's own app.ini is no measure of what widens.
 pub fn describe(a: std.mem.Allocator, s: Staged, asked_by: []const u8, budget: usize) ![]const u8 {
@@ -820,7 +827,7 @@ pub fn describe(a: std.mem.Allocator, s: Staged, asked_by: []const u8, budget: u
         if (!std.mem.eql(u8, was_acts, now_acts)) try out.print(a, "Acts change: {s} (was {s}).\n", .{ now_acts, was_acts });
     }
     try out.print(a, "app.ini:\n{s}\n", .{std.mem.trimEnd(u8, s.ini, "\r\n")});
-    const tail = try std.fmt.allocPrint(a, "Every file in full: {{app-review:{s}}}", .{s.id});
+    const tail = try reviewLine(a, s.id);
     try out.appendSlice(a, "Files (size, SHA-256):\n");
     var left: usize = 0;
     for ([_]bool{ true, false }) |changed_pass| for (s.files) |f| {

@@ -516,7 +516,9 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 /* a closed item's, drawn anew: past twelve lines it scrolls (.scrolls, set by desk.js only then: a box that does not scroll is no stop for the keyboard) */
 .item .body.folds:not(.whole) { max-height: 12em; overflow: hidden; }
 .item .body.folds.scrolls { overflow-y: auto; }
-.item .link.more { align-self: flex-start; margin: -12px 0 -10px; }
+.item .link.more, .item .link.review { align-self: flex-start; margin: -12px 0 -10px; }
+/* (a closed item has no review: its link's room stays) */
+.item.gone .link.review { visibility: hidden; }
 /* the words that would be sent: ruled at the left, as a quotation is */
 .item .body.draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
 /* more of it below: its foot fades into the box's ground (a strip that stays at the foot, so the keyboard's ring is whole) */

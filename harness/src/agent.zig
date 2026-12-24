@@ -101,6 +101,9 @@ pub const Question = struct {
     /// In a marked conversation, the line naming its outside text (also
     /// the last line of `text`); "": none.
     outside: []const u8 = "",
+    /// An app's save: the id of the checked copy, whose review page shows
+    /// every file; "": none.
+    review: []const u8 = "",
 
     pub const Kind = enum { approval, question, draft };
 };
@@ -6292,7 +6295,7 @@ fn appSave(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output 
             break :out .{ .text = try std.fmt.allocPrint(a, "not saved: {s}", .{why}), .is_error = true };
         }
         var item: u64 = 0;
-        if (try decideAndAskWith(r, a, .app_save, "app_save", name, st.detail, r.now(), .{ .item = &item })) |why| {
+        if (try decideAndAskWith(r, a, .app_save, "app_save", name, st.detail, r.now(), .{ .item = &item, .review = st.id })) |why| {
             desk.drop(desk.ctx, a, st.id);
             break :out .{ .text = try std.fmt.allocPrint(a, "refused by the gate: {s}", .{why}), .is_error = true };
         }
@@ -7167,6 +7170,8 @@ fn decideAndAskIn(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []const 
 
 /// What a call adds to the gate's decision.
 const AskExtra = struct {
+    /// An app's save: the id of the copy it is about (Question.review).
+    review: []const u8 = "",
     /// A desktop's acting call that the owner's live session covers
     /// (gate.Ctx.live).
     live: bool = false,
@@ -7435,6 +7440,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .tool = tool,
             .arg = arg,
             .outside = outside_line,
+            .review = extra.review,
         }));
         if (extra.item) |p| p.* = got.item;
         if (extra.asked) |p| p.* = true;
@@ -9206,6 +9212,7 @@ const Fix = struct {
     last_allow_day: bool = false,
     /// The last question asked (in the arena), and its deadline.
     last_what: []const u8 = "",
+    last_review: []const u8 = "",
     /// Every question asked, one after another (in the arena).
     asked_texts: std.ArrayList(u8) = .empty,
     last_deadline: i64 = 0,
@@ -9266,6 +9273,7 @@ const Fix = struct {
             f.ask_mutex.lockUncancelable(t.io);
             defer f.ask_mutex.unlock(t.io);
             f.last_what = f.e.arena.allocator().dupe(u8, q.text) catch "";
+            f.last_review = f.e.arena.allocator().dupe(u8, q.review) catch "";
             f.asked_texts.print(f.e.arena.allocator(), "{s}\n---\n", .{q.text}) catch {};
             f.last_deadline = q.deadline_s;
             f.last_allow_day = q.allow_day;
@@ -14973,6 +14981,8 @@ test "app_save_asked_every_time" {
     try t.expect(!f.last_allow_day);
     try t.expectEqual(0, f.grants.items.items.len);
     try t.expect(std.mem.startsWith(u8, f.last_what, "Install an app (app_save): notes, notes v2 (was v1), asked by main\nfrom work/notes\nEvery file in full: {app-review:00000000000000aa}"));
+    // the question names its review itself: no page has to read it out of the text
+    try t.expectEqualStrings("00000000000000aa", f.last_review);
     try t.expectEqual(2, desk.installed);
     try t.expectEqualStrings("asked about", desk.sha);
     try t.expect(desk.base_kept);

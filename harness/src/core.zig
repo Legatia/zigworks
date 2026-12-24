@@ -6008,6 +6008,7 @@ pub const Core = struct {
             .expires = expires,
             .private = q.private,
             .urgent = c.quiet.isUrgent(q.who.by),
+            .review = if (q.review.len > 0) q.review else null,
         }, c.now(), c.newToken());
         c.saveInbox();
         c.logOpen(it);
@@ -21297,7 +21298,7 @@ pub const Core = struct {
                 if (!all and it.status != .open) continue;
                 if (n > 0) try out.append(a, ',');
                 n += 1;
-                try inbox_mod.render(&out, a, it, false);
+                try inbox_mod.render(&out, a, it, .page);
                 try convs.append(a, try a.dupe(u8, it.conversation));
             }
         }
@@ -22846,7 +22847,7 @@ pub const Core = struct {
             }.lt);
             for (open_items.items, 0..) |it, i| {
                 if (i > 0) try items.append(a, ',');
-                try inbox_mod.render(&items, a, it, false);
+                try inbox_mod.render(&items, a, it, .page);
                 if (it.urgent) urgent_n += 1;
             }
             open_n = open_items.items.len;
@@ -39354,6 +39355,22 @@ test "an_app_that_could_not_be_saved_says_how_it_stands" {
         try Io.Dir.cwd().deleteFile(t.io, marker);
         try Io.Dir.cwd().deleteTree(t.io, copy);
     }
+}
+
+test "a_pages_item_of_a_save_has_its_review_and_not_the_line_about_it" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const text = "Install an app (app_save): notes v2\nEvery file in full: {app-review:00000000000000aa}";
+    const id = (try f.core.openRunItem(a, "main", .{ .text = text, .review = "00000000000000aa" }, 0)).?;
+    const shown = try f.core.inboxJson(a, true);
+    try t.expect(std.mem.indexOf(u8, shown, ",\"review\":\"00000000000000aa\"") != null);
+    try t.expect(std.mem.indexOf(u8, shown, "app-review") == null);
+    // where it is sent, the line becomes the link, as before
+    try t.expectEqualStrings(text, f.core.inbox.find(id).?.body);
+    _ = f.core.answerItem(id, "deny", null, .bar);
+    try t.expect(std.mem.indexOf(u8, try f.core.inboxJson(a, true), "00000000000000aa") == null);
 }
 
 test "app_placeholder_filled_only_when_sent" {

@@ -918,6 +918,14 @@
     );
   }
 
+  // The Inbox asks for the review page of a save, which its frame can't open
+  // itself. Only harness's own Inbox is heard: no other app opens under that name.
+  if (app && /\/inbox$/.test(location.pathname))
+    window.addEventListener("message", function (e) {
+      var page = e.source === app.contentWindow && e.data ? reviewPage(e.data.review) : "";
+      if (page) location.assign(page);
+    });
+
   // harness's answer as JSON. One that isn't (an error, or the plain line a
   // link from an earlier start gets) is thrown in harness's own words;
   // `final`: asking again would get the same (the page is an old start's).
@@ -1062,9 +1070,13 @@
   // does not go by itself. It stays as it is, its answers off, the text
   // still there to select; its line says why, with Dismiss.
   function keep(b, text, bad) {
+    var way = dismiss(b);
+    var had = b.review && document.activeElement === b.review;
     close(b);
     put(b, "", bad);
-    b.note.append(mark(el("span"), text), dismiss(b));
+    b.note.append(mark(el("span"), text), way);
+    // (a closed item has no review: its link goes, and leaves its room)
+    if (had) go(way);
   }
 
   // The item that closed while the pointer was on its answers: its box
@@ -1206,6 +1218,15 @@
     return [title.slice(0, at) + "…", "…" + body.slice(at)];
   }
 
+  // The review page of an app's save, where this page may look at it: on the
+  // desk's pages by the desk's own address, which has the way back there.
+  // None on that very page.
+  function reviewPage(id) {
+    if (!/^[0-9a-f]{16}$/.test(id)) return "";
+    var page = (/^\/desk\//.test(location.pathname) ? "/desk/apps/" : api.replace(/api\/$/, "")) + "review/" + id;
+    return page === location.pathname ? "" : page;
+  }
+
   function make(it) {
     var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, expires: it.expires ? Date.parse(it.expires) : Infinity, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
@@ -1226,6 +1247,13 @@
     Array.prototype.forEach.call(box.children, function (e) {
       b.ends = b.ends.concat(ends(e));
     });
+    // (a link beside the texts: it answers nothing, and is none of what is read)
+    if (reviewPage(it.review)) {
+      b.review = el("a", "link review");
+      b.review.href = reviewPage(it.review);
+      b.review.append(el("span", null, "Review every file"));
+      box.append(b.review);
+    }
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));

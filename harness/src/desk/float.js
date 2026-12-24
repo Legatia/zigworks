@@ -640,6 +640,8 @@ function renderNeed() {
   if (body) texts.push(scroller("body", "body", body));
   if (it.draft) texts.push(scroller("draft", "draft", it.draft));
   part.append(...texts);
+  // an app's save: its review page opens in the desk's window (a link, no answer)
+  if (!closed && it.review) part.append(link("review", "review", "Review every file", () => bridge({ open: true, review: it.review })));
   showAll = link("all", "all", "Show all", () => bridge({ open: true }));
   part.append(el("div", "meta"));
   box.append(showAll);

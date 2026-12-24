@@ -217,6 +217,8 @@ header .lost.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; borde
    height, so its coming and going moves none of them. With that line
    scrolled out of view it stands at the end of the one under them (.under,
    by shell.js), and where a very low window shows neither, at the list's head. */
+/* the review page of an app's save; a closed item has none, and its room stays */
+#bar .gone .link.review { visibility: hidden; }
 #bar .link.all { position: sticky; z-index: 1; top: 0; align-self: flex-end; margin: -38px 0 -12px; }
 #bar .link.all span { padding-left: 8px; background: var(--panel-2); }
 #bar .item.urgent .link.all span { background: var(--urgent-bg); }

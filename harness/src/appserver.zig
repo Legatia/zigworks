@@ -632,9 +632,11 @@ pub const Server = struct {
         return s.respondEx(req, .ok, body, contentType(rel), o, .plain, null, .{ .cache = cache, .headers = &.{.{ .name = "etag", .value = &tag }} });
     }
 
-    /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it.
+    /// `/desk/apps/NAME`: the app in its frame, as `/s/TOKEN/NAME` shows it;
+    /// `/desk/apps/review/ID`: the review page of a save.
     fn deskApp(s: *Server, a: std.mem.Allocator, rq: Rq, name: []const u8) !bool {
         const req = rq.req;
+        if (std.mem.startsWith(u8, name, "review/")) return s.reviewPage(a, rq, name["review/".len..], "<a href=\"/desk\">Desk</a>");
         const found = (try s.findApp(a, name)) orelse return s.notePage(a, rq, .not_found, "No such app", "<a href=\"/desk\">Desk</a>", "No app by that name. The desk lists them under Apps.");
         if (found.changed) return s.changedPage(a, rq, found.name, "<a href=\"/desk\">Desk</a>");
         const token = s.appToken(found.name, found.version);
@@ -682,11 +684,7 @@ pub const Server = struct {
         if (std.mem.eql(u8, sub, "shell.js")) return s.respond(req, .ok, shell_js, "text/javascript; charset=utf-8", own_origin, .shell, null);
         // the desk's fonts, beside the stylesheet that asks for them
         if (fontFile(sub)) |font| return s.respond(req, .ok, font, contentType(sub), own_origin, .shell, null);
-        if (std.mem.startsWith(u8, sub, "review/")) {
-            const html = (try s.reviewHtml(a, sub["review/".len..])) orelse
-                return s.notePage(a, rq, .not_found, "Review", apps_link, "That save is not waiting any more: it was answered, or harness started again.");
-            return s.shellPage(req, html, own_origin);
-        }
+        if (std.mem.startsWith(u8, sub, "review/")) return s.reviewPage(a, rq, sub["review/".len..], apps_link);
         const found = try s.findApp(a, sub);
         const app_ = found orelse return s.notePage(a, rq, .not_found, "No such app", apps_link, "No app by that name; the page of apps lists them.");
         if (app_.changed) return s.changedPage(a, rq, app_.name, apps_link);
@@ -846,10 +844,18 @@ pub const Server = struct {
         return out.items;
     }
 
+    /// The review page of the save `id`, or the word that it is over;
+    /// `back`: the way back to where the page was opened.
+    fn reviewPage(s: *Server, a: std.mem.Allocator, rq: Rq, id: []const u8, back: []const u8) !bool {
+        const html = (try s.reviewHtml(a, id, back)) orelse
+            return s.notePage(a, rq, .not_found, "Review", back, "That save is not waiting any more: it was answered, or harness started again.");
+        return s.shellPage(rq.req, html, rq.own_origin);
+    }
+
     /// The review page of the save `id`: what it would install, every
     /// file in full, and the draft in a frame, where it reads nothing and
     /// asks harness for nothing. Null: no such save is waiting.
-    fn reviewHtml(s: *Server, a: std.mem.Allocator, id: []const u8) !?[]const u8 {
+    fn reviewHtml(s: *Server, a: std.mem.Allocator, id: []const u8, back: []const u8) !?[]const u8 {
         if (!apps.validId(id)) return null;
         const dir = try std.fs.path.join(a, &.{ s.state_dir, "pending", id });
         const ini = Io.Dir.cwd().readFileAlloc(s.io, try std.fs.path.join(a, &.{ dir, "app.ini" }), a, .limited(64 << 10)) catch return null;
@@ -858,7 +864,7 @@ pub const Server = struct {
         const m = f.manifest;
         var out: std.ArrayList(u8) = .empty;
         const title = try std.fmt.allocPrint(a, "Review: {s} v{d}", .{ m.name, m.version });
-        try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "<a href=\"/s/{s}/\">Apps</a><h1>{s}</h1>", .{ &s.shell_token, try escape(a, title) }));
+        try s.pageHead(&out, a, title, try std.fmt.allocPrint(a, "{s}<h1>{s}</h1>", .{ back, try escape(a, title) }));
         try out.appendSlice(a, "<main class=\"review\"><p>What this save installs, as harness copied it when it was asked. Answer the question about it under Needs you, above, or where it was sent.</p>");
         try out.print(a, "<h2>app.ini</h2><pre>{s}</pre>", .{try spelled(a, f.ini)});
         for (f.files) |file| {
@@ -2325,6 +2331,25 @@ test "app_api_calls_reach_the_host_from_the_apps_own_paths" {
     try t.expectEqual(1, fh.opened);
 }
 
+test "every_page_with_the_question_about_a_save_leads_to_its_review" {
+    const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
+    const desk_js = deskFile("desk.js").?;
+    const float_js = deskFile("float.js").?;
+    // the bar: a link, by the address this page may use itself, and none on the review page
+    try expectHas(shell_js, "if (!/^[0-9a-f]{16}$/.test(id)) return \"\";");
+    try expectHas(shell_js, "return page === location.pathname ? \"\" : page;");
+    try expectHas(shell_js, "b.review.href = reviewPage(it.review);");
+    // an app's frame opens no page: harness's own Inbox alone may ask for this one, by the save's id
+    try expectHas(shell_js, "if (app && /\\/inbox$/.test(location.pathname))");
+    try expectHas(shell_js, "var page = e.source === app.contentWindow && e.data ? reviewPage(e.data.review) : \"\";");
+    try expectHas(inbox_js, "win.parent.postMessage({ review: it.review }, location.origin);");
+    // the desk (Needs you and the chat draw one box) and the floating page
+    try expectHas(desk_js, "every.href = \"/desk/apps/review/\" + it.review;");
+    try expectHas(float_js, "() => bridge({ open: true, review: it.review })");
+    // no page reads the marker, and none is given it (inbox.zig)
+    for ([_][]const u8{ shell_js, inbox_js, desk_js, float_js }) |js| try t.expect(std.mem.indexOf(u8, js, "app-review") == null);
+}
+
 test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     var f: Fix = undefined;
     try f.init();
@@ -2988,6 +3013,20 @@ test "an_app_opens_from_the_desk_in_its_frame" {
     const none = try get(f.a, f.s.port, "/desk/apps/nothing", with);
     try t.expectEqual(404, none.status);
     try expectHas(none.body, "<a href=\"/desk\">Desk</a><h1>No such app</h1>");
+    // the review page of a save, by the desk's own address: its session only, with the way back to it
+    try f.tmp.dir.createDirPath(t.io, "ws/draft");
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/app.ini", .data = "[app]\nname = notes\n" });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/draft/index.html", .data = "<!doctype html><p>draft</p>" });
+    const root = try f.tmp.dir.realPathFileAlloc(t.io, ".", f.a);
+    _ = try apps.stage(t.io, f.a, f.apps_dir, f.state_dir, "notes", .{ .dir = try std.fs.path.join(f.a, &.{ root, "ws", "draft" }) }, "00000000000000d3");
+    const review = try get(f.a, f.s.port, "/desk/apps/review/00000000000000d3", with);
+    try t.expectEqual(200, review.status);
+    try expectHas(review.body, "<a href=\"/desk\">Desk</a><h1>Review: notes v2</h1>");
+    try expectHas(review.body, "&lt;p&gt;draft&lt;/p&gt;");
+    try t.expectEqual(401, (try get(f.a, f.s.port, "/desk/apps/review/00000000000000d3", f.host)).status);
+    const over = try get(f.a, f.s.port, "/desk/apps/review/00000000000000d4", with);
+    try t.expectEqual(404, over.status);
+    try expectHas(over.body, "<a href=\"/desk\">Desk</a><h1>Review</h1>");
     try expectHas(none.body, "<main><p>No app by that name. The desk lists them under Apps.</p></main>");
     try expectHas(none.head, note_csp);
     // the page of apps and an old link's page have the way back to the

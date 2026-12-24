@@ -711,7 +711,8 @@ fn floatSet(on: bool) void {
 }
 
 /// A message of the floating window's page: `{"open": true}` brings the
-/// desk's window up, `{"float": false}` closes the floating window (the desk
+/// desk's window up (with `"review": "ID"`, on the review page of that save
+/// of an app), `{"float": false}` closes the floating window (the desk
 /// page writes `[desk] float = off`), `{"height": N}` sizes it. Only from
 /// harness's own origin.
 export fn hdesk_on_float_message(json: [*:0]const u8, proto: [*:0]const u8, host: [*:0]const u8, port: c_int) void {
@@ -728,6 +729,8 @@ export fn hdesk_on_float_message(json: [*:0]const u8, proto: [*:0]const u8, host
     if (obj.get("open")) |v| if (v == .bool and v.bool) {
         log("float: open the desk", .{});
         sys.hdesk_show_main();
+        var buf: [64]u8 = undefined;
+        if (obj.get("review")) |r| if (r == .string) if (policy.reviewJs(&buf, r.string)) |js| sys.hdesk_eval_js(js.ptr);
     };
     if (obj.get("height")) |v| if (v == .integer) {
         log("float height {d}", .{v.integer});

@@ -235,6 +235,15 @@
     if (both[1]) text(drawn, it.id + " body", "body", both[1], it.id === wanted);
     if (typeof it.draft === "string" && it.draft) text(drawn, it.id + " draft", "draft", it.draft, it.id === wanted);
     if (waiting) {
+      // the review page of an app's save: harness's page around this one opens it
+      if (it.review && win) {
+        var every = el("button", "link", "Review every file");
+        every.type = "button";
+        every.addEventListener("click", function () {
+          win.parent.postMessage({ review: it.review }, location.origin);
+        });
+        li.append(every);
+      }
       m.className = "meta end";
       li.append(m, el("div", "meta", "Answer it under Needs you, above."));
       return drawn;

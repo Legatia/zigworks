@@ -78,6 +78,9 @@ under `harness-vVERSION`.
   you press the app or go there with Tab. Until now an app could take the
   keyboard then and got what was meant for harness. An app that does is
   hidden until the list closes, and a line says so.
+- The question about an app's save has a link "Review every file", on the
+  desk, in the bar, in the floating window and in the Inbox. It showed a
+  marker there that led nowhere; the link was only in Telegram.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.

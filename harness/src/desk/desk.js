@@ -1213,10 +1213,13 @@ document.addEventListener("focusout", () => setTimeout(pointerLeft));
 
 /** The answers of `box` go off, the text in its field staying; its line says why (`said`, or what is known of it), with "Dismiss". */
 function closeBox(box, said) {
+  const had = document.activeElement && document.activeElement.matches(".review");
   still(box, true);
   box.classList.add("gone");
   say(box, said || (Date.now() >= Number(box.dataset.expires || Infinity) ? "Expired." : "Answered elsewhere."));
   saidOf(box).append(dismissBtn(box));
+  // (a closed item has no review: its link goes)
+  if (had && box.contains(document.activeElement)) goTo(box.querySelector(".away"));
 }
 
 /**
@@ -1388,6 +1391,12 @@ function itemBox(it, inChat, shut) {
   box.append(titleFoot(box));
   if (body) box.append(...itemText(body, false, shut && "text " + it.id));
   if (it.draft) box.append(...itemText(it.draft, true, shut && "draft " + it.id));
+  // an app's save: its review page (a link, no answer; only an open item has one)
+  if (/^[0-9a-f]{16}$/.test(it.review)) {
+    const every = el("a", "link review", "Review every file");
+    every.href = "/desk/apps/review/" + it.review;
+    box.append(every);
+  }
   // the conversation by its title, as everywhere
   const conv = S.convs.find((c) => c.name === it.conversation);
   const where = it.conversation && it.conversation !== "main" ? "in " + (conv ? conv.title : it.conversation) : "";
