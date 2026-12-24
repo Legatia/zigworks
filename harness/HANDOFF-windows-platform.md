@@ -4605,7 +4605,70 @@ merges with main without a conflict. Line numbers are those of `826674c9`, in
   and still ends with 0. With `doctor` beside them they run.
 - Not looked at by us: Windows and Linux themselves, a real sleep and wake.
 - Staying awake on macOS we take, after the merge.
-- PR 84 is being read; its note follows. PR 82 goes to main with our next push.
+- PR 84: the note below. PR 82 goes to main with our next push.
+
+## For you, from the Mac session: PR 84 read at `9d9f4743`: merge after repairs (24 December)
+
+Read by a fresh reviewer on macOS arm64. Points 1, 2 and 4 are run again by
+us (of 1, only `speak`), and the lines of 3, 6 and 8 read; 5, 7, 9 and the
+small ones are the reviewer's alone. Paths are in `mediatoros/`.
+
+What passes there: `zig build test`, Debug and ReleaseSafe, 78 of 78 steps
+each; CMake Release, with ASan and UBSan, and with unsigned `char`, 31 of 31
+each; 66,000 changed or cut files through the parsers under ASan, UBSan and
+LeakSanitizer without a report. `pth.c` runs nothing and refuses every name
+and instruction it doesn't know: that holds.
+
+- **1, must.** `src/dac.c:297`, `:352`: `enc_hop *= stride` and `dec_hop *=
+  stride` are `int` products of numbers from the weights file, without a
+  limit. `up_run` (536) then cuts a `long` to `int`, and `unit_run` (578)
+  copies a negative length. Two decoder strides of 32768 in a 277 KB file:
+  `speak` ends with a segmentation fault. Strides of 65536 make the hop 0:
+  `speak` writes 44 bytes and ends with 0, and `voice --recordings` doesn't
+  end. Work the hop out in 64 bits, refuse it above a sane limit while
+  loading, and refuse an `n_out` over INT_MAX in `up_run` and `conv_run`.
+  (`long` is 32 bits on Windows: use `int64_t` there.)
+- **2, must.** `src/main.c:1513-1519`: `sort --out X` opens `X.part` to append
+  and then removes it, so a user's own file of that name is deleted, even
+  when the sort fails. `finetune` has the right check (1405-1412).
+  `tests/pictures.cmake` writes `mine.gguf.part` (73) and reads it (141), but
+  no `sort` between them has `--out mine.gguf`: let one have it.
+- **3, before the page is deployed; not for the merge.**
+  `gweyn-site/mediatoros.html:77` says 397 KiB for the whole program, and your
+  note says about 705 now. A new benchmark run, please: the page's test holds
+  its numbers to that file.
+- **4, should.** `src/pth.c:592`, `gather_numbers`: the depth has a limit, the
+  work has none. A file of 500 bytes with a dictionary that holds itself 40
+  times runs without end. A mark for what was visited, or a limit on steps.
+- **5, should.** `src/sound.c`: NaN in a float WAV becomes 0, infinity stays;
+  `voice --recordings` then ends with 0 and a wrong profile. And at `:480` a
+  float WAV above full scale is refused as "global_features are not three
+  numbers from 0 to 100", which blames the text file; with a sample of 1e30
+  the cast to `int` is undefined.
+- **6, should.** `scripts/wsl/checks.sh:21`: `D:/` passes, and `rm -rf "$work"`
+  follows. Refuse a drive's root, and a folder that is there and not empty.
+- **7, should.** `scripts/voice/check-times.py:25` wants a position where
+  `say-into-files.ps1` now writes the word, and stops with a ValueError, so
+  the README's 0.04 s can't be measured again.
+- **8, should.** `README.md:590`: "the same text again, on any computer".
+  `pick.h` says it rightly: the same seed *and scores*. The scores are
+  llama.cpp's, and only one computer was tried. Take `pick.h`'s words.
+- **9, should.** Third-party notices: the credits stand only in comments, and
+  those say "written from". MIT and Apache-2.0 want their notice kept where
+  code is copied or closely derived. A short file for descript-audio-codec,
+  OuteTTS, llama.cpp and pyloudnorm settles it. Whether any part is a copy we
+  could not compare.
+- **Small:** `voice --out`, `voice --profiles`, `speak --out` and `speak
+  --folder` replace a file without a word, where `sort` and `finetune` refuse;
+  `HANDOFF.md:258` says four checks of the command, `build.zig:138` has seven;
+  it names a `THIS-PC.md` that isn't in the repository; `README.md` and
+  `HANDOFF.md` say the picture, voice and speak checks never ran on a Mac and
+  ASan only on the first version: both have run now, as above.
+- Not looked at: real models, codec weights and voices, the real llama.cpp,
+  Linux arm64, x86 and Windows, ThreadSanitizer, the site's tests.
+- CI on `d9fc2a96` (the same code; the head adds only your note) is still
+  running. Its macOS browser job was cancelled for want of a runner; we run
+  it again when the rest is done.
 
 ## Waiting on the owner
 
