@@ -158,6 +158,8 @@ under `harness-vVERSION`.
 - In the Log and the Inbox no full stop stands before " · ".
 - A folder that opens late in Files leaves the keyboard where it is, under
   Needs you in the bar for example.
+- Files says how many links a folder holds. It doesn't show or follow them,
+  and a folder with links alone was called empty.
 - Text copied from Files keeps its empty lines, and the clear parts of a
   picture show a checkerboard, so dark ink can be seen on the dark theme.
 - Page Down and the arrows scroll the review of a save and the page of apps

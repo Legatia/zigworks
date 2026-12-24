@@ -1408,8 +1408,10 @@ await check('files/app.js: a folder is rows that open, each with what it is; siz
 
 await check('files/app.js: a file, an empty one, and what is not shown, each said in one sentence with its stop', async () => {
   const p = await files({
-    '': folder(['empty'], ['secret'], ['a.txt', 4], ['none.txt', 0], ['big.tar', 3565158], ['data.bin', 20480], ['lost.txt', 9], ['gone.txt', 9]),
+    '': folder(['empty'], ['linked'], ['both'], ['secret'], ['a.txt', 4], ['none.txt', 0], ['big.tar', 3565158], ['data.bin', 20480], ['lost.txt', 9], ['gone.txt', 9]),
     empty: folder(),
+    linked: { ...folder(), links: 1 },
+    both: { ...folder(['sub'], ['x.txt', 1]), links: 2 },
     secret: { error: "refused by the gate: an app's reads are not asked; a rule can allow this path" },
     'a.txt': { kind: 'file', size: 4, text: 'a\nb\n' },
     'none.txt': { kind: 'file', size: 0, text: '' },
@@ -1420,6 +1422,12 @@ await check('files/app.js: a file, an empty one, and what is not shown, each sai
   const back = async () => { p.press(p.el('crumbs').children[0].querySelector('button')); await p.settle(); };
   await p.open('empty');
   eq(p.el('state').textContent, 'This folder is empty.', 'an empty folder:');
+  await back();
+  await p.open('linked');
+  eq(plain(p.el('state').textContent), '1 link, not shown', 'a folder of links alone:');
+  await back();
+  await p.open('both');
+  eq(plain(p.el('state').textContent), '1 folder · 1 file · 2 links, not shown', 'links beside the rest:');
   await back();
   await p.open('a.txt');
   eq(plain(p.el('state').textContent), '4 B · 2 lines', 'a file (its last line\'s own end starts no third line):');

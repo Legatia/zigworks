@@ -21493,11 +21493,17 @@ pub const Core = struct {
             var it = d.iterate();
             // an answer carries 2000 entries; a folder with more says so (`more`)
             var more = false;
+            // links are never followed; how many there are is said (`links`)
+            var links: usize = 0;
             while (try it.next(c.io)) |e| {
-                if (e.kind != .directory and e.kind != .file) continue;
+                if (e.kind != .directory and e.kind != .file and e.kind != .sym_link) continue;
                 const rel = if (cf.rel.len == 0) try a.dupe(u8, e.name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ cf.rel, e.name });
                 // only what the app may open or pass through
                 if (!apps_mod.fileListed(m, rel) and !(e.kind == .directory and apps_mod.fileAbove(m, rel))) continue;
+                if (e.kind == .sym_link) {
+                    links += 1;
+                    continue;
+                }
                 if (names.items.len >= 2000) {
                     more = true;
                     break;
@@ -21519,7 +21525,10 @@ pub const Core = struct {
                 try util.jsonString(&out, a, e.name);
                 try out.print(a, ",\"kind\":\"{s}\",\"size\":{d}}}", .{ if (e.folder) "folder" else "file", e.size });
             }
-            try out.appendSlice(a, if (more) "],\"more\":true}" else "]}");
+            try out.append(a, ']');
+            // (a list cut short has not counted them all)
+            if (more) try out.appendSlice(a, ",\"more\":true") else if (links > 0) try out.print(a, ",\"links\":{d}", .{links});
+            try out.append(a, '}');
             return .{ .body = try c.masks.scrubAlloc(a, out.items) };
         }
         if (!listed) return appErr(a, .forbidden, "this path is not in the app's files");
@@ -39065,6 +39074,18 @@ test "app_files_follow_the_manifest_and_the_file_rules" {
         try t.expectEqual(.forbidden, got.status);
     }
     try t.expectEqual(.not_found, appCall(&f, "reader", .GET, "files", "path=reading/none.md", "").status);
+    // a link is counted and no more: neither its name nor where it leads,
+    // and one the app's files don't reach isn't told at all
+    if (builtin.os.tag != .windows) {
+        const ws = f.core.workspace;
+        try Io.Dir.cwd().createDirPath(t.io, try std.fs.path.join(a, &.{ ws, "reading/only" }));
+        for ([_][2][]const u8{ .{ "../../private", "reading/only/one" }, .{ "nowhere", "reading/only/two" }, .{ "a.md", "reading/other-name" }, .{ "private", "to-private" } }) |l|
+            try Io.Dir.cwd().symLink(t.io, l[0], try std.fs.path.join(a, &.{ ws, l[1] }), .{});
+        try t.expectEqualStrings("{\"path\":\"reading/only\",\"kind\":\"folder\",\"entries\":[],\"links\":2}", appCall(&f, "reader", .GET, "files", "path=reading/only", "").body);
+        const with = appCall(&f, "reader", .GET, "files", "path=reading", "").body;
+        try t.expect(std.mem.endsWith(u8, with, "],\"links\":1}") and std.mem.indexOf(u8, with, "other-name") == null);
+        try t.expectEqualStrings(root.body, appCall(&f, "reader", .GET, "files", "path=", "").body);
+    }
     // a file rule decides as for read_file, for app:reader
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "deny read_file reading/sub/*\n" });
     try t.expectEqualStrings("Settings reloaded.", try f.core.reload());

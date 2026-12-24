@@ -1997,6 +1997,8 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     try expectHas(files_js, "e.gone = r.status >= 500;");
     // an empty line is there in a copy too
     try expectHas(files_js, "if (!line) words.append(el(\"br\"));");
+    // links aren't followed, and that they are there is said
+    try expectHas(files_js, "if (data.links) facts.push(count(data.links, \"link\", \"links\") + \", not shown\");");
     // a picture's clear parts stand on two greys, in every theme
     try expectHas(@embedFile("apps/common/style.css"), "repeating-conic-gradient(#A6A6A6 0 25%, #616161 0 50%)");
     try expectHas(files_js, "because(from === null && !path ? \"The folder didn't load\" : \"Not shown\", e.message)");

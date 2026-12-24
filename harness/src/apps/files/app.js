@@ -237,7 +237,8 @@
       });
       var facts = [count(folders, "folder", "folders"), count(list.length - folders, "file", "files")];
       if (data.more) facts.push("not all are listed (the folder has more than " + list.length + ")");
-      say(list.length ? facts.filter(Boolean).join(SEP) : "This folder is empty.", false);
+      if (data.links) facts.push(count(data.links, "link", "links") + ", not shown");
+      say(facts.filter(Boolean).join(SEP) || "This folder is empty.", false);
     } else if (data.kind === "file") {
       var body = typeof data.text === "string" ? data.text : "";
       if (!body) {
