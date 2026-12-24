@@ -302,6 +302,16 @@ under `harness-vVERSION`.
   keyboard goes to is no longer under the panel's faded foot.
 - With letters set wider in your browser the small portrait's line has a
   second row where it would be cut.
+- "Desk" and "Live session" at the top of an app lead back to the
+  conversation you came from in that tab, not always to Main.
+- A name at the top of an app that needs two rows has the second under its
+  first letter, and "Desk" stands beside the first. In Files the folders at
+  the top begin in line with the page where they take several rows.
+- With letters set wider in your browser the name at the top of Log, Inbox
+  and Files stays whole beside a live session, which is "Live" there.
+- With high contrast colours set in the system, "Live session" is underlined
+  as other links are, an urgent item under Needs you keeps its mark, and an
+  item in the Inbox opened by a link has a mark of another shape.
 
 ### iMessage
 

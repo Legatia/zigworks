@@ -2874,6 +2874,9 @@ function showLost(conv, text) {
 // gone at once. Never in localStorage, and never while the page is open.
 // (An app's frame has no origin and can't read it.)
 const LEFT = "desk.unsent";
+// The conversation the tab was on, for "Desk" in an app's header (shell.js:
+// deskLink): its name alone, put there as the page is left.
+const CAME = "desk.conv";
 // the words of items that came with the tab, until harness's facts say what became of the items, and those of rows that have just gone from the log: { it, words, said, sent }
 const wordsLeft = [];
 /** The words typed in the fields of `boxes`, as wordsLeft has them: `said`, what a closed box's line says. */
@@ -2890,6 +2893,7 @@ let stale = false;
 
 function leaving() {
   if (stale) return;
+  try { sessionStorage.setItem(CAME, S.conv); } catch (_) {}
   const open = openDraft(S.conv);
   const texts = {
     drafts: [...(open ? [[S.conv, open]] : []), ...drafts].map(([conv, d]) => [conv, titleOf(conv), d]),

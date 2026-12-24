@@ -212,10 +212,11 @@ const note_style =
     \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
     \\.mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
     \\.mark span { font-weight: 500; color: var(--muted); }
-    \\a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
+    \\a { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
     \\a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    \\h1 { min-width: 0; margin: 0; font-weight: 600; font-size: 15px; line-height: 1.3; letter-spacing: 0.06em; overflow-wrap: anywhere; }
-    \\a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); font-weight: 500; }
+    \\h1 { align-self: flex-start; min-width: 0; margin: 12.25px 0 4px; font-weight: 600; font-size: 15px; line-height: 1.3; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+    \\a + h1 { --hang: calc(0.36em + 12px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }
+    \\a + h1::before { content: "/"; display: inline-block; width: var(--hang); text-indent: 0; color: var(--muted); font-weight: 500; }
     \\main { padding: 16px 20px; }
     \\main p { margin: 0; max-width: 1100px; color: var(--soft); overflow-wrap: anywhere; }
     \\@media (max-width: 720px) { .mark { display: none; } }
@@ -2005,9 +2006,11 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
         try expectHas(js, "paths(mark(el(\"div\", \"title\"), words(both[0]) ||");
         // (the room a title's path has to break is an empty element, no letter)
-        try expectHas(js, "if (i) (option || e).insertBefore(el(\"wbr\"), option ? null : n);");
-        // a command reads as it will run: an option is never parted at its dashes, by elements alone
-        try expectHas(js, "var OPTION = /(^|[^\\w-])(--?[^\\s-]|--$)/;");
+        try expectHas(js, "if (i) e.insertBefore(el(\"wbr\"), n);");
+        // a command reads as it will run: an option is never parted at its dashes, by elements
+        // alone; the text before and after it is no part of its box
+        try expectHas(js, "var OPTION = /(^|[^\\w-])([`\"'(\\[{<“‘«（「『【《]{0,3}(--?)(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])(?:[\\w\\u00c0-\\u0dff-]|\\.(?=\\w))*(?:[=:][\"'`]?(?:[\\w.:%+@*~^$#-]|,(?=\\w)){1,16}[\"'`]?(?![\\w=&/.:%+@*~^$#-]))?[`\"')\\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;");
+        try expectHas(js, "e.insertBefore(document.createTextNode(s.slice(from, to - m[2].length)), n);");
         try expectHas(js, "var DASHES = /(\\B--?(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])|\\B--$)/;");
         try expectHas(js, "if (t) option.append(j % 2 ? el(\"span\", \"dash\", t) : document.createTextNode(t));");
     }
@@ -2060,15 +2063,29 @@ test "the_log_and_the_inbox_part_no_fact_and_the_log_counts_only_lines_it_has_re
     // the mark of an item stands in the page's edge, its words in the column
     try expectHas(css, "ul.list li.urgent::before { content: \"\"; position: absolute; top: 0; bottom: 0; left: -12px; width: 2px;");
     // the first line stands as high on every page of an app
-    try expectHas(css, "min-height: 44px; margin: -12px -8px 4px; }");
+    try expectHas(css, "min-height: 44px; margin: -12px 0 4px -8px; }");
+    // and every row of the trail begins in the column
+    try expectHas(css, "max-width: calc(100% + 8px); margin-right: -8px; }\n#crumbs .sep { flex: none; padding: 13px 0 13px 8px; pointer-events: none;");
     try expectHas(shell_css, "\nmain ul { list-style: none; margin: -12px -6px 0;");
 }
 
 test "the_header_of_the_app_pages_has_its_words_on_one_line_and_a_link_is_drawn_as_one" {
-    try expectHas(shell_css, "\nheader a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px 1px;");
+    try expectHas(shell_css, "\nheader a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px calc(1px + var(--under, 0px));");
     try expectHas(shell_css, "min-width: 132px; min-height: 44px; padding: 0 8px 1px;");
     try expectHas(shell_css, "\nheader .lost.in, header .newer.in p { padding-bottom: 1px; }");
     try expectHas(shell_css, "\nheader .live:not(.two) { text-decoration: none; background: linear-gradient(currentColor, currentColor)");
+    // the system's contrast theme draws no gradient and no shadow: there it is a text's own line, and an edge
+    const contrast = std.mem.indexOf(u8, shell_css, "@media (forced-colors: active) {").?;
+    try expectHas(shell_css[contrast..], "\n  header .live:not(.two) { text-decoration: underline; background: none; }");
+    try expectHas(shell_css[contrast..], "\n  #bar .item.urgent { border-left: 4px solid Highlight; padding-left: 13px; }");
+    try expectHas(shell_css[contrast..], "\n  #bar.more::after { box-sizing: border-box; border-bottom: 2px dashed; }");
+    try expectHas(shell_css[contrast..], "header .needs .count { outline: 1px solid currentColor;");
+    // a name in several rows: they begin under its first letter, and "Desk" stands on the first
+    for ([_][]const u8{ shell_css, note_style }) |css| {
+        try expectHas(css, "a + h1 { --hang: calc(");
+        try expectHas(css, "padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }");
+    }
+    try expectHas(shell_js, "header.style.setProperty(\"--under\", (under > 1 ? under : 0) + \"px\");");
     // as wide as the window, the list has no edge of its own
     try expectHas(shell_css, "@media (max-width: 460px) {\n  #bar, .over > .took { border-left: 0; }");
     try expectHas(shell_css, "main li a:hover { background: var(--hover); color: var(--link-hi); }");
@@ -2101,7 +2118,8 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
         try t.expect(std.mem.startsWith(u8, css[last..], "@media (prefers-reduced-motion: reduce) {"));
         // the open run, an item the link asked for, an urgent one, the line between rows, a button's edge and ring
         try expectHas(css[contrast..last], "button.open[aria-current=\"true\"] { border-left: 4px solid Highlight;");
-        try expectHas(css[contrast..last], "ul.list li.wanted::before, ul.list li.urgent::before { width: 4px; background: Highlight; }");
+        try expectHas(css[contrast..last], "ul.list li.urgent::before { width: 4px; background: Highlight; }");
+        try expectHas(css[contrast..last], "ul.list li.wanted::before { top: 4px; bottom: 4px; width: 10px; border: 4px solid Highlight; border-right: 0; background: none; }");
         try expectHas(css[contrast..last], "ul.rows li + li::before { height: 0; border-top: 1px solid; }");
         try expectHas(css[contrast..last], "button.btn { clip-path: none; border: 1px solid ButtonText; }");
         try expectHas(css[contrast..last], "button.btn:focus-visible { outline: 2px solid Highlight;");
@@ -2211,9 +2229,19 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try t.expectEqual(2, std.mem.count(u8, shell_js, "steady(function () {"));
     // the words come with the shell's own inbox answer and lead to the desk
     try expectHas(shell_js, "session(d.live, typeof d.utc_offset === \"number\" ? d.utc_offset : 0);");
-    try expectHas(shell_js, "live.setAttribute(\"href\", \"/desk\");");
+    try expectHas(shell_js, "live.setAttribute(\"href\", deskLink());");
+    // the desk, or one of its conversations: the name the desk left in this tab, behind the "#" and escaped
+    try expectHas(shell_js, "var CAME = \"desk.conv\";");
+    try expectHas(shell_js, "if (conv && conv !== \"main\") return \"/desk#\" + encodeURIComponent(conv);");
+    try expectHas(shell_js, "if (/^\\/desk(#|$)/.test(a.getAttribute(\"href\") || \"\")) a.setAttribute(\"href\", deskLink());");
+    const desk_js = deskFile("desk.js").?;
+    try expectHas(desk_js, "const CAME = \"desk.conv\";");
+    try expectHas(desk_js, "function leaving() {\n  if (stale) return;\n  try { sessionStorage.setItem(CAME, S.conv); } catch (_) {}");
     try expectHas(shell_js, "var said = \"Live session: \" + app + until;");
     try expectHas(shell_js, "[\"live\", \"live brief\", \"live brief two\"]");
+    // with the reader's own room between the letters it is "Live" before a short name is cut, never at ours
+    try expectHas(shell_js, "if (parseFloat(set.letterSpacing) > 0.08 * parseFloat(set.fontSize)) ways.push(\"live brief short\");");
+    try expectHas(shell_css, "\nheader h1 { flex: 0 1 auto; min-width: 0; margin: 0; font: 600 15px/1.3 var(--display); letter-spacing: 0.06em;");
     try expectHas(shell_css, "header .live.brief .more { display: none; }");
 }
 
@@ -4354,9 +4382,11 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // (what the page stores is Mute, which lists are folded, and, as it is
     // left, what is typed and not sent: that goes with the tab alone, under
     // one key, which the next desk removes as it takes it; and so under
-    // another the personalities whose portrait was not asked for yet)
-    try t.expectEqual(4, std.mem.count(u8, js, "Storage.setItem("));
-    try t.expectEqual(2, std.mem.count(u8, js, "sessionStorage.setItem("));
+    // another the personalities whose portrait was not asked for yet, and the
+    // name of the conversation it was on)
+    try t.expectEqual(5, std.mem.count(u8, js, "Storage.setItem("));
+    try t.expectEqual(3, std.mem.count(u8, js, "sessionStorage.setItem("));
+    try t.expectEqual(1, std.mem.count(u8, js, "sessionStorage.setItem(CAME, S.conv);"));
     try expectHas(js, "sessionStorage.setItem(LEFT, text);");
     try t.expectEqual(1, std.mem.count(u8, js, "addEventListener(\"pagehide\", leaving);"));
     try t.expectEqual(1, std.mem.count(u8, js, " leaving("));

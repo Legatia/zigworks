@@ -40,7 +40,7 @@ function node(doc, tag) {
     append(...kids) { for (const k of kids) { if (k.parentNode) k.remove(); k.parentNode = this; this.children.push(k); } },
     remove() { const p = this.parentNode; if (p) p.children.splice(p.children.indexOf(this), 1); this.parentNode = null; if (doc.activeElement && this.contains(doc.activeElement)) doc.activeElement = null; },
     prepend(...kids) { const at = this.children[0] || null; for (const k of kids) this.insertBefore(k, at); },
-    insertBefore(k, ref) { if (k.parentNode) k.remove(); k.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(k); else this.children.splice(i, 0, k); },
+    insertBefore(k, ref) { if (k.parentNode) k.remove(); k.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(k); else this.children.splice(i, 0, k); return k; },
     removeAttribute(k) { delete this.attrs[k]; },
     // its texts as nodes, for what parts them (paths()): one set by textContent becomes a node when it is asked for, and normalize() joins them again
     get nodeType() { return this.tagName === '#TEXT' ? 3 : 1; },
@@ -2113,7 +2113,7 @@ await check("common/style.css: under the system's contrast theme what a fill or 
   const at = css.indexOf('@media (forced-colors: active)'), last = css.indexOf('@media (prefers-reduced-motion: reduce)');
   eq(at > 0 && at < last && css.lastIndexOf('@media') === last, true, 'its place:');
   const block = css.slice(at, last);
-  for (const rule of ['ul.list li.wanted::before, ul.list li.urgent::before { width: 4px; background: Highlight; }', 'button.open[aria-current="true"] { border-left: 4px solid Highlight;', 'ul.rows li + li::before { height: 0; border-top: 1px solid; }', 'button.btn { clip-path: none; border: 1px solid ButtonText; }', 'button.btn:focus-visible { outline: 2px solid Highlight;', '.spelled { outline: 1px solid currentColor;']) if (!block.includes(rule)) throw new Error('missing: ' + rule);
+  for (const rule of ['ul.list li.urgent::before { width: 4px; background: Highlight; }', 'ul.list li.wanted::before { top: 4px; bottom: 4px; width: 10px; border: 4px solid Highlight; border-right: 0; background: none; }', 'button.open[aria-current="true"] { border-left: 4px solid Highlight;', 'ul.rows li + li::before { height: 0; border-top: 1px solid; }', 'button.btn { clip-path: none; border: 1px solid ButtonText; }', 'button.btn:focus-visible { outline: 2px solid Highlight;', '.spelled { outline: 1px solid currentColor;']) if (!block.includes(rule)) throw new Error('missing: ' + rule);
 });
 
 await check('common/style.css: no ligatures in code, a file or a log line, whatever a "font" says after it', () => {
@@ -2122,6 +2122,21 @@ await check('common/style.css: no ligatures in code, a file or a log line, whate
     eq(got && got.value, 'none', e + ', by ' + (got && got.sel) + ':');
   }
   for (const e of ['div#text.text > div.line', 'div#text.text > div.line > span', 'p#note.note > code > span.spelled']) { const got = won(e, 'font-variant-ligatures'); if (got) throw new Error(e + ' no longer has its parent\'s, by ' + got.sel); }
+});
+
+await check('shell.js, inbox/app.js: an option is a box of its own, with what opens and closes it and nothing of the text round it; every letter stays', () => {
+  const doc = {};
+  const el = (tag, cls, text) => { const e = node(doc, tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const both = [readFileSync(here('../src/apps/common/shell.js'), 'utf8'), readFileSync(here('../src/apps/inbox/app.js'), 'utf8')].map((s) => { const a = s.indexOf('  // `e` with its places to break.'); return s.slice(a, s.indexOf('\n  }\n', s.indexOf('function paths(')) + 5); });
+  eq(both[0], both[1], 'one rule in both:');
+  const paths = new Function('el', 'document', both[0] + '\nreturn paths;')(el, { createTextNode: (x) => { const e = node(doc, '#text'); e.text = x; return e; } });
+  const all = (e) => (e.nodeType === 3 ? e.data : e.childNodes.map(all).join(''));
+  const show = (w, asIs) => { const e = paths(el('p', '', w), asIs); eq(all(e), w, 'its letters:'); return e.childNodes.map((x) => (x.nodeType === 3 ? x.data : x.tagName === 'WBR' ? '·' : '{' + all(x) + '}')).join(''); };
+  for (const want of ['npm test {--run}', '{`--all`}', '{"--quiet",}', '{(--all),}', '{--depth=1,}', '{--filter=a,b}', '{--include=*.js}', '{--dry-run`?}', '{--}', '{-rf.}', '{-5}',
+    '执行{--all}以覆盖', '执行{-f}以', '运行{（--all）}吗', 'שלום{--all}', 'Команда{--all}—volumes', 'é{--all}', '?a={--all}&b={--volumes}&page=2', '{[-f}|{--force]}', 'a|{--b}', '😀{-f}',
+    'well-known', 'C++-Code', 'Café-Bar', 'a--b', '---', '-----BEGIN', '2024-12-24', '-']) eq(show(want.replace(/[{}]/g, ''), true), want, 'its boxes:');
+  eq(show('Run `tool --config=/srv/a/b.json --x'), 'Run `tool {--config=/}·srv/·a/·b.json {--x}', 'a path in a title:');
+  eq(show('tool --config=/srv/a/b.json', true), 'tool {--config=/}srv/a/b.json', 'and in a text:');
 });
 
 // ---- the desk app's setup page (desk-app/src/pages.zig): when an http:// warning counts as seen ----
