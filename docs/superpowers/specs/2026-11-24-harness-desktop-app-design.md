@@ -976,8 +976,10 @@ This section closes them. It is my call throughout, not the owner's (see
   about 18 lines shows 12 with "Show all". "Needs you" doesn't fold, and
   an item's body and draft are never folded: what the owner is asked to
   approve stays in view.
-- **Call: quieter, for a more exact look.** One filled button per place
-  that calls on the owner; a message's own button (Undo) is outlined; side
+- **Call: quieter, for a more exact look.** No answer to an item is
+  filled: all are drawn alike and stand 12 px apart, 8 in the floating
+  window (changed 2026-12-24; until then the first one, which allows, was
+  filled); a message's own button (Undo) is outlined as well; side
   headings are small and muted; apps are buttons, not underlined links; the
   log fades at its top edge; the settings icon is sliders, not a second sun.
 

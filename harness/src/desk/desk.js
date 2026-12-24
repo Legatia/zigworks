@@ -1050,6 +1050,11 @@ const UNSIGHTED = "The answer wasn't in view.";
 const MOVED = "The answers moved. Press again.";
 // (the two that go with the next read, or with "Show all")
 const TOLD = [UNSEEN, MOVED];
+// The key an input method takes to finish or drop a word is no Enter and no
+// Escape of ours. WebKit before April 2026 sends it after the word, with
+// isComposing already false: its keyCode, 229, still says it.
+const composing = (e) => e.isComposing || e.keyCode === 229;
+
 // The answers that allow nothing, by the key harness gives them: they stay
 // on whatever has been read. Any other one, also one this page doesn't know,
 // allows something.
@@ -1489,8 +1494,8 @@ function itemBox(it, inChat, shut) {
   meta.append(facts);
   if (meta.textContent) box.append(meta);
   const row = el("div", "choices");
-  (it.choices || []).forEach((c, i) => {
-    const b = spell(el("button", "cut-s" + (i === 0 ? " first" : "") + (REFUSING.includes(c.key) ? "" : " allows")), c.label || "");
+  (it.choices || []).forEach((c) => {
+    const b = spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || "");
     b.type = "button";
     b.addEventListener("click", () => answer(box, it, c.key, null, b));
     row.append(b);
@@ -1510,7 +1515,7 @@ function itemBox(it, inChat, shut) {
     });
     // Enter sends, as in the message field
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) send.click();
+      if (e.key === "Enter" && !composing(e)) send.click();
     });
     input.addEventListener("input", () => worded(box));
     wrap.append(input, send);
@@ -2348,7 +2353,7 @@ function msgEl(m) {
   if (!open && m.buttons && m.buttons.length) {
     const row = el("div", "choices");
     m.buttons.forEach((label, n) => {
-      const b = el("button", "cut-s" + (n === 0 ? " first" : ""), label);
+      const b = el("button", "cut-s", label);
       b.type = "button";
       b.addEventListener("click", () => press(m, n, b));
       row.append(b);
@@ -2992,7 +2997,7 @@ $("msg").addEventListener("input", () => {
   sendOff();
 });
 $("msg").addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
   e.preventDefault();
   // (a key still held down from a button that has just gone, its focus now here, sends nothing)
   if (!e.repeat) sendMessage();
@@ -4233,7 +4238,7 @@ function savedOnChange(id, at, now, send) {
     if (drawn) renderSettings();
   };
   input.addEventListener("change", commit);
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) commit(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) commit(); });
   input.addEventListener("focus", () => { dropped = false; input.title = ""; });
   input.addEventListener("blur", () => cutTitle(input));
   // typing again takes "Saved." away; a refusal stays to be read
@@ -6013,7 +6018,7 @@ function escapeSettings() {
 // way, once.
 let escapeAt = 0;
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || e.isComposing || !(bubbleOf || $("settings").open)) return;
+  if (e.key !== "Escape" || composing(e) || !(bubbleOf || $("settings").open)) return;
   e.preventDefault();
   escapeAt = performance.now();
   if ($("settings").open) escapeSettings();

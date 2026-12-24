@@ -3632,7 +3632,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
     try expectHas(float, "put(el(\"div\", \"title\"), name || kindOf(it));");
     try expectHas(float, "const d = put(el(\"div\", cls), text);");
-    try expectHas(float, "const b = put(el(\"button\", (i === 0 ? \"first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label);");
+    try expectHas(float, "const b = put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label);");
     try expectHas(float, "put(line, text);");
     const css = deskFile("float.css").?;
     try expectHas(css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
@@ -3776,7 +3776,7 @@ test "a_live_session_on_the_desk_covers_nothing_and_moves_nothing" {
     try expectHas(html, "<div class=\"card\" id=\"card\" hidden>");
     // a contrast theme of the system's: buttons keep an edge, what is on is marked
     try expectHas(css, "@media (forced-colors: active) {");
-    try expectHas(css, "button.cut-s, .send.cut-s, .icon.cut-s, .item .choices button.first { clip-path: none; border: 1px solid ButtonText; }");
+    try expectHas(css, "button.cut-s, .send.cut-s, .icon.cut-s { clip-path: none; border: 1px solid ButtonText; }");
 }
 
 test "the_desk_page_draws_an_empty_stage_and_says_when_the_fit_files_are_missing" {
@@ -4046,7 +4046,7 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     const js = deskFile("desk.js").?;
     // Escape is taken at the key, before the web view does anything with
     // it, whether or not the key's default can be refused
-    try expectHas(js, "if (e.key !== \"Escape\" || e.isComposing || !(bubbleOf || $(\"settings\").open)) return;");
+    try expectHas(js, "if (e.key !== \"Escape\" || composing(e) || !(bubbleOf || $(\"settings\").open)) return;");
     const key = std.mem.indexOf(u8, js, "if ($(\"settings\").open) escapeSettings();").?;
     try t.expect(std.mem.lastIndexOf(u8, js[0..key], "e.preventDefault();") != null);
     try expectHas(js[key..], "}, true);");
@@ -4269,7 +4269,7 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(js, "if (t) e.append(i % 2 ? el(\"span\", \"spelled\", t) : t); });");
     try expectHas(js, "const d = spell(el(\"div\", draft ? \"body draft\" : \"body\"), text);");
     try expectHas(js, "box.append(spell(el(\"div\", \"title\"),");
-    try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (i === 0 ? \" first\" : \"\") + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");
+    try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");
     try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
     // links: http and https only, no way back to this page, and the host
     // the address really has wherever the words don't show it
@@ -4339,7 +4339,17 @@ test "the_desk_page_keeps_to_its_own_facts_and_says_where_speech_goes" {
     try expectHas(deskFile("desk.css").?, ".info > button { width: 44px; height: 44px;");
     // a chat message's own buttons (a quick reply) are styled as an item's are
     try expectHas(deskFile("desk.css").?, ".item .choices button, .msg > .choices button { height: 44px;");
-    try expectHas(deskFile("desk.css").?, ".item .choices button.first, .msg > .choices button.first {");
+    // no answer is drawn stronger than another, and 12 px part them (8 in the small window, where harness's three share a row)
+    for ([_][]const u8{ "desk.css", "float.css", "desk.js", "float.js" }) |name| {
+        try t.expect(std.mem.indexOf(u8, deskFile(name).?, "button.first") == null);
+        try t.expect(std.mem.indexOf(u8, deskFile(name).?, "first\" : \"\"") == null);
+    }
+    try expectHas(deskFile("desk.css").?, ".item .choices, .msg > .choices { position: relative; display: flex; gap: 12px;");
+    try expectHas(deskFile("float.css").?, ".need .choices { display: flex; flex-wrap: wrap; gap: 8px;");
+    // the key that ends an input method's word is no Enter, in a WebKit that says so by its code alone too
+    try expectHas(deskFile("desk.js").?, "const composing = (e) => e.isComposing || e.keyCode === 229;");
+    try expectHas(deskFile("desk.js").?, "if (e.key !== \"Enter\" || e.shiftKey || composing(e)) return;");
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, deskFile("desk.js").?, "isComposing || "));
     // the apps, from the side panel
     try expectHas(deskFile("index.html").?, "id=\"apps\"");
     try expectHas(js, "\"/desk/apps/\"");

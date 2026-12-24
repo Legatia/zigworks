@@ -169,33 +169,27 @@ body[data-state="lost"] .state { color: var(--bad); }
 .need .body:focus-visible, .need .draft:focus-visible, .need .scroll:focus-visible, .need:focus-visible { -webkit-mask-image: none; mask-image: none; }
 .need .meta { margin-top: 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .need .meta .urg { color: var(--alert); }
-.need .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
-/* A choice, as the desk's: cut corners. A cut corner clips a border and an
+.need .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+/* A choice, as the desk's: cut corners, none drawn stronger than another. A cut corner clips a border and an
    outline alike, so its edge is one drawn frame that follows the cut: 1 px
-   of --edge at rest (none on a filled one), and the keyboard's ring, 2 px,
+   of --edge at rest, and the keyboard's ring, 2 px,
    when the focus is on it. A web view that can't cut such a frame keeps a
    plain border and the ring above. The choices share their rows (harness's
    three fit on one); a long label wraps inside the window. */
 .need .choices button { position: relative; flex: 1 1 auto; min-height: 44px; max-width: 100%; padding: 6px 8px; border: 1px solid var(--field-line); background: transparent; font-size: 14px; font-weight: 500; letter-spacing: 0.02em; overflow-wrap: anywhere; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
-.need .choices button.first { border: 0; background: var(--magenta); color: var(--on-accent); font-weight: 700; }
-.need.urgent .choices button.first { background: var(--alert); }
-.need .choices button.first:focus-visible { outline-offset: -4px; outline-color: var(--on-accent); }
 @supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
   .need .choices button { border: 0; --edge: var(--field-line); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
   .need .choices button::after { content: ""; position: absolute; inset: var(--focus-in, 0px); pointer-events: none; background: var(--focus-edge, var(--edge));
     --w: var(--focus-w, 1px); --co: calc(8px - 0.586 * var(--focus-in, 0px)); --ci: calc(var(--co) - 0.586 * var(--w));
     clip-path: polygon(evenodd, 0 0, calc(100% - var(--co)) 0, 100% var(--co), 100% 100%, var(--co) 100%, 0 calc(100% - var(--co)), 0 0,
       var(--w) var(--w), calc(100% - var(--w) - var(--ci)) var(--w), calc(100% - var(--w)) calc(var(--w) + var(--ci)), calc(100% - var(--w)) calc(100% - var(--w)), calc(var(--w) + var(--ci)) calc(100% - var(--w)), var(--w) calc(100% - var(--w) - var(--ci)), var(--w) var(--w)); }
-  .need .choices button.first { --edge: transparent; }
   .need .choices button:focus-visible { outline: none; --focus-edge: var(--cyan); --focus-w: 2px; }
-  .need .choices button.first:focus-visible { --focus-edge: var(--on-accent); --focus-in: 2px; }
 }
 /* an answer on its way: the pressed one keeps its strength and gets a
    frame, the others are off (by aria-disabled: the focus stays); off too
    while harness isn't answering */
 .need .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .need .choices button.pressed { opacity: 1; --focus-edge: var(--text); --focus-w: 2px; }
-.need .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 /* just drawn: its buttons take no press for half a second, and show it
    (one that is off, as those that allow are until their text was in view,
    is not dimmed twice) */
@@ -249,24 +243,19 @@ body[data-state="lost"] .state { color: var(--bad); }
   .x:hover::before { background: var(--raised); }
   .face:hover { filter: brightness(1.15); }
   .face:hover .ring { box-shadow: inset 0 0 0 3px var(--ring); }
-  .need .choices button:not(.first):not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
-  /* (a filled one: an edge of its own text's colour, which shows on any fill) */
-  .need .choices button.first:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  .need .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
   .need .link:hover, .line .link:hover { color: var(--link-hi); }
   .said-btn:hover { border-color: var(--line-hi); border-left-color: var(--cyan); }
 }
 
 /* the system's contrast theme draws its own colours: no cut corners (its
-   border would go with them), the filled answer in its highlight, and an
-   answer that is off in its grey */
+   border would go with them), and an answer that is off in its grey */
 @media (forced-colors: active) {
   :focus-visible, .need .link:focus-visible span, .line .link:focus-visible span { outline-color: Highlight; }
-  .need .choices button, .need .choices button.first { clip-path: none; border: 1px solid ButtonText; }
+  .need .choices button { clip-path: none; border: 1px solid ButtonText; }
   .need .choices button::after { content: none; }
   .need .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
-  .need .choices button[aria-disabled="true"], .need .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
-  .need .choices button.first:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
-  .need .choices button.first:focus-visible { outline-color: HighlightText; }
+  .need .choices button[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
   /* (a shadow isn't drawn there) */
   .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
 }

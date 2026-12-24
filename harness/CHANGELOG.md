@@ -215,6 +215,12 @@ under `harness-vVERSION`.
 - In a narrow window the end of a long conversation keeps its room above
   the message field.
 - Mute no longer shows for a moment on a desk that says nothing aloud.
+- The answers to a question ("Allow once", "Allow 24 h", "Deny") are all
+  drawn alike and stand further apart. Until now the one that allows was
+  the only filled one.
+- The Enter that finishes a word of an input method (Japanese, Chinese,
+  Korean) no longer sends the message or the answer in a WebKit from before
+  April 2026.
 
 ### iMessage
 
