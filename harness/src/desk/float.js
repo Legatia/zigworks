@@ -694,7 +694,7 @@ function renderNeed() {
   } else {
     const row = el("div", "choices");
     (it.choices || []).forEach((c, i) => {
-      const b = put(el("button", (i === 0 ? "first" : "") + (REFUSING.includes(c.key) ? "" : " allows")), c.label);
+      const b = put(el("button", REFUSING.includes(c.key) ? "" : "allows"), c.label);
       b.type = "button";
       b.dataset.k = "c" + i;
       b.addEventListener("click", (e) => answer(box, it, c, b, e));
