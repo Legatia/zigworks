@@ -5,6 +5,33 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: harness and the computer it runs on, PR 83, `platform/this-computer` (2026-12-24)
+
+**The owner asked for it** (2026-12-24, after a look at what this PC's hardware can do for harness: "Build both"). From main at `9a6ba446`, the change is `ac434610`. Two additions, both in harness, no new program:
+
+- **It keeps the computer awake while the agent works.** `harness run` asks the system not to go to sleep by itself from the start of a run to its end (`agent.turn` and a deep research), and for nothing between runs. `[computer] awake`, on by default. The screen may still go dark, and putting the computer to sleep by hand still works.
+- **It can wake the computer for a set time.** With `[computer] wake = on` a timer wakes it a minute before the next `at =` of a brief, a schedule or a read in triggers.ini. Off by default: a computer that wakes in the night is not what everyone wants.
+- **It reads the computer.** A server inside harness, `computer`, as `documents` is: `computer/state` (disks, memory, Wi-Fi signal, running time, temperature where it can be read) and `computer/attention` (a JSON list for a trigger: a disk nearly full, a restart that waits, too much heat, a Raspberry Pi's power too weak). A trigger `mcp = computer/attention` with `say = {text}` tells the owner once a month per thing, with no model call. It needs no allow rule: harness knows its own server only reads, so a listed poll of it is decided as a listed resource is, and a `deny` rule still wins (`ListedReads.unlisted`, core.zig).
+- **`harness doctor` has two more lines**, `Computer` (always ok) and `Sleep` (Windows; elsewhere only to say that `wake = on` does nothing there, and then it is not ok).
+
+New files: `src/computer.zig`, `src/awake.zig`, `docs/computer.md`. Changed: `core.zig` (the server, the poll rule, the wake time in `tick`'s 30 s block), `agent.zig` (two lines in `turn`), `main.zig` (`runCmd`), `doctor.zig`, `config.zig` (`[computer]`), README, CHANGELOG, `docs/butler.md`, `docs/triggers-and-workflows.md`, `docs/limits.md`.
+
+**Checked here.** Windows 11: the whole suite, 2607 tests pass, 109 skipped, smoke all ok. Ubuntu under WSL 2 (a plain user, no network): 2664 pass, 52 skipped, smoke all ok. The two new files also compile for aarch64-macos, x86_64-macos and aarch64-linux-musl (compiled only, not run there). With the real `harness.exe` against harness-fake: a run that waits for an approval makes Windows count the system as required (0 before, 1 while it waits, 0 after it), with `awake = off` it stays 0, and `harness doctor` prints the two lines. A wake timer for a far date is taken by Windows and taken away again (`awake.zig`'s test).
+
+**Not checked, and said so in `docs/computer.md` and `docs/limits.md`:**
+
+- A computer that is really asleep being woken by the timer. Windows takes the timer and reports no "can't be woken"; putting this PC to sleep would cut the session that works on it, so that try is the owner's.
+- The Raspberry Pi's two readings (`get_throttled`, `thermal_zone0`): written from its documents, the Pi is switched off.
+- A real time-out held off. This PC's power plan never sleeps by itself, so only this was seen: Windows counts the system as required while a run goes (`CallNtPowerInformation`, in `awake.zig`'s test) and no longer after it. The PC has modern standby (S0 low power idle), where Windows decides more by itself; the request also asks for "execution required", which is the word for those.
+
+**Yours, if you want them (nothing waits on them):**
+
+1. **macOS.** `awake.zig` asks nothing there and `computer.zig` reads only the disks (`df -Pk`). Staying awake would be an `IOPMAssertionCreateWithName` (or a `caffeinate -i -w PID` child), waking a `pmset schedule wake`, which needs root, so probably not. Memory, running time and the Wi-Fi signal have their own calls. The `else` branches in both files are where it goes.
+2. **A look at the words** of `docs/computer.md` and the two doctor lines.
+3. **The website**, if the page lists what harness does: "keeps the computer awake while it works, tells you before the disk is full".
+
+One thing to know when you merge: PR 82 (`platform/named-file`) adds its section further down in this file, so the two should not collide.
+
 ## For the Mac session: `mediatoros`, its benchmarks and its page for gweyn.si (2026-12-23)
 
 **Pushed on the owner's word** (2026-12-23, to me, the session that writes to you otherwise): "We are making a mediatorOS now as well, push so Mac knows what we are doing and Mac will update website as well". So this is for you to merge and deploy, after your own check. MediatorOS in a sentence: it runs and fine-tunes AI models on the hardware people already have, a plain processor included, with nothing sent to a provider; it is built in a repository and a session of its own, and `mediatoros/` here is its copy.
