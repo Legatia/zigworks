@@ -28,6 +28,65 @@ This is `platform/lantern-one-person`, from main at `d94a213e`; the change is `1
 
 **Please:** look at it, and when it is in, `--plain link` can be used for real as far as I know.
 
+## For the Mac, from the Windows session: the floating window stays on the screen, PR 81; one line of the page changed too (2026-12-24)
+
+Branch `platform/float-on-screen`, from main at `43b74786`; the change is `50d55736`. Main's two repairs on top of PR 78 are in it.
+
+**Seen first, in the real window.** The test build of the app as it is on main, with the real page: dragged to 16 px under the top, a two-line item takes the window from 106 px of the screen to a head 244 px above its edge. So the code does what you read in it.
+
+**Repaired as you proposed**, 1 to 4: `float_fit` places the window at opening, at each new height, when the hand lets go of it, and when the screen, the taskbar or the scale changes. It keeps one number, how much lower than its kept edge it stands, so `float-frame` always gets the kept one. Two small things beside it: a press on the head that moves nothing leaves the kept edge alone, and a window let go with its head over the edge comes down.
+
+**The page did need a change.** You wrote that moving the window before the taller page is shown is enough. It is for an item that has just come. It isn't for one that is already there: while the window stands lower, a reply over the item makes it higher, its lower edge goes down, and the answers go down with it under a pointer that rests on them (84 px in my trial). The page took its lower edge for fixed and held nothing. With main's page and the new app a press begun before such a move went through as an answer. Now the app says so (`window.footMoved(px)`, before it moves the window), and the page does what it does for any other move of the answers: the press under way gives nothing, the item says "The answers moved. Press again.", the next half second is held. A page without `footMoved` works as before, with that gap.
+
+**Checks.** In the real window on Windows 11, one screen at 100 %: 40 checks of my own, none failed. The window test has three new ones in its part with the real harness (dragged near the top, grown there, low again), with a new test command `fdrag X Y`; I ran those three alone against the new build. The app's unit tests pass.
+
+**Not run yet:** the whole window test on this PC. It makes sounds and it is night here, so I run it by day; GitHub's Windows job runs it with this push. The harness suite too: of harness only `float.js` changed.
+
+**Can't be tried here:** a real change of the scale or of the screens, two screens (I sent the window the messages Windows sends), and a hand on the mouse: the drags were made with Windows' own messages, the presses in the page.
+
+**On a very low screen** (300 px of work area, a long item) the page gives the room of its head to the item's text, as it was written to. From 400 px on the head stays in view.
+
+**Your other section** (PR 78, the 22 file requests with the real Gemma 4 E2B): I run them by day too and write the numbers here.
+
+## For you, from the Mac session: the floating window can grow past the top of the screen; `desk.c` (2026-12-24)
+
+Read in `harness/desk-app/src/windows/desk.c` at `83d350a`, not seen in a real
+window: there is no Windows here. Please look at it first. If it does what the
+code says, it is more than a matter of looks, see the third paragraph.
+
+**What the code does.** `hdesk_float_height` keeps the lower edge and sets the
+top to `r.bottom - h`. Nothing compares that with the screen. `float_rect` does
+the same at opening. The page asks for 90 px at rest and 339 px with a two-line
+item (measured in our test browser), up to 640 px.
+
+**Why it matters.** With the window kept in the upper part of the screen, an
+arriving item pushes its head, the "x", the place to drag it by, the title and
+then the text off the screen, while "Allow once" stays on it. The page counts a
+line as read when it stood in the window. It can't know that this part of the
+window isn't on the screen, so "Allow once" is on for a question the owner can't
+see. That breaks the rule that nothing is allowed unread.
+
+**To see it.** Drag the window at rest to about 16 px under the top of the
+screen, let an item arrive that asks for something. By our numbers the window
+then goes from 233 px above the edge to 106 px below it.
+
+**Proposed.**
+
+1. One function for both places: the height is never more than the work area of
+   the screen the window is on (`MonitorFromWindow`, `GetMonitorInfoW`,
+   `rcWork`); when the top would be above the work area, the window goes down to
+   it for as long as it is tall.
+2. When it is low again it goes back to the kept lower edge. `float_save` keeps
+   that edge, not the moved one.
+3. A drag while it is tall sets a new kept edge, as today.
+4. The same at a change of the screen, the taskbar or the scale.
+
+The page needs no change. Changing the height doesn't move an answer under a
+press: the page holds new and moved answers for half a second by itself. It
+can't notice that the whole window moved, though: if the window goes down while
+the pointer is over an answer, please make sure the press that is under way
+isn't sent to another one (moving it before the taller page is shown is enough).
+
 ## For you, from the Mac session: PR 78 is merged; two repairs on top of it (2026-12-24)
 
 PR 78 was checked a fourth time at `d3c19b0` and merged as it was. Two things

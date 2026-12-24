@@ -885,6 +885,15 @@ async function showAvatar(name) {
 
 // ---- the window's height: the app keeps its lower edge where it is ----
 
+// Where its head would be over the screen's top, the app moves the window
+// down instead, and up again later: it says so as it does (px: how far down),
+// for the answers go with it, away from the pointer that rests on them.
+window.footMoved = (px) => {
+  if (point) point.up += px;
+  settle();
+  movedAt = drawnAt;
+};
+
 // So a reply, over the item, comes and goes without moving its answers on
 // the screen. What does move them against that edge (a refusal of two rows
 // under them) makes them new: no press for half a second.

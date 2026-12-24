@@ -10,6 +10,9 @@ pub const Command = union(enum) {
     js: []const u8,
     /// Run this in the floating window's page (Windows).
     float_js: []const u8,
+    /// Drag the floating window to x, y from the top left corner of its
+    /// screen's work area, in pixels (Windows).
+    float_drag: [2]i32,
     menu: MenuItem,
     /// Set the window's frame: x, y (from the bottom left), width, height.
     frame: [4]f64,
@@ -43,6 +46,13 @@ pub fn parseCommand(raw: []const u8) ?Command {
     const rest = if (sp) |i| line[i + 1 ..] else "";
     if (std.mem.eql(u8, word, "js")) return if (rest.len > 0) .{ .js = rest } else null;
     if (std.mem.eql(u8, word, "fjs")) return if (rest.len > 0) .{ .float_js = rest } else null;
+    if (std.mem.eql(u8, word, "fdrag")) {
+        var at: [2]i32 = undefined;
+        var it = std.mem.tokenizeScalar(u8, rest, ' ');
+        for (&at) |*v| v.* = std.fmt.parseInt(i32, it.next() orelse return null, 10) catch return null;
+        if (it.next() != null) return null;
+        return .{ .float_drag = at };
+    }
     if (std.mem.eql(u8, word, "menu")) return .{ .menu = std.meta.stringToEnum(MenuItem, rest) orelse return null };
     if (std.mem.eql(u8, word, "frame")) {
         var f: [4]f64 = undefined;
@@ -123,6 +133,7 @@ test "nothreads_parses" {
 test "commands_parse" {
     try t.expectEqualStrings("document.getElementById('start').click()", parseCommand("js document.getElementById('start').click()").?.js);
     try t.expectEqualStrings("document.getElementById('close').click()", parseCommand("fjs document.getElementById('close').click()").?.float_js);
+    try t.expectEqual([2]i32{ 200, -16 }, parseCommand("fdrag 200 -16\r").?.float_drag);
     try t.expectEqual(MenuItem.autostart, parseCommand("menu autostart").?.menu);
     try t.expectEqual(MenuItem.stop, parseCommand("menu stop\r").?.menu);
     const f = parseCommand("frame 100 120.5 1100 750").?.frame;
@@ -130,7 +141,7 @@ test "commands_parse" {
     try t.expect(parseCommand("quit").? == .quit);
     try t.expect(parseCommand("close").? == .close);
     try t.expect(parseCommand("log-frame").? == .log_frame);
-    for ([_][]const u8{ "", "menu", "menu nope", "frame 1 2 3", "frame a b c d", "js", "fjs", "dance" }) |line| {
+    for ([_][]const u8{ "", "menu", "menu nope", "frame 1 2 3", "frame a b c d", "js", "fjs", "fdrag", "fdrag 1", "fdrag 1 2 3", "fdrag 1 x", "dance" }) |line| {
         try t.expect(parseCommand(line) == null);
     }
 }
