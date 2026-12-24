@@ -98,28 +98,47 @@
   }
 
   // `e` with its places to break. An option in it ("--save-dev", "`-rf`") is
-  // never parted at its dashes, or the command would read as another one: its
-  // word goes on to the next line whole, and one longer than a line keeps its
-  // dashes with the letter after them ("--" alone is one word too). In a title
-  // a path or an address (a word with two slashes or more) may go on to the
-  // next line after a slash; `asIs` leaves those of a text as they are. All of
-  // it is elements: the letters stay, and what is copied is what was written.
-  var OPTION = /(^|[^\w-])(--?[^\s-]|--$)/;
+  // never parted at its dashes, or the command would read as another one: it
+  // goes on to the next line whole, and one longer than a line keeps its
+  // dashes with the letter after them ("--" alone is one too). Only the option
+  // is: what stands before and after it runs on, also with no blank between
+  // (Chinese, an address's "?all=--all&page=2"). In a title a path or an
+  // address (a word with two slashes or more) may go on to the next line after
+  // a slash; `asIs` leaves those of a text as they are. All of it is elements:
+  // the letters stay, and what is copied is what was written.
+  // (OPTION: what stands before it; then what opens it, its dashes and its
+  // name, a short value, and what closes it, which begins no line)
+  var OPTION = /(^|[^\w-])([`"'(\[{<“‘«（「『【《]{0,3}(--?)(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])(?:[\w\u00c0-\u0dff-]|\.(?=\w))*(?:[=:]["'`]?(?:[\w.:%+@*~^$#-]|,(?=\w)){1,16}["'`]?(?![\w=&/.:%+@*~^$#-]))?[`"')\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;
   var DASHES = /(\B--?(?:[\ud800-\udbff][\udc00-\udfff]|[^\s-])|\B--$)/;
+  // One dash is a word's hyphen where it follows the end of one: "Café-Bar",
+  // "C++-Code", "„A“-B". Chinese and its like have no blanks: after a letter
+  // of theirs it begins an option when a letter of an option follows.
+  function hyphen(m) {
+    if (m[3] !== "-" || !m[1]) return false;
+    return /[\u2e80-\uffff]/.test(m[1]) ? !/-\w/.test(m[2]) : !/[=:,;(\[{|/<>—–…]/.test(m[1]);
+  }
   function paths(e, asIs) {
     [].slice.call(e.childNodes).forEach(function (n) {
       if (n.nodeType !== 3 || !/[-/]/.test(n.data)) return;
       n.data.split(/(\s+)/).forEach(function (w) {
-        var option = OPTION.test(w) && e.insertBefore(el("span", "opt"), n);
         // ("~/" and a slash that begins the word stay with the first name)
         var parts = !asIs && w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
         (parts || [w]).forEach(function (s, i) {
-          if (i) (option || e).insertBefore(el("wbr"), option ? null : n);
-          if (!option) e.insertBefore(document.createTextNode(s), n);
-          else
-            s.split(DASHES).forEach(function (t, j) {
+          if (i) e.insertBefore(el("wbr"), n);
+          var from = 0;
+          OPTION.lastIndex = 0;
+          for (var m; (m = OPTION.exec(s)); ) {
+            // (what closes one may stand before the next)
+            var to = OPTION.lastIndex--;
+            if (hyphen(m)) continue;
+            e.insertBefore(document.createTextNode(s.slice(from, to - m[2].length)), n);
+            var option = e.insertBefore(el("span", "opt"), n);
+            m[2].split(DASHES).forEach(function (t, j) {
               if (t) option.append(j % 2 ? el("span", "dash", t) : document.createTextNode(t));
             });
+            from = to;
+          }
+          e.insertBefore(document.createTextNode(s.slice(from)), n);
         });
       });
       e.removeChild(n);
@@ -1513,6 +1532,24 @@
   // there while the page is open, and never in localStorage. (An app's
   // frame has no origin and can't read it.)
   var LEFT = "desk.unsent";
+  // The way back to the desk leads to the conversation this tab came from:
+  // the desk puts its name there as it is left (desk.js: leaving), and opens
+  // Main by itself when that one is gone. In a tab that had no desk, or
+  // without the browser's storage, it is the desk as it opens. (Behind the
+  // "#" and escaped, whatever stands there names a conversation, no page.)
+  var CAME = "desk.conv";
+  function deskLink() {
+    try {
+      var conv = sessionStorage.getItem(CAME);
+      if (conv && conv !== "main") return "/desk#" + encodeURIComponent(conv);
+    } catch (_) {}
+    return "/desk";
+  }
+  function wayBack() {
+    [].slice.call(header.querySelectorAll("a")).forEach(function (a) {
+      if (/^\/desk(#|$)/.test(a.getAttribute("href") || "")) a.setAttribute("href", deskLink());
+    });
+  }
   var taken = false;
   // the boxes whose words were put there as the page was left last
   var stored = [];
@@ -1720,7 +1757,7 @@
     if (live && live.title === said) return;
     if (!live) {
       live = el("a", "live");
-      live.setAttribute("href", "/desk");
+      live.setAttribute("href", deskLink());
       header.insertBefore(live, toggle);
     }
     live.title = said;
@@ -1768,13 +1805,27 @@
     name.classList.remove("cut");
     name.style.webkitLineClamp = "";
     name.title = "";
-    if (!live) return;
+    if (live) fitBeside(name);
+    // "Desk" stands on the first row of a name that has several: as much room
+    // is under its word as the name has under that row (shell.css: --under)
+    var under = name.getBoundingClientRect().height - parseFloat(getComputedStyle(name).lineHeight);
+    header.style.setProperty("--under", (under > 1 ? under : 0) + "px");
+  }
+  function fitBeside(name) {
     clear();
     live.className = "live out";
     var was = name.getBoundingClientRect();
-    var fits = ["live", "live brief", "live brief two"].some(function (as) {
+    var ways = ["live", "live brief", "live brief two"];
+    // (with the reader's own room between the letters, wider than ours, it
+    // is "Live" alone before a short name is cut: its title says the rest)
+    var set = getComputedStyle(name);
+    if (parseFloat(set.letterSpacing) > 0.08 * parseFloat(set.fontSize)) ways.push("live brief short");
+    var fits = ways.some(function (as) {
       live.className = as;
-      return name.getBoundingClientRect().width > was.width - 0.5;
+      setText(live.firstChild, / short$/.test(as) ? "Live" : "Live session");
+      // (half a pixel less may already be a row more)
+      var now = name.getBoundingClientRect();
+      return now.width > was.width - 0.5 && !(now.height > was.height + 1);
     });
     if (fits) return;
     name.style.webkitLineClamp = String(Math.round(was.height / parseFloat(getComputedStyle(name).lineHeight)) || 1);
@@ -1924,7 +1975,9 @@
     });
     window.addEventListener("pagehide", leaving);
     window.addEventListener("pageshow", function (e) {
-      if (e.persisted) shownAgain();
+      if (!e.persisted) return;
+      wayBack();
+      shownAgain();
     });
   }
   // The keys go to the app from the start (Page Down, the arrows), when
@@ -1973,6 +2026,8 @@
       readRows = Math.max(readRows, 1);
     });
   }
+  wayBack();
+  fitLive();
   poll();
   setInterval(poll, 2000);
   document.addEventListener("visibilitychange", poll);

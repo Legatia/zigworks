@@ -68,10 +68,14 @@ header { flex: none; display: flex; align-items: center; gap: 0 12px; min-height
 header .mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font: 700 15px/1.3 var(--display); letter-spacing: 0.16em; white-space: nowrap; }
 header .mark span { font-weight: 500; color: var(--muted); }
 /* (the link's box reaches 8 px past its word on each side: 44 px to press;
-   the 1 px under it sets the word on the page's name's own baseline) */
-header a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px 1px; font: 500 13px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; }
+   the 1 px under it sets the word on the page's name's own baseline, and
+   --under on the first row of a name in several: shell.js, fitLive) */
+header a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px calc(1px + var(--under, 0px)); font: 500 13px var(--display); letter-spacing: 0.02em; text-underline-offset: 3px; }
 header h1 { flex: 0 1 auto; min-width: 0; margin: 0; font: 600 15px/1.3 var(--display); letter-spacing: 0.06em; overflow-wrap: anywhere; }
-header a + h1::before { content: "/"; margin-right: 12px; color: var(--muted); font-weight: 500; }
+/* (the "/" stands before the name's first row, and the others begin under
+   the name's first letter: the "/" and the room after it hang out to the left) */
+header a + h1 { --hang: calc(0.5455em + 12px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }
+header a + h1::before { content: "/"; display: inline-block; width: var(--hang); text-indent: 0; color: var(--muted); font-weight: 500; }
 /* "Needs you" and how many: the desk's own heading and count, as a
    control. It opens the list below over the page. "Live session" keeps
    clear of its widest words (shell.js: clear), so what it comes to say
@@ -90,7 +94,7 @@ header .needs:active { transform: scale(0.97); }
 /* A live session: before "Needs you", at the end of the room the header
    has left, on one line or, alone, in two rows (shell.js: fitLive). Out of
    the row while the room is measured. */
-header .live { flex: none; margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
+header .live { flex: none; margin-left: auto; padding-bottom: 1px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
 header .live + .needs { margin-left: 0; }
 header .live.out { position: absolute; }
 /* (on one line its underline is drawn for the whole link: a text's own line
@@ -99,6 +103,7 @@ header .live:not(.two) { text-decoration: none; background: linear-gradient(curr
 header .live .more { display: flex; font-weight: 500; }
 header .live .app { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
 header .live.brief .more { display: none; }
+header .live.short { min-width: 0; padding: 0 4px 1px; background-position-x: 4px; background-size: calc(100% - 8px) 1px; }
 header .live.two { width: min-content; line-height: 1.25; text-align: center; white-space: normal; }
 /* (the page's name in the rows it had, its end cut: its title has it whole) */
 header h1.cut { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
@@ -157,7 +162,7 @@ header .newer.in { justify-content: flex-end; }
    whole: an open item never folds, the list scrolls */
 #bar .text { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 #bar .draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
-/* an option in a title or a text goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
+/* an option in a title or a text goes on to the next line whole, without the text round it; one longer than a line breaks after its first letter, never at its dashes */
 #bar .opt { display: inline-block; max-width: 100%; }
 #bar .dash { white-space: nowrap; }
 #bar .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -313,7 +318,7 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
    by side, with room for a count of two figures: it takes the arrow's place) */
 @media (max-width: 360px) {
   header { gap: 0 8px; }
-  header a + h1::before { margin-right: 8px; }
+  header a + h1 { --hang: calc(0.5455em + 8px); }
   header .needs { gap: 6px; min-width: 108px; }
   header .needs .count:not(:empty) + .chev { display: none; }
   header .live.two { padding-left: 4px; }
@@ -335,10 +340,15 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
 
 /* ---- the system's contrast theme draws its own colours: no cut corners
    (its border would go with them), a lit "Send" in its highlight, and
-   an answer that is off in its grey ---- */
+   an answer that is off in its grey. What a gradient, a shadow or a fill
+   draws (a link's line, an urgent item's mark, the count's field, more of
+   the list below) is a line or an edge ---- */
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
-  .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
+  .spelled, header .needs .count { outline: 1px solid currentColor; outline-offset: -1px; }
+  header .live:not(.two) { text-decoration: underline; background: none; }
+  #bar .item.urgent { border-left: 4px solid Highlight; padding-left: 13px; }
+  #bar.more::after { box-sizing: border-box; border-bottom: 2px dashed; }
   #bar .choices button { clip-path: none; border: 1px solid ButtonText; }
   #bar .choices button::after { content: none; }
   #bar .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }

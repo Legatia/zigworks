@@ -89,7 +89,7 @@ ul.list li.wanted { scroll-margin: 12px 0; }
 /* an item's text, and its draft with a rule at its left, as everywhere */
 pre.body, pre.draft { margin: 6px 0 0; color: var(--soft); font: 14px/1.5 var(--body); }
 pre.draft { border-left: 2px solid var(--line-hi); padding-left: 12px; }
-/* an option in a title or a text goes on to the next line whole; one longer than a line breaks after its first letter, never at its dashes */
+/* an option in a title or a text goes on to the next line whole, without the text round it; one longer than a line breaks after its first letter, never at its dashes */
 .opt { display: inline-block; max-width: 100%; }
 .dash { white-space: nowrap; }
 /* an item's last lines: an open one's facts, and where it is answered; how a closed one ended */
@@ -148,15 +148,17 @@ button.btn:not(:disabled):not([aria-disabled="true"]):active { transform: scale(
 input[type="search"] { flex: 1 1 300px; min-width: 0; max-width: 560px; height: 44px; padding: 0 10px; border: 1px solid var(--field-line); background: var(--field); color: var(--fg); font: inherit; }
 
 /* ---- Files: the way here, then a folder's rows or a file ---- */
-/* (A "/" stays with the part after it when the trail wraps. The room
-   between the parts is each part's own, 8 px at each side of its words: a
-   one-letter name is still 24 px to press. The "/" stands on the first row
-   of a name that takes several. Its first row reaches 12 px into the page's
+/* (A "/" stays with the part after it when the trail wraps, and begins its
+   row in the column, as "Workspace" does. The room between the parts is each
+   part's own, 8 px at each side of its words: a one-letter name is still
+   24 px to press. The 8 px before a "/" lie over those of the part before
+   it, whose they are. The "/" stands on the first row of a name that takes
+   several. Its first row reaches 12 px into the page's
    edge, so its words stand as high as the first line of the Log; its room is
    there before the folder is.) */
-#crumbs { display: flex; flex-wrap: wrap; align-items: flex-start; min-height: 44px; margin: -12px -8px 4px; }
-#crumbs .part { display: flex; align-items: flex-start; min-width: 0; max-width: 100%; }
-#crumbs .sep { flex: none; padding: 13px 0; color: var(--muted); font: 600 13px/18px var(--display); }
+#crumbs { display: flex; flex-wrap: wrap; align-items: flex-start; min-height: 44px; margin: -12px 0 4px -8px; }
+#crumbs .part { display: flex; align-items: flex-start; min-width: 0; max-width: calc(100% + 8px); margin-right: -8px; }
+#crumbs .sep { flex: none; padding: 13px 0 13px 8px; pointer-events: none; color: var(--muted); font: 600 13px/18px var(--display); }
 #crumbs button.link { --pad: 8px; padding-left: 8px; padding-right: 8px; }
 #crumbs .here { display: inline-block; min-width: 0; padding: 13px 8px; font: 600 13px/18px var(--display); overflow-wrap: anywhere; }
 /* a row: the name, and what it is (a folder, or a file's size) in a column at the right */
@@ -219,13 +221,15 @@ code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }
 
 /* ---- the system's contrast theme draws its own colours, and no fill or
    shadow: no cut corners (a border would go with them), and what a fill or
-   a shadow marks (the open run, an item the link asked for, an urgent one,
-   a line between rows) is an edge ---- */
+   a shadow marks (the open run, an urgent item, a line between rows) is an
+   edge, an item the link asked for in a bracket ---- */
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
   .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
   #image { background: Canvas; }
-  ul.list li.wanted::before, ul.list li.urgent::before { width: 4px; background: Highlight; }
+  ul.list li.urgent::before { width: 4px; background: Highlight; }
+  /* (there is one colour for marks) */
+  ul.list li.wanted::before { top: 4px; bottom: 4px; width: 10px; border: 4px solid Highlight; border-right: 0; background: none; }
   button.link:focus-visible::after { border-color: Highlight; }
   ul.rows li + li::before { height: 0; border-top: 1px solid; }
   button.open[aria-current="true"] { border-left: 4px solid Highlight; padding-left: 2px; }
