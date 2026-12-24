@@ -100,6 +100,11 @@ under `harness-vVERSION`.
   it. Until now this held for its pages only.
 - Such an app's page says so and what serves it again, where an empty area
   stood, and the page of apps marks the app "changed".
+- What Finder and Windows Explorer leave in an app's folder (`.DS_Store`,
+  `Thumbs.db`, `desktop.ini`) is no part of the app. Until now an app whose
+  folder was opened there could count as changed outside harness, and
+  `/app approve` refused it. When harness refuses a folder for one of its
+  files, it says which one.
 - `/app fork` copies an app only as it was approved. Until now it copied one
   whose files were changed outside harness too, and the copy was served.
 - `/app revert` brings an earlier version back only as it was approved.

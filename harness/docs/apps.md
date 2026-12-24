@@ -25,7 +25,8 @@ and storage, and whose rules let it load nothing from anywhere but
 harness. Requests under another name for this machine (localhost) or
 from another site are refused. An app's files may be HTML, scripts,
 styles, JSON, images, fonts, text and Markdown, 200 files and 4 MiB at
-most. A script or an `on...=` handler written into a page never runs:
+most. What Finder and Windows Explorer leave in a folder (`.DS_Store`,
+`Thumbs.db`, `desktop.ini`) is no part of the app. A script or an `on...=` handler written into a page never runs:
 scripts go in files of their own.
 
 **Needs you.** The header of harness's page, above every app, says how

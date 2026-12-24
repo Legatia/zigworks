@@ -18,6 +18,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
+const askshow = @import("askshow.zig");
 const config = @import("config.zig");
 const conversations = @import("conversations.zig");
 const rules = @import("rules.zig");
@@ -234,6 +235,14 @@ pub fn servableName(rel: []const u8) bool {
     return false;
 }
 
+/// What Finder and Windows Explorer leave in any folder they show. A plain
+/// file of exactly these names is no part of an app: not read, not counted,
+/// in no digest and no copy, and served to nobody (servableName).
+fn stray(basename: []const u8) bool {
+    for ([_][]const u8{ ".DS_Store", "Thumbs.db", "desktop.ini" }) |s| if (std.mem.eql(u8, basename, s)) return true;
+    return false;
+}
+
 /// con, prn, aux, nul, com1-9, lpt1-9, with or without an extension (as
 /// Windows reads them, `con.txt` is the console too).
 fn deviceName(part: []const u8) bool {
@@ -285,13 +294,15 @@ pub const FolderError = error{
     Unexpected,
 };
 
+const file_names = "parts of A-Z a-z 0-9 . _ -, html js mjs css json svg png jpg gif webp ico woff2 txt md";
+
 pub fn folderReason(e: anyerror) []const u8 {
     return switch (e) {
         error.NoManifest => "it has no app.ini",
         error.BadManifest => "its app.ini has an error",
         error.NameNotFolder => "app.ini's name is not the folder's",
         error.NoIndex => "it has no index.html",
-        error.BadFileName => "a file's name or kind isn't one an app may have (parts of A-Z a-z 0-9 . _ -, html js mjs css json svg png jpg gif webp ico woff2 txt md)",
+        error.BadFileName => "a file's name or kind isn't one an app may have (" ++ file_names ++ ")",
         error.SymbolicLink => "it holds a symbolic link",
         error.TooManyFiles => "it has more than 200 files",
         error.TooBig => "its files are over 4 MiB together",
@@ -301,8 +312,49 @@ pub fn folderReason(e: anyerror) []const u8 {
     };
 }
 
+/// `folderReason(e)` for the folder `dir`, which was refused with `e`, and
+/// which file it was for: the folder is looked through once more for that.
+pub fn folderWhy(io: Io, a: std.mem.Allocator, dir: []const u8, name: []const u8, e: anyerror) []const u8 {
+    var at: At = .{};
+    if (readFolder(io, a, dir, name, &at)) |_| return folderReason(e) else |now| if (now != e or at.file.len == 0) return folderReason(e);
+    return fileReason(a, e, at) catch folderReason(e);
+}
+
+fn fileReason(a: std.mem.Allocator, e: anyerror, at: At) ![]const u8 {
+    const file = try saidName(a, at.file);
+    return switch (e) {
+        error.BadFileName => std.fmt.allocPrint(a, "the name or kind of \"{s}\" isn't one an app's file may have (" ++ file_names ++ ")", .{file}),
+        error.SymbolicLink => std.fmt.allocPrint(a, "\"{s}\" is a symbolic link", .{file}),
+        error.FileTooBig => std.fmt.allocPrint(a, "\"{s}\" is over 1 MiB", .{file}),
+        error.CaseClash => std.fmt.allocPrint(a, "the names \"{s}\" and \"{s}\" differ only in case", .{ try saidName(a, at.other), file }),
+        error.Unexpected => std.fmt.allocPrint(a, "\"{s}\" can't be read", .{file}),
+        else => folderReason(e),
+    };
+}
+
+/// A file's name as a refusal says it, whatever it holds: a control
+/// character and one that markup is made of as `?`, one that hides or
+/// reorders text as its code, up to 120 bytes.
+fn saidName(a: std.mem.Allocator, rel: []const u8) ![]const u8 {
+    const cut = util.cut(rel, 120);
+    const out = try a.dupe(u8, cut);
+    for (out) |*c| if (c.* < 0x20 or c.* == 0x7f or std.mem.indexOfScalar(u8, "<>&\"'`*[]{}|\\~#@$", c.*) != null) {
+        c.* = '?';
+    };
+    return std.fmt.allocPrint(a, "{s}{s}", .{ try askshow.visible(a, out), if (cut.len < rel.len) "…" else "" });
+}
+
 /// Reads and checks the folder `dir` of app `name` (its `data/` left out).
 pub fn checkFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []const u8) FolderError!Folder {
+    var at: At = .{};
+    return readFolder(io, arena, dir, name, &at);
+}
+
+/// The file a folder was refused for, `other` the one it clashes with;
+/// empty where it wasn't for one.
+const At = struct { file: []const u8 = "", other: []const u8 = "" };
+
+fn readFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []const u8, at: *At) FolderError!Folder {
     const ini_path = std.fs.path.join(arena, &.{ dir, "app.ini" }) catch return error.OutOfMemory;
     const ini = Io.Dir.cwd().readFileAlloc(io, ini_path, arena, .limited(64 << 10)) catch return error.NoManifest;
     const m = parse(arena, ini) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadManifest;
@@ -317,13 +369,17 @@ pub fn checkFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []co
         const rel = arena.dupe(u8, e.path) catch return error.OutOfMemory;
         if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, rel, '\\', '/');
         if (std.mem.eql(u8, rel, "data") or std.mem.startsWith(u8, rel, "data/")) continue;
+        if (e.kind == .directory) continue;
+        at.file = rel;
         switch (e.kind) {
-            .directory => continue,
             .sym_link => return error.SymbolicLink,
             .file => {},
             else => return error.BadFileName,
         }
-        if (std.mem.eql(u8, rel, "app.ini")) continue;
+        if (std.mem.eql(u8, rel, "app.ini") or stray(e.basename)) {
+            at.file = "";
+            continue;
+        }
         if (!servableName(rel)) return error.BadFileName;
         const content = e.dir.readFileAlloc(io, e.basename, arena, .limited(max_file + 1)) catch |err| return if (err == error.StreamTooLong) error.FileTooBig else error.Unexpected;
         if (content.len > max_file) return error.FileTooBig;
@@ -332,8 +388,12 @@ pub fn checkFolder(io: Io, arena: std.mem.Allocator, dir: []const u8, name: []co
         if (files.items.len + 1 > max_files) return error.TooManyFiles;
         var h: [32]u8 = undefined;
         Sha256.hash(content, &h, .{});
-        for (files.items) |f| if (std.ascii.eqlIgnoreCase(f.rel, rel)) return error.CaseClash;
+        for (files.items) |f| if (std.ascii.eqlIgnoreCase(f.rel, rel)) {
+            at.other = f.rel;
+            return error.CaseClash;
+        };
         files.append(arena, .{ .rel = rel, .size = content.len, .sha = std.fmt.bytesToHex(h, .lower), .content = content }) catch return error.OutOfMemory;
+        at.file = "";
     }
     const has_index = for (files.items) |f| {
         if (std.mem.eql(u8, f.rel, "index.html")) break true;
@@ -1298,6 +1358,105 @@ fn writeApp(dir: Io.Dir, name: []const u8, ini: []const u8, files: []const [2][]
         if (std.fs.path.dirname(p)) |d| try dir.createDirPath(t.io, d);
         try dir.writeFile(t.io, .{ .sub_path = p, .data = f[1] });
     }
+}
+
+test "a_file_the_system_leaves_in_a_folder_is_no_part_of_an_app" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(t.io, "apps");
+    try tmp.dir.createDirPath(t.io, "state");
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const apps_dir = try std.fs.path.join(a, &.{ root, "apps" });
+    const state_dir = try std.fs.path.join(a, &.{ root, "state" });
+    const dir = try std.fs.path.join(a, &.{ apps_dir, "notes" });
+    var apps = try tmp.dir.openDir(t.io, "apps", .{});
+    defer apps.close(t.io);
+    try writeApp(apps, "notes", "[app]\nname = notes\n", &.{ .{ "index.html", "x" }, .{ "img/a.svg", "<svg/>" } });
+    try t.expectEqual(1, try approve(t.io, a, apps_dir, state_dir, "notes", "owner", 100));
+    const was = try checkFolder(t.io, a, dir, "notes");
+    // (one over the size of a file, for it isn't read)
+    const big: [max_file + 1]u8 = @splat('x');
+    for ([_][]const u8{ ".DS_Store", "Thumbs.db", "desktop.ini" }) |name| {
+        try t.expect(!servableName(name));
+        for ([_][]const u8{ "", "img/" }) |in| {
+            const p = try std.fmt.allocPrint(a, "notes/{s}{s}", .{ in, name });
+            try apps.writeFile(t.io, .{ .sub_path = p, .data = &big });
+        }
+    }
+    const f = try checkFolder(t.io, a, dir, "notes");
+    try t.expectEqual(2, f.files.len);
+    try t.expectEqual(was.total, f.total);
+    try t.expectEqualStrings(&was.digest, &f.digest);
+    try t.expect(try asApproved(t.io, a, apps_dir, state_dir, "notes") != null);
+    try t.expectEqual(1, try approve(t.io, a, apps_dir, state_dir, "notes", "owner", 101));
+    // a save made from such a folder: its copy has none of them
+    const s = try stage(t.io, a, apps_dir, state_dir, "notes", .{ .dir = dir }, "00000000000000aa");
+    try t.expectEqual(2, s.files.len);
+    var kept = try tmp.dir.openDir(t.io, "state/pending/00000000000000aa", .{ .iterate = true });
+    defer kept.close(t.io);
+    var walker = try kept.walk(a);
+    defer walker.deinit();
+    var seen: usize = 0;
+    while (try walker.next(t.io)) |e| if (e.kind == .file) {
+        seen += 1;
+        try t.expect(!stray(e.basename));
+    };
+    try t.expectEqual(3, seen);
+    // only plain files, and only of exactly these names
+    for ([_][]const u8{ "Thumbs.db/a.js", "img/.DS_Store2", "img/._a.svg", "THUMBS.DB.bak", "desktop.ini.exe" }) |bad| {
+        const p = try std.fmt.allocPrint(a, "other/{s}", .{bad});
+        try writeApp(apps, "other", "[app]\nname = other\n", &.{ .{ "index.html", "x" }, .{ bad, "x" } });
+        const got = checkFolder(t.io, a, try std.fs.path.join(a, &.{ apps_dir, "other" }), "other");
+        if (std.mem.eql(u8, bad, "Thumbs.db/a.js")) try t.expectEqual(2, (try got).files.len) else try t.expectError(error.BadFileName, got);
+        try apps.deleteFile(t.io, p);
+    }
+    if (builtin.os.tag == .windows) return;
+    try apps.deleteFile(t.io, "notes/.DS_Store");
+    try apps.symLink(t.io, "index.html", "notes/.DS_Store", .{});
+    try t.expectError(error.SymbolicLink, checkFolder(t.io, a, dir, "notes"));
+}
+
+test "a_refusal_for_a_file_names_it_and_the_name_does_no_harm" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const dir = try std.fs.path.join(a, &.{ root, "notes" });
+    const big: [max_file + 1]u8 = @splat('x');
+    const kinds = "isn't one an app's file may have (" ++ file_names ++ ")";
+    const cases = [_]struct { []const u8, []const u8, anyerror, []const u8 }{
+        .{ "img/old notes.db", "x", error.BadFileName, "the name or kind of \"img/old notes.db\" " ++ kinds },
+        .{ "img/long.txt", &big, error.FileTooBig, "\"img/long.txt\" is over 1 MiB" },
+    };
+    for (cases) |c| {
+        try writeApp(tmp.dir, "notes", "[app]\nname = notes\n", &.{ .{ "index.html", "x" }, .{ c[0], c[1] } });
+        try t.expectError(c[2], checkFolder(t.io, a, dir, "notes"));
+        try t.expectEqualStrings(c[3], folderWhy(t.io, a, dir, "notes", c[2]));
+        try tmp.dir.deleteFile(t.io, try std.fmt.allocPrint(a, "notes/{s}", .{c[0]}));
+    }
+    // not for a file, or the folder is another by now: without a name
+    try tmp.dir.deleteFile(t.io, "notes/index.html");
+    try t.expectEqualStrings("it has no index.html", folderWhy(t.io, a, dir, "notes", error.NoIndex));
+    try t.expectEqualStrings(folderReason(error.BadFileName), folderWhy(t.io, a, dir, "notes", error.BadFileName));
+    // two names in one folder that differ in case (not every disk holds both)
+    try t.expectEqualStrings("the names \"App.js\" and \"app.js\" differ only in case", try fileReason(a, error.CaseClash, .{ .file = "app.js", .other = "App.js" }));
+    try t.expectEqualStrings("a?b?c?i?d", try saidName(a, "a\nb<c>i\x7fd"));
+    try t.expectEqualStrings("?x?(y) ?z? ?k? ?me ?h.db", try saidName(a, "[x](y) `z` *k* @me #h.db"));
+    try t.expectEqualStrings("a\\u{202E}gnp.exe", try saidName(a, "a\u{202E}gnp.exe"));
+    try t.expectEqualStrings("caf\u{e9}.db", try saidName(a, "caf\u{e9}.db"));
+    const long: [300]u8 = @splat('n');
+    try t.expectEqual(120 + "…".len, (try saidName(a, &long)).len);
+    if (builtin.os.tag == .windows) return;
+    try tmp.dir.symLink(t.io, "app.ini", "notes/index.html", .{});
+    try t.expectEqualStrings("\"index.html\" is a symbolic link", folderWhy(t.io, a, dir, "notes", error.SymbolicLink));
+    try tmp.dir.deleteFile(t.io, "notes/index.html");
+    try writeApp(tmp.dir, "notes", "[app]\nname = notes\n", &.{ .{ "index.html", "x" }, .{ "<b>\n{app-review:0000000000000001}.js", "x" } });
+    try t.expectEqualStrings("the name or kind of \"?b???app-review:0000000000000001?.js\" " ++ kinds, folderWhy(t.io, a, dir, "notes", error.BadFileName));
 }
 
 test "an_app_folder_is_checked_and_approved_versions_follow_its_files" {

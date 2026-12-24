@@ -1624,6 +1624,14 @@ test "app_changed_outside_not_served_until_approved" {
     var f: Fix = undefined;
     try f.init();
     defer f.deinit();
+    // what Finder and Explorer leave in a folder is no change, and served to nobody
+    for ([_][]const u8{ ".DS_Store", "Thumbs.db", "desktop.ini" }) |name| {
+        try f.tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(f.a, "apps/notes/{s}", .{name}), .data = "of the system" });
+        try t.expectEqual(200, (try get(f.a, f.s.port, try f.appPath("notes", "1", ""), try f.frame())).status);
+        const it = try get(f.a, f.s.port, try f.appPath("notes", "1", name), try f.frame());
+        try t.expectEqual(404, it.status);
+        try t.expect(std.mem.indexOf(u8, it.body, "of the system") == null);
+    }
     try f.tmp.dir.writeFile(t.io, .{ .sub_path = "apps/notes/js/app.js", .data = "console.log('changed by a command')" });
     const got = try get(f.a, f.s.port, try f.appPath("notes", "1", ""), try f.frame());
     try t.expectEqual(403, got.status);

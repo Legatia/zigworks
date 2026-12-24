@@ -20838,7 +20838,7 @@ pub const Core = struct {
             }
             const dir = try std.fs.path.join(a, &.{ apps_dir, name });
             const f = apps_mod.checkFolder(c.io, a, dir, name) catch |e| {
-                try out.print(a, "{s}: not served: {s}\n", .{ name, apps_mod.folderReason(e) });
+                try out.print(a, "{s}: not served: {s}\n", .{ name, apps_mod.folderWhy(c.io, a, dir, name, e) });
                 continue;
             };
             const ap = try apps_mod.readApproved(c.io, a, state_dir, name);
@@ -20876,7 +20876,7 @@ pub const Core = struct {
                 error.ChangedOutside => appserver.changed_outside,
                 error.AppChanged => std.fmt.allocPrint(a, "There is an app {s} already.", .{new}),
                 error.NotApproved => std.fmt.allocPrint(a, "Not forked: {s} is not approved yet. /app approve {s} serves it.", .{ name, name }),
-                else => std.fmt.allocPrint(a, "Not forked: {s}.", .{c.notInstalled(a, state_dir, new, e)}),
+                else => std.fmt.allocPrint(a, "Not forked: {s}.", .{c.notInstalled(a, state_dir, new, null, e)}),
             };
             try c.log.write(.app, false, .{ .event = "forked", .name = new, .from = name, .by = "owner" });
             return std.fmt.allocPrint(a, "Forked {s} as {s}: a copy to change in apps/{s} (not its data). After a change by hand, /app approve {s} serves it.", .{ name, new, new, new });
@@ -20884,7 +20884,7 @@ pub const Core = struct {
         for (appserver.builtins) |b| if (eql(u8, b.name, name)) return std.fmt.allocPrint(a, "{s} is built in: it changes with harness, and isn't yours to approve or remove. /app fork {s} NEW makes a copy that is.", .{ name, name });
         if (!apps_mod.validName(name)) return "An app's name is a-z, 0-9 and -.";
         if (eql(u8, op, "approve")) {
-            const version = apps_mod.approve(c.io, a, apps_dir, state_dir, name, "owner", c.now()) catch |e| return std.fmt.allocPrint(a, "Not approved: {s}.", .{appWhy(e)});
+            const version = apps_mod.approve(c.io, a, apps_dir, state_dir, name, "owner", c.now()) catch |e| return std.fmt.allocPrint(a, "Not approved: {s}.", .{c.appWhy(a, .{ .dir = try std.fs.path.join(a, &.{ apps_dir, name }) }, name, e)});
             try c.log.write(.app, false, .{ .event = "approved", .name = name, .version = version, .by = "owner" });
             return std.fmt.allocPrint(a, "Approved {s} as v{d}: it is served as its files are now.", .{ name, version });
         }
@@ -20919,7 +20919,7 @@ pub const Core = struct {
                 error.VersionChanged => std.fmt.allocPrint(a, "Version {d}'s files changed outside harness after it was approved, so it can't be brought back.", .{n}),
                 error.AppChanged => std.fmt.allocPrint(a, "{s} changed after this was asked. Nothing was installed.", .{name}),
                 error.VersionWithoutRecord => std.fmt.allocPrint(a, "Version {d} was kept by an earlier harness, without a record of what was approved. To use it, copy its files from state/apps/{s}/versions/{d} into apps/{s} and run /app approve {s}.", .{ n, name, n, name, name }),
-                else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{c.notInstalled(a, state_dir, name, e)}),
+                else => std.fmt.allocPrint(a, "Not reverted: {s}.", .{c.notInstalled(a, state_dir, name, null, e)}),
             };
             try c.log.write(.app, false, .{ .event = "reverted", .name = name, .version = version, .to = n, .by = "owner" });
             return std.fmt.allocPrint(a, "{s} is v{d} now, with the files of v{d}; its data is as it was.", .{ name, version, n });
@@ -20933,10 +20933,10 @@ pub const Core = struct {
         return use;
     }
 
-    /// Why an app's folder was not taken, in words.
-    fn appWhy(e: anyerror) []const u8 {
+    /// Why the files of app `name` in `from` were not taken, in words.
+    fn appWhy(c: *Core, a: std.mem.Allocator, from: ?apps_mod.Source, name: []const u8, e: anyerror) []const u8 {
         return switch (e) {
-            error.NoManifest, error.BadManifest, error.NameNotFolder, error.NoIndex, error.BadFileName, error.SymbolicLink, error.TooManyFiles, error.TooBig, error.FileTooBig, error.CaseClash => apps_mod.folderReason(e),
+            error.NoManifest, error.BadManifest, error.NameNotFolder, error.NoIndex, error.BadFileName, error.SymbolicLink, error.TooManyFiles, error.TooBig, error.FileTooBig, error.CaseClash, error.Unexpected => if (from != null and from.? == .dir) apps_mod.folderWhy(c.io, a, from.?.dir, name, e) else apps_mod.folderReason(e),
             error.InstallCut => "a save of this app stopped halfway and couldn't be taken back. Harness finishes it at its next start; until then the app can't be opened",
             error.CopyChanged => "the files changed after the question was asked",
             else => @errorName(e),
@@ -20944,11 +20944,11 @@ pub const Core = struct {
     }
 
     /// Why app `name` wasn't installed, and how it stands.
-    fn notInstalled(c: *Core, a: std.mem.Allocator, state_dir: []const u8, name: []const u8, e: anyerror) []const u8 {
-        if (e == error.InstallCut) return appWhy(e);
+    fn notInstalled(c: *Core, a: std.mem.Allocator, state_dir: []const u8, name: []const u8, from: ?apps_mod.Source, e: anyerror) []const u8 {
+        if (e == error.InstallCut) return c.appWhy(a, null, name, e);
         const why = switch (e) {
             error.AccessDenied, error.PermissionDenied, error.FileBusy => std.fmt.allocPrint(a, "a file of the app is in use or not allowed to be moved ({s})", .{@errorName(e)}) catch @errorName(e),
-            else => appWhy(e),
+            else => c.appWhy(a, from, name, e),
         };
         if ((apps_mod.readApproved(c.io, a, state_dir, name) catch null) == null) return why;
         return std.fmt.allocPrint(a, "{s}; the app is as it was", .{why}) catch why;
@@ -23139,7 +23139,7 @@ pub const Core = struct {
             error.BadAppName => "a draft's name is a-z, 0-9 and -, up to 32",
             error.ReservedAppName => "inbox, log, files, api, home, review, pending and desk are harness's own names: give the draft another",
             error.AppExists => std.fmt.allocPrint(a, "app-drafts/{s} is there already: change it, or pick another name", .{as}) catch "the draft is there already",
-            else => appWhy(e),
+            else => c.appWhy(a, src, name, e),
         };
         return null;
     }
@@ -23158,7 +23158,8 @@ pub const Core = struct {
                 const ini = Io.Dir.cwd().readFileAlloc(c.io, std.fs.path.join(a, &.{ cf.path, "app.ini" }) catch "", a, .limited(64 << 10)) catch "";
                 if (apps_mod.parse(a, ini)) |_| {} else |pe| if (apps_mod.reason(pe)) |why| return .{ .why = std.fmt.allocPrint(a, "{s}/app.ini: {s}", .{ cf.rel, why }) catch why };
             }
-            return .{ .why = std.fmt.allocPrint(a, "{s}: {s}", .{ cf.rel, appWhy(e) }) catch appWhy(e) };
+            const why = c.appWhy(a, .{ .dir = cf.path }, name, e);
+            return .{ .why = std.fmt.allocPrint(a, "{s}: {s}", .{ cf.rel, why }) catch why };
         };
         // a question holds 12 KB; the rest of a long list is on the review page
         const detail = apps_mod.describe(a, s, asked_by, 9000) catch return .{ .why = "OutOfMemory" };
@@ -23173,7 +23174,7 @@ pub const Core = struct {
         const version = apps_mod.install(c.io, a, apps_dir, state_dir, name, id, sha, base, by, c.now()) catch |e| return if (e == error.AppChanged)
             std.fmt.allocPrint(a, "{s} changed after this question was asked. Nothing was installed.", .{name}) catch "OutOfMemory"
         else
-            c.notInstalled(a, state_dir, name, e);
+            c.notInstalled(a, state_dir, name, .{ .dir = std.fs.path.join(a, &.{ state_dir, "pending", id }) catch return "OutOfMemory" }, e);
         const ap = (apps_mod.readApproved(c.io, a, state_dir, name) catch null);
         const files = if (apps_mod.checkFolder(c.io, a, std.fs.path.join(a, &.{ apps_dir, name }) catch "", name)) |f| f.files.len else |_| 0;
         c.log.write(.app, false, .{
@@ -31613,6 +31614,16 @@ test "apps_are_listed_approved_and_removed_from_the_chat" {
     try t.expect(std.mem.indexOf(u8, try f.core.command(a, "/apps"), "notes: v1, changed outside harness") != null);
     try t.expectEqualStrings("Approved notes as v2: it is served as its files are now.", try f.core.command(a, "/app approve notes"));
     try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/app approve inbox"), "inbox is built in"));
+    // Finder's own file is no change; another one is named where it is refused
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, ".DS_Store" }), .data = "x" });
+    try expectHas(try f.core.command(a, "/apps"), "notes: v2");
+    const odd = try std.fs.path.join(a, &.{ dir, "old notes.db" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = odd, .data = "x" });
+    try expectHas(try f.core.command(a, "/apps"), "notes: not served: the name or kind of \"old notes.db\" isn't one an app's file may have (parts of ");
+    try expectHas(try f.core.command(a, "/app approve notes"), "Not approved: the name or kind of \"old notes.db\" isn't one an app's file may have (parts of ");
+    try Io.Dir.cwd().deleteFile(t.io, odd);
+    try expectHas(try f.core.command(a, "/app fork notes copy"), "Forked notes as copy");
+    try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, try std.fs.path.join(a, &.{ f.core.paths.home, "apps", "copy", ".DS_Store" }), .{}));
     try t.expectEqualStrings("Removed notes: its files, its data and its versions.", try f.core.command(a, "/app rm notes"));
     try t.expectError(error.FileNotFound, Io.Dir.cwd().statFile(t.io, dir, .{}));
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"approved\"") != null);
@@ -39296,6 +39307,12 @@ test "app_save_denied_or_unreadable_installs_nothing" {
     try expectHas(desk.stage(desk.ctx, a, "inbox", "app-drafts/bad", "main").why.?, "harness's own names");
     try expectHas(desk.stage(desk.ctx, a, "bad", "../apps", "main").why.?, "outside the workspace");
     try expectHas(desk.stage(desk.ctx, a, "none", "app-drafts/none", "main").why.?, "it has no app.ini");
+    // a file it may not hold is named
+    const odd = try std.fs.path.join(a, &.{ f.core.workspace, "app-drafts", "odd" });
+    try Io.Dir.cwd().createDirPath(t.io, odd);
+    for ([_][2][]const u8{ .{ "app.ini", "[app]\nname = odd\n" }, .{ "index.html", "x" }, .{ "list.db", "x" } }) |file|
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ odd, file[0] }), .data = file[1] });
+    try expectHas(desk.stage(desk.ctx, a, "odd", "app-drafts/odd", "main").why.?, "app-drafts/odd: the name or kind of \"list.db\" isn't one an app's file may have (parts of ");
     // a draft of a built-in, saved under its own name; then dropped
     try t.expectEqual(null, desk.draft(desk.ctx, a, "log", "my-log"));
     try expectHas(desk.draft(desk.ctx, a, "log", "my-log").?, "is there already");
