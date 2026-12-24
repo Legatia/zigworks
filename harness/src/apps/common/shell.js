@@ -97,6 +97,26 @@
     return e;
   }
 
+  // `e` with room to break: a path or an address in it (a word with two
+  // slashes or more) may go on to the next line after a slash. The room is
+  // an empty element: the letters stay.
+  function paths(e) {
+    [].slice.call(e.childNodes).forEach(function (n) {
+      if (n.nodeType !== 3) return;
+      n.data.split(/(\s+)/).forEach(function (w) {
+        // ("~/" and a slash that begins the word stay with the first name)
+        var parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+        (parts || [w]).forEach(function (s, i) {
+          if (i) e.insertBefore(el("wbr"), n);
+          e.insertBefore(document.createTextNode(s), n);
+        });
+      });
+      e.removeChild(n);
+    });
+    e.normalize();
+    return e;
+  }
+
   // An element's words, shown-or-not and attributes are set only when they
   // change: a poll that brings nothing new touches nothing on the page.
   function setText(e, text) {
@@ -1275,7 +1295,7 @@
     // a private item is titled as the Inbox titles it; one with no title, by its kind
     var both = titled(it.title, typeof it.body === "string" ? it.body : "");
     var body = both[1];
-    box.append(mark(el("div", "title"), words(both[0]) || kind));
+    box.append(paths(mark(el("div", "title"), words(both[0]) || kind)));
     // (a private text that is not the title's own is said by its size too)
     if (it.body && typeof it.body !== "string" && !(it.title && it.title.hmac && it.title.hmac === it.body.hmac)) body = words(it.body);
     var draft = words(it.draft);
@@ -1308,8 +1328,8 @@
       if (!stray(e, b)) showAll(b);
     });
     var row = el("div", "choices");
-    (it.choices || []).forEach(function (c, i) {
-      var btn = mark(el("button", i === 0 ? "first" : null), c.label);
+    (it.choices || []).forEach(function (c) {
+      var btn = mark(el("button"), c.label);
       btn.type = "button";
       btn.addEventListener("click", function (e) {
         if (stray(e, b)) return;
@@ -1334,7 +1354,8 @@
       };
       send.addEventListener("click", sendText);
       input.addEventListener("keydown", function (e) {
-        if (e.key === "Enter" && !e.isComposing) sendText(e);
+        // (the Enter that takes an input method's word; an older WebKit tells it by keyCode 229 alone)
+        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) sendText(e);
       });
       input.addEventListener("input", function () {
         offs(b);

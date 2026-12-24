@@ -148,15 +148,17 @@ header .newer.in { justify-content: flex-end; }
 #bar .list:empty { display: none; }
 #bar .item { flex: none; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 14px 14px 8px 16px; background: var(--panel-2); border: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--need); }
 #bar .item.urgent { background: var(--urgent-bg); border-color: var(--urgent-line); box-shadow: inset 2px 0 0 var(--alert); }
-#bar .title { font: 600 16px/1.35 var(--display); white-space: pre-wrap; overflow-wrap: anywhere; }
+#bar .title { font: 600 16px/1.35 var(--display); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }
 /* its text, and the draft an answer would send (ruled at its left), each
    whole: an open item never folds, the list scrolls */
 #bar .text { font-size: 14px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 #bar .draft { padding-left: 12px; border-left: 2px solid var(--line-hi); }
 #bar .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 #bar .meta .urg { color: var(--alert); }
-#bar .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+/* (12 px apart, and none of them filled: the page recommends no answer) */
+#bar .choices { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
 #bar .answer { flex: 1 1 100%; min-width: 0; display: flex; gap: 6px; }
+#bar .choices > button + .answer { margin-top: -6px; }
 #bar input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; border: 1px solid var(--field-line); background: var(--field); color: var(--fg); font: 14px var(--body); }
 #bar input:read-only { opacity: 0.5; }
 /* (the words of an item that is closed, or takes none any more: to read and copy) */
@@ -185,27 +187,21 @@ header .newer.in { justify-content: flex-end; }
 
 /* An answer's button, as the desk's: 44 px, cut corners. A cut corner clips
    a border and an outline alike, so its edge is one drawn frame that
-   follows the cut: 1 px of --edge at rest (none on a filled button), and
+   follows the cut: 1 px of --edge at rest (none on a lit "Send"), and
    the keyboard's ring, 2 px, when the focus is on it. A web view that can't
    cut such a frame keeps a plain border and the ring above. */
 #bar .choices button { position: relative; min-height: 44px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--field-line); background: transparent; color: var(--fg); font: 500 14px var(--display); letter-spacing: 0.02em; overflow-wrap: anywhere; cursor: pointer; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms cubic-bezier(0.23, 1, 0.32, 1); }
-#bar .choices button.first { border: 0; background: var(--need); color: var(--on-accent); font-weight: 700; }
-#bar .item.urgent .choices button.first { background: var(--alert); }
-#bar .choices button.first:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
 @supports (clip-path: polygon(evenodd, 0 0, 8px 0, 8px 8px)) {
   #bar .choices button { border: 0; --edge: var(--field-line); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
   #bar .choices button::after { content: ""; position: absolute; inset: var(--focus-in, 0px); pointer-events: none; background: var(--focus-edge, var(--edge));
     --w: var(--focus-w, 1px); --co: calc(8px - 0.586 * var(--focus-in, 0px)); --ci: calc(var(--co) - 0.586 * var(--w));
     clip-path: polygon(evenodd, 0 0, calc(100% - var(--co)) 0, 100% var(--co), 100% 100%, var(--co) 100%, 0 calc(100% - var(--co)), 0 0,
       var(--w) var(--w), calc(100% - var(--w) - var(--ci)) var(--w), calc(100% - var(--w)) calc(var(--w) + var(--ci)), calc(100% - var(--w)) calc(100% - var(--w)), calc(var(--w) + var(--ci)) calc(100% - var(--w)), var(--w) calc(100% - var(--w) - var(--ci)), var(--w) var(--w)); }
-  #bar .choices button.first { --edge: transparent; }
   #bar .choices button:focus-visible { outline: none; --focus-edge: var(--accent); --focus-w: 2px; }
-  #bar .choices button.first:focus-visible { --focus-edge: var(--on-accent); --focus-in: 2px; }
 }
 /* While its field holds text "Send" is the lit answer, the others are off
    (worded, shell.js): by colour alone, so no button changes its width. */
 #bar .item.worded .answer button { --edge: transparent; border-color: transparent; background: var(--need); color: var(--on-accent); }
-#bar .item.worded .choices > button.first { --edge: var(--field-line); background: transparent; color: var(--fg); }
 #bar .item.urgent.worded .answer button { background: var(--alert); }
 #bar .item.worded .answer button:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
 #bar .item.worded .answer button:focus-visible, #bar .item.worded .answer button.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
@@ -213,7 +209,6 @@ header .newer.in { justify-content: flex-end; }
    frame, the rest of the row is off (by aria-disabled: the focus stays) */
 #bar .choices button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 #bar .choices button.pressed { opacity: 1; --focus-edge: var(--fg); --focus-w: 2px; }
-#bar .choices button.first.pressed { --focus-edge: var(--on-accent); --focus-in: 2px; }
 #bar .choices button:not([aria-disabled="true"]):active { transform: scale(0.97); }
 
 /* "Show all" and "Dismiss": the desk's link, in a 44 px
@@ -308,24 +303,24 @@ main.review iframe { min-height: 480px; border: 1px solid var(--line); }
   header .needs[aria-expanded="true"]:hover { background: var(--hover); }
   /* (on that fill the bright theme's alert red is too light for words) */
   header .needs[aria-expanded="true"]:hover .urg { color: var(--bad); }
-  #bar .choices button:not(.first):not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
-  /* (a filled one: an edge of its own text's colour, which shows on any fill) */
-  #bar .choices button.first:not([aria-disabled="true"]):hover, #bar .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
+  #bar .choices button:not([aria-disabled="true"]):hover { --edge: var(--muted); border-color: var(--muted); }
+  /* (the lit one: an edge of its own text's colour, which shows on any fill) */
+  #bar .item.worded .answer button:not([aria-disabled="true"]):hover { filter: brightness(1.08); --edge: color-mix(in srgb, var(--on-accent) 55%, transparent); }
   #bar input:not(:read-only):hover { border-color: var(--muted); }
 }
 
 /* ---- the system's contrast theme draws its own colours: no cut corners
-   (its border would go with them), the filled answer in its highlight, and
+   (its border would go with them), a lit "Send" in its highlight, and
    an answer that is off in its grey ---- */
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
   .spelled { outline: 1px solid currentColor; outline-offset: -1px; }
-  #bar .choices button, #bar .choices button.first { clip-path: none; border: 1px solid ButtonText; }
+  #bar .choices button { clip-path: none; border: 1px solid ButtonText; }
   #bar .choices button::after { content: none; }
   #bar .choices button:focus-visible { outline: 2px solid Highlight; outline-offset: -4px; }
-  #bar .choices button[aria-disabled="true"], #bar .choices button.first[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
-  #bar .item:not(.worded) .choices button.first:not([aria-disabled="true"]), #bar .item.worded .answer button:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
-  #bar .item:not(.worded) .choices button.first:focus-visible, #bar .item.worded .answer button:focus-visible { outline-color: HighlightText; }
+  #bar .choices button[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+  #bar .item.worded .answer button:not([aria-disabled="true"]) { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  #bar .item.worded .answer button:focus-visible { outline-color: HighlightText; }
 }
 
 /* ---- reduced motion: nothing moves. The last block of the file ---- */

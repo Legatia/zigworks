@@ -1983,12 +1983,19 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
-        try expectHas(js, "mark(el(\"div\", \"title\"), words(both[0]) ||");
+        try expectHas(js, "paths(mark(el(\"div\", \"title\"), words(both[0]) ||");
+        try expectHas(js, "if (i) e.insertBefore(el(\"wbr\"), n);");
     }
     try expectHas(inbox_js, "var pre = mark(el(\"pre\", cls), value);");
     try expectHas(shell_js, "text.append(mark(el(\"div\", x[0]), x[1]));");
     try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
-    try expectHas(shell_js, "var btn = mark(el(\"button\", i === 0 ? \"first\" : null), c.label);");
+    try expectHas(shell_js, "var btn = mark(el(\"button\"), c.label);");
+    // no answer is filled, 12 px part them, and an input method's Enter sends nothing
+    try t.expect(std.mem.indexOf(u8, shell_css, "button.first") == null);
+    try t.expect(std.mem.indexOf(u8, shell_js, "\"first\"") == null);
+    try expectHas(shell_css, "#bar .choices { display: flex; flex-wrap: wrap; gap: 12px;");
+    try expectHas(shell_css, "#bar .choices > button + .answer { margin-top: -6px; }");
+    try expectHas(shell_js, "if (e.key === \"Enter\" && !e.isComposing && e.keyCode !== 229) sendText(e);");
     try expectHas(shell_css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
     try expectHas(shell_css, "#bar .choices button .spelled { color: inherit; }");
     // the item a link asks for: one taller than the window from its start
