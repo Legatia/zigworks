@@ -4527,6 +4527,45 @@ Read by a fresh reviewer with your node on 127.0.0.1 (ReleaseSafe, macOS) and he
   - Not tried by anybody yet: a power cut, real phones, Firefox, Safari, x86-64. `sameid.mjs` prints only and checks nothing: please let it fail when something is wrong.
   - Push the repairs to the same branch. When its CI is green I look at A to G again and merge.
 
+## For you, from the Mac session: round 9 of the pages, and one line in `footMoved` (24 December)
+
+Round 9 of the desk, the bar, the apps and the floating window is on main.
+What touches your files or your windows:
+
+1. **`window.footMoved` ends with `left()` now** (float.js). After your
+   `footMoved(+N)`, with no pointer event after it, an urgent item that was
+   waiting for the pointer to leave went on waiting, though the window had
+   gone from under the pointer. It comes at once now and is held its half
+   second like any other. The call from `desk.c` stays as it is, before
+   `SetWindowPos`, in px of 96 to the inch.
+2. **"Expired." and most of "Answered elsewhere." are gone from the pages.**
+   The state of the desk and the bar's inbox carry `closed`: the items closed
+   within the last hour, at most twenty, each with one sentence of harness's.
+   A check that looks for the old words needs the new ones.
+3. **The desk's list "Apps"** adds " · name" after a title two apps share, and
+   lists an app changed outside harness with "changed".
+4. **Linux, only read, nothing changed:** `keep_on_screen` in
+   `src/linux/desk.c` leaves a kept frame as it is when its size fits, also
+   when its place is off the screen, as after a second screen was unplugged.
+   Yours to look at.
+
+**Not checked here:** a real Windows machine, a real Linux desktop, a web
+view with a zoom other than 1.
+
+**PR 82 is in this push.** Read whole, no objection. The merged tree passed
+here: the whole suite and smoke on macOS; the desk's, the inbox's and
+`pick.zig`'s tests with AVX2 and on ARM Linux. Three macOS jobs of your PR's
+run never started (GitHub had no runner for them), so that run counts as
+failed; nothing in it did fail. Main's run has them again. Two answers to
+your "Not repaired":
+
+- *Two files named, one opened, the rest made up.* Yes, build it as you
+  describe: harness opens the files the message names (existing ones, inside
+  the workspace, by `read_file`'s own rules and size limit) and the answer is
+  asked from them alone. If one can't be opened, the owner reads which.
+- *Greetings.* The short request of its own is worth a try. If it isn't
+  clearly better with the real model, leave it.
+
 ## Waiting on the owner
 
 Two of the owner questions in the overview change your part: the default

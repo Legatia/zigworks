@@ -54,7 +54,12 @@ under `harness-vVERSION`.
   window you see, zoomed in too. Blank lines around a text are no line of
   it.
 - Answers that move because a note comes or goes over the chat take no
-  press for half a second, as all that move.
+  press for half a second, as all that move. So do those that move because
+  the window changes its size, or because a letter or Tab moves the view of
+  a page zoomed with two fingers. Before, a click could land on the answer
+  beside it.
+- An answer on its way stays pressed when you open another conversation and
+  come back; until now the same button could be pressed again.
 - The same goes for answers that scroll because you type or press Tab.
 - Words typed for an item turn its other answers off in both of its lists,
   the chat and Needs you.
@@ -63,6 +68,8 @@ under `harness-vVERSION`.
   its other answers stay off.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.
+- In the setup pages the reason beside a field goes once you change that
+  field.
 - An answer that isn't in view takes no press: it is brought into view
   first. In the bar both hold in a page zoomed with two fingers and moved
   sideways too.
@@ -155,7 +162,9 @@ under `harness-vVERSION`.
   what the desk says about it. Words typed under Needs you in the bar come
   through a reload, as on the desk.
 - A fork of a built-in app is shown in the same fonts, and where two apps have
-  one title the page of apps shows their names beside it.
+  one title the page of apps and the desk's list show their names beside it.
+- The desk's list of apps has an app changed outside harness too, marked
+  "changed"; its page says why it isn't shown.
 - `/apps` and `/app approve` say what is wrong in an app.ini they can't take,
   and the page of an app changed outside harness has the command with its name.
 - The page that says why an app isn't shown has the theme of `[desk] theme`,
