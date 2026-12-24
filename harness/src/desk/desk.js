@@ -228,6 +228,19 @@ function spell(e, text) {
   return e;
 }
 
+/** `e` with room to break: a path or an address in it (a word with two slashes or more) may go on to the next line after a slash. */
+function paths(e) {
+  for (const n of [...e.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE)) {
+    n.replaceWith(...n.data.split(/(\s+)/).flatMap((w) => {
+      // ("~/" and a slash that begins the word stay with the first name)
+      const parts = w.split("/").length > 2 && w.match(/^[~.`"'(]*\/+[^/]+\/*|[^/]+\/*/g);
+      return parts ? parts.flatMap((s, i) => (i ? [el("wbr"), s] : [s])) : [w];
+    }));
+  }
+  e.normalize();
+  return e;
+}
+
 function clock(at) {
   const d = new Date((at + S.offset * 60) * 1000);
   return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
@@ -1474,7 +1487,7 @@ function itemBox(it, inChat, shut) {
   // (one with no title is titled by its kind, as in the bar and the Inbox)
   const kind = capital(String(it.kind || "item"));
   const [title, body] = titled(it.title, it.body || "");
-  box.append(spell(el("div", "title"), title || kind));
+  box.append(paths(spell(el("div", "title"), title || kind)));
   box.append(titleFoot(box));
   if (body) box.append(...itemText(body, false, shut && "text " + it.id));
   if (it.draft) box.append(...itemText(it.draft, true, shut && "draft " + it.id));

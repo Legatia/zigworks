@@ -3495,6 +3495,10 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px);");
     try expectHas(css, "z-index: 3; height: 0; margin-top: -6px; }");
     try expectHas(css, ".item > .title::after { content: \"\\2060\"; padding-right: 66px; }");
+    // (that room takes no word down alone, and a path in a title goes on to
+    // the next line after a slash, so no line of a title is empty)
+    try expectHas(css, "overflow-wrap: anywhere; text-wrap: balance; }");
+    try expectHas(js, "  box.append(paths(spell(el(\"div\", \"title\"), title || kind)));");
     const all = std.mem.indexOf(u8, js, "function titleFoot(box) {").?;
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
@@ -3716,7 +3720,7 @@ test "the_desk_keeps_an_answer_harness_took_and_the_words_typed_for_one" {
     try expectHas(js, "if (e instanceof SignedOut) why = refusal(e, \"Not answered. \");");
     try expectHas(js, "said = e instanceof SignedOut ? refusal(e, \"Not pressed. \") : e instanceof NoAnswer ? UNPRESSED");
     // an item without a title is titled by its kind
-    try expectHas(js, "title || kind));");
+    try expectHas(js, "title || kind)));");
     // another item under the same number is a new row, and so is one drawn
     // again after its "Dismiss": both are made anew, and held for it
     try expectHas(js, "return JSON.stringify([it, conv ? conv.title : \"\"]);");
@@ -4268,7 +4272,9 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     // text, draft and answers, made of text and spans; the letters stay
     try expectHas(js, "if (t) e.append(i % 2 ? el(\"span\", \"spelled\", t) : t); });");
     try expectHas(js, "const d = spell(el(\"div\", draft ? \"body draft\" : \"body\"), text);");
-    try expectHas(js, "box.append(spell(el(\"div\", \"title\"),");
+    try expectHas(js, "box.append(paths(spell(el(\"div\", \"title\"),");
+    // (the room a title's path has to break is an empty element, no letter)
+    try expectHas(js, "return parts ? parts.flatMap((s, i) => (i ? [el(\"wbr\"), s] : [s])) : [w];");
     try expectHas(js, "const b = spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\");");
     try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
     // links: http and https only, no way back to this page, and the host
