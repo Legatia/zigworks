@@ -861,6 +861,19 @@ fn sizeText(a: std.mem.Allocator, n: u64) ![]const u8 {
     return std.fmt.allocPrint(a, "{d}.{d} MB", .{ n >> 20, (n % (1 << 20)) * 10 >> 20 });
 }
 
+/// The app a marker names, `inner` being what stands between its braces:
+/// `app:NAME` or `app:NAME/VIEW`; null when it is none.
+pub fn marked(inner: []const u8) ?struct { name: []const u8, view: []const u8 } {
+    if (!std.mem.startsWith(u8, inner, "app:")) return null;
+    const rest = inner["app:".len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/');
+    const name = rest[0 .. slash orelse rest.len];
+    const view = if (slash) |sl| rest[sl + 1 ..] else "";
+    if (!validName(name) or view.len > 64) return null;
+    for (view) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_')) return null;
+    return .{ .name = name, .view = view };
+}
+
 /// The line of a save's question that leads to its review page: the
 /// placeholder becomes the link in a message (`Core.fillLinks`).
 pub fn reviewLine(a: std.mem.Allocator, id: []const u8) ![]const u8 {

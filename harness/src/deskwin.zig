@@ -475,7 +475,7 @@ fn withoutHint(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 /// asked (apps.reviewLine) or with the link it was sent with: the item has
 /// a link of the page's own while it is open, and none once answered. Only
 /// the last such line, and only with this very id.
-fn withoutReview(a: std.mem.Allocator, text: []const u8, id: []const u8) ![]const u8 {
+pub fn withoutReview(a: std.mem.Allocator, text: []const u8, id: []const u8) ![]const u8 {
     const own = try apps.reviewLine(a, id);
     const head = own[0..std.mem.indexOfScalar(u8, own, '{').?];
     const link = try std.mem.concat(a, u8, &.{ "/review/", id });

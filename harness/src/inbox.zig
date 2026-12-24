@@ -471,7 +471,8 @@ pub const To = enum { file, page, terminal };
 /// kept there only. Elsewhere it is for the owner to read: its title,
 /// body, draft and labels as `readable` writes them. A page gets the
 /// review of an app's save as `"review"` while the item is open, in place
-/// of the body's line about it (`withoutReview`).
+/// of the body's line about it (`withoutReview`), and a question's markers
+/// for apps in words (`inWords`).
 pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, to: To) !void {
     var tb: [20]u8 = undefined;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -491,9 +492,9 @@ pub fn render(out: *std.ArrayList(u8), gpa: std.mem.Allocator, it: *const Item, 
     try field(out, gpa, "waiter", it.waiter);
     try fieldOpt(out, gpa, "app", it.app);
     try out.appendSlice(gpa, ",\"title\":");
-    try textOrMark(out, gpa, if (to == .file) it.title else try readable(a, it.title), if (h) |x| x.title else null);
+    try textOrMark(out, gpa, if (to == .file) it.title else try readable(a, if (to == .page) try inWords(a, it, it.title) else it.title), if (h) |x| x.title else null);
     try out.appendSlice(gpa, ",\"body\":");
-    try textOrMark(out, gpa, if (to == .file) it.body else try readable(a, if (to == .page) try withoutReview(a, it) else it.body), if (h) |x| x.body else null);
+    try textOrMark(out, gpa, if (to == .file) it.body else try readable(a, if (to == .page) try inWords(a, it, try withoutReview(a, it)) else it.body), if (h) |x| x.body else null);
     try out.appendSlice(gpa, ",\"choices\":[");
     for (it.choices, 0..) |c, i| {
         if (i > 0) try out.append(gpa, ',');
@@ -559,6 +560,26 @@ fn withoutReview(a: std.mem.Allocator, it: *const Item) ![]const u8 {
     const rest = it.body[at + line.len ..];
     if (rest.len > 0 and rest[0] != '\n') return it.body;
     return std.mem.concat(a, u8, &.{ it.body[0..at], rest });
+}
+
+/// `text` of `it` with `{app:NAME}` and `{app:NAME/VIEW}` said in words,
+/// "the NAME app": a message to the owner has a link there
+/// (`Core.fillLinks`), a page and a list have not. Only for what is asked
+/// in words (a question, `plain`): what would be run or sent is shown to
+/// the letter.
+fn inWords(a: std.mem.Allocator, it: *const Item, text: []const u8) ![]const u8 {
+    if (!std.mem.eql(u8, it.kind, "question") and !plain(it.kind)) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, text, i, "{app:")) |at| {
+        const end = std.mem.indexOfScalarPos(u8, text, at, '}') orelse break;
+        try out.appendSlice(a, text[i..at]);
+        if (apps_mod.marked(text[at + 1 .. end])) |m| try out.print(a, "the {s} app", .{m.name}) else try out.appendSlice(a, text[at .. end + 1]);
+        i = end + 1;
+    }
+    if (i == 0) return text;
+    try out.appendSlice(a, text[i..]);
+    return out.items;
 }
 
 fn field(out: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []const u8, s: []const u8) !void {
@@ -909,7 +930,7 @@ pub fn listLine(a: std.mem.Allocator, it: *const Item, now_s: i64) ![]const u8 {
     else
         std.fmt.bufPrint(&ab, "{d} d", .{@divFloor(age, 86400)}) catch "";
     // one line: the title's breaks and control bytes shown as spaces
-    const line = if (it.hidden != null) try a.dupe(u8, "(private)") else try a.dupe(u8, it.title);
+    const line = if (it.hidden != null) try a.dupe(u8, "(private)") else try a.dupe(u8, try inWords(a, it, it.title));
     for (line) |*ch| if (ch.* < 0x20 or ch.* == 0x7f) {
         ch.* = ' ';
     };
@@ -1049,6 +1070,45 @@ test "a_save_of_an_app_names_its_review_to_a_page_while_it_is_open" {
     b.close(it, .answered, .{ .key = "deny", .at = test_now, .via = .bar });
     try t.expect(!try has(a, it, .page, "\"review\""));
     try t.expect(!try has(a, it, .page, id));
+}
+
+test "a_marker_for_an_app_is_words_on_a_page_and_in_the_list" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try testBox(try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "inbox" }));
+    defer b.deinit();
+    const has = struct {
+        fn of(al: std.mem.Allocator, x: *const Item, to: To, what: []const u8) !bool {
+            var out: std.ArrayList(u8) = .empty;
+            try render(&out, al, x, to);
+            return std.mem.indexOf(u8, out.items, what) != null;
+        }
+    }.of;
+    const long = &@as([65]u8, @splat('v'));
+    const text = "See {app:notes}, {app:notes/week}. Not {app:No}, {app:notes/a b}, {app:notes/" ++ long ++ "}, {app:}, {apple} or {app:notes";
+    const words = "See the notes app, the notes app. Not {app:No}, {app:notes/a b}, {app:notes/" ++ long ++ "}, {app:}, {apple} or {app:notes";
+    // what harness or a run asks in words
+    for ([_][]const u8{ "question", "confirm", "reminder", "setup", "routine" }) |kind| {
+        const it = try b.add(.{ .kind = kind, .title = text, .body = text ++ "\nbody", .choices = &.{.{ .key = "ok", .label = "OK" }} }, test_now, test_token);
+        try t.expect(try has(a, it, .page, "\"title\":\"" ++ words ++ "\""));
+        try t.expect(try has(a, it, .page, "\"body\":\"" ++ words ++ "\\nbody\""));
+        try t.expect(std.mem.endsWith(u8, try listLine(a, it, test_now), ": " ++ words));
+        // the file and `harness inbox --json` keep what was asked
+        for ([_]To{ .file, .terminal }) |to| {
+            try t.expect(try has(a, it, to, "\"title\":\"" ++ text ++ "\""));
+            try t.expect(try has(a, it, to, "\"body\":\"" ++ text ++ "\\nbody\""));
+        }
+    }
+    // what would be run or sent is shown to the letter
+    for ([_][]const u8{ "approval", "draft", "skipped", "delivery" }) |kind| {
+        const it = try b.add(.{ .kind = kind, .title = text, .body = text, .choices = &.{.{ .key = "ok", .label = "OK" }} }, test_now, test_token);
+        try t.expect(try has(a, it, .page, "\"title\":\"" ++ text ++ "\""));
+        try t.expect(try has(a, it, .page, "\"body\":\"" ++ text ++ "\""));
+        try t.expect(std.mem.endsWith(u8, try listLine(a, it, test_now), ": " ++ text));
+    }
 }
 
 test "items_are_written_whole_and_read_back" {

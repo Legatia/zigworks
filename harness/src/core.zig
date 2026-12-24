@@ -2198,11 +2198,7 @@ pub const Core = struct {
         c.wf_arena.deinit();
         for (c.quick.items) |q| q.deinit(c.gpa);
         c.quick.deinit(c.gpa);
-        for (c.start_edits.items) |e| {
-            c.gpa.free(e.text);
-            c.gpa.free(e.pointer);
-            c.gpa.free(e.title);
-        }
+        c.freeEdits();
         c.start_edits.deinit(c.gpa);
         c.inbox.deinit();
         c.quiet.deinit();
@@ -3163,12 +3159,7 @@ pub const Core = struct {
         c.deliverNotices();
         // the messages of items voided at start
         c.applyEdits(c.start_edits.items, null);
-        for (c.start_edits.items) |e| {
-            c.gpa.free(e.text);
-            c.gpa.free(e.pointer);
-            c.gpa.free(e.title);
-        }
-        c.start_edits.clearRetainingCapacity();
+        c.freeEdits();
     }
 
     /// The desk as the only way in: every post goes to the desk, none to
@@ -4056,13 +4047,9 @@ pub const Core = struct {
             c.inbox.mutex.lockUncancelable(c.io);
             defer c.inbox.mutex.unlock(c.io);
             const it = c.inbox.find(id) orelse return;
-            const parts = inbox_mod.messageParts(a, it) catch return;
-            const said = inbox_mod.outcome(a, it, c.cfg.chat.utc_offset) catch return;
-            const out = a.dupe(u8, said) catch return;
-            if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
-            const head = std.fmt.allocPrint(a, "{s}\n{s}\n", .{ if (parts.len > 0) parts[parts.len - 1] else "", out }) catch return;
-            const text = std.fmt.allocPrint(a, "{s}{s}", .{ head, util.cut(line, message_max -| head.len) }) catch return;
-            for (it.shown.items) |sh| edits.append(a, .{ .chat = sh.chat, .thread = sh.thread, .message = sh.message, .text = text }) catch {};
+            const body = lastShown(a, it) catch return;
+            const text = std.fmt.allocPrint(a, "{s}\n{s}", .{ c.outcomeLine(a, it) catch return, line }) catch return;
+            for (it.shown.items) |sh| edits.append(a, .{ .chat = sh.chat, .thread = sh.thread, .message = sh.message, .body = body, .text = text }) catch {};
         }
         c.applyEdits(edits.items, null);
     }
@@ -5891,11 +5878,11 @@ pub const Core = struct {
 
     const not_sent_note = "The question could not be sent, so the call is not allowed.";
 
-    /// A message of an item that closed: its new text (the item's and the
-    /// outcome); the buttons go.
-    /// A message's new text; `pointer`: it is main's pointer to an item
-    /// in that topic, its line rebuilt (with its link) before `text`.
-    const Edit = struct { chat: i64, thread: i64, message: i64, text: []const u8, pointer: []const u8 = "", title: []const u8 = "" };
+    /// A message of an item that closed: what it said (`body`), and under
+    /// it the outcome (`text`); the buttons go. `pointer`: it is main's
+    /// pointer to an item in that topic, its line rebuilt (with its link)
+    /// before `text`. Links are markers here (`fillLinks`).
+    const Edit = struct { chat: i64, thread: i64, message: i64, body: []const u8 = "", text: []const u8, pointer: []const u8 = "", title: []const u8 = "" };
 
     /// How an item closed: its messages' new texts, and the outcome alone.
     const Closed = struct { edits: []const Edit = &.{}, outcome: []const u8 = "" };
@@ -6121,21 +6108,50 @@ pub const Core = struct {
     /// and says what its messages become.
     fn closeLocked(c: *Core, a: std.mem.Allocator, it: *inbox_mod.Item, status: inbox_mod.Status, ans: inbox_mod.Answer) Closed {
         // the message as it was shown, before a private item's texts go
-        const parts = inbox_mod.messageParts(a, it) catch &.{};
+        const body = lastShown(a, it) catch "";
         c.inbox.close(it, status, ans);
         c.saveInbox();
         c.logClosed(it);
-        const said = inbox_mod.outcome(a, it, c.cfg.chat.utc_offset) catch return .{};
-        const out = a.dupe(u8, said) catch return .{};
-        if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
-        const text = std.fmt.allocPrint(a, "{s}\n{s}", .{ if (parts.len > 0) parts[parts.len - 1] else "", out }) catch return .{ .outcome = out };
+        const out = c.outcomeLine(a, it) catch return .{};
         // main's pointer: its own line (rebuilt with its link), the outcome
         var edits: std.ArrayList(Edit) = .empty;
         for (it.shown.items) |s| edits.append(a, if (s.short)
             .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = out, .pointer = a.dupe(u8, it.conversation) catch "", .title = a.dupe(u8, inbox_mod.readable(a, it.title) catch "") catch "" }
         else
-            .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = text }) catch {};
+            .{ .chat = s.chat, .thread = s.thread, .message = s.message, .body = body, .text = out }) catch {};
         return .{ .edits = edits.items, .outcome = out };
+    }
+
+    /// The last message of a question, as it was asked, without the line
+    /// that leads to its review page: closed, it has none.
+    fn lastShown(a: std.mem.Allocator, it: *const inbox_mod.Item) ![]const u8 {
+        const parts = try inbox_mod.messageParts(a, it);
+        if (parts.len == 0) return "";
+        const last = parts[parts.len - 1];
+        return if (it.review) |id| deskwin.withoutReview(a, last, id) else last;
+    }
+
+    /// A closed item's outcome as a line of its own: "Denied, 18:51".
+    fn outcomeLine(c: *Core, a: std.mem.Allocator, it: *const inbox_mod.Item) ![]const u8 {
+        const out = try a.dupe(u8, try inbox_mod.outcome(a, it, c.cfg.chat.utc_offset));
+        if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
+        return out;
+    }
+
+    /// A closed item's message: `body` and under it `text`, their links
+    /// filled as when it was sent. A link is longer than its marker: past
+    /// what a message holds, `body` is cut, at a space, never `text`.
+    fn closedText(c: *Core, a: std.mem.Allocator, body: []const u8, text: []const u8) []const u8 {
+        const tail = util.cut(c.fillLinks(a, text), message_max / 2);
+        var head = c.fillLinks(a, body);
+        const more = " …";
+        const room = message_max - tail.len - 1;
+        if (head.len > room) {
+            const cut = util.cut(head, room - more.len);
+            const at = std.mem.lastIndexOfAny(u8, cut, " \n") orelse cut.len;
+            head = std.mem.concat(a, u8, &.{ std.mem.trimEnd(u8, cut[0..at], " \n"), more }) catch return tail;
+        }
+        return std.mem.concat(a, u8, &.{ head, "\n", tail }) catch tail;
     }
 
     /// Edits closed items' messages; a channel that can't takes the buttons
@@ -6159,9 +6175,33 @@ pub const Core = struct {
                 if (ch.edit) |f| f(ch.ctx, place, e.message, l.buf.items) else ch.clear(ch.ctx, place, e.message);
                 continue;
             }
-            if (ch.edit) |f| f(ch.ctx, place, e.message, e.text) else ch.clear(ch.ctx, place, e.message);
+            if (ch.edit) |f| f(ch.ctx, place, e.message, c.closedText(arena.allocator(), e.body, e.text)) else ch.clear(ch.ctx, place, e.message);
         }
         if (ch.edit == null) if (note) |n| c.sayIn(n.conv, n.text);
+    }
+
+    /// Keeps `e` for when a channel is attached.
+    fn keepEdit(c: *Core, e: Edit) !void {
+        var kept = e;
+        kept.body = try c.gpa.dupe(u8, e.body);
+        errdefer c.gpa.free(kept.body);
+        kept.text = try c.gpa.dupe(u8, e.text);
+        errdefer c.gpa.free(kept.text);
+        kept.pointer = try c.gpa.dupe(u8, e.pointer);
+        errdefer c.gpa.free(kept.pointer);
+        kept.title = try c.gpa.dupe(u8, e.title);
+        errdefer c.gpa.free(kept.title);
+        try c.start_edits.append(c.gpa, kept);
+    }
+
+    fn freeEdits(c: *Core) void {
+        for (c.start_edits.items) |e| {
+            c.gpa.free(e.body);
+            c.gpa.free(e.text);
+            c.gpa.free(e.pointer);
+            c.gpa.free(e.title);
+        }
+        c.start_edits.clearRetainingCapacity();
     }
 
     /// At start: the items whose runs are gone (a crash left them open) are
@@ -6178,23 +6218,7 @@ pub const Core = struct {
             const closed = c.closeLocked(a, it, .void, .{ .text = "harness restarted", .at = c.now(), .via = .harness });
             c.inbox.hide(it);
             any = true;
-            for (closed.edits) |e| {
-                const text = c.gpa.dupe(u8, e.text) catch continue;
-                const pointer = c.gpa.dupe(u8, e.pointer) catch {
-                    c.gpa.free(text);
-                    continue;
-                };
-                const title = c.gpa.dupe(u8, e.title) catch {
-                    c.gpa.free(text);
-                    c.gpa.free(pointer);
-                    continue;
-                };
-                c.start_edits.append(c.gpa, .{ .chat = e.chat, .thread = e.thread, .message = e.message, .text = text, .pointer = pointer, .title = title }) catch {
-                    c.gpa.free(text);
-                    c.gpa.free(pointer);
-                    c.gpa.free(title);
-                };
-            }
+            for (closed.edits) |e| c.keepEdit(e) catch continue;
         }
         if (any) c.saveInbox();
     }
@@ -6265,7 +6289,8 @@ pub const Core = struct {
         for (parts[0 .. parts.len - 1]) |part| {
             _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShown(id);
         }
-        const last = c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, parts[parts.len - 1] }) catch parts[parts.len - 1]);
+        const asked = std.fmt.allocPrint(a, "{s}{s}", .{ prefix, parts[parts.len - 1] }) catch parts[parts.len - 1];
+        const last = c.fillLinks(a, asked);
         // a question answered in words only has no buttons: its message is
         // the one a reply answers
         const msg = if (bs.len == 0)
@@ -6286,8 +6311,8 @@ pub const Core = struct {
             it.shown.append(it.arena.allocator(), .{ .chat = place.chat, .thread = place.thread, .message = msg }) catch {};
             if (it.status != .open) {
                 // closed while it was being sent: this message says so too
-                const said = inbox_mod.outcome(a, it, c.cfg.chat.utc_offset) catch "closed";
-                closed_meanwhile = std.fmt.allocPrint(a, "{s}\n{s}", .{ last, said }) catch null;
+                const body = if (review.len > 0) deskwin.withoutReview(a, asked, review) catch asked else asked;
+                closed_meanwhile = c.closedText(a, body, c.outcomeLine(a, it) catch "Closed");
             } else if (it.early) |e| {
                 it.early = null;
                 if (e.message == msg) early_take = a.dupe(u8, e.key()) catch null else early_elsewhere = e.message;
@@ -6331,7 +6356,7 @@ pub const Core = struct {
     /// main's pointer to a question filed in `topic`: "Waiting on you in
     /// Errands: TITLE." (the topic's title a link; the item's title text).
     fn pointerLine(c: *Core, a: std.mem.Allocator, topic: []const u8, title_in: []const u8) !Linked {
-        const title = std.mem.trim(u8, title_in, " \t\r\n");
+        const title = std.mem.trim(u8, c.fillLinks(a, title_in), " \t\r\n");
         var l: Linked = .{};
         try l.text(a, "Waiting on you in ");
         try l.topic(c, a, topic);
@@ -13820,23 +13845,7 @@ pub const Core = struct {
             if (known) continue;
             const closed = c.closeLocked(a, it, .void, .{ .text = "its instance is not going", .at = c.now(), .via = .harness });
             any = true;
-            for (closed.edits) |e| {
-                const text = c.gpa.dupe(u8, e.text) catch continue;
-                const pointer = c.gpa.dupe(u8, e.pointer) catch {
-                    c.gpa.free(text);
-                    continue;
-                };
-                const title = c.gpa.dupe(u8, e.title) catch {
-                    c.gpa.free(text);
-                    c.gpa.free(pointer);
-                    continue;
-                };
-                c.start_edits.append(c.gpa, .{ .chat = e.chat, .thread = e.thread, .message = e.message, .text = text, .pointer = pointer, .title = title }) catch {
-                    c.gpa.free(text);
-                    c.gpa.free(pointer);
-                    c.gpa.free(title);
-                };
-            }
+            for (closed.edits) |e| c.keepEdit(e) catch continue;
         }
         if (any) c.saveInbox();
     }
@@ -21009,15 +21018,9 @@ pub const Core = struct {
                     const s = c.app_server orelse break :blk "(the review page needs the app server: [apps] on = on, with harness run or harness chat)";
                     break :blk s.reviewUrl(a, id) catch null;
                 }
-                if (!std.mem.startsWith(u8, inner, "app:")) break :blk null;
-                const rest = inner["app:".len..];
-                const slash = std.mem.indexOfScalar(u8, rest, '/');
-                const name = rest[0 .. slash orelse rest.len];
-                const view = if (slash) |sl| rest[sl + 1 ..] else "";
-                if (!apps_mod.validName(name) or view.len > 64) break :blk null;
-                for (view) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_')) break :blk null;
-                const s = c.app_server orelse break :blk std.fmt.allocPrint(a, "the {s} app (the app server is not running: [apps] on = on, with harness run or harness chat)", .{name}) catch null;
-                break :blk s.appUrl(a, name, view) catch null;
+                const m = apps_mod.marked(inner) orelse break :blk null;
+                const s = c.app_server orelse break :blk std.fmt.allocPrint(a, "the {s} app (the app server is not running: [apps] on = on, with harness run or harness chat)", .{m.name}) catch null;
+                break :blk s.appUrl(a, m.name, m.view) catch null;
             };
             out.appendSlice(a, text[i..at]) catch return text;
             out.appendSlice(a, link orelse text[at .. end + 1]) catch return text;
@@ -39619,6 +39622,158 @@ test "app_placeholder_filled_only_when_sent" {
     try expectHas(try logText(&f), "\"kind\":\"app\",\"event\":\"server started\",\"port\":");
     // the apps list carries the links while the server runs
     try expectHas(try f.core.command(a, "/apps"), try std.fmt.allocPrint(a, "notes: v1 http://127.0.0.1:{d}/s/{s}/notes", .{ s.port, &s.shell_token }));
+}
+
+/// A save's question with a line of its diff that looks like the one that
+/// leads to the review page, and a link to an app.
+const save_question = "Install an app (app_save): notes v2\nSee {app:notes}\n+ Every file in full: {app-review:00000000000000bb}\nEvery file in full: {app-review:00000000000000aa}";
+
+/// Checks the last new text of a message: it begins as the question did
+/// when it was sent, its links filled, and `ending` follows; the review
+/// page, gone with the question, is not named.
+fn expectRewritten(f: *Fix, ending: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const s = f.core.app_server.?;
+    try f.rec.waitFor("EDIT ");
+    const line = f.rec.lastWith("EDIT ").?;
+    const want = try std.fmt.allocPrint(a, "Install an app (app_save): notes v2\nSee http://127.0.0.1:{d}/s/{s}/notes\n+ Every file in full: http://127.0.0.1:{d}/s/{s}/review/00000000000000bb\n{s}\n{s}", .{ s.port, &s.shell_token, s.port, &s.shell_token, inbox_mod.reply_hints[0], ending });
+    try expectHas(line, want);
+    try t.expect(std.mem.indexOf(u8, line, "{app") == null);
+    try t.expect(std.mem.indexOf(u8, line, "00000000000000aa") == null);
+}
+
+test "an_answered_questions_message_keeps_its_links_and_loses_the_review_line" {
+    const Way = enum { denied, allowed, expired, withdrawn, noted };
+    for ([_]Way{ .denied, .allowed, .expired, .withdrawn, .noted }) |way| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+        _ = try f.core.startApps(a);
+        const id = (try f.core.openRunItem(a, "main", .{ .text = save_question, .review = "00000000000000aa" }, 0)).?;
+        try t.expect(f.core.showItem(id, null));
+        switch (way) {
+            .denied => _ = f.core.answerItem(id, "deny", null, .bar),
+            .allowed => _ = f.core.answerItem(id, "once", null, .bar),
+            .expired => _ = f.core.settle(id, .expired, .{ .at = f.core.now(), .via = .harness }),
+            .withdrawn => _ = f.core.settle(id, .withdrawn, .{ .text = "the run was stopped", .at = f.core.now(), .via = .harness }),
+            .noted => {
+                _ = f.core.answerItem(id, "once", null, .bar);
+                try f.rec.waitFor("EDIT ");
+                f.core.noteOnItem(a, id, "Result: saved {app:notes}");
+            },
+        }
+        try expectRewritten(&f, switch (way) {
+            .denied => "Denied",
+            .allowed, .noted => "Allowed",
+            .expired => "No answer in time; not allowed.",
+            .withdrawn => "Withdrawn",
+        });
+        if (way == .noted) {
+            const s = f.core.app_server.?;
+            try expectHas(f.rec.lastWith("EDIT ").?, try std.fmt.allocPrint(a, "\nResult: saved http://127.0.0.1:{d}/s/{s}/notes", .{ s.port, &s.shell_token }));
+        }
+        // neither the log nor the inbox holds this start's token
+        try t.expect(std.mem.indexOf(u8, try logText(&f), &f.core.app_server.?.shell_token) == null);
+        try t.expect(std.mem.indexOf(u8, try inboxFile(&f), &f.core.app_server.?.shell_token) == null);
+    }
+}
+
+/// Closes item `id` before the channel has returned its message's id.
+const EarlyClose = struct {
+    core: *Core,
+    id: u64,
+
+    fn press(ctx: *anyopaque, _: *const Recorder.Buttons) void {
+        const ec: *EarlyClose = @ptrCast(@alignCast(ctx));
+        _ = ec.core.settle(ec.id, .withdrawn, .{ .text = "the run was stopped", .at = ec.core.now(), .via = .harness });
+    }
+};
+
+test "a_question_closed_while_it_is_sent_loses_the_review_line_too" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    const id = (try f.core.openRunItem(a, "main", .{ .text = save_question, .review = "00000000000000aa" }, 0)).?;
+    var ec: EarlyClose = .{ .core = f.core, .id = id };
+    f.rec.early = .{ .ctx = &ec, .press = EarlyClose.press };
+    try t.expect(f.core.showItem(id, null));
+    try expectRewritten(&f, "Withdrawn");
+}
+
+test "a_question_void_after_a_restart_keeps_its_links_in_its_message" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    const id = (try f.core.openRunItem(a, "main", .{ .text = save_question, .review = "00000000000000aa" }, 0)).?;
+    try t.expect(f.core.showItem(id, null));
+    const open = try inboxFileWith(&f, "\"shown\":[{\"chat\":42,");
+    f.core.close();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ f.home, "state", "inbox" }), .data = open });
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .search = "search-key-123" });
+    // as `harness run` does: the app server first, then the channel
+    _ = try f.core.startApps(a);
+    f.core.attach(f.rec.channel());
+    try expectRewritten(&f, "Void: harness restarted.");
+}
+
+test "a_long_message_with_links_keeps_its_outcome_when_it_is_rewritten" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    const s = f.core.app_server.?;
+    var body: std.ArrayList(u8) = .empty;
+    for (0..730) |_| try body.appendSlice(a, "word ");
+    for (0..12) |_| try body.appendSlice(a, "{app:notes} ");
+    const id = (try f.core.openRunItem(a, "main", .{ .text = body.items }, 0)).?;
+    try t.expect(f.core.showItem(id, null));
+    _ = f.core.answerItem(id, "deny", null, .bar);
+    try f.rec.waitFor("EDIT ");
+    const line = f.rec.lastWith("EDIT ").?;
+    const text = line[std.mem.indexOf(u8, line, ": ").? + 2 ..];
+    try t.expect(text.len <= inbox_mod.message_max);
+    try expectHas(text[std.mem.lastIndexOfScalar(u8, text, '\n').?..], "\nDenied");
+    // no link is cut in two
+    const link = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/s/{s}/notes", .{ s.port, &s.shell_token });
+    try t.expect(std.mem.count(u8, text, link) > 0);
+    try t.expectEqual(std.mem.count(u8, text, link), std.mem.count(u8, text, "http"));
+    try t.expect(std.mem.indexOf(u8, text, "{app") == null);
+}
+
+test "a_pointer_and_the_inbox_list_name_an_app_and_show_no_marker" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.setBot("harness_test_bot", true);
+    try butlerTopics(&f);
+    try installApp(&f, "notes", "[app]\nname = notes\n", &.{.{ "index.html", "x" }});
+    _ = try f.core.startApps(a);
+    const s = f.core.app_server.?;
+    const id = try f.core.addItem(.{ .kind = "question", .by = "workflow:order", .conversation = "errands", .waiter = "harness", .title = "Is {app:notes} right?", .body = "Is {app:notes} right?", .choices = &.{.{ .key = "ok", .label = "OK" }} });
+    const line = try std.fmt.allocPrint(a, "Waiting on you in Errands: Is http://127.0.0.1:{d}/s/{s}/notes right?", .{ s.port, &s.shell_token });
+    try f.rec.waitIn("main", try std.fmt.allocPrint(a, "BUTTONS {s}", .{line}));
+    try t.expectEqualStrings("text_link 18+7 https://t.me/harness_test_bot/5003", f.rec.entitiesOf("Waiting on you in Errands").?);
+    // the list is cut short per item: words there, no link
+    try f.core.handleText("/inbox");
+    try f.rec.waitFor("Waiting for you, oldest first:");
+    try expectHas(f.rec.lastWith("Waiting for you, oldest first:").?, ": Is the notes app right?");
+    // the pages too
+    try expectHas(try f.core.inboxJson(a, true), "\"title\":\"Is the notes app right?\"");
+    const pointer = f.rec.buttonsWith("Waiting on you in Errands").?;
+    _ = f.core.answerItem(id, "ok", null, .bar);
+    try f.rec.waitIn("main", try std.fmt.allocPrint(a, "EDIT {d}: {s}\n", .{ pointer.msg, line }));
+    for (f.rec.lines.items) |l| try t.expect(std.mem.indexOf(u8, l, "{app") == null);
 }
 
 test "the_app_commands_fork_list_versions_and_revert" {

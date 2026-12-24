@@ -28,6 +28,12 @@ under `harness-vVERSION`.
 - `/away` without the Away routine says that nothing changed.
 - Asking for a person who isn't kept says "I know nobody by the name Ola
   yet", where "No one called Ola" could be read as a phone call.
+- A question's message in Telegram keeps its links once it is answered, has
+  expired or was void after a restart. It showed `{app:notes}` in place of the
+  link. The line that led to a save's files goes, for their page is gone too.
+- A question or a reminder that names an app says "the notes app" on the
+  desk's Inbox page and in `/inbox`, not `{app:notes}`; main's line about a
+  question in a topic has the link.
 
 ### Household members
 
