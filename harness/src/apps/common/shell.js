@@ -901,7 +901,9 @@
     });
     return some;
   }
-  // The layer as it should be: over the frame, open or not.
+  // The layer as it should be: over the frame, open or not. It ends where the
+  // app does to the fraction of a pixel, which a browser's zoom leaves: rounded
+  // up it would be wider than the page, and the page would scroll.
   function cover() {
     if (!layer) return;
     setHidden(layer, bar.hidden);
@@ -909,8 +911,10 @@
     if (bar.hidden || app.hidden) return;
     layer.style.top = app.offsetTop + "px";
     layer.style.left = app.offsetLeft + "px";
-    layer.style.width = app.offsetWidth + "px";
-    layer.style.height = app.offsetHeight + "px";
+    var end = app.getBoundingClientRect();
+    var from = layer.getBoundingClientRect();
+    layer.style.width = end.right - from.left + "px";
+    layer.style.height = end.bottom - from.top + "px";
   }
   // The list opened or closed: closed, the app is there again as it was.
   function guard() {
