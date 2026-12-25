@@ -1890,6 +1890,13 @@ function linesOf(d) {
   return a === undefined ? [r.top, r.bottom - line] : [a, z];
 }
 
+/** What lies on top at `x`, `y`. The part in view of a page that is zoomed into has scroll bars of its own, over its right and its lower edge: there it is asked beside them, but not left of `l` nor over `t`. */
+function topAt(x, y, l, t) {
+  const v = window.visualViewport;
+  if (!v || v.scale <= 1.01) return document.elementFromPoint(x, y);
+  return document.elementFromPoint(Math.max(l, Math.min(x, v.offsetLeft + v.width - 17)), Math.max(t, Math.min(y, v.offsetTop + v.height - 17)));
+}
+
 /** What is in view of each text of `box` as it stands now: its `first` and its last line with words (`end`), and which part of its height (`from`, `to`; `line`: with nothing over it), and where its last line with words ends (`last`). */
 function inView(box) {
   const { top, under, foot, left, right } = clearOf(box);
@@ -1902,7 +1909,7 @@ function inView(box) {
     const [l, e] = [Math.max(r.left, left), Math.min(r.right, right)];
     // (the line at the height `y` is in view, its letter `q` too, and nothing lies over it: no dialog, no bubble, no button)
     const shown = (y, q) => y >= from - 1.5 && y + line <= foot + 1.5 && e - l > 4 && (!q || (q.height > 0 && q.left >= left - 1 && q.right <= right + 1)) && [l + 2, (l + e) / 2, e - 2, ...(q ? [(q.left + q.right) / 2] : [])].every((x) => {
-      const on = document.elementFromPoint(x, y + line / 2);
+      const on = topAt(x, y + line / 2, l + 2, y + 2);
       return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
     });
     return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height, last: (end + line - r.top - 1.5) / r.height };
@@ -1919,7 +1926,7 @@ function inSight(box, b) {
   const e = Math.min(right, r.right);
   // (one larger than its list can show: half of that)
   return till - from >= Math.min(r.height, foot - under) / 2 && e - l >= Math.min(r.width, right - left) / 2 && [0.1, 0.5, 0.9].every((x) => {
-    const on = document.elementFromPoint(l + (e - l) * x, (from + till) / 2);
+    const on = topAt(l + (e - l) * x, (from + till) / 2, l + 1, from + 1);
     return !!on && b.closest(".choices").contains(on);
   });
 }
