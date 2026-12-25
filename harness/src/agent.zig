@@ -4350,7 +4350,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         if (!r.client.small) small = .all;
         var short: Short = .{ .r = r, .a = a, .deadline = deadline, .used = &used_tokens, .steps = &result.steps };
         if (small == .pick) {
-            small = try pickAction(&short, conv, user_text, defs, leave_private);
+            small = try pickAction(&short, conv, user_text, defs, leave_private, &keep_files);
             if (small == .call) if (small.call.named) |n| {
                 wanted = n.write;
             };
@@ -4485,6 +4485,8 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
         var written: []const model.Block = &.{};
         // calls that would have written over a file
         var beside: std.ArrayList(NewFile) = .empty;
+        // the file this step's call is a copy of
+        var copy_of: ?[]const u8 = null;
         // after files were read the request had only their text and the
         // owner's words: what was said before is nothing to check the call by
         // (a long answer before it had the right call thrown away)
@@ -4497,6 +4499,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
                     .call => |x| {
                         reply.blocks[0].tool_use.input_json = x.input_json;
                         only_begun = if (x.whole) "" else try pick.onlyBegun(a, small.call.from);
+                        copy_of = x.copy_of;
                     },
                     .too_long => |name| {
                         try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a copy of a file that was not read whole: nothing is written, the owner is told so" });
@@ -4645,6 +4648,12 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             if (!out.is_error) for (beside.items) |x| if (std.mem.eql(u8, x.id, u.id)) {
                 out.text = x.told;
             };
+            // the file's own text stands in it for the lines the model
+            // wrote, which would be the file without its empty lines too:
+            // the answer is asked from an outcome that says which it is
+            if (copy_of) |of_file| if (!out.is_error and std.mem.eql(u8, u.name, "write_file")) {
+                out.text = try pick.copyTold(a, out.text, of_file);
+            };
             if (!out.is_error and std.mem.eql(u8, u.name, "write_file")) wrote = true;
             if (isLook(u.name) and !out.is_error) r.looked_ms = util.nowMs(r.io);
             if (r.calls) |w| if (!r.helper) w.end(w.ctx, u.id, out.is_error);
@@ -4775,14 +4784,22 @@ const Small = union(enum) {
 
 /// The file a message asks to be written from the others it names.
 /// `ways`: the ways to read its name (pick.zig `spellings`). `there`: it
-/// was there before the turn, and the new text goes beside it.
-const Wanted = struct { name: []const u8, ways: []const []const u8, there: bool };
+/// was there before the turn, and the new text goes beside it. `was`:
+/// the file as it was then.
+const Wanted = struct { name: []const u8, ways: []const []const u8, there: bool, was: ?Stamp = null };
 
 /// Whether that file was written: one that was there before, when a file
-/// was written in the turn (`wrote`); a new one, when a file of one of
-/// its spellings is there now ("trip notes.md" for its "notes.md").
+/// was written in the turn (`wrote`: the new text went beside it) or it
+/// is another now, changed by an edit or a command; a new one, when a
+/// file of one of its spellings is there now ("trip notes.md" for its
+/// "notes.md").
 fn isWritten(r: *const Run, a: std.mem.Allocator, w: Wanted, wrote: bool) bool {
-    if (w.there) return wrote;
+    if (w.there) {
+        if (wrote) return true;
+        const was = w.was orelse return false;
+        const now = stampOf(r, a, w.name) orelse return false;
+        return !was.eql(now);
+    }
     for (w.ways) |x| {
         if (opens(r, a, x)) return true;
     }
@@ -4803,6 +4820,8 @@ const Files = struct {
     there: []const []const u8,
     left: []const pick.Opened,
     all: []const Name,
+    /// A file stands in the message more than once.
+    twice: bool = false,
 
     const Name = struct { name: []const u8, ways: []const []const u8, missing: bool };
 
@@ -4839,7 +4858,8 @@ const Files = struct {
 /// it.
 fn filesOf(s: *Short, text: []const u8) !?Files {
     var there: std.ArrayList([]const u8) = .empty;
-    var ids: std.ArrayList(?Io.File.INode) = .empty;
+    var ids: std.ArrayList(?Stamp) = .empty;
+    var repeated = false;
     var left: std.ArrayList(pick.Opened) = .empty;
     var all: std.ArrayList(Files.Name) = .empty;
     for (try pick.namedFiles(s.a, text)) |word| {
@@ -4859,9 +4879,12 @@ fn filesOf(s: *Short, text: []const u8) !?Files {
         const twice = for (all.items) |x| {
             if (std.mem.eql(u8, x.name, name orelse last)) break true;
         } else for (ids.items) |x| {
-            if (id != null and x != null and id.? == x.?) break true;
+            if (id != null and x != null and id.?.eql(x.?)) break true;
         } else false;
-        if (twice) continue;
+        if (twice) {
+            repeated = true;
+            continue;
+        }
         try all.append(s.a, .{ .name = name orelse last, .ways = ways, .missing = name == null });
         if (name == null) {
             try left.append(s.a, .{ .name = last, .missing = true });
@@ -4872,16 +4895,36 @@ fn filesOf(s: *Short, text: []const u8) !?Files {
             try ids.append(s.a, id);
         }
     }
-    return .{ .there = there.items, .left = left.items, .all = all.items };
+    return .{ .there = there.items, .left = left.items, .all = all.items, .twice = repeated };
+}
+
+/// A file as it is now: its number on its drive, its size and when it was
+/// last written. Two spellings of one file's name give the same, two
+/// files on two drives that share a number don't, and a file that was
+/// changed since has another.
+const Stamp = struct {
+    inode: Io.File.INode,
+    size: u64,
+    mtime: i96,
+
+    fn eql(x: Stamp, y: Stamp) bool {
+        return x.inode == y.inode and x.size == y.size and x.mtime == y.mtime;
+    }
+};
+
+/// Null: it can't be looked at.
+fn stampOf(r: *const Run, a: std.mem.Allocator, path: []const u8) ?Stamp {
+    const at = gate.confined(a, r.io, r.env.workspace, path) catch return null;
+    const st = Io.Dir.cwd().statFile(r.io, at.path, .{}) catch return null;
+    return .{ .inode = st.inode, .size = st.size, .mtime = st.mtime.nanoseconds };
 }
 
 /// What tells a file in the workspace from every other, whatever the
 /// spelling of its name; null: it can't be looked at.
-fn fileId(r: *const Run, a: std.mem.Allocator, path: []const u8) ?Io.File.INode {
-    const at = gate.confined(a, r.io, r.env.workspace, path) catch return null;
-    const st = Io.Dir.cwd().statFile(r.io, at.path, .{}) catch return null;
+fn fileId(r: *const Run, a: std.mem.Allocator, path: []const u8) ?Stamp {
+    const x = stampOf(r, a, path) orelse return null;
     // a file system that numbers no files says 0 of each
-    return if (st.inode == 0) null else st.inode;
+    return if (x.inode == 0) null else x;
 }
 
 /// Which of the files `f` is the one to write, as the model says (pick.zig
@@ -4895,7 +4938,7 @@ fn fileToWrite(s: *Short, said: []const u8, f: Files) !?Wanted {
     }
     const shares = if (names.len <= pick.max_asked_names) try answerTo(s, .{ .system = pick.which_file_system, .ask = pick.which_file_ask, .answers = names }, said, "says which file is to be written") else null;
     const x = f.all[pick.fileToWrite(shares, missing) orelse return null];
-    return .{ .name = x.name, .ways = x.ways, .there = !x.missing };
+    return .{ .name = x.name, .ways = x.ways, .there = !x.missing, .was = if (x.missing) null else stampOf(s.r, s.a, x.name) };
 }
 
 /// Whether a tool is offered that isn't harness's own: one the owner's
@@ -5181,7 +5224,9 @@ fn greets(s: *Short, said: []const u8) !bool {
 /// Asks the model twice which action `text` is (pick.zig) and says how
 /// the turn goes on. An answer that can't be read leaves it as any other
 /// turn, whose own request then says what is wrong, if anything still is.
-fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []const model.ToolDef, leave_private: bool) !Small {
+/// `keep_files`: set where the turn goes on with every tool for something
+/// harness has no tool for, so that no file is written over in its place.
+fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []const model.ToolDef, leave_private: bool, keep_files: *bool) !Small {
     const r = s.r;
     const a = s.a;
     const list = try pick.offered(a, defs);
@@ -5225,11 +5270,16 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
         // name alone is not: every plain note to a new file would cost
         // two requests more
         const about_files = to_write or to_read or of_two or got == .other or got == .say;
-        if (about_files and (f.there.len > 0 or (to_write and f.all.len >= 2)) and (!to_read or f.all.len >= 2)) if (try withFiles(s, text)) |asked| switch (asked) {
+        if (about_files and (f.there.len > 0 or (to_write and f.all.len >= 2)) and (!to_read or f.all.len >= 2 or f.twice)) if (try withFiles(s, text)) |asked| switch (asked) {
             .rename => {
                 // a tool of the owner's own or of an MCP server may be
-                // one that renames: then it is the model's to call
-                if (hasOthers(r)) return .all;
+                // one that renames: then it is the model's to call. What
+                // it writes in the place of that goes beside a file that
+                // is there, as after a picked action that wasn't called
+                if (hasOthers(r)) {
+                    keep_files.* = true;
+                    return .all;
+                }
                 // no tool renames. With a shell and every tool a small
                 // model calls none and asks what to do first, minutes later
                 try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file was to be renamed and no tool renames: the owner is told so" });
@@ -5253,6 +5303,13 @@ fn pickAction(s: *Short, conv: *const Conversation, text: []const u8, defs: []co
                     return .{ .tell = .{ .text = try pick.askFor(a, text, pick.no_source, try languageOf(s, text)), .plain = pick.nothing_written, .unread = try pick.notOpened(a, from.left) } };
                 }
                 return .{ .call = .{ .row = pick.rowOf("read_file"), .named = try from.opened(s, to, false) } };
+            } else if (hasTool(defs, "write_file") and f.all.len < 2 and f.twice) {
+                // one name is left, for a file stands twice in the
+                // message: the second may be the end of a longer name
+                // ("old notes.md" beside notes.md). Written as picked,
+                // the file's text would be made up from the message
+                try r.logRun(.model, false, .{ .provider = r.client.provider, .event = "a file is named twice and one is to be written: the owner is asked" });
+                return .{ .tell = .{ .text = try pick.askFor(a, text, pick.named_twice, try languageOf(s, text)) } };
             },
             .read => only_read = true,
         };
@@ -14494,6 +14551,9 @@ test "a_copy_has_the_files_own_text_and_of_a_longer_file_the_owner_reads_what_wa
     defer freeResult(&f.run, r1);
     try t.expectEqualStrings("The copy is saved in backup.md.", r1.text);
     try t.expectEqualStrings(plan, try f.e.tmp.dir.readFileAlloc(t.io, "ws/backup.md", a, .limited(1000)));
+    // the answer is asked from an outcome that says what the file is: the
+    // same lines would be plan.md without its empty lines too
+    try t.expect(std.mem.indexOf(u8, try f.e.request(9), " to backup.md. The new file is an exact copy of plan.md, empty lines and all") != null);
     try t.expect(std.mem.indexOf(u8, try f.e.request(7), "plan.md:\\n> # Trip\\n> \\n> Train on Friday at 9\\n> \\n> Hotel for two nights\\n\\nNow the owner says: Copy plan.md to backup.md") != null);
     // a short version: the marks come out, and the lines are the model's
     try picks(&f, 10, "write_file");
@@ -14506,6 +14566,7 @@ test "a_copy_has_the_files_own_text_and_of_a_longer_file_the_owner_reads_what_wa
     defer freeResult(&f.run, r2);
     try t.expectEqualStrings("The short version is in short.md.", r2.text);
     try t.expectEqualStrings("# Trip\n\nTrain, then the hotel.", try f.e.tmp.dir.readFileAlloc(t.io, "ws/short.md", a, .limited(1000)));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(18), "exact copy") == null);
 
     // a file longer than the request has room for: the model is shown its
     // beginning, and copies that. The file that is written is the whole one
@@ -14663,6 +14724,18 @@ test "a_name_there_is_no_file_of_is_the_new_file_only_where_the_model_does_not_s
     const r7 = try f.say("Write a short version of plan.md to short.md");
     defer freeResult(&f.run, r7);
     try t.expectEqualStrings("What should be in short.md?\nshort.md was not written.", r7.text);
+    // the call that writes doesn't come, and with every tool the file is
+    // changed by an edit: it was written, and nothing else is said
+    try picks(&f, 59, "write_file");
+    try answers(&f, 61, 3, 1);
+    try answers(&f, 63, 2, 1);
+    try f.e.script(65, model.oaTextReply("Sure."));
+    try f.e.script(66, try model.oaToolReply(a, "c3", "edit_file", "{\"path\":\"short.md\",\"old\":\"Old.\",\"new\":\"Train, hotel.\"}"));
+    try f.e.script(67, model.oaTextReply("short.md has the short version now."));
+    const r8 = try f.say("Write a short version of plan.md to short.md");
+    defer freeResult(&f.run, r8);
+    try t.expectEqualStrings("short.md has the short version now.", r8.text);
+    try t.expectEqualStrings("Train, hotel.\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/short.md", a, .limited(1000)));
 }
 
 test "the_file_asked_for_is_written_under_any_spelling_of_its_name_and_a_turn_that_ends_early_says_what_wasnt" {
@@ -14901,6 +14974,76 @@ test "a_renaming_is_the_models_to_call_where_a_tool_that_isnt_harnesss_own_is_of
     // and with every tool none was called: what it says of the file is not told
     try t.expectEqualStrings("What should I do first?", r.text);
     try t.expect(std.mem.indexOf(u8, try f.e.request(13), "several steps at once are too much for me") != null);
+}
+
+test "a_renaming_left_to_the_model_writes_over_no_file_that_is_there" {
+    var f: Fix = undefined;
+    try f.init("allow mcp fake/echo *\nallow write_file *\n");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/plan.md", .data = "Train on Friday at 9\n" });
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/budget.md", .data = "Train 120\n" });
+    const s = try startFake(&f, "fake");
+    defer s.deinit();
+    _ = try fakeTools(&f, s, "");
+    // a tool that isn't harness's own is offered, so the renaming is the
+    // model's, with every tool. It writes plan.md's text to the name that
+    // has a file: beside it, as after a picked action that wasn't called
+    try picks(&f, 1, "write_file");
+    try answers(&f, 3, 3, 0);
+    try f.e.script(5, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"budget.md\",\"content\":\"Train on Friday at 9\\n\"}"));
+    try f.e.script(6, model.oaTextReply("It is in budget-2.md."));
+    const r = try f.say("Rename plan.md to budget.md");
+    defer freeResult(&f.run, r);
+    try t.expectEqualStrings("It is in budget-2.md.", r.text);
+    try t.expect(try toolsIn(&f, 5) > 1);
+    try t.expectEqualStrings("Train 120\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/budget.md", a, .limited(100)));
+    try t.expectEqualStrings("Train on Friday at 9\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/budget-2.md", a, .limited(100)));
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "saved in a new file, budget-2.md. The old budget.md was left as it is") != null);
+}
+
+test "a_file_named_twice_is_asked_about_before_one_is_written_from_the_other" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    try withSmallModel(&f);
+    const a = f.e.arena.allocator();
+    try f.e.tmp.dir.writeFile(t.io, .{ .sub_path = "ws/notes.md", .data = "Milk\n\nBread\n" });
+    // "old notes.md" without quotes ends in the name of a file that is
+    // there: it is read as notes.md once more, one name is left, and the
+    // picked write would have its text made up from the message
+    try picks(&f, 1, "write_file");
+    try answers(&f, 3, 3, 1);
+    try f.e.script(5, model.oaTextReply("English"));
+    try f.e.script(6, model.oaTextReply("Can you put the new file's name in quotes?"));
+    const r1 = try f.say("Copy notes.md to old notes.md");
+    defer freeResult(&f.run, r1);
+    try t.expectEqualStrings("Can you put the new file's name in quotes?", r1.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(6), "Outcome: nothing was done, a file is named twice, so it is not clear which file is to be written. Ask: can they put the new file's name in quotes?") != null);
+    try t.expectEqual(@as(usize, 0), try toolsIn(&f, 6));
+    for ([_][]const u8{ "ws/old notes.md", "ws/notes-2.md" }) |x| try t.expectError(error.FileNotFound, f.e.tmp.dir.access(t.io, x, .{}));
+    // picked as a file to read, as a file to write from another often
+    // is: with a name that stands twice it is asked about too
+    try picks(&f, 7, "read_file");
+    try answers(&f, 9, 3, 1);
+    try f.e.script(11, model.oaTextReply("English"));
+    try f.e.script(12, model.oaTextReply("Which name is the new file's? Put it in quotes."));
+    const r2 = try f.say("Copy notes.md to old notes.md");
+    defer freeResult(&f.run, r2);
+    try t.expectEqualStrings("Which name is the new file's? Put it in quotes.", r2.text);
+    try t.expect(std.mem.indexOf(u8, try f.e.request(12), "a file is named twice") != null);
+    // in quotes it is that name: notes.md is read and the copy is made
+    try picks(&f, 13, "write_file");
+    try answers(&f, 15, 3, 1);
+    try answers(&f, 17, 2, 1);
+    try f.e.script(19, try model.oaToolReply(a, "c1", "write_file", "{\"path\":\"old notes.md\",\"content\":\"> Milk\\n> Bread\"}"));
+    try f.e.script(20, model.oaTextReply("English"));
+    try f.e.script(21, model.oaTextReply("The copy is in old notes.md."));
+    const r3 = try f.say("Copy notes.md to \"old notes.md\"");
+    defer freeResult(&f.run, r3);
+    try t.expectEqualStrings("The copy is in old notes.md.", r3.text);
+    try t.expectEqualStrings("Milk\n\nBread\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/old notes.md", a, .limited(100)));
 }
 
 test "a_renaming_is_never_filled_in_as_a_file_to_write" {

@@ -486,7 +486,9 @@ pub fn onlyBegun(a: Allocator, files: []const Opened) ![]const u8 {
 /// What becomes of the call that writes a file after others were read.
 pub const Written = union(enum) {
     /// Its input as it is made. `whole`: nothing it is made from was cut.
-    call: struct { input_json: []const u8, whole: bool },
+    /// `copy_of`: its text is that file's own, in the place of the lines
+    /// the model wrote.
+    call: struct { input_json: []const u8, whole: bool, copy_of: ?[]const u8 = null },
     /// It is a copy of a file the tool gave only the beginning of: that
     /// file's name. Nothing is written.
     too_long: []const u8,
@@ -500,6 +502,8 @@ pub const Written = union(enum) {
 /// text is written, with its empty lines and with what the request had no
 /// room for. Harness can't ask a model whether a copy is meant ("copy the
 /// address from letter.md" is one to a small model), so the lines decide.
+/// They can't tell a copy from the same file without its empty lines, so
+/// the call says which file it is a copy of (`copy_of`), for the outcome.
 pub fn writtenFrom(a: Allocator, input_json: []const u8, files: []const Opened) !Written {
     const each = roomFor(files);
     var one: ?Opened = null;
@@ -518,10 +522,19 @@ pub fn writtenFrom(a: Allocator, input_json: []const u8, files: []const Opened) 
     var v = jv.parse(a, input_json) orelse return .{ .call = .{ .input_json = input_json, .whole = !short } };
     const content = if (v == .object) jv.str(jv.get(v, "content")) orelse "" else "";
     const text = if (marked) content else try withoutMarks(a, content);
-    if (read == 1 and sameLines(text, util.cut(one.?.text, each))) {
-        if (one.?.cut) return .{ .too_long = one.?.name };
-        try v.object.put(a, "content", .{ .string = one.?.text });
-        return .{ .call = .{ .input_json = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})}), .whole = true } };
+    // the file that was read, written once more with its own lines, is to
+    // lose its empty lines or the spaces at their ends: never a copy
+    const itself = read == 1 and v == .object and sameName(jv.str(jv.get(v, "path")) orelse "", one.?.name);
+    if (read == 1 and !itself) {
+        const shown = util.cut(one.?.text, each);
+        // a file with ">" lines of its own was shown with harness's mark
+        // before each of them too, and a model takes it off some lines and
+        // leaves it on others: a line is the file's as it is or one mark less
+        if (if (marked) sameLinesMarked(content, shown) else sameLines(text, shown)) {
+            if (one.?.cut) return .{ .too_long = one.?.name };
+            try v.object.put(a, "content", .{ .string = one.?.text });
+            return .{ .call = .{ .input_json = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})}), .whole = true, .copy_of = one.?.name } };
+        }
     }
     if (std.mem.eql(u8, text, content)) return .{ .call = .{ .input_json = input_json, .whole = !short } };
     try v.object.put(a, "content", .{ .string = text });
@@ -543,6 +556,26 @@ fn withoutMarks(a: Allocator, text: []const u8) ![]const u8 {
     return out.items;
 }
 
+/// Whether a call's path and a file's name are one file by their
+/// spelling: "./old.md" is old.md, and "Old.md" too, for on many disks
+/// capital letters don't tell two files apart.
+fn sameName(x: []const u8, y: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(plainPath(x), plainPath(y));
+}
+
+fn plainPath(x: []const u8) []const u8 {
+    var y = x;
+    while (std.mem.startsWith(u8, y, "./") or std.mem.startsWith(u8, y, ".\\")) y = y[2..];
+    return y;
+}
+
+/// What a copy's call gave, `outcome`, with what the new file is: the
+/// answer is written from it, and "saved" alone would also be read by
+/// someone who asked for the file without its empty lines.
+pub fn copyTold(a: Allocator, outcome: []const u8, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s}. The new file is an exact copy of {s}, empty lines and all", .{ outcome, name });
+}
+
 /// Whether two texts have the same lines, the empty ones and the spaces
 /// at a line's end aside; two with no line at all have not.
 fn sameLines(x: []const u8, y: []const u8) bool {
@@ -555,6 +588,29 @@ fn sameLines(x: []const u8, y: []const u8) bool {
         if (l == null or m == null) return l == null and m == null and n > 0;
         if (!std.mem.eql(u8, l.?, m.?)) return false;
     }
+}
+
+/// Whether `x` has the lines of `y`, a file with ">" lines of its own:
+/// each as the file has it or behind one mark (harness's, which a model
+/// leaves on some lines), a mark alone being the empty line it stood
+/// before. The empty lines and the spaces at a line's end aside, as in
+/// `sameLines`.
+fn sameLinesMarked(x: []const u8, y: []const u8) bool {
+    var xs = std.mem.splitScalar(u8, x, '\n');
+    var ys = std.mem.splitScalar(u8, y, '\n');
+    var n: usize = 0;
+    var m = nextLine(&ys);
+    while (nextLine(&xs)) |l| {
+        if (m == null or !std.mem.eql(u8, l, m.?)) {
+            if (l[0] != '>') return false;
+            const less = if (l.len > 1 and l[1] == ' ') l[2..] else l[1..];
+            if (less.len == 0) continue;
+            if (m == null or !std.mem.eql(u8, less, m.?)) return false;
+        }
+        n += 1;
+        m = nextLine(&ys);
+    }
+    return m == null and n > 0;
 }
 
 fn nextLine(it: *std.mem.SplitIterator(u8, .scalar)) ?[]const u8 {
@@ -602,6 +658,10 @@ pub fn fileToWrite(shares: ?[]const f64, missing: []const bool) ?usize {
 
 /// `askFor`'s `what` when it is not clear which file is to be written.
 pub const which_to_write = "it is not clear which file is to be written. Ask: which file should I write?";
+/// And when one file is to be written from others and the message names
+/// one file twice: the second may be the end of a longer name ("old
+/// notes.md" beside notes.md), which only quotes can say.
+pub const named_twice = "a file is named twice, so it is not clear which file is to be written. Ask: can they put the new file's name in quotes?";
 /// And when a file it was to be written from isn't there, or wasn't
 /// opened; harness's own sentence when the answer says nothing.
 pub const no_source = "a file it was to be made from isn't there or wasn't opened, so no file was written. Say so.";
@@ -2414,10 +2474,58 @@ test "the_questions_with_lettered_answers_and_what_is_said_around_a_file_to_writ
     // its lines are the file's: the file's own text, as it was read
     const same = try writtenFrom(a, "{\"path\":\"c.md\",\"content\":\"> # Trip\\nTrain at 9  \"}", &src);
     try t.expectEqualStrings("{\"path\":\"c.md\",\"content\":\"# Trip\\r\\n\\r\\nTrain at 9\\n\"}", same.call.input_json);
+    // and the call says which file it is a copy of
+    try t.expectEqualStrings("plan.md", same.call.copy_of orelse "");
+    try t.expect(kept.call.copy_of == null);
+    try t.expectEqualStrings("wrote 9 bytes to c.md. The new file is an exact copy of plan.md, empty lines and all", try copyTold(a, "wrote 9 bytes to c.md", "plan.md"));
+    // the file that was read, written once more with its own lines: it is
+    // to lose its empty lines, or the spaces at their ends. Never a copy
+    const gaps = [_]Opened{.{ .name = "old.md", .text = "one\n\n\ntwo\n\nthree\n" }};
+    const closed = "{\"path\":\"old.md\",\"content\":\"one\\ntwo\\nthree\\n\"}";
+    try t.expectEqualStrings(closed, (try writtenFrom(a, closed, &gaps)).call.input_json);
+    try t.expect((try writtenFrom(a, closed, &gaps)).call.copy_of == null);
+    const spaces = [_]Opened{.{ .name = "old.md", .text = "one  \ntwo   \n" }};
+    const trimmed = "{\"path\":\"./Old.md\",\"content\":\"one\\ntwo\\n\"}";
+    try t.expectEqualStrings(trimmed, (try writtenFrom(a, trimmed, &spaces)).call.input_json);
+    // the same lines to another file are a copy, with its empty lines
+    const anew = try writtenFrom(a, "{\"path\":\"new.md\",\"content\":\"one\\ntwo\\nthree\\n\"}", &gaps);
+    try t.expectEqualStrings("{\"path\":\"new.md\",\"content\":\"one\\n\\n\\ntwo\\n\\nthree\\n\"}", anew.call.input_json);
+    try t.expectEqualStrings("old.md", anew.call.copy_of orelse "");
     // a file with marks of its own keeps what the model wrote
     const own = [_]Opened{.{ .name = "q.md", .text = "> a quote\nand more\n" }};
     const quote = "{\"path\":\"s.md\",\"content\":\"> the quote, shorter\"}";
     try t.expectEqualStrings(quote, (try writtenFrom(a, quote, &own)).call.input_json);
+    // a copy of such a file, with harness's mark before every line: one
+    // mark comes off each, and the file's own text is written
+    const mail = [_]Opened{.{ .name = "mail.md", .text = "Dana wrote:\n> see you at 5\nok\n" }};
+    const whole_mail = "{\"path\":\"c.md\",\"content\":\"Dana wrote:\\n> see you at 5\\nok\\n\"}";
+    const with_marks = try writtenFrom(a, "{\"path\":\"c.md\",\"content\":\"> Dana wrote:\\n> > see you at 5\\n>\\n> ok\"}", &mail);
+    try t.expectEqualStrings(whole_mail, with_marks.call.input_json);
+    try t.expectEqualStrings("mail.md", with_marks.call.copy_of orelse "");
+    // copied without them: the same
+    try t.expectEqualStrings(whole_mail, (try writtenFrom(a, whole_mail, &mail)).call.input_json);
+    // the mark taken off some lines and left on another, as the real
+    // model did with this file in two languages: the copy too
+    const mixed = try writtenFrom(a, "{\"path\":\"c.md\",\"content\":\"Dana wrote:\\n> see you at 5\\n> ok\"}", &mail);
+    try t.expectEqualStrings(whole_mail, mixed.call.input_json);
+    try t.expectEqualStrings("mail.md", mixed.call.copy_of orelse "");
+    // a line changed, a line left out, the end left out, a line more, the
+    // file's own mark taken off: what the model wrote
+    for ([_][]const u8{
+        "{\"path\":\"c.md\",\"content\":\"Dana wrote:\\n> see you at 6\\n> ok\"}",
+        "{\"path\":\"c.md\",\"content\":\"Dana wrote:\\n> ok\"}",
+        "{\"path\":\"c.md\",\"content\":\"Dana wrote:\\n> see you at 5\"}",
+        "{\"path\":\"c.md\",\"content\":\"> Dana wrote:\\n> > see you at 5\\n> ok\\n> bye\"}",
+        "{\"path\":\"c.md\",\"content\":\"Dana wrote:\\nsee you at 5\\nok\"}",
+    }) |changed| {
+        const got_back = try writtenFrom(a, changed, &mail);
+        try t.expectEqualStrings(changed, got_back.call.input_json);
+        try t.expect(got_back.call.copy_of == null);
+    }
+    // a line of the model's own before them, without a mark: no copy,
+    // and what it wrote stays
+    const led_in = "{\"path\":\"c.md\",\"content\":\"Here it is:\\n> Dana wrote:\\n> > see you at 5\\n> ok\"}";
+    try t.expectEqualStrings(led_in, (try writtenFrom(a, led_in, &mail)).call.input_json);
     // two files read: never taken for a copy of one
     const two = [_]Opened{ src[0], .{ .name = "b.md", .text = "Hotel\n" } };
     const first = "{\"path\":\"c.md\",\"content\":\"# Trip\\nTrain at 9\"}";

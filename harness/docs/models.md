@@ -181,6 +181,11 @@ more. Then:
   Harness reads the others and asks for the one call that writes, with
   their text in front of your words. If one of them isn't there or
   wasn't opened, nothing is written: the model would make its text up.
+  A new file whose name ends in the name of a file that is there needs
+  quotes: without them "Copy notes.md to old notes.md" names notes.md
+  twice, one name is left, and the text would be made up from your
+  message. Harness asks you to put the new name in quotes and writes
+  nothing; `Copy notes.md to "old notes.md"` is then the copy.
   The call has instructions of its own; under the general ones a small
   model wrote the file it had read into the new one unchanged. Left to
   itself it asked what should be in the file, or read one and said it had
@@ -189,13 +194,23 @@ more. Then:
   answer says: "short.md was not written." It says so too when the turn
   ends at its step limit before the file is written. A file that is there
   is not written over: the new text goes beside it (short-2.md), and the
-  answer says so.
+  answer says so. Such a file counts as written when a file was written
+  in the turn, or when it is another one at the turn's end, changed by
+  an edit or a command.
 - **A copy:** the model is shown the file with a mark before each line,
   the empty ones too, and a small model wrote those marks into the new
   file. Harness takes them out again. When the lines the model wrote are
-  the lines it was shown, the new file gets the file's own text, byte for
-  byte, also where the request had room only for the beginning of a
-  longer one. A file longer than the reader gives in one piece (16 KiB,
+  the lines it was shown, the new file gets the file's own text as the
+  reader gave it, also where the request had room only for the beginning
+  of a longer one: byte for byte, except that a stored secret in the file
+  stays masked in the copy. A file with lines of its own that begin with
+  ">" is copied the same way. The lines alone don't tell a copy from the
+  same file without its empty lines or without the spaces at its line
+  ends, so the answer is asked from an outcome that says "an exact copy
+  of old.md, empty lines and all": if you asked for the other, you read
+  what you got. And when the model writes the lines back to the file it
+  read, they are written as it made them, beside the file, never as a
+  copy of it. A file longer than the reader gives in one piece (16 KiB,
   `tool_output_bytes`) is not copied: nothing is written, and the answer
   says that it is too long. Anything else made from a file's beginning (a
   short version, a translation) is written, and you read "Only the
@@ -211,7 +226,11 @@ more. Then:
   called none and asked what to do first, a minute and a half later. Where
   a tool of your own is offered, or one of an MCP server that isn't part
   of harness, it may be one that moves files, and harness doesn't refuse:
-  the turn goes on with every tool. The servers harness brings itself
+  the turn goes on with every tool. What the model writes then goes
+  beside a file that is there, as after a picked action that wasn't
+  called: "Rename plan.md to budget.md" with both there writes
+  budget-2.md and leaves budget.md alone. The servers harness brings
+  itself
   (`computer`, `documents`, `here`) rename nothing and don't count.
   Not caught: a renaming that names no file that is there and only one
   name ("Rename my plan to trip.md"). It is still filled in as a new
