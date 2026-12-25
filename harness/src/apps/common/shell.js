@@ -1881,7 +1881,21 @@
   // It takes the room the header has left and moves nothing there: all of
   // its words, or "Live session" alone, or that in two rows. Where the
   // page's name has all the room, the name gives way within its own rows.
+  // (the header's height as it was fitted: when it changes by itself, the
+  // reader's own spacing or a font that came late did it, and it is fitted again)
+  var fitted = -1;
   function fitLive() {
+    fitName();
+    fitted = header.offsetHeight;
+  }
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(function () {
+      requestAnimationFrame(function () {
+        if (header.offsetHeight !== fitted) fitLive();
+      });
+    }).observe(header);
+  }
+  function fitName() {
     var name = header.querySelector("h1");
     if (!name || typeof window === "undefined") return;
     name.classList.remove("cut");

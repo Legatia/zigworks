@@ -2226,7 +2226,7 @@ function renderNeeds() {
   $("needsCount").classList.toggle("urgent", S.items.some((it) => it.urgent));
   // the colour of what waits, only while something does
   $("needsH").classList.toggle("on", boxes > 0 || S.alerts > 0);
-  $("skipNeeds").hidden = n === 0;
+  skipWord();
   if (n !== S.lastBadge) {
     S.lastBadge = n;
     bridge({ badge: n });
@@ -3587,6 +3587,13 @@ $("deepInfoBtn").addEventListener("click", (e) => {
   bubble.classList.toggle("pop", e.detail > 0);
 });
 
+// The link is there while something waits; one that has the focus stays until
+// the focus has left it, or the keyboard would stand nowhere.
+function skipWord() {
+  const e = $("skipNeeds");
+  e.hidden = !S.items.length && document.activeElement !== e;
+}
+$("skipNeeds").addEventListener("blur", () => setTimeout(skipWord, 0));
 // past the top bar and the chat, to what waits: the heading, never an answer
 $("skipNeeds").addEventListener("click", (e) => {
   e.preventDefault();

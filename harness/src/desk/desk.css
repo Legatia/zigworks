@@ -372,11 +372,13 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    time: beside them and the button the name still has its 96 px) */
 @media (max-width: 380px) {
   .chat-head { gap: 8px; }
-  .chat-head .switch { gap: 6px; padding: 0 2px; line-height: 1.2; text-align: left; white-space: normal; }
+  .chat-head .switch { gap: 4px; padding: 0 1px; line-height: 1.2; text-align: left; white-space: normal; }
   .chat-head .switch > :last-child { width: min-content; }
 }
-/* (the "i" ends on the same edge as the bubbles and Send) */
-.chat-head .info { flex: none; margin: 0 4px 0 -4px; }
+/* (the "i" ends on the same edge as the bubbles and Send, and what is
+   pressed for it begins where the switch ends) */
+.chat-head .info { flex: none; margin: 0 4px 0 -3px; }
+@media (max-width: 380px) { .chat-head .info { margin-left: 1px; } }
 /* the bubble of that "i": over the log, under the head's row and clear of the ring around the "i" */
 .chat-head .bubble { --band: var(--bg); left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 6px; }
 .chat-head .bubble p { margin: 0; }

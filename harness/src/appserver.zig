@@ -207,6 +207,8 @@ fn fontFile(rel: []const u8) ?[]const u8 {
 /// rules are harness's colours and sizes in the owner's theme (the
 /// system's scheme where harness doesn't know who asks), in the system's
 /// font; it asks this server for nothing.
+/// (Its mark has the width the one in an app's header has in the desk's own
+/// font, so the title after it stands in the same place.)
 const note_style =
     \\:root { color-scheme: dark; --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --link-hi: #9AF3FF; }
 ++ "\n:root[data-theme=\"bright\"] { " ++ note_bright ++ " }\n" ++
@@ -215,7 +217,7 @@ const note_style =
     \\html, body { margin: 0; }
     \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
     \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-    \\.mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
+    \\.mark { flex: none; width: 172px; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; line-height: 1.3; letter-spacing: 0.13em; white-space: nowrap; }
     \\.mark span { font-weight: 500; color: var(--muted); }
     \\a { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
     \\a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -2259,6 +2261,9 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "settled(function () {\n        session(null, 0);\n        fitLost();\n      });");
     try expectHas(shell_js, "settled(function () {\n        fitLive();\n        fitLost();\n      });");
     try expectHas(shell_js, "settled(fitLost);");
+    // the header is fitted again when its height changes by itself: the reader's own spacing, a font that came late
+    try expectHas(shell_js, "    fitName();\n    fitted = header.offsetHeight;");
+    try expectHas(shell_js, "if (header.offsetHeight !== fitted) fitLive();");
     try t.expectEqual(5, std.mem.count(u8, shell_js, "fitLost();"));
     // what is in view of the list ends at the strip that stands there, whichever of the two it is
     try expectHas(shell_js, "var line = strip();\n    if (line) foot = Math.min(foot, topOf(line));");
@@ -4624,6 +4629,11 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // the outline stands beside the card, as a portrait does, and isn't drawn where the card has its face
     try expectHas(js, "stage.classList.toggle(\"bare\", large && (head.height < 40 || (!!card && near(head, card, 0) && card.top < head.bottom - head.height / 4)));");
     try expectHas(deskFile("desk.css").?, ".empty-stage.tight .btn, .empty-stage.bare .bust { visibility: hidden; }");
+    // the skip link stays while it has the focus, though nothing waits any more
+    try expectHas(js, "e.hidden = !S.items.length && document.activeElement !== e;");
+    try expectHas(js, "$(\"skipNeeds\").addEventListener(\"blur\", () => setTimeout(skipWord, 0));");
+    // the switch and its "i" share no place to press
+    try expectHas(deskFile("desk.css").?, "@media (max-width: 380px) { .chat-head .info { margin-left: 1px; } }");
     try expectHas(js, "own: ownLeft(),");
     try expectHas(js, "if (typeof left.own === \"string\") ownBack = left.own;");
     // a refused message goes back to the conversation it was written in:
