@@ -203,6 +203,8 @@ p.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; ma
    a narrow window the count takes two rows, never the bar). "Running" is
    its last word: nothing is moved when it goes. */
 .count { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 0 16px; min-height: 45px; border-bottom: 1px solid var(--line); background: var(--bg); }
+/* (no line of the log under it: nothing is divided) */
+.count:has(+ ul:empty) { border-bottom-color: transparent; }
 /* (2 px under the count: its words stand on one line with those beside it) */
 .count p.state { margin: 0; padding-bottom: 2px; min-width: 0; }
 .count button.link, .count .meta { flex: none; }
