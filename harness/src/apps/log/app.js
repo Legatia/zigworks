@@ -991,6 +991,14 @@
       var rid = asksFor();
       if (rid && !(run && run.rid === rid)) openRun(rid, "back");
       else if (!rid && run) close();
+      else {
+        // (it shows that: a run asked for meanwhile is let go, and why another didn't open goes with it)
+        asked += 1;
+        opening = 0;
+        busy(false);
+        trouble.run = "";
+        tell();
+      }
     });
   // The button keeps its name and the focus while it checks; what the check
   // found is said beside it.

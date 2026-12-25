@@ -1704,7 +1704,7 @@
     var was = away();
     if (!lost) {
       if (!why || !header) return;
-      lost = el("p", "lost");
+      lost = el("div", "lost");
       lost.setAttribute("role", "status");
       header.insertBefore(lost, live || toggle);
     }
@@ -1785,7 +1785,7 @@
       .then(function (d) {
         if (newer || !d || !d.version || String(d.version) === frame.getAttribute("data-version")) return;
         newer = el("div", "newer");
-        var said = el("p");
+        var said = el("div", "said");
         said.setAttribute("role", "status");
         var again = el("button", null, "Reload");
         again.type = "button";
@@ -1882,18 +1882,25 @@
   // its words, or "Live session" alone, or that in two rows. Where the
   // page's name has all the room, the name gives way within its own rows.
   // (the header's height as it was fitted: when it changes by itself, the
-  // reader's own spacing or a font that came late did it, and it is fitted again)
-  var fitted = -1;
+  // reader's own spacing or a font that came late did it, and it is fitted
+  // again; the way back's width tells it where the height stays as it is)
+  var way = header.querySelector("a") || header.firstElementChild;
+  var fitted = "";
+  function sized() {
+    return header.offsetHeight + " " + (way ? way.offsetWidth : 0);
+  }
   function fitLive() {
     fitName();
-    fitted = header.offsetHeight;
+    fitted = sized();
   }
   if (typeof ResizeObserver === "function") {
-    new ResizeObserver(function () {
+    var sizes = new ResizeObserver(function () {
       requestAnimationFrame(function () {
-        if (header.offsetHeight !== fitted) fitLive();
+        if (sized() !== fitted) fitLive();
       });
-    }).observe(header);
+    });
+    sizes.observe(header);
+    if (way) sizes.observe(way);
   }
   function fitName() {
     var name = header.querySelector("h1");

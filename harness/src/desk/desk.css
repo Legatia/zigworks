@@ -475,8 +475,8 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
 /* (panTo, desk.js: there for one scroll) */
 .pan-mark { position: absolute; width: 1px; }
 /* (what the focus goes to is scrolled clear of the title and of the fade at the foot) */
-.item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 6px) 0 8px; }
-.side .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(var(--over, 0px) + 12px) 0 20px; }
+.item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(max(0px, var(--over, 0px)) + 6px) 0 8px; }
+.side .item:not(.gone) :is(button, a, input, [tabindex]) { scroll-margin: calc(max(0px, var(--over, 0px)) + 12px) 0 20px; }
 /* (where the title is, it is in view) */
 .item:not(.gone) > .title-foot > .link { scroll-margin: 0; }
 .item:not(.gone):has(> .said:not(:empty)) :is(button, a, input, [tabindex]) { scroll-margin-bottom: 28px; }
@@ -712,6 +712,12 @@ button.stage-btn { position: absolute; right: 6px; bottom: 6px; z-index: 3; colo
   :root[data-avatar="small"] .cols { background: linear-gradient(to left, var(--panel) 347px, var(--line) 347px, var(--line) 348px, transparent 348px); }
   :root[data-avatar="small"] .side { margin-bottom: 205px; border-bottom: 1px solid var(--line); }
   :root[data-avatar="small"] .stage { right: 20px; width: 307px; height: 173px; box-shadow: none; }
+}
+/* in a low window it is its bar alone, with the state and the size button: the lists over it keep their room */
+@media (min-width: 901px) and (max-height: 430px) {
+  :root[data-avatar="small"] .side { margin-bottom: 76px; }
+  :root[data-avatar="small"] .stage { height: 44px; }
+  :root[data-avatar="small"] .avatar, :root[data-avatar="small"] .empty-stage { visibility: hidden; }
 }
 /* in one column it is a band above the chat, in the page's flow: nothing lies
    over the message field */

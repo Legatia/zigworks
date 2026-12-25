@@ -116,11 +116,11 @@ header h1.cut { display: -webkit-box; -webkit-box-orient: vertical; overflow: hi
    "Reload" (as the header's links, without their colour). */
 header .lost { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; margin: 0; padding: 6px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; color: var(--bad); overflow-wrap: anywhere; align-content: center; }
 header .newer { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 0 12px; padding: 4px 12px 4px 16px; border-top: 1px solid var(--line); background: var(--panel); }
-header .newer p { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.3; color: var(--soft); }
+header .newer .said { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.3; color: var(--soft); }
 header .newer button { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px 1px; border: 0; background: none; color: var(--fg); font: 500 13px var(--display); letter-spacing: 0.02em; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 header .lost.in, header .newer.in { position: static; flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; }
 header .lost.in { line-height: 1.3; text-align: right; }
-header .lost.in, header .newer.in p { padding-bottom: 1px; }
+header .lost.in, header .newer.in .said { padding-bottom: 1px; }
 header .newer.in { justify-content: flex-end; }
 
 /* ---- under the header: the page (an app's frame, the list of apps, a

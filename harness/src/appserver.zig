@@ -740,7 +740,7 @@ pub const Server = struct {
         try out.print(a,
             \\<!doctype html><html lang="en" data-theme="{s}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{s} · Gweyn Harness</title>
             \\<link rel="stylesheet" href="/s/{s}/shell.css"></head><body data-api="/s/{s}/api/">
-            \\<header><p class="mark">GWEYN <span>HARNESS</span></p>{s}</header>
+            \\<header><div class="mark">GWEYN <span>HARNESS</span></div>{s}</header>
             \\<div class="under"><div class="over"><section id="bar" aria-label="Needs you" hidden></section></div>
             \\
         , .{ @tagName(s.look().theme), try escape(a, title), &s.shell_token, &s.shell_token, header });
@@ -762,7 +762,7 @@ pub const Server = struct {
             title,
             " · Gweyn Harness</title>\n<style>\n",
             note_style,
-            "\n</style></head><body>\n<header><p class=\"mark\">GWEYN <span>HARNESS</span></p>",
+            "\n</style></head><body>\n<header><div class=\"mark\">GWEYN <span>HARNESS</span></div>",
             back,
             "<h1>",
             title,
@@ -1526,7 +1526,7 @@ test "app_requests_need_host_token_origin" {
     try expectHas(old.head, "content-type: text/html; charset=utf-8");
     try expectHas(old.body, try std.fmt.allocPrint(a, "<main><p>{s}</p></main>", .{old_link}));
     try expectHas(old.body, "<title>Old link · Gweyn Harness</title>");
-    try expectHas(old.body, "<header><p class=\"mark\">GWEYN <span>HARNESS</span></p><h1>Old link</h1></header>");
+    try expectHas(old.body, "<header><div class=\"mark\">GWEYN <span>HARNESS</span></div><h1>Old link</h1></header>");
     try expectHas(old.body, "@media (prefers-color-scheme: light)");
     for ([_][]const u8{ "<link", "<script", "<a ", "<img", "url(", "@import", "src=", &f.s.shell_token }) |no| try t.expect(std.mem.indexOf(u8, old.body, no) == null);
     try expectHas(old.head, note_csp);
@@ -2049,7 +2049,12 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // a link's site stays beside its link in a line from the right, and a line of links alone runs as its first link does
     try expectHas(bidi_js, "l = l.split(SITE).join(own === \"rtl\" ? \"\\u05d0\" : \"x\");");
     try expectHas(bidi_js, "if (n.tagName === \"A\") site = kind === \"x\" ? \"x\" : JOINS.test(s.slice(-80)) ? \"\\u05d0\" : SITE;");
-    try expectHas(bidi_js, "if (side(got.plain.slice(from, to))) return;");
+    try expectHas(bidi_js, "if (way(got.plain.slice(from, to))) return;");
+    // a done task's "[x]" is a mark, no letter of its line: it says nothing of the line's direction, and stays in one piece
+    try expectHas(bidi_js, "var way = function (l) { return side(l.replace(DONE, \"\")); };");
+    try expectHas(bidi_js, "if (n) out.push([at + n - 3, at + n, \"ltr\"]);");
+    // of two marks at one place the outer opens first and closes last
+    try expectHas(bidi_js, "|| (x[1] ? y[3] - x[3] : x[3] - y[3]); });");
     try expectHas(bidi_js, "list[i].node.style.unicodeBidi = \"normal\";");
     // a command reads as it will run: an option is never parted at its dashes, by elements
     // alone; the text before and after it is no part of its box
@@ -2116,7 +2121,7 @@ test "the_log_and_the_inbox_part_no_fact_and_the_log_counts_only_lines_it_has_re
 test "the_header_of_the_app_pages_has_its_words_on_one_line_and_a_link_is_drawn_as_one" {
     try expectHas(shell_css, "\nheader a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px calc(1px + var(--under, 0px));");
     try expectHas(shell_css, "min-width: 132px; min-height: 44px; padding: 0 8px 1px;");
-    try expectHas(shell_css, "\nheader .lost.in, header .newer.in p { padding-bottom: 1px; }");
+    try expectHas(shell_css, "\nheader .lost.in, header .newer.in .said { padding-bottom: 1px; }");
     try expectHas(shell_css, "\nheader .live:not(.two) { text-decoration: none; background: linear-gradient(currentColor, currentColor)");
     // the system's contrast theme draws no gradient and no shadow: there it is a text's own line, and an edge
     const contrast = std.mem.indexOf(u8, shell_css, "@media (forced-colors: active) {").?;
@@ -2267,8 +2272,10 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "settled(function () {\n        fitLive();\n        fitLost();\n      });");
     try expectHas(shell_js, "settled(fitLost);");
     // the header is fitted again when its height changes by itself: the reader's own spacing, a font that came late
-    try expectHas(shell_js, "    fitName();\n    fitted = header.offsetHeight;");
-    try expectHas(shell_js, "if (header.offsetHeight !== fitted) fitLive();");
+    try expectHas(shell_js, "    fitName();\n    fitted = sized();");
+    try expectHas(shell_js, "if (sized() !== fitted) fitLive();");
+    // (where the height stays as it is, the way back's width tells it)
+    try expectHas(shell_js, "if (way) sizes.observe(way);");
     try t.expectEqual(5, std.mem.count(u8, shell_js, "fitLost();"));
     // what is in view of the list ends at the strip that stands there, whichever of the two it is
     try expectHas(shell_js, "var line = strip();\n    if (line) foot = Math.min(foot, topOf(line));");
@@ -2410,6 +2417,8 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     // "Show less" stays under the pointer, and the head of what it folds in view
     try expectHas(inbox_js, "win.scrollBy(0, topOf(more) - at);");
     try expectHas(log_js, "folded(b, top, m.li.firstElementChild);");
+    // Back or Forward to what the page shows lets go of a run asked for meanwhile
+    try expectHas(log_js, "        asked += 1;\n        opening = 0;\n        busy(false);\n        trouble.run = \"\";\n        tell();");
     try expectHas(log_js, "folded(runsMore, top, runsTitle);");
     // only a row that was in view is held in its place; with none, the answered one is shown where it went
     try expectHas(inbox_js, "return a.seen && made[a.id] && made[a.id].li.parentNode === a.ul;");
@@ -4132,7 +4141,7 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(js, "  if (!box) return end;");
     try expectHas(js, "const logFar = () => logPlace() - $(\"log\").scrollTop;");
     try expectHas(js, "if (stick() && logFar() > 0) log.scrollTop = logPlace();");
-    try expectHas(js, "if (logAtEnd && logFar() > 0) log.scrollTop = logPlace();");
+    try expectHas(js, "if (atEnd && logFar() > 0) $(\"log\").scrollTop = logPlace();");
     // a scroll the browser has not told of yet counts: a change right after it does not take the reader to the end
     try expectHas(js, "const logStood = () => ($(\"log\").scrollTop === logAt ? logAtEnd : logNear());");
     try expectHas(js, "const atEnd = logStood();");
@@ -4627,7 +4636,8 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // a message still on its way as the page is left goes with the tab too; the next desk looks for it in harness's
     // history by its number, never sends it again, and gives it back where harness doesn't have it
     try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after]),");
-    try expectHas(js, "const i = has.findIndex((m) => m.text === x.text && m.id > (x.after || 0));");
+    try expectHas(js, "const i = has.findIndex((m) => isRow(x, m));");
+    try expectHas(js, "(x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);");
     try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
     try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text });"));
     // the address names the open conversation, and another one named there is opened

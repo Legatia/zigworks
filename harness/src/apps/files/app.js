@@ -206,7 +206,9 @@
 
   // not shown here: said with where it lies, so it can be opened outside
   function outside(why, data, bad) {
-    say(why + " (" + size(data.size) + ").", bad);
+    var n = size(data.size);
+    // ("over 1 MB (1 MB)", where it is over by less than the size tells, says one thing twice)
+    say(why + (why.slice(-n.length - 1) === " " + n ? "" : " (" + n + ")") + ".", bad);
     note.textContent = "";
     note.append(document.createTextNode("In the workspace folder: "), bidi.text(put(el("code"), data.path || ""), "code"));
     note.hidden = false;

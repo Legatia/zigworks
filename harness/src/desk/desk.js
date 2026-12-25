@@ -2793,12 +2793,32 @@ const logStood = () => ($("log").scrollTop === logAt ? logAtEnd : logNear());
 // the height the log shows its messages in: the lines over its foot take theirs from it
 const logRoom = () => $("log").clientHeight - (parseFloat($("log").style.paddingBottom) || 0);
 
+// Where it stands: its width, and the first row in view under the fade at its
+// top, with how far that is down, or how much of it has gone over the top.
+let logHeld = null;
+function logHold() {
+  const log = $("log"), rows = log.children, top = log.getBoundingClientRect().top;
+  if (!log.clientWidth) return null;
+  let a = 0, b = rows.length;
+  while (a < b) {
+    const mid = (a + b) >> 1;
+    if (rows[mid].getBoundingClientRect().bottom > top + 24) b = mid;
+    else a = mid + 1;
+  }
+  const row = rows[a], r = row && row.getBoundingClientRect();
+  return { width: log.clientWidth, row, down: r ? r.top - top : 0, gone: r && r.top < top ? (top - r.top) / r.height : 0 };
+}
+
 /** The log's foot: it fades while more is below; the button for new messages, in the head's row, is there while there are any. */
 function logFoot() {
   itemTexts();
-  logAtEnd = logNear();
   logAt = $("log").scrollTop;
-  if (logAtEnd) unread = 0;
+  // (just made wider or narrower, it isn't back at its place yet: what it was before holds)
+  if (!logHeld || logHeld.width === $("log").clientWidth) {
+    logAtEnd = logNear();
+    if (logAtEnd) unread = 0;
+    logHeld = logHold();
+  }
   $("log").classList.toggle("below", $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight > 1);
   // the box of the lines over it, the same way: it scrolls where it is too long for a low window
   const lines = $("logLines");
@@ -2837,7 +2857,17 @@ function newWords() {
   $("logLines").addEventListener("scroll", logFoot);
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
-      heldRows(() => { if (logAtEnd && logFar() > 0) log.scrollTop = logPlace(); }, S.drawn);
+      const was = logHeld && logHeld.width !== log.clientWidth ? logHeld : null;
+      heldRows(() => {
+        if (logAtEnd) {
+          if (logFar() > 0) log.scrollTop = logPlace();
+        } else if (was && was.row && was.row.parentNode === log) {
+          // its lines have wrapped anew: the same words stay at the top
+          const r = was.row.getBoundingClientRect();
+          log.scrollTop += r.top - log.getBoundingClientRect().top - (was.gone ? -was.gone * r.height : was.down);
+        }
+      }, S.drawn);
+      if (was) logHeld = null;
       logFoot();
     }).observe(log);
     new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));
@@ -3028,7 +3058,12 @@ async function loadHistory(anew) {
     trimMsgs();
     S.hist = "ok";
     // a message harness has by now is its own row, not one still on its way
-    S.pending = S.pending.filter((x) => !(x.sent && x.conv === conv && S.msgs.slice(-8).some((m) => m.from === "you" && m.text === x.text)));
+    for (const x of S.pending.filter((x) => x.sent && x.conv === conv)) {
+      const m = S.msgs.slice(-8).find((m) => isRow(x, m));
+      if (!m) continue;
+      ownRow(x, m);
+      S.pending = S.pending.filter((y) => y !== x);
+    }
     note("chatNote", h.note || "");
     renderChat();
   } catch (e) {
@@ -3277,6 +3312,35 @@ function takeBack() {
 }
 
 /**
+ * Whether `row`, a message as harness keeps it, is the one sent as `text`:
+ * it keeps the first 16 KB, and a stored secret in it as [secret:NAME].
+ */
+function sameWords(row, text) {
+  if (row === text) return true;
+  const cut = row.length > 4000 && new TextEncoder().encode(row).length > 16380;
+  const parts = row.split(/\[secret:[^\]\s]+\]/);
+  if (!text.startsWith(parts[0])) return false;
+  let at = parts[0].length;
+  for (const [i, part] of parts.entries()) {
+    if (!i) continue;
+    // (the last piece is the text's end, unless that is cut off)
+    const next = i === parts.length - 1 && !cut ? text.length - part.length : text.indexOf(part || " ", at + 1);
+    if (next <= at || !text.startsWith(part, next) || /\s/.test(text.slice(at, next))) return false;
+    at = next + part.length;
+  }
+  return cut || at === text.length;
+}
+
+// Whether harness's row `m` is the message `x`: one it had before `x` was sent is another.
+const isRow = (x, m) => m.from === "you" && (x.row ? m.id === x.row : m.id > (x.after || 0)) && sameWords(m.text, x.text);
+
+/** It is: another one still on its way with the same words is a later one. */
+function ownRow(x, m) {
+  x.row = m.id;
+  for (const y of S.pending) if (y !== x && y.conv === x.conv && y.text === x.text && !(y.after >= m.id)) y.after = m.id;
+}
+
+/**
  * What became of the messages that were on their way as the last desk in
  * this tab was left: its own request ended with it, so harness's history
  * says. One that isn't there after `looks` looks was not sent: back in its
@@ -3299,8 +3363,8 @@ async function wayLooked(looks) {
     }
     for (const x of mine.filter((x) => x.conv === conv)) {
       // one it had before is another message, and two alike are two (null: what it had wasn't known here)
-      const i = has.findIndex((m) => m.text === x.text && m.id > (x.after || 0));
-      if (i >= 0) has.splice(i, 1);
+      const i = has.findIndex((m) => isRow(x, m));
+      if (i >= 0) ownRow(x, has.splice(i, 1)[0]);
       if (i < 0) out.push(x);
       else if (conv === S.conv) x.sent = true;
       else S.pending = S.pending.filter((y) => y !== x);
@@ -3352,7 +3416,22 @@ function address() {
 
 // Another one named in the address of the open page: it is opened, as from
 // the list. One that isn't there leaves the open one, and its name there.
+// (The browser goes to the part of the page with such an id, where there is
+// one: the page and its side panel are put back, and in one column a
+// conversation that opens is in sight.)
+const placeWas = { side: 0, page: 0 };
+function inPlace() {
+  document.querySelector(".side").scrollTop = placeWas.side;
+  window.scrollTo(0, placeWas.page);
+}
+addEventListener("popstate", () => {
+  placeWas.side = document.querySelector(".side").scrollTop;
+  placeWas.page = window.scrollY;
+  requestAnimationFrame(inPlace);
+});
 addEventListener("hashchange", () => {
+  if (window.matchMedia("(max-width: 900px)").matches) placeWas.page = 0;
+  inPlace();
   let to = "";
   try {
     to = decodeURIComponent(location.hash.slice(1)) || "main";
@@ -3416,6 +3495,15 @@ function fieldHeight() {
     f.style.height = "";
     if (f.scrollHeight > f.clientHeight + 1) f.style.height = Math.min(f.scrollHeight, FIELD_MAX) + "px";
   }, S.drawn);
+}
+// (a button that comes or goes beside it, or the window, makes it narrower or wider)
+if (globalThis.ResizeObserver) {
+  let width = $("msg").clientWidth;
+  new ResizeObserver(() => {
+    if ($("msg").clientWidth === width) return;
+    width = $("msg").clientWidth;
+    requestAnimationFrame(fieldHeight);
+  }).observe($("msg"));
 }
 $("msg").addEventListener("input", () => {
   fieldHeight();
@@ -4131,7 +4219,8 @@ function onEvent(ev) {
         S.msgs.push(m);
         trimMsgs();
         // the owner's own message, sent from here: harness's row takes the place of the one marked as on its way
-        const mine = m.from === "you" ? S.pending.findIndex((x) => x.conv === ev.conv && x.text === m.text) : -1;
+        const mine = m.from === "you" ? S.pending.findIndex((x) => x.conv === ev.conv && isRow(x, m)) : -1;
+        if (mine >= 0) ownRow(S.pending[mine], m);
         // (while the conversation loads there is no such row yet: the marked one stays until there is, see loadHistory)
         if (mine >= 0 && S.hist !== "ok") S.pending[mine].sent = true;
         else if (mine >= 0) S.pending.splice(mine, 1);

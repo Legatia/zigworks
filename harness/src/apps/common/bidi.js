@@ -93,6 +93,11 @@
     return m ? (m[1] ? "rtl" : "ltr") : "";
   }
 
+  // the mark of a task that is done at a line's start ("- [x] "): its letter is no letter of the line
+  var DONE = /^\s*(?:(?:[-*+\u2022]|\d{1,9}[.)])\s+)?\[[xX]\](?=\s)/;
+  var way = function (l) { return side(l.replace(DONE, "")); };
+  var marked = function (s, w) { return w[1] - w[0] === 3 && /^\[[xX]\]$/.test(s.slice(w[0], w[1])) && DONE.test(s.slice(s.lastIndexOf("\n", w[0]) + 1, w[1] + 1)); };
+
   // stands for the site's name after a right-to-left link while a line is read
   var SITE = "\ufffc";
   var same = function (n) { return new Array(n + 1).join("\u05d0"); };
@@ -293,7 +298,7 @@
     s.split("\n").forEach(function (l) {
       if (ANY.test(l)) {
         // (in a call, a text of several lines is set in by two blanks: prose)
-        var own = as && !(as === "call" && /^ {2}/.test(l)) ? as : side(plain ? plain.slice(at, at + l.length) : l) || side(l);
+        var own = as && !(as === "call" && /^ {2}/.test(l)) ? as : way(plain ? plain.slice(at, at + l.length) : l) || way(l);
         var said = own === "label" && ANSWERED.exec(l), end = at + l.length;
         var mine = own === "label" && held ? held.filter(function (r) { return r[0] >= at && r[1] <= end; }) : [];
         l = l.split(SITE).join(own === "rtl" ? "\u05d0" : "x");
@@ -302,15 +307,19 @@
           var from = at;
           mine.concat([[end, end]]).forEach(function (r) {
             parts(s.slice(from, r[0]), "ltr", from, out);
-            var n = s.slice(r[0], r[1]), way = side(n) === "rtl" ? "rtl" : "ltr";
-            if (n) out.push([r[0], r[1], way]);
-            parts(n, way, r[0], out);
+            var n = s.slice(r[0], r[1]), its = side(n) === "rtl" ? "rtl" : "ltr";
+            if (n) out.push([r[0], r[1], its]);
+            parts(n, its, r[0], out);
             from = r[1];
           });
         } else if (said && side(said[1]) === "rtl") {
           out.push([at + 10, at + 10 + said[1].length, "rtl"]);
           parts(said[1], "rtl", at + 10, out);
-        } else parts(l, own === "rtl" || own === "code" ? own : own === "shell" || SHELL.test(l) ? "code" : "ltr", at, out);
+        } else {
+          var done = own === "rtl" && DONE.exec(l), n = done ? done[0].length : 0;
+          if (n) out.push([at + n - 3, at + n, "ltr"]);
+          parts(l.slice(n), own === "rtl" || own === "code" ? own : own === "shell" || SHELL.test(l) ? "code" : "ltr", at + n, out);
+        }
         if (turned && own === "rtl") turned(at, at + l.length);
       }
       at += l.length + 1;
@@ -379,7 +388,7 @@
     };
     // a line of links alone: the browser passes over what stands apart, so the first link is let in for the line to run its way
     var lead = function (from, to) {
-      if (side(got.plain.slice(from, to))) return;
+      if (way(got.plain.slice(from, to))) return;
       for (var i = where(from); i < list.length && list[i].from < to; i++) {
         if (list[i].whole && list[i].node.dir === "rtl") {
           list[i].node.style.unicodeBidi = "normal";
@@ -399,7 +408,8 @@
       var box = document.createElement("bdi");
       box.dir = w[2];
       // (an argument's name before its value: a box, or the browser puts the line to the right for its letters)
-      if (as === "call" && w[2] === "rtl" && (!w[0] || got.text[w[0] - 1] === "\n")) box.style.display = "inline-block";
+      // (and so a done task's mark: its letter counts for the browser, also in here)
+      if ((as === "call" && w[2] === "rtl" && (!w[0] || got.text[w[0] - 1] === "\n")) || (w[2] === "ltr" && marked(got.text, w))) box.style.display = "inline-block";
       // (a range is slow in a long text: only where it takes parts of two elements)
       if (a.parentNode === b.parentNode) {
         a.before(box);
@@ -446,10 +456,11 @@
     if (!ANY.test(s)) return s;
     if (as === "name") return side(s) === "rtl" ? "\u2067" + line(s, "rtl") + "\u2069" : line(s);
     var marks = [];
-    all(s, as || "label", null, null, named(s, names)).forEach(function (w) {
-      marks.push([w[0], 1, w[2] === "rtl" ? "\u2067" : "\u2066"], [w[1], 0, "\u2069"]);
+    all(s, as || "label", null, null, named(s, names)).forEach(function (w, i) {
+      marks.push([w[0], 1, w[2] === "rtl" ? "\u2067" : "\u2066", i], [w[1], 0, "\u2069", i]);
     });
-    marks.sort(function (x, y) { return y[0] - x[0] || y[1] - x[1]; });
+    // (put in from the last to the first: of those at one place the outer opens first and closes last)
+    marks.sort(function (x, y) { return y[0] - x[0] || y[1] - x[1] || (x[1] ? y[3] - x[3] : x[3] - y[3]); });
     marks.forEach(function (m) { s = s.slice(0, m[0]) + m[2] + s.slice(m[0]); });
     return s;
   }
