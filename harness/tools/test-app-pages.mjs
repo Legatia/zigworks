@@ -1417,6 +1417,7 @@ async function files(tree, win) {
     if (!e) return { status: 404, body: { error: 'no such file or folder' } };
     if (e.gone) throw new Error('gone');
     if (e.failing) return { status: 500, body: { error: 'harness could not answer (OutOfMemory).' } };
+    if ('raw' in e) return e.raw;
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
   }, '', win ? { window: win } : {});
@@ -1551,8 +1552,25 @@ await check("files/app.js: an error of harness's own is asked again as no answer
   p.tree['a.txt'] = { kind: 'file', size: 4, text: 'a\nb\n' };
   await p.elapse();
   eq(plain(p.el('state').textContent), '4 B · 2 lines', 'then the file:');
-  // a refusal is an answer: not asked again
+  // what isn't harness's answer at all (`null`, another shape) is none: asked again, here and at the first opening
   p.press(p.el('crumbs').children[0].querySelector('button'));
+  await p.settle();
+  for (const raw of [null, {}, []]) {
+    p.tree['a.txt'] = { raw };
+    await p.open('a.txt');
+    eq(p.el('state').textContent, "Not shown: It didn't work. Trying again…", 'no answer of its own:');
+    p.tree['a.txt'] = { kind: 'file', size: 4, text: 'a\nb\n' };
+    await p.elapse();
+    eq(plain(p.el('state').textContent), '4 B · 2 lines', 'then the file:');
+    p.press(p.el('crumbs').children[0].querySelector('button'));
+    await p.settle();
+    const first = await files({ '': { raw } });
+    eq(first.el('state').textContent, "The folder didn't load: It didn't work. Trying again…", 'the first opening:');
+    first.tree[''] = folder(['a.txt', 4]);
+    await first.elapse();
+    eq(plain(first.el('state').textContent), '1 file', 'back by itself:');
+  }
+  // a refusal is an answer: not asked again
   await p.settle();
   await p.open('b.txt');
   eq(p.el('state').textContent, 'Not shown: not listed in reads.', 'refused:');

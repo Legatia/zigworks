@@ -367,9 +367,9 @@
     if (r.ok && shows(d)) return d;
     var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
     var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
-    // (harness could not answer, a 5xx: the same as no answer; a
-    // refusal, a 4xx, is one)
-    e.gone = r.status >= 500;
+    // (harness could not answer, a 5xx, or something between answered for it:
+    // the same as no answer; a refusal, a 4xx, is one)
+    e.gone = r.ok || r.status >= 500;
     throw e;
   }
 

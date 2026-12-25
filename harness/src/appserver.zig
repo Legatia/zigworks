@@ -2132,7 +2132,7 @@ test "the_built_in_apps_say_an_error_ask_again_and_keep_their_marks_under_the_sy
     const files_js: []const u8 = @embedFile("apps/files/app.js");
     const inbox_js: []const u8 = @embedFile("apps/inbox/app.js");
     // an error of harness's own is asked again, as no answer is; the first opening names the folder
-    try expectHas(files_js, "e.gone = r.status >= 500;");
+    try expectHas(files_js, "e.gone = r.ok || r.status >= 500;");
     // an empty line is there in a copy too
     try expectHas(files_js, "if (!line) words.append(el(\"br\"));");
     // links aren't followed, and that they are there is said
