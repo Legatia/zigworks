@@ -3674,10 +3674,10 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (lines the page itself moved past are none that were seen: by any change
     // of its own but the owner's step through the text, by the browser's scroll
     // to a field or to what Tab goes to, and while the page glides)
-    try expectHas(js, "m.to = box.moved ? 0 : m.to;");
+    try expectHas(js, "if (m.to && m.to < v.last && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;");
     try expectHas(js, "  if (own) change();\n  else passing(change);\n");
     try t.expectEqual(1, std.mem.count(u8, js, "}, true, true);"));
-    try expectHas(js, "if ((shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) r.closest(\".item\").moved = true;");
+    try expectHas(js, "if (box && (shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) box.moved = true;");
     try expectHas(js, "isRead(box) || gliding() ? [] : inView(box)");
     try expectHas(js, "if (looked.get(box).length) box.moved = false;");
     try expectHas(js, "if (keyed || reducedMotion) passing(() => at.scrollIntoView({ block: \"center\" }));");

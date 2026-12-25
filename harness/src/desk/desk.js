@@ -659,7 +659,9 @@ function moved() {
     if (!was.has(r)) continue;
     const gone = shifted(was.get(r).seen, now.seen);
     const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);
-    if ((shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) r.closest(".item").moved = true;
+    // (a message's own buttons stand in no item)
+    const box = r.closest(".item");
+    if (box && (shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) box.moved = true;
     if (shoved) holdMoved(r, S.drawn);
     else if (showing && gone) {
       r.rolledAt = Date.now();
@@ -1854,7 +1856,7 @@ function linesOf(d) {
   return a === undefined ? [r.top, r.bottom - line] : [a, z];
 }
 
-/** What is in view of each text of `box` as it stands now: its `first` and its last line with words (`end`), and which part of its height (`from`, `to`; `line`: with nothing over it). */
+/** What is in view of each text of `box` as it stands now: its `first` and its last line with words (`end`), and which part of its height (`from`, `to`; `line`: with nothing over it), and where its last line with words ends (`last`). */
 function inView(box) {
   const { top, under, foot, left, right } = clearOf(box);
   return texts(box).map((d, i) => {
@@ -1869,7 +1871,7 @@ function inView(box) {
       const on = document.elementFromPoint(x, y + line / 2);
       return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
     });
-    return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height };
+    return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height, last: (end + line - r.top - 1.5) / r.height };
   });
 }
 
@@ -1922,8 +1924,8 @@ function judge() {
       // (`had`: whether it was with the look before, too; if not, there is another)
       const was = looked.get(box)[i];
       const had = (before.get(box) || [])[i] || { from: 1, to: 0 };
-      // (lines the page itself or the browser moved on past the eye: what follows is begun anew)
-      if (m.to && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;
+      // (lines the page itself or the browser moved on past the eye: what follows is begun anew; a text read to its last line has none left)
+      if (m.to && m.to < v.last && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;
       else {
         const k = m.to ? "line" : "first";
         const to = v[k] && was[k] ? Math.min(v.to, was.to) : 0;
