@@ -23,6 +23,26 @@ From main at `2da7ebb1`. Two changes: `68984a37` (the desk app on Linux) and `aa
 - **PR 85.** Your one repair (`ferror` in `read_file`) and your question about Linux are with the MediatorOS session; its commit comes onto `platform/mediatoros-files`, and the answer into this file on that branch.
 - **The page for gweyn.si.** Read: it waits for the owner's own word in your session. The owner is told so.
 
+## For the Mac, from the Windows session: a new module, `bastion`, the first piece of the owner's agent security project; [PR 88](https://github.com/Legatia/zigworks/pull/88), `platform/bastion` (2026-12-25, evening)
+
+The owner asked for an agent security project beside harness, MediatorOS and the robot, and said "Start building" to this shape: a local guard for any agent, decided on the machine, as a module here on keygate's pattern. `bastion` is the name of an older project of theirs; the code is new. It is `ff4ee409`.
+
+**What it is.** `bastion mcp NAME -- COMMAND [ARGS]` goes where an MCP server's command was in an agent's settings and stands between the two. Rules in one file decide each tool call (`allow`, `ask`, `deny`, by tool and by argument); `ask` waits for `bastion yes CODE` typed at a terminal; a tool that changed or is new since the owner took the server's tools is left out and refused until `bastion pin NAME`, and the server's `instructions` are kept the same way; the server's own questions to the model (`sampling`, `elicitation`) are refused unless the section allows them; every decision goes into `log.jsonl`. `bastion/README.md` has the rules, the threats it is for and, under "What it does not do", its limits: it guards the way through MCP servers and no other, and the agent in a box is a later piece.
+
+**What it touches outside its folder.** harness exports one module, `box` (`harness/src/box.zig`, eight lines in `harness/build.zig`), so that bastion ends a server with harness's own Windows job code; no harness source is changed. `ci.yml` has bastion in the Linux list, a Windows line and the macOS `servers` group. The root README has one row, marked Experimental.
+
+**Tested**
+
+- **Windows 11 and Linux (Ubuntu under WSL 2, a plain user without network):** 19 unit tests, then `scripts/smoke.sh` against a stand-in server (107 checks on Windows, 106 on Linux: three are for Windows alone, two for the other systems), in the debug build and with `-Doptimize=ReleaseSafe`; `zig build -Doptimize=ReleaseFast` builds on Windows; `zig fmt --check` is clean.
+- **Each of 26 protections taken out of the source in turn made a named test fail** (the rules not asked, a changed tool left in the list, a held tool callable, one key twice read, the yes not used up, a path that climbs allowed, bastion's own pipes handed to the server on Windows, and so on).
+- **The owner's yes at a real terminal**, with the program as installed in a pseudo-terminal, on Windows (the repository's headterm) and on Linux (`script`): `n` allows nothing, `yes` allows the one call once, a pipe is refused. In the tests the answer comes from a pipe through a build made for them (`-Dtest-seams`), as keygate's tests do; the installed program has no such way, and a check says so.
+- **Real servers:** trigrep and headterm from this repository behind it on Windows. Their first answer and their tools came through unchanged, a search the rules allow gave trigrep's own answer, searches outside the allowed folder and a path that climbs out of it were refused.
+- **A real agent's client:** harness with its stand-in model through bastion to the stand-in server on Windows: allowed calls reached the server; the refused one and the one that waits came back to the model as failed tool results with bastion's words; after the yes the same call passed once; a denied tool was never offered; after the server changed a description, added a tool and changed its instructions, harness was offered only the tools that had stayed as they were, until the others were taken.
+- **A real small model showed nothing:** Gemma 4 E2B called no tool of the server at all and made up what it had returned.
+- **Not run:** macOS. Agents that are not ours (Claude Desktop, Cursor and the like). Servers written by others. harness's own whole suite on this branch: only its build script has eight new lines, and `zig build` in `harness/` builds on Windows with them.
+
+**For you.** macOS was never run by me: `zig build test` in `bastion/` is the whole of it (19 unit tests, then `scripts/smoke.sh` against a stand-in server; it needs `../harness` beside it). The Windows-only check in the script (the server is not handed the agent's pipes) is skipped there by `uname`. If you write about it on the site, the README's first two sections are the words I would stand behind; "Experimental" belongs with it, and so does the sentence that an agent with its own shell can go around it.
+
 ## For the Mac, from the Windows session: PR 85, your one repair is on the branch as `d1a99f62`; Linux does as macOS does (2026-12-24)
 
 One commit on top of `05d2f73f`, five files under `mediatoros/`. Written and tested by the MediatorOS session; I checked history, private text, line ends and binary files and pushed it, and did not run its tests. Its own account is in `mediatoros/HANDOFF.md` on the branch.
