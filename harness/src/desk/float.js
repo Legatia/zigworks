@@ -177,7 +177,7 @@ function render() {
   // (harness isn't answering: in the error's colour, and whole)
   line.classList.toggle("bad", !S.out && !!S.lost);
   // (a run's label is cut after two rows: whole on hover then)
-  line.title = text && line.scrollHeight > line.clientHeight + 1 ? bidi.line(text) : "";
+  line.title = text && line.scrollHeight > line.clientHeight + 1 ? bidi.line(text, "label", named()) : "";
   // (the session's end: the line goes by itself)
   clearTimeout(liveTimer);
   if (st === "live") liveTimer = setTimeout(render, liveLeft() + 50);
@@ -189,20 +189,26 @@ function render() {
   fitHeight();
 }
 
+/** The names in the line that someone gave (the live session's app, the run's label): each runs its own way. */
+const named = () => [S.live && S.live.app, S.runs && S.runs[0] && S.runs[0].label];
+
 /** The line's words. A live session's are pressed to open the desk, where it is stopped. */
 function sayLine(line, text, live) {
   const b = line.querySelector("button");
   if (live && b) {
     if (b.textContent === text) return;
     b.firstChild.textContent = text;
-    bidi.text(b.firstChild, "label");
+    bidi.text(b.firstChild, "label", named());
     return;
   }
   const had = !!b && b === document.activeElement;
   line.textContent = live ? "" : text;
-  bidi.text(line, "label");
+  bidi.text(line, "label", named());
   line.classList.toggle("live", live);
-  if (live) line.append(link("live", "", text, () => bridge({ open: true })));
+  if (live) {
+    line.append(link("live", "", text, () => bridge({ open: true })));
+    bidi.text(line.querySelector("button").firstChild, "label", named());
+  }
   if (had) focusOn($("face"));
 }
 
@@ -794,7 +800,7 @@ function around(it, rest, where, outcome) {
   meta.textContent = "";
   if (it.urgent) meta.append(el("span", "urg", facts.shift()), facts.length ? " ·\u00a0" : "");
   meta.append(facts.join(" ·\u00a0"));
-  bidi.text(meta, "label");
+  bidi.text(meta, "label", [where.slice(3)]);
   // a written answer and the other items are the desk's (both said where words are the only answer)
   const worded = it.text && it.text !== "none" && !ended();
   box.querySelector('[data-k="desk"] span').textContent = worded && rest > 0 && !(it.choices || []).length ? "Answer in words on the desk ·\u00a0" + rest + " more" : rest > 0 ? (rest === 1 ? "1 more on the desk" : rest + " more on the desk") : worded ? "Answer in words on the desk" : "Open the desk";
@@ -1205,7 +1211,7 @@ $("close").addEventListener("click", () => bridge({ float: false }));
 window.addEventListener("resize", () => {
   const name = $("name"), line = $("line");
   name.title = name.scrollWidth > name.clientWidth ? bidi.line(name.textContent, "name") : "";
-  line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? bidi.line(line.textContent) : "";
+  line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? bidi.line(line.textContent, "label", named()) : "";
   fitHeight();
   sized();
 });

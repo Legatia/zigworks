@@ -367,11 +367,11 @@ const notChanged = (e) => (e instanceof BrokeOff || /^Not changed\b/.test(e.mess
 /** `s` with a capital first letter. */
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** `e`'s text, written only when it differs (a live region isn't said again for the same words). */
-function put(e, text) {
+/** `e`'s text, written only when it differs (a live region isn't said again for the same words). `names`: the names in it that someone gave. */
+function put(e, text, names) {
   if (e.textContent === text) return;
   e.textContent = text;
-  bidi.text(e, "label");
+  bidi.text(e, "label", names);
 }
 
 /** The same for a name that has a line for itself: it runs its own way, and is cut at its own end. */
@@ -733,9 +733,9 @@ addEventListener("beforeinput", shows, true);
 // before. A press of the pointer gives the focus too, and scrolls nothing.)
 addEventListener("focusin", () => { if (!pressing.has("pointer") || begun.get("pointer")?.over) twoFrames(); }, true);
 
-function note(id, text, bad) {
+function note(id, text, bad, names) {
   if (id !== "composeNote" && id !== "voiceNote") return noteNow(id, text, bad);
-  overLog(() => noteNow(id, text, bad), $(id));
+  overLog(() => noteNow(id, text, bad, names), $(id));
   if (bad && text.endsWith(AWAY) && !/^(Not|Recording not) sent/.test(text)) awayNote(() => { if ($(id).textContent === text) note(id, ""); });
 }
 
@@ -787,7 +787,7 @@ function awayOver(asked) {
   for (const x of over) setTimeout(x.clear, Math.max(0, x.at + 4000 - performance.now()));
 }
 
-function noteNow(id, text, bad) {
+function noteNow(id, text, bad, names) {
   const p = $(id);
   if (!text) {
     p.hidden = true;
@@ -796,7 +796,7 @@ function noteNow(id, text, bad) {
   }
   p.hidden = false;
   p.textContent = text;
-  bidi.text(p, "label");
+  bidi.text(p, "label", names);
   p.classList.toggle("bad", !!bad);
 }
 
@@ -938,6 +938,8 @@ function renderCard() {
   $("whoShown").title = bidi.line(S.who.name, "name");
   $("whoShown").hidden = !S.who.name;
   let one = "";
+  // (the names in the two lines that someone gave: each runs its own way)
+  let names = [];
   let two = "";
   if (link !== "ok") {
     // the line in the top bar says what is wrong
@@ -950,10 +952,12 @@ function renderCard() {
     one = "Reading a reply aloud";
     const c = S.convs.find((x) => x.name === (S.speakingConv || S.conv));
     two = c ? "In " + c.title : "";
+    names = c ? [c.title] : [];
   } else if (st === "needs") {
     one = S.items.length === 1 ? "1 open item" : S.items.length + " open items";
   } else if (st === "live") {
     // (as the floating window says it; the strip in the top bar has the rest, and Stop)
+    names = [S.live.app];
     // the small portrait's one line has no room for the app's name: when it ends, whole
     one = avatarSize() === "small" ? "Until " + clock(S.live.until) : S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
   } else if (st === "working") {
@@ -961,6 +965,7 @@ function renderCard() {
     const label = r.by === "owner" ? "“" + r.label + "”" : r.label;
     // (the state above it says "Working"): how long this one has run, how many more there are, and the helpers of them all
     one = label;
+    names = [r.label];
     two = [minutes(r.started), S.runs.length > 1 ? S.runs.length - 1 + " more running" : "", helpersNow()].filter(Boolean).join(" · ");
   } else if (st === "quiet") {
     // (the state above it says "Quiet hours")
@@ -969,10 +974,10 @@ function renderCard() {
     one = "Nothing needs you.";
     two = S.data && S.data.next ? "Next: " + S.data.next : "";
   }
-  put($("line1"), one);
-  $("line1").title = bidi.line(one);
+  put($("line1"), one, names);
+  $("line1").title = bidi.line(one, "label", names);
   $("line1").hidden = !one;
-  put($("line2"), two);
+  put($("line2"), two, names);
   // Read out when the state or this line changes; not the minutes under it, nor the words of the buttons.
   // (a live session is read out by its strip: liveHeard)
   put($("cardSaid"), st === "live" ? "" : [$("stateLabel").textContent, one].filter(Boolean).join(". "));
@@ -1108,7 +1113,7 @@ function renderLive() {
     const how = liveHow(l);
     putName($("liveApp"), l.app);
     // (a narrow window has no room for the desktop: it is in the tip and in what is read out)
-    put($("liveDesk"), " on " + l.desk);
+    put($("liveDesk"), " on " + l.desk, [l.desk]);
     put($("liveUntil"), until);
     put($("liveDot"), how && " · ");
     put($("liveHow"), how);
@@ -1119,7 +1124,7 @@ function renderLive() {
     // (what came of a press on Stop is put there once its room is known)
     if (!liveSaid) put($("liveLast"), last);
     // (a line each, cut short when long: whole in the tip)
-    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + last);
+    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + last, "label", [l.app, l.desk]);
     $("liveLast").classList.toggle("bad", !!liveSaid);
   }
   // It stands in the top bar's free middle, and the bar is as tall with it
@@ -1722,7 +1727,7 @@ function itemBox(it, inChat, shut) {
   if (it.urgent) meta.append(el("span", "urg", "Urgent"), facts ? " · " : "");
   meta.append(facts);
   meta.title = "Item " + it.id;
-  if (meta.textContent) box.append(bidi.text(meta, "label"));
+  if (meta.textContent) box.append(bidi.text(meta, "label", [where.slice(3)]));
   const row = el("div", "choices");
   (it.choices || []).forEach((c) => {
     const b = bidi.apart(spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || ""));
@@ -2987,7 +2992,7 @@ let refused = null;
 
 function sayRefused(conv, why) {
   refused = { conv, why, said: "Not sent" + (conv === S.conv ? "" : " to " + titleOf(conv)) + (why === OVER ? "." : ": " + ended(why)) };
-  note("composeNote", refused.said, true);
+  note("composeNote", refused.said, true, [titleOf(conv)]);
   if (why === AWAY) awayNote(reasonOver);
 }
 
@@ -3078,7 +3083,9 @@ function showLost(conv, text) {
   const b = el("button", "link", "Dismiss");
   b.type = "button";
   acts.append(b);
-  row.append(el("p", null, "Not sent to " + titleOf(conv) + ": no conversation has that name now."), words, acts);
+  const why = el("p");
+  put(why, "Not sent to " + titleOf(conv) + ": no conversation has that name now.", [titleOf(conv)]);
+  row.append(why, words, acts);
   // (the rows move: a press already on its way must not put another one away)
   const still = () => { for (const r of box.querySelectorAll(".actions")) hold(r, true); };
   b.addEventListener("click", () => {
@@ -3689,7 +3696,7 @@ async function sendRecording(r) {
     if (recKept === r && (err.status === 422 || !listed(r.conv))) recKept = null;
     if (recKept === r) recText(r);
     recSay();
-    if (recKept !== r) note("composeNote", "Recording not sent" + (r.conv === S.conv ? "" : " to " + titleOf(r.conv)) + ": " + ended(r.why), true);
+    if (recKept !== r) note("composeNote", "Recording not sent" + (r.conv === S.conv ? "" : " to " + titleOf(r.conv)) + ": " + ended(r.why), true, [titleOf(r.conv)]);
   }
 }
 

@@ -2288,6 +2288,28 @@ await check('bidi.js: a command, an address and an amount in a Hebrew line stand
   eq(bidi.line('Open גדי 5', 'label').replace(/[\u2066-\u2069]/g, (c) => '{' + c.charCodeAt(0).toString(16) + '}'), 'Open {2067}גדי{2069} 5', 'a tooltip:');
 });
 
+await check('bidi.js: a number in Arabic or Persian digits is one part, and quotes of every kind stand on both sides of their word', () => {
+  eq(apart('السعر ٣٫٥ دولار لكل قطعة.'), '٣٫٥ > | ٣٫٥ >', 'a decimal sign:');
+  eq(apart('قیمت ۱٬۲۰۰٫۵۰ یورو است.'), '۱٬۲۰۰٫۵۰ > | ۱٬۲۰۰٫۵۰ >', 'thousands, in Persian digits:');
+  eq(apart('Send ۱۲٫۵ یورو now?', 'label'), '۱۲٫۵ > | یورو <', 'in an English line:');
+  eq(apart('לפתוח את „Mail“ עכשיו?'), '„Mail“ >', 'German quotes:');
+  eq(apart('לפתוח את »Mail« עכשיו?'), '»Mail« >', 'the other way round:');
+  eq(apart("הקובץ 'Mail חדש' נוסף."), 'Mail >', 'quotes that hold more than the Latin word:');
+  eq(apart("Open 'דוח Mail' now?", 'label'), 'דוח Mail < | Mail >', 'a name in quotes in an English line:');
+  eq(apart("Dana's דוח and Tom's Mail", 'label'), 'דוח <', 'apostrophes are no quotes:');
+  eq(apart('افتح Mail، ثم Safari، ثم الملف'), 'Mail > | Safari >', 'an Arabic comma is the line\'s:');
+  eq(apart('ادفع 20 €، 30 € اليوم'), '20 € > | 30 € >', 'between two amounts, too:');
+});
+
+await check('bidi.js: a name someone gave runs in a line of the page\'s words as it does alone', () => {
+  const line = (s, names) => bidi.line(s, 'label', names).replace(/[\u2066-\u2069]/g, (c) => '{' + c.charCodeAt(0).toString(16) + '}');
+  eq(line('Run 5: שלום Safari · started by you', ['שלום Safari']), 'Run 5: {2067}שלום {2066}Safari{2069}{2069} · started by you', 'a run:');
+  eq(line('Not sent to Safari שלום עולם: no such conversation.', ['Safari שלום עולם']), 'Not sent to {2066}Safari {2067}שלום עולם{2069}{2069}: no such conversation.', 'one that begins in Latin letters:');
+  eq(line('Answered: שלום Safari · on the desk', ['שלום Safari']), 'Answered: {2067}שלום {2066}Safari{2069}{2069} · on the desk', 'an answer, and what follows it:');
+  eq(line('In Backup now', ['Backup now']), 'In Backup now', 'no such letter:');
+  eq(line('In שלום Safari', [undefined, '', null]), 'In {2067}שלום{2069} Safari', 'no name given:');
+});
+
 await check('bidi.js: a bracket whose other half stands outside a word of Latin letters is the sentence\'s, not the word\'s', () => {
   eq(apart('לשלם 120 PLN (פעם אחת)'), '120 PLN >', 'after an amount:');
   eq(apart('5% (מתוך 100 PLN)'), '5% > | 100 PLN >', 'an amount in them:');

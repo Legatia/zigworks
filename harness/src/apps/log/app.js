@@ -130,8 +130,8 @@
 
   // the same as a line of this page, a name in Hebrew or Arabic apart in it
   // (bidi.js); `as`: "code" for what holds a tool's call
-  function say(e, s, as) {
-    return bidi.text(put(e, s), as || "label");
+  function say(e, s, as, names) {
+    return bidi.text(put(e, s), as || "label", names && names.map(plain));
   }
 
   // the same where there is only text
@@ -294,7 +294,7 @@
     else if (l.answer != null) add("answered" + (l.answer === "" ? "" : ": " + text(l.answer)), true);
     if (l.steps != null) add(l.steps + TIE + (l.steps === 1 ? "step" : "steps"), false);
     var meta = [when(l.time, true), cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", text(l.run), l.by ? "started by " + starter(l.by) : ""].filter(Boolean);
-    var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP) };
+    var d = { l: l, what: what.join(SEP) || cap(l.kind), meta: meta.join(SEP), names: [text(l.run)] };
     var hay = d.what + " " + d.meta;
     var read = plain(hay);
     d.hay = (read === hay ? hay : hay + " " + read).toLowerCase();
@@ -396,7 +396,7 @@
       .reverse()
       .map(function (d) {
         var l = d.l;
-        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code"), meta: say(el("div", "meta"), d.meta), more: null };
+        var m = { d: d, li: el("li", l.decision === "deny" || l.is_error || endedBadly(l.ended_by) ? "bad" : null), what: say(el("div", "what"), d.what, l.arg == null && l.output == null ? "" : "code"), meta: say(el("div", "meta"), d.meta, "label", d.names), more: null };
         m.li.append(m.what, m.meta);
         lines.append(m.li);
         return m;
@@ -438,7 +438,7 @@
     held(function () {
       made.forEach(function (m) {
         m.d = drawn(m.d.l);
-        say(m.meta, m.d.meta);
+        say(m.meta, m.d.meta, "label", m.d.names);
       });
       runList.forEach(function (r) {
         var b = button(r.rid);
@@ -656,7 +656,7 @@
   function facts(r) {
     var said = ["Run" + TIE + r.rid, when(r.time, false), r.by ? "started by " + starter(r.by) : "", r.conversation && r.conversation !== "main" ? "in " + (titles[r.conversation] || r.conversation) : "", r.steps != null ? r.steps + TIE + (r.steps === 1 ? "step" : "steps") : ""];
     var m = el("span", "meta");
-    say(m, said.filter(Boolean).join(SEP));
+    say(m, said.filter(Boolean).join(SEP), "label", [titles[r.conversation] || r.conversation || ""]);
     // how it ended: "Answered", or the sentence that says why it did not;
     // a run still going says so
     if (r.running && !r.end) m.append(document.createTextNode(SEP), el("span", null, "Running"));
@@ -840,7 +840,7 @@
         if (!loaded) tell();
         // (a run older than the list has its label from its first line)
         var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
-        say(title, "Run " + rid + (label ? ": " + label : ""));
+        say(title, "Run " + rid + (label ? ": " + label : ""), "label", [label]);
         back.hidden = false;
         if (how === "press") step("#run-" + rid);
         take();

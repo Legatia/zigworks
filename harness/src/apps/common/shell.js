@@ -1412,7 +1412,7 @@
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
-    bidi.text(meta, "label");
+    bidi.text(meta, "label", [plain(titles[it.conversation] || it.conversation || "")]);
     if (it.urgent) meta.prepend(el("span", "urg", "Urgent"), document.createTextNode(" · "));
     meta.title = "Item " + it.id;
     b.all = el("button", "link all");
@@ -1842,7 +1842,7 @@
       live.setAttribute("href", deskLink());
       header.insertBefore(live, toggle);
     }
-    live.title = bidi.line(said);
+    live.title = bidi.line(said, "label", [app]);
     live.setAttribute("aria-label", said);
     var more = el("span", "more", ": ");
     more.append(bidi.name(mark(el("span", "app"), app)), document.createTextNode(until));
