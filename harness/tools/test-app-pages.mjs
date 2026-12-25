@@ -1949,6 +1949,41 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
 });
 
+await check('log/app.js: a run cut off, or ended when the list no longer holds it, isn\'t "Running" any more', async () => {
+  const facts = (p) => plain(p.runs()[0].children[1].textContent).split(' · ').pop();
+  const p = await log();
+  p.press(p.runs()[0]);
+  await p.settle();
+  eq(facts(p) + ' ' + p.el('going').hidden, 'Running false', 'it runs:');
+  // harness was away, and started again: its run neither runs nor ended
+  p.st.down = true;
+  await p.next();
+  p.st.runs = [{ ...p.st.runs[0], running: false }, p.st.runs[1]];
+  p.st.down = false;
+  await p.next();
+  await p.settle();
+  eq(facts(p) + ' ' + p.el('going').hidden, 'in House search true', 'cut off:');
+  // more than 99 others started since: its own last line says it
+  for (const [last, said] of [[{ answer: 'Done.', steps: 3 }, 'Answered'], [{ ended_by: 'Too many steps.', steps: 3 }, 'Too many steps.']]) {
+    const q = await log();
+    q.press(q.runs()[0]);
+    await q.settle();
+    q.st.runs = Array.from({ length: 100 }, (_, i) => ({ rid: 200 - i, time: '2026-12-20T19:37:00Z', label: 'r', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }));
+    q.st.lines.push(L(201, { kind: 'turn', rid: 19, run: 'task quotes', ...last }));
+    await q.next();
+    eq(facts(q) + ' ' + q.el('going').hidden, said + ' true', 'ended past the newest 100:');
+  }
+  // the list is read before the run's end is in it, but after its last line came
+  const s = await log();
+  s.st.lines.push(L(21, { kind: 'turn', rid: 19, run: 'task quotes', answer: 'Done.', steps: 3 }), L(22, { kind: 'turn', rid: 22, run: 'more', by: 'owner', text: 'go' }));
+  s.st.runs = [{ rid: 22, time: '2026-12-20T19:37:00Z', label: 'more', by: 'owner', conversation: 'main', parent: null, steps: null, end: '', running: true }, ...s.st.runs];
+  await s.next();
+  s.press(s.el('runsFresh'));
+  await s.settle();
+  const behind = s.runs().find((b) => b.getAttribute('data-run') === '19');
+  eq(plain(behind.textContent).replace(/ · .* · /, ' … '), 'Compare the quotesRun 19 … Answered', 'a list a moment behind its lines:');
+});
+
 await check('log/app.js: a line written after the page was drawn waits behind "N new lines"; an opened run follows its own', async () => {
   const p = await log();
   const first = p.rows()[0];

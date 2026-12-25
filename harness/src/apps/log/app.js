@@ -63,8 +63,10 @@
   var counted = "";
   var slowly = false;
   var unread = "";
-  // a run in the list ended since it was read: the list does not say so yet
+  // a run in the list may have ended since it was read: the list is to say so
   var ended = false;
+  // how the runs ended whose last line was read here, by rid
+  var ends = {};
   // the filter over all lines, while a run is open (which has its own)
   var typed = "";
   // the run the page's address asks for, while it is on its way
@@ -665,26 +667,44 @@
     return m;
   }
 
-  // A run in the list that ended says so by itself, in its own row; the runs
-  // that started since wait, as the lines do. The row being read stays where
-  // it is should another grow by a line.
+  // A run's own last line says how it ended (a last line has the run's steps):
+  // the list as read may not say it yet, and never does of a run that is older
+  // by then than the newest it holds.
+  function lastOf(got) {
+    got.forEach(function (l) {
+      if (l.rid != null && l.steps != null) ends[l.rid] = { end: l.ended_by || "answered", steps: l.steps, running: false };
+    });
+  }
+  function over(list) {
+    return list.map(function (r) {
+      return r.end || !ends[r.rid] ? r : Object.assign({}, r, ends[r.rid]);
+    });
+  }
+
+  // A run in the list that ended, or was cut off, says so by itself, in its
+  // own row; the runs that started since wait, as the lines do. The row being
+  // read stays where it is should another grow by a line. `now`: runs as they
+  // are; one that has an end keeps it.
+  function turned(now) {
+    var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
+    var top = at ? at.getBoundingClientRect().top : 0;
+    now.forEach(function (n) {
+      var r = listed(n.rid);
+      if (!r || r.end || (!n.end && !n.running === !r.running)) return;
+      r.end = n.end;
+      r.steps = n.steps;
+      r.running = n.running;
+      var b = button(r.rid);
+      if (b) b.querySelector(".meta").replaceWith(facts(r));
+    });
+    mark();
+    if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+  }
   function endings() {
     get("api/log/runs?limit=" + RUNS, withRuns)
       .then(function (d) {
         ended = false;
-        var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
-        var top = at ? at.getBoundingClientRect().top : 0;
-        (d.runs || []).forEach(function (now) {
-          var r = listed(now.rid);
-          if (!r || r.end || !now.end) return;
-          r.end = now.end;
-          r.steps = now.steps;
-          r.running = now.running;
-          var b = button(r.rid);
-          if (b) b.querySelector(".meta").replaceWith(facts(r));
-        });
-        mark();
-        if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+        turned(over(d.runs));
       })
       .catch(function () {
         // (asked again with the next lines)
@@ -753,7 +773,7 @@
         });
         var opens = runsRead ? 0 : asksFor();
         opening = opens;
-        runList = d.runs || [];
+        runList = over(d.runs || []);
         runsRead = true;
         // (at the first answer nothing is under the list yet: the lines are asked for after it)
         drawRuns(begun && !wanted);
@@ -826,6 +846,8 @@
         clearTimeout(slow);
         clocks(d);
         var got = d.lines || [];
+        lastOf(got);
+        turned(over(runList));
         var members = {};
         members[rid] = true;
         got.forEach(function (l) {
@@ -872,6 +894,8 @@
       .then(function (d) {
         var got = d.lines || [];
         last = d.last || last;
+        // (harness was away: it may have been started again, and a run it was at cut off)
+        if (misses && runsRead) ended = true;
         misses = 0;
         answers();
         trouble.lines = "";
@@ -901,11 +925,9 @@
             });
           runsStale = true;
           news();
-          got.forEach(function (l) {
-            // (a run's last line has its steps)
-            if (l.steps != null && listed(l.rid) && !listed(l.rid).end) ended = true;
-          });
         }
+        lastOf(got);
+        turned(over(runList));
         if (ended) endings();
         setTimeout(follow, 200);
       })

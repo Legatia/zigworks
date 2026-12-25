@@ -96,7 +96,8 @@ was just drawn, and Enter held down opens one row, not one after another.
 The folders in the trail of Files stay where they are and take a press at
 once, unless the page was scrolled with the new list.
 A run opened in Log leaves its list of runs as it is; those that started
-since wait behind "1 new run".
+since wait behind "1 new run". A run of the list that ended, or was cut off
+by a restart, says so in its own row.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
