@@ -2552,7 +2552,7 @@ function drawLink(url, parts, cls) {
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   drawParts(a, parts, true);
-  return showsHost(formText(parts), url) ? [a] : [a, el("span", "host", " (" + url.host + ")")];
+  return showsHost(formText(parts), url) ? [a] : [a, " ", el("span", "host", "(" + url.host + ")")];
 }
 
 /** Where the address at the start of `s` ends: before what closes the sentence, and a bracket that was opened before it. */
@@ -2587,13 +2587,24 @@ function drawText(to, text, last) {
   if (from < text.length) to.append(text.slice(from));
 }
 
+/** A link's words. The unseen marks that turn the letters after them around have no say in them: the words read as written, and the site after them stays beside them. */
+function linkWords(to, s) {
+  s.split(/([\u202a-\u202e\u2066-\u2069]+)/).forEach((x, i) => {
+    if (i % 2 === 0) return x && to.append(x);
+    const mark = el("span", "", x);
+    mark.style.display = "inline-block";
+    to.append(mark);
+  });
+}
+
 function drawParts(to, parts, inLink) {
   parts.forEach((x, i) => {
-    if (typeof x === "string") return inLink ? to.append(x) : drawText(to, x, i === parts.length - 1);
+    if (typeof x === "string") return inLink ? linkWords(to, x) : drawText(to, x, i === parts.length - 1);
     if (x.tag === "a") return to.append(...drawLink(x.url, x.parts));
     const e = el(x.tag);
-    if (x.tag === "code" || x.tag === "pre") e.textContent = formText(x.parts);
-    else drawParts(e, x.parts, inLink);
+    if (x.tag !== "code" && x.tag !== "pre") drawParts(e, x.parts, inLink);
+    else if (inLink) linkWords(e, formText(x.parts));
+    else e.textContent = formText(x.parts);
     to.append(e);
   });
 }

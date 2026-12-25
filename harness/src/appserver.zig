@@ -2046,6 +2046,11 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // one rule for all of harness's pages, in the file they share
     // (the room a title's path has to break is an empty element, no letter)
     try expectHas(bidi_js, "if (i) e.insertBefore(document.createElement(\"wbr\"), n);");
+    // a link's site stays beside its link in a line from the right, and a line of links alone runs as its first link does
+    try expectHas(bidi_js, "l = l.split(SITE).join(own === \"rtl\" ? \"\\u05d0\" : \"x\");");
+    try expectHas(bidi_js, "if (n.tagName === \"A\") site = kind === \"x\" ? \"x\" : JOINS.test(s.slice(-80)) ? \"\\u05d0\" : SITE;");
+    try expectHas(bidi_js, "if (side(got.plain.slice(from, to))) return;");
+    try expectHas(bidi_js, "list[i].node.style.unicodeBidi = \"normal\";");
     // a command reads as it will run: an option is never parted at its dashes, by elements
     // alone; the text before and after it is no part of its box
     try expectHas(bidi_js, "var OPTION = /(^|[^\\w-])([`\"'(\\[{<“‘«（「『【《]{0,3}(--?)(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])(?:[\\w\\u00c0-\\u0dff-]|\\.(?=\\w))*(?:[=:][\"'`]?(?:[\\w.:%+@*~^$#-]|,(?=\\w)){1,16}[\"'`]?(?![\\w=&/.:%+@*~^$#-]))?[`\"')\\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;");
@@ -4690,7 +4695,12 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(js, "return /^https?:$/.test(u.protocol) && u.host ? u : null;");
     try expectHas(js, "a.target = \"_blank\";");
     try expectHas(js, "a.rel = \"noopener noreferrer\";");
-    try expectHas(js, "el(\"span\", \"host\", \" (\" + url.host + \")\")");
+    try expectHas(js, "[a, \" \", el(\"span\", \"host\", \"(\" + url.host + \")\")]");
+    // the unseen marks that turn letters around do nothing in a link's words, its code included
+    try expectHas(js, "s.split(/([\\u202a-\\u202e\\u2066-\\u2069]+)/).forEach((x, i) => {");
+    try expectHas(js, "mark.style.display = \"inline-block\";");
+    try expectHas(js, "return inLink ? linkWords(to, x) : drawText(");
+    try expectHas(js, "else if (inLink) linkWords(e, formText(x.parts));");
     // no lookbehind: the whole script would not run in an older WebKit
     try t.expect(std.mem.indexOf(u8, js, "(?<!") == null);
     try t.expect(std.mem.indexOf(u8, js, "(?<=") == null);

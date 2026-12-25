@@ -58,6 +58,8 @@
   // amounts between them (what comes after the last one stays where it is);
   // in a command each word is its own
   var IN_LTR = new RegExp("`[^`]+`|" + QUOTED + "|" + STRAIGHT + "|" + WORDS + "(?:[,.!?\\u2026\\u060c]?[ \\t\\u00a0]+(?:" + AMOUNT + "[ \\t\\u00a0]+)?" + WORDS + ")*|" + NUMBER, "gu");
+  // what joins the word after it to the run before it, at a text's end
+  var JOINS = new RegExp(R + MARK + "*(?:-" + AMOUNT + ")?[,.!?\\u2026\\u060c]?[ \\t\\u00a0]+(?:" + AMOUNT + "[ \\t\\u00a0]+)?$", "u");
   var IN_CODE = new RegExp(WORD + "|" + NUMBER, "gu");
   // from right to left: what may hold such letters and still is no part of the sentence
   var IN_RTL = new RegExp("`[^`]+`|" + QUOTED + "|[^\\s`\\u201c-\\u201e\\u00ab\\u00bb\\u2039\\u203a]+", "gu");
@@ -91,6 +93,8 @@
     return m ? (m[1] ? "rtl" : "ltr") : "";
   }
 
+  // stands for the site's name after a right-to-left link while a line is read
+  var SITE = "\ufffc";
   var same = function (n) { return new Array(n + 1).join("\u05d0"); };
   var count = function (s, c) { return s.split(c).length - 1; };
 
@@ -292,6 +296,7 @@
         var own = as && !(as === "call" && /^ {2}/.test(l)) ? as : side(plain ? plain.slice(at, at + l.length) : l) || side(l);
         var said = own === "label" && ANSWERED.exec(l), end = at + l.length;
         var mine = own === "label" && held ? held.filter(function (r) { return r[0] >= at && r[1] <= end; }) : [];
+        l = l.split(SITE).join(own === "rtl" ? "\u05d0" : "x");
         if (mine.length) {
           // a name runs as it does where it stands alone; what is before and after it, as in any line
           var from = at;
@@ -315,7 +320,7 @@
 
   /** The text in `e` piece by piece: { node, from, to, whole }. What stands apart already (a link, code, a character's code) is one piece. */
   function pieces(e) {
-    var list = [], opts = [], s = "", plain = "";
+    var list = [], opts = [], s = "", plain = "", site = "x";
     (function walk(p) {
       for (var n = p.firstChild; n; n = n.nextSibling) {
         var len = n.nodeType === 3 || n.nodeType === 1 ? n.textContent.length : 0;
@@ -325,7 +330,9 @@
           s += n.data;
           plain += n.data;
         } else if (/^(?:A|CODE|PRE|BDI)$/.test(n.tagName) || n.classList.contains("spelled") || n.classList.contains("host")) {
-          var kind = n.tagName === "PRE" ? "\n" : /^(?:A|BDI)$/.test(n.tagName) && side(n.textContent) === "rtl" ? "\u05d0" : "x";
+          var kind = n.tagName === "PRE" ? "\n" : /^(?:A|BDI)$/.test(n.tagName) && side(n.textContent) === "rtl" ? "\u05d0" : n.classList.contains("host") ? site : "x";
+          // (the site's name after a right-to-left link stays with that link: in the run the link ends, or by itself, not with a Latin word after it)
+          if (n.tagName === "A") site = kind === "x" ? "x" : JOINS.test(s.slice(-80)) ? "\u05d0" : SITE;
           if (n.tagName === "A") name(n, true);
           else if (n.tagName === "CODE" || n.tagName === "PRE") text(n, "code");
           list.push({ node: n, from: s.length, to: s.length + len, whole: true });
@@ -370,8 +377,18 @@
       list.splice(i + 1, 0, { node: x.node.splitText(at - x.from), from: at, to: x.to });
       x.to = at;
     };
+    // a line of links alone: the browser passes over what stands apart, so the first link is let in for the line to run its way
+    var lead = function (from, to) {
+      if (side(got.plain.slice(from, to))) return;
+      for (var i = where(from); i < list.length && list[i].from < to; i++) {
+        if (list[i].whole && list[i].node.dir === "rtl") {
+          list[i].node.style.unicodeBidi = "normal";
+          return;
+        }
+      }
+    };
     var range = null;
-    all(got.text, as, got.plain, turn, named(e.textContent, names)).reverse().forEach(function (w) {
+    all(got.text, as, got.plain, function (from, to) { turn(from, to); if (!as || as === "call") lead(from, to); }, named(e.textContent, names)).reverse().forEach(function (w) {
       parted(w[1]);
       parted(w[0]);
       var i = where(w[0]), j = where(w[1] - 1), a = list[i].node, b = list[j].node;
