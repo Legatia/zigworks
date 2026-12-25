@@ -677,8 +677,9 @@ function seenAt(r) {
 }
 const shifted = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) >= 2;
 
-// Where the page last found each row of answers: on screen (`seen`), in the
-// window (`top`), and in what it is scrolled in (`at`: a scroll of the
+// Where the page last found each row of answers, and each open item's box (in
+// one column the log's items show no answers, and their texts are read all the
+// same): on screen (`seen`), in the window (`top`), and in what it is scrolled in (`at`: a scroll of the
 // owner's leaves that as it is, and a pan leaves both). `foundIn`: the sizes
 // it was found in; `windowIs`: the window's own among them, which no pinch
 // changes.
@@ -687,7 +688,7 @@ let foundIn = "";
 let windowIs = "";
 function found() {
   const [log, side, page] = [$("log"), document.querySelector(".side"), document.documentElement];
-  stood = new Map([...rows()].map((r) => {
+  stood = new Map([...rows(), ...openItems()].map((r) => {
     const top = r.getBoundingClientRect().top;
     return [r, { seen: seenAt(r), top, at: top + scrollY + (log.contains(r) ? log : side).scrollTop }];
   }));
@@ -701,8 +702,8 @@ function found() {
  * (Where a size has changed, what scrolls may have been moved for it. The
  * window's moves it sideways too, and the part that is seen of a page that is
  * zoomed into: there its place on screen counts as well. So it does while the
- * page glides.) Lines that went by with it, or with what the browser scrolled
- * or the page glides to, weren't read (judge).
+ * page glides.) Lines that went by with it or with their item's box, or with
+ * what the browser scrolled or the page glides to, weren't read (judge).
  */
 function moved() {
   const [was, sizes, size] = [stood, foundIn, windowIs];
@@ -717,6 +718,7 @@ function moved() {
     // (a message's own buttons stand in no item)
     const box = r.closest(".item");
     if (box && (shoved || showing || gliding())) passed(seenOf(box), was.get(r).seen.y - now.seen.y);
+    if (r === box) continue;
     if (shoved) holdMoved(r, S.drawn);
     else if (showing && gone) {
       r.rolledAt = Date.now();
@@ -3430,8 +3432,11 @@ addEventListener("popstate", () => {
   requestAnimationFrame(inPlace);
 });
 addEventListener("hashchange", () => {
-  if (window.matchMedia("(max-width: 900px)").matches) placeWas.page = 0;
   inPlace();
+  if (window.matchMedia("(max-width: 900px)").matches) {
+    placeWas.page = 0;
+    toFirstScreen();
+  }
   let to = "";
   try {
     to = decodeURIComponent(location.hash.slice(1)) || "main";
@@ -3440,13 +3445,16 @@ addEventListener("hashchange", () => {
   else address();
 });
 
+/** The page goes to its first screen at once, by itself: what that passes isn't read, and the answers it moves are held. */
+const toFirstScreen = () => heldRows(() => window.scrollTo(0, 0), true);
+
 /** Opens the conversation `name`. `fromList`: pressed under Conversations. */
 async function openConv(name, fromList) {
   // In one column the chat is above the lists, out of sight from them: the
   // page goes back to its first screen (the avatar, the chat, the message
   // field) and the focus to the chat's heading.
   if (fromList && window.matchMedia("(max-width: 900px)").matches) {
-    if (keyed || reducedMotion) window.scrollTo(0, 0);
+    if (keyed || reducedMotion) toFirstScreen();
     else glide(() => window.scrollTo({ top: 0, behavior: "smooth" }));
     $("chatTitle").focus({ preventScroll: true });
   } else if (fromList && !keyed && window.matchMedia("(pointer: fine)").matches) {
@@ -4094,6 +4102,7 @@ async function ensureAvatar() {
     }
     S.avatar = av;
     S.avatar.setState(stateNow());
+    addPortrait(false);
     $("emptyStage").hidden = true;
   } catch (e) {
     if (gen !== S.avatarGen) return;
@@ -4116,7 +4125,14 @@ function avatarNote() {
 /** The outline shows until an avatar draws; the button once there is none. */
 function emptyStage(none) {
   $("emptyStage").hidden = false;
-  $("addPortraitBtn").hidden = !none;
+  addPortrait(none);
+}
+
+/** "Add a portrait" comes or goes: with the focus on it (Settings, opened from it, gives it back), that goes to "Settings". */
+function addPortrait(on) {
+  const b = $("addPortraitBtn");
+  if (!on && document.activeElement === b) $("settingsBtn").focus({ preventScroll: true });
+  b.hidden = !on;
 }
 
 // ---- loading and the long-poll ----
@@ -4324,6 +4340,7 @@ function tell(id, text, bad) {
   if (text && !bad && text !== SAVING) saidTimers.set(id, setTimeout(() => tell(id, ""), 4000));
   // a new attempt here, or a change taken: what the desk says of the last one no longer holds
   if (!bad && deskSaid && deskSaid.at === id) sayOnDesk(id, "");
+  if ((!bad || !text) && unseen.delete(id)) lookAgain();
 }
 
 // harness was away for something asked here. The feed, asked for before
@@ -4369,13 +4386,90 @@ function refusal(e, what = "Not saved. ") {
 let deskSaid = null;
 
 /** A change not taken once Settings is closed, or made from the top bar, is said under the chat; no `text` takes that away. */
-function sayOnDesk(at, text, what = "Not saved: ") {
+function sayOnDesk(at, text, what = "Not saved: ", more = "") {
   if (deskSaid && $("composeNote").textContent === deskSaid.text) note("composeNote", "");
   deskSaid = null;
   if (!text) return;
   // (harness's own sentence may begin so already)
-  deskSaid = { at, text: (/^Not /.test(text) ? "" : what) + ended(text) };
+  const said = (/^Not /.test(text) ? "" : what) + ended(text);
+  deskSaid = { at, said, text: said + more };
   note("composeNote", deskSaid.text, true);
+}
+
+// The refusals in Settings that nobody can have read yet, by the line they
+// stand in, the latest last: its pane isn't the one that shows, the line is
+// out of the pane's view, or it came a moment before Settings was closed.
+// Each marks its pane's tab until the line was in view for a second; the
+// desk says the latest once Settings is closed.
+const unseen = new Map();
+let unseenTimer = 0;
+const READ = 1000;
+
+/** The refusal `text` stands in the line `at`. Settings closed, the desk says it now. */
+function alsoOnDesk(at, text, what = "Not saved: ") {
+  const open = $("settings").open;
+  if (!open) sayOnDesk(at, text, what);
+  unseen.delete(at);
+  unseen.set(at, { text, what, since: 0, said: !open, behind: null });
+  lookAgain();
+}
+
+/** What a pane shows its lines in: under the tabs, to the dialog's foot. */
+function paneView() {
+  const view = scroller().getBoundingClientRect();
+  return { top: Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom), bottom: view.bottom };
+}
+
+/** Goes over `unseen`: what no longer stands or was read goes, and the tabs say what is left. */
+function lookAgain() {
+  clearTimeout(unseenTimer);
+  const now = performance.now();
+  const open = $("settings").open;
+  const view = unseen.size && open && !document.hidden && paneView();
+  for (const [id, u] of unseen) {
+    const p = $(id);
+    if (!p || p.hidden || !p.classList.contains("bad")) {
+      unseen.delete(id);
+      continue;
+    }
+    const r = view && p.getClientRects().length ? p.getBoundingClientRect() : null;
+    const there = r && r.top >= view.top - 1 && (r.bottom <= view.bottom + 1 || (r.height > view.bottom - view.top && r.top < view.bottom - 20));
+    if (!there) u.since = 0;
+    else if (!u.since) u.since = now;
+    else if (now - u.since >= READ) unseen.delete(id);
+  }
+  const words = new Map();
+  for (const [id, u] of unseen) if (!u.since) words.set($(id).closest(".pane").id, !u.what ? "No answer" : u.what.startsWith("Not undone") ? "Not undone" : "Not saved");
+  const told = [];
+  for (const x of tabs) {
+    const word = words.get(x.getAttribute("aria-controls"));
+    x.classList.toggle("unseen", !!word);
+    if (!word) x.removeAttribute("title");
+    else {
+      x.title = word;
+      told.push(x.textContent + ": " + word.toLowerCase());
+    }
+  }
+  put($("tabSaid"), told.join("; "));
+  if (unseen.size && open) unseenTimer = setTimeout(lookAgain, 250);
+}
+
+/** Settings has closed: the latest refusal it didn't show long enough is said on the desk, and that there are more. */
+function sayUnseen() {
+  clearTimeout(unseenTimer);
+  let last = null;
+  for (const [id, u] of unseen) {
+    if (wasRead(u)) unseen.delete(id);
+    else if (!u.said) last = [id, u];
+    u.since = 0;
+    u.said = true;
+  }
+  if (last) sayLast(...last, unseen.size - 1);
+}
+const wasRead = (u) => u.since && performance.now() - u.since >= READ;
+function sayLast(id, u, more) {
+  sayOnDesk(id, u.text, u.what, more ? " " + more + " more in Settings." : "");
+  deskSaid.behind = u.behind;
 }
 
 /**
@@ -4386,9 +4480,14 @@ function sayOnDesk(at, text, what = "Not saved: ") {
  */
 function notSaved(at, e, what = "Not saved: ") {
   tell(at, refusal(e), true);
-  if ($("settings").open) return;
   const first = e.cause && $(e.cause);
-  if (!first || first.hidden || !first.classList.contains("bad")) return sayOnDesk(at, refusal(e, ""), unless(e, what));
+  if (!first || first.hidden || !first.classList.contains("bad")) return alsoOnDesk(at, refusal(e, ""), unless(e, what));
+  if ($("settings").open) {
+    // (the reason, unread, marks the tab for both)
+    if (unseen.has(e.cause)) unseen.get(e.cause).behind = at;
+    else alsoOnDesk(at, refusal(e, ""), unless(e, what));
+    return;
+  }
   if (!deskSaid || deskSaid.at !== e.cause) sayOnDesk(e.cause, first.firstChild.textContent);
   deskSaid.behind = at;
 }
@@ -4409,6 +4508,15 @@ function settingsBack(asked = 0) {
   const only = (text) => text === AWAY || text === AWAY + " Not saved." || text.endsWith(OUT);
   const kept = (id) => document.querySelector('#settings [aria-invalid="true"][aria-describedby~="' + id + '"]');
   const desk = deskSaid; // (a setting's line that goes takes it away)
+  // (what the desk is to say once Settings closes: as what it says now, below)
+  for (const [id, u] of unseen) {
+    if (!only(u.text)) continue;
+    const field = [id, u.behind].map((x) => x && kept(x)).find(Boolean);
+    if (field) u.text = field.labels[0].textContent + ", in Settings";
+    else if (id === "upOutcome" || id === "fitOutcome") u.text = "Portrait, in Settings";
+    else continue;
+    u.what = "Not saved: ";
+  }
   for (const p of document.querySelectorAll("#settings .outcome.bad:not([hidden]):not(.failed)")) {
     if (!p.firstChild || !only(p.firstChild.textContent)) continue;
     if (p.id === "whoWordsOutcome") {
@@ -4421,7 +4529,7 @@ function settingsBack(asked = 0) {
     else if (kept(p.id) || p.id === "upOutcome" || p.id === "fitOutcome") tell(p.id, "Not saved.", true);
     else tell(p.id, "");
   }
-  if (desk && only(desk.text.replace(/^(Portrait not|Not) \w+: /, ""))) {
+  if (desk && only(desk.said.replace(/^(Portrait not|Not) \w+: /, ""))) {
     // (the field's own name, where one is still to be saved; that harness
     // was away goes by itself once it was there to read: see awayOver)
     const at = [desk.at, desk.behind].find((id) => id && kept(id));
@@ -4738,6 +4846,19 @@ function dropRefused(id, at) {
 // Each single-line field of Settings: how to give up the edit in it (Escape)
 const dropOf = new Map();
 
+// ... and, with the line under it, how to ask what harness has
+const hasOf = new Map();
+/** A refused value that harness has by now, given to it elsewhere, isn't refused any more. (Not while the provider it was typed for is on its way.) */
+function nowTaken() {
+  const moving = $("sysProvider").value !== ((S.settings.system || {}).provider || "");
+  for (const [input, [at, now]] of hasOf) {
+    if (input.getAttribute("aria-invalid") !== "true" || input.value.trim() !== now()) continue;
+    if (moving && sysFields.some(([id]) => id === input.id)) continue;
+    input.removeAttribute("aria-invalid");
+    tell(at, "");
+  }
+}
+
 /**
  * A single-line field. It is saved when it is left by Tab or the pointer,
  * or on Enter: `now` is what harness has, `send` posts the new value.
@@ -4807,6 +4928,7 @@ function savedOnChange(id, at, now, send) {
     filled.delete(input);
     if ($(at).classList.contains("ok")) tell(at, "");
   });
+  hasOf.set(input, [at, now]);
   dropOf.set(input, () => {
     dropped = true;
     input.value = now();
@@ -4967,7 +5089,7 @@ async function setTheme(choice) {
     if (S.settings) S.settings.theme = themeHad;
     // said where the press was: in Settings while it is open, else under the chat
     if ($("settings").open) tell("themeOutcome", refusal(e), true);
-    else sayOnDesk("themeOutcome", refusal(e, ""), unless(e, "Not saved: "));
+    alsoOnDesk("themeOutcome", refusal(e, ""), unless(e, "Not saved: "));
   }
   themeAsked = null;
   if (!waiting.has(themes)) themeHad = null;
@@ -5043,7 +5165,7 @@ async function setAvatarSize(size) {
     renderSizeChoice();
     // said where the press was: in Settings while it is open, else under the chat
     if ($("settings").open) tell("sizeOutcome", refusal(e), true);
-    else sayOnDesk("sizeOutcome", refusal(e, ""), unless(e, "Not saved: "));
+    alsoOnDesk("sizeOutcome", refusal(e, ""), unless(e, "Not saved: "));
   }
   sizeHad = null;
 }
@@ -5079,6 +5201,7 @@ function showTab(tab, focus) {
   $("settingsBody").scrollTop = 0;
   if (scroller() === $("settings")) $("settings").scrollTop = Math.min($("settings").scrollTop, $("settings").querySelector(".dlg-head").offsetHeight + 24);
   if (focus) tab.focus();
+  lookAgain();
   renderFacts();
   if (tab.id === "tabConn") loadConnectors();
   if (tab.id === "tabChanges") loadChanges();
@@ -5354,7 +5477,8 @@ $("whoWordsBtn").addEventListener("click", () => once($("whoWordsBtn"), async ()
         wordsSaid();
       });
     }
-    return wordsSaid();
+    wordsSaid();
+    return alsoOnDesk("whoWordsOutcome", refusal(e, ""), unless(e, "Not saved: "));
   }
   wordsGoing = false;
   S.who.words = words;
@@ -5631,19 +5755,67 @@ const undoing = new Set();
 async function loadChanges() {
   // until the first answer; a later load keeps the list that is there
   if (!changes) note("chgCount", "Loading…");
+  const mine = ++changesAsked;
+  let got = null;
   let failed = "";
   try {
-    const got = await api("changes");
+    got = await api("changes");
     // (as the connectors)
     if (got.note && !(got.changes || []).length) failed = got.note;
-    else changes = got;
-    note("chgFail", failed || !got.note ? "" : ended(got.note), true);
   } catch (e) {
     failed = refusal(e, "");
   }
-  loadFailed($("chgFailed"), failed && "The changes didn't load: " + ended(failed));
-  renderChanges();
+  // (asked for again meanwhile: that answer is the newer one)
+  if (mine !== changesAsked) return;
+  drawList(() => {
+    if (got && !failed) changes = got;
+    // (an Undo refused in a row that is gone stands there until it was read)
+    if (got && (!failed && got.note || !unseen.has("chgFail"))) note("chgFail", failed || !got.note ? "" : ended(got.note), true);
+    loadFailed($("chgFailed"), failed && "The changes didn't load: " + ended(failed));
+    renderChanges();
+  });
 }
+let changesAsked = 0;
+
+// What a new answer changes in the list waits while a press is down on it,
+// and while an Undo asks in a list too short to scroll: no row moves from
+// under the hand. `listMoved` is when the rows last moved all the same.
+let listWaits = null;
+let listPressed = false;
+let listMoved = -1000;
+const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
+
+/**
+ * Draws what has come for the list of changes (`draw`). The row whose Undo
+ * asks, or that has the focus, stays where it is, and in a list that is
+ * scrolled the first one in view: what comes above it is scrolled past.
+ */
+function drawList(draw) {
+  const list = $("chgList");
+  const pane = scroller();
+  const asks = list.querySelector(".armed");
+  listWaits = list.getClientRects().length && (listPressed || (asks && pane.scrollHeight <= pane.clientHeight)) ? draw : null;
+  if (listWaits) return;
+  const view = paneView();
+  const first = [...list.children].find((li) => li.getBoundingClientRect().bottom > view.top);
+  const held = (asks || document.activeElement).closest("#chgList li") || (list.getBoundingClientRect().top < view.top ? first : null);
+  const by = held || first;
+  const top = by && by.getBoundingClientRect().top;
+  draw();
+  const now = by && chgRow(by.dataset.n);
+  if (!now || !now.getClientRects().length) return;
+  const moved = () => now.getBoundingClientRect().top - top;
+  if (held) pane.scrollTop += moved();
+  if (Math.abs(moved()) > 1) listMoved = performance.now();
+}
+function listStill() {
+  if (listWaits) setTimeout(() => { if (listWaits) drawList(listWaits); }, 0);
+}
+$("chgList").addEventListener("pointerdown", () => { listPressed = true; });
+for (const on of ["pointerup", "pointercancel"]) addEventListener(on, () => {
+  listPressed = false;
+  listStill();
+}, true);
 retry("chgAgain", loadChanges, "tabChanges");
 
 /**
@@ -5660,13 +5832,15 @@ function undoSaid(n, said, ok, at = Date.now() / 1000) {
   // (a list read since the press may say so already)
   const known = !!c && !!c.undone_at;
   if (ok && c && !known) c.undone_at = at;
-  if (!ok && !$("settings").open) sayOnDesk("chgSaid" + n, said, ok === null ? "" : "Not undone: ");
   // (taken after all: what the desk says of it no longer holds)
   if (ok && deskSaid && deskSaid.at === "chgSaid" + n) sayOnDesk(deskSaid.at, "");
-  const li = $("chgList").querySelector('li[data-n="' + n + '"]');
+  const li = chgRow(n);
   // its change is not in the list any more: said above it
-  if (!li) return note("chgFail", ended(said), !ok);
+  if (!li) note("chgFail", ended(said), !ok);
+  if (!li && !ok) alsoOnDesk("chgFail", said, ok === null ? "" : "Not undone: ");
+  if (!li) return;
   if (li.offsetHeight) li.style.height = li.offsetHeight + "px";
+  if (rowWords) rowWords.observe(li.querySelector(".chg-text"));
   undoClear(li);
   const b = li.querySelector("button.btn");
   const facts = li.querySelector(".chg-meta");
@@ -5685,7 +5859,10 @@ function undoSaid(n, said, ok, at = Date.now() / 1000) {
   if (!ok) {
     li.classList.add("refused");
     if (b) b.setAttribute("aria-describedby", "chgWhat" + n + " " + p.id);
-    return cutRow(li);
+    // (its pane doesn't show: the row has no height to keep, and says both)
+    if (!li.offsetHeight) li.classList.add("whole");
+    cutRow(li);
+    return alsoOnDesk(p.id, said, ok === null ? "" : "Not undone: ");
   }
   facts.title = bidi.line(said);
   // the button goes; the focus stays with the row when it was here
@@ -5710,7 +5887,7 @@ function undoAsk(n) {
     }
     // (pressed again meanwhile: what comes of that is said)
     if (!undoLost.delete(n)) return;
-    const li = $("chgList").querySelector('li[data-n="' + n + '"]');
+    const li = chgRow(n);
     if (li && c && c.undone_at) undoSaid(n, "Undone.", true, c.undone_at);
     else if (li) undoClear(li);
   });
@@ -5756,15 +5933,26 @@ function cutRow(li) {
   });
   p.after(more);
 }
-// in a window of another width a row's words need another height: it is free again, with all of them
+/** The row `li` has the height its words need again, with all of them. */
+function freeRow(li) {
+  li.style.height = $("chgSaid" + li.dataset.n).style.maxHeight = "";
+  li.classList.toggle("whole", li.classList.contains("refused"));
+  for (const e of li.querySelectorAll(".more")) e.remove();
+}
+// in a window of another width a row's words need another height
 let chgWidth = window.innerWidth;
 window.addEventListener("resize", () => {
   if (window.innerWidth === chgWidth) return;
   chgWidth = window.innerWidth;
-  for (const li of $("chgList").querySelectorAll('li[style*="height"]')) {
-    li.style.height = $("chgSaid" + li.dataset.n).style.maxHeight = "";
-    li.classList.toggle("whole", li.classList.contains("refused"));
-    for (const e of li.querySelectorAll(".more")) e.remove();
+  for (const li of $("chgList").querySelectorAll('li[style*="height"]')) freeRow(li);
+});
+// and so they do with the reader's own spacing
+const rowWords = globalThis.ResizeObserver && new ResizeObserver((all) => {
+  for (const { target } of all) {
+    const li = target.closest("li");
+    if (!li || !li.style.height || !li.offsetHeight) continue;
+    const [row, words] = [li.getBoundingClientRect(), target.getBoundingClientRect()];
+    if (words.top < row.top - 1 || words.bottom > row.bottom + 1) freeRow(li);
   }
 });
 
@@ -5820,9 +6008,12 @@ function undoButton(c, what) {
     }
     if (on) armedUndo = off;
     else if (armedUndo === off) armedUndo = null;
+    if (!on) listStill();
   };
   b.addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); });
-  b.addEventListener("click", () => once(b, async () => {
+  b.addEventListener("click", (e) => once(b, async () => {
+    // (a pointer's press, on its way as the rows moved, was meant for another)
+    if (!armed && e.detail && performance.now() - listMoved < 500) return;
     if (!armed) return ask(true);
     // on its way before the question was there
     if (performance.now() - askedAt < 500) return;
@@ -5847,10 +6038,12 @@ function undoButton(c, what) {
   return b;
 }
 
+// what each row of the list was drawn from
+const drawnFrom = new WeakMap();
+
+/** The list as harness has it. A row that is the same stays the element it is: its question, what came of its Undo, the focus and picked words stay with it. */
 function renderChanges() {
   const list = $("chgList");
-  list.textContent = "";
-  armedUndo = null;
   $("chgEmpty").hidden = true;
   if (!changes) return note("chgCount", "");
   const all = changes.changes || [];
@@ -5859,45 +6052,72 @@ function renderChanges() {
   $("chgCount").hidden = all.length === 0;
   // ("didn't load" stands there instead)
   $("chgEmpty").hidden = all.length > 0 || !$("chgFailed").hidden;
-  for (const c of all) {
-    const li = el("li");
-    li.dataset.n = c.n;
-    const head = el("div", "conn-head");
-    // its number, as harness's sentences name it, its time, and when it was undone: facts in a row over the sentence
-    const facts = el("span", "chg-meta");
-    const made = el("span", "part", "· ");
-    made.append(el("span", "at", when(c.at)));
-    facts.append(el("span", "part", "Change " + c.n), " ", made);
-    if (c.undone_at) {
-      const undone = el("span", "part", "· Undone ");
-      undone.append(el("span", "at", when(c.undone_at)));
-      facts.append(" ", undone);
-    }
-    const what = el("span", "chg-what", /[.!?]$/.test(c.said) ? c.said : c.said + ".");
-    what.id = "chgWhat" + c.n;
-    // what came of its Undo (undoSaid), and what its Undo asks (a tag on the row's corner)
-    // (no paragraph: a space the reader's own sheet gives those isn't the row's)
-    const said = el("div", "outcome");
-    said.id = "chgSaid" + c.n;
-    const tag = el("p", "ask");
-    const words = el("div", "chg-text");
-    words.append(facts, what, said);
-    head.append(words);
-    if (!c.undone_at && c.undo) head.append(undoButton(c, what));
-    for (const p of [said, tag]) {
-      p.setAttribute("role", "status");
-      p.hidden = true;
-    }
-    // its Undo is on its way: this row says so as the one before did, and takes no press
-    const b = undoing.has(c.n) && head.querySelector("button.btn");
-    if (b) {
-      put(tag, "Undoing…");
-      tag.hidden = false;
-      b.setAttribute("aria-disabled", "true");
-    }
-    li.append(head, tag);
-    list.append(li);
+  const had = new Map([...list.children].map((li) => [li.dataset.n, li]));
+  const focused = document.activeElement.closest("#chgList li");
+  const rows = all.map((c) => {
+    const li = had.get(String(c.n));
+    const from = JSON.stringify([c.said, when(c.at), c.undone_at ? when(c.undone_at) : "", !!c.undo]);
+    if (li && drawnFrom.get(li) === from) return li;
+    const row = changeRow(c);
+    drawnFrom.set(row, from);
+    return row;
+  });
+  const stay = new Set(rows);
+  for (const li of had.values()) if (!stay.has(li)) li.remove();
+  let next = list.firstElementChild;
+  for (const li of rows) {
+    if (li === next) next = li.nextElementSibling;
+    else list.insertBefore(li, next);
   }
+  if (armedUndo && !list.querySelector(".armed")) armedUndo = null;
+  // its row was drawn anew, or is gone: the focus goes to the new one's Undo or facts, or to the tab
+  if (focused && !focused.isConnected) {
+    const li = chgRow(focused.dataset.n);
+    const to = li ? li.querySelector("button.btn") || li.querySelector(".chg-meta") : $("tabChanges");
+    if (li && to.tagName !== "BUTTON") to.tabIndex = -1;
+    to.focus({ preventScroll: true });
+  }
+}
+
+/** The row of change `c`. */
+function changeRow(c) {
+  const li = el("li");
+  li.dataset.n = c.n;
+  const head = el("div", "conn-head");
+  // its number, as harness's sentences name it, its time, and when it was undone: facts in a row over the sentence
+  const facts = el("span", "chg-meta");
+  const made = el("span", "part", "· ");
+  made.append(el("span", "at", when(c.at)));
+  facts.append(el("span", "part", "Change " + c.n), " ", made);
+  if (c.undone_at) {
+    const undone = el("span", "part", "· Undone ");
+    undone.append(el("span", "at", when(c.undone_at)));
+    facts.append(" ", undone);
+  }
+  const what = el("span", "chg-what", /[.!?]$/.test(c.said) ? c.said : c.said + ".");
+  what.id = "chgWhat" + c.n;
+  // what came of its Undo (undoSaid), and what its Undo asks (a tag on the row's corner)
+  // (no paragraph: a space the reader's own sheet gives those isn't the row's)
+  const said = el("div", "outcome");
+  said.id = "chgSaid" + c.n;
+  const tag = el("p", "ask");
+  const words = el("div", "chg-text");
+  words.append(facts, what, said);
+  head.append(words);
+  if (!c.undone_at && c.undo) head.append(undoButton(c, what));
+  for (const p of [said, tag]) {
+    p.setAttribute("role", "status");
+    p.hidden = true;
+  }
+  // its Undo is on its way: this row says so as the one before did, and takes no press
+  const b = undoing.has(c.n) && head.querySelector("button.btn");
+  if (b) {
+    put(tag, "Undoing…");
+    tag.hidden = false;
+    b.setAttribute("aria-disabled", "true");
+  }
+  li.append(head, tag);
+  return li;
 }
 
 // ---- System: each change is posted by itself; what came of it goes beside its field
@@ -5946,6 +6166,7 @@ for (const d of document.querySelectorAll(".side details.fold")) {
 }
 
 function renderSettings() {
+  nowTaken();
   renderFacts();
   renderWho();
   renderSystem();
@@ -6297,7 +6518,7 @@ function photoRefused(at, e, part) {
   const why = refusal(e, part ? "" : undefined);
   tell(at, part || e instanceof SignedOut ? why : ended(why) + unless(e, " Not saved."), true);
   photoUnknown(at, e);
-  if (!$("settings").open) sayOnDesk(at, refusal(e, ""), unless(e, "Portrait not saved: "));
+  alsoOnDesk(at, refusal(e, ""), unless(e, "Portrait not saved: "));
 }
 
 /** The answer to a photo broke off: that goes from the line `at` once harness is back, and nothing is said of what came of it. */
@@ -6645,6 +6866,9 @@ $("settingsBody").addEventListener("focusin", (e) => {
   if (!keyed || !e.target.matches("input, select, textarea, button, summary")) return;
   roomUnder(e.target);
   e.target.scrollIntoView({ block: "nearest" });
+  // (a card with its name in two rows, not its mark alone)
+  const card = e.target.closest(".who-choices label");
+  if (card && card.offsetHeight < scroller().clientHeight / 2) card.scrollIntoView({ block: "nearest" });
 });
 // In a short window "Close" goes up with the pane, in a heading that sticks:
 // the browser would scroll towards where the heading is now, and stop with
@@ -6655,15 +6879,19 @@ $("settingsClose").addEventListener("focus", (e) => {
 // a bubble whose "i" has been scrolled out of the pane's view is shut: Escape then has nothing unseen to shut first
 for (const s of [$("settings"), $("settingsBody")]) {
   s.addEventListener("scroll", () => {
-    if (bubbleOf && $("settings").contains(bubbleOf) && outOfView(bubbleOf)) closeBubble();
+    if (bubbleOf && $("settings").contains(bubbleOf) && outOfView(bubbleOf) && !pickedIn($(bubbleOf.getAttribute("aria-controls")))) closeBubble();
   }, { passive: true });
+}
+/** Whether words are picked in `bubble`: a drag to the pane's edge scrolls the bubble along, out of view too, and keeps what it picks. */
+function pickedIn(bubble) {
+  const picked = getSelection();
+  return !!picked && !picked.isCollapsed && bubble.contains(picked.anchorNode);
 }
 /** Whether the "i" `b` of a pane has left the pane's view. */
 function outOfView(b) {
-  const view = scroller().getBoundingClientRect();
+  const view = paneView();
   const at = b.getBoundingClientRect();
-  const top = Math.max(view.top, $("settings").querySelector(".tabs").getBoundingClientRect().bottom);
-  return at.bottom - 9 < top || at.top + 9 > view.bottom;
+  return at.bottom - 9 < view.top || at.top + 9 > view.bottom;
 }
 
 /**
@@ -6695,15 +6923,24 @@ function closeSettings() {
  * shows what harness has again, and nothing is posted), and Settings closes.
  */
 function escapeSettings() {
-  if (bubbleOf) return closeBubble(true);
+  if (bubbleOf) {
+    // (one out of view, kept for the words picked in it, isn't what Escape is meant for)
+    const [view, r] = [paneView(), $(bubbleOf.getAttribute("aria-controls")).getBoundingClientRect()];
+    const seen = r.bottom - 9 > view.top && r.top + 9 < view.bottom;
+    closeBubble(seen);
+    if (seen) return;
+  }
   const at = document.activeElement;
   if (at === $("connFind") && at.value) {
     at.value = "";
     return renderConnectors();
   }
   if (armedUndo) return armedUndo();
+  const had = [...unseen];
   dropEdit(at);
-  closeSettings();
+  // (refused as Escape was on its way: the edit is dropped, and that it wasn't saved is news)
+  const late = had.find(([id, u]) => !unseen.has(id) && !wasRead(u));
+  if (closeSettings() && late) sayLast(...late, unseen.size);
 }
 // Escape is taken at the key, before the web view does anything with it:
 // the field is marked dropped before it can lose the focus, and a dialog's
@@ -6725,6 +6962,7 @@ $("settings").addEventListener("cancel", (e) => {
 });
 $("settings").addEventListener("close", () => {
   saveWaiting();
+  sayUnseen();
   closeBubble();
   document.documentElement.classList.remove("modal", "gutter");
   // What opened it may be gone by now ("Add a portrait", once there is one):
@@ -6761,6 +6999,7 @@ function openSettings() {
     for (const f of $("settings").querySelectorAll('.pane:not([hidden]) input[type="text"]')) cutTitle(f);
     // (refused after it was closed)
     cutAgain();
+    lookAgain();
   }
   if ($("tabConn").getAttribute("aria-selected") === "true") loadConnectors();
   if ($("tabChanges").getAttribute("aria-selected") === "true") loadChanges();

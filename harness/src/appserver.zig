@@ -4477,7 +4477,8 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     // what an upload would replace is said before it, inline
     try expectHas(js, "typed + \" is there already: Upload replaces it.\"");
     // a portrait refused once Settings is closed is said under the chat
-    try expectHas(js, "sayOnDesk(at, refusal(e, \"\"), unless(e, \"Portrait not saved: \"));");
+    try expectHas(js, "alsoOnDesk(at, refusal(e, \"\"), unless(e, \"Portrait not saved: \"));");
+    try expectHas(js, "if (!open) sayOnDesk(at, text, what);");
     // "Fit again" has its place always, and none of the three is disabled
     // while it works (a disabled button loses the focus)
     try expectHas(html, "<button type=\"button\" id=\"fitBtn\" class=\"btn cut-s\" aria-disabled=\"true\">Fit again</button>");
