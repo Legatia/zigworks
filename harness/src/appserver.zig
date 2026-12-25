@@ -2402,6 +2402,20 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     }
 }
 
+test "a_failure_in_the_desks_bar_is_whole_and_written_once" {
+    const desk_js, const desk_css = .{ deskFile("desk.js").?, deskFile("desk.css").? };
+    // the same words in the same room are not written again: a status would be read out at every try
+    try expectHas(desk_js, "if (e.says === text && e.room === room) return;");
+    try expectHas(desk_js, "barSays($(\"linkNote\"), text);");
+    try t.expectEqual(0, std.mem.count(u8, desk_js, "note(\"linkNote\""));
+    // where there isn't room it says less, in whole words; that a Stop was refused stays
+    try expectHas(desk_js, "brief.replace(/^(Not stopped|Signed out)\\b.*$/s, \"$1.\")");
+    try expectHas(desk_js, "if (liveSaid) barSays($(\"liveLast\"), liveSaid);");
+    // (the whole of it is in the tip)
+    try expectHas(desk_js, "$(\"linkNote\").title = bidi.line(text);");
+    try expectHas(desk_css, ".top.lost .live-last.bad { white-space: normal;");
+}
+
 test "the_pages_place_a_moment_by_the_offset_of_that_moment" {
     // one rule on every page that says a time: the last change of harness's clocks up to that moment, else today's offset
     const desk_js, const float_js = .{ deskFile("desk.js").?, deskFile("float.js").? };

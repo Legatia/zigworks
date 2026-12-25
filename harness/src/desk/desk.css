@@ -188,9 +188,9 @@ button:disabled, button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .facts { display: flex; align-items: center; gap: 2px; margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .facts .fact-on { color: var(--cyan); }
 /* harness not answering, or the session gone: said in the top bar, there until
-   it is back. The bar is as tall with it as without (two lines at most; the
-   whole of a longer one is in its tip), so nothing under the bar moves when
-   it comes or goes. While it is there the facts beside it are off (they may
+   it is back. The bar is as tall with it as without (two lines at most: desk.js,
+   barSays; the whole of a longer one is in its tip), so nothing under the bar
+   moves when it comes or goes. While it is there the facts beside it are off (they may
    no longer hold), and in a narrow window the mark gives it its room. */
 .link-note { flex: 1 1 0; min-width: 0; margin: 0; font-size: 13px; line-height: 17px; color: var(--bad); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .top.lost .facts > span { display: none; }
@@ -1066,7 +1066,8 @@ label.block { display: block; margin: 2px 0 6px; }
   :root { --chat-rest: 180px; }
   /* (the end time and "paused · dry run" whole beside the three buttons) */
   .live, .top.live-on { column-gap: 4px; }
-  .top.live-on .facts { gap: 0; }
+  /* (with a live session or without: one that begins moves no button) */
+  .facts { gap: 0; }
   #liveStop { padding: 0 6px; }
   /* "Stop" would leave the field room for one word: the buttons always go under it, so none of them coming or going moves it */
   .compose { flex-wrap: wrap; justify-content: flex-end; }
