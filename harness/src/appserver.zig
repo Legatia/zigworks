@@ -2228,7 +2228,7 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "if (p.at < Math.max(moved, rolled.at) && b.said === was.said && !sent(b) && !away() && !bar.hidden) say(b, MOVED, false);");
     // what the browser scrolls by itself, to the caret or to what the Tab key comes to, is held as any other move; only
     // the field's own Enter isn't
-    try expectHas(shell_js, "rolled = { at: Date.now(), to: document.activeElement };\n    stood = places();\n    dim();");
+    try expectHas(shell_js, "rolled = { at: Date.now(), to: document.activeElement };\n    jumps += 1;\n    stood = places();\n    dim();");
     try expectHas(shell_js, "if (!bar.hidden && (e.key === \"Tab\" || types)) shows();");
     try expectHas(shell_js, "document.addEventListener(\"beforeinput\", function () {\n    if (!bar.hidden) shows();");
     try expectHas(shell_js, "var own = e.currentTarget === b.input && rolled.to === b.input;");
@@ -2287,11 +2287,20 @@ test "the_bar_allows_nothing_while_a_line_of_an_items_text_is_out_of_view" {
     try expectHas(deskFile("desk.js").?, refusing);
     try expectHas(shell_js, "if (REFUSING.indexOf(c.key) < 0) b.allows.push(btn);");
     try expectHas(shell_js, "if (it.text !== \"reason\") b.allows.push(send);");
-    // read: the first and the last line of each of its texts, drawn in view, on a page that is seen
-    try expectHas(shell_js, "if (inView(x.at.getBoundingClientRect(), 0.9) || (x.at === x.e && !x.e.offsetHeight)) x.seen = true;");
+    // read: each of its texts from its first line to its last, drawn in view, on a page that is seen
+    try expectHas(shell_js, "if (x.first < 0) return (x.read = !x.e.offsetHeight || inView(x.e.getBoundingClientRect(), 0.9));");
+    try expectHas(shell_js, "x.head = x.head || inView(placeOf(x, x.first), 0.9);\n    x.foot = x.foot || inView(placeOf(x, x.last), 0.9);");
+    try expectHas(shell_js, "x.read = x.head && x.foot && next(x) > x.last;");
+    // what lies between two looks counts where the reader scrolled, not where the page or the browser did (the Tab key, a
+    // script's focus, another width, the list opened again)
+    try expectHas(shell_js, "if (was && was.jumps === jumps) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];");
+    try expectHas(shell_js, "looking = false;\n      // (what the browser has just scrolled isn't the reader's)\n      shown();");
+    try expectHas(shell_js, "settle();\n      if (!own) jumps += 1;");
+    try expectHas(shell_js, "// (its lines break elsewhere)\n      jumps += 1;");
+    try expectHas(shell_js, "settle();\n    jumps += 1;\n    fade();\n    look();");
     // in view sideways too, in a page zoomed and moved; and the line of a word, not of a character that shows nothing
     try expectHas(shell_js, "right: Math.min(r.right, v.offsetLeft + v.width) };");
-    try expectHas(shell_js, "return (high / tall) * (broad > 0 ? wide / broad : 1) >= part;");
+    try expectHas(shell_js, "return high * (broad > 0 ? wide / broad : 1) >= part;");
     try expectHas(shell_js, "var LAST = new RegExp(");
     try expectHas(shell_js, "u115f\\\\u1160\\\\u17b4\\\\u17b5\\\\u180b-\\\\u180f\\\\u200b-\\\\u200f\\\\u2028-\\\\u202e\\\\u2060-\\\\u206f");
     try expectHas(shell_js, "u2800\\\\u3164\\\\ufe00-\\\\ufe0f\\\\ufeff\\\\uffa0");
@@ -2757,7 +2766,7 @@ test "the_bars_calls_need_the_shell_token_and_no_app_path_reaches_them" {
     try expectHas(js.body, "if (made) settle(!drawn);");
     // nor after a change the list made by itself, when it moved an answer,
     // nor as harness comes back and the answers come on again
-    try expectHas(js.body, "if (went(rows)) settle();");
+    try expectHas(js.body, "if (went(rows)) {\n      settle();");
     try expectHas(js.body, "if (was) settle();");
     // while a field holds text no answer but "Send" is taken, and a box with
     // typed words or the focus is not taken away when its item is closed

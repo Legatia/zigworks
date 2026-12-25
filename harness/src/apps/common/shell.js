@@ -243,12 +243,13 @@
 
   // ---- nobody allows what wasn't in view (as on the desk and in its floating window) ----
 
-  // An answer that allows something is taken once the first and the last line
-  // of each of the item's texts (its title, its body, the draft an answer
-  // sends) have been in view since the item was drawn here with these texts,
-  // and while at least half of the answer itself is. Once read it stays
-  // read, whatever is scrolled or drawn again. What allows nothing is on
-  // from the start.
+  // An answer that allows something is taken once each of the item's texts
+  // (its title, its body, the draft an answer sends) has been in view from its
+  // first line to its last since the item was drawn here with these texts,
+  // and while at least half of the answer itself is. What the reader scrolls
+  // over counts, however fast; what the page or the browser scrolls over (the
+  // Tab key, a script) doesn't. Once read it stays read, whatever is scrolled
+  // or drawn again. What allows nothing is on from the start.
 
   // What is in view of the list, from its head to its foot: not what lies
   // outside the window, under the line at the page's foot or under the
@@ -269,41 +270,111 @@
   // no width of its own: an accent.)
   function inView(r, part) {
     var v = view();
-    var tall = Math.min(r.bottom - r.top, v.foot - v.head);
-    var high = Math.min(r.bottom, v.foot) - Math.max(r.top, v.head);
+    var high = upright(r, v);
     var broad = Math.min(r.right - r.left, v.right - v.left);
     var wide = Math.min(r.right, v.right) - Math.max(r.left, v.left);
-    if (tall <= 0 || high < 1 || wide < 0) return false;
-    return (high / tall) * (broad > 0 ? wide / broad : 1) >= part;
+    if (!high || wide < 0) return false;
+    return high * (broad > 0 ? wide / broad : 1) >= part;
+  }
+  // (up and down alone)
+  function upright(r, v) {
+    var tall = Math.min(r.bottom - r.top, v.foot - v.head);
+    var high = Math.min(r.bottom, v.foot) - Math.max(r.top, v.head);
+    return tall <= 0 || high < 1 ? 0 : high / tall;
   }
 
-  // The first and the last line of `e`'s words, each by a letter that stands
-  // in it (blank lines before and after the words are none of them). Where
-  // there is no letter at all, its box is its line.
-  function ends(e) {
+  // One of the item's texts: its `words` as they stand in the page's `nodes`
+  // (each from which letter on), and the `first` and the `last` letter that
+  // shows something (blank lines before and after the words are none of
+  // them; -1: there is no letter at all, and its box is its line). `seen`:
+  // the stretches of letters that were in view, in letters, not in pixels:
+  // another width breaks the lines elsewhere. `was`: the one in view when it
+  // was last looked at. `head`, `foot`: whether its first and its last letter
+  // were, sideways too.
+  function textOf(e) {
     var walk = document.createTreeWalker(e, 4);
-    var out = [];
-    var last = null;
+    var x = { e: e, words: "", nodes: [], seen: [], was: null, head: false, foot: false, read: false, to: -1 };
     while (walk.nextNode()) {
-      var t = walk.currentNode;
-      var at = t.data.search(FIRST);
-      if (at < 0) continue;
-      if (!last) out.push(letter(e, t, at, false));
-      last = t;
+      x.nodes.push({ t: walk.currentNode, from: x.words.length });
+      x.words += walk.currentNode.data;
     }
-    if (last) out.push(letter(e, last, last.data.search(LAST), true));
-    else if (e.textContent) out.push({ e: e, at: e, last: false, seen: false });
-    return out;
+    x.first = x.words.search(FIRST);
+    x.last = x.words.search(LAST);
+    return x;
   }
-  function letter(e, t, at, last) {
-    var r = document.createRange();
-    // (a letter written as a pair is taken whole)
-    r.setStart(t, at);
-    r.setEnd(t, at + (/[\ud800-\udbff]/.test(t.data[at]) && at + 1 < t.data.length ? 2 : 1));
-    return { e: e, at: r, last: last, seen: false };
+  // Where the letter `i` of the text stands on screen; one that takes no room (a line's end): the next that does.
+  var letter = document.createRange();
+  function placeOf(x, i) {
+    for (;; i += 1) {
+      // (a letter written as a pair is taken whole)
+      if (/[\udc00-\udfff]/.test(x.words[i]) && i > x.first) i -= 1;
+      var two = /[\ud800-\udbff]/.test(x.words[i]) && i < x.words.length - 1;
+      var n = x.nodes.length - 1;
+      for (var lo = 0; lo < n; ) {
+        var half = (lo + n + 1) >> 1;
+        if (x.nodes[half].from <= i) lo = half;
+        else n = half - 1;
+      }
+      letter.setStart(x.nodes[n].t, i - x.nodes[n].from);
+      letter.setEnd(x.nodes[n].t, i - x.nodes[n].from + (two ? 2 : 1));
+      var r = letter.getBoundingClientRect();
+      if (r.bottom > r.top || i >= x.last) return r;
+      if (two) i += 1;
+    }
   }
-  function unseen(x) {
-    return !x.seen;
+  // from which letter of the text to which is in view now, or nothing
+  function sight(x) {
+    var v = view();
+    // the first letter that isn't over what is in view (0), or is under it (1)
+    function from(side) {
+      var lo = x.first;
+      for (var hi = x.last + 1; lo < hi; ) {
+        var i = (lo + hi) >> 1;
+        var r = placeOf(x, i);
+        var at = upright(r, v) >= 0.9 ? 0 : r.top + r.bottom < v.head + v.foot ? -1 : 1;
+        if (at < side) lo = i + 1;
+        else hi = i;
+      }
+      return lo;
+    }
+    var a = from(0);
+    var z = from(1) - 1;
+    return a <= z ? [a, z] : null;
+  }
+  // How often the page or the browser has moved the list, rather than the
+  // reader: what lies between two looks was scrolled over by the reader only
+  // where this is the same in both.
+  var jumps = 0;
+  function readText(x) {
+    if (x.read) return;
+    // (a box that takes no room shows nothing)
+    if (x.first < 0) return (x.read = !x.e.offsetHeight || inView(x.e.getBoundingClientRect(), 0.9));
+    x.head = x.head || inView(placeOf(x, x.first), 0.9);
+    x.foot = x.foot || inView(placeOf(x, x.last), 0.9);
+    var was = x.was;
+    var now = sight(x);
+    x.was = now && { from: now[0], to: now[1], jumps: jumps };
+    if (!now) return;
+    if (was && was.jumps === jumps) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];
+    x.seen = x.seen.filter(function (s) {
+      // (with nothing to read between them two stretches are one)
+      var apart = s[0] > now[0] ? x.words.slice(now[1] + 1, s[0]) : x.words.slice(s[1] + 1, now[0]);
+      if (FIRST.test(apart)) return true;
+      now = [Math.min(s[0], now[0]), Math.max(s[1], now[1])];
+      return false;
+    });
+    x.seen.push(now);
+    x.read = x.head && x.foot && next(x) > x.last;
+  }
+  // the letter up to which the text was read from its first one on
+  function next(x) {
+    var s = x.seen.filter(function (s) {
+      return s[0] <= x.first;
+    })[0];
+    return s && x.head ? s[1] + 1 : x.first;
+  }
+  function unsaid(x) {
+    return !x.read;
   }
 
   // What is in view as the page is drawn is read (not what stood there for
@@ -320,16 +391,15 @@
     looking = true;
     requestAnimationFrame(function () {
       looking = false;
+      // (what the browser has just scrolled isn't the reader's)
+      shown();
       if (!bar.hidden && !document.hidden) every(reads);
     });
   }
   function reads(b) {
     if (b.gone || b.read) return;
-    b.ends.forEach(function (x) {
-      // (a box that takes no room shows nothing)
-      if (inView(x.at.getBoundingClientRect(), 0.9) || (x.at === x.e && !x.e.offsetHeight)) x.seen = true;
-    });
-    if (b.ends.some(unseen)) {
+    b.texts.forEach(readText);
+    if (b.texts.some(unsaid)) {
       var r = b.row.getBoundingClientRect();
       if (!inView(r, 0)) return;
       b.all.classList.toggle("under", r.top - 44 < view().head && r.bottom + 34 <= view().foot);
@@ -368,19 +438,25 @@
     go(b.box, true);
   }
 
-  // "Show all": the first line not yet read to the head of the list; pressed
-  // again, on to the last one, with the answers under it and as much of the
-  // text above it as there is room for. (What is between the two the reader
-  // scrolls through.) From the keyboard the focus goes along, to the text.
+  // "Show all": the first line not yet read to the head of the list. Pressed
+  // again, once that was in view, on to the last one, with the answers under
+  // it and as much of the text above it as there is room for: that is the
+  // reader's own way over the lines between, as the End key is. From the
+  // keyboard the focus goes along, to the text.
   function showAll(b) {
-    var x = b.ends.filter(unseen)[0];
+    shown();
+    var x = b.texts.filter(unsaid)[0];
     if (!x) return;
     var ring = b.all.matches(":focus-visible");
+    var to = next(x);
+    var end = x.to >= 0 && to > x.to;
+    if (end) x.was = { from: x.first, to: to - 1, jumps: jumps };
+    else x.to = to;
     watched(function () {
-      var by = x.at.getBoundingClientRect().top - topOf(bar) - 12;
-      if (x.last) by = Math.min(by, b.row.getBoundingClientRect().bottom - view().foot + 12);
+      var by = (x.first < 0 ? x.e.getBoundingClientRect() : placeOf(x, end ? x.last : Math.min(to, x.last))).top - topOf(bar) - 12;
+      if (end) by = Math.min(by, b.row.getBoundingClientRect().bottom - view().foot + 12);
       bar.scrollTop += by;
-    });
+    }, end);
     fade();
     if (!ring) return;
     x.e.tabIndex = -1;
@@ -545,12 +621,16 @@
       return list.contains(x[0]) && shifted(seenAt(x[0]), x[1]);
     });
   }
-  // Runs `change`, and holds the answers when it put one of them at another place.
-  function watched(change) {
+  // Runs `change`, and holds the answers when it put one of them at another
+  // place (`own`: the reader's own way through a text, which reads it).
+  function watched(change, own) {
     shown();
     var rows = places();
     change();
-    if (went(rows)) settle();
+    if (went(rows)) {
+      settle();
+      if (!own) jumps += 1;
+    }
     if (stood) stood = places();
   }
 
@@ -573,6 +653,7 @@
   function shown() {
     if (!frames || !stood || !went(stood)) return;
     rolled = { at: Date.now(), to: document.activeElement };
+    jumps += 1;
     stood = places();
     dim();
   }
@@ -766,6 +847,7 @@
     guard();
     if (!yes) return;
     settle();
+    jumps += 1;
     fade();
     look();
   }
@@ -1301,7 +1383,7 @@
   }
 
   function make(it) {
-    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, awayAt: 0, ends: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
+    var b = { it: it, id: it.id, created: it.created, key: keyOf(it), busy: false, unsure: false, sent: false, hold: 0, gone: false, goneAt: 0, focus: false, urgent: !!it.urgent, awayAt: 0, texts: [], said: JSON.stringify([it.title, it.body, it.draft]), read: false, since: 0, on: 0, timer: 0, controls: [], allows: [], pressed: null, input: null, send: null, kept: null, row: null };
     var box = el("div", it.urgent ? "item urgent" : "item");
     var kind = cap(it.kind || "item");
     // a private item is titled as the Inbox titles it; one with no title, by its kind
@@ -1318,7 +1400,7 @@
       box.append(text);
     });
     Array.prototype.forEach.call(box.children, function (e) {
-      b.ends = b.ends.concat(ends(e));
+      if (e.textContent) b.texts.push(textOf(e));
     });
     // (a link beside the texts: it answers nothing, and is none of what is read)
     if (reviewPage(it.review)) {
@@ -1460,8 +1542,10 @@
       else if (words && words.value.trim()) keepWords(b, words);
       // (another text or another draft: to be read anew)
       if (old.said === b.said) {
-        b.ends.forEach(function (x, i) {
-          x.seen = old.ends[i].seen;
+        b.texts.forEach(function (x, i) {
+          ["seen", "was", "head", "foot", "read", "to"].forEach(function (k) {
+            x[k] = old.texts[i][k];
+          });
         });
         b.read = b.read || old.read;
         b.all.hidden = b.read || old.all.hidden;
@@ -1949,6 +2033,8 @@
   }
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("resize", function () {
+      // (its lines break elsewhere)
+      jumps += 1;
       fitLive();
       fitLost();
       fade();

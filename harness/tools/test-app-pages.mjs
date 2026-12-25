@@ -103,7 +103,8 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     createElement: (tag) => node(document, tag),
     createTextNode: (t) => { const x = node(document, '#text'); x.text = String(t); return x; },
     // the texts in an element, and the place of a letter of one: in the first
-    // or the last 20 px of the element it stands in
+    // or the last 20 px of the element it stands in; a text of more than two
+    // lines has them one under the other
     createTreeWalker(e) {
       const all = [];
       const walk = (x) => { if (x.text) all.push({ data: x.text, of: x.tagName === '#TEXT' ? x.parentNode : x }); x.children.forEach(walk); };
@@ -113,7 +114,11 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     createRange: () => ({
       setStart(t, at) { this.t = t; this.at = at; },
       setEnd() {},
-      getBoundingClientRect() { const r = this.t.of.getBoundingClientRect(); return this.at ? { ...r, top: Math.max(r.top, r.bottom - 20) } : { ...r, bottom: Math.min(r.bottom, r.top + 20) }; },
+      getBoundingClientRect() {
+        const r = this.t.of.getBoundingClientRect(), rows = this.t.data.split('\n').length;
+        if (rows > 2) { const top = r.top + (this.t.data.slice(0, this.at).split('\n').length - 1) * (r.bottom - r.top) / rows; return { ...r, top, bottom: top + 20 }; }
+        return this.at ? { ...r, top: Math.max(r.top, r.bottom - 20) } : { ...r, bottom: Math.min(r.bottom, r.top + 20) };
+      },
     }),
     querySelector: (sel) => (sel === 'header' ? document.getElementById('header') : sel === 'body > .under > iframe' ? frame : null),
     // (what harness wrote into the page: nothing here)
@@ -347,6 +352,38 @@ function drawnAt(p, places) {
   });
   p.scroll = (to) => { list.scrollTop = to; list.fire('scroll'); };
 }
+
+await check('shell.js: a text is read by what the reader scrolls over, not by what the page goes over to bring an answer into view', async () => {
+  const long = (id) => approval(id, { body: Array.from({ length: 100 }, (_, i) => 'Line ' + (i + 1) + ' of it.').join('\n') });
+  const p = await bar([long(21)], () => ({ took: 'open', said: 'Not now.' }), true);
+  drawnAt(p, [[[0, 20], [[20, 2020]], [2040, 2070]]]);
+  p.toggle().click();
+  p.later(600);
+  const [a] = p.rows(), list = p.el('bar'), once = p.parts(a).buttons[0], all = a.querySelector('.all');
+  const off = () => p.off(once);
+  eq(off(), true, 'its first 27 lines in view:');
+  // a press on the answer where it is, out of view: the page brings it there
+  once.scrollIntoView = () => { list.scrollTop = 1500; };
+  once.click();
+  p.scroll(1500);
+  p.later(600);
+  eq(off() + ' ' + p.posted.length, 'true 0', 'its first and its last line were in view, those between them weren\'t:');
+  once.click();
+  eq(p.posted.length + ' ' + p.parts(a).note.textContent, "0 Its text isn't in view.", 'a press on it in view:');
+  eq(all.hidden, false, '"Show all" is there:');
+  // to the first line left out, and by the reader's own strokes over the rest
+  all.click();
+  eq(list.scrollTop, 548, '"Show all" goes to line 28:');
+  p.scroll(list.scrollTop);
+  eq(off(), true, 'the lines after it too:');
+  p.scroll(1000);
+  p.scroll(1500);
+  eq(off() + ' ' + all.hidden, 'false true', 'and the rest:');
+  p.later(600);
+  once.click();
+  await p.settle();
+  eq(p.posted.length, 1, 'POSTs:');
+});
 
 await check('shell.js: what allows something is taken once the first and the last line of each text were in view, and while it is in view itself', async () => {
   const items = () => [approval(11, { draft: 'Dear Mr Nowak,\nno.' }), approval(12, { choices: [...approval(12).choices, { key: 'cancel', label: 'Cancel it' }] })];

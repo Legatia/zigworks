@@ -82,8 +82,9 @@ under `harness-vVERSION`.
   window you see, zoomed in too. Blank lines around a text are no line of
   it.
 - Lines of a text that go past because you type into its field, press Tab
-  or press "Answer under Needs you" aren't read by that: its answers stay
-  off until you have scrolled through them, or pressed "Show all".
+  or press "Answer under Needs you" aren't read by that, nor are those the
+  page jumps over, on the desk and in the bar: its answers stay off until you
+  have scrolled through them. "Show all" goes to the first of them.
 - Answers that move because a note comes or goes over the chat take no
   press for half a second, as all that move. So do those that move because
   the window changes its size, or because a letter or Tab moves the view of
