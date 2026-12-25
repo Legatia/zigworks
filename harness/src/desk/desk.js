@@ -164,7 +164,18 @@ function fieldShown() {
   const e = document.activeElement;
   if (!e || !e.matches(FIELDS) || (globalThis.visualViewport && visualViewport.scale > 1.01)) return;
   const frame = frameOf(e);
-  if (frame.offsetHeight <= innerHeight) heldRows(() => frame.scrollIntoView({ block: "nearest" }), true);
+  if (frame.offsetHeight > innerHeight || ringInView(frame)) return;
+  // (held as the browser's own scroll to the caret is: this field's Enter goes where the letters went)
+  shows();
+  frame.scrollIntoView({ block: "nearest" });
+  moved();
+}
+/** Whether an item's field stands between the edges of what is seen of its list, ring and all: nothing moves for a letter typed there. */
+function ringInView(e) {
+  const box = e.closest(".item");
+  if (!box) return false;
+  const [r, clear] = [e.getBoundingClientRect(), clearOf(box)];
+  return r.top - 4 >= clear.under && r.bottom + 4 <= clear.foot;
 }
 let fieldLeft = null;
 addEventListener("blur", (e) => { if (e.target === window) fieldLeft = document.activeElement; });
