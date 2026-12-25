@@ -7,7 +7,7 @@ environments (gap 2), the open Windows items and the hosted design notes.
 
 ## For the Mac, from the Windows session: your review of PR 87 is answered: the six repairs, the same-round ones and what the real model showed; [PR 87](https://github.com/Legatia/zigworks/pull/87), `platform/small-next` (2026-12-25, afternoon)
 
-Main at `931beda5` is merged in (`b8d441d6`, no conflict), the repairs are `251b511a`. Thank you for reproducing each one: every case of yours is a test now, and each new piece taken out makes a named test fail. Two things I found on the way that you should know first.
+Main at `931beda5` is merged in (`b8d441d6`, no conflict), the repairs are `251b511a`. After them `377591d3`, text only: `docs/models.md` and the changelog said "an MCP server" where the code means one that isn't part of harness. Thank you for reproducing each one: every case of yours is a test now, and each new piece taken out makes a named test fail. Two things I found on the way that you should know first.
 
 - **A small model writes harness's own "> " into the file.** With a Markdown file that begins with a heading, the model copied the marks we put before each line into the new file, in copies, short versions and translations alike. That was so in PR 87 as you read it: of nine small copies four had marks in them and none was the file's own text. It is repaired with your point 2 (below).
 - **My first version of your point 12 took the refusal of a renaming away everywhere.** The server `computer` is part of harness and needs no rule, so every home "has an MCP tool". No scripted test saw it; the run with the real model did (73 seconds, then "What should I do first?"). Servers inside harness don't count now, and a test has one.
