@@ -188,6 +188,10 @@ pub const Log = struct {
                 try line.appendSlice(gpa, ",\"by\":");
                 try value(&line, gpa, "by", b, ctx);
             }
+            if (tg.started_by) |b| {
+                try line.appendSlice(gpa, ",\"started_by\":");
+                try value(&line, gpa, "started_by", b, ctx);
+            }
             if (tg.agent) |a| {
                 try line.appendSlice(gpa, ",\"agent\":");
                 try value(&line, gpa, "agent", a, ctx);
@@ -227,6 +231,9 @@ pub const Tag = struct {
     run: []const u8,
     /// What started the run (its first line).
     by: ?[]const u8 = null,
+    /// "owner" when the owner started it by hand (/trigger run): its first
+    /// line. `by` stays what the gate goes by.
+    started_by: ?[]const u8 = null,
     /// The run's definition (its first line, and gate and tool lines).
     agent: ?[]const u8 = null,
     /// The id of the run that delegated this one (its first line).

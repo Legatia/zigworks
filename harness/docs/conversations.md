@@ -153,7 +153,11 @@ to 20): the message, each model call, each tool call with the gate's
 decision, each helper, the posts and how it ended, in one message of up
 to 3,500 bytes, read from the log's last 4 MB. `harness log runs [N]` lists
 the last runs; `harness log session RID [--json]` shows one with its
-helpers, whole or as its log lines. In the terminal every post is
+helpers, whole or as its log lines. A run is called by what started it:
+"Schedule: morning", "Goal: zig", "Trigger: leak". One you started yourself
+with `/trigger run`, `/brief` or `/goal run` is by the owner there; its
+first line in the log keeps `"by":"schedule:morning"`, by which the gate
+goes, and adds `"started_by":"owner"`. In the terminal every post is
 printed, with `[NAME]` in front when it is for another conversation.
 
 ## One conversation, every subject (experimental)

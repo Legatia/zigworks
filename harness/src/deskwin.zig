@@ -11,6 +11,7 @@ const markdown = @import("markdown.zig");
 const config = @import("config.zig");
 const aloud = @import("aloud.zig");
 const inbox = @import("inbox.zig");
+const session = @import("session.zig");
 const apps = @import("apps.zig");
 const Io = std.Io;
 
@@ -572,12 +573,8 @@ pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8) ![]const
         if (first.len <= 80) return a.dupe(u8, first);
         return std.fmt.allocPrint(a, "{s}…", .{std.mem.trimEnd(u8, util.cut(first, 80), " ")});
     }
-    const colon = std.mem.indexOfScalar(u8, by, ':') orelse return std.fmt.allocPrint(a, "Run: {s}", .{by});
-    const kind = by[0..colon];
-    var name = by[colon + 1 ..];
-    name = name[0 .. std.mem.indexOfScalar(u8, name, '/') orelse name.len];
-    const word: ?[]const u8 = if (std.mem.eql(u8, kind, "schedule")) "Routine" else if (std.mem.eql(u8, kind, "trigger")) "Trigger" else if (std.mem.eql(u8, kind, "workflow")) "Workflow" else if (std.mem.eql(u8, kind, "app")) "App" else if (std.mem.eql(u8, kind, "goal")) "Goal" else null;
-    if (word) |w| return std.fmt.allocPrint(a, "{s}: {s}", .{ w, name });
+    // (a workflow's without its step)
+    if (session.Started.of(by)) |s| return std.fmt.allocPrint(a, "{s}: {s}", .{ s.word, s.name[0 .. std.mem.indexOfScalar(u8, s.name, '/') orelse s.name.len] });
     return std.fmt.allocPrint(a, "Run: {s}", .{by});
 }
 
@@ -915,7 +912,7 @@ test "run_labels_name_who_started_it" {
     const cut = try runLabel(a, "owner", &long);
     try t.expect(std.mem.endsWith(u8, cut, "…"));
     try t.expect(cut.len <= 80 + "…".len);
-    try t.expectEqualStrings("Routine: morning", try runLabel(a, "schedule:morning", "Check the price."));
+    try t.expectEqualStrings("Schedule: morning", try runLabel(a, "schedule:morning", "Check the price."));
     try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x"));
     try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x"));
     try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x"));

@@ -1322,6 +1322,9 @@ pub const Run = struct {
     /// Who started the run and its definition; a helper's names the run
     /// that delegated it.
     who: who_mod.Who = .{},
+    /// A schedule's, a trigger's or a goal's run the owner started by hand:
+    /// the log's first line says so. What it may do goes by `who` alone.
+    by_hand: bool = false,
     /// The conversation the run reports to (a chat turn's: where its
     /// message came from; a task's or brief's: its `to`; a helper's: its
     /// parent's); "": none (every line of the run names it).
@@ -1695,6 +1698,7 @@ pub const Run = struct {
             .conversation = if (r.conversation.len > 0) r.conversation else null,
             .run = r.label,
             .by = if (first) r.who.by else null,
+            .started_by = if (first and r.by_hand) "owner" else null,
             .agent = if (first or kind == .gate or kind == .tool) r.who.agent else null,
             .parent = if (first) r.parent_rid else null,
             .outside = sp.shown,

@@ -10313,6 +10313,7 @@ pub const Core = struct {
     fn runIn(c: *Core, client: *model.Client, label: []const u8, who: who_mod.Who, conv: []const u8, flag: *std.atomic.Value(bool)) agent.Run {
         var run = c.runAs(client, label, who, flag);
         run.conversation = conv;
+        run.by_hand = who.unattended() and (job_by_hand or c.byHand());
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         var others = who_mod.isHousehold(who.by);
@@ -11308,10 +11309,13 @@ pub const Core = struct {
     const JobBox = struct {
         arena: std.heap.ArenaAllocator,
         job: Job,
+        /// The owner started it (/trigger run, /brief, /goal run).
+        by_hand: bool = false,
 
         fn make(gpa: std.mem.Allocator, job: Job) !*JobBox {
             const box = try gpa.create(JobBox);
             box.arena = .init(gpa);
+            box.by_hand = false;
             const a = box.arena.allocator();
             box.job = switch (job) {
                 .brief => |b| .{ .brief = b.clone(a) catch |e| return box.fail(gpa, e) },
@@ -11340,9 +11344,22 @@ pub const Core = struct {
 
     const Start = enum { started, already_running, restarting, slots_taken, failed };
 
+    /// The job this thread runs was started by hand (`background`): its
+    /// runs' first lines in the log say so.
+    threadlocal var job_by_hand: bool = false;
+
     /// Starts a brief or task found due at `due_s`, unless it is running
     /// already or the background slots are taken.
     fn startBackground(c: *Core, job: Job, key: []const u8, due_s: i64) Start {
+        return c.launchJob(job, key, due_s, false);
+    }
+
+    /// The same for a job the owner starts now (/trigger run).
+    fn startByHand(c: *Core, job: Job, key: []const u8) Start {
+        return c.launchJob(job, key, c.now(), true);
+    }
+
+    fn launchJob(c: *Core, job: Job, key: []const u8, due_s: i64, by_hand: bool) Start {
         c.state_mutex.lockUncancelable(c.io);
         defer c.state_mutex.unlock(c.io);
         if (c.running.contains(key)) return .already_running;
@@ -11353,6 +11370,7 @@ pub const Core = struct {
         const slots = @max(1, c.cfg.limits.concurrent_runs) - 1;
         if (c.bg_active.load(.acquire) -| c.researchCount() >= @max(1, slots)) return .slots_taken;
         const box = JobBox.make(c.gpa, job) catch return .failed;
+        box.by_hand = by_hand;
         putKey(c.gpa, &c.running, key, {}) catch {
             box.free(c.gpa);
             return .failed;
@@ -11378,6 +11396,7 @@ pub const Core = struct {
             _ = c.bg_active.fetchSub(1, .acq_rel);
         }
         const job = box.job;
+        job_by_hand = box.by_hand;
         if (job == .resend) return c.resendItem(job.resend);
         if (job == .trigger) return c.triggerJob(job.trigger, false);
         if (job == .workflow) return c.workflowJob(job.workflow);
@@ -12248,7 +12267,6 @@ pub const Core = struct {
             return std.fmt.allocPrint(a, "Resumed {s}.", .{name});
         }
         // run: now, in a background slot
-        const now_s = c.now();
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
         const started = switch (tr.kind) {
@@ -12256,16 +12274,16 @@ pub const Core = struct {
                 const tk = for (c.tasks) |x| {
                     if (eql(u8, x.name, name)) break x;
                 } else return "It is gone.";
-                break :blk c.startBackground(.{ .task = tk }, keyFor("task-now", name).slice(), now_s);
+                break :blk c.startByHand(.{ .task = tk }, keyFor("task-now", name).slice());
             },
             .brief => blk: {
                 const b = for (c.briefs) |x| {
                     if (eql(u8, x.name, name)) break x;
                 } else return "It is gone.";
-                break :blk c.startBackground(.{ .brief = b }, keyFor("brief-now", name).slice(), now_s);
+                break :blk c.startByHand(.{ .brief = b }, keyFor("brief-now", name).slice());
             },
             // the key of its action job: never two at once
-            else => c.startBackground(.{ .poll = name }, keyFor("trigger", name).slice(), now_s),
+            else => c.startByHand(.{ .poll = name }, keyFor("trigger", name).slice()),
         };
         return switch (started) {
             .started => std.fmt.allocPrint(a, "Running {s} now; what it finds comes to {s}.", .{ name, tr.to }),
@@ -13385,6 +13403,7 @@ pub const Core = struct {
         c.register(&flag, tr.agent);
         defer c.unregister(&flag);
         var run = c.runIn(&client, try std.fmt.allocPrint(a, "trigger {s}", .{tr.name}), .{ .by = by, .agent = "" }, tr.to, &flag);
+        run.by_hand = by_hand;
         const m = mt orelse {
             try run.logRun(.trigger, false, .{ .name = tr.name, .event = "not announced", .why = if (tr.speakers == .here) here_mod.off_why else "no MCP server offers announce" });
             return;
@@ -19865,7 +19884,7 @@ pub const Core = struct {
                 if (rest.len == 0 or eql(u8, b.name, rest)) break b;
             } else return "No brief with that name.";
             const key = keyFor("brief-now", b.name);
-            return switch (c.startBackground(.{ .brief = b }, key.slice(), c.now())) {
+            return switch (c.startByHand(.{ .brief = b }, key.slice())) {
                 .started => "Collecting.",
                 .already_running => "That brief is being collected already.",
                 .restarting => "Settings are being reloaded. Send /brief again in a moment.",
@@ -21640,7 +21659,7 @@ pub const Core = struct {
                 try out.print(a, "{{\"rid\":{d},\"time\":", .{r.rid});
                 try util.jsonString(&out, a, r.time);
                 try out.appendSlice(a, ",\"label\":");
-                try util.jsonString(&out, a, r.label);
+                try util.jsonString(&out, a, r.title);
                 try out.appendSlice(a, ",\"by\":");
                 try util.jsonString(&out, a, r.by);
                 try out.appendSlice(a, ",\"conversation\":");
@@ -21695,8 +21714,9 @@ pub const Core = struct {
 
     /// `{"lines":[...],"last":SEQ,"utc_offset":MIN,"utc_changes":[...]}`:
     /// the log's lines in `text` after seq `after`, the newest `limit` of
-    /// them, each as it is in the log (its `time` is UTC), and harness's
-    /// zone to show it in (`clockJson`).
+    /// them, each as it is in the log (its `time` is UTC) but for its run's
+    /// title and who started it (`session.titled`), and harness's zone to
+    /// show it in (`clockJson`).
     fn linesJson(c: *const Core, a: std.mem.Allocator, text: []const u8, after: u64, limit: usize) ![]const u8 {
         var picked: std.ArrayList([]const u8) = .empty;
         var last: u64 = after;
@@ -21714,7 +21734,7 @@ pub const Core = struct {
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"lines\":[");
         const from = picked.items.len -| limit;
-        for (picked.items[from..], 0..) |line, i| {
+        for (try session.titled(a, text, picked.items[from..]), 0..) |line, i| {
             if (i > 0) try out.append(a, ',');
             try out.appendSlice(a, line);
         }
@@ -27328,6 +27348,36 @@ test "a_reply_cut_at_the_output_limit_is_posted_with_the_line_that_says_so" {
     const a = f.e.arena.allocator();
     _ = try f.core.command(a, "/trigger run tidy");
     try f.rec.waitFor("[tidy] The first half of\n\nThe reply was cut at the model's output limit.");
+}
+
+test "a_schedule_run_by_hand_is_started_by_the_owner_in_the_log" {
+    var f: Fix = undefined;
+    try f.init("", "", "[check]\nevery = 5m\ndo = Check the price.\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    // at its time
+    try f.e.script(1, model.textReply("The price is 12 PLN."));
+    f.core.tick();
+    try f.rec.waitFor("[check] The price is 12 PLN.");
+    waitIdle(f.core);
+    var runs = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(runs, "\"label\":\"Schedule: check\",\"by\":\"schedule:check\"");
+    // by hand: the gate still takes it for the schedule's run
+    try f.e.script(2, model.textReply("The price is 13 PLN."));
+    try expectHas(try f.core.command(a, "/trigger run check"), "Running check now");
+    try f.rec.waitFor("[check] The price is 13 PLN.");
+    waitIdle(f.core);
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), "\"run\":\"task check\",\"by\":\"schedule:check\",\"started_by\":\"owner\""));
+    runs = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(runs, "{\"runs\":[{\"rid\":");
+    try t.expect(std.mem.indexOf(u8, runs, "\"label\":\"Schedule: check\",\"by\":\"owner\"").? < std.mem.indexOf(u8, runs, "\"label\":\"Schedule: check\",\"by\":\"schedule:check\"").?);
+    const lines = appCall(&f, "log", .GET, "log", "", "").body;
+    try expectHas(lines, "\"run\":\"Schedule: check\",\"by\":\"schedule:check\"");
+    try expectHas(lines, "\"run\":\"Schedule: check\",\"by\":\"owner\"");
+    try t.expect(std.mem.indexOf(u8, lines, "started_by") == null);
+    const rid = (try session.lastRunIn(a, try logText(&f), "main", 1)).?;
+    try expectHas(appCall(&f, "log", .GET, try std.fmt.allocPrint(a, "log/session/{d}", .{rid}), "", "").body, "\"run\":\"Schedule: check\",\"by\":\"owner\"");
+    try expectHas(try f.core.command(a, "/session"), ": Schedule: check, by owner, in main");
 }
 
 test "a_task_posts_to_its_conversation_with_its_name_in_front" {
@@ -51610,7 +51660,7 @@ const Goals = struct {
         // run: now, in a background slot, whatever its time and the day's count
         c.settings_mutex.lockUncancelable(c.io);
         defer c.settings_mutex.unlock(c.io);
-        return switch (c.startBackground(.{ .goal = .{ .name = g.name } }, Core.keyFor("goal", g.name).slice(), c.now())) {
+        return switch (c.startByHand(.{ .goal = .{ .name = g.name } }, Core.keyFor("goal", g.name).slice())) {
             .started => std.fmt.allocPrint(a, "Running {s} now; what it has to say comes to {s}.", .{ g.name, g.to }),
             .already_running => std.fmt.allocPrint(a, "{s} is running already.", .{g.name}),
             .restarting => "Settings are being reloaded. Send it again in a moment.",

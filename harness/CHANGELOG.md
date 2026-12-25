@@ -110,6 +110,11 @@ under `harness-vVERSION`.
 - What start says of a missing key or address is a sentence with what to do:
   "No omnigate key is stored: model calls are refused. Add it with harness
   secret add omnigate." The desk's chat adds where the provider is chosen.
+- A schedule's run has one name, "Schedule: morning", on the desk's card, in
+  the log's page and in `harness log runs`, where it was "Routine: morning"
+  and "task morning". Goals, triggers, workflows and apps likewise. A run
+  you start with `/trigger run`, `/brief` or `/goal run` is started by you
+  there; the gate still takes it for the schedule's.
 
 ### Household members
 

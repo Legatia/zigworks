@@ -5071,7 +5071,7 @@ test "log_runs_and_log_session_read_runs_back" {
         try std.fmt.allocPrint(a, "{d}  ", .{rid}),
         "  chat  by owner  in house-search  2 steps  answered\n",
         "  chat/h1  by owner  in house-search  1 step  answered\n",
-        "  task check  by schedule:check  in main  20 steps  Step limit reached for this turn.\n",
+        "  Schedule: check  by schedule:check  in main  20 steps  Step limit reached for this turn.\n",
     }) |want| {
         if (std.mem.indexOf(u8, runs, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, runs });
         try t.expect(std.mem.indexOf(u8, runs, want) != null);

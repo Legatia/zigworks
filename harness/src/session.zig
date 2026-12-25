@@ -13,7 +13,12 @@ const Io = std.Io;
 pub const RunInfo = struct {
     rid: u64,
     time: []const u8,
+    /// The log's own name for it ("chat", "task morning", "chat/h1").
     label: []const u8,
+    /// What it is called where it is shown (`title`).
+    title: []const u8,
+    /// What started it; "owner" too for a run of a schedule, a trigger or
+    /// a goal that the owner started by hand (/trigger run).
     by: []const u8,
     conversation: []const u8,
     /// The run that delegated it (a helper).
@@ -60,6 +65,120 @@ fn field(a: std.mem.Allocator, v: jv.Value, name: []const u8) []const u8 {
     return "";
 }
 
+/// The word the pages have for what starts runs by itself, by its `by`
+/// ("schedule:morning"), and its name.
+pub const Started = struct {
+    word: []const u8,
+    name: []const u8,
+
+    pub fn of(by: []const u8) ?Started {
+        const colon = std.mem.indexOfScalar(u8, by, ':') orelse return null;
+        const words = [_][2][]const u8{ .{ "schedule", "Schedule" }, .{ "trigger", "Trigger" }, .{ "goal", "Goal" }, .{ "workflow", "Workflow" }, .{ "app", "App" } };
+        for (words) |w| if (std.mem.eql(u8, by[0..colon], w[0])) return .{ .word = w[1], .name = by[colon + 1 ..] };
+        return null;
+    }
+};
+
+/// What a run is called where it is shown: a schedule's, a goal's, a
+/// trigger's, a workflow's and an app's own run by that word and its name
+/// ("Schedule: morning"), any other as the log has it.
+pub fn title(a: std.mem.Allocator, label: []const u8, by: []const u8) ![]const u8 {
+    const s = Started.of(by) orelse return label;
+    const space = std.mem.indexOfScalar(u8, label, ' ') orelse return label;
+    const kind = label[0..space];
+    const of = label[space + 1 ..];
+    // (a workflow's label has its instance: "workflow 12/ask")
+    if (!std.mem.eql(u8, kind, "workflow") and !std.mem.eql(u8, of, s.name)) return label;
+    for ([_][]const u8{ "task", "brief", "goal", "trigger", "poll", "workflow", "app" }) |k|
+        if (std.mem.eql(u8, kind, k)) return std.fmt.allocPrint(a, "{s}: {s}", .{ s.word, s.name });
+    if (std.mem.eql(u8, kind, "test")) return std.fmt.allocPrint(a, "{s} test: {s}", .{ s.word, s.name });
+    return label;
+}
+
+/// The run a log line belongs to: its `rid`, which stands right after its
+/// `kind`. Null: no run's.
+fn ridOf(line: []const u8) ?u64 {
+    const kind = std.mem.indexOf(u8, line, ",\"kind\":\"") orelse return null;
+    const from = kind + ",\"kind\":\"".len;
+    const end = std.mem.indexOfScalarPos(u8, line, from, '"') orelse return null;
+    const head = "\",\"rid\":";
+    if (!std.mem.startsWith(u8, line[end..], head)) return null;
+    const digits = line[end + head.len ..];
+    const n = std.mem.indexOfAny(u8, digits, ",}") orelse return null;
+    return std.fmt.parseInt(u64, digits[0..n], 10) catch null;
+}
+
+fn seqOf(line: []const u8) ?u64 {
+    const head = "{\"seq\":";
+    if (!std.mem.startsWith(u8, line, head)) return null;
+    const comma = std.mem.indexOfScalarPos(u8, line, head.len, ',') orelse return null;
+    return std.fmt.parseInt(u64, line[head.len..comma], 10) catch null;
+}
+
+/// `lines` of the log as the pages get them: a run's with the run's title
+/// as its `run`, its first with who started it as its `by`. The runs'
+/// first lines are looked for in `text`; a run whose first line isn't there
+/// keeps the log's name for it.
+pub fn titled(a: std.mem.Allocator, text: []const u8, lines: []const []const u8) ![]const []const u8 {
+    const First = struct { title: []const u8 = "", by: []const u8 = "" };
+    var firsts: std.AutoHashMapUnmanaged(u64, First) = .empty;
+    for (lines) |l| if (ridOf(l)) |rid| try firsts.put(a, rid, .{});
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        const rid = ridOf(l) orelse continue;
+        if (seqOf(l) != rid) continue;
+        const first = firsts.getPtr(rid) orelse continue;
+        const v = jv.parse(a, l) orelse continue;
+        first.* = .{ .title = try title(a, field(a, v, "run"), field(a, v, "by")), .by = starter(a, v) };
+    }
+    const out = try a.alloc([]const u8, lines.len);
+    for (lines, out) |l, *o| {
+        o.* = l;
+        const rid = ridOf(l) orelse continue;
+        const first = firsts.get(rid) orelse continue;
+        if (first.title.len == 0) continue;
+        // the line's own fields come before any words in it, so the first
+        // `run` is the run's
+        const run = value(l, "run", 0) orelse continue;
+        var line: std.ArrayList(u8) = .empty;
+        try line.appendSlice(a, l[0..run.from]);
+        try util.jsonString(&line, a, first.title);
+        var rest = run.to;
+        if (seqOf(l) == rid) if (value(l, "by", rest)) |by| if (by.key == rest) {
+            try line.appendSlice(a, l[rest..by.from]);
+            try util.jsonString(&line, a, first.by);
+            rest = by.to;
+            if (value(l, "started_by", rest)) |hand| if (hand.key == rest) {
+                rest = hand.to;
+            };
+        };
+        try line.appendSlice(a, l[rest..]);
+        o.* = line.items;
+    }
+    return out;
+}
+
+/// Where the string field `name` of a line stands, looked for from `at`:
+/// its comma, its value's first quote and what comes after its last.
+fn value(line: []const u8, comptime name: []const u8, at: usize) ?struct { key: usize, from: usize, to: usize } {
+    const head = ",\"" ++ name ++ "\":";
+    const key = std.mem.indexOfPos(u8, line, at, head ++ "\"") orelse return null;
+    var i = key + head.len + 1;
+    while (i < line.len) : (i += 1) switch (line[i]) {
+        '\\' => i += 1,
+        '"' => return .{ .key = key, .from = key + head.len, .to = i + 1 },
+        else => {},
+    };
+    return null;
+}
+
+/// Who started the run of `v`, its first line: `by`, or the owner when it
+/// was started by hand.
+fn starter(a: std.mem.Allocator, v: jv.Value) []const u8 {
+    const hand = field(a, v, "started_by");
+    return if (hand.len > 0) hand else field(a, v, "by");
+}
+
 /// The runs in the log `text`, oldest first.
 pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
     const lines = try parse(a, text);
@@ -71,7 +190,8 @@ pub fn runs(a: std.mem.Allocator, text: []const u8) ![]RunInfo {
                 .rid = rid,
                 .time = field(a, l.v, "time"),
                 .label = field(a, l.v, "run"),
-                .by = field(a, l.v, "by"),
+                .title = try title(a, field(a, l.v, "run"), field(a, l.v, "by")),
+                .by = starter(a, l.v),
                 .conversation = field(a, l.v, "conversation"),
                 .parent = if (jv.int(jv.get(l.v, "parent"))) |p| @as(u64, @intCast(@max(0, p))) else null,
             });
@@ -108,13 +228,13 @@ pub fn lastRunIn(a: std.mem.Allocator, text: []const u8, conversation: []const u
     return null;
 }
 
-/// A line per run, the last `n`: id, time, label, who started it, its
+/// A line per run, the last `n`: id, time, title, who started it, its
 /// conversation, its steps, how it ended (`harness log runs`).
 pub fn runsText(a: std.mem.Allocator, text: []const u8, n: usize) ![]const u8 {
     const all = try runs(a, text);
     var out: std.ArrayList(u8) = .empty;
     for (all[all.len -| n ..]) |r| {
-        try out.print(a, "{d}  {s}  {s}  by {s}  in {s}", .{ r.rid, r.time, r.label, if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
+        try out.print(a, "{d}  {s}  {s}  by {s}  in {s}", .{ r.rid, r.time, r.title, if (r.by.len > 0) r.by else "?", if (r.conversation.len > 0) r.conversation else "-" });
         if (r.steps) |s| try out.print(a, "  {d} step{s}", .{ s, if (s == 1) "" else "s" });
         if (r.end.len > 0) try out.print(a, "  {s}", .{r.end});
         try out.append(a, '\n');
@@ -194,7 +314,7 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
         if (r == l.seq) {
             found = true;
             const by = field(a, v, "by");
-            try out.print(a, "Run {d}: {s}, by {s}, in {s}, {s}\n", .{ rid, field(a, v, "run"), by, field(a, v, "conversation"), field(a, v, "time") });
+            try out.print(a, "Run {d}: {s}, by {s}, in {s}, {s}\n", .{ rid, try title(a, field(a, v, "run"), by), starter(a, v), field(a, v, "conversation"), field(a, v, "time") });
             if (std.mem.eql(u8, l.kind, "turn")) {
                 // someone else's words it started with are never the owner's
                 try out.print(a, "{s}: {s}\n", .{ outside_mod.startLabel(std.mem.eql(u8, by, "owner"), try outside_mod.ofLine(a, v)), util.cut(field(a, v, "text"), 200) });
@@ -276,6 +396,59 @@ pub fn tail(io: Io, a: std.mem.Allocator, path: []const u8, max: usize) ![]const
 }
 
 const t = std.testing;
+
+test "a_runs_title_names_what_started_it_and_a_run_by_hand_is_the_owners" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][3][]const u8{
+        .{ "task check", "schedule:check", "Schedule: check" },
+        .{ "brief morning", "schedule:morning", "Schedule: morning" },
+        .{ "goal zig", "goal:zig", "Goal: zig" },
+        .{ "trigger leak", "trigger:leak", "Trigger: leak" },
+        .{ "poll leak", "trigger:leak", "Trigger: leak" },
+        .{ "test leak", "trigger:leak", "Trigger test: leak" },
+        .{ "workflow 12/ask", "workflow:water/ask", "Workflow: water/ask" },
+        .{ "app notes", "app:notes", "App: notes" },
+        // not its own run: a job or a helper it started
+        .{ "job 3", "schedule:check", "job 3" },
+        .{ "task check/h1", "schedule:check", "task check/h1" },
+        .{ "client laptop", "client:laptop", "client laptop" },
+    }) |x| try t.expectEqualStrings(x[2], try title(a, x[0], x[1]));
+    const text =
+        \\{"seq":1,"time":"2026-12-20T10:00:00Z","kind":"turn","rid":1,"conversation":"main","run":"task check","by":"schedule:check","started_by":"owner","agent":"main","text":"a ,\"run\":\"x\""}
+        \\{"seq":2,"time":"2026-12-20T10:00:01Z","kind":"model","rid":1,"conversation":"main","run":"task check","result":"ok"}
+        \\{"seq":3,"time":"2026-12-20T10:00:02Z","kind":"task","name":"check","event":"done","run":"task check"}
+        \\{"seq":4,"time":"2026-12-20T10:00:03Z","kind":"turn","rid":4,"conversation":"main","run":"task check","by":"schedule:check","agent":"main","text":"x"}
+    ;
+    const all = try runs(a, text);
+    try t.expectEqual(2, all.len);
+    try t.expectEqualStrings("Schedule: check", all[0].title);
+    try t.expectEqualStrings("owner", all[0].by);
+    try t.expectEqualStrings("Schedule: check", all[1].title);
+    try t.expectEqualStrings("schedule:check", all[1].by);
+    // its lines, as the pages get them; a line that is no run's stays
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| try lines.append(a, l);
+    const got = try titled(a, text, lines.items);
+    try t.expectEqualStrings(
+        \\{"seq":1,"time":"2026-12-20T10:00:00Z","kind":"turn","rid":1,"conversation":"main","run":"Schedule: check","by":"owner","agent":"main","text":"a ,\"run\":\"x\""}
+    , got[0]);
+    try t.expectEqualStrings(
+        \\{"seq":2,"time":"2026-12-20T10:00:01Z","kind":"model","rid":1,"conversation":"main","run":"Schedule: check","result":"ok"}
+    , got[1]);
+    try t.expectEqualStrings(lines.items[2], got[2]);
+    try expectHas(got[3], "\"run\":\"Schedule: check\",\"by\":\"schedule:check\"");
+    // a run whose first line isn't there keeps the log's label
+    const cut_off = try titled(a, lines.items[1], lines.items[1..2]);
+    try t.expectEqualStrings(lines.items[1], cut_off[0]);
+}
+
+fn expectHas(s: []const u8, want: []const u8) !void {
+    if (std.mem.indexOf(u8, s, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, s });
+    try t.expect(std.mem.indexOf(u8, s, want) != null);
+}
 
 test "a_model_line_of_another_provider_names_it" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
