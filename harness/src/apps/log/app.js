@@ -528,12 +528,13 @@
   }
 
   // the runs that started since the list was read are offered, never put in it under the hand
+  // (one older than the newest in it is not in it only because it holds no more: it is not new)
   function offer(got) {
     (got || []).forEach(function (l) {
-      if (runsRead && l.rid != null && l.seq === l.rid && since.indexOf(l.rid) < 0 && !(runList[0] && l.rid <= runList[0].rid)) since.push(l.rid);
+      if (runsRead && l.rid != null && l.seq === l.rid && since.indexOf(l.rid) < 0) since.push(l.rid);
     });
     since = since.filter(function (rid) {
-      return !listed(rid);
+      return !(runList[0] && rid <= runList[0].rid);
     });
     runsFresh.textContent = since.length === 1 ? "1 new run" : since.length + " new runs";
     runsFresh.hidden = since.length === 0;

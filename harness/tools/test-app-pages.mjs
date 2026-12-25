@@ -2029,6 +2029,15 @@ await check('log/app.js: a run opened leaves the list of runs as it is; those th
   eq(p.runs()[0].textContent.includes('second new'), true, 'the newest first:');
   eq(p.el('runsFresh').hidden, true, 'none waits:');
   eq(p.document.activeElement === p.runs()[0], true, 'the focus goes to the newest:');
+  // more than a list holds: those older than its newest run are none of the new ones
+  const many = Array.from({ length: 130 }, (_, i) => ({ rid: 200 - i, time: '2026-12-20T19:37:00Z', label: 'r', by: 'owner', conversation: 'main', parent: null, steps: 1, end: 'answered' }));
+  p.st.runs = many.slice(0, 100);
+  for (const r of many.slice().reverse()) p.st.lines.push(L(r.rid, { kind: 'turn', rid: r.rid, run: 'r', by: 'owner', text: 'go' }));
+  await p.next();
+  eq(p.el('runsFresh').textContent, '130 new runs', 'more than the list holds:');
+  p.press(p.el('runsFresh'));
+  await p.settle();
+  eq(p.el('runsTitle').textContent + ' ' + p.el('runsFresh').hidden, 'The newest 100 runs true', 'none waits once the newest are shown:');
 });
 
 await check('log/app.js: the open run\'s row is among the first five or after them; a second press opens nothing', async () => {
