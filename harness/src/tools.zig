@@ -310,6 +310,17 @@ fn fileLines(arena: std.mem.Allocator, text: []const u8, offset: usize, limit: ?
     return .{ .text = try std.fmt.allocPrint(arena, "{s}\n[output cut at {d} bytes of {d}: line {d} alone is longer than that]", .{ shown, max, part.len, offset }) };
 }
 
+/// What `read_file` gave of a text file, without the note that stands at
+/// its end when it is not all of the file; null: it is all of it.
+pub fn beforeCutNote(text: []const u8) ?[]const u8 {
+    const mark = "[output cut at ";
+    if (!std.mem.endsWith(u8, text, "]")) return null;
+    const at = std.mem.lastIndexOf(u8, text, mark) orelse return null;
+    if (at > 0 and text[at - 1] != '\n') return null;
+    if (std.mem.indexOfScalar(u8, text[at..], '\n') != null) return null;
+    return text[0..at];
+}
+
 /// `edit_file`: the exact text `old` in the file replaced with `new`,
 /// once (it must occur once) or, with `all`, everywhere.
 fn edit(env: Env, arena: std.mem.Allocator, input_json: []const u8) !Output {
@@ -2089,6 +2100,11 @@ test "read_file_reads_lines_from_an_offset_and_says_where_to_continue" {
     const cut = try f.call(.read_file, "{\"path\":\"n.txt\"}");
     try t.expectEqualStrings("one\ntwo\n[output cut at 10 bytes of 24; continue with offset 3]", cut.text);
     try t.expectEqualStrings("three\n[output cut at 10 bytes of 16; continue with offset 4]", (try f.call(.read_file, "{\"path\":\"n.txt\",\"offset\":3}")).text);
+    // the file's own text before that note, and none where it is all of it
+    try t.expectEqualStrings("one\ntwo\n", beforeCutNote(cut.text).?);
+    try t.expectEqual(null, beforeCutNote("one\ntwo\n"));
+    try t.expectEqual(null, beforeCutNote("see [output cut at 10 bytes]"));
+    try t.expectEqual(null, beforeCutNote("[output cut at 10 bytes of 24; continue with offset 3]\nmore]"));
 }
 
 test "write_file_appends" {
