@@ -3818,8 +3818,22 @@ pub const TurnResult = struct {
     ended_by: ?[]const u8 = null,
     /// The limit it ended at, if that was why.
     limit: ?Limit = null,
+    /// The model's last reply, `text`, was cut at its output limit
+    /// (max_tokens): `replyText` says so after it.
+    cut: bool = false,
     steps: u32 = 0,
 };
+
+/// A turn's reply as people read it: its text, and harness's line after
+/// one cut at the model's output limit.
+pub fn replyText(a: std.mem.Allocator, res: TurnResult) ![]const u8 {
+    return if (res.cut) markCut(a, res.text) else res.text;
+}
+
+/// `text`, a reply cut at the model's output limit, with the line that says so.
+pub fn markCut(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s}\n\nThe reply was cut at the model's output limit.", .{std.mem.trimEnd(u8, text, " \t\r\n")});
+}
 
 /// The limits a turn can end at before the model is done.
 pub const Limit = enum { steps, time, tokens };
@@ -4671,7 +4685,10 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
             // tools found: offered from the next step on
             if (std.mem.eql(u8, u.name, find_tools_name)) defs = try toolDefs(r, a);
         }
-        if (results.items.len == 0) break;
+        if (results.items.len == 0) {
+            result.cut = cut and text.len > 0;
+            break;
+        }
         // a picked action's call the tool didn't take, before the gate was
         // asked: filled in once more, with what the tool said; else the
         // answer comes next
@@ -4756,7 +4773,7 @@ fn turnRun(r: *Run, conv: *Conversation, user_text: []const u8) !TurnResult {
     // kept for after a restart: the turn, or the whole conversation anew
     conv.save(r.io, if (r.masks) |m| try m.snapshot(a) else r.env.secrets) catch |e|
         try r.logRun(.turn, false, .{ .event = "context not saved", .why = @errorName(e) });
-    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
+    try r.logRun(.turn, r.isPrivate(), .{ .answer = result.text, .cut = if (result.cut) @as(?bool, true) else null, .steps = result.steps, .ended_by = result.ended_by, .dropped_turns = dropped });
     return result;
 }
 
@@ -9334,7 +9351,8 @@ fn helperRun(h: *Helper) !void {
         }
         h.outside = owned;
     }
-    h.answer = try p.gpa.dupe(u8, util.cut(res.text, d.answer_bytes orelse p.agents.answer_bytes));
+    const words = util.cut(res.text, d.answer_bytes orelse p.agents.answer_bytes);
+    h.answer = if (res.cut) @constCast(try markCut(p.gpa, words)) else try p.gpa.dupe(u8, words);
     if (res.ended_by) |e| h.ended_by = try p.gpa.dupe(u8, e);
 }
 
@@ -10298,6 +10316,28 @@ test "a_reply_cut_off_while_the_model_was_thinking_says_so" {
     const r1 = try f.say("hello");
     defer freeResult(&f.run, r1);
     try t.expectEqualStrings("The model reached its output limit (max_tokens) while thinking, before it answered.", r1.text);
+}
+
+test "a_reply_cut_at_the_output_limit_is_marked_only_when_it_ends_the_turn" {
+    var f: Fix = undefined;
+    try f.init("allow read_file *\n");
+    defer f.deinit();
+    try f.e.script(1, "{\"content\":[{\"type\":\"text\",\"text\":\"First half of\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
+    const a = f.e.arena.allocator();
+    const r1 = try f.say("hello");
+    defer freeResult(&f.run, r1);
+    // not a turn that failed: its words stand, and what is shown says they are not all
+    try t.expectEqual(null, r1.ended_by);
+    try t.expect(r1.cut);
+    try t.expectEqualStrings("First half of", r1.text);
+    try t.expectEqualStrings("First half of\n\nThe reply was cut at the model's output limit.", try replyText(a, r1));
+    // cut in a call: the turn goes on, and its answer is whole
+    try f.e.script(2, "{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"},{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"a\"}}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
+    try f.e.script(3, model.textReply("Done."));
+    const r2 = try f.say("look");
+    defer freeResult(&f.run, r2);
+    try t.expect(!r2.cut);
+    try t.expectEqualStrings("Done.", try replyText(a, r2));
 }
 
 test "a_request_the_provider_declined_says_so" {

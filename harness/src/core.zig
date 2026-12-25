@@ -3852,7 +3852,7 @@ pub const Core = struct {
             if (!ask.told) c.memberSay(conv, "Sorry, I have no answer to that.");
             return;
         }
-        const got = agent.postReply(&run, a, res.text) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
+        const got = agent.postReply(&run, a, agent.replyText(a, res) catch res.text) catch |e| return c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
         if (got.refused) |why| c.memberSay(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{why}) catch "The answer was not posted.");
     }
 
@@ -9718,7 +9718,7 @@ pub const Core = struct {
             // ended here: an edit from now on comes after it; one that
             // came since its last look at its stop flag runs instead
             if (!c.turnReplies(conv)) return;
-            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res.text, text);
+            if (res.limit != null) c.limitEnd(&run, arena.allocator(), conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, arena.allocator(), conv, res, text);
         }
     }
 
@@ -9768,7 +9768,8 @@ pub const Core = struct {
     /// reply, by design, posted through the gate like a send; one the gate
     /// stops is said. A last text the same as a note it just posted there
     /// is not posted twice.
-    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, text: []const u8, asked: []const u8) void {
+    fn implicitReply(c: *Core, run: *agent.Run, a: std.mem.Allocator, conv: []const u8, res: agent.TurnResult, asked: []const u8) void {
+        const text = res.text;
         if (text.len == 0) return c.sayIn(conv, "The model gave an empty answer.");
         // its answer went out already as a note with the same words
         if (agent.sentAlready(run, text)) {
@@ -9780,7 +9781,8 @@ pub const Core = struct {
         const mine = !run.helper and c.ownConversation(conv);
         const tidied: tidy_mod.Result = if (mine and c.cfg.chat.tidy) (tidy_mod.tidyFor(a, text, asked) catch tidy_mod.Result{ .text = text }) else .{ .text = text };
         if (tidied.changed()) run.log.write(.chat, false, .{ .event = "reply tidied", .conversation = conv, .opener = tidied.opener, .closer = tidied.closer, .headings = tidied.headings, .labels = tidied.labels, .bytes = text.len - tidied.text.len }) catch {};
-        const got = agent.postReply(run, a, tidied.text) catch |e| {
+        const whole = if (res.cut) agent.markCut(a, tidied.text) catch tidied.text else tidied.text;
+        const got = agent.postReply(run, a, whole) catch |e| {
             c.sayIn(conv, std.fmt.allocPrint(a, "The answer was not posted: {s}.", .{@errorName(e)}) catch "The answer was not posted.");
             return;
         };
@@ -11713,7 +11715,7 @@ pub const Core = struct {
                 try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = "the answer was NOTHING" });
                 return .done;
             }
-            const got = try agent.postReply(&run, a, res.text);
+            const got = try agent.postReply(&run, a, try agent.replyText(a, res));
             if (got.refused) |why| {
                 try c.log.write(.task, false, .{ .name = tk.name, .event = "done", .sent = false, .why = why });
                 c.say(try std.fmt.allocPrint(a, "The answer of {s} {s} was not posted: {s}.", .{ kind, tk.name, why }));
@@ -13299,7 +13301,7 @@ pub const Core = struct {
                 c.triggerMessage(&run, tr, try std.fmt.allocPrint(a, "[{s}] {s}{s}{s}", .{ tr.name, ended, if (note.len > 0) "\n\n" else "", note }));
                 why = ended;
             } else if (c.shapeReply(a, &out, &sched, res.text) != null) {
-                const got = try agent.postReply(&run, a, res.text);
+                const got = try agent.postReply(&run, a, try agent.replyText(a, res));
                 if (got.refused) |w| {
                     c.say(try std.fmt.allocPrint(a, "The answer of trigger {s} was not posted: {s}.", .{ tr.name, w }));
                     why = w;
@@ -15657,7 +15659,8 @@ pub const Core = struct {
         st.outside = conv.outsideAll(a) catch st.outside;
         if (res.stopped) return c.endJob(a, st, .canceled, "", "stopped");
         const note = skipped.text(c.io, a) catch "";
-        const words = util.cut(res.text, def.answer_bytes orelse c.cfg.jobs.answer_bytes);
+        const most = util.cut(res.text, def.answer_bytes orelse c.cfg.jobs.answer_bytes);
+        const words = if (res.cut) try agent.markCut(a, most) else most;
         const answer = if (note.len > 0) try std.fmt.allocPrint(a, "{s}{s}{s}", .{ words, if (words.len > 0) "\n\n" else "", note }) else words;
         if (res.ended_by) |why| {
             if (words.len == 0) return c.endJob(a, st, .failed, answer, why);
@@ -17101,7 +17104,7 @@ pub const Core = struct {
             tn.private = true;
         };
         if (!res.stopped and !res.replied) {
-            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res.text, "");
+            if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res, "");
         }
     }
 
@@ -27305,6 +27308,27 @@ test "a_refused_topic_posts_to_main_with_its_name_in_front" {
     try t.expectEqual(1, f.rec.countIn("main", "[trading] BTC is up."));
     try t.expectEqual(1, f.rec.countIn("main", "[trading] ETH too."));
     try t.expectEqual(1, f.rec.count("Telegram refused the topic of trading"));
+}
+
+test "a_reply_cut_at_the_output_limit_is_posted_with_the_line_that_says_so" {
+    var f: Fix = undefined;
+    try f.init("", "", "[tidy]\nat = 03:00\ndo = Tidy.\n");
+    defer f.deinit();
+    try f.core.startWorker();
+    const half = "{\"content\":[{\"type\":\"text\",\"text\":\"The first half of\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}";
+    try f.e.script(1, half);
+    try f.core.handleText("a long one");
+    try f.rec.waitFor("The first half of\n\nThe reply was cut at the model's output limit.");
+    // the model's own words are kept without harness's line
+    try f.e.script(2, model.textReply("The rest."));
+    try f.core.handleText("go on");
+    try f.rec.waitFor("The rest.");
+    try expectHas(try f.e.request(2), "The first half of\"");
+    // a schedule's answer too
+    try f.e.script(3, half);
+    const a = f.e.arena.allocator();
+    _ = try f.core.command(a, "/trigger run tidy");
+    try f.rec.waitFor("[tidy] The first half of\n\nThe reply was cut at the model's output limit.");
 }
 
 test "a_task_posts_to_its_conversation_with_its_name_in_front" {

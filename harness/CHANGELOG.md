@@ -99,6 +99,8 @@ under `harness-vVERSION`.
 - In the desk's chat a long question is one message, and a closed one no
   longer starts with "Allow this? [15]". With Telegram connected the desk's
   chat shows how it closed as well.
+- A reply that stops at the model's output limit says so after it: "The
+  reply was cut at the model's output limit." It read like a whole answer.
 
 ### Household members
 
