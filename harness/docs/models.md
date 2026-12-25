@@ -209,8 +209,10 @@ more. Then:
   in it. The answer says that it can't, and the file stays as it is. That
   holds for an agent with `shell` too: given every tool for it, the model
   called none and asked what to do first, a minute and a half later. Where
-  a tool of your own or of an MCP server is offered, which may be one that
-  moves files, harness doesn't refuse: the turn goes on with every tool.
+  a tool of your own is offered, or one of an MCP server that isn't part
+  of harness, it may be one that moves files, and harness doesn't refuse:
+  the turn goes on with every tool. The servers harness brings itself
+  (`computer`, `documents`, `here`) rename nothing and don't count.
   Not caught: a renaming that names no file that is there and only one
   name ("Rename my plan to trip.md"). It is still filled in as a new
   file; to ask about every note to a new file would cost two requests

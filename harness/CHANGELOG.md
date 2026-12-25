@@ -37,7 +37,8 @@ under `harness-vVERSION`.
   long to be read in one piece is not copied, and the answer says so.
   "Rename plan.md to trip.md" is no longer filled in as a new file with
   made-up words: the answer says that it can't rename (where no tool of
-  your own or of an MCP server is offered). A renaming that names no file
+  your own is offered and none of an MCP server that isn't part of
+  harness). A renaming that names no file
   that is there ("Rename my plan to trip.md") still is. A translation or
   a comparison of files you named is given as the answer, and of a name
   that has no file it says "There is no gone.md." "Hello", thanks and a
