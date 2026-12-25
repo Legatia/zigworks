@@ -1796,6 +1796,7 @@
     if (!name || typeof window === "undefined") return;
     name.classList.remove("cut");
     name.style.webkitLineClamp = "";
+    name.style.wordBreak = "";
     name.title = "";
     if (live) fitBeside(name);
     // "Desk" stands on the first row of a name that has several: as much room
@@ -1820,7 +1821,11 @@
       return now.width > was.width - 0.5 && !(now.height > was.height + 1);
     });
     if (fits) return;
-    name.style.webkitLineClamp = String(Math.round(was.height / parseFloat(getComputedStyle(name).lineHeight)) || 1);
+    var rows = Math.round(was.height / parseFloat(getComputedStyle(name).lineHeight)) || 1;
+    name.style.webkitLineClamp = String(rows);
+    // (one row is filled to its end: a word that doesn't fit whole would be
+    // on the next one, and "Review: notes" would say no more than "Review:…")
+    if (rows === 1) name.style.wordBreak = "break-all";
     name.classList.add("cut");
     name.title = bidi.line(name.textContent);
   }
