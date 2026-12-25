@@ -1,0 +1,18 @@
+.{
+    .name = .bastion,
+    .version = "0.1.0-dev",
+    .fingerprint = 0x17ab3801a8c4d1af,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // harness's code for a child process and everything it starts
+        .harness = .{ .path = "../harness" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "scripts",
+        "README.md",
+        "LICENSE",
+    },
+}

@@ -23,6 +23,14 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "harness", .root_module = mod });
     b.installArtifact(exe);
 
+    // What a program beside harness takes from it (src/box.zig): bastion
+    // has a path dependency on ../harness and imports this module.
+    _ = b.addModule("box", .{
+        .root_source_file = b.path("src/box.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     // Stand-ins for omnigate, Telegram, feeds and search, for the tests.
     const fake_mod = b.createModule(.{
         .root_source_file = b.path("src/fake_main.zig"),
