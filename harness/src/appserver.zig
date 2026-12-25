@@ -214,7 +214,7 @@ const note_style =
     \\* { box-sizing: border-box; }
     \\html, body { margin: 0; }
     \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
-    \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
     \\.mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
     \\.mark span { font-weight: 500; color: var(--muted); }
     \\a { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
@@ -222,7 +222,7 @@ const note_style =
     \\h1 { align-self: flex-start; min-width: 0; margin: 12.25px 0 4px; font-weight: 600; font-size: 15px; line-height: 1.3; letter-spacing: 0.06em; overflow-wrap: anywhere; }
     \\a + h1 { --hang: calc(0.36em + 12px); position: relative; padding-left: var(--hang); }
     \\a + h1::before { content: "/"; position: absolute; top: 0; left: 0; color: var(--muted); font-weight: 500; }
-    \\main { padding: 16px 20px; }
+    \\main { padding: 16px; }
     \\main p { margin: 0; max-width: 1100px; color: var(--soft); overflow-wrap: anywhere; }
     \\@media (max-width: 720px) { .mark { display: none; } }
     \\@media (hover: hover) and (pointer: fine) { a:hover { color: var(--link-hi); } }

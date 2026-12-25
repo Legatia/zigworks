@@ -1715,6 +1715,7 @@ function itemBox(it, inChat, shut) {
   const meta = el("div", "meta");
   if (it.urgent) meta.append(el("span", "urg", "Urgent"), facts ? " · " : "");
   meta.append(facts);
+  meta.title = "Item " + it.id;
   if (meta.textContent) box.append(bidi.text(meta, "label"));
   const row = el("div", "choices");
   (it.choices || []).forEach((c) => {
