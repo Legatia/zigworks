@@ -22660,8 +22660,7 @@ pub const Core = struct {
         }
         if (jv.get(v, "language")) |x| {
             const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
-            if (w.len > 0 and !persona_mod.languageOk(w)) return deskErr(a, .bad_request, "A language is its code, like en or pl.");
-            p.language = w;
+            p.language = if (w.len == 0) "" else (try persona_mod.languageCode(a, w)) orelse return deskErr(a, .bad_request, persona_mod.not_a_language);
             n += 1;
         }
         if (jv.get(v, "words")) |x| {
@@ -52006,9 +52005,8 @@ const Persona = struct {
         } else if (eql(u8, what, "language")) {
             if (arg.len == 0) return usage;
             const none = eql(u8, arg, "none");
-            if (!none and !persona_mod.languageOk(arg)) return "That isn't a language's code: use one like en or pl.";
-            p.language = if (none) "" else arg;
-            said = if (none) "Language: as spoken to." else try std.fmt.allocPrint(a, "Language: {s}.", .{arg});
+            p.language = if (none) "" else (try persona_mod.languageCode(a, arg)) orelse return persona_mod.not_a_language;
+            said = if (none) "Language: as spoken to." else try std.fmt.allocPrint(a, "Language: {s}.", .{p.language});
         } else if (eql(u8, what, "reset")) {
             if (arg.len > 0) return usage;
             p.body = "";
@@ -52208,7 +52206,8 @@ test "persona_commands_rewrite_the_file_and_keep_the_body" {
     try t.expectEqualStrings("No name.", try f.core.command(a, "/persona name none"));
     try t.expectEqualStrings("That isn't a name I can use: up to 40 letters, spaces, . ' and -.", try f.core.command(a, "/persona name sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123"));
     try t.expectEqualStrings("Address: Mr Nowak.", try f.core.command(a, "/persona address Mr Nowak"));
-    try t.expectEqualStrings("Language: pl.", try f.core.command(a, "/persona language pl"));
+    try t.expectEqualStrings("Language: pl.", try f.core.command(a, "/persona language PL"));
+    try t.expectEqualStrings("A language is its code, like en or pl.", try f.core.command(a, "/persona language polski"));
     try t.expectEqualStrings("Your words are dropped; friend stays.", try f.core.command(a, "/persona reset"));
     text = fileText(&f, f.core.paths.persona);
     try t.expectEqualStrings("---\npersonality: friend\naddress: Mr Nowak\nlanguage: pl\n---\n", text);
@@ -53840,7 +53839,13 @@ test "the_desk_shows_the_personalities_and_writes_the_owners_choice" {
     try expectHas(st, "\"personality\":{\"id\":\"pirate\",\"name\":\"Red\",\"own_name\":\"\",\"address\":\"Captain\",\"language\":\"\",\"words\":\"Never cheerful before nine.\"");
     for ([_][]const u8{ "You talk as a pirate.", "Your name is Red.", "Address the owner as Captain." }) |w| try expectHas(f.core.personaBlock(.owner), w);
     // a name of the owner's for it; "" gives the personality's back
-    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "personality", "", "{\"name\":\"Anne\",\"language\":\"pl\"}").body);
+    try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "personality", "", "{\"name\":\"Anne\",\"language\":\"PL\"}").body);
+    // a code, not a name of a language nor two letters that are none
+    for ([_][]const u8{ "English", "polski", "xx", "e", "en-" }) |l| {
+        const got = deskCall(&f, .POST, "personality", "", try std.fmt.allocPrint(a, "{{\"language\":\"{s}\"}}", .{l}));
+        try t.expectEqual(.bad_request, got.status);
+        try expectHas(got.body, "A language is its code, like en or pl.");
+    }
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"name\":\"Anne\",\"own_name\":\"Anne\",\"address\":\"Captain\",\"language\":\"pl\"");
     try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "personality", "", "{\"name\":\"\",\"address\":\"\",\"language\":\"\",\"words\":\"\",\"personality\":\"alfie\"}").body);
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));

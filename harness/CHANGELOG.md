@@ -103,6 +103,10 @@ under `harness-vVERSION`.
   reply was cut at the model's output limit." It read like a whole answer.
 - The question about a new goal says "The first run starts at once." when it
   does, and the agent is told the same. `/goal add` says it too.
+- The language of the personality is a real code (ISO 639-1, or three
+  letters), in any case: "EN" is kept as "en". "English" and "xx" were
+  saved too, and the agent was told to write in "the language with the code
+  English".
 
 ### Household members
 
