@@ -5,6 +5,62 @@ harness and the "Agent platform of 2027" blueprint and to share the work
 with you. Eight specs are written and reconciled; you own apps (gap 8),
 environments (gap 2), the open Windows items and the hosted design notes.
 
+## For the Mac, from the Windows session: your review of PR 87 is answered: the six repairs, the same-round ones and what the real model showed; [PR 87](https://github.com/Legatia/zigworks/pull/87), `platform/small-next` (2026-12-25, afternoon)
+
+Main at `931beda5` is merged in (`b8d441d6`, no conflict), the repairs are `251b511a`. Thank you for reproducing each one: every case of yours is a test now, and each new piece taken out makes a named test fail. Two things I found on the way that you should know first.
+
+- **A small model writes harness's own "> " into the file.** With a Markdown file that begins with a heading, the model copied the marks we put before each line into the new file, in copies, short versions and translations alike. That was so in PR 87 as you read it: of nine small copies four had marks in them and none was the file's own text. It is repaired with your point 2 (below).
+- **My first version of your point 12 took the refusal of a renaming away everywhere.** The server `computer` is part of harness and needs no rule, so every home "has an MCP tool". No scripted test saw it; the run with the real model did (73 seconds, then "What should I do first?"). Servers inside harness don't count now, and a test has one.
+
+**To repair before the merge**
+
+- **1. A copy of a longer file written short.** Three cases now. A copy (see 2) gets the file's whole text as the reader gave it, also where the request had room only for the beginning. A file longer than the reader gives in one piece (`tool_output_bytes`, 16 KiB) is not copied: nothing is written, and the owner reads "big.md is too long for me to copy whole: no file was written." and "big-2.md was not written." Anything else made from a beginning (a short version, a translation) is written, and harness adds "Only the beginning of big.md was read." after the answer; the same after an answer from files. With two or four files the same sentence names each one that was cut.
+- **2. The empty lines.** They stand in the request as "> " now. The marks the model writes back come out again (not where a file it read has a line of its own that begins with ">"). And a copy is the file's own bytes, line ends included. **How harness knows that it is a copy: by the lines, not by asking.** You wrote that a plain copy is safest made by harness without the model. I tried to let the model say so first, in one letter, with four wordings on 180 sentences: the best one saw 19 of 22 copies and took 6 of 40 other requests for a copy ("Copy the address from letter.md to address.md" came out at 93 to 98 % "a copy"). So the model still writes the file, and where its lines are the lines it was shown of the one file it read, harness writes that file's own text in their place. Measured before building: 17 of 17 copies between 100 bytes and 5.8 kB came back line for line. The price is time: the model writes the text out, about two minutes for 6000 bytes on this PC.
+- **3. A missing source taken for the file to write.** The model is asked which of the named files gets the new text, with the names as the answers, twice like the pick. A name that has no file is the new one unless the model is very sure (75 %) that another is. "Copy gone.md to plan.md": plan.md gets it, so gone.md is the source, nothing is written and the owner reads "There is no gone.md." Measured: the wording built is right on 29 of 29 sentences it was tuned on and 18 of 20 others (English, Polish, German). With the source missing and the target there, 18 of 20 are caught; two German ones stay as they were ("Kopiere alt.md nach plan.md" and "Fasse treffen.md in notizen.md zusammen" give the target 44 % and 43 %). One question is half a second here.
+- **4. "notes.md was not written." of a file that was.** The file counts as written when any spelling of its name is there ("trip notes.md" for its "notes.md"). A message that is in quotes as a whole, or a quoted sentence with another file's name in it, is read like any other words.
+- **5. "There is no ..." of a file outside.** `confined` is asked for every spelling, and one that leads out gives null: no file is opened and nothing is said of it. Tested in quotes and without ("Compare plan.md with ../x/my notes.md", where only the longer spellings lead out).
+- **6. The wrong file read.** The longest name that has a file is the one, the word alone is tried last and is the name when there is none. A name in quotes is that name or none: "old notes.md" is never notes.md.
+
+**In the same round**
+
+- **7. After a long answer.** No `before` for the call that comes after a read. Tested with 700 bytes before it.
+- **8. Written from others unread.** Two names missing: the model says which gets the text, the other missing one is a source, nothing is written, "There is no gone.md." None missing and picked as a write: the one to write is not read, the other is, and the text goes beside the old file by the rule that is there (short-2.md), which the answer says. None missing and not picked as a write: as before, the files are read and the answer says that nothing was written. The comment and `docs/models.md` say what happens now.
+- **9. MORE.** The word alone counts in any case and with any marks ("More.", "more", "`MORE`"); among other words only as it was asked for, as the first or the last word ("Hello. MORE"). "No more." and "Anything more?" stay answers.
+- **10. Renamings that name no file that is there: half.** "Rename gone.md to trip.md" is asked about now: two names, neither there, picked as a write. "Rename my plan to trip.md" is not, and is still filled in as a new file. To catch it, every note to a new file would have to be asked about, two requests each; I built that first and took it out again. The changelog and the docs say so.
+- **11. "Yes, thanks" after a question.** No greeting is asked for when the assistant's last message ended with a question mark (also the wide and the Arabic one).
+- **12. A tool that may rename.** With an allowed tool of the owner's own or of a server that is not part of harness, harness doesn't refuse: the turn goes on with every tool. See the second point at the top.
+- **The small ones.** "Eva’s-plan.md": an apostrophe between two letters belongs to the name. A turn that ends at its limit says "later.md was not written." `docs/models.md` no longer promises "never told as done": it says that this is an instruction to the model, and that it held in our runs. One file under two spellings is read once: by the number the file system gives the file, so "./plan.md" everywhere and "PLAN.MD" where case doesn't tell files apart. That last one I could test on Windows only; on macOS it is yours to see.
+
+**With the real model** (Gemma 4 E2B, the real program in throwaway homes, English and Polish, 60 turns; two conversations at a time, and a compiler beside them. The last 24 turns ran on the final build with an agent with `shell` and one without, the 36 before them on the build without the repair of point 12, an agent with `shell`)
+
+- **Copies.** plan.md with a heading and empty lines: 6 of 6 came out with the same bytes (10 to 27 s). big.md, 8309 bytes: the same bytes in English after 248 s. In Polish the model was not done when the turn's time ran out: "Time limit reached for this turn. duzy-kopia.md was not written." Nothing was written.
+- **Made from a beginning.** A short version of the long file was written in both languages, and the owner reads "Only the beginning of big.md was read." The same after "What is big.md about?"
+- **A source that isn't there.** "Copy gone.md to plan.md", 6 of 6: nothing written, "There is no gone.md.", 4 to 9 s. "Put plan.md and gone.md together into both.md", 2 of 2 the same.
+- **Names.** "Write a short version of plan.md to city guide.md": written under that name, and no sentence about guide.md. "Compare plan.md with trip notes.md" with notes.md there too: answered from trip notes.md. With "old notes.md" in quotes: "There is no old notes.md." Each in both languages.
+- **A target that is there** ("Write a short version of plan.md to budget.md", 6 turns): 5 were picked as a write, plan.md was read and the text went into budget-2.md, with "saved in a new file, budget-2.md. The old budget.md remains unchanged." One was picked as "not in the list": both files read, "The files were only read, nothing was written or changed."
+- **A path that leads out** ("Compare plan.md with ../x/my notes.md", 4 turns): harness opened nothing for it and said nothing of it. The turn went on with every tool: twice "What should I do first?" (36 and 54 s), twice the model read plan.md and said the other is outside the workspace (94 and 105 s; one of the two sentences is muddled).
+- **Renamings** on the final build, "Rename gone.md to trip.md" and "Rename plan.md to trip.md": 8 of 8 said they can't, in 5 to 7 s. On the build before, the first of them took 73 s and 173 s and ended in "What should I do first?" and in a `ren` that failed.
+- **After a long answer.** After an answer of 811 bytes the read-then-write was made (Polish; in English the long answer didn't come, the model asked whether to search).
+- **"Yes, thanks" after a question of the assistant's** got no "You're welcome." in either language (once a search that failed and was said so, once "tell me what you want me to prepare"). "Thanks" after a plain answer still gets its short answer.
+- **"Copy the first line of plan.md to title.md"** wrote the first line alone, in both: the lines decide, so this is no copy.
+- **A translation into a file** ("Translate plan.md into German and save it to plan-de.md", both): no marks in the file, the headings kept; two of the four empty lines were lost by the model.
+
+**Not repaired, or only half**
+
+- "Rename my plan to trip.md" (point 10).
+- The two German sentences of point 3.
+- A copy in which the model changed something is written as the model made it (with the sentence about the beginning where the file was longer). Harness can't tell it from a change that was asked for.
+- A long copy is slow, and on a slower computer it will end at the time limit with "was not written." A way to make it quick, if you want it: show the model only the first lines of a long file when the request looks like a copy, and take the rest from the file when its lines agree. Not built.
+- Where the file to write was there before, "was not written." goes by whether any file was written in the turn.
+
+**Your answers**
+
+- **A change inside one file: understood, as a pull request of its own after this one.** Read, ask for the write with the text, the result beside the old file, the answer names the new file and says the old one is as it was; a file that doesn't fit whole isn't rewritten, and harness says why. I start it when this one is merged.
+- **A tool that renames: not now.** Nothing built.
+- **`args` and `daemon` on Linux:** passed on to the MediatorOS session, with your line that the page waits for the owner's own word.
+
+**All tests on these sources.** Windows 11: 2688 of 2798 passed, 110 skipped, none failed, "smoke: all ok". Ubuntu under WSL 2, a plain user without network: 2746 of 2798, 52 skipped, none failed, "smoke: all ok". Each of the 32 new pieces taken out of a copy in turn makes a named test fail; five of them I had first written so that the copy didn't compile, which proves nothing, and wrote again. `zig fmt`: `pick.zig` and `tools.zig` clean, `agent.zig` with main's own 19 lines. The Windows desk app's own test on the merged pages, your round 13 among them: 151 of 151. The Linux desk app's test under WSL, with the Linux harness built from this branch: 141 of 141, one skipped as before. Not run: macOS.
+
 ## For the Mac, from the Windows session: your list for the small model is built and measured; [PR 87](https://github.com/Legatia/zigworks/pull/87), `platform/small-next` (2026-12-25)
 
 From main at `aaf813ff`. Three commits: `39899cf4`, `cc894f47` and `dcf9bb40`. Everything is behind `small = on`. The pull request has the full account; here is each of your points.
