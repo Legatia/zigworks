@@ -6541,7 +6541,11 @@ for (const b of document.querySelectorAll(".info > button")) {
   b.addEventListener("click", (e) => (bubbleOf === b ? closeBubble() : openBubble(b, e.detail > 0)));
 }
 const outsideBubble = (e) => {
-  if (bubbleOf && !bubbleOf.contains(e.target) && !$(bubbleOf.getAttribute("aria-controls")).contains(e.target)) closeBubble();
+  if (!bubbleOf) return;
+  const bubble = $(bubbleOf.getAttribute("aria-controls"));
+  // (a press on the bubble's words gives the focus to the dialog around it: its words are there to be picked and copied)
+  if (e.type === "focusin" && e.target.contains(bubble)) return;
+  if (!bubbleOf.contains(e.target) && !bubble.contains(e.target)) closeBubble();
 };
 document.addEventListener("pointerdown", outsideBubble);
 document.addEventListener("focusin", outsideBubble);
@@ -6634,6 +6638,10 @@ $("settings").addEventListener("close", () => {
   saveWaiting();
   closeBubble();
   document.documentElement.classList.remove("modal", "gutter");
+  // What opened it may be gone by now ("Add a portrait", once there is one):
+  // the focus is then nowhere, or for a frame more in the dialog that has shut.
+  const at = document.activeElement;
+  if (at === document.body || $("settings").contains(at)) $("settingsBtn").focus({ preventScroll: true });
 });
 // a press that starts and ends beside the dialog closes it as Close does (one that shuts a bubble does only that)
 {

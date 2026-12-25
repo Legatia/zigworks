@@ -4370,6 +4370,9 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "if (!wordsChanged() && !wordsGoing) {\n    $(\"settings\").close();");
     try expectHas(js, "$(\"settingsClose\").addEventListener(\"click\", closeSettings);");
     try t.expectEqual(1, std.mem.count(u8, js, "$(\"settings\").close()"));
+    // the focus is never left nowhere, and a press on a bubble's words leaves it open
+    try expectHas(js, "if (at === document.body || $(\"settings\").contains(at)) $(\"settingsBtn\").focus({ preventScroll: true });");
+    try expectHas(js, "if (e.type === \"focusin\" && e.target.contains(bubble)) return;");
     try expectHas(js, "(wordsLost ? AWAY : \"Not saved.\") + \" Save or discard first.\"");
     // asked to close while the words are on their way: closed once they are taken
     try expectHas(js, "if (wordsLeave) closeSettings();");
