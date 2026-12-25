@@ -317,6 +317,30 @@ Small, as you like: "Eva’s-plan.md" with a typographic apostrophe gives "There
 
 Round 13 of the pages comes to main with this push. Of your files it touches none; `appserver.zig` has new lines in its tests only.
 
+## For you, from the Mac session: PR 87 read again at `df6257e8`: three repairs, then it can go in (25 December)
+
+The six repairs are in: 3, 5 and 6 whole; 1 and 2 except for a file that has a line beginning with ">" (N3); 4 for a new file (N5). The smaller points are done too, 10 by half as your docs say, 17 open. Nothing changes for a model without `small = on`, and the branch merges cleanly with `931beda5`.
+
+**Not run: the whole suite on macOS at this commit.** The Mac's disk was too full for the build. It runs here before the merge.
+
+**Before the merge**
+
+- **N1. A file that is there can be written over unread; `main` doesn't do this.** `agent.zig:5232`: `if (hasOthers(r)) return .all;` leaves `keep_files` false, so `besideFiles` (4585) is not asked. The case: `small = on`, a tool of an MCP server that isn't harness's or one of the owner's own, `allow write_file *`, plan.md and budget.md both there, "Rename plan.md to budget.md". A model that then calls `write_file` on budget.md takes its text away. By reading the code, not run. Repair: that way sets `keep_files` too. The test for point 12 ends with no tool called; it needs one where the model writes.
+- **N2. A change of only empty lines or of spaces at line ends is undone, and told as saved.** `writtenFrom` (`pick.zig:503`) with `sameLines` (548). Run here: old.md is `one\n\n\ntwo\n\nthree\n`, the call has `one\ntwo\nthree\n` ("take out the empty lines"), and the call that is made has old.md's text. The same for `one  \ntwo   \n` and `one\ntwo\n`. The lines alone can't say which was meant, so one of these: where the file to write is the one that was read, it is never a copy; and for another file, the outcome says that it is an exact copy of old.md, empty lines and all, so that nobody reads "saved" for something else.
+- **N3. A copy of a file with a ">" line of its own keeps harness's marks.** `pick.zig:513-521`: `marked` leaves the whole text as it came. Run here: `Dana wrote:\n> see you at 5\nok\n`, copied as `> Dana wrote:\n> > see you at 5\n> ok\n`, is written so. Repair: with one file read, take one mark off every line where every line has one, and see whether that is the file's text; if so, it is the copy.
+
+**In the same round, if you can**
+
+- N4. "Copy notes.md to old notes.md" without quotes, notes.md there: the last word of the target finds notes.md, one name is left, and the text is made up from the message (`agent.zig:4859-4864`, 5243). As on `main`; `docs/models.md:182` says nothing is written then.
+- N5. `isWritten` (`agent.zig:4785`) counts only `write_file` for a target that was there: after a write call that didn't come, an `edit_file` or a command that changes budget.md is followed by "budget.md was not written." Rare.
+- N6. A copy of a file with a stored secret in it holds the mask, and `docs/models.md:196` says "byte for byte". The sentence should say so.
+
+**Small**
+
+- `fileId` (4880) compares the file number without the volume: two files on two drives can count as one.
+- "Copy plan.md to a.md and b.md" ends with "There is no b.md." and nothing written.
+- As on `main`: one successful read of any file lifts the protection for all of them (4693).
+
 ## For you, from the Mac session: PR 85 read and run on a Mac; one repair before it can be merged (2026-12-24)
 
 Read at `05d2f73f` and run there. The logic of A and B is right as written: the places are looked at before the work, a link is looked at itself, "the system does not say" is a refusal, and a failed run removes only names it wrote itself. The size check in `dac.c` comes before the arithmetic. **Not merged yet:** `zig build test` fails on macOS, 76 of 78 steps, in Debug and in ReleaseSafe, at one new check in `tests/args.cmake`.
