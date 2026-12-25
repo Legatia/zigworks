@@ -519,12 +519,16 @@ function anchors() {
 }
 
 // The page gliding to a place the owner asked for (a conversation pressed in
-// one column, "Answer under Needs you"): until it is there nothing is held
-// in place against it (a scroll made meanwhile would stop the glide short).
+// one column, "Answer under Needs you", "1 new message"): until it is there
+// nothing is held in place against it (a scroll made meanwhile would stop the
+// glide short), and no line that flies by is read. A slow one has two seconds
+// at most (moved).
 let glideUntil = 0;
+let glideMost = 0;
 const gliding = () => performance.now() < glideUntil;
 function glide(to) {
   glideUntil = performance.now() + 900;
+  glideMost = glideUntil + 1100;
   to();
 }
 // (there already: a scroll has ended, and nothing moves with the next frames)
@@ -617,14 +621,21 @@ function passed(seen, up) {
   if (up > 2) seen.rose = true;
   if (up < -2) seen.sank = true;
 }
-/** `change`, by which the page itself may move lines past the eye. Every heldRows is one, but for the owner's own step through a text. */
+/**
+ * `change`, by which the page itself may move lines past the eye. Every
+ * heldRows is one, but for the owner's own step through a text. (An item new
+ * in its list may have been there before, at another place: a conversation
+ * opened again.)
+ */
 function passing(change) {
   const at = (box) => [box.closest("#needs, #log"), seenOf(box), box.getBoundingClientRect().top];
   const were = openItems().map(at);
   change();
   for (const box of openItems()) {
     const [list, m, top] = at(box);
-    for (const w of were) if (w[0] === list && w[1] === m) passed(m, w[2] - top);
+    const same = were.filter((w) => w[0] === list && w[1] === m);
+    for (const w of same) passed(m, w[2] - top);
+    if (!same.length) m.rose = m.sank = true;
   }
 }
 
@@ -678,9 +689,9 @@ function found() {
  * the page last found it, and no scroll of the owner's has brought it there.
  * (Where a size has changed, what scrolls may have been moved for it. The
  * window's moves it sideways too, and the part that is seen of a page that is
- * zoomed into: there its place on screen counts as well.) Lines that went by
- * with it, or with what the browser scrolled or the page glides to, weren't
- * read (judge).
+ * zoomed into: there its place on screen counts as well. So it does while the
+ * page glides.) Lines that went by with it, or with what the browser scrolled
+ * or the page glides to, weren't read (judge).
  */
 function moved() {
   const [was, sizes, size] = [stood, foundIn, windowIs];
@@ -689,7 +700,9 @@ function moved() {
   for (const [r, now] of stood) {
     if (!was.has(r)) continue;
     const gone = shifted(was.get(r).seen, now.seen);
-    const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);
+    const glides = gone && gliding();
+    if (glides) glideUntil = Math.min(glideMost, Math.max(glideUntil, performance.now() + 200));
+    const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;
     // (a message's own buttons stand in no item)
     const box = r.closest(".item");
     if (box && (shoved || showing || gliding())) passed(seenOf(box), was.get(r).seen.y - now.seen.y);
@@ -1794,7 +1807,8 @@ function itemBox(it, inChat, shut) {
 // with none left out (`to`, 0 to 1), whether its last line (`end`), how far up
 // from that (`up`), and whether "Show all" has been pressed for it (`asked`);
 // and which way the text was moved past the eye since it was last looked at
-// (`rose`, `sank`: passed). Each list counts for
+// (`rose`, `sank`: passed). The parts are those of the text as it wrapped then
+// (`size`: its width and height). Each list counts for
 // itself (`other`: the one `box` isn't in): the first line seen in one and the
 // last in the other is no text read. What was read in one is read in both.
 const read = new Map();
@@ -1917,7 +1931,7 @@ function inView(box) {
       const on = topAt(x, y + line / 2, l + 2, y + 2);
       return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
     });
-    return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height, last: (end + line - r.top - 1.5) / r.height };
+    return { size: [r.width, r.height], first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height, last: (end + line - r.top - 1.5) / r.height };
   });
 }
 
@@ -1957,6 +1971,7 @@ function lookOver() {
     onScreen.port2.postMessage(0);
   });
 }
+const otherSize = (a, b) => a.size.some((n, i) => Math.abs(n - b.size[i]) >= 1);
 function judge() {
   if (document.hidden) return;
   const boxes = [...looked.keys()].filter((box) => box.isConnected && !box.classList.contains("gone"));
@@ -1971,7 +1986,12 @@ function judge() {
       if (m.to && m.end) return;
       // (`had`: whether it was with the look before, too; if not, there is another)
       const was = looked.get(box)[i];
-      const had = (before.get(box) || [])[i] || { from: 1, to: 0 };
+      let had = (before.get(box) || [])[i];
+      if (!had || otherSize(had, v)) had = { from: 1, to: 0 };
+      if (otherSize(was, v)) return void (more = true);
+      // (wrapped otherwise than when its parts were noted: begun anew)
+      if (m.size && otherSize(m, v)) Object.assign(m, { to: 0, end: false, up: 1 });
+      m.size = v.size;
       const [from, till] = [Math.max(v.from, was.from), Math.min(v.to, was.to)];
       // (lines the page itself or the browser moved past the eye, down the text or up it: it is begun anew)
       if (m.end && till < m.up) m.end = !seen.sank;
@@ -2776,7 +2796,9 @@ function newWords() {
   // (zoomed into the page, or a keyboard over it)
   for (const on of ["scroll", "resize"]) if (globalThis.visualViewport) visualViewport.addEventListener(on, itemTexts);
   $("newBtn").addEventListener("click", () => {
-    log.scrollTo({ top: logPlace(), behavior: keyed || reducedMotion ? "auto" : "smooth" });
+    // (what it brings under the pointer takes no second press, and what it passes isn't read)
+    if (keyed || reducedMotion) heldRows(() => log.scrollTo({ top: logPlace(), behavior: "auto" }), true);
+    else glide(() => log.scrollTo({ top: logPlace(), behavior: "smooth" }));
     unread = 0;
     // (the button goes: the focus to the message field)
     hide($("newBtn"), true);
