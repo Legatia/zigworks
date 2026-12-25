@@ -21659,7 +21659,7 @@ pub const Core = struct {
                 try out.print(a, "{{\"rid\":{d},\"time\":", .{r.rid});
                 try util.jsonString(&out, a, r.time);
                 try out.appendSlice(a, ",\"label\":");
-                try util.jsonString(&out, a, r.title);
+                try util.jsonString(&out, a, try r.start.title(a, &c.masks));
                 try out.appendSlice(a, ",\"by\":");
                 try util.jsonString(&out, a, r.by);
                 try out.appendSlice(a, ",\"conversation\":");
@@ -21717,7 +21717,7 @@ pub const Core = struct {
     /// them, each as it is in the log (its `time` is UTC) but for its run's
     /// title and who started it (`session.titled`), and harness's zone to
     /// show it in (`clockJson`).
-    fn linesJson(c: *const Core, a: std.mem.Allocator, text: []const u8, after: u64, limit: usize) ![]const u8 {
+    fn linesJson(c: *Core, a: std.mem.Allocator, text: []const u8, after: u64, limit: usize) ![]const u8 {
         var picked: std.ArrayList([]const u8) = .empty;
         var last: u64 = after;
         var it = std.mem.splitScalar(u8, text, '\n');
@@ -21734,7 +21734,7 @@ pub const Core = struct {
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, "{\"lines\":[");
         const from = picked.items.len -| limit;
-        for (try session.titled(a, text, picked.items[from..]), 0..) |line, i| {
+        for (try session.titled(a, text, picked.items[from..], &c.masks), 0..) |line, i| {
             if (i > 0) try out.append(a, ',');
             try out.appendSlice(a, line);
         }
@@ -22308,18 +22308,19 @@ pub const Core = struct {
     }
 
     /// A top-level run started (agent.Live): kept for the status card.
-    fn deskBegin(ctx: *anyopaque, by: []const u8, conv: []const u8, text: []const u8) u64 {
+    fn deskBegin(ctx: *anyopaque, by: []const u8, conv: []const u8, text: []const u8, private: bool) u64 {
         const c: *Core = @ptrCast(@alignCast(ctx));
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
-        const label = deskwin.runLabel(arena.allocator(), by, text) catch return 0;
-        const masked = c.masks.scrubAlloc(arena.allocator(), label) catch return 0;
+        // masked before its words are cut: half a value would pass
+        const masked = c.masks.scrubAlloc(arena.allocator(), text) catch return 0;
+        const label = deskwin.runLabel(arena.allocator(), by, masked, private) catch return 0;
         const id = blk: {
             c.desk_mutex.lockUncancelable(c.io);
             defer c.desk_mutex.unlock(c.io);
             const r: DeskRun = .{
                 .id = c.desk_next_run,
-                .label = c.gpa.dupe(u8, masked) catch return 0,
+                .label = c.gpa.dupe(u8, label) catch return 0,
                 .by = c.gpa.dupe(u8, by) catch return 0,
                 .conv = c.gpa.dupe(u8, conv) catch return 0,
                 .started = c.now(),
@@ -53353,6 +53354,43 @@ test "the_desk_long_poll_carries_messages_items_and_runs" {
     try expectHas(waited, "A later line.");
     // a cursor from an earlier start: reset
     try expectHas(deskCall(&f, .GET, "events", "after=999999&wait=0", "").body, "\"reset\":true");
+}
+
+test "the_desk_and_the_log_title_a_run_by_its_message" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const start = f.core.desk_feed.last();
+    // a value stored after the message was logged, longer than the cut lets by
+    const said = "The code of the door at number twelve is correct horse battery staple";
+    try f.e.script(1, model.textReply("Noted."));
+    try f.core.startWorker();
+    try f.core.handleText(said);
+    try f.rec.waitFor("Noted.");
+    var runs = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(runs, "\"label\":\"The code of the door at number twelve is correct horse…\",\"by\":\"owner\"");
+    try expectHas(appCall(&f, "log", .GET, "log", "", "").body, "\"run\":\"The code of the door at number twelve is correct horse…\",\"by\":\"owner\"");
+    try f.core.masks.add("door", "correct horse battery staple");
+    runs = appCall(&f, "log", .GET, "log/runs", "", "").body;
+    try expectHas(runs, "\"label\":\"The code of the door at number twelve is [secret:door]\",");
+    const lines = appCall(&f, "log", .GET, "log", "", "").body;
+    try expectHas(lines, "\"run\":\"The code of the door at number twelve is [secret:door]\",");
+    try t.expect(std.mem.indexOf(u8, lines, "correct horse") == null);
+    // the desk's card too, and a private one is told of alone
+    try f.e.script(2, model.textReply("Again."));
+    try f.core.handleText(said);
+    try f.rec.waitFor("Again.");
+    _ = try f.core.command(a, "/private on");
+    try f.e.script(3, model.textReply("Kept to us."));
+    try f.core.handleText("The doctor called about Tuesday");
+    try f.rec.waitFor("Kept to us.");
+    waitIdle(f.core);
+    const ev = deskCall(&f, .GET, "events", try std.fmt.allocPrint(a, "after={d}&wait=0", .{start}), "").body;
+    try expectHas(ev, "\"runs\":[{\"label\":\"The code of the door at number twelve is [secret:door]\",\"by\":\"owner\"");
+    try expectHas(ev, "\"runs\":[{\"label\":\"Private message\",\"by\":\"owner\"");
+    try t.expect(std.mem.indexOf(u8, ev, "\"label\":\"The doctor") == null);
+    try expectHas(appCall(&f, "log", .GET, "log/runs", "", "").body, "\"label\":\"Private message\",\"by\":\"owner\"");
 }
 
 test "the_run_view_has_label_helpers_and_start" {

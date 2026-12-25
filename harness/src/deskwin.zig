@@ -565,14 +565,10 @@ pub fn stateOf(f: Facts) State {
     return .resting;
 }
 
-/// The status card's label of a run: the owner's own message's first
-/// line, else what started it.
-pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8) ![]const u8 {
-    if (std.mem.eql(u8, by, "owner")) {
-        const first = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], " \t\r");
-        if (first.len <= 80) return a.dupe(u8, first);
-        return std.fmt.allocPrint(a, "{s}…", .{std.mem.trimEnd(u8, util.cut(first, 80), " ")});
-    }
+/// The status card's label of a run: the first words of the owner's own
+/// message ("Private message" for a private one), else what started it.
+pub fn runLabel(a: std.mem.Allocator, by: []const u8, text: []const u8, private: bool) ![]const u8 {
+    if (std.mem.eql(u8, by, "owner")) return (session.Start{ .label = "chat", .by = by, .text = text, .private = private }).title(a, null);
     // (a workflow's without its step)
     if (session.Started.of(by)) |s| return std.fmt.allocPrint(a, "{s}: {s}", .{ s.word, s.name[0 .. std.mem.indexOfScalar(u8, s.name, '/') orelse s.name.len] });
     return std.fmt.allocPrint(a, "Run: {s}", .{by});
@@ -907,16 +903,15 @@ test "run_labels_name_who_started_it" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expectEqualStrings("Find me a two-bedroom near Kazimierz", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz\nunder 4000"));
-    const long: [120]u8 = @splat('y');
-    const cut = try runLabel(a, "owner", &long);
-    try t.expect(std.mem.endsWith(u8, cut, "…"));
-    try t.expect(cut.len <= 80 + "…".len);
-    try t.expectEqualStrings("Schedule: morning", try runLabel(a, "schedule:morning", "Check the price."));
-    try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x"));
-    try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x"));
-    try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x"));
-    try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x"));
+    try t.expectEqualStrings("Find me a two-bedroom near Kazimierz", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz\nunder 4000", false));
+    try t.expectEqualStrings("Look up the price of a two-bedroom flat near Kazimierz,…", try runLabel(a, "owner", "Look up the price of a two-bedroom flat near Kazimierz, please, today", false));
+    try t.expectEqualStrings("chat", try runLabel(a, "owner", " \n", false));
+    try t.expectEqualStrings("Private message", try runLabel(a, "owner", "Find me a two-bedroom near Kazimierz", true));
+    try t.expectEqualStrings("Schedule: morning", try runLabel(a, "schedule:morning", "Check the price.", false));
+    try t.expectEqualStrings("Trigger: leak", try runLabel(a, "trigger:leak", "x", false));
+    try t.expectEqualStrings("Workflow: water", try runLabel(a, "workflow:water/ask", "x", false));
+    try t.expectEqualStrings("App: notes", try runLabel(a, "app:notes", "x", false));
+    try t.expectEqualStrings("Run: member:anna", try runLabel(a, "member:anna", "x", false));
 }
 
 test "desk_json_names_binary_port_home_version" {

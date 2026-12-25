@@ -5069,8 +5069,8 @@ test "log_runs_and_log_session_read_runs_back" {
     const runs = try session.runsText(a, text, 20);
     for ([_][]const u8{
         try std.fmt.allocPrint(a, "{d}  ", .{rid}),
-        "  chat  by owner  in house-search  2 steps  answered\n",
-        "  chat/h1  by owner  in house-search  1 step  answered\n",
+        "  find flats  by owner  in house-search  2 steps  answered\n",
+        "  Helper 1: look at site a  by owner  in house-search  1 step  answered\n",
         "  Schedule: check  by schedule:check  in main  20 steps  Step limit reached for this turn.\n",
     }) |want| {
         if (std.mem.indexOf(u8, runs, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, runs });

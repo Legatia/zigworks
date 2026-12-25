@@ -6,7 +6,8 @@ memory changes, briefs, tasks, settings changes, posts. Each line of a
 run (a chat turn, a task, a brief, a helper's task) carries `rid`, the
 run's id (the `seq` of its first line), `conversation`, where it reports
 (a helper's is its parent's), and `run`, its label (`chat`, `task NAME`,
-`brief NAME`, `chat/h1`). Its first line also names who started it,
+`brief NAME`, `chat/h1`); where runs are listed a `chat` is called by the
+first words of its message. Its first line also names who started it,
 `by` (`owner`, or `schedule:NAME` for a task or brief; a helper has its
 parent's), its definition, `agent` (`main`, `helper` or another), and for a
 helper `parent`, the rid of the run that delegated it; gate and tool

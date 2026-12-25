@@ -3795,7 +3795,7 @@ pub const PageCache = struct {
 pub const Live = struct {
     ctx: *anyopaque,
     /// Returns the run's id (0: not tracked).
-    begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8) u64,
+    begin: *const fn (ctx: *anyopaque, by: []const u8, conversation: []const u8, text: []const u8, private: bool) u64,
     end: *const fn (ctx: *anyopaque, id: u64, outcome: Outcome) void,
     helpers: *const fn (ctx: *anyopaque, id: u64, delta: i32) void,
     /// A turn, a helper's too, has its run id in the log (`on`), or ended.
@@ -4137,7 +4137,7 @@ pub fn turn(r: *Run, conv: *Conversation, said: []const u8) !TurnResult {
     const user_text = try typedText(r, typed_arena.allocator(), said);
     // the desk's run view: a top-level run, reported by its start and end
     const lv = if (r.helper) null else r.live;
-    if (lv) |l| r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text);
+    if (lv) |l| r.live_id = l.begin(l.ctx, r.who.by, r.conversation, user_text, r.isPrivate());
     const res = turnRun(r, conv, user_text) catch |e| {
         if (lv) |l| if (r.live_id != 0) l.end(l.ctx, r.live_id, .failed);
         return e;
