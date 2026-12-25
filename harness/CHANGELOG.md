@@ -400,6 +400,16 @@ under `harness-vVERSION`.
 - In "Name" and "Addresses you as" the limit is said at the first letter
   that doesn't go in, also in a field that was full already.
 - Connectors with a number in their title are in the order of the numbers.
+- In a very small window the first lines of "Your own words" in Settings, and
+  what is typed there, stay below the tabs, and the lower edge of an "i"
+  bubble is in view.
+- The same "i" pressed again on a setup page keeps its place in view when its
+  text closes.
+- A Hebrew or Arabic name in straight quotes, with a number in it, reads in
+  its own order in an English sentence, as it does in curly ones.
+- When harness stops answering while "This app has a new version." stands
+  under an app, the line that says so fills the same strip. A dark band was
+  left between the two.
 
 ### Times
 

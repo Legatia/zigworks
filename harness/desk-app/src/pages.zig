@@ -456,7 +456,7 @@ const setup_script =
     \\    if (i) i.addEventListener("click", function (ev) {
     \\      var again = shown && shown.i === i;
     \\      shut(false);
-    \\      if (again) return;
+    \\      if (again) return to(i);
     \\      var y = window.scrollY;
     \\      b.classList.remove("pop");
     \\      b.hidden = false;
@@ -1188,6 +1188,8 @@ test "the_i_button_opens_a_bubble" {
     try t.expect(has(page, "document.addEventListener(\"click\", second, true);"));
     // the focus the page sets scrolls only where its ring shows
     try t.expect(has(page, "if (e.matches(\":focus-visible\") && (r.top < 0 || r.bottom > window.innerHeight)) e.scrollIntoView({block: \"center\"});"));
+    // and so it does after a second press on the "i", which a bubble longer than the window has pushed out of it
+    try t.expect(has(page, "if (again) return to(i);"));
     // in a short window what was asked for is brought into sight, all of it: at its full size from the start, as the
     // page is as long as the bubble it holds
     try t.expect(has(page, "b.scrollIntoView({block: \"nearest\"});\n      if (ev.detail > 0 && window.scrollY === y) b.classList.add(\"pop\");"));

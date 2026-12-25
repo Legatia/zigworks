@@ -2299,10 +2299,17 @@ await check('bidi.js: in an English line an amount between Hebrew words is one o
   eq(ltr('Answered: אישור.'), 'אישור <', 'a word:');
   eq(ltr('Answered: Allow 24 h.'), '', 'a label of Latin letters:');
   eq(ltr('Answered: Send to גדי 5.'), 'גדי <', 'one with a Hebrew name:');
+  eq(ltr('Allow "דוח 2"'), 'דוח 2 <', 'a name in quotes, with the number after it:');
+  eq(ltr('Allow “דוח 2”'), 'דוח 2 <', 'in curly quotes:');
+  eq(ltr('Move ("דוח 2") to "Reports 5"'), 'דוח 2 <', 'in brackets:');
+  eq(ltr('Open "Report גדי 5" now'), 'גדי <', 'a name of Latin letters with a Hebrew one:');
+  eq(ltr('Open "דו"ח 2", "צה"ל"'), 'דו"ח 2 < | צה"ל <', 'a word with such a sign in it:');
+  eq(ltr('A 5" screen of דו"ח 2'), 'דו"ח <', 'an inch:');
+  eq(ltr('Say "דוח 2 now'), 'דוח <', 'a quote that never closes:');
 });
 
 await check('bidi.js: a long text of brackets, quotes, dashes or blanks takes no time', () => {
-  for (const c of [' ', '.', '(', ')', '"', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/', 'ב 1 ', 'ב-1', '1 ']) for (const as of [undefined, 'label', 'code', 'call']) {
+  for (const c of [' ', '.', '(', ')', '"', ' "ב', 'ב"', ' "', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/', 'ב 1 ', 'ב-1', '1 ']) for (const as of [undefined, 'label', 'code', 'call']) {
     const at = performance.now();
     bidi.all('א x' + c.repeat(40000 / c.length) + 'ב', as);
     const ms = performance.now() - at;

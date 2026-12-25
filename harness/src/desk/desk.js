@@ -167,8 +167,22 @@ function fieldShown() {
   if (frame.offsetHeight > innerHeight || ringInView(frame)) return;
   // (held as the browser's own scroll to the caret is: this field's Enter goes where the letters went)
   shows();
+  roomUnder(frame);
   frame.scrollIntoView({ block: "nearest" });
   moved();
+}
+/**
+ * The long field of Settings shows with its buttons under it (desk.css). In
+ * a pane too low for both the field itself comes first: else its first
+ * lines, and what is typed there, would go up behind the tabs.
+ */
+function roomUnder(e) {
+  if (!e.matches(".dlg textarea")) return;
+  const pane = scroller(), css = getComputedStyle(pane);
+  e.style.scrollMarginBottom = "";
+  const under = parseFloat(getComputedStyle(e).scrollMarginBottom);
+  const room = pane.clientHeight - (parseFloat(css.scrollPaddingTop) || 0) - (parseFloat(css.scrollPaddingBottom) || 0) - e.offsetHeight;
+  if (room < under) e.style.scrollMarginBottom = `${Math.max(0, room)}px`;
 }
 /** Whether an item's field stands between the edges of what is seen of its list, ring and all: nothing moves for a letter typed there. */
 function ringInView(e) {
@@ -6236,7 +6250,8 @@ function placeBubble(b) {
     dlg.scrollTop += by + Math.min(8, Math.max(0, least - (low - box.top + by)));
     end -= dlg.scrollTop - was;
     box = bubble.getBoundingClientRect();
-    scrollsInItself(bubble, b, Math.max(least, Math.min(low, end - 8) - box.top));
+    // (in the smallest window the least height is what is left, with its edge in sight)
+    scrollsInItself(bubble, b, Math.max(Math.min(least, Math.max(56, view.bottom - 4 - box.top)), Math.min(low, end - 8) - box.top));
   }
   if (above) {
     const at = bubble.previousElementSibling.getBoundingClientRect();
@@ -6351,7 +6366,9 @@ document.addEventListener("focusin", outsideBubble);
 // under it (a text field alone would show only as far as its caret). A
 // press with the pointer scrolls nothing: nothing shifts under it.
 $("settingsBody").addEventListener("focusin", (e) => {
-  if (keyed && e.target.matches("input, select, textarea, button, summary")) e.target.scrollIntoView({ block: "nearest" });
+  if (!keyed || !e.target.matches("input, select, textarea, button, summary")) return;
+  roomUnder(e.target);
+  e.target.scrollIntoView({ block: "nearest" });
 });
 // In a short window "Close" goes up with the pane, in a heading that sticks:
 // the browser would scroll towards where the heading is now, and stop with

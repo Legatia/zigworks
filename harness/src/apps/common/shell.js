@@ -1744,18 +1744,24 @@
       setHidden(newer, away());
     }
     var line = away() ? lost : newer;
+    if (lost) lost.style.minHeight = "";
     var wide = !!line && typeof window !== "undefined" && window.innerWidth >= 700;
     if (line) line.classList.toggle("in", wide);
     if (wide && line.offsetHeight > 44) line.classList.remove("in");
     bar.classList.toggle("off", !!strip());
-    if (!newer || away()) {
+    if (!newer) return;
+    var room = "";
+    if (away()) {
       newerWas = null;
-      return;
+      // (the app stays as high as it was beside the other strip: this one, a
+      // line lower, takes the whole of that room)
+      if (strip()) room = lost.style.minHeight = frame.style.marginBottom;
+    } else {
+      var at = newer.lastChild.getBoundingClientRect();
+      if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();
+      newerWas = at;
+      if (strip()) room = newer.getBoundingClientRect().height + "px";
     }
-    var at = newer.lastChild.getBoundingClientRect();
-    if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();
-    newerWas = at;
-    var room = strip() ? newer.getBoundingClientRect().height + "px" : "";
     if (frame.style.marginBottom === room) return;
     frame.style.marginBottom = room;
     cover();

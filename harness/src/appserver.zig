@@ -1659,9 +1659,11 @@ test "the_bar_asks_which_version_of_its_app_is_approved_now" {
     // the page goes to the new version by the owner's press alone, no sooner than half a second after the line came
     try expectHas(shell_js, "if (!tooSoon(newerAt, e)) location.reload();");
     // (nor sooner than that after the line went from the header to the foot or back: it is for what lay there)
-    try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n    if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();\n    newerWas = at;");
+    try expectHas(shell_js, "var at = newer.lastChild.getBoundingClientRect();\n      if (!newerWas || shifted(at, newerWas)) newerAt = Date.now();\n      newerWas = at;");
     // while that line is a strip at the foot, the app ends where it begins
-    try expectHas(shell_js, "var room = strip() ? newer.getBoundingClientRect().height + \"px\" : \"\";\n    if (frame.style.marginBottom === room) return;\n    frame.style.marginBottom = room;\n    cover();");
+    try expectHas(shell_js, "if (strip()) room = newer.getBoundingClientRect().height + \"px\";\n    }\n    if (frame.style.marginBottom === room) return;\n    frame.style.marginBottom = room;\n    cover();");
+    // harness lost meanwhile: the app stays as high as it was, and the line that says so fills the room under it
+    try expectHas(shell_js, "if (strip()) room = lost.style.minHeight = frame.style.marginBottom;");
     try t.expectEqual(1, std.mem.count(u8, shell_js, "location.reload"));
     // the page of apps reads its rows again after a save's question is closed
     try expectHas(shell_js, "newVersion();\n        rows(d.items);");
@@ -3605,7 +3607,12 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "const frameOf = (e) => e.closest(\"#compose .field\") ? $(\"compose\") : e;");
     try expectHas(js, "(globalThis.visualViewport && visualViewport.scale > 1.01)) return;\n  const frame = frameOf(e);\n  if (frame.offsetHeight > innerHeight || ringInView(frame)) return;\n");
     // what that moves is held as the browser's own scroll is: the Enter of the field typed in isn't; and a field in view stays
-    try expectHas(js, "  shows();\n  frame.scrollIntoView({ block: \"nearest\" });\n  moved();\n}");
+    try expectHas(js, "  shows();\n  roomUnder(frame);\n  frame.scrollIntoView({ block: \"nearest\" });\n  moved();\n}");
+    // in a pane too low for a long field with its buttons, the field itself comes first: its first lines don't go up behind the tabs
+    try expectHas(js, "  roomUnder(e.target);\n  e.target.scrollIntoView({ block: \"nearest\" });");
+    try expectHas(js, "if (room < under) e.style.scrollMarginBottom = `${Math.max(0, room)}px`;");
+    // a bubble's least height is no more than what is left of the pane
+    try expectHas(js, "Math.min(least, Math.max(56, view.bottom - 4 - box.top))");
     try expectHas(js, "return r.top - 4 >= clear.under && r.bottom + 4 <= clear.foot;");
     try expectHas(js, "  if (keyed && e.target !== fieldLeft) fieldShown();");
     try expectHas(js, "addEventListener(\"click\", (e) => { if (e.target === document.activeElement) fieldShown(); });\naddEventListener(\"input\", fieldShown);");
