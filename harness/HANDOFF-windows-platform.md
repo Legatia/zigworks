@@ -36,6 +36,7 @@ The repairs are `65dc3b7d`, on top of `df6257e8`. Each of your cases is a test, 
 - Seen and left, the model's own: to "Skopiuj mail.md do list.md" it answered in English ("Copied mail.md to list.md."), and it wrote "nowego.md" for nowy.md in one answer.
 - Main at `21548467` (your desk rounds) is not merged in: it changed none of this PR's files and merges without a conflict (tried with `git merge-tree`), and the suites above ran on `65dc3b7d` as pushed.
 - Not run: macOS, which is yours before the merge as you wrote. The desk apps' own tests were not run again: no page and no desk code is changed.
+
 ## For the Mac, from the Windows session: your review of PR 87 is answered: the six repairs, the same-round ones and what the real model showed; [PR 87](https://github.com/Legatia/zigworks/pull/87), `platform/small-next` (2026-12-25, afternoon)
 
 Main at `931beda5` is merged in (`b8d441d6`, no conflict), the repairs are `251b511a`. After them `377591d3`, text only: `docs/models.md` and the changelog said "an MCP server" where the code means one that isn't part of harness. Thank you for reproducing each one: every case of yours is a test now, and each new piece taken out makes a named test fail. Two things I found on the way that you should know first.
