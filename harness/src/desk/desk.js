@@ -779,8 +779,16 @@ function overLog(change, line) {
 // its facts that started after it, once there was time to read it. ("Not
 // sent" stays, as the words it is about do; its reason goes: reasonOver.)
 const AWAY = "harness isn't answering.";
-// in the place of that reason once it is over: it was refused, and nothing is said of why
+// in the place of that reason once the session is gone: the top bar says so, and this no other thing
+const GONE = "signed out.";
+// in the place of either once it is over: it was refused, and nothing is said of why
 const OVER = "-";
+/** The reason of each refusal kept or said that is one of `from` is `to` from now on. */
+function reasonNow(from, to) {
+  for (const d of drafts.values()) if (from.includes(d.why)) d.why = to;
+  const on = refusalOn();
+  if (on && from.includes(on.why)) sayRefused(on.conv, to);
+}
 /**
  * harness is back: a message that wasn't sent because it was away says only
  * that it wasn't sent. (A recording's line keeps its reason: "Try again" and
@@ -789,9 +797,7 @@ const OVER = "-";
 function reasonOver() {
   // (away again meanwhile: once that is over)
   if (link !== "ok") return awayNote(reasonOver);
-  for (const d of drafts.values()) if (d.why === AWAY) d.why = OVER;
-  const on = refusalOn();
-  if (on && on.why === AWAY) sayRefused(on.conv, OVER);
+  reasonNow([AWAY, GONE], OVER);
 }
 let awaySaid = [];
 let awayTimer = 0;
@@ -890,6 +896,11 @@ function setLink(to, why) {
       if (to === "ok") hold(r, true);
     }
   }
+  // (that it isn't answering no longer holds, wherever it is said)
+  if (to === "out" && was !== "out") {
+    reasonNow([AWAY], GONE);
+    awayOver(performance.now());
+  }
   renderOff();
   renderCard();
 }
@@ -918,6 +929,20 @@ const noSend = () => link === "out" || (!S.data && link !== "ok");
 function sendOff() {
   if (noSend() || !$("msg").value.trim()) $("sendBtn").setAttribute("aria-disabled", "true");
   else $("sendBtn").removeAttribute("aria-disabled");
+  sayDenies();
+}
+
+/**
+ * What a message would do while a run waits in this conversation for its
+ * answer, said over the field before it is sent: harness takes it as the
+ * reason of a no (core.zig, wordsAnswer), and with several waiting it passes
+ * it to none of them. (A command goes its own way, and a recording is queued.)
+ */
+function sayDenies() {
+  const text = noSend() ? "" : $("msg").value.trim();
+  const n = !text || text[0] === "/" ? 0 : S.items.filter((it) => it.kind === "approval" && it.waiter === "run" && it.text === "reason" && it.conversation === S.conv).length;
+  const said = n === 0 ? "" : n === 1 ? "Sending this denies the open question." : "Answer the " + n + " open questions first. A message isn't passed on until then.";
+  if (said !== $("denyNote").textContent) overLog(() => noteNow("denyNote", said), $("denyNote"));
 }
 
 /** A read of harness's facts or its feed failed. */
@@ -2336,7 +2361,8 @@ function renderApps() {
 /**
  * Lately, newest first. Every row has its time of day, at one width; the day
  * is said once, on a line of its own over the first row of each day that
- * isn't today.
+ * isn't today. With nothing in it, and no conversation but the first one,
+ * there is nothing it could tell apart from the chat: it isn't there.
  */
 function renderLately() {
   const list = (S.data && S.data.lately) || [];
@@ -2365,9 +2391,15 @@ function renderLately() {
       },
     });
   }
-  steady(() => sync($("lately"), rows));
-  $("latelyEmpty").hidden = list.length > 0;
+  steady(() => {
+    sync($("lately"), rows);
+    $("latelyEmpty").hidden = list.length > 0;
+    // (never from under the focus: it goes once that has gone on)
+    const fold = $("foldLately");
+    fold.hidden = !list.length && !S.convs.some((c) => c.name !== "main") && !fold.contains(document.activeElement);
+  });
 }
+$("foldLately").addEventListener("focusout", () => setTimeout(() => { if (S.data) renderLately(); }));
 
 // ---- the forms in a reply ----
 //
@@ -2636,6 +2668,33 @@ const spoken = (m) => m.say || words(m);
 function msgItem(m) {
   if (!m.item) return null;
   return S.items.find((it) => it.id === m.item) || null;
+}
+
+// A message about an item is drawn as the item, whose facts come a moment
+// after it: until they are here (or a second is over) neither it nor what
+// came in behind it is drawn, so its bare words never stand there first.
+const early = new Set();
+let unsaid = [];
+/** The open conversation's messages as far as they can be drawn. */
+function msgsNow() {
+  const at = early.size ? S.msgs.findIndex((m) => early.has(m.id) && m.item && !msgItem(m)) : -1;
+  return at < 0 ? S.msgs : S.msgs.slice(0, at);
+}
+/** `m` came before its item's facts: they are asked for at once. */
+function awaitItem(m) {
+  early.add(m.id);
+  clearTimeout(stateTimer);
+  const over = () => {
+    if (!early.delete(m.id)) return;
+    renderChat();
+    sayNew();
+  };
+  setTimeout(over, 1000);
+  loadState().then(over);
+}
+/** The messages that came in are read out once they are drawn. */
+function sayNew() {
+  if (msgsNow() === S.msgs) for (const m of unsaid.splice(0)) announce(m);
 }
 
 // the long replies and items' texts opened with "Show all": they stay open when their message or box is drawn again
@@ -2964,11 +3023,12 @@ function renderChat(mine) {
   const unseen = !!box && !isRead(box);
   const one = (sig, make) => [{ key: "state", sig, make }];
   const today = dayOf(Date.now() / 1000);
+  const msgs = msgsNow();
   const waiting = S.pending.filter((x) => x.conv === S.conv).map((x) => ({ key: "p" + x.n, sig: x.text, make: () => pendingEl(x) }));
   const rows = (S.hist === "loading" ? (S.histSlow ? one("loading", () => el("li", "empty", "Loading…")) : [])
     : S.hist === "failed" ? one("failed", failedRow)
-    : S.msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
-    : (S.earlier ? [{ key: "earlier", sig: "", make: () => el("li", "empty", "Earlier messages aren't shown.") }] : []).concat(S.msgs.map((m) => {
+    : msgs.length + waiting.length === 0 ? one("none", () => el("li", "empty", "No messages yet."))
+    : (S.earlier ? [{ key: "earlier", sig: "", make: () => el("li", "empty", "Earlier messages aren't shown.") }] : []).concat(msgs.map((m) => {
       const it = msgItem(m);
       return { key: "m" + m.id, sig: JSON.stringify([m, it ? itemSig(it) : "", S.who.name, today, when(m.at)]), make: () => msgEl(m) };
     }))).concat(waiting);
@@ -2989,8 +3049,8 @@ function renderChat(mine) {
   }, () => mine === true || (atEnd && !(unseen && tail.isConnected && tail.nextSibling))));
   if (wordsLeft.length && S.data) renderNeeds();
   // what came in below the place being read
-  const last = S.hist === "ok" && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
-  if (newest !== null && last !== null && !logNear()) unread += S.msgs.filter((m) => m.id > newest && m.from !== "you").length;
+  const last = S.hist === "ok" && msgs.length ? msgs[msgs.length - 1].id : null;
+  if (newest !== null && last !== null && !logNear()) unread += msgs.filter((m) => m.id > newest && m.from !== "you").length;
   if (S.hist === "ok") newest = last === null ? 0 : Math.max(last, newest || 0);
   logFoot();
 }
@@ -3106,7 +3166,7 @@ let refused = null;
 function sayRefused(conv, why) {
   refused = { conv, why, said: "Not sent" + (conv === S.conv ? "" : " to " + titleOf(conv)) + (why === OVER ? "." : ": " + ended(why)) };
   note("composeNote", refused.said, true, [titleOf(conv)]);
-  if (why === AWAY) awayNote(reasonOver);
+  if (why === AWAY || why === GONE) awayNote(reasonOver);
 }
 
 /** The message field's text is `text` from now on. */
@@ -3284,7 +3344,9 @@ function takeBack() {
     sessionStorage.removeItem(LEFT);
     const left = JSON.parse(text);
     if (!left) return;
-    for (const [conv, title, d] of left.drafts) {
+    // (an app's page that put its words there writes only the lists it knows: shell.js, unsent)
+    const list = (name) => Array.isArray(left[name]) ? left[name] : [];
+    for (const [conv, title, d] of list("drafts")) {
       titles.set(conv, title);
       drafts.set(conv, d);
     }
@@ -3294,16 +3356,16 @@ function takeBack() {
     swapDraft("");
     const own = $("msg").value;
     if (early && early !== own) setField(own ? own + "\n" + early : early);
-    for (const [conv, title, lost] of left.lost) {
+    for (const [conv, title, lost] of list("lost")) {
       titles.set(conv, title);
       showLost(conv, lost);
     }
-    for (const [conv, title, text, after] of left.way) {
+    for (const [conv, title, text, after] of list("way")) {
       titles.set(conv, title);
       S.pending.push({ n: ++pendingN, conv, text, after, sent: false, left: true });
     }
-    if (left.way.length) setTimeout(wayLooked, 1500, 4);
-    wordsLeft.push(...left.items.filter((w) => w.it.id && w.words));
+    if (list("way").length) setTimeout(wayLooked, 1500, 4);
+    wordsLeft.push(...list("items").filter((w) => w.it.id && w.words));
     if (typeof left.own === "string") ownBack = left.own;
     if (!left.rec) return;
     const { title, ...r } = left.rec;
@@ -4208,6 +4270,7 @@ async function loadState() {
   renderLately();
   renderApps();
   renderChat();
+  sayDenies();
   renderCard();
   renderSettings();
   bringPortrait();
@@ -4240,8 +4303,12 @@ function onEvent(ev) {
         // (while the conversation loads there is no such row yet: the marked one stays until there is, see loadHistory)
         if (mine >= 0 && S.hist !== "ok") S.pending[mine].sent = true;
         else if (mine >= 0) S.pending.splice(mine, 1);
+        // (what the owner sent is never kept back, whatever it stands behind)
+        if (m.from === "you") early.clear();
+        else if (m.item && !msgItem(m) && S.hist === "ok") awaitItem(m);
         renderChat(mine >= 0);
-        if (m.from === "harness") announce(m);
+        if (m.from === "harness") unsaid.push(m);
+        sayNew();
         if (!document.hidden) markSeen();
       } else {
         const c = S.convs.find((x) => x.name === ev.conv);

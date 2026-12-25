@@ -4673,9 +4673,11 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     // keyboard the focus stays in the list, and a finger brings no keyboard up
     try expectHas(js, "} else if (fromList && !keyed && window.matchMedia(\"(pointer: fine)\").matches) {");
     // "harness isn't answering." is said of a refused message only while it is
-    // true: once harness is back it says "Not sent.", here and in the drafts
-    try expectHas(js, "if (why === AWAY) awayNote(reasonOver);");
-    try expectHas(js, "for (const d of drafts.values()) if (d.why === AWAY) d.why = OVER;");
+    // true: once harness is back it says "Not sent.", here and in the drafts.
+    // The same for a window that was signed out
+    try expectHas(js, "if (why === AWAY || why === GONE) awayNote(reasonOver);");
+    try expectHas(js, "reasonNow([AWAY, GONE], OVER);");
+    try expectHas(js, "reasonNow([AWAY], GONE);");
     // (Settings: a list's head with nothing in it to be seen takes no room)
     try expectHas(deskFile("desk.css").?, ".list-top:not(:has(> :not([hidden], .sr))) { padding-bottom: 0; }");
     try expectHas(js, "(why === OVER ? \".\" : \": \" + ended(why))");
