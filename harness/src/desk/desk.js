@@ -2000,7 +2000,9 @@ function judge() {
  * so long, or a window so low, that there was no room below it lets go, its
  * last lines last (`--stay`; `--over`: where it ends): room for an answer,
  * and over a text for its last line after a notch of the wheel (12 px fade,
- * 60 and a line). What is in view then is looked for with the next frame.
+ * 60 and a line). Not so in the log: it opens at its end, and a title let go
+ * there would keep its first line out of view. What is in view then is looked
+ * for with the next frame.
  */
 let textsTimer = 0;
 function itemTexts() {
@@ -2010,7 +2012,7 @@ function itemTexts() {
     const high = box.firstElementChild.offsetHeight;
     const said = saidOf(box);
     // (UNSEEN goes as the text is read: were its room counted, the title would come back over the line just read)
-    const room = texts(box)[1] ? 96 : 44;
+    const room = box.parentElement === $("needs") && texts(box)[1] ? 96 : 44;
     const stay = Math.min(edge, rest - at - high - room - (said && !["", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;
     for (const [k, v] of [["--stay", stay + "px"], ["--over", stay + high + "px"]]) if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v);
   }
