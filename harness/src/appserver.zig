@@ -220,8 +220,8 @@ const note_style =
     \\a { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
     \\a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     \\h1 { align-self: flex-start; min-width: 0; margin: 12.25px 0 4px; font-weight: 600; font-size: 15px; line-height: 1.3; letter-spacing: 0.06em; overflow-wrap: anywhere; }
-    \\a + h1 { --hang: calc(0.36em + 12px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }
-    \\a + h1::before { content: "/"; display: inline-block; width: var(--hang); text-indent: 0; color: var(--muted); font-weight: 500; }
+    \\a + h1 { --hang: calc(0.36em + 12px); position: relative; padding-left: var(--hang); }
+    \\a + h1::before { content: "/"; position: absolute; top: 0; left: 0; color: var(--muted); font-weight: 500; }
     \\main { padding: 16px 20px; }
     \\main p { margin: 0; max-width: 1100px; color: var(--soft); overflow-wrap: anywhere; }
     \\@media (max-width: 720px) { .mark { display: none; } }
@@ -2118,7 +2118,8 @@ test "the_header_of_the_app_pages_has_its_words_on_one_line_and_a_link_is_drawn_
     // a name in several rows: they begin under its first letter, and "Desk" stands on the first
     for ([_][]const u8{ shell_css, note_style }) |css| {
         try expectHas(css, "a + h1 { --hang: calc(");
-        try expectHas(css, "padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }");
+        try expectHas(css, "position: relative; padding-left: var(--hang); }");
+        try expectHas(css, "a + h1::before { content: \"/\"; position: absolute; top: 0; left: 0;");
     }
     try expectHas(shell_js, "header.style.setProperty(\"--under\", (under > 1 ? under : 0) + \"px\");");
     // as wide as the window, the list has no edge of its own

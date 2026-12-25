@@ -113,7 +113,9 @@ under `harness-vVERSION`.
   message", counts what harness wrote and not your own words, and gets
   shorter where the conversation's name needs the room.
 - In a narrow window the header over an app keeps the app's name, cut where
-  Needs you or a live session needs the room, and stays one line high.
+  Needs you or a live session needs the room, and stays one line high. On a
+  page that says why an app isn't there a long name begins on the line of
+  "Desk", as in that header.
 - In a narrow window the page keeps its main heading for a screen reader
   while a live session runs or harness doesn't answer.
 - An open item's text is there whole on the desk and in the bar. A long
