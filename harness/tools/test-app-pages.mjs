@@ -2345,8 +2345,15 @@ await check('bidi.js: in an English line an amount between Hebrew words is one o
   eq(ltr('Say "דוח 2 now'), 'דוח <', 'a quote that never closes:');
 });
 
+await check('bidi.js: in a Hebrew line an amount before "=" goes with the words before it, and what is worked out is held together', () => {
+  eq(apart('50% \u05de-200 = 100'), '50% >', 'half of 200:');
+  eq(apart('\u05dc\u05e9\u05dc\u05dd 10% \u05de-1,200 PLN = 120 PLN?'), '10% > | 1,200 PLN > | 120 PLN >', 'a tenth of an amount:');
+  eq(apart('\u05e1\u05da 3 x 4 = 12 \u05e9\u05d5\u05e8\u05d5\u05ea'), '3 x 4 = 12 >', 'a sum worked out:');
+  eq(apart('\u05dc\u05d4\u05e8\u05d9\u05e5 PORT = 8080 \u05e9\u05d5\u05d1'), 'PORT = 8080 >', 'a name with its value:');
+});
+
 await check('bidi.js: a long text of brackets, quotes, dashes or blanks takes no time', () => {
-  for (const c of [' ', '.', '(', ')', '"', ' "ב', 'ב"', ' "', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/', 'ב 1 ', 'ב-1', '1 ']) for (const as of [undefined, 'label', 'code', 'call']) {
+  for (const c of [' ', '.', '(', ')', '"', ' "ב', 'ב"', ' "', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/', 'ב 1 ', 'ב-1', '1 ', '1 = ']) for (const as of [undefined, 'label', 'code', 'call']) {
     const at = performance.now();
     bidi.all('א x' + c.repeat(40000 / c.length) + 'ב', as);
     const ms = performance.now() - at;

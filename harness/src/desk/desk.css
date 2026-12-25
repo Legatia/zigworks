@@ -309,6 +309,7 @@ body[data-link="lost"] #stateLabel, body[data-link="out"] #stateLabel { color: v
 .card .dot { flex: none; width: 6px; height: 6px; background: var(--ring); box-shadow: 0 0 10px var(--ring); animation: blink 1.6s steps(2) infinite; }
 body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { animation: none; box-shadow: none; }
 .card .line1 { font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.card.cut .line1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; }
 .card .line2 { font-size: 14px; color: var(--muted); }
 .card .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 #replayCross, .speaking-now #replayWaves { display: none; }
@@ -646,9 +647,11 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .apps { list-style: none; margin: 0 -10px; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
 .apps li { min-width: 0; }
 .apps a { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 44px; padding: 9px 10px; color: var(--text); text-decoration: none; font: 600 15px var(--display); overflow-wrap: anywhere; }
+.apps a > span { min-width: 0; }
 .apps a small { font: 400 13px var(--body); color: var(--muted); }
 .lately { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
 .lately li { display: flex; gap: 4px; color: var(--soft); overflow-wrap: anywhere; }
+.lately .did { flex: 1; min-width: 0; }
 .lately .at { flex: none; min-width: 5ch; font-size: 13px; line-height: 21px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 /* the day, once, over the rows of a day that isn't today */
 .lately li.day { margin-top: 4px; font-size: 13px; color: var(--muted); }
@@ -982,6 +985,8 @@ label.block { display: block; margin: 2px 0 6px; }
    in itself. While more is below, its last lines fade into its own ground:
    the ground stays whole, so nothing under the bubble shows through it. */
 .bubble { overflow-y: auto; overscroll-behavior: var(--ends); }
+/* (on the desk the page itself is behind it, and in a low window what brings its end in sight) */
+#deepInfo { overscroll-behavior: auto; }
 .bubble.more::after { content: ""; display: block; position: sticky; bottom: calc(-1 * var(--pad)); height: 32px; margin: -32px calc(-1 * var(--side)) calc(-1 * var(--pad)); background: linear-gradient(to bottom, transparent, var(--raised) 80%); pointer-events: none; }
 /* opened with the pointer it grows from its "i"; from the keyboard, and for those who ask for stillness, it is there at once */
 @keyframes bubble-in { from { opacity: 0; transform: scale(0.96); } }

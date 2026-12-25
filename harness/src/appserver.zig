@@ -3582,7 +3582,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "else if (showing && gone) {\n      r.rolledAt = Date.now();");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
-    try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);");
+    try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");
     try expectHas(js, "    if (shoved) holdMoved(r, S.drawn);");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
@@ -4611,6 +4611,16 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const gone = std.mem.indexOfPos(u8, js, take, "sessionStorage.removeItem(LEFT);").?;
     try t.expect(gone < std.mem.indexOfPos(u8, js, take, "JSON.parse(text)").?);
     // "Your own words" of Settings not saved are such a text
+    // a message still on its way as the page is left goes with the tab too; the next desk looks for it in harness's
+    // history by its number, never sends it again, and gives it back where harness doesn't have it
+    try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after]),");
+    try expectHas(js, "const i = has.findIndex((m) => m.text === x.text && m.id > (x.after || 0));");
+    try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
+    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text });"));
+    // the address names the open conversation, and another one named there is opened
+    try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
+    // the card never stands over its frame's top
+    try expectHas(js, "if (over()) $(\"card\").classList.add(\"cut\");\n  if (over()) frame.classList.add(\"short\");");
     try expectHas(js, "own: ownLeft(),");
     try expectHas(js, "if (typeof left.own === \"string\") ownBack = left.own;");
     // a refused message goes back to the conversation it was written in:

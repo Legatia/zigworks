@@ -69,6 +69,8 @@
   var LAST = new RegExp("(?:" + PICTURE + ")+$", "u");
   // letters, or a flag; and the signs that make one amount or sum of the numbers beside them ("500 €", "5%", "2 × 3")
   var LETTER = /[\p{L}\p{Mc}\p{Nl}\u{1f1e6}-\u{1f1ff}]/u;
+  // an amount alone ("-200", "1,200 PLN", "50 %"), and a "=" that stands apart after it
+  var IS = /^([^\p{L}\p{N}=]{0,8}\p{N}[\p{N}.,:'’\u00a0\u202f\u066b\u066c]*(?:\s?[%‰\u066a\p{Sc}])?(?:\s?\p{L}{1,4})?)\s=(?=\s)/u;
   var SIGN = /[\p{Sc}\p{Sm}\p{No}%‰°#@&*\/\\_^№←-⇿[\]{}]/u;
   // a call of a tool as harness writes its question (askshow.zig), whose lines are the call's own
   var CALL = /^[^\n]*(?:Run a command|Use a connected service|Spend or move money|Run a tool it wrote) \(/;
@@ -227,7 +229,13 @@
       }
     };
     t.replace(/[^\u05d0]+/g, function (m, i) { cut(i, i + m.length, latin); });
+    // "50% מ-200 = 100": the amount before "=" goes with the words before it, and what it comes to stands apart from it.
+    // (What is worked out, "3 x 4 = 12", is held together, and so is a name with its value.)
     function latin(i, end) {
+      for (var is; i > 0 && (is = IS.exec(t.slice(i, end))); i += is[0].length) held(i, i + is[1].length);
+      held(i, end);
+    }
+    function held(i, end) {
       var r = trimmed(t, i, end, twin);
       if (!r) return;
       var x = t.slice(r[0], r[1]);
