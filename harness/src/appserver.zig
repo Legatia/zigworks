@@ -214,7 +214,7 @@ const note_style =
     \\* { box-sizing: border-box; }
     \\html, body { margin: 0; }
     \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
-    \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
     \\.mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
     \\.mark span { font-weight: 500; color: var(--muted); }
     \\a { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
@@ -222,7 +222,7 @@ const note_style =
     \\h1 { align-self: flex-start; min-width: 0; margin: 12.25px 0 4px; font-weight: 600; font-size: 15px; line-height: 1.3; letter-spacing: 0.06em; overflow-wrap: anywhere; }
     \\a + h1 { --hang: calc(0.36em + 12px); position: relative; padding-left: var(--hang); }
     \\a + h1::before { content: "/"; position: absolute; top: 0; left: 0; color: var(--muted); font-weight: 500; }
-    \\main { padding: 16px 20px; }
+    \\main { padding: 16px; }
     \\main p { margin: 0; max-width: 1100px; color: var(--soft); overflow-wrap: anywhere; }
     \\@media (max-width: 720px) { .mark { display: none; } }
     \\@media (hover: hover) and (pointer: fine) { a:hover { color: var(--link-hi); } }
@@ -3690,16 +3690,21 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "onScreen.port1.onmessage = judge;");
     const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
     try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) || gliding() ? [] : inView(box)").?);
-    try expectHas(js, "if (had.end) m.end = true;");
+    try expectHas(js, "if (had.end) [m.end, m.up] = [true, Math.max(from, had.from)];");
     // (lines the page itself moved past are none that were seen: by any change
     // of its own but the owner's step through the text, by the browser's scroll
     // to a field or to what Tab goes to, and while the page glides)
-    try expectHas(js, "if (m.to && m.to < v.last && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;");
+    try expectHas(js, "if (m.to && m.to < v.last && from > m.to) m.to = seen.rose ? 0 : m.to;");
+    // (nor does an end seen first stand for the lines above it that the page
+    // moved past: what is in view joins it only upward, line by line)
+    try expectHas(js, "if (m.end && till < m.up) m.end = !seen.sank;");
+    try expectHas(js, "if (had.line && had.to >= m.up) m.up = Math.min(m.up, Math.max(from, had.from));");
     try expectHas(js, "  if (own) change();\n  else passing(change);\n");
     try t.expectEqual(1, std.mem.count(u8, js, "}, true, true);"));
-    try expectHas(js, "if (box && (shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) box.moved = true;");
+    try expectHas(js, "if (box && (shoved || showing || gliding())) passed(seenOf(box), was.get(r).seen.y - now.seen.y);");
+    try expectHas(js, "  if (up > 2) seen.rose = true;\n  if (up < -2) seen.sank = true;\n");
     try expectHas(js, "isRead(box) || gliding() ? [] : inView(box)");
-    try expectHas(js, "if (looked.get(box).length) box.moved = false;");
+    try expectHas(js, "if (looked.get(box).length) seen.rose = seen.sank = false;");
     try expectHas(js, "if (keyed || reducedMotion) passing(() => at.scrollIntoView({ block: \"center\" }));");
     // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)
     try expectHas(js, "      if (!BLANK.test(c)) {");
@@ -3752,7 +3757,8 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
     try expectHas(js[all..all_end], "    heldRows(() => {\n      (view.by || window).scrollBy(");
-    try expectHas(js[all..all_end], "    }, true, true);\n    logFoot();");
+    try expectHas(js[all..all_end], "    }, true, true);\n");
+    try expectHas(js[all..all_end], "    if (!m.to) seenOf(box).sank = true;\n    logFoot();");
     // (zoomed in, the part of the window that is seen goes to the line too)
     try expectHas(js[all..all_end], "visualViewport.scale > 1) panTo(d, ");
 }
@@ -4124,8 +4130,10 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(js, "log.scrollTo({ top: logPlace(), behavior:");
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
-    // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
+    // (one too long for a low window leaves room for an answer below it, and
+    // over a text for the text's last line: not in the log, which opens at its end)
+    try expectHas(js, "const room = box.parentElement === $(\"needs\") && texts(box)[1] ? 96 : 44;");
+    try expectHas(js, "const stay = Math.min(edge, rest - at - high - room - (said && ![\"\", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot

@@ -540,7 +540,9 @@ function inSight(b) {
 
 // Which lines are in view: asked for after every drawing, size and scroll,
 // and judged once per frame, where everything stands in it as it is drawn.
-// What stood in view between two steps of a drawing was seen by nobody.
+// What stood in view between two steps of a drawing was seen by nobody; nor
+// was what is there while the window may still grow (lowTimer): where it
+// doesn't, the texts are cut to the room there is, and their end goes again.
 let looking = false;
 function look() {
   if (looking) return;
@@ -552,7 +554,7 @@ function look() {
 }
 function reads() {
   const box = $("need");
-  if (!unseen || box.hidden) return;
+  if (!unseen || box.hidden || lowTimer) return;
   let missing = 0;
   for (const [d, two] of ends) two.forEach((r, i) => {
     if (inView(r, d)) read.seen.add(d.dataset.k + i);

@@ -2288,6 +2288,21 @@ await check('bidi.js: a command, an address and an amount in a Hebrew line stand
   eq(bidi.line('Open גדי 5', 'label').replace(/[\u2066-\u2069]/g, (c) => '{' + c.charCodeAt(0).toString(16) + '}'), 'Open {2067}גדי{2069} 5', 'a tooltip:');
 });
 
+await check('bidi.js: a bracket whose other half stands outside a word of Latin letters is the sentence\'s, not the word\'s', () => {
+  eq(apart('לשלם 120 PLN (פעם אחת)'), '120 PLN >', 'after an amount:');
+  eq(apart('5% (מתוך 100 PLN)'), '5% > | 100 PLN >', 'an amount in them:');
+  eq(apart('פתח ~/Documents/tax.pdf (3 עמודים)?'), '~/Documents/tax.pdf >', 'a number in them after a path:');
+  eq(apart('שלום Safari [חלון חדש]'), 'Safari >', 'square ones:');
+  eq(apart('פתח Safari (new חלון)'), 'Safari > | new >', 'a Latin word in them:');
+  eq(apart('(גרסה v2) report.pdf שלום'), 'v2 > | report.pdf >', 'before the word:');
+  eq(apart('שלום (א a) b (c ד)'), 'a > | b > | c >', 'on both sides:');
+  eq(apart('הרץ rm -rf (a b) c {d} עכשיו'), 'rm -rf (a b) c {d} >', 'whole ones stay in it:');
+  eq(apart('הרץ echo a) b עכשיו'), 'echo a) b >', 'one without its other half, too:');
+  eq(apart('שלום Safari ( חלון'), 'Safari >', 'but not at its end:');
+  eq(apart('שלום "חלון x" Safari'), 'x > | Safari >', 'quotes:');
+  eq(apart('פתח "new tab" של צה"ל ב-5" Mail'), '"new tab" > | 5" Mail >', 'whole ones, an abbreviation and an inch:');
+});
+
 // (a text of 40 KB of these took ten seconds and more, and the page stood still)
 await check('bidi.js: in an English line an amount between Hebrew words is one of them, and the label of an answer that was given runs its own way whole', () => {
   const ltr = (s) => apart(s, 'label');

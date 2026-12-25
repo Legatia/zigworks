@@ -111,16 +111,44 @@
     return b > a ? [a, b] : null;
   }
 
+  /**
+   * Where the other half of each bracket and straight quote of `t` stands, by
+   * its place. Brackets are paired as the browser pairs them, with its limit
+   * of 63 open ones (so a long text of them takes no time).
+   */
+  function twins(t) {
+    var open = [], out = {};
+    for (var i = 0; i < t.length; i++) {
+      var c = t[i], before = t[i - 1] || " ", after = t[i + 1] || " ";
+      var first = c === "\"" ? /[\s([{–—-]/.test(before) && /\S/.test(after) : /[([{]/.test(c);
+      if (first) {
+        if (open.length === 63) break;
+        open.push(i);
+        continue;
+      }
+      // (one between letters is a Hebrew abbreviation's, one after a blank nobody's)
+      var half = c === "\"" ? (/\s/.test(before) || /[\p{L}\p{N}]/u.test(after) ? "" : c) : { ")": "(", "]": "[", "}": "{" }[c];
+      if (!half) continue;
+      var k = open.length - 1;
+      while (k >= 0 && t[open[k]] !== half) k--;
+      if (k < 0) continue;
+      out[i] = open[k];
+      out[open[k]] = i;
+      open.length = k;
+    }
+    return out;
+  }
+
   /** Where the signs `re` that end `t` before `b` begin (not before `a`). */
   function ends(t, a, b, re) {
     while (b > a && re.test(t[b - 1])) b--;
     return b;
   }
 
-  /** `b` without the blanks before it, the signs after a blank and the pictures. */
+  /** `b` without the blanks and the opening brackets before it, the signs after a blank and the pictures. */
   function back(t, a, b) {
     for (;;) {
-      var i = ends(t, a, b, /\s/);
+      var i = ends(t, a, b, /[\s([{“„«]/);
       if (i === b) {
         var j = ends(t, a, b, /[-–—=+|&<>,;:•·←-⇿]/), m;
         if (j < b && j > a && /\s/.test(t[j - 1])) i = j;
@@ -168,8 +196,18 @@
       var end = ends(m, m.length - p[2].length, m.length, /[.,:;!?\u2026)\]}'"]/);
       return p[1] + new Array(end - p[1].length + 1).join("x") + m.slice(end);
     }).replace(LETTERS, function (m) { return same(m.length); });
+    var twin = twins(t);
     t.replace(/[^\u05d0]+/g, function (m, i) {
-      var r = trimmed(t, i, i + m.length);
+      // (a bracket or a quote whose other half stands outside it is the line's: it ends there)
+      var end = i + m.length, from = i;
+      for (var j = i; j <= end; j++) {
+        if (j < end && !(twin[j] < i || twin[j] >= end)) continue;
+        if (j > from) latin(from, j);
+        from = j + 1;
+      }
+    });
+    function latin(i, end) {
+      var r = trimmed(t, i, end);
       if (!r) return;
       var x = t.slice(r[0], r[1]);
       var add = function (a, b) {
@@ -191,7 +229,7 @@
           if (/[^\d\s]|\d\s\d/.test(n)) add(own[0] + k + lead, own[0] + k + n.length);
         });
       });
-    });
+    }
   }
 
   /** What stands apart in the lines of `s`, from the first to the last, the outer before the inner. `plain`: `s` with what doesn't count for a line's direction as blanks; `turned(from, to)` is told each line that runs from the right. */
