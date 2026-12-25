@@ -1950,6 +1950,51 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
 });
 
+await check('log/app.js: every line says what it is about, by the names the desk has', async () => {
+  const p = await log();
+  const say = async (l) => {
+    p.st.lines.push(L(Math.max(100, p.st.lines[p.st.lines.length - 1].seq + 1), l));
+    await p.next();
+    if (!p.el('fresh').hidden) p.press(p.el('fresh'));
+    await p.settle();
+    return plain(p.rows()[0].children[0].textContent + ' | ' + p.rows()[0].children[1].textContent).replace(/20 Dec \d\d:\d\d:\d\d · /, '');
+  };
+  const all = p.rows().length;
+  const title = 'Write a file (write_file): a.md, 12 bytes';
+  const lines = [
+    [{ kind: 'inbox', event: 'open', item: 3, type: 'approval', conversation: 'house-search', rid: 19, title: title + ':' }, 'Item 3 opened: ' + title + ' · type: approval · in House search | Inbox · Run 19'],
+    [{ kind: 'inbox', event: 'answered', item: 3, title, answer: 'Allow once', key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: Allow once · via: bar | Inbox'],
+    [{ kind: 'inbox', event: 'answered', item: 3, key: 'once', via: 'bar', bytes: 9 }, 'Item 3 answered · via: bar · answer: once | Inbox'],
+    [{ kind: 'inbox', event: 'open', item: 4, title: { bytes: 44 } }, 'Item 4 opened: Private, 44 bytes | Inbox'],
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', model: 'glm-5.2', result: 'ok', input_tokens: 51, output_tokens: 2, cache_read: 0, stop_reason: 'end_turn' }, 'Model call: glm-5.2 · venice · tokens: 51 in, 2 out · stop reason: end_turn | Model · Run 19 · task quotes'],
+    [{ kind: 'model', rid: 19, run: 'task quotes', provider: 'venice', result: 'NoUrl', detail: 'no url is set' }, 'Model call: venice · failed: NoUrl · no url is set | Model · Run 19 · task quotes'],
+    [{ kind: 'send', rid: 19, run: 'task quotes', event: 'refused', text: 'All is well.', bytes: 12, to: 'main', final: true, why: 'no answer in time' }, 'Not sent: All is well · why: no answer in time | Send · Run 19 · task quotes'],
+    [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
+    [{ kind: 'chat', event: 'command', command: '/trigger', args: 'run check' }, 'Command: /trigger run check | Chat'],
+    [{ kind: 'app', event: 'approved', name: 'kitchen', version: '2' }, 'App approved: kitchen · version: 2 | App'],
+    [{ kind: 'config', event: 'grant added', key: 'shell', until: Date.UTC(2026, 11, 21, 9) / 1000 }, 'Grant added: shell · until: 21 Dec 09:00 | Config'],
+    [{ kind: 'something', event: 'new here', of_it: [1, 'two'], ok: false, none: null }, 'New here · of it: 1, two · ok: no | Something'],
+    // one name for a schedule: its own run by its name too, and the lines after the first, which don't say what started it
+    [{ kind: 'task', name: 'check', event: 'done', sent: true }, 'Schedule done: check · sent: yes | Schedule'],
+    [{ seq: 150, kind: 'turn', rid: 150, run: 'task check', by: 'schedule:check', text: 'Check them.' }, 'Check them. | Turn · Run 150 · Schedule: check · started by the schedule “check”'],
+    [{ kind: 'tool', rid: 150, run: 'task check', tool: 'read_file', arg: 'a.md' }, 'read_file · arg: a.md | Tool · Run 150 · Schedule: check'],
+  ];
+  for (const [l, said] of lines) eq(await say(l), said, l.kind + ' ' + (l.event || '') + ':');
+  // an alert's own steps are no run's last line
+  eq(await say({ kind: 'alert', event: 'open', alert: 4, rid: 19, run: 'task quotes', steps: 2, text: 'The kettle is on.' }), 'Alert 4 opened: The kettle is on · steps: 2 | Alert · Run 19 · task quotes', 'an alert:');
+  eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
+  p.type('');
+  eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
+  for (const [typed, n] of [['item answered', 2], ['task done', 1], ['schedule done', 1], ['house search', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  // the runs by the same names
+  const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
+  const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
+  eq(q.runs().map((b) => b.children[0].textContent).join(' | '), 'Schedule: check | Goal: garden | Trigger: news | task check | Schedule: check', 'the runs:');
+  q.press(q.runs()[0]);
+  await q.settle();
+  eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');
+});
+
 await check("log/app.js: the run its address names is asked for again once harness answers", async () => {
   const shown = (p) => (p.el('title').textContent || 'All') + ' | ' + p.el('lost').textContent;
   for (const [unread, again] of [[500, true], [404, false]]) {

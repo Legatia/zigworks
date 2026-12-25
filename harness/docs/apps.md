@@ -101,6 +101,13 @@ by a restart, says so in its own row. A run or a file the page's address
 names (Back, Forward, a reload) that could not be read because harness did
 not answer is asked for again until it does.
 
+**What Log says of a line.** Its event and what it is about, then its other
+fields by their names in the log: an item by its number, title and answer, a
+model call by its model, a command as typed. No line is left out. The run
+of a schedule is "Schedule: NAME", of a goal "Goal: NAME", of a trigger
+"Trigger: NAME". The filter looks at these words and at the log's own kind and
+event.
+
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
 `/a/TOKEN/fonts/NAME.woff2`). An app of yours that asks for one of these
