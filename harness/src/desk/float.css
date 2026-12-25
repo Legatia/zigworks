@@ -167,7 +167,10 @@ body[data-state="lost"] .state { color: var(--bad); }
    pointer or the keyboard; its foot fades while more is below */
 .need .body, .need .draft { max-height: 11.2em; overflow-y: auto; margin-top: 4px; font-size: 13px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .need .draft { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line-hi); }
-.need .body.more, .need .draft.more, .need .scroll.more, .need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - min(28px, 100% / 3)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - min(28px, 100% / 3)), transparent); }
+/* (a window too low for that: the title and the texts scroll as one, fitHeight) */
+.need .one .body, .need .one .draft { max-height: none; }
+.need .one { --fade: 16px; }
+.need .body.more, .need .draft.more, .need .scroll.more, .need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - min(var(--fade, 28px), 100% / 3)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - min(var(--fade, 28px), 100% / 3)), transparent); }
 /* (under the keyboard's ring it is drawn whole: a faded foot would take the ring's with it) */
 .need .body:focus-visible, .need .draft:focus-visible, .need .scroll:focus-visible, .need:focus-visible { -webkit-mask-image: none; mask-image: none; }
 .need .meta { margin-top: 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }

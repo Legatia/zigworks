@@ -144,6 +144,10 @@ under `harness-vVERSION`.
   read reaching harness, and said nothing. It is never loaded again by
   itself. The page of apps shows an app allowed there, or its new version,
   by itself.
+- In a low window (300 px, or a page zoomed in) the title, the text and the
+  draft in the floating window scroll as one, in more room. The text
+  scrolled inside a box that scrolled, and in the lowest its first line
+  could not be read, so that an answer that allows something stayed off.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.

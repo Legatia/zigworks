@@ -4497,6 +4497,18 @@ test "zoomed_into_the_desk_a_box_at_its_end_lets_the_view_move" {
     try expectHas(js, "  if (keyed && e.target !== fieldLeft) $(\"settings\").scrollTop = 0;\n");
 }
 
+test "in_a_low_window_the_texts_scroll_with_their_title" {
+    const css = deskFile("float.css").?;
+    const js = deskFile("float.js").?;
+    // one box scrolls, not one in another: a line would go by with the inner one, unseen
+    try expectHas(css, "\n.need .one .body, .need .one .draft { max-height: none; }\n.need .one { --fade: 16px; }\n");
+    try expectHas(js, "      part.classList.toggle(\"one\", one);\n");
+    // a title, a line and a step of 40 px have room in it over the fade, which hides as much as the page counts as hidden
+    try expectHas(js, "      const keep = Math.min(76, part.offsetHeight);\n");
+    try expectHas(css, ".need.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - min(var(--fade, 28px), 100% / 3)), transparent);");
+    try expectHas(js, "(faded ? Math.min(p.classList.contains(\"one\") ? 16 : 28, p.clientHeight / 3) : 0)");
+}
+
 test "the_desk_reads_an_answer_in_one_place" {
     const js = deskFile("desk.js").?;
     try expectHas(js, "  return readAnswer(r, ANSWERS[path.split(\"?\")[0]]);\n}");

@@ -520,7 +520,7 @@ function view(...boxes) {
     const at = p.getBoundingClientRect().top + p.clientTop;
     const faded = p.classList.contains("more") && !p.matches(":focus-visible");
     top = Math.max(top, at);
-    foot = Math.min(foot, at + p.clientHeight - (faded ? Math.min(28, p.clientHeight / 3) : 0));
+    foot = Math.min(foot, at + p.clientHeight - (faded ? Math.min(p.classList.contains("one") ? 16 : 28, p.clientHeight / 3) : 0));
   }
   return [top, foot, v.offsetLeft, v.offsetLeft + v.width];
 }
@@ -694,8 +694,7 @@ function renderNeed() {
   if (closed && /^c\d/.test(had)) had = "away";
   // (an item drawn again, at once or after others: it and its texts stand scrolled where they were)
   if (read) {
-    read.tops = { box: box.scrollTop };
-    for (const d of box.querySelectorAll(".scroll, .body, .draft")) read.tops[d.dataset.k] = d.scrollTop;
+    read.tops = stands();
   }
   if (it && !same) {
     read = kept.get(it.id);
@@ -995,14 +994,25 @@ let rowWas = { id: null, up: 0, top: 0 };
 // while the window is on its way to its new height.
 let low = false;
 let lowTimer = 0;
-// (where the box and what is over its answers stood: put there again once they scroll)
+// (where the box, what is over its answers and the texts in it stood: put there again once they scroll)
 let place = {};
+/** How far down what is over the answers a text begins. */
+const startOf = (d) => d.offsetTop - part.offsetTop;
+/** Where they stand now. Where the texts scroll with their title (`one`, a low window), how much of each went by is how far it would be scrolled by itself. */
+function stands() {
+  const at = { box: $("need").scrollTop, scroll: part ? part.scrollTop : 0, one: !!part && part.classList.contains("one") };
+  for (const d of part ? texts : []) at[d.dataset.k] = at.one ? Math.max(0, at.scroll - startOf(d)) : d.scrollTop;
+  return at;
+}
 function fitHeight() {
   const box = $("need"), body = document.body;
   // (measured as in a window as high as the page asks for)
-  const top = place.scroll ?? (part ? part.scrollTop : 0);
-  const boxTop = place.box ?? box.scrollTop;
-  const onAll = !!showAll && document.activeElement === showAll;
+  const stood = place.box === undefined ? stands() : place;
+  const onAll = !!showAll && document.activeElement === showAll, onText = [part, ...texts].includes(document.activeElement);
+  if (part) {
+    part.classList.remove("one");
+    part.style.minHeight = "";
+  }
   body.style.minHeight = box.style.maxHeight = "";
   judge();
   if (!box.hidden && past(part) + (ended() ? 0 : past(box)) > 1 && dropSaid()) judge();
@@ -1018,26 +1028,39 @@ function fitHeight() {
     lowTimer = 0;
     low = false;
     place = {};
+    if (stood.one) for (const d of texts) d.scrollTop = stood[d.dataset.k];
   } else if (low) {
     if (dropSaid()) {
-      place = { scroll: top, box: boxTop };
+      place = stood;
       return fitHeight();
     }
     if (!box.hidden) {
       const b = box.getBoundingClientRect(), all = body.getBoundingClientRect();
       const over = b.top - all.top, foot = all.bottom - b.bottom;
-      // (its texts keep 48 px, and take the room of the head for it; past that the box scrolls)
-      const least = b.height - part.offsetHeight + Math.min(48, part.offsetHeight) + (showAll.hidden ? 27 : 0);
+      // (its texts keep 76 px, and take the room of the head for it; past that
+      // the box scrolls. In less, a line could go by unseen: a turn of the
+      // wheel, or an arrow key, is 40 px)
+      const keep = Math.min(76, part.offsetHeight);
+      const least = b.height - part.offsetHeight + keep + (showAll.hidden ? 27 : 0);
       body.style.minHeight = h + "px";
+      part.style.minHeight = keep + "px";
       box.style.maxHeight = Math.max(innerHeight - over - foot, Math.min(least, innerHeight - foot)) + "px";
       judge();
-      part.scrollTop = top;
-      box.scrollTop = boxTop;
+      // (in the little room there is, they scroll with their title, as one: a
+      // box in the box takes the wheel first, and its first line would go by
+      // under the title, seen by nobody)
+      const one = past(part) > 1, on = texts.filter((d) => stood[d.dataset.k] > 0).pop();
+      part.classList.toggle("one", one);
+      if (!one && stood.one) for (const d of texts) d.scrollTop = stood[d.dataset.k];
+      part.scrollTop = one && !stood.one && on ? startOf(on) + stood[on.dataset.k] : stood.scroll;
+      box.scrollTop = stood.box;
       place = {};
-      fade(part);
+      judge();
     }
   } else if (!lowTimer) lowTimer = setTimeout(() => { lowTimer = 0; low = true; fitHeight(); }, 300);
   if (onAll && showAll.hidden) focusBox(box);
+  // (what had the focus scrolls no more: it goes to what does)
+  else if (onText && !document.activeElement.hasAttribute("tabindex")) focusOn(part.hasAttribute("tabindex") ? part : texts.find((d) => d.hasAttribute("tabindex")) || focusBox(box) || box);
   const c = box.querySelector(".choices");
   const up = c ? body.getBoundingClientRect().bottom - c.getBoundingClientRect().top : 0;
   if (c && rowWas.id === shownId && Math.abs(up - rowWas.up) > 1) {
