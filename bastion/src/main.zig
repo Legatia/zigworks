@@ -2,7 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
-const proc = @import("box").proc;
+const Job = @import("job.zig").Job;
 const policy = @import("policy.zig");
 const state = @import("state.zig");
 const journal = @import("journal.zig");
@@ -206,9 +206,12 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
     }
     // What the server starts ends with it: a job on Windows (it ends when
     // bastion does, too), a process group elsewhere.
-    var job = proc.Job.create();
+    var job = Job.create();
+    usualEndings(app);
     var child = std.process.spawn(app.io, .{
         .argv = cmd,
+        // the variables bastion was given, and no other
+        .environ_map = app.env,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -220,6 +223,7 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         return .failed;
     };
     job.adopt(&child);
+    if (!is_windows) endWithSignals(child.id.?);
     var p: Pump = .{ .io = app.io, .gpa = app.gpa, .gate = &g, .server_in = child.stdin.?, .pid = child.id.?, .job = &job };
     const server_out = child.stdout.?;
     // the pipes are the pump's: `wait` must not close them under it
@@ -240,10 +244,41 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
         std.process.exit(1);
     };
     p.exited.store(true, .release);
+    // what the server started and left behind ends with it: on Windows
+    // the job closes with this program, elsewhere its group is ended here
+    if (!is_windows) {
+        // a signal that comes from here on has no group left to end
+        server_group.store(0, .release);
+        std.posix.kill(-p.pid, .KILL) catch {};
+    }
     std.process.exit(switch (term) {
         .exited => |c| c,
         else => 1,
     });
+}
+
+/// Elsewhere than Windows: an agent that is done with a server closes its
+/// input and, when that was not enough, sends it a signal. bastion stands
+/// where the server stood, so the signal comes to bastion alone, and the
+/// server is in a group of its own. The signal ends that group; bastion
+/// then ends as it does whenever the server has ended. A second signal
+/// ends bastion on the spot. (Windows has no such signal: an agent ends
+/// bastion outright there, and the job ends with it.)
+var server_group: std.atomic.Value(i32) = .init(0);
+
+fn endWithSignals(pid: std.posix.pid_t) void {
+    server_group.store(pid, .release);
+    const act: std.posix.Sigaction = .{
+        .handler = .{ .handler = onSignal },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESTART | std.posix.SA.RESETHAND,
+    };
+    for ([_]std.posix.SIG{ .TERM, .INT, .HUP }) |s| std.posix.sigaction(s, &act, null);
+}
+
+fn onSignal(_: std.posix.SIG) callconv(.c) void {
+    const pid = server_group.load(.acquire);
+    if (pid > 0) std.posix.kill(-pid, .KILL) catch {};
 }
 
 /// Windows: a program gets every handle of its parent that may be handed
@@ -260,8 +295,21 @@ fn ownPipesKept() bool {
     return true;
 }
 
+/// Windows: an agent may start its servers with few variables, and
+/// PATHEXT is often not among them (the MCP SDKs pass on a short list
+/// without it). A command such as `node` or `npx` would then be looked
+/// for under that exact name, and not found. So the search goes by the
+/// usual endings; the server itself gets the variables bastion was given.
+fn usualEndings(app: *App) void {
+    if (!is_windows) return;
+    if (app.env.get("PATHEXT") != null) return;
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    _ = win.SetEnvironmentVariableW(L("PATHEXT"), L(".COM;.EXE;.BAT;.CMD"));
+}
+
 const win = struct {
     const HANDLE_FLAG_INHERIT: u32 = 1;
+    extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) std.os.windows.BOOL;
     extern "kernel32" fn SetHandleInformation(h: std.os.windows.HANDLE, mask: u32, flags: u32) callconv(.winapi) std.os.windows.BOOL;
 };
 
@@ -271,7 +319,7 @@ const Pump = struct {
     gate: *gates.Gate,
     server_in: Io.File,
     pid: std.process.Child.Id,
-    job: *proc.Job,
+    job: *Job,
     in_mutex: Io.Mutex = .init,
     in_open: bool = true,
     out_mutex: Io.Mutex = .init,

@@ -22,7 +22,7 @@ lacks() { if grep -q -F -e "$3" "$2"; then bad "$1: $(grep -F -e "$3" "$2" | hea
 trap 'rm -rf "$W"' EXIT
 
 export BASTION_RULES="$W/rules" BASTION_STATE="$W/state" ECHO_CALLS="$W/calls"
-unset BASTION_TEST_TERMINAL ECHO_VARIANT ECHO_SAMPLE ECHO_LEAK
+unset BASTION_TEST_TERMINAL ECHO_VARIANT ECHO_SAMPLE ECHO_LEAK ECHO_CHILD ECHO_BEAT
 : > "$W/calls"
 
 # drive OUT: what an agent would do, from the lines on stdin. A line is
@@ -250,8 +250,68 @@ IN
     says "the stand-in wrote to every handle it holds" "$W/err" 'LEAKED'
     lacks "and the agent's pipe was not among them" "$W/out" 'LEAKED'
     says "the gate went on" "$W/out" '"id":1,"result":{}'
+    # an agent's own short list of variables has no PATHEXT, and the
+    # server is named as one types it, without its ending
+    echo_dir=$(dirname "$(cygpath -u "$ECHO")")
+    drive "$W/out" <<'IN' | PATH="$echo_dir:$PATH" env -u PATHEXT "$B" mcp files -- bastion-echo > "$W/out" 2> "$W/err"
+{"jsonrpc":"2.0","id":1,"method":"ping"}
+? "id":1
+IN
+    says "a server named without its ending is found where no PATHEXT was passed on" "$W/out" '"id":1,"result":{}'
     ;;
 esac
+
+# ---- what the server started ends with it ----
+: > "$W/beat"
+# (in the background, with a limit: a gate that waits for that program
+# would otherwise hold the script until the program gives up by itself)
+drive "$W/out" <<'IN' | ECHO_CHILD="$W/beat" "$B" mcp files -- "$ECHO" > "$W/out" 2> "$W/err" &
+{"jsonrpc":"2.0","id":1,"method":"ping"}
+? "id":1
+IN
+gate=$!
+i=0
+while kill -0 "$gate" 2>/dev/null && [ "$i" -lt 120 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+if kill -0 "$gate" 2>/dev/null; then
+  bad "the gate ends once the agent has left: it still runs after 12 s"
+  kill "$gate" 2>/dev/null
+else
+  ok "the gate ends once the agent has left"
+fi
+[ -s "$W/beat" ] && ok "the server started a program of its own" || bad "the server started a program of its own"
+sleep 0.3
+beat1=$(wc -c < "$W/beat" | tr -d ' ')
+sleep 1
+beat2=$(wc -c < "$W/beat" | tr -d ' ')
+[ "$beat1" = "$beat2" ] && ok "and that program ended with the server" || bad "and that program ended with the server: it still runs ($beat1 dots, then $beat2)"
+
+# ---- and with the gate, when an agent ends that from outside ----
+: > "$W/beat2"
+(
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+  sleep 4
+) 2> /dev/null | ECHO_CHILD="$W/beat2" "$B" mcp files -- "$ECHO" > "$W/out" 2> "$W/err" &
+gate=$!
+i=0
+until [ -s "$W/beat2" ] || [ "$i" -gt 50 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+# Windows has no signal to ask with: there an agent ends a server outright
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) kill -9 "$gate" 2> /dev/null ;;
+  *) kill -TERM "$gate" 2> /dev/null ;;
+esac
+sleep 0.5
+beat1=$(wc -c < "$W/beat2" | tr -d ' ')
+sleep 1
+beat2=$(wc -c < "$W/beat2" | tr -d ' ')
+[ -s "$W/beat2" ] && [ "$beat1" = "$beat2" ] && ok "a gate ended from outside takes the server and its program with it" || bad "a gate ended from outside takes the server and its program with it: $beat1 dots, then $beat2"
+if kill -0 "$gate" 2> /dev/null; then bad "and the gate is gone"; else ok "and the gate is gone"; fi
+wait
 
 # ---- a server without a section ----
 drive "$W/out" <<'IN' | "$B" mcp other -- "$ECHO" > "$W/out" 2> "$W/err"

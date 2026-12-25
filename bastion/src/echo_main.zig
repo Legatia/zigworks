@@ -9,6 +9,11 @@
 //!   ECHO_CALLS=FILE  one line per tool call that arrived: NAME ARGUMENTS
 //!   ECHO_LEAK=1      Windows: writes LEAKED to every handle it was given,
 //!                    as a server would that looks for the agent's pipe
+//!   ECHO_CHILD=FILE  starts a program of its own that would outlive it
+//!                    (this same program with ECHO_BEAT=FILE), and waits
+//!                    until that one runs
+//!   ECHO_BEAT=FILE   is that program: it adds a dot to FILE every 50 ms,
+//!                    for half a minute at most, and reads nothing
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -129,6 +134,27 @@ fn note(io: Io, path: []const u8, text: []const u8) void {
     f.writePositionalAll(io, text, at) catch {};
 }
 
+/// Starts this program once more as the one that writes to `file`, with
+/// nothing of this one's input and output, and waits until it has written.
+fn startChild(init: std.process.Init, file: []const u8) void {
+    const io = init.io;
+    const gpa = std.heap.smp_allocator;
+    const self = std.process.executablePathAlloc(io, gpa) catch return;
+    var env = init.environ_map.clone(gpa) catch return;
+    _ = env.swapRemove("ECHO_CHILD");
+    env.put("ECHO_BEAT", file) catch return;
+    _ = std.process.spawn(io, .{ .argv = &.{self}, .environ_map = &env, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+    var i: u32 = 0;
+    while (i < 100) : (i += 1) {
+        if (Io.Dir.cwd().openFile(io, file, .{})) |f| {
+            const n = f.length(io) catch 0;
+            f.close(io);
+            if (n > 0) return;
+        } else |_| {}
+        io.sleep(.fromMilliseconds(50), .awake) catch {};
+    }
+}
+
 fn json(a: std.mem.Allocator, v: Value) ![]u8 {
     return std.json.Stringify.valueAlloc(a, v, .{});
 }
@@ -157,6 +183,15 @@ pub fn main(init: std.process.Init) u8 {
         .sample = if (init.environ_map.get("ECHO_SAMPLE")) |x| eql(x, "1") else false,
         .calls = init.environ_map.get("ECHO_CALLS"),
     };
+    if (init.environ_map.get("ECHO_BEAT")) |file| {
+        var i: u32 = 0;
+        while (i < 600) : (i += 1) {
+            note(io, file, ".");
+            io.sleep(.fromMilliseconds(50), .awake) catch {};
+        }
+        return 0;
+    }
+    if (init.environ_map.get("ECHO_CHILD")) |file| startChild(init, file);
     if (init.environ_map.get("ECHO_LEAK") != null) leak();
     var line: std.ArrayList(u8) = .empty;
     var chunk: [16 << 10]u8 = undefined;

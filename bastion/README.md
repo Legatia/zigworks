@@ -7,7 +7,9 @@ tool whose description changed after you accepted it is held back. Each
 decision is written to a log. Nothing is sent anywhere.
 
 It works with any agent that starts MCP servers as commands (stdio): you
-put `bastion mcp NAME --` in front of the server's command.
+put `bastion mcp NAME --` in front of the server's command. It is one
+program, built from this folder alone: no account, no service, nothing
+else to install. Open source, MIT, like the other tools here.
 
 ## What it is for
 
@@ -48,13 +50,27 @@ After:
 `files` is the name the server has in your rules. Without a section for
 it, every call waits for your yes.
 
+A command with its arguments is what agents keep for a server in their
+MCP settings (Claude Desktop, Claude Code, Cursor and others), so the
+same change works in each. bastion needs nothing from the agent and
+knows none of them by name.
+
+When the agent is done with the server, bastion ends it and every program
+it started. The same happens when the agent ends bastion from outside: on
+Windows through a job that ends with bastion, elsewhere on the signal an
+agent sends a server it wants gone.
+
 An agent may start its servers with few variables, or with a home folder
 of its own. bastion then cannot find your rules where you keep them; with
 nothing that names your home folder it says so and does not start. To be
 sure it reads the rules you wrote, give it both places in the agent's
-settings for the server, as `bastion check` prints them at your terminal:
-`BASTION_RULES` (the rules file) and `BASTION_STATE` (the folder with the
-log, the tools you took and the questions that wait).
+settings for the server (its `env`), as `bastion check` prints them at
+your terminal: `BASTION_RULES` (the rules file) and `BASTION_STATE` (the
+folder with the log, the tools you took and the questions that wait).
+
+The server gets the variables bastion was given, no more and no fewer. On
+Windows such a short list often lacks `PATHEXT`; bastion still finds a
+server named as one types it (`node`, `npx`).
 
 ## Rules
 
@@ -172,15 +188,18 @@ the log can't be opened, `bastion mcp` does not start.
   lists of resources and prompts a server gives pass as they are.
 - **Servers started as commands only.** MCP servers reached over HTTP are
   not covered.
+- **Ended outright elsewhere than Windows (SIGKILL), bastion ends
+  nothing.** The server then sees its input close, as it would from the
+  agent. One that does not end on that stays.
 
 ## Build and test
 
-Zig 0.17.1. bastion uses one module of [harness](../harness/) (ending a
-server and everything it started), so it is built inside this repository.
+Zig 0.17.1 and nothing else: bastion uses the standard library alone and
+builds from this folder.
 
 ```
-zig build                 # zig-out/bin/bastion
-zig build test            # unit tests, then scripts/smoke.sh against a stand-in server
+zig build -Doptimize=ReleaseFast   # zig-out/bin/bastion
+zig build test                     # unit tests, then scripts/smoke.sh against a stand-in server
 ```
 
 ## Where it stands
@@ -189,8 +208,9 @@ This is the first piece (25 December 2026), and it is experimental.
 
 - **Run on Windows 11 and on Linux** (Ubuntu under WSL 2): the unit
   tests and `scripts/smoke.sh` against a stand-in server, in the debug
-  build and with `-Doptimize=ReleaseSafe`. Each of 26 protections taken
-  out of the source in turn made a named test fail.
+  build and with `-Doptimize=ReleaseSafe`. Each of 31 protections taken
+  out of the source in turn made a named test fail (29 on Windows, the
+  two that exist only elsewhere on Linux).
 - **Your yes at a real terminal** was tried by hand on both, with the
   program as installed in a pseudo-terminal: `n` allows nothing, `yes`
   allows the one call once, and a pipe is refused.
@@ -198,6 +218,17 @@ This is the first piece (25 December 2026), and it is experimental.
   headterm) were put behind it on Windows. Their first answer and their
   tools came through unchanged, a search the rules allow gave trigrep's
   own answer, and searches outside the allowed folder were refused.
+- **A client and servers written by others:** a client made with the
+  official MCP TypeScript SDK (1.32.2) and two of that SDK's example
+  servers ran with bastion between them on Windows. The handshake and the
+  tools came through with their output schema, a call waited and passed
+  once after the yes, rules by argument held, the server's question to
+  the client's model was refused and, where allowed, answered, and
+  nothing was left running after the client closed. A server that is a
+  `.cmd` file named without its ending, as `npx` is on Windows, started
+  and ended the same way. The first try had failed: that client passes
+  on no `PATHEXT`, and bastion did not find `node`. That is repaired and
+  is a check now.
 - **A real agent's client:** harness, with a stand-in for the model that
   makes the calls it is told to, was run through bastion to the stand-in
   server on Windows. The allowed calls reached the server. The refused
@@ -210,8 +241,14 @@ This is the first piece (25 December 2026), and it is experimental.
 - **A real small model showed nothing.** Gemma 4 E2B on this machine
   called no tool of the server at all and made up what the tool had
   returned, so there was nothing for bastion to decide.
-- **Not run:** macOS. Agents that are not ours (Claude Desktop, Cursor
-  and the like). Servers written by others.
+- **Built, not run:** macOS. It builds from Windows for both kinds of
+  Mac, as it does for Linux on x86-64 and ARM (static) and for Windows,
+  the targets this repository releases its tools for.
+- **Not run:** the agents themselves that are not ours (Claude Desktop,
+  Claude Code, Cursor and the like): only a client made with the library
+  was. Other servers written by others, `npx` ones among them.
+- **No release yet.** The release workflow knows the name; a tag
+  `bastion-v…` was not pushed.
 
 Later pieces, not built: the server in a sandbox, the agent itself in a
 box whose only way out is a door with rules, a check of arguments for

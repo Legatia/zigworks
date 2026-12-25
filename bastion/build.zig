@@ -6,16 +6,12 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Strip debug info (for release binaries)") orelse false;
     const test_seams = b.option(bool, "test-seams", "Let `bastion yes` and `bastion pin` take the owner's answer from a pipe when BASTION_TEST_TERMINAL=1 (the tests and the smoke script only; never a release)") orelse false;
 
-    // harness's code for a child process and everything it starts (a path
-    // dependency on ../harness): bastion ends an MCP server the same way.
-    const box = b.dependency("harness", .{ .target = target, .optimize = optimize }).module("box");
-
     // bastion as built for use, and as the tests run it: only the second
     // takes the owner's answer from anything but a terminal
-    const mod = mainModule(b, target, optimize, strip, box, test_seams);
+    const mod = mainModule(b, target, optimize, strip, test_seams);
     const exe = b.addExecutable(.{ .name = "bastion", .root_module = mod });
     b.installArtifact(exe);
-    const test_mod = if (test_seams) mod else mainModule(b, target, optimize, strip, box, true);
+    const test_mod = if (test_seams) mod else mainModule(b, target, optimize, strip, true);
     const test_exe = if (test_seams) exe else b.addExecutable(.{ .name = "bastion-test", .root_module = test_mod });
 
     // The stand-in MCP server the smoke tests put behind the gate.
@@ -50,7 +46,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&smoke.step);
 }
 
-fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, box: *std.Build.Module, test_seams: bool) *std.Build.Module {
+fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, test_seams: bool) *std.Build.Module {
     const options = b.addOptions();
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
     options.addOption(bool, "test_seams", test_seams);
@@ -62,6 +58,5 @@ fn mainModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .link_libc = target.result.os.tag == .macos,
     });
     mod.addOptions("build_options", options);
-    mod.addImport("box", box);
     return mod;
 }
