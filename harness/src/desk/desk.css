@@ -282,11 +282,12 @@ body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: blo
 @keyframes blink { 50% { opacity: 0.35; } }
 
 /* no avatar: a head and shoulders drawn in the page, and the way to add one */
-.empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: 28px; pointer-events: none; }
+.empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: var(--from, 28px); pointer-events: none; }
+.empty-stage > * { position: relative; left: var(--by, 0px); }
 .empty-stage .btn { flex: none; pointer-events: auto; --edge: var(--cyan); }
 /* (not shown where the card has come up to it, in a short window: desk.js) */
-.empty-stage.tight .btn { visibility: hidden; }
-.bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
+.empty-stage.tight .btn, .empty-stage.bare .bust { visibility: hidden; }
+.bust { flex: 1 1 auto; min-height: 0; max-height: var(--tall, none); margin-top: auto; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
 .bust * { vector-effect: non-scaling-stroke; }
 /* a 0.6 % breath in steps: about four a second, each well under a pixel,
    so the page isn't drawn again sixty times a second while nothing happens
@@ -309,6 +310,7 @@ body[data-link="lost"] #stateLabel, body[data-link="out"] #stateLabel { color: v
 .card .dot { flex: none; width: 6px; height: 6px; background: var(--ring); box-shadow: 0 0 10px var(--ring); animation: blink 1.6s steps(2) infinite; }
 body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { animation: none; box-shadow: none; }
 .card .line1 { font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.card.cut .line1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; }
 .card .line2 { font-size: 14px; color: var(--muted); }
 .card .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 #replayCross, .speaking-now #replayWaves { display: none; }
@@ -370,11 +372,13 @@ body[data-state="resting"] .card .dot, body[data-state="quiet"] .card .dot { ani
    time: beside them and the button the name still has its 96 px) */
 @media (max-width: 380px) {
   .chat-head { gap: 8px; }
-  .chat-head .switch { gap: 6px; padding: 0 2px; line-height: 1.2; text-align: left; white-space: normal; }
+  .chat-head .switch { gap: 4px; padding: 0 1px; line-height: 1.2; text-align: left; white-space: normal; }
   .chat-head .switch > :last-child { width: min-content; }
 }
-/* (the "i" ends on the same edge as the bubbles and Send) */
-.chat-head .info { flex: none; margin: 0 4px 0 -4px; }
+/* (the "i" ends on the same edge as the bubbles and Send, and what is
+   pressed for it begins where the switch ends) */
+.chat-head .info { flex: none; margin: 0 4px 0 -3px; }
+@media (max-width: 380px) { .chat-head .info { margin-left: 1px; } }
 /* the bubble of that "i": over the log, under the head's row and clear of the ring around the "i" */
 .chat-head .bubble { --band: var(--bg); left: auto; right: 0; top: 100%; z-index: 5; width: min(380px, 100%); max-width: none; margin-top: 6px; }
 .chat-head .bubble p { margin: 0; }
@@ -646,9 +650,11 @@ body[data-link="lost"] #needsEmpty, body[data-link="out"] #needsEmpty { visibili
 .apps { list-style: none; margin: 0 -10px; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
 .apps li { min-width: 0; }
 .apps a { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 44px; padding: 9px 10px; color: var(--text); text-decoration: none; font: 600 15px var(--display); overflow-wrap: anywhere; }
+.apps a > span { min-width: 0; }
 .apps a small { font: 400 13px var(--body); color: var(--muted); }
 .lately { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
 .lately li { display: flex; gap: 4px; color: var(--soft); overflow-wrap: anywhere; }
+.lately .did { flex: 1; min-width: 0; }
 .lately .at { flex: none; min-width: 5ch; font-size: 13px; line-height: 21px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 /* the day, once, over the rows of a day that isn't today */
 .lately li.day { margin-top: 4px; font-size: 13px; color: var(--muted); }
@@ -982,6 +988,8 @@ label.block { display: block; margin: 2px 0 6px; }
    in itself. While more is below, its last lines fade into its own ground:
    the ground stays whole, so nothing under the bubble shows through it. */
 .bubble { overflow-y: auto; overscroll-behavior: var(--ends); }
+/* (on the desk the page itself is behind it, and in a low window what brings its end in sight) */
+#deepInfo { overscroll-behavior: auto; }
 .bubble.more::after { content: ""; display: block; position: sticky; bottom: calc(-1 * var(--pad)); height: 32px; margin: -32px calc(-1 * var(--side)) calc(-1 * var(--pad)); background: linear-gradient(to bottom, transparent, var(--raised) 80%); pointer-events: none; }
 /* opened with the pointer it grows from its "i"; from the keyboard, and for those who ask for stillness, it is there at once */
 @keyframes bubble-in { from { opacity: 0; transform: scale(0.96); } }

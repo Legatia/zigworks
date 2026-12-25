@@ -1412,7 +1412,7 @@
     // what it is, in one line: "Urgent · Approval · started by you · in Work"
     // (each dot stays with what follows it when the line wraps)
     var meta = mark(el("div", "meta"), plain([kind, "started by " + starter(it.by), where(it)].filter(Boolean).join(" · ")));
-    bidi.text(meta, "label");
+    bidi.text(meta, "label", [plain(titles[it.conversation] || it.conversation || "")]);
     if (it.urgent) meta.prepend(el("span", "urg", "Urgent"), document.createTextNode(" · "));
     meta.title = "Item " + it.id;
     b.all = el("button", "link all");
@@ -1842,7 +1842,7 @@
       live.setAttribute("href", deskLink());
       header.insertBefore(live, toggle);
     }
-    live.title = bidi.line(said);
+    live.title = bidi.line(said, "label", [app]);
     live.setAttribute("aria-label", said);
     var more = el("span", "more", ": ");
     more.append(bidi.name(mark(el("span", "app"), app)), document.createTextNode(until));
@@ -1881,7 +1881,21 @@
   // It takes the room the header has left and moves nothing there: all of
   // its words, or "Live session" alone, or that in two rows. Where the
   // page's name has all the room, the name gives way within its own rows.
+  // (the header's height as it was fitted: when it changes by itself, the
+  // reader's own spacing or a font that came late did it, and it is fitted again)
+  var fitted = -1;
   function fitLive() {
+    fitName();
+    fitted = header.offsetHeight;
+  }
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(function () {
+      requestAnimationFrame(function () {
+        if (header.offsetHeight !== fitted) fitLive();
+      });
+    }).observe(header);
+  }
+  function fitName() {
     var name = header.querySelector("h1");
     if (!name || typeof window === "undefined") return;
     name.classList.remove("cut");

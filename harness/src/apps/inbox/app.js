@@ -246,7 +246,7 @@
     // urgent is said in words; the conversation by its title (main's is not said), as on the desk
     var facts = [cap(it.kind), "started by " + starter(it.by), it.conversation && it.conversation !== "main" ? "in " + (titles[it.conversation] || it.conversation) : "", when(it.created)];
     if (it.count > 1) facts.push("asked " + it.count + TIE + "times");
-    var m = bidi.text(mark(el("div", "meta"), plain(facts.filter(Boolean).join(SEP))), "label");
+    var m = bidi.text(mark(el("div", "meta"), plain(facts.filter(Boolean).join(SEP))), "label", [plain(titles[it.conversation] || it.conversation || "")]);
     if (urgent) m.prepend(el("span", "urgent", "Urgent"), document.createTextNode(SEP));
     m.title = "Item " + it.id;
     // (what waits says first what it asks, as everywhere: its facts are under its texts)
@@ -287,7 +287,7 @@
     } else if (words(a.text)) end.push(words(a.text));
     end.push(when(a.at || (it.status === "expired" ? it.expires : "")));
     if (own) end.push(places[a.via] || (a.via ? "via " + plain(a.via) : ""));
-    li.append(bidi.text(mark(el("div", "meta end"), end.filter(Boolean).join(SEP)), "label"));
+    li.append(bidi.text(mark(el("div", "meta end"), end.filter(Boolean).join(SEP)), "label", [choice && choice.label]));
     return drawn;
   }
 

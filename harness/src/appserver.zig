@@ -207,6 +207,8 @@ fn fontFile(rel: []const u8) ?[]const u8 {
 /// rules are harness's colours and sizes in the owner's theme (the
 /// system's scheme where harness doesn't know who asks), in the system's
 /// font; it asks this server for nothing.
+/// (Its mark has the width the one in an app's header has in the desk's own
+/// font, so the title after it stands in the same place.)
 const note_style =
     \\:root { color-scheme: dark; --bg: #07070D; --panel: #0B0B15; --fg: #E8E9F3; --muted: #9A9CB8; --soft: #B9BBD3; --line: #24263A; --line-hi: #3A3D5C; --accent: #22E5FF; --link-hi: #9AF3FF; }
 ++ "\n:root[data-theme=\"bright\"] { " ++ note_bright ++ " }\n" ++
@@ -215,7 +217,7 @@ const note_style =
     \\html, body { margin: 0; }
     \\body { background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
     \\header { display: flex; align-items: center; gap: 0 12px; min-height: 53px; padding: 4px 12px 4px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-    \\.mark { flex: none; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; letter-spacing: 0.16em; white-space: nowrap; }
+    \\.mark { flex: none; width: 172px; margin: 0 4px 0 0; padding-right: 16px; border-right: 1px solid var(--line-hi); font-weight: 700; font-size: 15px; line-height: 1.3; letter-spacing: 0.13em; white-space: nowrap; }
     \\.mark span { font-weight: 500; color: var(--muted); }
     \\a { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: 0 -8px; padding: 0 8px; color: var(--accent); font-weight: 500; font-size: 13px; letter-spacing: 0.02em; text-underline-offset: 3px; }
     \\a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -2032,9 +2034,9 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     for ([_][]const u8{ log_js, inbox_js, shell_js }) |js| try expectHas(js, hidden);
     // the Log: what a line says, its second row, a run's name in the list and over its lines
     try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\")");
-    try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta)");
+    try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta, \"label\", d.names)");
     try expectHas(log_js, "put(el(\"span\", \"name\"), text(r.label) || \"Run \" + r.rid)");
-    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"));");
+    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [label]);");
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
@@ -2044,6 +2046,11 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // one rule for all of harness's pages, in the file they share
     // (the room a title's path has to break is an empty element, no letter)
     try expectHas(bidi_js, "if (i) e.insertBefore(document.createElement(\"wbr\"), n);");
+    // a link's site stays beside its link in a line from the right, and a line of links alone runs as its first link does
+    try expectHas(bidi_js, "l = l.split(SITE).join(own === \"rtl\" ? \"\\u05d0\" : \"x\");");
+    try expectHas(bidi_js, "if (n.tagName === \"A\") site = kind === \"x\" ? \"x\" : JOINS.test(s.slice(-80)) ? \"\\u05d0\" : SITE;");
+    try expectHas(bidi_js, "if (side(got.plain.slice(from, to))) return;");
+    try expectHas(bidi_js, "list[i].node.style.unicodeBidi = \"normal\";");
     // a command reads as it will run: an option is never parted at its dashes, by elements
     // alone; the text before and after it is no part of its box
     try expectHas(bidi_js, "var OPTION = /(^|[^\\w-])([`\"'(\\[{<“‘«（「『【《]{0,3}(--?)(?:[\\ud800-\\udbff][\\udc00-\\udfff]|[^\\s-])(?:[\\w\\u00c0-\\u0dff-]|\\.(?=\\w))*(?:[=:][\"'`]?(?:[\\w.:%+@*~^$#-]|,(?=\\w)){1,16}[\"'`]?(?![\\w=&/.:%+@*~^$#-]))?[`\"')\\]}>”’».,:;!?…=/。，、；：？！）」』】》]{0,3}|--$)/g;");
@@ -2259,6 +2266,9 @@ test "needs_you_keeps_the_box_under_the_pointer_and_the_header_says_a_live_sessi
     try expectHas(shell_js, "settled(function () {\n        session(null, 0);\n        fitLost();\n      });");
     try expectHas(shell_js, "settled(function () {\n        fitLive();\n        fitLost();\n      });");
     try expectHas(shell_js, "settled(fitLost);");
+    // the header is fitted again when its height changes by itself: the reader's own spacing, a font that came late
+    try expectHas(shell_js, "    fitName();\n    fitted = header.offsetHeight;");
+    try expectHas(shell_js, "if (header.offsetHeight !== fitted) fitLive();");
     try t.expectEqual(5, std.mem.count(u8, shell_js, "fitLost();"));
     // what is in view of the list ends at the strip that stands there, whichever of the two it is
     try expectHas(shell_js, "var line = strip();\n    if (line) foot = Math.min(foot, topOf(line));");
@@ -3582,7 +3592,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "else if (showing && gone) {\n      r.rolledAt = Date.now();");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
-    try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);");
+    try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;");
     try expectHas(js, "    if (shoved) holdMoved(r, S.drawn);");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
@@ -4360,6 +4370,9 @@ test "settings_never_save_on_escape_and_never_close_over_words_not_saved" {
     try expectHas(js, "if (!wordsChanged() && !wordsGoing) {\n    $(\"settings\").close();");
     try expectHas(js, "$(\"settingsClose\").addEventListener(\"click\", closeSettings);");
     try t.expectEqual(1, std.mem.count(u8, js, "$(\"settings\").close()"));
+    // the focus is never left nowhere, and a press on a bubble's words leaves it open
+    try expectHas(js, "if (at === document.body || $(\"settings\").contains(at)) $(\"settingsBtn\").focus({ preventScroll: true });");
+    try expectHas(js, "if (e.type === \"focusin\" && e.target.contains(bubble)) return;");
     try expectHas(js, "(wordsLost ? AWAY : \"Not saved.\") + \" Save or discard first.\"");
     // asked to close while the words are on their way: closed once they are taken
     try expectHas(js, "if (wordsLeave) closeSettings();");
@@ -4611,6 +4624,24 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     const gone = std.mem.indexOfPos(u8, js, take, "sessionStorage.removeItem(LEFT);").?;
     try t.expect(gone < std.mem.indexOfPos(u8, js, take, "JSON.parse(text)").?);
     // "Your own words" of Settings not saved are such a text
+    // a message still on its way as the page is left goes with the tab too; the next desk looks for it in harness's
+    // history by its number, never sends it again, and gives it back where harness doesn't have it
+    try expectHas(js, "way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after]),");
+    try expectHas(js, "const i = has.findIndex((m) => m.text === x.text && m.id > (x.after || 0));");
+    try expectHas(js, "      unsent(x.conv, x.text, \"the page was reloaded before harness had it\");");
+    try t.expectEqual(1, std.mem.count(u8, js, "post(\"send\", { conv: mine.conv, text });"));
+    // the address names the open conversation, and another one named there is opened
+    try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
+    // the card never stands over its frame's top
+    try expectHas(js, "if (over()) $(\"card\").classList.add(\"cut\");\n  if (over()) frame.classList.add(\"short\");");
+    // the outline stands beside the card, as a portrait does, and isn't drawn where the card has its face
+    try expectHas(js, "stage.classList.toggle(\"bare\", large && (head.height < 40 || (!!card && near(head, card, 0) && card.top < head.bottom - head.height / 4)));");
+    try expectHas(deskFile("desk.css").?, ".empty-stage.tight .btn, .empty-stage.bare .bust { visibility: hidden; }");
+    // the skip link stays while it has the focus, though nothing waits any more
+    try expectHas(js, "e.hidden = !S.items.length && document.activeElement !== e;");
+    try expectHas(js, "$(\"skipNeeds\").addEventListener(\"blur\", () => setTimeout(skipWord, 0));");
+    // the switch and its "i" share no place to press
+    try expectHas(deskFile("desk.css").?, "@media (max-width: 380px) { .chat-head .info { margin-left: 1px; } }");
     try expectHas(js, "own: ownLeft(),");
     try expectHas(js, "if (typeof left.own === \"string\") ownBack = left.own;");
     // a refused message goes back to the conversation it was written in:
@@ -4667,7 +4698,12 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(js, "return /^https?:$/.test(u.protocol) && u.host ? u : null;");
     try expectHas(js, "a.target = \"_blank\";");
     try expectHas(js, "a.rel = \"noopener noreferrer\";");
-    try expectHas(js, "el(\"span\", \"host\", \" (\" + url.host + \")\")");
+    try expectHas(js, "[a, \" \", el(\"span\", \"host\", \"(\" + url.host + \")\")]");
+    // the unseen marks that turn letters around do nothing in a link's words, its code included
+    try expectHas(js, "s.split(/([\\u202a-\\u202e\\u2066-\\u2069]+)/).forEach((x, i) => {");
+    try expectHas(js, "mark.style.display = \"inline-block\";");
+    try expectHas(js, "return inLink ? linkWords(to, x) : drawText(");
+    try expectHas(js, "else if (inLink) linkWords(e, formText(x.parts));");
     // no lookbehind: the whole script would not run in an older WebKit
     try t.expect(std.mem.indexOf(u8, js, "(?<!") == null);
     try t.expect(std.mem.indexOf(u8, js, "(?<=") == null);

@@ -11,7 +11,9 @@ import { createAvatar, createVoice } from "/desk/static/avatar.js";
 
 const $ = (id) => document.getElementById(id);
 const API = "/desk/api/";
-const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const lessMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+let reducedMotion = lessMotion.matches;
+lessMotion.addEventListener("change", () => { reducedMotion = lessMotion.matches; });
 // the Windows desk app (its web view is WebView2) has the floating window
 const canFloat = !!(window.chrome && window.chrome.webview);
 
@@ -367,11 +369,11 @@ const notChanged = (e) => (e instanceof BrokeOff || /^Not changed\b/.test(e.mess
 /** `s` with a capital first letter. */
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** `e`'s text, written only when it differs (a live region isn't said again for the same words). */
-function put(e, text) {
+/** `e`'s text, written only when it differs (a live region isn't said again for the same words). `names`: the names in it that someone gave. */
+function put(e, text, names) {
   if (e.textContent === text) return;
   e.textContent = text;
-  bidi.text(e, "label");
+  bidi.text(e, "label", names);
 }
 
 /** The same for a name that has a line for itself: it runs its own way, and is cut at its own end. */
@@ -385,6 +387,15 @@ function putName(e, text) {
 function putProse(e, text) {
   e.textContent = text;
   return bidi.text(e);
+}
+
+/** The page's own words `own`, and after them what someone wrote, which runs its own way; alone, the whole line does. */
+function putAfter(e, own, text) {
+  if (e.textContent === own + text) return;
+  if (!own) return putName(e, text);
+  e.removeAttribute("dir");
+  e.textContent = own;
+  if (text) e.append(bidi.name(el("bdi", null, text), true));
 }
 
 /** Hides or shows a control. Hidden with the focus on it, the focus goes to the message field, not to nowhere. */
@@ -519,12 +530,16 @@ function anchors() {
 }
 
 // The page gliding to a place the owner asked for (a conversation pressed in
-// one column, "Answer under Needs you"): until it is there nothing is held
-// in place against it (a scroll made meanwhile would stop the glide short).
+// one column, "Answer under Needs you", "1 new message"): until it is there
+// nothing is held in place against it (a scroll made meanwhile would stop the
+// glide short), and no line that flies by is read. A slow one has two seconds
+// at most (moved).
 let glideUntil = 0;
+let glideMost = 0;
 const gliding = () => performance.now() < glideUntil;
 function glide(to) {
   glideUntil = performance.now() + 900;
+  glideMost = glideUntil + 1100;
   to();
 }
 // (there already: a scroll has ended, and nothing moves with the next frames)
@@ -617,14 +632,21 @@ function passed(seen, up) {
   if (up > 2) seen.rose = true;
   if (up < -2) seen.sank = true;
 }
-/** `change`, by which the page itself may move lines past the eye. Every heldRows is one, but for the owner's own step through a text. */
+/**
+ * `change`, by which the page itself may move lines past the eye. Every
+ * heldRows is one, but for the owner's own step through a text. (An item new
+ * in its list may have been there before, at another place: a conversation
+ * opened again.)
+ */
 function passing(change) {
   const at = (box) => [box.closest("#needs, #log"), seenOf(box), box.getBoundingClientRect().top];
   const were = openItems().map(at);
   change();
   for (const box of openItems()) {
     const [list, m, top] = at(box);
-    for (const w of were) if (w[0] === list && w[1] === m) passed(m, w[2] - top);
+    const same = were.filter((w) => w[0] === list && w[1] === m);
+    for (const w of same) passed(m, w[2] - top);
+    if (!same.length) m.rose = m.sank = true;
   }
 }
 
@@ -678,9 +700,9 @@ function found() {
  * the page last found it, and no scroll of the owner's has brought it there.
  * (Where a size has changed, what scrolls may have been moved for it. The
  * window's moves it sideways too, and the part that is seen of a page that is
- * zoomed into: there its place on screen counts as well.) Lines that went by
- * with it, or with what the browser scrolled or the page glides to, weren't
- * read (judge).
+ * zoomed into: there its place on screen counts as well. So it does while the
+ * page glides.) Lines that went by with it, or with what the browser scrolled
+ * or the page glides to, weren't read (judge).
  */
 function moved() {
   const [was, sizes, size] = [stood, foundIn, windowIs];
@@ -689,7 +711,9 @@ function moved() {
   for (const [r, now] of stood) {
     if (!was.has(r)) continue;
     const gone = shifted(was.get(r).seen, now.seen);
-    const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);
+    const glides = gone && gliding();
+    if (glides) glideUntil = Math.min(glideMost, Math.max(glideUntil, performance.now() + 200));
+    const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs) || glides;
     // (a message's own buttons stand in no item)
     const box = r.closest(".item");
     if (box && (shoved || showing || gliding())) passed(seenOf(box), was.get(r).seen.y - now.seen.y);
@@ -733,9 +757,9 @@ addEventListener("beforeinput", shows, true);
 // before. A press of the pointer gives the focus too, and scrolls nothing.)
 addEventListener("focusin", () => { if (!pressing.has("pointer") || begun.get("pointer")?.over) twoFrames(); }, true);
 
-function note(id, text, bad) {
+function note(id, text, bad, names) {
   if (id !== "composeNote" && id !== "voiceNote") return noteNow(id, text, bad);
-  overLog(() => noteNow(id, text, bad), $(id));
+  overLog(() => noteNow(id, text, bad, names), $(id));
   if (bad && text.endsWith(AWAY) && !/^(Not|Recording not) sent/.test(text)) awayNote(() => { if ($(id).textContent === text) note(id, ""); });
 }
 
@@ -787,7 +811,7 @@ function awayOver(asked) {
   for (const x of over) setTimeout(x.clear, Math.max(0, x.at + 4000 - performance.now()));
 }
 
-function noteNow(id, text, bad) {
+function noteNow(id, text, bad, names) {
   const p = $(id);
   if (!text) {
     p.hidden = true;
@@ -796,7 +820,7 @@ function noteNow(id, text, bad) {
   }
   p.hidden = false;
   p.textContent = text;
-  bidi.text(p, "label");
+  bidi.text(p, "label", names);
   p.classList.toggle("bad", !!bad);
 }
 
@@ -938,6 +962,8 @@ function renderCard() {
   $("whoShown").title = bidi.line(S.who.name, "name");
   $("whoShown").hidden = !S.who.name;
   let one = "";
+  // (the names in the two lines that someone gave: each runs its own way)
+  let names = [];
   let two = "";
   if (link !== "ok") {
     // the line in the top bar says what is wrong
@@ -950,10 +976,12 @@ function renderCard() {
     one = "Reading a reply aloud";
     const c = S.convs.find((x) => x.name === (S.speakingConv || S.conv));
     two = c ? "In " + c.title : "";
+    names = c ? [c.title] : [];
   } else if (st === "needs") {
     one = S.items.length === 1 ? "1 open item" : S.items.length + " open items";
   } else if (st === "live") {
     // (as the floating window says it; the strip in the top bar has the rest, and Stop)
+    names = [S.live.app];
     // the small portrait's one line has no room for the app's name: when it ends, whole
     one = avatarSize() === "small" ? "Until " + clock(S.live.until) : S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
   } else if (st === "working") {
@@ -961,6 +989,7 @@ function renderCard() {
     const label = r.by === "owner" ? "“" + r.label + "”" : r.label;
     // (the state above it says "Working"): how long this one has run, how many more there are, and the helpers of them all
     one = label;
+    names = [r.label];
     two = [minutes(r.started), S.runs.length > 1 ? S.runs.length - 1 + " more running" : "", helpersNow()].filter(Boolean).join(" · ");
   } else if (st === "quiet") {
     // (the state above it says "Quiet hours")
@@ -969,10 +998,10 @@ function renderCard() {
     one = "Nothing needs you.";
     two = S.data && S.data.next ? "Next: " + S.data.next : "";
   }
-  put($("line1"), one);
-  $("line1").title = bidi.line(one);
+  put($("line1"), one, names);
+  $("line1").title = bidi.line(one, "label", names);
   $("line1").hidden = !one;
-  put($("line2"), two);
+  put($("line2"), two, names);
   // Read out when the state or this line changes; not the minutes under it, nor the words of the buttons.
   // (a live session is read out by its strip: liveHeard)
   put($("cardSaid"), st === "live" ? "" : [$("stateLabel").textContent, one].filter(Boolean).join(". "));
@@ -1036,12 +1065,41 @@ function fitStage() {
   frame.classList.toggle("short", large && h > 0 && h < 170);
   // (the reader's own spacing: the small avatar's line may take a second row, see .spaced)
   $("card").classList.toggle("spaced", getComputedStyle($("line1")).letterSpacing !== "normal");
+  // a card taller than its frame: its line on one row (whole in its tip), then as in a short frame, so that the state over it is never cut
+  const over = () => large && !$("card").hidden && $("card").getBoundingClientRect().top < f.top + 2;
+  $("card").classList.remove("cut");
+  if (over()) $("card").classList.add("cut");
+  if (over()) frame.classList.add("short");
   const card = $("card").hidden ? null : $("card").getBoundingClientRect();
   const near = (a, b, by) => a.left < b.right + by && a.right > b.left - by && a.top < b.bottom + by && a.bottom > b.top - by;
   const add = $("addPortraitBtn");
-  const tight = large && !!card && !add.hidden && near(add.getBoundingClientRect(), card, 8);
+  // the outline steps aside for the card as a portrait does: its head (0.16 of its height to each side) beside the card,
+  // its shoulders (0.41) within the frame; what is over it goes with it, and under the readouts where it would touch them
+  const stage = $("emptyStage");
+  const bust = stage.querySelector(".bust");
+  const set = (name, px) => stage.style.setProperty(name, px + "px");
+  const high = () => bust.getBoundingClientRect().height;
+  const step = (half = 0.16 * high()) => set("--by", beside ? Math.max(0, clear + half - w / 2) : 0);
+  set("--tall", beside ? Math.max(0, (w - 8 - clear) / 0.57) : h);
+  set("--from", 28);
+  step();
+  const told = $("readouts").getBoundingClientRect();
+  if (large && !add.hidden && told.height > 0 && near(add.getBoundingClientRect(), told, 8)) {
+    set("--from", told.bottom - f.top + 12);
+    step();
+  }
+  // (the button is the wider of the two: a little further where only that touches the card, and the frame has the room)
+  const touches = () => large && !!card && !add.hidden && near(add.getBoundingClientRect(), card, 8);
+  if (beside && touches()) {
+    const half = add.offsetWidth / 2;
+    if (clear + half + Math.max(half, 0.41 * high()) <= w - 8) step(half);
+  }
+  // (not drawn where it would be tiny, or its face behind the card)
+  const head = bust.querySelector("ellipse").getBoundingClientRect();
+  stage.classList.toggle("bare", large && (head.height < 40 || (!!card && near(head, card, 0) && card.top < head.bottom - head.height / 4)));
+  const tight = touches();
   if (tight && document.activeElement === add) goTo($("msg"));
-  $("emptyStage").classList.toggle("tight", tight);
+  stage.classList.toggle("tight", tight);
   const cap = $("caption");
   if (!$("captionText").textContent || !large || f.width === 0) {
     cap.hidden = true;
@@ -1108,7 +1166,7 @@ function renderLive() {
     const how = liveHow(l);
     putName($("liveApp"), l.app);
     // (a narrow window has no room for the desktop: it is in the tip and in what is read out)
-    put($("liveDesk"), " on " + l.desk);
+    put($("liveDesk"), " on " + l.desk, [l.desk]);
     put($("liveUntil"), until);
     put($("liveDot"), how && " · ");
     put($("liveHow"), how);
@@ -1119,7 +1177,7 @@ function renderLive() {
     // (what came of a press on Stop is put there once its room is known)
     if (!liveSaid) put($("liveLast"), last);
     // (a line each, cut short when long: whole in the tip)
-    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + last);
+    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + last, "label", [l.app, l.desk]);
     $("liveLast").classList.toggle("bad", !!liveSaid);
   }
   // It stands in the top bar's free middle, and the bar is as tall with it
@@ -1722,7 +1780,7 @@ function itemBox(it, inChat, shut) {
   if (it.urgent) meta.append(el("span", "urg", "Urgent"), facts ? " · " : "");
   meta.append(facts);
   meta.title = "Item " + it.id;
-  if (meta.textContent) box.append(bidi.text(meta, "label"));
+  if (meta.textContent) box.append(bidi.text(meta, "label", [where.slice(3)]));
   const row = el("div", "choices");
   (it.choices || []).forEach((c) => {
     const b = bidi.apart(spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || ""));
@@ -1789,7 +1847,8 @@ function itemBox(it, inChat, shut) {
 // with none left out (`to`, 0 to 1), whether its last line (`end`), how far up
 // from that (`up`), and whether "Show all" has been pressed for it (`asked`);
 // and which way the text was moved past the eye since it was last looked at
-// (`rose`, `sank`: passed). Each list counts for
+// (`rose`, `sank`: passed). The parts are those of the text as it wrapped then
+// (`size`: its width and height). Each list counts for
 // itself (`other`: the one `box` isn't in): the first line seen in one and the
 // last in the other is no text read. What was read in one is read in both.
 const read = new Map();
@@ -1912,7 +1971,7 @@ function inView(box) {
       const on = topAt(x, y + line / 2, l + 2, y + 2);
       return !!on && (d.contains(on) || on.closest(".title-foot") === (d.nextElementSibling || box));
     });
-    return { first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height, last: (end + line - r.top - 1.5) / r.height };
+    return { size: [r.width, r.height], first: shown(first, letters[0]), end: shown(end, letters[1]), line: shown(from), from: (from - r.top - 1.5) / r.height, to: (Math.min(r.bottom, foot) - r.top) / r.height, last: (end + line - r.top - 1.5) / r.height };
   });
 }
 
@@ -1952,6 +2011,7 @@ function lookOver() {
     onScreen.port2.postMessage(0);
   });
 }
+const otherSize = (a, b) => a.size.some((n, i) => Math.abs(n - b.size[i]) >= 1);
 function judge() {
   if (document.hidden) return;
   const boxes = [...looked.keys()].filter((box) => box.isConnected && !box.classList.contains("gone"));
@@ -1966,7 +2026,12 @@ function judge() {
       if (m.to && m.end) return;
       // (`had`: whether it was with the look before, too; if not, there is another)
       const was = looked.get(box)[i];
-      const had = (before.get(box) || [])[i] || { from: 1, to: 0 };
+      let had = (before.get(box) || [])[i];
+      if (!had || otherSize(had, v)) had = { from: 1, to: 0 };
+      if (otherSize(was, v)) return void (more = true);
+      // (wrapped otherwise than when its parts were noted: begun anew)
+      if (m.size && otherSize(m, v)) Object.assign(m, { to: 0, end: false, up: 1 });
+      m.size = v.size;
       const [from, till] = [Math.max(v.from, was.from), Math.min(v.to, was.to)];
       // (lines the page itself or the browser moved past the eye, down the text or up it: it is begun anew)
       if (m.end && till < m.up) m.end = !seen.sank;
@@ -2161,7 +2226,7 @@ function renderNeeds() {
   $("needsCount").classList.toggle("urgent", S.items.some((it) => it.urgent));
   // the colour of what waits, only while something does
   $("needsH").classList.toggle("on", boxes > 0 || S.alerts > 0);
-  $("skipNeeds").hidden = n === 0;
+  skipWord();
   if (n !== S.lastBadge) {
     S.lastBadge = n;
     bridge({ badge: n });
@@ -2213,7 +2278,8 @@ function renderTopics() {
     // a refused message waits in it (drafts): said until it is opened
     const unsent = !on && ((drafts.has(c.name) && drafts.get(c.name).why !== null) || recUnsent(c.name));
     // (harness writes its line to follow a title: here it stands alone, with a capital)
-    const line = on ? "Open now" : (unsent ? "Not sent" + (news || c.line ? " · " : "") : "") + (news ? "New since you looked" + (c.line ? " · " + c.line : "") : capital(c.line || ""));
+    const own = on ? "Open now" : (unsent ? "Not sent" + (news || c.line ? " · " : "") : "") + (news ? "New since you looked" + (c.line ? " · " : "") : "");
+    const said = on ? "" : news ? c.line || "" : capital(c.line || "");
     // a topic's button is changed in place: the focus and the pointer stay on it
     const fill = (li) => {
       const b = li.firstChild;
@@ -2221,8 +2287,8 @@ function renderTopics() {
       else b.removeAttribute("aria-current");
       b.querySelector(".news-dot").classList.toggle("on", news);
       putName(b.querySelector(".name"), c.title);
-      put(b.querySelector(".line"), line);
-      b.querySelector(".line").hidden = !line;
+      putAfter(b.querySelector(".line"), own, said);
+      b.querySelector(".line").hidden = !own && !said;
     };
     const make = () => {
       const li = el("li");
@@ -2238,7 +2304,7 @@ function renderTopics() {
       fill(li);
       return li;
     };
-    return { key: c.name, sig: JSON.stringify([c.title, on, news, line]), make, fill };
+    return { key: c.name, sig: JSON.stringify([c.title, on, news, own, said]), make, fill };
   })));
 }
 
@@ -2252,7 +2318,8 @@ function renderApps() {
       sig: JSON.stringify([app.title, !!app.changed, twin]),
       make: () => {
         const li = el("li");
-        const link = bidi.apart(el("a", null, app.title));
+        const link = el("a");
+        link.append(bidi.name(el("span", null, app.title)));
         // (its files changed outside harness: it isn't served, and the page behind its link says why)
         if (app.changed) link.append(" ", el("small", null, "changed"));
         else if (twin) link.append(" ", el("small", null, app.name));
@@ -2290,8 +2357,9 @@ function renderLately() {
       sig: at,
       make: () => {
         const li = el("li");
-        li.append(el("span", "at", at), document.createTextNode(l.text));
-        return bidi.text(li, "label");
+        // (a message of harness's: it runs as it does in the chat)
+        li.append(el("span", "at", at), putProse(el("span", "did"), l.text));
+        return li;
       },
     });
   }
@@ -2484,7 +2552,7 @@ function drawLink(url, parts, cls) {
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   drawParts(a, parts, true);
-  return showsHost(formText(parts), url) ? [a] : [a, el("span", "host", " (" + url.host + ")")];
+  return showsHost(formText(parts), url) ? [a] : [a, " ", el("span", "host", "(" + url.host + ")")];
 }
 
 /** Where the address at the start of `s` ends: before what closes the sentence, and a bracket that was opened before it. */
@@ -2519,13 +2587,24 @@ function drawText(to, text, last) {
   if (from < text.length) to.append(text.slice(from));
 }
 
+/** A link's words. The unseen marks that turn the letters after them around have no say in them: the words read as written, and the site after them stays beside them. */
+function linkWords(to, s) {
+  s.split(/([\u202a-\u202e\u2066-\u2069]+)/).forEach((x, i) => {
+    if (i % 2 === 0) return x && to.append(x);
+    const mark = el("span", "", x);
+    mark.style.display = "inline-block";
+    to.append(mark);
+  });
+}
+
 function drawParts(to, parts, inLink) {
   parts.forEach((x, i) => {
-    if (typeof x === "string") return inLink ? to.append(x) : drawText(to, x, i === parts.length - 1);
+    if (typeof x === "string") return inLink ? linkWords(to, x) : drawText(to, x, i === parts.length - 1);
     if (x.tag === "a") return to.append(...drawLink(x.url, x.parts));
     const e = el(x.tag);
-    if (x.tag === "code" || x.tag === "pre") e.textContent = formText(x.parts);
-    else drawParts(e, x.parts, inLink);
+    if (x.tag !== "code" && x.tag !== "pre") drawParts(e, x.parts, inLink);
+    else if (inLink) linkWords(e, formText(x.parts));
+    else e.textContent = formText(x.parts);
     to.append(e);
   });
 }
@@ -2771,7 +2850,9 @@ function newWords() {
   // (zoomed into the page, or a keyboard over it)
   for (const on of ["scroll", "resize"]) if (globalThis.visualViewport) visualViewport.addEventListener(on, itemTexts);
   $("newBtn").addEventListener("click", () => {
-    log.scrollTo({ top: logPlace(), behavior: keyed || reducedMotion ? "auto" : "smooth" });
+    // (what it brings under the pointer takes no second press, and what it passes isn't read)
+    if (keyed || reducedMotion) heldRows(() => log.scrollTo({ top: logPlace(), behavior: "auto" }), true);
+    else glide(() => log.scrollTo({ top: logPlace(), behavior: "smooth" }));
     unread = 0;
     // (the button goes: the focus to the message field)
     hide($("newBtn"), true);
@@ -2987,7 +3068,7 @@ let refused = null;
 
 function sayRefused(conv, why) {
   refused = { conv, why, said: "Not sent" + (conv === S.conv ? "" : " to " + titleOf(conv)) + (why === OVER ? "." : ": " + ended(why)) };
-  note("composeNote", refused.said, true);
+  note("composeNote", refused.said, true, [titleOf(conv)]);
   if (why === AWAY) awayNote(reasonOver);
 }
 
@@ -3078,7 +3159,9 @@ function showLost(conv, text) {
   const b = el("button", "link", "Dismiss");
   b.type = "button";
   acts.append(b);
-  row.append(el("p", null, "Not sent to " + titleOf(conv) + ": no conversation has that name now."), words, acts);
+  const why = el("p");
+  put(why, "Not sent to " + titleOf(conv) + ": no conversation has that name now.", [titleOf(conv)]);
+  row.append(why, words, acts);
   // (the rows move: a press already on its way must not put another one away)
   const still = () => { for (const r of box.querySelectorAll(".actions")) hold(r, true); };
   b.addEventListener("click", () => {
@@ -3134,13 +3217,15 @@ function leaving() {
     lost: [...$("stray").children].map((row) => [row.lost.conv, titleOf(row.lost.conv), row.lost.text]),
     items: [...wordsLeft, ...wordsOf(document.querySelectorAll("#needs .item, #log .item"))],
     own: ownLeft(),
+    // (on their way: whether harness has them isn't known here)
+    way: S.pending.filter((x) => !x.sent).map((x) => [x.conv, titleOf(x.conv), x.text, x.after]),
   };
   const r = recKept && recKept.why && recKept.data ? recKept : null;
   const rec = r && { conv: r.conv, title: titleOf(r.conv), type: r.type, full: r.full, why: r.why, data: r.data };
   putAway = null;
   if (rec && keepLeft({ ...texts, rec })) return;
   // (without the recording: there is none, or no room for it)
-  if (texts.drafts.length + texts.lost.length + texts.items.length || texts.own !== null) keepLeft(texts);
+  if (texts.drafts.length + texts.lost.length + texts.items.length + texts.way.length || texts.own !== null) keepLeft(texts);
 }
 
 /** False: the browser's storage is full, or there is none. */
@@ -3176,6 +3261,11 @@ function takeBack() {
       titles.set(conv, title);
       showLost(conv, lost);
     }
+    for (const [conv, title, text, after] of left.way) {
+      titles.set(conv, title);
+      S.pending.push({ n: ++pendingN, conv, text, after, sent: false, left: true });
+    }
+    if (left.way.length) setTimeout(wayLooked, 1500, 4);
     wordsLeft.push(...left.items.filter((w) => w.it.id && w.words));
     if (typeof left.own === "string") ownBack = left.own;
     if (!left.rec) return;
@@ -3184,6 +3274,48 @@ function takeBack() {
     recKept = { ...r, blob: new Blob([Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))], { type: r.type }) };
     recSay();
   } catch (_) {}
+}
+
+/**
+ * What became of the messages that were on their way as the last desk in
+ * this tab was left: its own request ended with it, so harness's history
+ * says. One that isn't there after `looks` looks was not sent: back in its
+ * field or draft. (Harness writes a message down before it says it has it.)
+ */
+async function wayLooked(looks) {
+  const mine = S.pending.filter((x) => x.left);
+  if (!mine.length) return;
+  let all = link === "ok" && S.drawn;
+  const out = [];
+  for (const conv of all ? new Set(mine.map((x) => x.conv)) : []) {
+    let has = [];
+    if (listed(conv)) {
+      try {
+        has = (await api("history?conv=" + encodeURIComponent(conv))).messages.filter((m) => m.from === "you");
+      } catch (_) {
+        all = false;
+        continue;
+      }
+    }
+    for (const x of mine.filter((x) => x.conv === conv)) {
+      // one it had before is another message, and two alike are two (null: what it had wasn't known here)
+      const i = has.findIndex((m) => m.text === x.text && m.id > (x.after || 0));
+      if (i >= 0) has.splice(i, 1);
+      if (i < 0) out.push(x);
+      else if (conv === S.conv) x.sent = true;
+      else S.pending = S.pending.filter((y) => y !== x);
+    }
+  }
+  if (mine.some((x) => x.sent && S.pending.includes(x))) loadHistory(false);
+  if (all && looks <= 1) {
+    for (const x of out) {
+      // (its own row has come meanwhile)
+      if (!S.pending.includes(x)) continue;
+      S.pending = S.pending.filter((y) => y !== x);
+      renderChat();
+      unsent(x.conv, x.text, "the page was reloaded before harness had it");
+    }
+  } else setTimeout(wayLooked, 2000, all ? looks - 1 : looks);
 }
 
 addEventListener("pagehide", leaving);
@@ -3211,6 +3343,24 @@ addEventListener("beforeunload", (e) => {
   e.returnValue = "";
 });
 
+/** The page's address names the open conversation. */
+function address() {
+  try {
+    history.replaceState(null, "", "#" + encodeURIComponent(S.conv));
+  } catch (_) {}
+}
+
+// Another one named in the address of the open page: it is opened, as from
+// the list. One that isn't there leaves the open one, and its name there.
+addEventListener("hashchange", () => {
+  let to = "";
+  try {
+    to = decodeURIComponent(location.hash.slice(1)) || "main";
+  } catch (_) {}
+  if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);
+  else address();
+});
+
 /** Opens the conversation `name`. `fromList`: pressed under Conversations. */
 async function openConv(name, fromList) {
   // In one column the chat is above the lists, out of sight from them: the
@@ -3232,9 +3382,7 @@ async function openConv(name, fromList) {
   S.conv = name;
   if (was !== name) swapDraft(was);
   recSay();
-  try {
-    history.replaceState(null, "", "#" + encodeURIComponent(name));
-  } catch (_) {}
+  address();
   const c = S.convs.find((x) => x.name === name);
   if (c) c.news = false;
   renderHeader();
@@ -3305,7 +3453,7 @@ async function sendMessage() {
   setField("");
   note("composeNote", "");
   note("voiceNote", "");
-  const mine = { n: ++pendingN, conv: S.conv, text, sent: false };
+  const mine = { n: ++pendingN, conv: S.conv, text, after: S.hist === "ok" ? (S.msgs.at(-1) || { id: 0 }).id : null, sent: false };
   S.pending.push(mine);
   renderChat(true);
   const drop = () => {
@@ -3445,9 +3593,18 @@ $("deepInfoBtn").addEventListener("click", (e) => {
   const box = bubble.getBoundingClientRect();
   const from = b.getBoundingClientRect();
   bubble.style.transformOrigin = Math.round(from.left + from.width / 2 - box.left) + "px 0";
+  // (in a low window its place is under the edge)
+  if (box.bottom > innerHeight) heldRows(() => bubble.scrollIntoView({ block: "nearest" }), true);
   bubble.classList.toggle("pop", e.detail > 0);
 });
 
+// The link is there while something waits; one that has the focus stays until
+// the focus has left it, or the keyboard would stand nowhere.
+function skipWord() {
+  const e = $("skipNeeds");
+  e.hidden = !S.items.length && document.activeElement !== e;
+}
+$("skipNeeds").addEventListener("blur", () => setTimeout(skipWord, 0));
 // past the top bar and the chat, to what waits: the heading, never an answer
 $("skipNeeds").addEventListener("click", (e) => {
   e.preventDefault();
@@ -3689,7 +3846,7 @@ async function sendRecording(r) {
     if (recKept === r && (err.status === 422 || !listed(r.conv))) recKept = null;
     if (recKept === r) recText(r);
     recSay();
-    if (recKept !== r) note("composeNote", "Recording not sent" + (r.conv === S.conv ? "" : " to " + titleOf(r.conv)) + ": " + ended(r.why), true);
+    if (recKept !== r) note("composeNote", "Recording not sent" + (r.conv === S.conv ? "" : " to " + titleOf(r.conv)) + ": " + ended(r.why), true, [titleOf(r.conv)]);
   }
 }
 
@@ -3841,7 +3998,7 @@ async function ensureAvatar() {
   avatarNote();
   if (!name) return;
   try {
-    const av = await createAvatar($("avatar"), "/desk/avatars/" + encodeURIComponent(name) + "/", { reducedMotion });
+    const av = await createAvatar($("avatar"), "/desk/avatars/" + encodeURIComponent(name) + "/");
     // another load started meanwhile (another choice, or a fit's reload)
     if (gen !== S.avatarGen) {
       if (av.dispose) av.dispose();
@@ -3938,11 +4095,7 @@ async function loadState() {
   // the open conversation is gone (archived elsewhere): main's messages,
   // not the gone one's under main's name
   const moved = S.conv !== was && S.hist !== "loading";
-  if (S.conv !== was) {
-    try {
-      history.replaceState(null, "", "#" + encodeURIComponent(S.conv));
-    } catch (_) {}
-  }
+  if (S.conv !== was) address();
   if (!S.seq) S.seq = d.seq;
   linkOk(asked);
   renderHeader();
@@ -6388,7 +6541,11 @@ for (const b of document.querySelectorAll(".info > button")) {
   b.addEventListener("click", (e) => (bubbleOf === b ? closeBubble() : openBubble(b, e.detail > 0)));
 }
 const outsideBubble = (e) => {
-  if (bubbleOf && !bubbleOf.contains(e.target) && !$(bubbleOf.getAttribute("aria-controls")).contains(e.target)) closeBubble();
+  if (!bubbleOf) return;
+  const bubble = $(bubbleOf.getAttribute("aria-controls"));
+  // (a press on the bubble's words gives the focus to the dialog around it: its words are there to be picked and copied)
+  if (e.type === "focusin" && e.target.contains(bubble)) return;
+  if (!bubbleOf.contains(e.target) && !bubble.contains(e.target)) closeBubble();
 };
 document.addEventListener("pointerdown", outsideBubble);
 document.addEventListener("focusin", outsideBubble);
@@ -6481,6 +6638,10 @@ $("settings").addEventListener("close", () => {
   saveWaiting();
   closeBubble();
   document.documentElement.classList.remove("modal", "gutter");
+  // What opened it may be gone by now ("Add a portrait", once there is one):
+  // the focus is then nowhere, or for a frame more in the dialog that has shut.
+  const at = document.activeElement;
+  if (at === document.body || $("settings").contains(at)) $("settingsBtn").focus({ preventScroll: true });
 });
 // a press that starts and ends beside the dialog closes it as Close does (one that shuts a bubble does only that)
 {

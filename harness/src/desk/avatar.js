@@ -900,6 +900,8 @@ function buildStill(pack, canvas) {
       const steps = Math.max(2, Math.round(secs * 2));
       anim = canvas.animate ? canvas.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.006)' }], { duration: secs * 500, direction: 'alternate', iterations: Infinity, easing: `steps(${steps}, jump-none)` }) : null;
     },
+    /** Still, for who asks for less motion. */
+    rest() { if (anim) anim.cancel(); anim = null; },
     dispose() { if (anim) anim.cancel(); },
   };
 }
@@ -1023,6 +1025,11 @@ export async function createAvatar(element, packUrl, options = {}) {
       avatar.problem = /WebGL/i.test(String(e && e.message)) ? 'WebGL 2 is off here; showing the portrait.' : "The head couldn't be drawn (" + (e && e.message) + '); showing the portrait.';
     }
   }
+  const breathing = () => {
+    if (!still) return;
+    if (reduced()) still.rest(); else still.breathe(PROFILES[S.state].slow ? 6 : 4.5);
+  };
+  if (mq) mq.addEventListener('change', breathing);
   const showStill = () => {
     if (still) return;
     stillCanvas = document.createElement('canvas');
@@ -1032,7 +1039,7 @@ export async function createAvatar(element, packUrl, options = {}) {
     element.appendChild(stillCanvas);
     still = buildStill(pack, stillCanvas);
     still.resize(element.clientWidth || 1, element.clientHeight || 1);
-    still.breathe(PROFILES[S.state].slow ? 6 : 4.5);
+    breathing();
     applyDim();
     avatar.mode = 'still';
   };
@@ -1080,7 +1087,7 @@ export async function createAvatar(element, packUrl, options = {}) {
     S.nextNod = P.nod && !reduced() ? now() + rand(1.2, 2.5) : 1e12;
     S.nextSaccade = 0;
     applyDim();
-    if (still) still.breathe(P.slow ? 6 : 4.5);
+    breathing();
     wake();
   }
   function moment(name) {
@@ -1351,6 +1358,7 @@ export async function createAvatar(element, packUrl, options = {}) {
     cancelAnimationFrame(raf); raf = 0;
     if (ro) ro.disconnect(); else removeEventListener('resize', resize);
     document.removeEventListener('visibilitychange', onVisible);
+    if (mq) mq.removeEventListener('change', breathing);
     canvas.removeEventListener('webglcontextlost', onLost);
     canvas.removeEventListener('webglcontextrestored', onRestored);
     if (synth) synth.removeEventListener?.('voiceschanged', pickVoice);
