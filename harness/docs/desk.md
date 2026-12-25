@@ -44,7 +44,8 @@ runs out. The app opens
 `/enter?code=…`, and harness answers with a session cookie (HttpOnly,
 SameSite=Strict, no expiry) that it keeps in memory only: a restart of
 harness ends every session, and the app enters again on its own. Nothing
-reusable is written to disk.
+reusable is written to disk. Without a session every address of the desk
+says "Signed out. Open the desk from the Gweyn Harness app."
 
 A limit: a program running as you on this computer could read the code
 file within its 60 s, or talk to harness the way the app does. That's the
@@ -418,6 +419,7 @@ Google's reason when it gave one).
 For the desk apps (harness's side, on the app server's port):
 
 - `GET /alive`: 200 and the word `harness` while harness runs.
+- `GET /`: 303 to `/desk`; without a session the same page as `/desk`'s.
 - `GET /enter?code=CODE`: 303 to `/desk` with the session cookie, or 403.
 - `/desk` (the page), `/desk/static/F` (its files, in the binary),
   `/desk/avatars/NAME/F` (`avatars/`), `/desk/assets/P` (the fit's
@@ -430,7 +432,9 @@ For the desk apps (harness's side, on the app server's port):
   `POST answer`, `POST seen`, `POST settings`, `POST voice?conv=` and
   `POST upload?avatar=&part=&consent=yes` (10 MB), `POST speech`,
   `GET connectors`, `GET changes`, `POST change-undo`, `POST system`. A
-  lost session answers 401 `{"error":"signed out"}`.
+  lost session answers 401 `{"error":"signed out"}`; a page of the desk's
+  asked for without one is 401 "Signed out", and what a page loads gets
+  that page's sentence as plain text.
 - `POST answer` names the item by its number and its `created`. Another
   item can have the number when harness was started on an empty or restored
   folder while a page stayed open: such an answer is for no item

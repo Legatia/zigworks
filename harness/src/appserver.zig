@@ -240,6 +240,10 @@ const draft_api = "{\"error\":\"a draft being reviewed reads nothing and asks ha
 /// one alike.
 const old_link = "This link is from an earlier start of harness. Ask for the app again.";
 
+/// What the desk's address says where no session asks (the page itself says
+/// the same once its session has ended).
+const signed_out = "Open the desk from the Gweyn Harness app.";
+
 /// What an app whose files aren't as approved answers, its API in JSON.
 /// `name` is an app harness knows, so a-z, 0-9 and - only.
 pub fn changedSays(a: std.mem.Allocator, name: []const u8) ![]const u8 {
@@ -542,6 +546,11 @@ pub const Server = struct {
         if (s.desk_home.len > 0) {
             if (std.mem.eql(u8, path, "/enter")) return s.enter(a, rq);
             if (std.mem.eql(u8, path, "/desk") or std.mem.startsWith(u8, path, "/desk/")) return s.desk(a, rq, path);
+            // the address alone is the desk's
+            if (std.mem.eql(u8, path, "/")) {
+                if (!s.deskSession(cookie)) return s.signedOut(a, rq, true);
+                return s.respondEx(req, .see_other, "", "text/plain; charset=utf-8", own_origin, .plain, null, .{ .headers = &.{.{ .name = "location", .value = "/desk" }} });
+            }
         }
         if (std.mem.startsWith(u8, path, "/s/")) return s.shell(a, rq, path["/s/".len..]);
         if (in_app) return s.app(a, rq, path["/a/".len..]);
@@ -595,7 +604,8 @@ pub const Server = struct {
             const got = f(h.ctx, a, .{ .method = rq.method, .path = path["/desk/api/".len..], .query = rq.query, .body = rq.body, .content_type = rq.content_type, .stop = &s.stopping });
             return s.respond(req, got.status, got.body, got.content_type, o, .plain, null);
         }
-        if (!signed_in) return s.refuse(req, .desk, .unauthorized, "Open the desk from the harness app.");
+        if (!signed_in) return s.signedOut(a, rq, std.mem.eql(u8, path, "/desk") or std.mem.eql(u8, path, "/desk/") or
+            std.mem.eql(u8, path, "/desk/float") or std.mem.startsWith(u8, path, "/desk/apps/"));
         if (std.mem.eql(u8, path, "/desk") or std.mem.eql(u8, path, "/desk/")) {
             // the theme from the page's first byte: no flash of the other one
             const page = deskFile("index.html").?;
@@ -789,6 +799,17 @@ pub const Server = struct {
         if (api) return s.respond(rq.req, .not_found, old_link, "text/plain; charset=utf-8", "", .plain, null);
         const known = s.deskSession(rq.cookie);
         return s.notePage(a, rq, .not_found, if (known) s.look().theme else .system, "Old link", if (known) "<a href=\"/desk\">Desk</a>" else "", old_link);
+    }
+
+    /// The desk's address, or one under it, asked for without a session;
+    /// 401. To a person as a page like `oldLink`'s, with no way back: there
+    /// is none without a session. To what a page loads or its script asks
+    /// for in one line. The browser says which it is; where it doesn't,
+    /// `page` does: whether this address is a page's.
+    fn signedOut(s: *Server, a: std.mem.Allocator, rq: Rq, page: bool) !bool {
+        if (!(if (rq.dest) |d| std.mem.eql(u8, d, "document") else page)) return s.refuse(rq.req, .desk, .unauthorized, signed_out);
+        s.refused(.desk);
+        return s.notePage(a, rq, .unauthorized, .system, "Signed out", "", signed_out);
     }
 
     /// Whether the request comes with the desk's session.
@@ -3071,6 +3092,45 @@ test "desk_paths_refuse_a_framed_app_and_need_the_cookie" {
     // an app's token reaches no desk path
     try t.expectEqual(404, (try get(a, f.s.port, try std.fmt.allocPrint(a, "/a/{s}/desk/api/state", .{&f.s.appToken("notes", "1")}), with)).status);
     try t.expectEqual(2, fh.desk_calls);
+}
+
+test "without_a_session_the_desks_pages_say_signed_out" {
+    var f: Fix = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.a;
+    // no desk here: its address is one of no page
+    try expectSaid(try get(a, f.s.port, "/", f.host), 404, "<h1>Old link</h1>", old_link);
+    var fh: FakeHost = .{};
+    try withDesk(&f, &fh);
+    const e = try enterDesk(&f);
+    const with = try std.fmt.allocPrint(a, "{s}{s}", .{ f.host, e.cookie });
+    const doc = try std.fmt.allocPrint(a, "{s}Sec-Fetch-Dest: document\r\n", .{f.host});
+    const says = "Open the desk from the Gweyn Harness app.";
+    // a page, asked for with and without the browser's word for one, and
+    // the address alone: whole in itself, as an old link's page is
+    for ([_][]const u8{ "/desk", "/desk/", "/desk?conv=main", "/desk/float", "/desk/apps/log", "/desk/apps/review/00000000000000d3", "/" }) |p| for ([_][]const u8{ f.host, doc }) |h| {
+        const out = try get(a, f.s.port, p, h);
+        try expectSaid(out, 401, "<div class=\"mark\">GWEYN <span>HARNESS</span></div><h1>Signed out</h1></header>", "<main><p>" ++ says ++ "</p></main>");
+        try expectHas(out.head, "content-type: text/html; charset=utf-8");
+        try expectHas(out.body, "<title>Signed out · Gweyn Harness</title>");
+        for ([_][]const u8{ "<link", "<script", "<a ", "<img", "url(", "@import", "src=", &f.s.shell_token }) |no| try t.expect(std.mem.indexOf(u8, out.body, no) == null);
+    };
+    // what a page loads, or a script asks for, gets the sentence alone
+    const script = try std.fmt.allocPrint(a, "{s}Sec-Fetch-Dest: script\r\n", .{f.host});
+    const empty = try std.fmt.allocPrint(a, "{s}Sec-Fetch-Dest: empty\r\n", .{f.host});
+    for ([_][2][]const u8{ .{ "/desk/static/desk.js", f.host }, .{ "/desk/static/desk.js", script }, .{ "/desk/avatars/butler/avatar.ini", f.host }, .{ "/desk", empty }, .{ "/desk/apps/log", empty } }) |x| {
+        const out = try get(a, f.s.port, x[0], x[1]);
+        try t.expectEqual(401, out.status);
+        try expectHas(out.head, "content-type: text/plain; charset=utf-8");
+        try t.expectEqualStrings(says, out.body);
+    }
+    // signed in, the address alone is the desk's
+    const home = try get(a, f.s.port, "/", with);
+    try t.expectEqual(303, home.status);
+    try t.expect(std.mem.endsWith(u8, home.head, "\r\nlocation: /desk"));
+    // any other address is an old link's still
+    try expectSaid(try get(a, f.s.port, "/elsewhere", with), 404, "<h1>Old link</h1>", old_link);
 }
 
 test "desk_page_and_static_files_with_their_csp" {
