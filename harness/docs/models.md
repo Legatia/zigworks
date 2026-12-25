@@ -151,47 +151,85 @@ more. Then:
   the files were only read. With an address or a path outside the workspace
   among them, the turn goes on as above; for one file alone see "Only
   reading" below. The files are read whole only while they are short:
-  together they get about 6000 characters, and the model is told when it
-  has only a file's beginning. Its sums from them can still be wrong. A
-  name with spaces in it is found by its last word: before "notes.md"
-  counts as missing, "trip notes.md" is tried, with up to three words
-  before it, and what stands in quotes is tried whole. Where the pick is
-  only an answer, one named file that is there is enough: "Translate
-  plan.md into Polish" is answered from the file, never without it.
+  together they get about 6000 characters. When the model has only a
+  file's beginning it is told so, and so are you, after the answer: "Only
+  the beginning of big.md was read." Its sums from them can still be
+  wrong. A name with spaces in it is found by its last word, with up to
+  three words before it, and the longest name that has a file is the one
+  you mean: with notes.md and trip notes.md both there, "trip notes.md"
+  is the second. A name in quotes is that name or none: "old notes.md" is
+  never read as notes.md. One file under two spellings (plan.md and
+  ./plan.md) is read once. Where the pick is only an answer, one named
+  file that is there is enough: "Translate plan.md into Polish" is
+  answered from the file, never without it.
 - **What is to be done with the files:** when a message names a file that
   is there, the model is asked one more short question: a renaming, a file
   to write, or only reading? (Not where the pick is the read of that one
   file.) The pick alone doesn't tell these apart: a renaming is picked as
   a file to write, and a file to write from another one as a read. An
   answer counts when it is sure (55 %, over both orders of the answers);
-  otherwise the turn goes on as picked.
+  otherwise the turn goes on as picked. A message picked as a file to
+  write that names two files of which neither is there ("Rename gone.md
+  to trip.md") is asked about too.
 - **A file to write from others** ("Read plan.md, then write a short
-  version to short.md"): harness reads the others first and then asks for
-  the one call that writes, with their text in front of your words. That
-  call has instructions of its own; under the general ones a small model
-  wrote the file it had read into the new one unchanged. Left to itself it
-  asked what should be in the file, or read one and said it had written
-  the other. If the file isn't there when the turn ends, harness says so
-  after the answer, whatever the answer says: "short.md was not written."
+  version to short.md"): first the model is asked which of the named
+  files gets the new text, with the names as the answers. A name that has
+  no file is taken for the new one, unless the model is very sure (75 %)
+  that another is: in "Copy gone.md to plan.md" that is plan.md, so
+  gone.md is the one missing. Nothing is written then, and you read "There
+  is no gone.md." Where it isn't clear which file is meant, it asks you.
+  Harness reads the others and asks for the one call that writes, with
+  their text in front of your words. If one of them isn't there or
+  wasn't opened, nothing is written: the model would make its text up.
+  The call has instructions of its own; under the general ones a small
+  model wrote the file it had read into the new one unchanged. Left to
+  itself it asked what should be in the file, or read one and said it had
+  written the other. If the file isn't there when the turn ends, under no
+  spelling of its name, harness says so after the answer, whatever the
+  answer says: "short.md was not written." It says so too when the turn
+  ends at its step limit before the file is written. A file that is there
+  is not written over: the new text goes beside it (short-2.md), and the
+  answer says so.
+- **A copy:** the model is shown the file with a mark before each line,
+  the empty ones too, and a small model wrote those marks into the new
+  file. Harness takes them out again. When the lines the model wrote are
+  the lines it was shown, the new file gets the file's own text, byte for
+  byte, also where the request had room only for the beginning of a
+  longer one. A file longer than the reader gives in one piece (16 KiB,
+  `tool_output_bytes`) is not copied: nothing is written, and the answer
+  says that it is too long. Anything else made from a file's beginning (a
+  short version, a translation) is written, and you read "Only the
+  beginning of big.md was read." A copy in which the model changed a line
+  is written as the model made it, with that sentence where the file was
+  longer: harness can't tell it from a change you asked for. The model
+  can't either: asked whether a message wants an exact copy, it took
+  "Copy the address from letter.md to address.md" for one.
 - **Renaming:** no tool renames or moves a file, and a small model filled
   "Rename plan.md to trip.md" in as a file to write, with words of its own
   in it. The answer says that it can't, and the file stays as it is. That
   holds for an agent with `shell` too: given every tool for it, the model
-  called none and asked what to do first, a minute and a half later.
+  called none and asked what to do first, a minute and a half later. Where
+  a tool of your own or of an MCP server is offered, which may be one that
+  moves files, harness doesn't refuse: the turn goes on with every tool.
+  Not caught: a renaming that names no file that is there and only one
+  name ("Rename my plan to trip.md"). It is still filled in as a new
+  file; to ask about every note to a new file would cost two requests
+  each.
 - **Only reading:** harness opens the files, one or several, and the
   answer is what you asked of them, a translation in the language you
   named. With every tool a small model asked what it should do first. Of a
   name that has no file it made a text up ("gone.md is 0 bytes"): harness
   opens the ones that are there and adds "There is no gone.md." Where it
   isn't sure that only reading was asked, the request for the answer
-  begins with "the file was only read, nothing was written or changed", so
-  that a change is never told as done; the price is that such an answer
-  can be that sentence and no more.
+  begins with "the file was only read, nothing was written or changed".
+  That is an instruction to the model and no more: it kept to it in our
+  runs, and the price is that such an answer can be that sentence alone.
 - **Only an answer:** it is told that it has no tool and may not say it
   did something.
 - **Greetings:** a short message (six words at most, no file's name, no
   digit, no question mark) that would get only an answer, or where the
-  pick isn't sure, is asked about first: a greeting or a goodbye, thanks,
+  pick isn't sure, is asked about first, unless the assistant's last
+  message ended with a question ("Yes, thanks" is the answer to it then): a greeting or a goodbye, thanks,
   a question or a task, or an answer or news? A greeting, thanks or a
   goodbye is answered by a short request of its own, without the
   conversation and the instructions; with those a small model answered

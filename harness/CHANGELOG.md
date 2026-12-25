@@ -21,17 +21,28 @@ under `harness-vVERSION`.
   up a result. When your message names two or more files that are there
   ("Compare plan.md with budget.md"), harness opens them itself and the
   answer comes from their text; one that wasn't opened is named after the
-  answer. A file's name may have spaces in it ("trip notes.md") or stand
-  in quotes. Where the model would have answered without opening a file
-  you named ("Translate plan.md into Polish"), harness opens it first.
-  "Read plan.md, then write a short version to short.md": harness reads
-  the first and then asks for the write with its text; if the file isn't
+  answer. A file's name may have spaces in it ("trip notes.md": the
+  longest name that has a file is the one meant) or stand in quotes (then
+  it is that name or none). Where the model would have answered without
+  opening a file you named ("Translate plan.md into Polish"), harness
+  opens it first. "Read plan.md, then write a short version to short.md":
+  the model says which of the two gets the new text, harness reads the
+  other and then asks for the write with its text; if the file isn't
   there afterwards, it says "short.md was not written." whatever the
-  answer says. "Rename plan.md to trip.md" is no longer filled in as a new
-  file with made-up words: the answer says that it can't rename. A
-  translation or a comparison of files you named is given as the answer,
-  and of a name that has no file it says "There is no gone.md." "Hello",
-  thanks and a goodbye get a short answer of their own.
+  answer says. If the file it was to be made from isn't there ("Copy
+  gone.md to plan.md"), nothing is written and it says "There is no
+  gone.md." A copy has the file's own text, empty lines included; of a
+  longer file only the beginning fits the request, and you read "Only the
+  beginning of big.md was read." after anything made from it. A file too
+  long to be read in one piece is not copied, and the answer says so.
+  "Rename plan.md to trip.md" is no longer filled in as a new file with
+  made-up words: the answer says that it can't rename (where no tool of
+  your own or of an MCP server is offered). A renaming that names no file
+  that is there ("Rename my plan to trip.md") still is. A translation or
+  a comparison of files you named is given as the answer, and of a name
+  that has no file it says "There is no gone.md." "Hello", thanks and a
+  goodbye get a short answer of their own, but not after a question of
+  the assistant's: "Yes, thanks" answers that.
 
 ### The computer harness runs on
 
