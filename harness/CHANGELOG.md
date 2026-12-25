@@ -24,6 +24,14 @@ under `harness-vVERSION`.
   answer. A file's name may have spaces in it ("trip notes.md") or stand
   in quotes. Where the model would have answered without opening a file
   you named ("Translate plan.md into Polish"), harness opens it first.
+  "Read plan.md, then write a short version to short.md": harness reads
+  the first and then asks for the write with its text; if the file isn't
+  there afterwards, it says "short.md was not written." whatever the
+  answer says. "Rename plan.md to trip.md" is no longer filled in as a new
+  file with made-up words: the answer says that it can't rename. A
+  translation or a comparison of files you named is given as the answer,
+  and of a name that has no file it says "There is no gone.md." "Hello",
+  thanks and a goodbye get a short answer of their own.
 
 ### The computer harness runs on
 

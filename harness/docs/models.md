@@ -148,18 +148,58 @@ more. Then:
   up what the other says. A file that isn't there, or that wasn't opened,
   is named after the answer: "There is no budget.md.", "Not opened:
   notes.md." Nothing is written: when you asked for that, the answer says
-  the files were only read. With fewer than two of them there, or with an
-  address or a path outside the workspace among them, the turn goes on as
-  above. The files are read whole only while they are short: together they
-  get about 6000 characters, and the model is told when it has only a
-  file's beginning. Its sums from them can still be wrong. A name with
-  spaces in it is found by its last word: before "notes.md" counts as
-  missing, "trip notes.md" is tried, with up to three words before it, and
-  what stands in quotes is tried whole. Where the pick is only an answer,
-  one named file that is there is enough: "Translate plan.md into Polish"
-  is answered from the file, never without it.
+  the files were only read. With an address or a path outside the workspace
+  among them, the turn goes on as above; for one file alone see "Only
+  reading" below. The files are read whole only while they are short:
+  together they get about 6000 characters, and the model is told when it
+  has only a file's beginning. Its sums from them can still be wrong. A
+  name with spaces in it is found by its last word: before "notes.md"
+  counts as missing, "trip notes.md" is tried, with up to three words
+  before it, and what stands in quotes is tried whole. Where the pick is
+  only an answer, one named file that is there is enough: "Translate
+  plan.md into Polish" is answered from the file, never without it.
+- **What is to be done with the files:** when a message names a file that
+  is there, the model is asked one more short question: a renaming, a file
+  to write, or only reading? (Not where the pick is the read of that one
+  file.) The pick alone doesn't tell these apart: a renaming is picked as
+  a file to write, and a file to write from another one as a read. An
+  answer counts when it is sure (55 %, over both orders of the answers);
+  otherwise the turn goes on as picked.
+- **A file to write from others** ("Read plan.md, then write a short
+  version to short.md"): harness reads the others first and then asks for
+  the one call that writes, with their text in front of your words. That
+  call has instructions of its own; under the general ones a small model
+  wrote the file it had read into the new one unchanged. Left to itself it
+  asked what should be in the file, or read one and said it had written
+  the other. If the file isn't there when the turn ends, harness says so
+  after the answer, whatever the answer says: "short.md was not written."
+- **Renaming:** no tool renames or moves a file, and a small model filled
+  "Rename plan.md to trip.md" in as a file to write, with words of its own
+  in it. The answer says that it can't, and the file stays as it is. That
+  holds for an agent with `shell` too: given every tool for it, the model
+  called none and asked what to do first, a minute and a half later.
+- **Only reading:** harness opens the files, one or several, and the
+  answer is what you asked of them, a translation in the language you
+  named. With every tool a small model asked what it should do first. Of a
+  name that has no file it made a text up ("gone.md is 0 bytes"): harness
+  opens the ones that are there and adds "There is no gone.md." Where it
+  isn't sure that only reading was asked, the request for the answer
+  begins with "the file was only read, nothing was written or changed", so
+  that a change is never told as done; the price is that such an answer
+  can be that sentence and no more.
 - **Only an answer:** it is told that it has no tool and may not say it
   did something.
+- **Greetings:** a short message (six words at most, no file's name, no
+  digit, no question mark) that would get only an answer, or where the
+  pick isn't sure, is asked about first: a greeting or a goodbye, thanks,
+  a question or a task, or an answer or news? A greeting, thanks or a
+  goodbye is answered by a short request of its own, without the
+  conversation and the instructions; with those a small model answered
+  "Hello" with what it remembers of you. That request has a way out: for
+  words that are more than a greeting ("Eva says hello") it writes one
+  word, which you never read, and the message is answered as before. So is
+  anything else that short ("Who are you?", "Translate good evening into
+  Polish").
 
 What came of the action is told in a request of its own: your words, the
 tool's result and a few examples, without the conversation. With the
