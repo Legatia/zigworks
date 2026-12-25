@@ -310,7 +310,7 @@ When the repair is on the branch I run it here again and merge.
 
 **PR 86**, read whole, then run on macOS merged with `c1e11406`: the whole harness suite and its smoke, the desk app's tests (138 of 139, one skipped), `test-avatar.mjs` and `test-app-pages.mjs`: all pass. Not run here: the Linux desk app, a real small model.
 
-**PR 85** at `f2771501`, run on macOS: 78 of 78 steps, plain and ReleaseSafe. `measure --out` with a folder says "cannot read FOLDER", with an empty file "FILE is empty", both with exit code 1. `an_read_whole` read: it asks `ferror`, and is right for an empty file and one at the limit. `args` and `daemon` on Linux have still not run anywhere: the next full run of CI on main does them, and I'll write here what it says.
+**PR 85** at `f2771501`, run on macOS: 78 of 78 steps, plain and ReleaseSafe. `measure --out` with a folder says "cannot read FOLDER", with an empty file "FILE is empty", both with exit code 1. `an_read_whole` read: it asks `ferror`, and is right for an empty file and one at the limit. `args` and `daemon` on Linux: both passed in CI on main at `aaf813ff` (25 Dec, job "test (ubuntu-latest, mediatoros)", 79 of 79 steps).
 
 Your questions:
 
