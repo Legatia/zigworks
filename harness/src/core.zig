@@ -34678,6 +34678,27 @@ test "a_goal_runs_on_its_notes_and_a_note_written_after_outside_text_marks_its_n
     try expectHas(try f.e.request(12), "Zig 0.18 changes std.Io again.");
 }
 
+test "a_goal_says_that_its_first_run_starts_at_once_only_when_it_does" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const text = "[late]\ngoal = Look after the notes.\nat = 12:00\n";
+    const day = @divFloor(f.core.now(), 86400) * 86400;
+    const zone_s = f.core.zone().local(day) - day;
+    const g = (try Goals.checkSection(f.core, a, text)).goal.?;
+    // before its hour the first run comes then; past it, today's is due now
+    f.core.fixed_now = day - zone_s + 11 * 3600;
+    try t.expect(!Goals.startsNow(f.core, a, g));
+    f.core.fixed_now = day - zone_s + 13 * 3600;
+    try t.expect(Goals.startsNow(f.core, a, g));
+    // the day's runs are used up: it waits for tomorrow
+    f.core.cfg.goals.runs_per_day = 0;
+    try t.expect(!Goals.startsNow(f.core, a, g));
+    f.core.cfg.goals.runs_per_day = 10;
+    try expectHas(try f.core.command(a, "/goal add\n[hourly]\ngoal = Look after the others.\nevery = 1h\n"), "The goal: Look after the others.\nThe first run starts at once.");
+}
+
 test "goal_add_by_the_agent_is_asked_every_time_refused_where_nobody_watches_and_standing_covers_a_clean_one" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -34689,10 +34710,11 @@ test "goal_add_by_the_agent_is_asked_every_time_refused_where_nobody_watches_and
     try f.e.script(1, add_zig);
     try f.e.script(2, model.textReply("Added one."));
     try f.core.handleText("keep me current on zig");
-    try f.rec.waitFor("Allow this? [1]\nChange a goal (goal): add zig, a new goal, asked by main\nHarness reads it as: A run of main every 1 day with tools search, nobody watching. The goal: Keep me current on Zig.\nThe section, ");
+    try f.rec.waitFor("Allow this? [1]\nChange a goal (goal): add zig, a new goal, asked by main\nHarness reads it as: A run of main every 1 day with tools search, nobody watching. The goal: Keep me current on Zig.\nThe first run starts at once.\nThe section, ");
     try t.expect(f.lastButtons().get("day") == null);
     try f.press("once");
     try f.rec.waitFor("Added one.");
+    try expectHas(try f.e.request(2), "added goal zig; the first run starts at once. A run of main every 1 day");
     try expectHas(try f.e.request(1), "\"name\":\"goal\"");
     try expectHas(goalsFile(&f), " (item 1)\n[zig]\ngoal = Keep me current on Zig.\nevery = 1d\ntools = search\n");
     try t.expectEqual(1, f.core.goal_list.len);
@@ -34735,7 +34757,7 @@ test "goal_add_by_the_agent_is_asked_every_time_refused_where_nobody_watches_and
     try f.e.script(10, add_child);
     try f.e.script(11, model.textReply("NOTHING"));
     try runGoal(&f, "seed");
-    try expectHas(try f.e.request(11), "added goal child; its first run comes at its time.");
+    try expectHas(try f.e.request(11), "added goal child; the first run starts at once.");
     try f.rec.waitIn("main", "Added goal child under your standing permission. /change undo 3 undoes it.");
     try expectHas(goalsFile(&f), " (standing permission)\n[child]\ngoal = Keep me current on Zig.\nevery = 1d\ntools = search\n");
     try expectHas(changesRecord(&f), ",\"kind\":\"goal\",\"name\":\"child\",\"action\":\"add\",\"by\":\"agent:main\",\"run\":\"goal seed");
@@ -34939,7 +34961,7 @@ test "goal_commands_add_show_pause_resume_run_rm_and_goals_ini_is_guarded" {
     try t.expect(std.mem.startsWith(u8, try f.core.command(a, "/goal"), "Use /goals, /goal NAME"));
     // the owner's own section: no question; what does not read is said with its line
     const added = try f.core.command(a, "/goal add\n" ++ zig_goal ++ "until = 2099-01-31\ntools = search, fetch\n");
-    try t.expectEqualStrings("Added zig: A run of main every 1 day with tools search, fetch, until 2099-01-31, nobody watching. The goal: Keep me current on Zig 0.18; what breaks my code. #1", added);
+    try t.expectEqualStrings("Added zig: A run of main every 1 day with tools search, fetch, until 2099-01-31, nobody watching. The goal: Keep me current on Zig 0.18; what breaks my code. #1\nThe first run starts at once.", added);
     try t.expectEqual(0, f.rec.count("BUTTONS"));
     try t.expectEqualStrings("", changesRecord(&f));
     try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nevery = 5m\n"), "the section's line 3 has an error: every = 5m (every is at least 1h)");
@@ -50967,7 +50989,7 @@ const Goals = struct {
     // ---- the tool's desk ----
 
     fn desk(c: *Core) agent.GoalDesk {
-        return .{ .ctx = c, .check = deskCheck, .add = deskAdd, .remove = deskRemove, .pause = deskPause, .section = deskSection, .list = deskList, .show = deskShow, .note = deskNote, .done = deskDone, .brief = deskBrief };
+        return .{ .ctx = c, .check = deskCheck, .startsNow = deskStartsNow, .add = deskAdd, .remove = deskRemove, .pause = deskPause, .section = deskSection, .list = deskList, .show = deskShow, .note = deskNote, .done = deskDone, .brief = deskBrief };
     }
 
     fn deskBrief(ctx: *anyopaque, a: std.mem.Allocator) agent.GoalBrief {
@@ -51135,6 +51157,28 @@ const Goals = struct {
             return .{ .why = try std.fmt.allocPrint(a, "until = {s} is already past", .{goals_mod.dayText(&db, day)}) };
         };
         return .{ .name = g.name, .reading = try goals_mod.reading(a, g), .section = std.mem.trim(u8, text, " \t\r\n"), .goal = g };
+    }
+
+    /// Whether `g`, added now, runs at the next tick: one with `every`
+    /// does, one with `at` when today's hour has come. Not when the day's
+    /// runs are used up: then it waits for tomorrow.
+    fn startsNow(c: *Core, a: std.mem.Allocator, g: goals_mod.Goal) bool {
+        const now_s = c.now();
+        const most = blk: {
+            c.settings_mutex.lockUncancelable(c.io);
+            defer c.settings_mutex.unlock(c.io);
+            break :blk c.cfg.goals.runs_per_day;
+        };
+        const d = dirOf(c, a, g.name) catch return false;
+        c.goal_mutex.lockUncancelable(c.io);
+        defer c.goal_mutex.unlock(c.io);
+        if (goals_mod.due(g, d.loadState(a), now_s, c.zone()) != .yes) return false;
+        const day = loadDay(c, a);
+        return (if (day.day == c.localDay(now_s)) day.runs else 0) < most;
+    }
+
+    fn deskStartsNow(ctx: *anyopaque, a: std.mem.Allocator, g: goals_mod.Goal) bool {
+        return startsNow(@ptrCast(@alignCast(ctx)), a, g);
     }
 
     /// Appends `section` to goals.ini (under `saved.mark` when the agent
@@ -51530,7 +51574,7 @@ const Goals = struct {
             const checked = try checkSection(c, a, arg);
             if (checked.why) |why| return why;
             if (try addSection(c, a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
-            return std.fmt.allocPrint(a, "Added {s}: {s}", .{ checked.name, checked.reading });
+            return std.fmt.allocPrint(a, "Added {s}: {s}{s}", .{ checked.name, checked.reading, if (startsNow(c, a, checked.goal.?)) "\nThe first run starts at once." else "" });
         }
         if (!(eql(u8, word, "rm") or eql(u8, word, "pause") or eql(u8, word, "resume") or eql(u8, word, "run"))) {
             if (arg.len > 0) return usage;

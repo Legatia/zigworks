@@ -101,6 +101,8 @@ under `harness-vVERSION`.
   chat shows how it closed as well.
 - A reply that stops at the model's output limit says so after it: "The
   reply was cut at the model's output limit." It read like a whole answer.
+- The question about a new goal says "The first run starts at once." when it
+  does, and the agent is told the same. `/goal add` says it too.
 
 ### Household members
 

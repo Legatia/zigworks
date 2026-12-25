@@ -325,7 +325,7 @@ step; `goal note` what you did and what comes next; `goal done` with one
 line when it is reached; answer NOTHING unless you should hear
 something. With `every`, a new goal runs at the next tick and then that
 long after its last run started; with `at`, from that minute on, on its
-`days`, once a day.
+`days`, once a day (one added past its hour runs at the next tick too).
 
 **Notes.** `state/goals/NAME/notes`, one JSON object a line, oldest
 first: its time, the run that wrote it (`goal zig-018/12`), `outside`,
@@ -379,7 +379,7 @@ nothing else: no list, no other goal's notes. In a private conversation
 |---|---|
 | `list`, `show NAME` | allowed |
 | `note NAME TEXT`, `done NAME LINE` | allowed, also after outside text (the note is marked). Only the goal's own run and a run you started may write a goal's notes or end it; another goal's run, a schedule's, a trigger's or a workflow's is refused |
-| `add` with the whole section | harness reads it first (a line that does not read, a name in use, twenty goals already, an undefined definition, a last day already past: back to the agent, unasked). Then it is a setup call: asked every time with harness's reading and the section, no "Allow 24 h", no "Always"; where nobody watches, refused and listed as skipped. A `deny` rule stops it |
+| `add` with the whole section | harness reads it first (a line that does not read, a name in use, twenty goals already, an undefined definition, a last day already past: back to the agent, unasked). Then it is a setup call: asked every time with harness's reading, "The first run starts at once." when it does, and the section, no "Allow 24 h", no "Always"; where nobody watches, refused and listed as skipped. A `deny` rule stops it |
 | `rm NAME`, `pause NAME` | asked (an `allow goal rm *` line of yours lifts that); where nobody watches, refused |
 
 A goal the agent added is marked in the file (`; added by agent:main

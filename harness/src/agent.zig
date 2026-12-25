@@ -2525,6 +2525,8 @@ pub const GoalDesk = struct {
     ctx: *anyopaque,
     /// Harness's reading of a section, or why it can't be added.
     check: *const fn (ctx: *anyopaque, a: std.mem.Allocator, text: []const u8) Checked,
+    /// Whether the goal, added now, has its first run at once.
+    startsNow: *const fn (ctx: *anyopaque, a: std.mem.Allocator, g: goals_mod.Goal) bool,
     /// Appends the section to goals.ini under its mark and applies it;
     /// null, or why not.
     add: *const fn (ctx: *anyopaque, a: std.mem.Allocator, section: []const u8, saved: Saved) ?[]const u8,
@@ -2688,7 +2690,7 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             if (text.len > goals_mod.max_section) break :out .{ .text = "not added: a goal's section is at most 4 KB", .is_error = true };
             const checked = desk.check(desk.ctx, a, text);
             if (checked.why) |why| break :out .{ .text = try std.fmt.allocPrint(a, "not added: {s}", .{why}), .is_error = true };
-            const detail = try std.fmt.allocPrint(a, "a new goal, asked by {s}\nHarness reads it as: {s}\nThe section, {d} bytes:\n{s}{s}", .{ r.def.name, checked.reading, checked.section.len, checked.section, try unseenHelpers(r, a, checked.section) });
+            const detail = try std.fmt.allocPrint(a, "a new goal, asked by {s}\nHarness reads it as: {s}{s}\nThe section, {d} bytes:\n{s}{s}", .{ r.def.name, checked.reading, if (desk.startsNow(desk.ctx, a, checked.goal.?)) "\nThe first run starts at once." else "", checked.section.len, checked.section, try unseenHelpers(r, a, checked.section) });
             var item: u64 = 0;
             // the owner's standing permission (standing.ini): whether it
             // covers this one, in a run it may cover at all
@@ -2712,7 +2714,7 @@ fn goalTool(r: *Run, a: std.mem.Allocator, input_json: []const u8) !tools.Output
             const written = desk.section(desk.ctx, a, checked.name);
             const n = recordChangeN(r, a, .goal, checked.name, .add, .{ .item = item, .text = written, .exact = written.len > 0, .standing = by_standing });
             if (by_standing) st.?.told(st.?.ctx, a, .goal, checked.name, n);
-            break :out .{ .text = try std.fmt.allocPrint(a, "added goal {s}; its first run comes at its time. {s}{s}", .{ checked.name, checked.reading, if (by_standing) " (Not asked: the owner's standing permission covers it, and they were told.)" else "" }) };
+            break :out .{ .text = try std.fmt.allocPrint(a, "added goal {s}; {s}. {s}{s}", .{ checked.name, if (desk.startsNow(desk.ctx, a, checked.goal.?)) "the first run starts at once" else "its first run comes at its time", checked.reading, if (by_standing) " (Not asked: the owner's standing permission covers it, and they were told.)" else "" }) };
         }
         if (eql(u8, action, "list")) {
             if (try decideAndAsk(r, a, .goal, "goal", "list", "", r.now())) |why|
