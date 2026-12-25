@@ -267,7 +267,9 @@ is open again.
   helpers', memory's), written to `[model]` in `config.ini` and in use at
   once; while something runs, harness applies them by itself when it ends.
   Quiet hours, as `/quiet` sets them (empty is off); the version and the data folder. A provider
-  whose key isn't stored says so; keys go in with `harness secret add`.
+  whose key isn't stored or whose address isn't set says so (`key` and
+  `address` of its line in `GET /desk/api/state`); keys go in with
+  `harness secret add`.
   Mail, calendar and new providers stay in `/setup` and `config.ini`.
 
 An option chosen with the arrow keys (the theme, a personality, a

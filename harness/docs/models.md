@@ -81,7 +81,9 @@ posted with "The reply was cut at the model's output limit." after it.
 Keys are stored like every secret: `harness secret add openrouter`. They
 are masked in all output and never logged. A provider whose key is not
 stored refuses its calls with one line naming the secret to add, and
-commands say so at start. `/status` lists each provider in use, its format
+commands say so at start ("No openrouter key is stored: model calls are
+refused. Add it with harness secret add openrouter."), as does the desk's
+chat. `/status` lists each provider in use, its format
 and whether its key is stored; `harness secret list` lists their keys.
 
 Errors read the same for every provider and name it (omnigate's as

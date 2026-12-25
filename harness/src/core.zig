@@ -23386,7 +23386,7 @@ pub const Core = struct {
             listed += 1;
             try out.appendSlice(a, "{\"name\":");
             try util.jsonString(out, a, pv.name);
-            try out.print(a, ",\"key\":{s}", .{if (pv.hasKey()) "true" else "false"});
+            try out.print(a, ",\"key\":{s},\"address\":{s}", .{ if (pv.hasKey()) "true" else "false", if (pv.url.len > 0) "true" else "false" });
             // `local` is Ollama only at Ollama's address
             const usual = if (std.mem.eql(u8, pv.name, "local") and !std.mem.eql(u8, pv.url, config.local_url)) null else config.starterFor(pv.name);
             inline for (.{ "model", "worker_model", "memory_model" }) |k| {
@@ -53856,6 +53856,21 @@ test "the_desk_shows_the_personalities_and_writes_the_owners_choice" {
     try t.expectEqualStrings("---\npersonality: alfie\n---\n", fileText(&f, f.core.paths.persona));
 }
 
+test "the_desk_says_of_a_provider_whether_its_address_is_set" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"name\":\"omnigate\",\"key\":true,\"address\":true,");
+    // harness init's own settings: omnigate, and no address yet
+    const text = fileText(&f, f.core.paths.config);
+    const at = std.mem.indexOf(u8, text, "\nurl = ").? + 1;
+    const end = std.mem.indexOfScalarPos(u8, text, at, '\n').? + 1;
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.mem.concat(a, u8, &.{ text[0..at], text[end..] }) });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try expectHas(deskCall(&f, .GET, "state", "", "").body, "{\"name\":\"omnigate\",\"key\":true,\"address\":false,");
+}
+
 test "the_desk_changes_the_models_the_provider_and_quiet_hours" {
     var f: Fix = undefined;
     try f.init("[provider local]\napi = openai\nurl = http://127.0.0.1:9/v1\nauth = none\n", "", "");
@@ -53864,10 +53879,10 @@ test "the_desk_changes_the_models_the_provider_and_quiet_hours" {
     const p = f.core.paths;
     // what there is to choose from: each provider, whether its key is stored
     var st = deskCall(&f, .GET, "state", "", "").body;
-    try expectHas(st, "\"provider\":\"omnigate\",\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"waits\":false,\"providers\":[{\"name\":\"omnigate\",\"key\":true,\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\"}");
-    try expectHas(st, "{\"name\":\"anthropic\",\"key\":false,\"model\":\"claude-haiku-5-5\",\"worker_model\":\"claude-haiku-4-5\",\"memory_model\":\"claude-haiku-4-5\"}");
+    try expectHas(st, "\"provider\":\"omnigate\",\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\",\"waits\":false,\"providers\":[{\"name\":\"omnigate\",\"key\":true,\"address\":true,\"model\":\"claude-sonnet\",\"worker_model\":\"claude-haiku\",\"memory_model\":\"claude-haiku\"}");
+    try expectHas(st, "{\"name\":\"anthropic\",\"key\":false,\"address\":true,\"model\":\"claude-haiku-5-5\",\"worker_model\":\"claude-haiku-4-5\",\"memory_model\":\"claude-haiku-4-5\"}");
     // `local` here is no Ollama: harness knows no usual model for it
-    try expectHas(st, "{\"name\":\"local\",\"key\":true,\"model\":\"\",\"worker_model\":\"\",\"memory_model\":\"\"}");
+    try expectHas(st, "{\"name\":\"local\",\"key\":true,\"address\":true,\"model\":\"\",\"worker_model\":\"\",\"memory_model\":\"\"}");
     try t.expect(std.mem.indexOf(u8, st, "{\"name\":\"gemini\",\"key\":") == null);
     // the model and the provider: config.ini, in use at once
     try t.expectEqualStrings("{\"ok\":true}", deskCall(&f, .POST, "system", "", "{\"provider\":\"local\",\"model\":\"llama3.1:8b\"}").body);

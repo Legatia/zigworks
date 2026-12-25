@@ -107,6 +107,9 @@ under `harness-vVERSION`.
   letters), in any case: "EN" is kept as "en". "English" and "xx" were
   saved too, and the agent was told to write in "the language with the code
   English".
+- What start says of a missing key or address is a sentence with what to do:
+  "No omnigate key is stored: model calls are refused. Add it with harness
+  secret add omnigate." The desk's chat adds where the provider is chosen.
 
 ### Household members
 
