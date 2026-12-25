@@ -1073,9 +1073,33 @@ function fitStage() {
   const card = $("card").hidden ? null : $("card").getBoundingClientRect();
   const near = (a, b, by) => a.left < b.right + by && a.right > b.left - by && a.top < b.bottom + by && a.bottom > b.top - by;
   const add = $("addPortraitBtn");
-  const tight = large && !!card && !add.hidden && near(add.getBoundingClientRect(), card, 8);
+  // the outline steps aside for the card as a portrait does: its head (0.16 of its height to each side) beside the card,
+  // its shoulders (0.41) within the frame; what is over it goes with it, and under the readouts where it would touch them
+  const stage = $("emptyStage");
+  const bust = stage.querySelector(".bust");
+  const set = (name, px) => stage.style.setProperty(name, px + "px");
+  const high = () => bust.getBoundingClientRect().height;
+  const step = (half = 0.16 * high()) => set("--by", beside ? Math.max(0, clear + half - w / 2) : 0);
+  set("--tall", beside ? Math.max(0, (w - 8 - clear) / 0.57) : h);
+  set("--from", 28);
+  step();
+  const told = $("readouts").getBoundingClientRect();
+  if (large && !add.hidden && told.height > 0 && near(add.getBoundingClientRect(), told, 8)) {
+    set("--from", told.bottom - f.top + 12);
+    step();
+  }
+  // (the button is the wider of the two: a little further where only that touches the card, and the frame has the room)
+  const touches = () => large && !!card && !add.hidden && near(add.getBoundingClientRect(), card, 8);
+  if (beside && touches()) {
+    const half = add.offsetWidth / 2;
+    if (clear + half + Math.max(half, 0.41 * high()) <= w - 8) step(half);
+  }
+  // (not drawn where it would be tiny, or its face behind the card)
+  const head = bust.querySelector("ellipse").getBoundingClientRect();
+  stage.classList.toggle("bare", large && (head.height < 40 || (!!card && near(head, card, 0) && card.top < head.bottom - head.height / 4)));
+  const tight = touches();
   if (tight && document.activeElement === add) goTo($("msg"));
-  $("emptyStage").classList.toggle("tight", tight);
+  stage.classList.toggle("tight", tight);
   const cap = $("caption");
   if (!$("captionText").textContent || !large || f.width === 0) {
     cap.hidden = true;

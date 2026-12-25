@@ -4621,6 +4621,9 @@ test "the_desk_page_keeps_what_is_typed_with_its_own_conversation" {
     try expectHas(js, "if (to && to !== S.conv && (!S.data || listed(to))) openConv(to);\n  else address();");
     // the card never stands over its frame's top
     try expectHas(js, "if (over()) $(\"card\").classList.add(\"cut\");\n  if (over()) frame.classList.add(\"short\");");
+    // the outline stands beside the card, as a portrait does, and isn't drawn where the card has its face
+    try expectHas(js, "stage.classList.toggle(\"bare\", large && (head.height < 40 || (!!card && near(head, card, 0) && card.top < head.bottom - head.height / 4)));");
+    try expectHas(deskFile("desk.css").?, ".empty-stage.tight .btn, .empty-stage.bare .bust { visibility: hidden; }");
     try expectHas(js, "own: ownLeft(),");
     try expectHas(js, "if (typeof left.own === \"string\") ownBack = left.own;");
     // a refused message goes back to the conversation it was written in:

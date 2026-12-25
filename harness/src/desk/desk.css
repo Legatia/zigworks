@@ -282,11 +282,12 @@ body[data-state="working"] .sweep, body[data-state="live"] .sweep { display: blo
 @keyframes blink { 50% { opacity: 0.35; } }
 
 /* no avatar: a head and shoulders drawn in the page, and the way to add one */
-.empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: 28px; pointer-events: none; }
+.empty-stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: var(--from, 28px); pointer-events: none; }
+.empty-stage > * { position: relative; left: var(--by, 0px); }
 .empty-stage .btn { flex: none; pointer-events: auto; --edge: var(--cyan); }
 /* (not shown where the card has come up to it, in a short window: desk.js) */
-.empty-stage.tight .btn { visibility: hidden; }
-.bust { flex: 1 1 auto; min-height: 0; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
+.empty-stage.tight .btn, .empty-stage.bare .bust { visibility: hidden; }
+.bust { flex: 1 1 auto; min-height: 0; max-height: var(--tall, none); margin-top: auto; width: 100%; fill: none; stroke: var(--line-hi); stroke: color-mix(in srgb, var(--ring) 55%, var(--line-hi)); stroke-width: 1.5; stroke-linecap: round; transform-origin: 50% 100%; animation: breathe 5.2s steps(10, jump-none) infinite; }
 .bust * { vector-effect: non-scaling-stroke; }
 /* a 0.6 % breath in steps: about four a second, each well under a pixel,
    so the page isn't drawn again sixty times a second while nothing happens
