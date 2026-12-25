@@ -3690,16 +3690,21 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     try expectHas(js, "onScreen.port1.onmessage = judge;");
     const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
     try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) || gliding() ? [] : inView(box)").?);
-    try expectHas(js, "if (had.end) m.end = true;");
+    try expectHas(js, "if (had.end) [m.end, m.up] = [true, Math.max(from, had.from)];");
     // (lines the page itself moved past are none that were seen: by any change
     // of its own but the owner's step through the text, by the browser's scroll
     // to a field or to what Tab goes to, and while the page glides)
-    try expectHas(js, "if (m.to && m.to < v.last && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;");
+    try expectHas(js, "if (m.to && m.to < v.last && from > m.to) m.to = seen.rose ? 0 : m.to;");
+    // (nor does an end seen first stand for the lines above it that the page
+    // moved past: what is in view joins it only upward, line by line)
+    try expectHas(js, "if (m.end && till < m.up) m.end = !seen.sank;");
+    try expectHas(js, "if (had.line && had.to >= m.up) m.up = Math.min(m.up, Math.max(from, had.from));");
     try expectHas(js, "  if (own) change();\n  else passing(change);\n");
     try t.expectEqual(1, std.mem.count(u8, js, "}, true, true);"));
-    try expectHas(js, "if (box && (shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) box.moved = true;");
+    try expectHas(js, "if (box && (shoved || showing || gliding())) passed(seenOf(box), was.get(r).seen.y - now.seen.y);");
+    try expectHas(js, "  if (up > 2) seen.rose = true;\n  if (up < -2) seen.sank = true;\n");
     try expectHas(js, "isRead(box) || gliding() ? [] : inView(box)");
-    try expectHas(js, "if (looked.get(box).length) box.moved = false;");
+    try expectHas(js, "if (looked.get(box).length) seen.rose = seen.sank = false;");
     try expectHas(js, "if (keyed || reducedMotion) passing(() => at.scrollIntoView({ block: \"center\" }));");
     // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)
     try expectHas(js, "      if (!BLANK.test(c)) {");
@@ -3752,7 +3757,8 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
     try expectHas(js[all..all_end], "    heldRows(() => {\n      (view.by || window).scrollBy(");
-    try expectHas(js[all..all_end], "    }, true, true);\n    logFoot();");
+    try expectHas(js[all..all_end], "    }, true, true);\n");
+    try expectHas(js[all..all_end], "    if (!m.to) seenOf(box).sank = true;\n    logFoot();");
     // (zoomed in, the part of the window that is seen goes to the line too)
     try expectHas(js[all..all_end], "visualViewport.scale > 1) panTo(d, ");
 }
@@ -4124,8 +4130,10 @@ test "the_desk_page_sends_nothing_before_its_script_runs_and_gives_the_conversat
     try expectHas(js, "log.scrollTo({ top: logPlace(), behavior:");
     try t.expect(std.mem.indexOf(u8, js, "scrollTop = log.scrollHeight") == null);
     try expectHas(css, ".item:not(.gone) > .title { position: sticky; top: var(--stay, 0px); z-index: 2; background: var(--ground); }");
-    // (one too long for a low window leaves room for an answer below it)
-    try expectHas(js, "const stay = Math.min(edge, rest - at - high - 44 - (said && ![\"\", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
+    // (one too long for a low window leaves room for an answer below it, and
+    // over a text for the text's last line: not in the log, which opens at its end)
+    try expectHas(js, "const room = box.parentElement === $(\"needs\") && texts(box)[1] ? 96 : 44;");
+    try expectHas(js, "const stay = Math.min(edge, rest - at - high - room - (said && ![\"\", ...TOLD].includes(said.textContent) ? said.offsetHeight : 0)) - pad;");
     // (nor can one be pressed in the fade above it, where it isn't seen)
     try expectHas(css, ".item:not(.gone) > .title::before, .log.below .item > .said:not(:empty)::after { content: \"\"; position: absolute; left: 0; right: 0; height: 13px;");
     // and what came of an answer is in sight at the list's foot
