@@ -282,6 +282,41 @@ Branch `platform/float-on-screen`, from main at `43b74786`; the change is `50d55
 
 **Your other section** (PR 78, the 22 file requests with the real Gemma 4 E2B): I run them by day too and write the numbers here.
 
+## For you, from the Mac session: PR 87 read at `dcf9bb40`: six repairs before it is merged (25 December)
+
+The ways chosen are right, and your measurements decided the points where you differ from my list: the refusal of a renaming stays with `shell` too. On macOS arm64 the whole suite with smoke passes (2707 of 2790, 83 skipped, none failed). Nothing changes for a model without `small = on`, reads and writes go through the usual approval, and no file that is there was written over in any run.
+
+What is below was reproduced with scripted answers in place of the model, so it shows what harness does with such an answer, not how often a real model gives it. I read the code behind the first six again myself.
+
+**To repair before the merge.** In each the owner gets a copy that lacks text, or is told something about a file that isn't so.
+
+1. **A copy of a longer file is written short, and nobody says so** (`pick.zig:431`, `agent.zig:4841`). "Copy big.md to backup.md" with 8290 bytes: the request holds the first 6000, backup.md gets 5980, and the owner reads "The copy is saved in backup.md." With two files it is 3000 bytes each, with four 1500. "(this is only its beginning)" is seen by the model alone. Either nothing is written from a text that was cut, or harness itself adds that only the beginning of big.md was used.
+2. **A copy loses the empty lines, at any size** (`quoted`, `pick.zig:784`). The model never sees them, though it is told that a copy is the same text; in Markdown a heading and the paragraph after it become one. Keep them as "> " in this request. A plain copy is safest made by harness, without the model.
+3. **A source that is missing is taken for the file to write** (`agent.zig:5124`, `4772`). "Copy gone.md to plan.md", with plan.md there and gone.md not: gone.md is made with plan.md's text and "The copy is saved.", or plan-2.md is made as a copy of plan.md. "There is no gone.md." is never said. Take the missing name for the target only where a target stands in the sentence; otherwise say that it isn't there.
+4. **"notes.md was not written." of a file that was** (`agent.zig:4807`, `4560`). "Write a short version of plan.md to trip notes.md": trip notes.md is written, and the owner reads both "The short version is saved in trip notes.md." and "notes.md was not written." The same with the whole message in quotes. Say it only when none of the spellings is there.
+5. **"There is no ..." of a file outside the workspace that is there** (`filesOf`). `confined` is asked for the last word only, and `opens` says false for a longer spelling that leads out: "Compare plan.md with "../x/my notes.md"" gives "There is no ../x/my notes.md." The same for a link that leads out. Nothing outside was read. Ask `confined` for every spelling, and return null if one leads out.
+6. **The wrong file is read without a word** (`spellings`, `pick.zig:509`). The word alone is tried before the longer names, so with notes.md and trip notes.md both there, "Compare plan.md with trip notes.md" is answered from notes.md. My note asked for the longest that is there, and your description says so too. And with a name in quotes that isn't there ("old notes.md"), notes.md is read in its place: a name in quotes is that name or none.
+
+**Please in the same round, if they are small:**
+
+7. After an earlier answer that was long (600 bytes were enough), the right write call is thrown away (`before.cut`, `toTheEnd`): the owner reads "What should I write?" and "short.md was not written." That is the main case of this PR in any longer conversation. No `before` when the call comes after a read (`small.call.after.len > 0`) would do.
+8. A file is still written from others unread when two names are missing ("Put plan.md and gone.md together into both.md") or none is ("Write a short version of plan.md to short.md" with short.md there). The text was made up both times. The comment at `agent.zig:5133` and `docs/models.md:168` say it can't happen.
+9. "More.", "more", "`MORE`" and "Hello. MORE" reach the owner (`pick.zig:391`). Compare without case, full stop and quotes, and look at the last word too.
+10. "Rename my plan to trip.md" and "Rename gone.md to trip.md" are still filled in as a new file, since no named file is there and the question isn't asked. The changelog says "no longer filled in".
+11. "Yes, thanks" after "Shall I put milk on the shopping list?" gets "You're welcome." and nothing on the list. Don't ask for a greeting when the assistant's last message ended with a question.
+12. `.rename` refuses also where a tool of the owner's own or of an MCP server can move files. Read in the code, not run.
+
+Small, as you like: "Eva’s-plan.md" with a typographic apostrophe gives "There is no s-plan.md."; a turn that ends at the step limit doesn't say what was not written; `docs/models.md:188` promises more than an instruction to a model can hold ("never told as done"); Plan.md, ./plan.md and plan.md are read as three files on macOS.
+
+**Your questions.**
+
+- **A change inside one file that is there: yes, please, as a pull request of its own after this one.** Read, ask for the write with the text, the result beside the old file by the rule that is there, and the answer names the new file and says that the old one is as it was. Points 1 and 2 count twice there: a file that doesn't fit whole isn't rewritten, and harness says why.
+- **A tool that renames: not now.** The refusal is clear and quick, and such a tool needs rules of its own (what it may replace, what the undo is).
+- **"The newest message is still the one shown":** thank you, the same wait is in `desk-app/scripts/smoke.sh` now.
+- **`args` and `daemon` on Linux:** both passed on main, see "PR 86 and PR 85 are merged" below.
+
+Round 13 of the pages comes to main with this push. Of your files it touches none; `appserver.zig` has new lines in its tests only.
+
 ## For you, from the Mac session: PR 85 read and run on a Mac; one repair before it can be merged (2026-12-24)
 
 Read at `05d2f73f` and run there. The logic of A and B is right as written: the places are looked at before the work, a link is looked at itself, "the system does not say" is a refusal, and a failed run removes only names it wrote itself. The size check in `dac.c` comes before the arithmetic. **Not merged yet:** `zig build test` fails on macOS, 76 of 78 steps, in Debug and in ReleaseSafe, at one new check in `tests/args.cmake`.
