@@ -1798,7 +1798,7 @@ await check("log, inbox and shell.js know the same characters as Files, and writ
 // ---- the Log app: what the filter looks at, and what waits ----
 
 const L = (seq, o) => ({ seq, time: '2026-12-20T19:34:' + String(seq % 60).padStart(2, '0') + 'Z', ...o });
-async function log(more = {}) {
+async function log(more = {}, hash = '') {
   const st = {
     down: false, error: '', verify: { ok: true, lines: 9, broken_at: 0 },
     runs: [
@@ -1822,6 +1822,7 @@ async function log(more = {}) {
     if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, utc_changes: st.changes, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
     if (url.startsWith('api/log/verify')) return st.verify;
     if (url.startsWith('api/log/session/')) {
+      if (st.unread) return { status: st.unread, body: { error: 'OutOfMemory' } };
       const rid = Number(url.split('/').pop());
       const lines = st.lines.filter((l) => l.rid === rid);
       return lines.length ? { lines, last: lines[lines.length - 1].seq, utc_offset: 0, utc_changes: st.changes } : { status: 404, body: { error: 'no such run in the log' } };
@@ -1829,7 +1830,7 @@ async function log(more = {}) {
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
     return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
-  });
+  }, '', { location: { hash } });
   await p.settle();
   p.st = st;
   p.rows = () => p.el('lines').children;
@@ -1947,6 +1948,33 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   p.press(p.runs()[1]);
   await p.settle();
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
+});
+
+await check("log/app.js: the run its address names is asked for again once harness answers", async () => {
+  const shown = (p) => (p.el('title').textContent || 'All') + ' | ' + p.el('lost').textContent;
+  for (const [unread, again] of [[500, true], [404, false]]) {
+    const p = await log({ unread }, '#run-19');
+    eq(shown(p), 'All | Not opened: OutOfMemory.' + (again ? ' Trying again…' : ''), unread + ':');
+    await p.next();
+    eq(shown(p), 'All | Not opened: OutOfMemory.' + (again ? ' Trying again…' : ''), unread + ', still:');
+    p.st.unread = 0;
+    await p.next();
+    eq(shown(p), again ? 'Run 19: Compare the quotes | ' : 'All | Not opened: OutOfMemory.', unread + ', and harness answers:');
+  }
+  // another was opened meanwhile: the first is let go
+  const q = await log({ unread: 500 }, '#run-19');
+  q.st.unread = 0;
+  q.press(q.runs()[1]);
+  await q.settle();
+  await q.next();
+  eq(plain(q.el('title').textContent), 'Run 1: Private, 412 bytes', 'the one pressed stays:');
+  // a press that opens nothing is pressed again by the reader
+  const r = await log({ unread: 500 });
+  r.press(r.runs()[1]);
+  await r.settle();
+  r.st.unread = 0;
+  await r.next();
+  eq(shown(r), 'All | Not opened: OutOfMemory.', 'a press:');
 });
 
 await check('log/app.js: a run cut off, or ended when the list no longer holds it, isn\'t "Running" any more', async () => {

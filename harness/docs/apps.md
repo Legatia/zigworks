@@ -97,7 +97,9 @@ The folders in the trail of Files stay where they are and take a press at
 once, unless the page was scrolled with the new list.
 A run opened in Log leaves its list of runs as it is; those that started
 since wait behind "1 new run". A run of the list that ended, or was cut off
-by a restart, says so in its own row.
+by a restart, says so in its own row. A run or a file the page's address
+names (Back, Forward, a reload) that could not be read because harness did
+not answer is asked for again until it does.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,

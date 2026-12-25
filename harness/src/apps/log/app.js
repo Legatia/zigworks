@@ -185,7 +185,9 @@
         } catch (_) {}
         if (r.ok && d && fits(d)) return d;
         var own = !r.ok && d && typeof d.error === "string" ? d.error : "";
-        throw new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+        var e = new Error(own || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
+        e.failed = r.status >= 500;
+        throw e;
       }, away);
     }, away);
   }
@@ -823,23 +825,28 @@
   }
 
   // A run opened from further down the list than the window is high: its
-  // title and lines come into view, and the focus with them.
-  function reveal() {
+  // title and lines come into view, and the focus with them (one that opened
+  // by itself, `later`, takes it from nothing that has it).
+  function reveal(later) {
     if (!win) return;
     if (title.getBoundingClientRect().top >= 0 && lines.getBoundingClientRect().top + 44 <= win.innerHeight) return;
     win.scrollBy(0, title.parentNode.getBoundingClientRect().top - 12);
     drawnAt = movedAt = Date.now();
+    if (later && document.activeElement && document.activeElement !== document.body) return;
     if (document.hasFocus()) title.focus({ preventScroll: true });
   }
 
-  // `how`: "press" (a row), "back" (Back or Forward), "load" (the page's first)
-  function openRun(rid, how) {
-    var mine = ++asked;
+  // `how`: "press" (a row), "back" (Back or Forward), "load" (the page's first).
+  // `again`: asked for before, under this number, and not got.
+  function openRun(rid, how, again) {
+    var mine = again || ++asked;
     var slow = setTimeout(function () {
-      if (mine === asked) busy(true);
+      if (mine === asked && !again) busy(true);
     }, 300);
-    trouble.run = "";
-    tell();
+    if (!again) {
+      trouble.run = "";
+      tell();
+    }
     get("api/log/session/" + rid, withLines)
       .then(function (d) {
         if (mine !== asked) return;
@@ -859,8 +866,10 @@
         // it follows while it runs: its lines written from now on wait behind "N new lines"
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
         opening = 0;
-        // (why the lines were not read goes from the line over them to the page's foot)
-        if (!loaded) tell();
+        // (why it did not open before goes; why the lines were not read goes from the line over them to the page's foot)
+        trouble.run = "";
+        tell();
+        if (again) movedAt = Date.now();
         // (a run older than the list has its label from its first line)
         var label = text((listed(rid) || { label: got[0] && got[0].run }).label);
         say(title, "Run " + rid + (label ? ": " + label : ""), "label", [label]);
@@ -872,17 +881,24 @@
         mark();
         draw();
         busy(false);
-        reveal();
+        reveal(!!again);
       })
       .catch(function (e) {
         if (mine !== asked) return;
         clearTimeout(slow);
         opening = 0;
         busy(false);
-        // what is shown stays as it is
-        unopenedGone = !!e.gone;
-        trouble.run = because("Not opened", e.message);
+        // What is shown stays as it is. The run the address names is asked for
+        // until harness answers, or the reader goes elsewhere; a row is there
+        // to be pressed again.
+        var on = how !== "press" && (e.gone || e.failed) && asksFor() === rid;
+        unopenedGone = !!e.gone && !on;
+        trouble.run = because("Not opened", e.message) + (on ? " Trying again…" : "");
         tell();
+        if (on)
+          setTimeout(function () {
+            if (mine === asked) openRun(rid, how, mine);
+          }, 3000);
       });
   }
 
