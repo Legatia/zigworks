@@ -1892,7 +1892,8 @@
   // (the header's height as it was fitted: when it changes by itself, the
   // reader's own spacing or a font that came late did it, and it is fitted
   // again; the way back's width tells it where the height stays as it is)
-  var way = header.querySelector("a") || header.firstElementChild;
+  // (the page of apps has no way back: there its name tells it)
+  var way = header.querySelector("a") || header.querySelector("h1");
   var fitted = "";
   function sized() {
     return header.offsetHeight + " " + (way ? way.offsetWidth : 0);
