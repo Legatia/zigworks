@@ -337,6 +337,22 @@ pub const with_files: Question = .{
 };
 pub const WithFiles = enum { rename, write, read };
 
+/// One file is named, it is there, and a file is to be written: whether
+/// its new text is made from the text it has now (a change inside it:
+/// "Delete the last line of plan.md"), or is other text that is to go
+/// into it ("Save that to recipe.md", "Write a note to list.md"). Only
+/// the first is read before it is written.
+pub const is_change: Question = .{
+    .system = "You sort what a person asks their assistant to do with a file. You answer with one letter.",
+    .ask = "Where does the new text come from?",
+    .answers = &.{ "from the text the file has now: something in it is deleted, sorted, corrected, shortened, replaced or translated", "from somewhere else: the message itself, or what was said before, is saved into the file" },
+};
+
+/// Whether `is_change`'s shares say that the file's own text is changed.
+pub fn changes(shares: []const f64) bool {
+    return shares[0] >= sure;
+}
+
 /// What the shares of `with_files`'s answers say, when one of them is
 /// sure; null: the turn goes on as if it had not been asked. "Sort the
 /// lines of plan.md" is as much a write as a read to a small model, and
@@ -492,6 +508,11 @@ pub const Written = union(enum) {
     /// It is a copy of a file the tool gave only the beginning of: that
     /// file's name. Nothing is written.
     too_long: []const u8,
+    /// It is the file that was read, with the text it had: that file's
+    /// name. A change was asked for and none was made, so nothing is
+    /// written: beside the old file would stand the same one once more,
+    /// and the answer would call it changed.
+    unchanged: []const u8,
 };
 
 /// The input of the call a model wrote after `files` were read
@@ -525,6 +546,13 @@ pub fn writtenFrom(a: Allocator, input_json: []const u8, files: []const Opened) 
     // the file that was read, written once more with its own lines, is to
     // lose its empty lines or the spaces at their ends: never a copy
     const itself = read == 1 and v == .object and sameName(jv.str(jv.get(v, "path")) orelse "", one.?.name);
+    if (itself) {
+        // with harness's marks still on it, or without: line for line the
+        // text that was shown. (A file with ">" lines of its own is told
+        // by its text as it is alone: `text` has every mark it came with.)
+        const shown = util.cut(one.?.text, each);
+        if (sameText(content, shown) or sameText(text, shown)) return .{ .unchanged = one.?.name };
+    }
     if (read == 1 and !itself) {
         const shown = util.cut(one.?.text, each);
         // a file with ">" lines of its own was shown with harness's mark
@@ -554,6 +582,21 @@ fn withoutMarks(a: Allocator, text: []const u8) ![]const u8 {
         if (std.mem.trim(u8, l, " \t\r").len > 0) try out.appendSlice(a, l);
     }
     return out.items;
+}
+
+/// Whether two texts are the same line for line, each line with its
+/// spaces: how the lines end ("\r\n" or "\n") and the empty lines after
+/// the last one aside. Without an empty line in between, or without the
+/// spaces at a line's end, a text is another one.
+fn sameText(x: []const u8, y: []const u8) bool {
+    var xs = std.mem.splitScalar(u8, std.mem.trimEnd(u8, x, "\r\n"), '\n');
+    var ys = std.mem.splitScalar(u8, std.mem.trimEnd(u8, y, "\r\n"), '\n');
+    while (true) {
+        const l = xs.next();
+        const m = ys.next();
+        if (l == null or m == null) return l == null and m == null;
+        if (!std.mem.eql(u8, std.mem.trimEnd(u8, l.?, "\r"), std.mem.trimEnd(u8, m.?, "\r"))) return false;
+    }
 }
 
 /// Whether a call's path and a file's name are one file by their
@@ -677,6 +720,25 @@ pub fn tooLong(a: Allocator, name: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{s} is too long for me to copy whole: no file was written.", .{name});
 }
 
+/// The same for a change inside a file that is too long to be read whole:
+/// written anew from its beginning, the new file would lack the rest.
+pub fn tooLongToChangeSay(a: Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s} is too long to be changed whole, so no file was written. Say so.", .{name});
+}
+
+pub fn tooLongToChange(a: Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s} is too long for me to change whole: no file was written.", .{name});
+}
+
+/// And when the file came back with the text it had (`Written.unchanged`).
+pub fn unchangedSay(a: Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "the change to {s} did not work, so no file was written. Say so, and that {s} is as it was.", .{ name, name });
+}
+
+pub fn unchanged(a: Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "I did not manage to change {s}: no file was written.", .{name});
+}
+
 /// The instructions of that call. Its own: under the general ones ("keep
 /// them in the owner's own language; add nothing") a small model writes
 /// the file it has read into the new one unchanged, most of all in
@@ -687,6 +749,13 @@ pub const from_files = "You are the assistant of a household. The owner asks for
 /// isn't there at the turn's end, whatever the answer says.
 pub fn notWritten(a: Allocator, name: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{s} was not written.", .{name});
+}
+
+/// The same when a change inside a file was asked for and no file was
+/// written in the turn, whatever the answer says ("I have deleted the
+/// last line").
+pub fn notChanged(a: Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s} is as it was.", .{name});
 }
 
 /// At most so many files are opened for one message that names several.
@@ -2541,6 +2610,47 @@ test "the_questions_with_lettered_answers_and_what_is_said_around_a_file_to_writ
     const empty = [_]Opened{.{ .name = "e.md", .text = "" }};
     const none = "{\"path\":\"c.md\",\"content\":\"\"}";
     try t.expectEqualStrings(none, (try writtenFrom(a, none, &empty)).call.input_json);
+}
+
+test "the_file_itself_written_with_the_text_it_had_is_no_change" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const plan = [_]Opened{.{ .name = "plan.md", .text = "# Trip\r\n\r\nTrain at 9  \nHotel\n" }};
+    // as it was shown, harness's marks and all; without them; under
+    // another spelling of its name; without the line end after its last line
+    for ([_][]const u8{
+        "{\"path\":\"plan.md\",\"content\":\"> # Trip\\n> \\n> Train at 9  \\n> Hotel\"}",
+        "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 9  \\nHotel\\n\"}",
+        "{\"path\":\"./Plan.md\",\"content\":\"# Trip\\n\\nTrain at 9  \\nHotel\"}",
+    }) |same| try t.expectEqualStrings("plan.md", (try writtenFrom(a, same, &plan)).unchanged);
+    // a change, however small: a line gone, the empty line gone, the
+    // spaces at a line's end gone, a word, a line more
+    for ([_][]const u8{
+        "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 9  \"}",
+        "{\"path\":\"plan.md\",\"content\":\"# Trip\\nTrain at 9  \\nHotel\"}",
+        "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 9\\nHotel\"}",
+        "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 10  \\nHotel\"}",
+        "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 9  \\nHotel\\nTaxi\"}",
+    }) |changed| try t.expectEqualStrings(changed, (try writtenFrom(a, changed, &plan)).call.input_json);
+    // under another name the same text is a copy, as before
+    try t.expectEqualStrings("plan.md", (try writtenFrom(a, "{\"path\":\"b.md\",\"content\":\"# Trip\\nTrain at 9\\nHotel\"}", &plan)).call.copy_of orelse "");
+    // a file with ">" lines of its own: as it is, no change; one mark
+    // less is a change
+    const mail = [_]Opened{.{ .name = "mail.md", .text = "> see you at 5\nok\n" }};
+    try t.expectEqualStrings("mail.md", (try writtenFrom(a, "{\"path\":\"mail.md\",\"content\":\"> see you at 5\\nok\"}", &mail)).unchanged);
+    const less = "{\"path\":\"mail.md\",\"content\":\"see you at 5\\nok\"}";
+    try t.expectEqualStrings(less, (try writtenFrom(a, less, &mail)).call.input_json);
+    // two files read: the one written once more is not asked about here
+    const two = [_]Opened{ plan[0], .{ .name = "b.md", .text = "Hotel\n" } };
+    const again = "{\"path\":\"plan.md\",\"content\":\"# Trip\\n\\nTrain at 9  \\nHotel\"}";
+    try t.expectEqualStrings(again, (try writtenFrom(a, again, &two)).call.input_json);
+    try t.expectEqualStrings("plan.md is as it was.", try notChanged(a, "plan.md"));
+    // a change inside it only where the model is sure of that
+    try t.expect(changes(&.{ 0.6, 0.4 }));
+    try t.expect(!changes(&.{ 0.5, 0.5 }));
+    try t.expect(!changes(&.{ 0.1, 0.9 }));
+    try t.expectEqualStrings("The person says: \"Sort plan.md\"\n\nWhere does the new text come from?\nA. from the text the file has now: something in it is deleted, sorted, corrected, shortened, replaced or translated\nB. from somewhere else: the message itself, or what was said before, is saved into the file", try is_change.message(a, "Sort plan.md", false));
 }
 
 test "a_look_isnt_the_action_that_was_picked" {
