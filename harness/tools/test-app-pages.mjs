@@ -165,6 +165,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     clearTimeout(id) { if (id > 0 && p.timeouts[id - 1]) p.timeouts[id - 1].fn = null; },
     ...more,
   };
+  p.location = ctx.location;
   if (ready) ready(p);
   // (bidi.js stands before every one of them, as in the pages)
   vm.createContext(ctx);
@@ -1086,6 +1087,13 @@ await check('shell.js: a read that fails leaves the items; from the second in a 
   mode = 'old';
   await p.poll();
   eq(lost().textContent, 'This link is from an earlier start of harness. Ask for the app again.', 'an old start\'s page says so at once, without "Trying again":');
+  // an app opened from the desk was opened by no link: the desk's own sentence
+  mode = 'ok';
+  await p.poll();
+  p.location.pathname = '/desk/apps/log';
+  mode = 'old';
+  await p.poll();
+  eq(lost().textContent, 'Signed out. Open the desk from the Gweyn Harness app.', 'an app of the desk says that the session is over:');
 });
 
 // ---- the Inbox app: drawn again only when the list changed ----

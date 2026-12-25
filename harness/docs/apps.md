@@ -69,6 +69,12 @@ header is narrow it says only "Live session". It leads to the desk, where
 widest words "Needs you" can come to say, so it stays where it is whatever
 the count.
 
+**harness not answering.** The same header says so, from the second miss in
+a row, and what was read stays. A restart ends every session and every
+link: an app opened on the desk then says "Signed out. Open the desk from
+the Gweyn Harness app.", as the desk does, and a page opened by its link
+says that the link is from an earlier start.
+
 **The theme.** The page and the app in its frame wear the owner's theme. A
 change made elsewhere reaches the open page with the answer its header
 reads anyway; it then tells the app: `postMessage({ theme: "dark" })`

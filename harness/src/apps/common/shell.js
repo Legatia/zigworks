@@ -37,6 +37,8 @@
   // the other answers are off while its field holds text
   var AWAY = "harness isn't answering.";
   var UNREACHED = "The answer didn't reach harness.";
+  // the desk's own sentence for a session that is over
+  var SIGNED_OUT = "Signed out. Open the desk from the Gweyn Harness app.";
   var WORDED = "Send your words, or clear the field to use the other answers.";
   // said to a press on an answer that allows something, and why it isn't taken
   var UNSEEN = "Its text isn't in view.";
@@ -1052,8 +1054,9 @@
   // harness's answer, whole and as `fits` needs it. A refusal is thrown in
   // harness's own words (`said`): an {"error": …}, or one plain sentence, as
   // a link from an earlier start gets; then `final`: asking again would get
-  // the same. Whatever else comes (a page of something between, another
-  // shape) is said in the desk's words, and nothing of it is shown.
+  // the same. (An app of the desk was opened by no link: there the session is
+  // over.) Whatever else comes (a page of something between, another shape)
+  // is said in the desk's words, and nothing of it is shown.
   function read(r, fits) {
     return r.text().then(function (t) {
       var d = null;
@@ -1062,11 +1065,12 @@
       } catch (_) {}
       if (r.ok && d && fits(d)) return d;
       var line = d === null && /^[^<\n]{1,300}\.$/.test(t);
-      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : line ? t : "";
+      var final = line && r.status === 404;
+      var own = r.ok ? "" : d && typeof d.error === "string" ? d.error : final && /^\/desk\//.test(location.pathname) ? SIGNED_OUT : line ? t : "";
       var e = new Error(plain(own) || "It didn't work" + (r.ok ? "." : " (" + r.status + ")."));
       e.said = e.message;
       e.own = !!own;
-      e.final = line && r.status === 404;
+      e.final = final;
       throw e;
     }, unanswered);
   }
