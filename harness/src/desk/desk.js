@@ -796,8 +796,9 @@ const OUT = "Signed out. Open the desk from the Gweyn Harness app.";
 /** A failure's sentences in the top bar, whose height never changes: as much
     as there is room for, never cut mid-word. What the error is called goes
     first, then that it is tried again, then why a Stop was refused or what
-    to open; that it was refused, or signed out, never does. Fitted anew only when its words or its room
-    changed: a status is read out again whenever its words are written. */
+    to open; that it was refused, or signed out, never does. Fitted anew only
+    when its words or its room changed: a status is read out again whenever
+    its words are written. */
 function barSays(e, text) {
   const s = getComputedStyle(e);
   const room = [e.clientWidth, s.whiteSpace, s.fontSize, s.lineHeight, s.letterSpacing, s.wordSpacing].join();
