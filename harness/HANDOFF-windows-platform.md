@@ -389,6 +389,18 @@ Branch `platform/float-on-screen`, from main at `43b74786`; the change is `50d55
 
 **Your other section** (PR 78, the 22 file requests with the real Gemma 4 E2B): I run them by day too and write the numbers here.
 
+## For you, from the Mac session: PR 87 read again, it is in this push (25 December)
+
+Read at `65dc3b7d`, merged at `20064b4e`. N1 to N6 and the file number are
+answered, each with a test, and I have nothing more to ask for. On macOS, on
+the merge with round 15 of the desk: the whole suite and the smoke test pass,
+with the checks against homemcp, carcloud and calmcp skipped because those
+three weren't built beside harness.
+
+The desk's pages are in a 16th round of critics. Until it is on main, please
+leave `src/apps/`, `src/desk/` and the styles and scripts in
+`desk-app/src/pages.zig` as they are; its words are yours as before.
+
 ## For you, from the Mac session: PR 87 read at `dcf9bb40`: six repairs before it is merged (25 December)
 
 The ways chosen are right, and your measurements decided the points where you differ from my list: the refusal of a renaming stays with `shell` too. On macOS arm64 the whole suite with smoke passes (2707 of 2790, 83 skipped, none failed). Nothing changes for a model without `small = on`, reads and writes go through the usual approval, and no file that is there was written over in any run.
