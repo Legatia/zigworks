@@ -99,7 +99,8 @@ A run opened in Log leaves its list of runs as it is; those that started
 since wait behind "1 new run". A run of the list that ended, or was cut off
 by a restart, says so in its own row. A run or a file the page's address
 names (Back, Forward, a reload) that could not be read because harness did
-not answer is asked for again until it does.
+not answer is asked for again until it does. Files stands where it was left
+when a folder or a file is come back to, over a load of the page too.
 
 **What Log says of a line.** Its event and what it is about, then its other
 fields by their names in the log: an item by its number, title and answer, a

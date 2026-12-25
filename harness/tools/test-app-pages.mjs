@@ -1465,7 +1465,7 @@ async function files(tree, win) {
     if ('raw' in e) return e.raw;
     if (e.error) return { status: 403, body: { error: e.error } };
     return { path, ...e };
-  }, '', win ? { window: win } : {});
+  }, '', win ? { window: win, location: win.location } : {});
   await p.settle();
   p.tree = tree;
   p.rows = () => p.el('entries').children.map((li) => li.children[0]);
@@ -1473,6 +1473,29 @@ async function files(tree, win) {
   p.last = () => { const pairs = p.el('crumbs').children; const pair = pairs[pairs.length - 1]; return pair.children[pair.children.length - 1]; };
   p.open = async (name) => { p.press(p.rows().find((b) => b.getAttribute('data-name') === name)); await p.settle(); };
   return p;
+}
+// a frame's window with its history: `past`, what a page loaded before left there
+function framed(past = [{ url: '', state: null }]) {
+  const list = past.map((e) => ({ ...e })), ears = {};
+  let at = list.length - 1;
+  const go = () => { win.location.hash = list[at].url; (ears.popstate || []).forEach((fn) => fn({ state: list[at].state })); };
+  const win = {
+    scrollY: 0, innerHeight: 700, moves: 0, list,
+    scrollTo(x, y) { this.moves += 1; if (y !== this.scrollY) { this.scrollY = y; this.fire('scroll'); } },
+    scrollBy(x, y) { this.scrollTo(0, this.scrollY + y); },
+    addEventListener(kind, fn) { (ears[kind] = ears[kind] || []).push(fn); },
+    fire(kind) { (ears[kind] || []).forEach((fn) => fn({})); },
+    location: { hash: list[at].url },
+    history: {
+      get state() { return list[at].state; },
+      pushState(state, title, url) { list.splice(at + 1, list.length, { url, state }); at += 1; win.location.hash = url; },
+      replaceState(state) { list[at].state = JSON.parse(JSON.stringify(state)); },
+      back() { at -= 1; go(); },
+      forward() { at += 1; go(); },
+    },
+  };
+  win.parent = win;
+  return win;
 }
 const folder = (...entries) => ({ kind: 'folder', entries: entries.map(([name, size]) => ({ name, kind: size == null ? 'folder' : 'file', size: size || 0 })) });
 
@@ -1781,6 +1804,32 @@ await check('files/app.js: the trail takes a press at once, but waits where the 
   p.later(600);
   await p.open('a');
   eq(p.document.activeElement === p.last(), true, 'and is, with the keyboard here:');
+});
+
+await check('files/app.js: the place in the page is kept with its address, so a page loaded anew stands where it was left', async () => {
+  const tree = { '': folder(['a'], ['b.txt', 5]), a: folder(['x']), 'b.txt': { kind: 'file', size: 5, text: 'one\ntwo\n' } };
+  const win = framed(), p = await files(tree, win);
+  eq(win.moves, 0, 'loaded for the first time, nothing is scrolled:');
+  win.scrollTo(0, 300);
+  await p.elapse();
+  await p.open('a');
+  eq(win.scrollY, 0, 'a folder opens at its top:');
+  win.scrollTo(0, 120);
+  win.scrollTo(0, 140);
+  await p.elapse();
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"y":300}},{"url":"#a","state":{"y":140}}]', 'kept:');
+  // loaded anew
+  const again = framed(win.list), q = await files(tree, again);
+  eq(again.location.hash + ' ' + again.scrollY, '#a 140', 'the same folder at the same place:');
+  again.history.back();
+  await q.settle();
+  eq(again.location.hash + ' ' + again.scrollY, ' 300', 'and the one before it:');
+  // a path that was not read has no place of its own
+  tree['b.txt'] = { gone: true };
+  await q.open('b.txt');
+  again.scrollTo(0, 30);
+  await q.elapse();
+  eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":null}', 'not read:');
 });
 
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {

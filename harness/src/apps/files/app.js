@@ -299,10 +299,10 @@
         // (a web view that keeps no history for a frame: the trail still leads back)
       }
     }
-    // up the trail or back: where the reader was; into a folder or a file: its top
+    // up the trail, back or come here again: where the reader was; into a folder or a file: its top
     var up = from !== null && from !== here && (here === "" || from.indexOf(here + "/") === 0);
-    var known = (how === "back" || up) && places[here] != null;
-    win.scrollTo(0, known ? places[here] : 0);
+    var known = (how !== "press" || up) && places[here] != null;
+    if (known || how !== "load") win.scrollTo(0, known ? places[here] : 0);
     if (win.scrollY !== stood) movedAt = Date.now();
     if (how === "load" || still) return;
     // The focus: on the folder the reader came out of, else on where this
@@ -444,10 +444,30 @@
     e.clipboardData.setData("text/plain", part.textContent);
     e.preventDefault();
   });
-  if (win)
-    win.addEventListener("popstate", function () {
+  // The place in the page is kept with its address in the frame's history too:
+  // a page that is come back to from another one is loaded anew, and the browser
+  // puts back only what was drawn before the load was over.
+  var keeping = 0;
+  function left(entry) {
+    var path = pathOf();
+    if (places[path] == null && entry && typeof entry.y === "number") places[path] = entry.y;
+  }
+  if (win) {
+    win.addEventListener("scroll", function () {
+      clearTimeout(keeping);
+      keeping = setTimeout(function () {
+        if (here === null || unread || pathOf() !== here) return;
+        try {
+          win.history.replaceState({ y: win.scrollY }, "");
+        } catch (_) {}
+      }, 200);
+    });
+    win.addEventListener("popstate", function (e) {
+      left(e.state);
       open(pathOf(), "back");
     });
+    left(win.history && win.history.state);
+  }
   // harness's page has the owner's theme and says when it changes: only that
   // page's word is taken (the one this frame is in), and only a theme's name.
   if (win)
