@@ -385,8 +385,8 @@ be trusted, and no further.
 approval, by the rules line Always would add for the call.
 
 - After 5 yeses on 3 different days, with no refusal since, the call's
-  next question says so: "You have allowed this 5 times on 3 days and
-  not refused it since: Always would end the asking."
+  next question says so: 'You have allowed this 5 times on 3 days and
+  not refused it since: "Always" would end the asking.'
 - That line is all. Harness adds no rule and widens nothing by itself:
   you press Always, or you go on being asked. One refusal and the count
   for that call starts again.

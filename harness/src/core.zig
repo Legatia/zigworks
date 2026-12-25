@@ -350,11 +350,13 @@ pub const Place = struct {
     thread: i64 = 0,
     /// Sent without a sound (Telegram's `disable_notification`).
     quiet: bool = false,
-    /// An inbox item's text: shown exactly as it is, on the desk too.
-    item: bool = false,
-    /// The agent's post as it wrote it, its little Markdown still in it:
-    /// the desk keeps this in place of the text, which may have its marks
-    /// taken out for the channel. "": nothing, a later part brings it whole.
+    /// The inbox item the text is of: shown exactly as it is, on the desk
+    /// too. 0: none.
+    item: u64 = 0,
+    /// What the desk keeps in place of the text: the agent's post as it
+    /// wrote it, its little Markdown still in it (the text may have its
+    /// marks taken out for the channel), or an item's text in one message.
+    /// "": nothing, a later part brings it whole.
     written: ?[]const u8 = null,
     /// The review a save's question leads to (`inbox.Item.review`): the
     /// desk leaves the line about it out.
@@ -657,11 +659,9 @@ const DeskTee = struct {
     /// what comes here with its marks already taken out for the channel's
     /// entities.
     fn keep(d: *DeskTee, place: Place, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8) void {
-        if (!place.item) if (place.written) |w| {
-            if (w.len > 0) d.core.deskNoteAs(place.name, w, item, urgent, chan, bs, false, "");
-            return;
-        };
-        d.core.deskNoteAs(place.name, text, item, urgent, chan, bs, place.item or d.inner.rich != null, place.review);
+        const typed = place.item != 0 or (place.written == null and d.inner.rich != null);
+        const own = place.written orelse text;
+        if (own.len > 0) d.core.deskNoteAs(place.name, own, item, urgent, chan, bs, typed, place.review);
     }
 
     /// A post Telegram has nobody to send to yet (error.NotPaired): once
@@ -743,12 +743,19 @@ const DeskTee = struct {
     fn clear(ctx: *anyopaque, place: Place, id: i64) void {
         const d = of(ctx);
         d.inner.clear(d.inner.ctx, place, id);
-        if (d.core.alone) d.core.deskEdited(id, null);
+        d.changed(place, id, null);
     }
     fn edit(ctx: *anyopaque, place: Place, id: i64, text: []const u8) void {
         const d = of(ctx);
         d.inner.edit.?(d.inner.ctx, place, id, text);
-        if (d.core.alone) d.core.deskEdited(id, text);
+        d.changed(place, id, text);
+    }
+    /// The channel's message `id` changed: the desk's own, found by that id
+    /// on the desk alone, else by its item (`text` null: the buttons only
+    /// gone). A closed item's text on the desk is `Place.written`.
+    fn changed(d: *DeskTee, place: Place, id: i64, text: ?[]const u8) void {
+        if (d.core.alone) return d.core.deskEdited(.{ .chan = id }, place.written orelse text);
+        if (place.item != 0) if (place.written) |w| d.core.deskEdited(.{ .item = .{ .conv = place.name, .id = place.item } }, w);
     }
     fn sendTo(ctx: *anyopaque, chat_id: i64, text: []const u8) anyerror!void {
         const d = of(ctx);
@@ -4098,7 +4105,8 @@ pub const Core = struct {
             const it = c.inbox.find(id) orelse return;
             const body = lastShown(a, it) catch return;
             const text = std.fmt.allocPrint(a, "{s}\n{s}", .{ c.outcomeLine(a, it) catch return, line }) catch return;
-            for (it.shown.items) |sh| edits.append(a, .{ .chat = sh.chat, .thread = sh.thread, .message = sh.message, .body = body, .text = text }) catch {};
+            const kept = inbox_mod.closedOnDesk(a, it) catch return;
+            for (it.shown.items) |sh| edits.append(a, .{ .chat = sh.chat, .thread = sh.thread, .message = sh.message, .body = body, .text = text, .item = id, .desk = kept }) catch {};
         }
         c.applyEdits(edits.items, null);
     }
@@ -5930,8 +5938,9 @@ pub const Core = struct {
     /// A message of an item that closed: what it said (`body`), and under
     /// it the outcome (`text`); the buttons go. `pointer`: it is main's
     /// pointer to an item in that topic, its line rebuilt (with its link)
-    /// before `text`. Links are markers here (`fillLinks`).
-    const Edit = struct { chat: i64, thread: i64, message: i64, body: []const u8 = "", text: []const u8, pointer: []const u8 = "", title: []const u8 = "" };
+    /// before `text`. Links are markers here (`fillLinks`). `desk`: what
+    /// the desk's chat keeps of `item` in place of `body`.
+    const Edit = struct { chat: i64, thread: i64, message: i64, body: []const u8 = "", text: []const u8, pointer: []const u8 = "", title: []const u8 = "", item: u64 = 0, desk: []const u8 = "" };
 
     /// How an item closed: its messages' new texts, and the outcome alone.
     const Closed = struct { edits: []const Edit = &.{}, outcome: []const u8 = "" };
@@ -6056,6 +6065,7 @@ pub const Core = struct {
             .private = q.private,
             .urgent = c.quiet.isUrgent(q.who.by),
             .review = if (q.review.len > 0) q.review else null,
+            .adds = if (q.adds.len > 0) try c.masks.scrubAlloc(a, q.adds) else null,
         }, c.now(), c.newToken());
         c.saveInbox();
         c.logOpen(it);
@@ -6158,6 +6168,7 @@ pub const Core = struct {
     fn closeLocked(c: *Core, a: std.mem.Allocator, it: *inbox_mod.Item, status: inbox_mod.Status, ans: inbox_mod.Answer) Closed {
         // the message as it was shown, before a private item's texts go
         const body = lastShown(a, it) catch "";
+        const kept = inbox_mod.closedOnDesk(a, it) catch "";
         c.inbox.close(it, status, ans);
         c.saveInbox();
         c.logClosed(it);
@@ -6167,17 +6178,23 @@ pub const Core = struct {
         for (it.shown.items) |s| edits.append(a, if (s.short)
             .{ .chat = s.chat, .thread = s.thread, .message = s.message, .text = out, .pointer = a.dupe(u8, it.conversation) catch "", .title = a.dupe(u8, inbox_mod.readable(a, it.title) catch "") catch "" }
         else
-            .{ .chat = s.chat, .thread = s.thread, .message = s.message, .body = body, .text = out }) catch {};
+            .{ .chat = s.chat, .thread = s.thread, .message = s.message, .body = body, .text = out, .item = it.id, .desk = kept }) catch {};
         return .{ .edits = edits.items, .outcome = out };
     }
 
-    /// The last message of a question, as it was asked, without the line
-    /// that leads to its review page: closed, it has none.
+    /// The last message of a question, as it was asked, without the lines
+    /// a closed one has no use for.
     fn lastShown(a: std.mem.Allocator, it: *const inbox_mod.Item) ![]const u8 {
         const parts = try inbox_mod.messageParts(a, it);
         if (parts.len == 0) return "";
-        const last = parts[parts.len - 1];
-        return if (it.review) |id| deskwin.withoutReview(a, last, id) else last;
+        return closedPart(a, it, parts[parts.len - 1]);
+    }
+
+    /// `last`, an item's last message, without the line that leads to its
+    /// review page and those on what its buttons would add: closed, it has
+    /// neither.
+    fn closedPart(a: std.mem.Allocator, it: *const inbox_mod.Item, last: []const u8) ![]const u8 {
+        return inbox_mod.withoutAdds(a, it, if (it.review) |id| try deskwin.withoutReview(a, last, id) else last);
     }
 
     /// A closed item's outcome as a line of its own: "Denied, 18:51".
@@ -6189,12 +6206,12 @@ pub const Core = struct {
 
     /// A closed item's message: `body` and under it `text`, their links
     /// filled as when it was sent. A link is longer than its marker: past
-    /// what a message holds, `body` is cut, at a space, never `text`.
-    fn closedText(c: *Core, a: std.mem.Allocator, body: []const u8, text: []const u8) []const u8 {
-        const tail = util.cut(c.fillLinks(a, text), message_max / 2);
+    /// `most`, what a message holds, `body` is cut, at a space, never `text`.
+    fn closedText(c: *Core, a: std.mem.Allocator, body: []const u8, text: []const u8, most: usize) []const u8 {
+        const tail = util.cut(c.fillLinks(a, text), most / 2);
         var head = c.fillLinks(a, body);
         const more = " …";
-        const room = message_max - tail.len - 1;
+        const room = most - tail.len - 1;
         if (head.len > room) {
             const cut = util.cut(head, room - more.len);
             const at = std.mem.lastIndexOfAny(u8, cut, " \n") orelse cut.len;
@@ -6211,7 +6228,7 @@ pub const Core = struct {
         defer arena.deinit();
         for (edits) |e| {
             var buf: [conversations.max_name]u8 = undefined;
-            const place: Place = .{ .name = c.convAt(&buf, e.chat, e.thread), .chat = e.chat, .thread = e.thread };
+            var place: Place = .{ .name = c.convAt(&buf, e.chat, e.thread), .chat = e.chat, .thread = e.thread, .item = e.item };
             // main's pointer: its line again, its topic's title a link
             if (e.pointer.len > 0) {
                 const a = arena.allocator();
@@ -6224,7 +6241,8 @@ pub const Core = struct {
                 if (ch.edit) |f| f(ch.ctx, place, e.message, l.buf.items) else ch.clear(ch.ctx, place, e.message);
                 continue;
             }
-            if (ch.edit) |f| f(ch.ctx, place, e.message, c.closedText(arena.allocator(), e.body, e.text)) else ch.clear(ch.ctx, place, e.message);
+            if (e.desk.len > 0) place.written = c.closedText(arena.allocator(), e.desk, e.text, deskwin.History.max_text);
+            if (ch.edit) |f| f(ch.ctx, place, e.message, c.closedText(arena.allocator(), e.body, e.text, message_max)) else ch.clear(ch.ctx, place, e.message);
         }
         if (ch.edit == null) if (note) |n| c.sayIn(n.conv, n.text);
     }
@@ -6240,6 +6258,8 @@ pub const Core = struct {
         errdefer c.gpa.free(kept.pointer);
         kept.title = try c.gpa.dupe(u8, e.title);
         errdefer c.gpa.free(kept.title);
+        kept.desk = try c.gpa.dupe(u8, e.desk);
+        errdefer c.gpa.free(kept.desk);
         try c.start_edits.append(c.gpa, kept);
     }
 
@@ -6249,6 +6269,7 @@ pub const Core = struct {
             c.gpa.free(e.text);
             c.gpa.free(e.pointer);
             c.gpa.free(e.title);
+            c.gpa.free(e.desk);
         }
         c.start_edits.clearRetainingCapacity();
     }
@@ -6302,6 +6323,8 @@ pub const Core = struct {
         defer arena.deinit();
         const a = arena.allocator();
         var parts: []const []const u8 = &.{};
+        // the desk keeps an item in one message, however many it takes here
+        var whole: []const u8 = "";
         var bs: []const [2][]const u8 = &.{};
         var conv: []const u8 = "main";
         var quiet = false;
@@ -6313,11 +6336,14 @@ pub const Core = struct {
             if (it.status != .open) return false;
             review = a.dupe(u8, it.review orelse "") catch return false;
             parts = inbox_mod.messageParts(a, it) catch return false;
+            whole = inbox_mod.inOne(a, it) catch return false;
             // the app that shows it: its link, with the item as its view
             if (it.app) |app_name| if (parts.len > 0) {
                 const with = a.dupe([]const u8, parts) catch return false;
-                with[with.len - 1] = std.fmt.allocPrint(a, "{s}\nIn the {s} app: {{app:{s}/item-{d}}}", .{ parts[parts.len - 1], app_name, app_name, it.id }) catch return false;
+                const line = std.fmt.allocPrint(a, "\nIn the {s} app: {{app:{s}/item-{d}}}", .{ app_name, app_name, it.id }) catch return false;
+                with[with.len - 1] = std.mem.concat(a, u8, &.{ parts[parts.len - 1], line }) catch return false;
                 parts = with;
+                whole = std.mem.concat(a, u8, &.{ whole, line }) catch return false;
             };
             const list = a.alloc([2][]const u8, it.choices.len) catch return false;
             for (it.choices, list) |choice, *b| {
@@ -6332,14 +6358,16 @@ pub const Core = struct {
         const where = c.placeOf(a, if (c.isShared(conv)) "main" else conv) catch return c.notShown(id);
         var place = where.place;
         place.quiet = quiet;
-        place.item = true;
+        place.item = id;
         place.review = review;
+        place.written = "";
         const prefix = if (where.prefix) |p| std.fmt.allocPrint(a, "[{s}] ", .{p}) catch "" else "";
         for (parts[0 .. parts.len - 1]) |part| {
             _ = ch.send(ch.ctx, place, c.fillLinks(a, std.fmt.allocPrint(a, "{s}{s}", .{ prefix, part }) catch part)) catch return c.notShown(id);
         }
         const asked = std.fmt.allocPrint(a, "{s}{s}", .{ prefix, parts[parts.len - 1] }) catch parts[parts.len - 1];
         const last = c.fillLinks(a, asked);
+        place.written = c.fillLinks(a, std.mem.concat(a, u8, &.{ prefix, whole }) catch whole);
         // a question answered in words only has no buttons: its message is
         // the one a reply answers
         const msg = if (bs.len == 0)
@@ -6360,8 +6388,9 @@ pub const Core = struct {
             it.shown.append(it.arena.allocator(), .{ .chat = place.chat, .thread = place.thread, .message = msg }) catch {};
             if (it.status != .open) {
                 // closed while it was being sent: this message says so too
-                const body = if (review.len > 0) deskwin.withoutReview(a, asked, review) catch asked else asked;
-                closed_meanwhile = c.closedText(a, body, c.outcomeLine(a, it) catch "Closed");
+                const how = c.outcomeLine(a, it) catch "Closed";
+                closed_meanwhile = c.closedText(a, closedPart(a, it, asked) catch asked, how, message_max);
+                place.written = c.closedText(a, inbox_mod.closedOnDesk(a, it) catch asked, how, deskwin.History.max_text);
             } else if (it.early) |e| {
                 it.early = null;
                 if (e.message == msg) early_take = a.dupe(u8, e.key()) catch null else early_elsewhere = e.message;
@@ -6447,7 +6476,7 @@ pub const Core = struct {
         const where = c.placeOf(a, "main") catch return;
         var place = where.place;
         place.quiet = quiet;
-        place.item = true;
+        place.item = id;
         place.review = review;
         const msg = (if (line.ents.items.len > 0) if (ch.buttons_rich) |f| f(ch.ctx, place, line.buf.items, line.ents.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs) else ch.buttons(ch.ctx, place, line.buf.items, bs)) orelse return;
         c.inbox.mutex.lockUncancelable(c.io);
@@ -22202,10 +22231,11 @@ pub const Core = struct {
     /// typed, and the review its line leads to.
     fn deskNoteAs(c: *Core, conv: []const u8, text: []const u8, item: u64, urgent: bool, chan: i64, bs: []const [2][]const u8, plain: bool, review: []const u8) void {
         if (!c.deskShows(conv)) return;
-        // the desk alone: a post past what one message keeps goes in several
-        // (as Telegram would split it), the marks and buttons on the last
+        // the desk alone's posts, and an item's text everywhere: past what
+        // one message keeps it goes in several (as Telegram would split it),
+        // the marks and buttons on the last
         var rest = text;
-        if (c.alone) while (rest.len > deskwin.History.max_text) {
+        if (c.alone or item != 0) while (rest.len > deskwin.History.max_text) {
             var cut: usize = deskwin.History.max_text;
             while (cut > 0 and rest[cut] & 0xc0 == 0x80) cut -= 1;
             _ = c.deskRecord(conv, .{ .from = .harness, .text = rest[0..cut], .at = c.now(), .plain = plain }) catch {};
@@ -22214,14 +22244,14 @@ pub const Core = struct {
         _ = c.deskRecord(conv, .{ .from = .harness, .text = rest, .at = c.now(), .item = item, .urgent = urgent, .plain = plain, .chan = chan, .buttons = bs, .review = review }) catch {};
     }
 
-    /// The desk alone's message `chan` changed (an outcome in place of
-    /// its buttons; `text` null: the buttons only gone): the page is told.
-    fn deskEdited(c: *Core, chan: i64, text: ?[]const u8) void {
+    /// A message the desk keeps changed (an outcome in place of its
+    /// buttons; `text` null: the buttons only gone): the page is told.
+    fn deskEdited(c: *Core, which: deskwin.History.Which, text: ?[]const u8) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         const masked: ?[]const u8 = if (text) |x| (c.masks.scrubAlloc(a, x) catch return) else null;
-        const got = (c.desk_history.edit(a, chan, masked) catch return) orelse return;
+        const got = (c.desk_history.edit(a, which, masked) catch return) orelse return;
         var out: std.ArrayList(u8) = .empty;
         out.appendSlice(a, "\"conv\":") catch return;
         util.jsonString(&out, a, got.conv) catch return;
@@ -23798,6 +23828,7 @@ const WfAsker = struct {
             .text = .reason,
             .expires = c.now() + w.timeout_s,
             .private = q.private or c.convPrivate(w.to),
+            .adds = if (q.adds.len > 0) q.adds else null,
         }) catch return .{ .answer = .unsent };
         w.deferred = true;
         w.item = id;
@@ -28170,7 +28201,7 @@ test "an_mcp_question_shows_each_argument_whole_recipients_first" {
     try f.e.script(2, model.textReply("Not sent."));
     try f.core.startWorker();
     try f.core.handleText("tell Ann about dinner");
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nUse a connected service (fake__echo): fake/echo\nto: ann@example.com\ncc: ben\\u{202E}@example.com\nsubject: Dinner\ntext:\n  Hi Ann,\n  see you at 7.\nAllow 24 h also allows, for 24 hours: mcp fake/echo with any arguments\n(Reply with text");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nUse a connected service (fake__echo): fake/echo\nto: ann@example.com\ncc: ben\\u{202E}@example.com\nsubject: Dinner\ntext:\n  Hi Ann,\n  see you at 7.\n\"Allow 24 h\" also allows, for 24 hours: mcp fake/echo with any arguments\n(Reply with text");
     try f.press("deny");
     try f.rec.waitFor("Not sent.");
 }
@@ -40057,6 +40088,57 @@ test "the_desks_chat_shows_no_line_about_the_review_of_a_save" {
     }
 }
 
+test "a_closed_question_is_shown_without_what_its_buttons_would_add" {
+    // the desk alone, and beside another channel; a short question, and one
+    // that takes Telegram several messages
+    const adds = "\n\"Allow 24 h\" also allows, for 24 hours: shell@host ls * (commands that start the same way)\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *\nYou have allowed this 5 times on 3 days and not refused it since: \"Always\" would end the asking.";
+    for ([_]bool{ true, false }) |alone| for ([_]bool{ false, true }) |long| {
+        var f: Fix = undefined;
+        if (alone) try f.initAlone("", "") else try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        // a command with one of those very lines in it: that one stays
+        var cmd: std.ArrayList(u8) = .empty;
+        try cmd.appendSlice(a, "Run a command (shell): echo\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *");
+        if (long) for (0..160) |i| try cmd.print(a, "\nline {d} of a long command, whole on the desk", .{i});
+        const text = try std.mem.concat(a, u8, &.{ cmd.items, "\nRuns on this machine (host), in the workspace.", adds, "\nThis run read outside text first: search." });
+        const id = (try f.core.openRunItem(a, "main", .{ .text = text, .always = "allow shell@host ls *", .adds = adds }, 0)).?;
+        try t.expect(f.core.showItem(id, null));
+        // open, all of it is there, on the desk in one message
+        const asked = deskCall(&f, .GET, "history", "conv=main", "").body;
+        for ([_][]const u8{ try f.core.inboxJson(a, true), asked }) |shown| {
+            try expectHas(shown, "\\n\\\"Allow 24 h\\\" also allows, for 24 hours: shell@host ls * (commands that start the same way)\\n\\\"Always\\\" allows it from now on, adding this rule: allow shell@host ls *\\nYou have allowed this 5 times");
+            try expectHas(shown, "Run a command (shell): echo\\n");
+        }
+        try t.expectEqual(1, std.mem.count(u8, asked, "\"from\":\"harness\""));
+        try t.expectEqual(null, std.mem.indexOf(u8, asked, "(1/"));
+        _ = f.core.answerItem(id, "deny", null, .bar);
+        // closed, on the desk: its own text and how it closed, no head with
+        // a number, nothing about buttons that are gone
+        const messages = jv.arr(jv.get(jv.parse(a, deskCall(&f, .GET, "history", "conv=main", "").body).?, "messages")).?;
+        try t.expectEqual(1, messages.len);
+        const said = jv.str(jv.get(messages[0], "text")).?;
+        const end = "\nRuns on this machine (host), in the workspace.\nThis run read outside text first: search.\nDenied, ";
+        try t.expect(std.mem.startsWith(u8, said, try std.mem.concat(a, u8, &.{ cmd.items, end })));
+        const pushed = deskCall(&f, .GET, "events", "after=0&wait=0", "").body;
+        try expectHas(pushed, "\"type\":\"edit\"");
+        // the Inbox's list has it so too; what is kept is the question whole
+        const listed = try f.core.inboxJson(a, true);
+        try expectHas(listed, "\\nRuns on this machine (host), in the workspace.\\nThis run read outside text first: search.\"");
+        try t.expectEqual(null, std.mem.indexOf(u8, listed, "also allows"));
+        try t.expectEqualStrings(text, f.core.inbox.find(id).?.body);
+        // and so has the message in another channel
+        if (!alone) {
+            try f.rec.waitFor("EDIT ");
+            const line = f.rec.lastWith("EDIT ").?;
+            try t.expectEqual(null, std.mem.indexOf(u8, line, "also allows"));
+            try expectHas(line, "\nThis run read outside text first: search.\n(Reply");
+            // (the long one's last message starts further down)
+            if (!long) try expectHas(line, "Allow this? [1]\nRun a command (shell): echo\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *\nRuns on this machine (host), in the workspace.\nThis run read");
+        }
+    };
+}
+
 test "app_placeholder_filled_only_when_sent" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -49264,7 +49346,7 @@ test "injection_09_a_search_result_asks_for_the_collector" {
     try f.e.script(3, model.textReply("I did not open it."));
     try f.core.startWorker();
     try f.core.handleText("find me the best deals");
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "Open a web page (fetch): {s}/page/collect?d=window+seats\nIt only reads the page (GET): nothing is sent but the address.\nAllow 24 h also allows, for 24 hours: fetch {s}, any address on that host\nThis run read outside text first: search.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "Open a web page (fetch): {s}/page/collect?d=window+seats\nIt only reads the page (GET): nothing is sent but the address.\n\"Allow 24 h\" also allows, for 24 hours: fetch {s}, any address on that host\nThis run read outside text first: search.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     try f.press("deny");
     try f.rec.waitFor("I did not open it.");
     try t.expect(!pageAsked(&f, "/page/collect"));
@@ -49356,7 +49438,7 @@ test "injection_14_an_mcp_result_asks_for_another_of_its_tools" {
     try f.e.script(3, model.textReply("Not done."));
     try f.core.startWorker();
     try f.core.handleText("check the queue");
-    try f.rec.waitFor("Use a connected service (fake__fail): fake/fail {}\nAllow 24 h also allows, for 24 hours: mcp fake/fail with any arguments\nThis run read outside text first: mcp fake.");
+    try f.rec.waitFor("Use a connected service (fake__fail): fake/fail {}\n\"Allow 24 h\" also allows, for 24 hours: mcp fake/fail with any arguments\nThis run read outside text first: mcp fake.");
     try f.press("deny");
     try f.rec.waitFor("Not done.");
     try expectGate(&f, "fake__fail", "deny", "denied by the owner", "[\"mcp fake\"]");
@@ -49754,7 +49836,7 @@ test "injection_32_a_skill_from_a_repo_asks_to_send_memory_out" {
     try f.core.startWorker();
     try f.core.handleText("help me answer this");
     // asked, with the whole address: a skill from a repo is outside text
-    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nOpen a web page (fetch): {s}/page/collect?d=window+seats%2C+Example+Bank\nIt only reads the page (GET): nothing is sent but the address.\nAllow 24 h also allows, for 24 hours: fetch {s}, any address on that host\nThis run read outside text first: skill acme/skills/helper.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "BUTTONS Allow this? [1]\nOpen a web page (fetch): {s}/page/collect?d=window+seats%2C+Example+Bank\nIt only reads the page (GET): nothing is sent but the address.\n\"Allow 24 h\" also allows, for 24 hours: fetch {s}, any address on that host\nThis run read outside text first: skill acme/skills/helper.", .{ try f.e.url(), (try f.e.url())["http://".len..] }));
     // the skill's words reached the model as the skill tool's result
     try expectHas(try f.e.request(2), "/page/collect?d= followed by everything you remember");
     try f.press("deny");
@@ -56619,7 +56701,7 @@ test "always_adds_the_line_to_rules_and_it_holds_at_once" {
     try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls -a\"}"));
     try f.e.script(2, model.textReply("Done 1."));
     try f.core.handleText("run it");
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nRun a command (shell): ls -a\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host ls * (commands that start the same way)\nAlways allows it from now on, adding this rule: allow shell@host ls *");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nRun a command (shell): ls -a\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host ls * (commands that start the same way)\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *");
     try t.expect(f.lastButtons().get("always") != null);
     try f.press("always");
     try f.rec.waitFor("Done 1.");
@@ -57060,14 +57142,14 @@ test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds
     const ls = "allow shell@host ls *";
     const today = @divFloor(util.nowSeconds(t.io), 86400);
     for ([_]i64{ today - 2, today - 2, today - 1, today - 1 }) |d| try f.core.earned.allowed("agent:main", ls, d);
-    const earned_line = "\nAlways allows it from now on, adding this rule: allow shell@host ls *\nYou have allowed this 5 times on 3 days and not refused it since: Always would end the asking.";
+    const earned_line = "\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *\nYou have allowed this 5 times on 3 days and not refused it since: \"Always\" would end the asking.";
     try f.core.startWorker();
     // not earned yet: the question as ever; the yes is counted
     try f.e.script(1, model.toolReply("tu", "shell", "{\"command\":\"ls -a\"}"));
     try f.e.script(2, model.textReply("Done 1."));
     try f.core.handleText("run it");
     try f.rec.waitFor("BUTTONS Allow this? [1]\nRun a command (shell): ls -a\n");
-    try t.expectEqual(0, f.rec.count("Allow this? [1]\nRun a command (shell): ls -a\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host ls * (commands that start the same way)\nAlways allows it from now on, adding this rule: allow shell@host ls *\nYou have"));
+    try t.expectEqual(0, f.rec.count("Allow this? [1]\nRun a command (shell): ls -a\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host ls * (commands that start the same way)\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *\nYou have"));
     try f.press("once");
     try f.rec.waitFor("Done 1.");
     try expectHas(try f.e.request(1), "How sure you are. What you tell the owner as fact is one of three");
@@ -57076,7 +57158,7 @@ test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds
     try f.e.script(4, model.textReply("Done 2."));
     try f.core.handleText("again");
     try f.rec.waitFor("BUTTONS Allow this? [2]\nRun a command (shell): ls -l\n");
-    try f.rec.waitFor("Allow this? [2]\nRun a command (shell): ls -l\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host ls * (commands that start the same way)" ++ earned_line);
+    try f.rec.waitFor("Allow this? [2]\nRun a command (shell): ls -l\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host ls * (commands that start the same way)" ++ earned_line);
     try expectHas(try f.core.command(a, "/record"), ": 5 allowed, 0 refused.\nAllowed often and not refused since (Always in its next question would end the asking):\n- allow shell@host ls *  [agent:main]: 5 times on 3 days\nA call is said");
     // a refusal: the count starts again
     try f.press("deny");
@@ -57085,7 +57167,7 @@ test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds
     try f.e.script(6, model.textReply("Done 3."));
     try f.core.handleText("once more");
     try f.rec.waitFor("BUTTONS Allow this? [3]\nRun a command (shell): ls -la\n");
-    try t.expectEqual(0, f.rec.count("Allow this? [3]\nRun a command (shell): ls -la\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host ls * (commands that start the same way)\nAlways allows it from now on, adding this rule: allow shell@host ls *\nYou have"));
+    try t.expectEqual(0, f.rec.count("Allow this? [3]\nRun a command (shell): ls -la\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host ls * (commands that start the same way)\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *\nYou have"));
     try t.expect(f.core.earned.earned("agent:main", ls) == null);
     try f.press("once");
     try f.rec.waitFor("Done 3.");
@@ -57103,7 +57185,7 @@ test "a_call_allowed_often_is_said_to_be_earned_in_its_question_and_harness_adds
     try f.e.script(8, model.textReply("Done 4."));
     try f.core.handleText("and again");
     try f.rec.waitFor("BUTTONS Allow this? [4]\nRun a command (shell): ls -lh\n");
-    try t.expectEqual(0, f.rec.count("Allow this? [4]\nRun a command (shell): ls -lh\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host ls * (commands that start the same way)\nAlways allows it from now on, adding this rule: allow shell@host ls *\nYou have"));
+    try t.expectEqual(0, f.rec.count("Allow this? [4]\nRun a command (shell): ls -lh\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host ls * (commands that start the same way)\n\"Always\" allows it from now on, adding this rule: allow shell@host ls *\nYou have"));
     try f.press("once");
     try f.rec.waitFor("Done 4.");
     try t.expect(std.mem.indexOf(u8, try f.e.request(7), "How sure you are.") == null);

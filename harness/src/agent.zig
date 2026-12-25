@@ -106,6 +106,10 @@ pub const Question = struct {
     /// An app's save: the id of the checked copy, whose review page shows
     /// every file; "": none.
     review: []const u8 = "",
+    /// The lines of `text` on what "Allow 24 h" and "Always" would add,
+    /// each after its line break: they say nothing once the question is
+    /// closed. "": none.
+    adds: []const u8 = "",
 
     pub const Kind = enum { approval, question, draft };
 };
@@ -7832,16 +7836,16 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
         // a call allowed often and not refused since: said so, no more
         // (the owner presses Always or goes on being asked)
         const earned_note: []const u8 = if (always) |l| (if (r.earned) |es| (if (es.earned(try dayWho(r, a), l)) |e| try earned_mod.hint(a, e) else "") else "") else "";
-        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\nAlways allows it from now on, adding this rule: {s}{s}", .{ l, earned_note }) else "";
+        const always_note: []const u8 = if (always) |l| try std.fmt.allocPrint(a, "\n\"Always\" allows it from now on, adding this rule: {s}{s}", .{ l, earned_note }) else "";
         // what "Allow 24 h" grants when that is more than the call shown:
         // a command's first words, every address on a host, an MCP tool
         // with any arguments (the question shows one call's)
         const day_key = gate.grantKeyIn(a, tool, d.subject);
         const day_note: []const u8 = if (!allow_day or std.mem.eql(u8, day_key, d.subject)) "" else switch (tool) {
-            .shell => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: shell@{s} {s} (commands that start the same way)", .{ ctx.env, day_key }),
-            .fetch, .browse, .download => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: {s} {s}, any address on that host", .{ @tagName(tool), day_key }),
-            .mcp, .money => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: {s} {s} with any arguments", .{ @tagName(tool), day_key }),
-            else => try std.fmt.allocPrint(a, "\nAllow 24 h also allows, for 24 hours: {s} {s}", .{ @tagName(tool), day_key }),
+            .shell => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: shell@{s} {s} (commands that start the same way)", .{ ctx.env, day_key }),
+            .fetch, .browse, .download => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: {s} {s}, any address on that host", .{ @tagName(tool), day_key }),
+            .mcp, .money => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: {s} {s} with any arguments", .{ @tagName(tool), day_key }),
+            else => try std.fmt.allocPrint(a, "\n\"Allow 24 h\" also allows, for 24 hours: {s} {s}", .{ @tagName(tool), day_key }),
         };
         // why a company agent's call, or a write after its answer, is asked
         const forced_line: []const u8 = if (forced) |w| try std.fmt.allocPrint(a, "\nAsked every time: {s}.", .{w}) else "";
@@ -7875,6 +7879,7 @@ fn decideAndAskWith(r: *Run, a: std.mem.Allocator, tool: gate.Tool, name: []cons
             .arg = arg,
             .outside = outside_line,
             .review = extra.review,
+            .adds = try askshow.visible(a, try std.mem.concat(a, u8, &.{ day_note, always_note })),
         }));
         if (extra.item) |p| p.* = got.item;
         if (extra.asked) |p| p.* = true;
@@ -12105,7 +12110,7 @@ test "a_day_grant_covers_the_definition_that_asked" {
     try f.e.script(8, model.textReply("logged"));
     const r2 = try f.say("log");
     freeResult(&f.run, r2);
-    try t.expectEqualStrings("Run a command (shell): git log -3\nRuns on this machine (host), in the workspace.\nAllow 24 h also allows, for 24 hours: shell@host git log * (commands that start the same way)", f.last_what);
+    try t.expectEqualStrings("Run a command (shell): git log -3\nRuns on this machine (host), in the workspace.\n\"Allow 24 h\" also allows, for 24 hours: shell@host git log * (commands that start the same way)", f.last_what);
 }
 
 test "a_setup_call_offers_no_day_and_a_day_answer_grants_nothing" {
@@ -12390,7 +12395,7 @@ test "shell_starts_in_its_dir_and_the_question_and_lines_name_it" {
     const r = try f.say("where");
     freeResult(&f.run, r);
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("Run a command (shell): pwd (in work)\nRuns on this machine (host).\nAllow 24 h also allows, for 24 hours: shell@host pwd * (commands that start the same way)", f.last_what);
+    try t.expectEqualStrings("Run a command (shell): pwd (in work)\nRuns on this machine (host).\n\"Allow 24 h\" also allows, for 24 hours: shell@host pwd * (commands that start the same way)", f.last_what);
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "ws/work\\n") != null);
     const lt = try f.logText();
     try t.expect(std.mem.indexOf(u8, lt, "\"tool\":\"shell\",\"decision\":\"allow\",\"why\":\"allowed once by the owner\",\"arg\":\"pwd\",\"dir\":\"work\"") != null);

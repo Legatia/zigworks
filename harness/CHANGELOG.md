@@ -93,6 +93,12 @@ under `harness-vVERSION`.
   separators, marks that turn text round, zero-width and tag characters. It
   is part of the agent's instructions. Joiners and form selectors that a
   script needs to spell a name still pass.
+- A question for approval puts its buttons' names in quotation marks:
+  '"Always" allows it from now on, adding this rule: …'. Once it is closed,
+  its message and its item leave these lines out.
+- In the desk's chat a long question is one message, and a closed one no
+  longer starts with "Allow this? [15]". With Telegram connected the desk's
+  chat shows how it closed as well.
 
 ### Household members
 

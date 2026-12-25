@@ -204,7 +204,7 @@ This time harness asks first:
 Allow this? [1]
 Open a web page (fetch): https://www.iana.org/help/example-domains
 It only reads the page (GET): nothing is sent but the address.
-Allow 24 h also allows, for 24 hours: fetch www.iana.org, any address on that host
+"Allow 24 h" also allows, for 24 hours: fetch www.iana.org, any address on that host
 This run read outside text first: page example.com.
 (Reply with text to deny it and say why.)
 ```

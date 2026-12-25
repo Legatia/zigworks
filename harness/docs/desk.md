@@ -190,7 +190,10 @@ the top bar: the app and desktop it is on, until when, its last action, and
 **Stop session**. A new reply is read
 once, whole, to a screen reader (a polite live region); an item's message
 there leaves out the chat's "(Reply with text …)" line, since the item has
-its own field. With Telegram off, harness says so in main the first time it
+its own field. A question is one message there, however long; once it is
+closed the message is its text and how it closed, without "Allow this?
+[15]" and without the lines on what its buttons would have added, with
+Telegram connected too. With Telegram off, harness says so in main the first time it
 starts that way, not at every start (`state/said-at-start`).
 The **Deep research** switch at the chat's head shows whether the agent may
 offer a research run in that conversation, and sends `/deep on` or `/deep

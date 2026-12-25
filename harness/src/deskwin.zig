@@ -363,14 +363,27 @@ pub const History = struct {
         return null;
     }
 
-    /// The message the channel knows as `chan` (not 0): its text `text`
-    /// when given, its buttons gone (pressed, or answered elsewhere);
-    /// returned with its conversation, copied into `a`. Null: not kept.
-    pub fn edit(h: *History, a: std.mem.Allocator, chan: i64, text: ?[]const u8) !?Found {
-        if (chan == 0) return null;
+    /// The message the channel knows as `chan` (not 0), or the one that
+    /// shows an item in a conversation.
+    pub const Which = union(enum) {
+        chan: i64,
+        item: struct { conv: []const u8, id: u64 },
+
+        fn is(w: Which, conv: []const u8, m: Msg) bool {
+            return switch (w) {
+                .chan => |n| n != 0 and m.chan == n,
+                .item => |i| i.id != 0 and m.item == i.id and std.mem.eql(u8, conv, i.conv),
+            };
+        }
+    };
+
+    /// Message `which`: its text `text` when given, its buttons gone
+    /// (pressed, or answered elsewhere); returned with its conversation,
+    /// copied into `a`. Null: not kept.
+    pub fn edit(h: *History, a: std.mem.Allocator, which: Which, text: ?[]const u8) !?Found {
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
-        for (h.convs.items) |c| for (c.msgs.items) |*m| if (m.chan == chan) {
+        for (h.convs.items) |c| for (c.msgs.items) |*m| if (which.is(c.name, m.*)) {
             if (text) |x| {
                 const own = try h.gpa.dupe(u8, util.cut(x, max_text));
                 h.gpa.free(m.text);
@@ -956,7 +969,7 @@ test "buttons_are_kept_labels_shown_and_an_edit_drops_them" {
     const found = (try h.find(a, id)).?;
     try t.expectEqual(900, found.msg.chan);
     try t.expectEqualStrings("mtok:taken", found.msg.buttons[0][1]);
-    const edited = (try h.edit(a, 900, "Taken at 08:01.")).?;
+    const edited = (try h.edit(a, .{ .chan = 900 }, "Taken at 08:01.")).?;
     try t.expectEqualStrings("main", edited.conv);
     try t.expectEqual(id, edited.msg.id);
     const again = (try h.list(a, "main"))[0];
@@ -967,8 +980,8 @@ test "buttons_are_kept_labels_shown_and_an_edit_drops_them" {
     try t.expect(std.mem.indexOf(u8, out.items, "\"buttons\"") == null);
     // a clear keeps the text
     _ = try h.add("main", .{ .from = .harness, .text = "Pick one.", .at = 101, .chan = 901, .buttons = &.{.{ "Yes", "r1-x:1" }} });
-    _ = (try h.edit(a, 901, null)).?;
+    _ = (try h.edit(a, .{ .chan = 901 }, null)).?;
     try t.expectEqualStrings("Pick one.", (try h.list(a, "main"))[1].text);
-    try t.expectEqual(null, try h.edit(a, 902, null));
-    try t.expectEqual(null, try h.edit(a, 0, null));
+    try t.expectEqual(null, try h.edit(a, .{ .chan = 902 }, null));
+    try t.expectEqual(null, try h.edit(a, .{ .chan = 0 }, null));
 }
