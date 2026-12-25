@@ -322,6 +322,10 @@ under `harness-vVERSION`.
   the top begin in line with the page where they take several rows.
 - With letters set wider in your browser the name at the top of Log, Inbox
   and Files stays whole beside a live session, which is "Live" there.
+- When harness doesn't answer, or refuses to stop a live session, the line in
+  the desk's top bar is whole in a narrow window and with letters set wider:
+  where it would be cut it says less, and its tip has all of it. It is
+  written once, so a screen reader isn't given it again at every try.
 - With high contrast colours set in the system, "Live session" is underlined
   as other links are, an urgent item under Needs you keeps its mark, and an
   item in the Inbox opened by a link has a mark of another shape.

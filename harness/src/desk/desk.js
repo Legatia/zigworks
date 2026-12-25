@@ -793,14 +793,34 @@ let link = "ok";
 let misses = 0;
 const OUT = "Signed out. Open the desk from the Gweyn Harness app.";
 
+/** A failure's sentences in the top bar, whose height never changes: as much
+    as there is room for, never cut mid-word. What the error is called goes
+    first, then that it is tried again, then why a Stop was refused or what
+    to open; that it was refused, or signed out, never does. Fitted anew only when its words or its room
+    changed: a status is read out again whenever its words are written. */
+function barSays(e, text) {
+  const s = getComputedStyle(e);
+  const room = [e.clientWidth, s.whiteSpace, s.fontSize, s.lineHeight, s.letterSpacing, s.wordSpacing].join();
+  if (e.says === text && e.room === room) return;
+  e.says = text;
+  e.room = room;
+  const brief = text.replace(/ \([^()]*\)(?=[.…])/, "");
+  const ways = [text, brief, brief.replace(" Trying again…", "").replace("the desk from ", ""), brief.replace(/^(Not stopped|Signed out)\b.*$/s, "$1.")];
+  for (const way of ways) {
+    put(e, way);
+    if (e.scrollHeight <= e.clientHeight + 1 && e.scrollWidth <= e.clientWidth) break;
+  }
+}
+
 function setLink(to, why) {
   const was = link;
   link = to;
   const text = to === "ok" ? "" : to === "out" ? OUT : ended(why || "harness isn't answering") + " Trying again…";
-  note("linkNote", text);
-  // (two lines at most in the bar: the whole of a longer one is in its tip)
+  hide($("linkNote"), !text);
+  // (the bar may have room for less of it: the whole is in its tip)
   $("linkNote").title = bidi.line(text);
   document.querySelector(".top").classList.toggle("lost", to !== "ok");
+  barSays($("linkNote"), text);
   document.body.dataset.link = to;
   // No answer can be given while harness isn't there. On again, a row is as
   // a new one: a press meant for something else must not land on it.
@@ -1061,9 +1081,11 @@ function renderLive() {
     $("liveHow").parentNode.hidden = !how;
     const keys = (S.settings.hold_to_talk || "control+option+space").split("+").map(capital).join("+");
     const talk = inMacApp() && S.settings.voice ? "Hold " + keys + " to talk." : "";
-    put($("liveLast"), liveSaid || (l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk));
+    const last = liveSaid || (l.paused ? "Typing and clicks wait while you use the keyboard or mouse. Your next message lets them go on." : l.last ? "Last: " + l.last : talk);
+    // (what came of a press on Stop is put there once its room is known)
+    if (!liveSaid) put($("liveLast"), last);
     // (a line each, cut short when long: whole in the tip)
-    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + $("liveLast").textContent);
+    $("liveWords").title = bidi.line("Live session: " + [l.app + " on " + l.desk, until, how].filter(Boolean).join(" · ") + "\n" + last);
     $("liveLast").classList.toggle("bad", !!liveSaid);
   }
   // It stands in the top bar's free middle, and the bar is as tall with it
@@ -1075,6 +1097,8 @@ function renderLive() {
   top.classList.toggle("refused", !!liveSaid);
   hide($("liveStrip"), !on);
   if (on) fitLive(top, l);
+  if (liveSaid) barSays($("liveLast"), liveSaid);
+  else $("liveLast").says = null;
   if (on) liveTimer = setTimeout(() => { renderLive(); renderCard(); }, Math.min(l.until * 1000 - Date.now() + 500, liveSaid && liveWas.over ? Math.max(0, liveWas.at + 4000 - performance.now()) : 60000));
 }
 /** What makes room for the app's name, in this order, until it is whole: the
@@ -6482,7 +6506,10 @@ document.addEventListener("visibilitychange", () => {
     // the bar or its buttons take more room, or less: what the live session is on is fitted in again
     const bar = new ResizeObserver(renderLive);
     for (const e of [document.querySelector(".top"), document.querySelector(".facts")]) bar.observe(e);
-  } else addEventListener("resize", () => { above(); fitStage(); renderLive(); });
+    const failed = new ResizeObserver(() => { if (link !== "ok") barSays($("linkNote"), $("linkNote").says); });
+    failed.observe($("linkNote"));
+    bar.observe($("liveLast"));
+  } else addEventListener("resize", () => { above(); fitStage(); renderLive(); if (link !== "ok") barSays($("linkNote"), $("linkNote").says); });
   if (document.fonts) document.fonts.ready.then(renderLive);
 }
 
