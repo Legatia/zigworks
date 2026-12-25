@@ -497,10 +497,22 @@ function anchors() {
 // one column, "Answer under Needs you"): until it is there nothing is held
 // in place against it (a scroll made meanwhile would stop the glide short).
 let glideUntil = 0;
+const gliding = () => performance.now() < glideUntil;
 function glide(to) {
   glideUntil = performance.now() + 900;
   to();
 }
+// (there already: a scroll has ended, and nothing moves with the next frames)
+const scrolled = () => [scrollY, $("log").scrollTop, document.querySelector(".side")?.scrollTop].join();
+addEventListener("scrollend", () => {
+  if (!gliding()) return;
+  const at = scrolled();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (at !== scrolled()) return;
+    glideUntil = 0;
+    lookOver();
+  }));
+}, true);
 
 // the side panel's content set off from its place, in px (0: where it belongs): see steady
 let sideOff = 0;
@@ -527,7 +539,7 @@ function steady(change, otherwise, first) {
   heldRows(() => stay(change, otherwise, first), S.drawn);
 }
 function stay(change, otherwise, first) {
-  const held = performance.now() < glideUntil ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
+  const held = gliding() ? [] : anchors().map((e) => [e, e.getBoundingClientRect().top]);
   const back = (page) => {
     let off = 0;
     for (const [e, was] of held) {
@@ -571,10 +583,10 @@ function stay(change, otherwise, first) {
  */
 function settled(change, otherwise) {
   // (the chat's other way, its log keeping its height, comes before a scroll of the page)
-  passing(() => steady(change, otherwise, true));
+  steady(change, otherwise, true);
 }
 
-/** `change`, by which the page itself may move lines on past the eye: those aren't read (judge). */
+/** `change`, by which the page itself may move lines on past the eye: those aren't read (judge). Every heldRows is one, but for the owner's own step through a text. */
 function passing(change) {
   const at = (box) => [box.closest("#needs, #log"), seenOf(box), box.getBoundingClientRect().top];
   const were = openItems().map(at);
@@ -585,12 +597,13 @@ function passing(change) {
   }
 }
 
-/** `change`, and every row of answers it made or moved takes no press for half a second. */
-function heldRows(change, shown) {
+/** `change`, and every row of answers it made or moved takes no press for half a second (`own`: the owner's step through a text, which reads it). */
+function heldRows(change, shown, own) {
   moved();
   const was = new Map();
   for (const r of rows()) was.set(r, seenAt(r));
-  change();
+  if (own) change();
+  else passing(change);
   for (const r of rows()) {
     if (!was.has(r)) hold(r, shown);
     else if (shifted(was.get(r), seenAt(r))) holdMoved(r, shown);
@@ -634,7 +647,9 @@ function found() {
  * the page last found it, and no scroll of the owner's has brought it there.
  * (Where a size has changed, what scrolls may have been moved for it. The
  * window's moves it sideways too, and the part that is seen of a page that is
- * zoomed into: there its place on screen counts as well.)
+ * zoomed into: there its place on screen counts as well.) Lines that went up
+ * with it, or with what the browser scrolled or the page glides to, weren't
+ * read (judge).
  */
 function moved() {
   const [was, sizes, size] = [stood, foundIn, windowIs];
@@ -643,7 +658,9 @@ function moved() {
   for (const [r, now] of stood) {
     if (!was.has(r)) continue;
     const gone = shifted(was.get(r).seen, now.seen);
-    if (Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs)) holdMoved(r, S.drawn);
+    const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);
+    if ((shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) r.closest(".item").moved = true;
+    if (shoved) holdMoved(r, S.drawn);
     else if (showing && gone) {
       r.rolledAt = Date.now();
       rolledTo = document.activeElement;
@@ -1686,7 +1703,7 @@ function itemBox(it, inChat, shut) {
       // the list moves under the pointer, and the focus goes to the item's box,
       // never to one of its answers: a second press on its way answers nothing
       for (const r of $("needs").querySelectorAll(".choices")) hold(r, true);
-      if (keyed || reducedMotion) at.scrollIntoView({ block: "center" });
+      if (keyed || reducedMotion) passing(() => at.scrollIntoView({ block: "center" }));
       else glide(() => at.scrollIntoView({ block: "center", behavior: "smooth" }));
       at.tabIndex = -1;
       // (which box was meant shows while the focus is on it, from the mouse too)
@@ -1849,7 +1866,7 @@ function inSight(box, b) {
 // Lines are noted as seen (seenOf) once a frame, never in the middle of a
 // drawing: where they stand when everything of it is done, and still stand
 // once it is on screen, twice in a row (a frame that the next one replaces at
-// once is no sight).
+// once is no sight). Not while the page glides: nobody reads what flies by.
 let looking = false;
 // what was in view of each box with the last look, and with the one before it
 let looked = new Map();
@@ -1863,7 +1880,7 @@ function lookOver() {
     looking = false;
     moved();
     before = looked;
-    looked = new Map(openItems().map((box) => [box, isRead(box) ? [] : inView(box)]));
+    looked = new Map(openItems().map((box) => [box, isRead(box) || gliding() ? [] : inView(box)]));
     onScreen.port2.postMessage(0);
   });
 }
@@ -1880,7 +1897,7 @@ function judge() {
       // (`had`: whether it was with the look before, too; if not, there is another)
       const was = looked.get(box)[i];
       const had = (before.get(box) || [])[i] || { from: 1, to: 0 };
-      // (lines the page itself moved on past the eye: what follows is begun anew)
+      // (lines the page itself or the browser moved on past the eye: what follows is begun anew)
       if (m.to && Math.max(v.from, was.from) > m.to) m.to = box.moved ? 0 : m.to;
       else {
         const k = m.to ? "line" : "first";
@@ -1895,7 +1912,7 @@ function judge() {
         else more = true;
       }
     });
-    box.moved = false;
+    if (looked.get(box).length) box.moved = false;
   });
   for (const box of boxes) gate(box);
   if (more) lookOver();
@@ -2001,7 +2018,7 @@ function titleFoot(box) {
     heldRows(() => {
       (view.by || window).scrollBy({ top: by, behavior: "instant" });
       if (globalThis.visualViewport && visualViewport.scale > 1) panTo(d, last ? end - r.top : down, last ? 1 : 0);
-    }, true);
+    }, true, true);
     logFoot();
   });
   foot.append(all);
@@ -2659,7 +2676,7 @@ function newWords() {
   $("logLines").addEventListener("scroll", logFoot);
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
-      heldRows(() => passing(() => { if (logAtEnd && logFar() > 0) log.scrollTop = logPlace(); }), S.drawn);
+      heldRows(() => { if (logAtEnd && logFar() > 0) log.scrollTop = logPlace(); }, S.drawn);
       logFoot();
     }).observe(log);
     new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));

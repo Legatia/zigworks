@@ -3545,7 +3545,7 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "if (link !== \"ok\" || pushed.has(of) || unsettled(pressed)) return;");
     // every row a change made or moved is held, one that comes on again with
     // the link and one an opened or folded text moved too
-    try expectHas(js, "  passing(() => steady(change, otherwise, true));\n}");
+    try expectHas(js, "  steady(change, otherwise, true);\n}");
     try expectHas(js, "  heldRows(() => stay(change, otherwise, first), S.drawn);\n}");
     // (also one something else moved: looked for once a frame, and at the press itself)
     try expectHas(js, "  // (what has moved since the last drawing too)\n  moved();\n  if (presses.some((x) => x.on !== b)) return true;");
@@ -3556,7 +3556,8 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "else if (showing && gone) {\n      r.rolledAt = Date.now();");
     // (what a new size of the window moved on the screen as well, sideways too and zoomed into; not the reader's pinch)
     try expectHas(js, "windowIs = [page.clientWidth, page.clientHeight].join();");
-    try expectHas(js, "if (Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs)) holdMoved(r, S.drawn);");
+    try expectHas(js, "const shoved = Math.abs(was.get(r)[by] - now[by]) >= 2 || (gone && size !== windowIs);");
+    try expectHas(js, "    if (shoved) holdMoved(r, S.drawn);");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
     try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");
@@ -3654,10 +3655,18 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     // (never in the middle of a drawing: with the frame, and again once it is on screen)
     try expectHas(js, "onScreen.port1.onmessage = judge;");
     const over = std.mem.indexOf(u8, js, "function lookOver() {").?;
-    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) ? [] : inView(box)").?);
+    try t.expect(std.mem.indexOfPos(u8, js, over, "  requestAnimationFrame(() => {").? < std.mem.indexOfPos(u8, js, over, "isRead(box) || gliding() ? [] : inView(box)").?);
     try expectHas(js, "if (had.end) m.end = true;");
-    // (lines the page itself moved past are none that were seen)
+    // (lines the page itself moved past are none that were seen: by any change
+    // of its own but the owner's step through the text, by the browser's scroll
+    // to a field or to what Tab goes to, and while the page glides)
     try expectHas(js, "m.to = box.moved ? 0 : m.to;");
+    try expectHas(js, "  if (own) change();\n  else passing(change);\n");
+    try t.expectEqual(1, std.mem.count(u8, js, "}, true, true);"));
+    try expectHas(js, "if ((shoved || showing || gliding()) && was.get(r).seen.y - now.seen.y > 2) r.closest(\".item\").moved = true;");
+    try expectHas(js, "isRead(box) || gliding() ? [] : inView(box)");
+    try expectHas(js, "if (looked.get(box).length) box.moved = false;");
+    try expectHas(js, "if (keyed || reducedMotion) passing(() => at.scrollIntoView({ block: \"center\" }));");
     // (the first and the last line are those with words: blank ones, and characters that show nothing, are none)
     try expectHas(js, "      if (!BLANK.test(c)) {");
     try expectHas(js, "    const [first, end] = linesOf(d);");
@@ -3709,6 +3718,7 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
     const all_end = std.mem.indexOfPos(u8, js, all, "\n}").?;
     try expectHas(js[all..all_end], "box.focus({ preventScroll: true });");
     try expectHas(js[all..all_end], "    heldRows(() => {\n      (view.by || window).scrollBy(");
+    try expectHas(js[all..all_end], "    }, true, true);\n    logFoot();");
     // (zoomed in, the part of the window that is seen goes to the line too)
     try expectHas(js[all..all_end], "visualViewport.scale > 1) panTo(d, ");
 }
