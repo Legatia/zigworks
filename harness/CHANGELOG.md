@@ -373,7 +373,11 @@ under `harness-vVERSION`.
 - Zoomed in, a finger or a wheel over an open bubble in Settings moves the
   view. It scrolled the pane under the bubble, and that shut the bubble.
 - In a very small window a bubble opened with the pointer lies inside
-  Settings, and its last line can be scrolled to.
+  Settings, and its last line can be scrolled to. Opened a second time it
+  lies in the same place. It was longer then, and Settings jumped up under
+  the pointer.
+- In a low window the Tab key brings "Close" in Settings into view. It had
+  the focus over the upper edge, where nobody saw it.
 - When an answer of harness breaks off, the desk says "harness isn't
   answering." and no longer the browser's own error. After a change in
   Settings it doesn't say that the change was or wasn't saved, and shows what

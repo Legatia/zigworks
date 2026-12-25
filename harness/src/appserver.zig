@@ -2115,7 +2115,7 @@ test "the_header_of_the_app_pages_has_its_words_on_one_line_and_a_link_is_drawn_
     try expectHas(shell_css[contrast..], "\n  #bar .item.urgent { border-left: 4px solid Highlight; padding-left: 13px; }");
     try expectHas(shell_css[contrast..], "\n  #bar.more::after { box-sizing: border-box; border-bottom: 2px dashed; }");
     try expectHas(shell_css[contrast..], "header .needs .count { outline: 1px solid currentColor;");
-    // a name in several rows: they begin under its first letter, and "Desk" stands on the first
+    // a name in several rows: they begin under its first letter, and "Desk" stands on the first (the "/" beside them: in the first row, it had a long first word go under it)
     for ([_][]const u8{ shell_css, note_style }) |css| {
         try expectHas(css, "a + h1 { --hang: calc(");
         try expectHas(css, "position: relative; padding-left: var(--hang); }");
@@ -4491,6 +4491,10 @@ test "zoomed_into_the_desk_a_box_at_its_end_lets_the_view_move" {
     try expectHas(css, "#settings.held { --pane: hidden; }\n#settings.held.gutter { --bar: stable; }");
     try std.testing.expectEqual(2, std.mem.count(u8, css, "overflow-y: var(--pane, auto); overscroll-behavior: var(--ends); scrollbar-gutter: var(--bar, auto);"));
     try std.testing.expectEqual(4, std.mem.count(u8, js, "holdPane()")); // where it is, on a zoom, and as a bubble opens and shuts
+    // a bubble that opens moves nothing under it, and "Close" by the keyboard is in view whole
+    try expectHas(js, "\n  const stood = dlg.scrollTop;\n  bubble.hidden = false;\n");
+    try expectHas(js, "\n  dlg.scrollTop = stood;\n");
+    try expectHas(js, "  if (keyed && e.target !== fieldLeft) $(\"settings\").scrollTop = 0;\n");
 }
 
 test "the_desk_reads_an_answer_in_one_place" {

@@ -6201,7 +6201,10 @@ function placeBubble(b) {
   // where the pane's own content ends and how much further it scrolls, before the bubble is in it
   let end = view.top + dlg.clientTop + dlg.scrollHeight - dlg.scrollTop;
   const further = dlg.scrollHeight - dlg.clientHeight - dlg.scrollTop;
+  const stood = dlg.scrollTop;
   bubble.hidden = false;
+  // (a pane that gets longer again goes back in Chromium to where the bubble's last opening had moved it)
+  dlg.scrollTop = stood;
   b.setAttribute("aria-expanded", "true");
   bubbleOf = b;
   holdPane();
@@ -6349,6 +6352,12 @@ document.addEventListener("focusin", outsideBubble);
 // press with the pointer scrolls nothing: nothing shifts under it.
 $("settingsBody").addEventListener("focusin", (e) => {
   if (keyed && e.target.matches("input, select, textarea, button, summary")) e.target.scrollIntoView({ block: "nearest" });
+});
+// In a short window "Close" goes up with the pane, in a heading that sticks:
+// the browser would scroll towards where the heading is now, and stop with
+// "Close" still over the edge. (Not when the window itself gets the focus back.)
+$("settingsClose").addEventListener("focus", (e) => {
+  if (keyed && e.target !== fieldLeft) $("settings").scrollTop = 0;
 });
 // a bubble whose "i" has been scrolled out of the pane's view is shut: Escape then has nothing unseen to shut first
 for (const s of [$("settings"), $("settingsBody")]) {
