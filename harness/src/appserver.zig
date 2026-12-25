@@ -2056,7 +2056,7 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     try expectHas(inbox_js, "var pre = bidi.text(paths(mark(el(\"pre\", cls), value), true), under);");
     try expectHas(shell_js, "text.append(bidi.text(paths(mark(el(\"div\", x[0]), x[1]), true), x[2]));");
     try expectHas(shell_js, "JSON.stringify({ id: b.id, created: b.created, key: key, text: text })");
-    try expectHas(shell_js, "var btn = bidi.text(mark(el(\"button\"), c.label), \"label\");");
+    try expectHas(shell_js, "var btn = bidi.apart(mark(el(\"button\"), c.label));");
     // no answer is filled, 12 px part them, and an input method's Enter sends nothing
     try t.expect(std.mem.indexOf(u8, shell_css, "button.first") == null);
     try t.expect(std.mem.indexOf(u8, shell_js, "\"first\"") == null);
@@ -3869,7 +3869,7 @@ test "the_floating_window_shows_an_items_words_with_every_code_marked_and_parses
     try expectHas(float, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
     try expectHas(float, "paths(put(el(\"div\", \"title\"), name || kindOf(it))), bidi.call(name));");
     try expectHas(float, "const d = bidi.text(paths(put(el(\"div\", cls), text), true), under);");
-    try expectHas(float, "const b = bidi.text(put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label), \"label\");");
+    try expectHas(float, "const b = bidi.apart(put(el(\"button\", REFUSING.includes(c.key) ? \"\" : \"allows\"), c.label));");
     try expectHas(float, "bidi.text(put(line, text), \"label\");");
     const css = deskFile("float.css").?;
     try expectHas(css, "\n.spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
@@ -4619,7 +4619,7 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     try expectHas(deskFile("float.css").?, "\n.need .opt { display: inline-block; max-width: 100%; }\n.need .dash { white-space: nowrap; }");
     try expectHas(float_js, "const title = bidi.text(paths(put(el(\"div\", \"title\"), name || kindOf(it))), bidi.call(name));");
     try expectHas(deskFile("float.css").?, "white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }");
-    try expectHas(js, "const b = bidi.text(spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\"), \"label\");");
+    try expectHas(js, "const b = bidi.apart(spell(el(\"button\", \"cut-s\" + (REFUSING.includes(c.key) ? \"\" : \" allows\")), c.label || \"\"));");
     try expectHas(deskFile("desk.css").?, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor;");
     // links: http and https only, no way back to this page, and the host
     // the address really has wherever the words don't show it

@@ -36,8 +36,13 @@
   var FIRST = new RegExp("(" + R + ")|\\p{L}", "u");
   var WORD = R + "(?:" + MARK + "|['\"\\u2019-]?" + R + ")*";
   var QUOTED = "\\u201c[^\\u201c\\u201d]*\\u201d|\\u201e[^\\u201c-\\u201e]*[\\u201c\\u201d]|\\u00ab[^\\u00ab\\u00bb]*\\u00bb";
-  // from left to right: a few words of the other direction are one part, in a command each word is its own
-  var IN_LTR = new RegExp("`[^`]+`|" + QUOTED + "|" + WORD + "(?:[,.!?\\u2026\\u060c]?[ \\t\\u00a0]+" + WORD + ")*|" + AN + "+", "gu");
+  // a time, a day or an amount among them ("9:00", "24", "500 €", "5%")
+  var AMOUNT = "\\p{Sc}?\\d+(?:[.,:/\u2013-]\\d+)*(?:[ \\u00a0]?[\\p{Sc}%])?";
+  var WORDS = WORD + "(?:-" + AMOUNT + ")?";
+  // from left to right: a few words of the other direction are one part, with the
+  // amounts between them (what comes after the last one stays where it is);
+  // in a command each word is its own
+  var IN_LTR = new RegExp("`[^`]+`|" + QUOTED + "|" + WORDS + "(?:[,.!?\\u2026\\u060c]?[ \\t\\u00a0]+(?:" + AMOUNT + "[ \\t\\u00a0]+)?" + WORDS + ")*|" + AN + "+", "gu");
   var IN_CODE = new RegExp(WORD + "|" + AN + "+", "gu");
   // from right to left: what may hold such letters and still is no part of the sentence
   var IN_RTL = new RegExp("`[^`]+`|" + QUOTED + "|[^\\s`\\u201c-\\u201e\\u00ab\\u00bb]+", "gu");
@@ -53,6 +58,8 @@
   // a call of a tool as harness writes its question (askshow.zig), whose lines are the call's own
   var CALL = /^[^\n]*(?:Run a command|Use a connected service|Spend or move money|Run a tool it wrote) \(/;
   var SHELL = /^[^\n]*Run a command \(/;
+  // what a page says of an answer: the answer's own label is the rest of it
+  var ANSWERED = /^Answered: (.*[^.])\.?$/;
 
   /** What an item's lines are: "shell" (a command's), "call" (another tool's), or undefined: prose. (`text` says it itself where the title is another.) */
   function call(title, text) {
@@ -135,7 +142,9 @@
           if (own === "rtl") out.push([at + i + 1, at + i + m.length - 1, "rtl"]);
           return parts(m.slice(1, -1), own, at + i + 1, out);
         }
-        out.push([at + i, at + i + m.length, ANY.exec(m) && side(m) === "rtl" ? "rtl" : "ltr"]);
+        var way = side(m) === "rtl" ? "rtl" : "ltr";
+        out.push([at + i, at + i + m.length, way]);
+        if (way === "rtl" && /\d/.test(m)) parts(m, way, at + i, out);
       });
       return;
     }
@@ -189,7 +198,11 @@
       if (ANY.test(l)) {
         // (in a call, a text of several lines is set in by two blanks: prose)
         var own = as && !(as === "call" && /^ {2}/.test(l)) ? as : side(plain ? plain.slice(at, at + l.length) : l) || side(l);
-        parts(l, own === "rtl" || own === "code" ? own : own === "shell" || SHELL.test(l) ? "code" : "ltr", at, out);
+        var said = own === "label" && ANSWERED.exec(l);
+        if (said && side(said[1]) === "rtl") {
+          out.push([at + 10, at + 10 + said[1].length, "rtl"]);
+          parts(said[1], "rtl", at + 10, out);
+        } else parts(l, own === "rtl" || own === "code" ? own : own === "shell" || SHELL.test(l) ? "code" : "ltr", at, out);
         if (turned && own === "rtl") turned(at, at + l.length);
       }
       at += l.length + 1;

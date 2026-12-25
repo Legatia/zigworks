@@ -2234,8 +2234,20 @@ await check('bidi.js: a command, an address and an amount in a Hebrew line stand
 });
 
 // (a text of 40 KB of these took ten seconds and more, and the page stood still)
+await check('bidi.js: in an English line an amount between Hebrew words is one of them, and the label of an answer that was given runs its own way whole', () => {
+  const ltr = (s) => apart(s, 'label');
+  eq(ltr('Run 8 · מחר ב-9:00 בבוקר · Running'), 'מחר ב-9:00 בבוקר < | 9:00 >', 'a time with its prefix:');
+  eq(ltr('Open בעוד 24 שעות'), 'בעוד 24 שעות <', 'a number:');
+  eq(ltr('Open עוד 500 € ביום'), 'עוד 500 € ביום < | 500 € >', 'an amount:');
+  eq(ltr('גדי 5, שרה 3'), 'גדי < | שרה <', 'the amount after a name stays where it is:');
+  eq(ltr('Answered: תזכורת בשעה 9:00.'), 'תזכורת בשעה 9:00 < | 9:00 >', 'a label that ends with a time:');
+  eq(ltr('Answered: אישור.'), 'אישור <', 'a word:');
+  eq(ltr('Answered: Allow 24 h.'), '', 'a label of Latin letters:');
+  eq(ltr('Answered: Send to גדי 5.'), 'גדי <', 'one with a Hebrew name:');
+});
+
 await check('bidi.js: a long text of brackets, quotes, dashes or blanks takes no time', () => {
-  for (const c of [' ', '.', '(', ')', '"', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/']) for (const as of [undefined, 'label', 'code', 'call']) {
+  for (const c of [' ', '.', '(', ')', '"', '“', '«', '- ', '` ', '1', '1-', 'x.', 'ב/', 'ב 1 ', 'ב-1', '1 ']) for (const as of [undefined, 'label', 'code', 'call']) {
     const at = performance.now();
     bidi.all('א x' + c.repeat(40000 / c.length) + 'ב', as);
     const ms = performance.now() - at;

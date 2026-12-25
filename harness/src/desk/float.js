@@ -747,7 +747,7 @@ function renderNeed() {
   } else {
     const row = el("div", "choices");
     (it.choices || []).forEach((c, i) => {
-      const b = bidi.text(put(el("button", REFUSING.includes(c.key) ? "" : "allows"), c.label), "label");
+      const b = bidi.apart(put(el("button", REFUSING.includes(c.key) ? "" : "allows"), c.label));
       b.type = "button";
       b.dataset.k = "c" + i;
       b.addEventListener("click", (e) => answer(box, it, c, b, e));

@@ -1342,7 +1342,7 @@
     });
     var row = el("div", "choices");
     (it.choices || []).forEach(function (c) {
-      var btn = bidi.text(mark(el("button"), c.label), "label");
+      var btn = bidi.apart(mark(el("button"), c.label));
       btn.type = "button";
       btn.addEventListener("click", function (e) {
         if (stray(e, b)) return;

@@ -1704,7 +1704,7 @@ function itemBox(it, inChat, shut) {
   if (meta.textContent) box.append(bidi.text(meta, "label"));
   const row = el("div", "choices");
   (it.choices || []).forEach((c) => {
-    const b = bidi.text(spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || ""), "label");
+    const b = bidi.apart(spell(el("button", "cut-s" + (REFUSING.includes(c.key) ? "" : " allows")), c.label || ""));
     b.type = "button";
     b.addEventListener("click", () => answer(box, it, c.key, null, b));
     row.append(b);
