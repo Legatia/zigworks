@@ -5798,7 +5798,8 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
     // in a review of the memory nothing is written, so nothing is asked:
     // the call is kept as a proposal for the owner
     if (tool == .remember and !r.isPrivate()) if (r.memory_review) |rev| return proposeItem(r, a, rev, arg, input_json, now_s);
-    // what the owner sees besides the argument
+    // what the owner sees besides the argument (its first line ends the
+    // question's title: no colon there)
     const detail: []const u8 = switch (tool) {
         .write_file => blk: {
             const v = jv.parse(a, input_json);
@@ -5807,11 +5808,11 @@ fn callToolRaw(r: *Run, a: std.mem.Allocator, name: []const u8, raw_input: []con
                 const old = jv.str(jv.get(v, "old")) orelse "";
                 const new = jv.str(jv.get(v, "new")) orelse "";
                 const every = if (jv.boolean(jv.get(v, "all")) orelse false) " (every time)" else "";
-                break :blk try std.fmt.allocPrint(a, "replacing{s} {d} bytes:\n{s}\nwith {d} bytes:\n{s}", .{ every, old.len, old, new.len, new });
+                break :blk try std.fmt.allocPrint(a, "replacing{s} {d} bytes\n{s}\nwith {d} bytes:\n{s}", .{ every, old.len, old, new.len, new });
             }
             const content = jv.str(jv.get(v, "content")) orelse "";
             const append = jv.boolean(jv.get(v, "append")) orelse false;
-            break :blk try std.fmt.allocPrint(a, "{d} bytes{s}:\n{s}", .{ content.len, if (append) " added to its end" else "", content });
+            break :blk try std.fmt.allocPrint(a, "{d} bytes{s}\n{s}", .{ content.len, if (append) " added to its end" else "", content });
         },
         // a fact noted: the whole of it (rules match `note NAME FIELD`)
         .people => blk: {
@@ -7225,7 +7226,7 @@ fn postThrough(r: *Run, a: std.mem.Allocator, p: *const Post, target: Target, as
     for (p.files, 0..) |f, i| try names.print(a, "{s}{s}", .{ if (i > 0) ", " else "", f.name });
     const labels = try std.mem.join(a, " | ", p.buttons);
     // the whole post, the files' names and the quick replies
-    const detail = try std.fmt.allocPrint(a, "{d} bytes:\n{s}{s}{s}{s}{s}", .{ p.text.len, p.text, if (names.items.len > 0) "\nfiles: " else "", names.items, if (labels.len > 0) "\nbuttons: " else "", labels });
+    const detail = try std.fmt.allocPrint(a, "{d} bytes\n{s}{s}{s}{s}{s}", .{ p.text.len, p.text, if (names.items.len > 0) "\nfiles: " else "", names.items, if (labels.len > 0) "\nbuttons: " else "", labels });
     const refused = try decideAndAskWith(r, a, .send, "send", target.name, detail, r.now(), .{ .shared = target.shared, .ask_why = ask_why });
     const private = r.isPrivate() or target.private;
     const files: ?[]const u8 = if (names.items.len > 0) names.items else null;
@@ -9880,7 +9881,7 @@ test "edit_file_is_a_write_at_the_gate" {
     try t.expect(std.mem.indexOf(u8, try f.e.request(2), "replaced 1 occurrence in notes/a.txt") != null);
     try t.expectEqualStrings("three two", try f.e.tmp.dir.readFileAlloc(t.io, "ws/notes/a.txt", a, .unlimited));
     try t.expectEqual(1, f.asked);
-    try t.expectEqualStrings("Write a file (edit_file): .env, replacing 3 bytes:\nA=1\nwith 3 bytes:\nA=2", f.last_what);
+    try t.expectEqualStrings("Write a file (edit_file): .env, replacing 3 bytes\nA=1\nwith 3 bytes:\nA=2", f.last_what);
     try t.expectEqualStrings("A=1\n", try f.e.tmp.dir.readFileAlloc(t.io, "ws/.env", a, .unlimited));
     // noted as written, and the folder kept before the change
     try t.expectEqualStrings("notes/a.txt (agent:main, chat)", (try written.list(a)).?.text);

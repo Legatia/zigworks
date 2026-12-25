@@ -27104,12 +27104,12 @@ test "send_to_a_shared_conversation_asks_every_time_without_24h_and_is_denied_un
     try f.core.startWorker();
     try f.core.handleText("tell the family");
     // the whole post is shown, in main, with no Allow 24 h
-    try f.rec.waitIn("main", "BUTTONS Allow this? [1]\nSend a message (send): family, 12 bytes:\nDinner at 7.");
+    try f.rec.waitIn("main", "BUTTONS Allow this? [1]\nSend a message (send): family, 12 bytes\nDinner at 7.");
     try t.expect(f.lastButtons().get("day") == null);
     try f.press("once");
     try f.rec.waitIn("family", "Dinner at 7.");
     // asked again: an answer covers one post
-    try f.rec.waitIn("main", "BUTTONS Allow this? [2]\nSend a message (send): family, 12 bytes:\nBring salad.");
+    try f.rec.waitIn("main", "BUTTONS Allow this? [2]\nSend a message (send): family, 12 bytes\nBring salad.");
     try t.expect(f.lastButtons().get("day") == null);
     try f.press("deny");
     try f.rec.waitFor("asked twice");
@@ -27212,7 +27212,7 @@ test "an_attachment_outside_the_workspace_or_holding_a_stored_secret_is_refused"
     try f.core.startWorker();
     try f.core.handleText("send me the files");
     // a name starting with "." is asked, as write_file is
-    try f.rec.waitFor("BUTTONS Allow this? [1]\nSend a message (send): main, 3 bytes:\nenv\nfiles: .env");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nSend a message (send): main, 3 bytes\nenv\nfiles: .env");
     try f.press("deny");
     try f.rec.waitFor("DOC flats.csv (13 bytes)");
     try f.rec.waitIn("main", "Here is the list.");
