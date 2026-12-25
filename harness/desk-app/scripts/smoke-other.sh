@@ -745,7 +745,9 @@ if [ -n "${DESK_SMOKE_HARNESS:-}" ]; then
     sleep 1
     desk_probe smallest "$fits"
     expect_probe '"inside ' "real harness: and inside the smallest window"
-    desk_probe newest "(function () { var l = document.getElementById('log'); return [l.children.length >= 12 && l.scrollHeight - l.scrollTop - l.clientHeight < 2 ? 'shown' : 'hidden', l.scrollHeight, l.scrollTop, l.clientHeight].join(' '); })()"
+    # (the page puts the newest message back when it draws the new size, and a
+    # loaded computer draws that late: its place is asked for until it is there)
+    desk_until newest "(function () { var l = document.getElementById('log'); return [l.children.length >= 12 && l.scrollHeight - l.scrollTop - l.clientHeight < 2 ? 'shown' : 'hidden', l.scrollHeight, l.scrollTop, l.clientHeight].join(' '); })()" '"shown ' 10
     expect_probe '"shown ' "real harness: and the newest message is still the one shown"
     # the sound button says which way it is by its drawing, not only its colour
     sound="(function () { var b = document.getElementById('muteBtn'), d = function (id) { var e = document.getElementById(id); return e ? getComputedStyle(e).display : 'missing'; }; return [b.getAttribute('aria-pressed') === 'true' ? 'muted' : 'sounding', 'waves', d('muteWaves') === 'none' ? 'off' : 'on', 'cross', d('muteCross') === 'none' || d('muteCross') === 'missing' ? 'off' : 'on'].join(' '); })()"
