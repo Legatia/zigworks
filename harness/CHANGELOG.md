@@ -86,6 +86,8 @@ under `harness-vVERSION`.
   channel that hangs holds up no other, no urgent alert nor who is told of it
   next, no reminder for more than 15 seconds and no stop. "Send again" on the desk says "Sending to Telegram."; `/overview`, `/card` and
   what `/setup` asks stand there at once too.
+- A notice of an upgrade that a change made on the desk brings up is sent
+  again when Telegram didn't take it. It was said to be sent, and lost.
 - A question Telegram didn't take is answered on the desk, where it says "Not
   delivered to Telegram.": with a desk page open the run waits for you. It
   went on without an answer at once, also when you had just answered it on

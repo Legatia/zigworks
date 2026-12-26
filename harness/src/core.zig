@@ -15316,7 +15316,8 @@ pub const Core = struct {
     /// A one-time notice of an upgrade (what was moved, or could not be):
     /// kept in state/notices until it reaches main (and the desk through
     /// it), so a stop or a failed send loses none, and said once. Sent now
-    /// when a channel is attached; else at `attach`, or by the tick.
+    /// when a channel is attached; else at `attach`, or by the tick, as one
+    /// that a request of the desk's raises.
     fn notice(c: *Core, by: []const u8, label: []const u8, text: []const u8, private: bool) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
@@ -15338,6 +15339,9 @@ pub const Core = struct {
     fn deliverNotices(c: *Core) void {
         if (c.chan == null) return;
         if (held) |h| if (h.add(.notices)) return;
+        // a request of the desk's waits for no channel, and one is told only
+        // when its channel has it: the tick sends it
+        if (at_desk) return;
         // one sender at a time (the tick, attach, a move): none twice
         if (c.notices_busy.swap(true, .acq_rel)) return;
         defer c.notices_busy.store(false, .release);
@@ -58292,6 +58296,31 @@ test "the_settings_lock_is_free_while_a_channel_hangs_in_the_tick" {
     try t.expectEqual(0, f.rec.count("Race 1: keep one"));
     after.do(f.core);
     try t.expectEqual(1, f.rec.count("Race 1: keep one"));
+}
+
+test "a_notice_a_request_of_the_desk_s_raises_waits_until_telegram_has_it" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    f.core.fixed_now = util.parseIso("2099-03-05T12:00:00Z").?;
+    const text = "The old list was moved to lists.";
+    const sent = "\"event\":\"sent\",\"by\":\"harness:upgrade\"";
+    // Telegram refuses it once
+    f.rec.setFail(error.ConnectionClosed);
+    Core.at_desk = true;
+    f.core.notice(Core.upgrade_by, "lists", text, false);
+    Core.at_desk = false;
+    outDone(&f);
+    f.core.tick();
+    f.rec.setFail(null);
+    try expectLacks(try logText(&f), sent);
+    // a minute later it goes, once
+    f.core.fixed_now = util.parseIso("2099-03-05T12:01:01Z").?;
+    f.core.tick();
+    f.core.tick();
+    try t.expectEqual(1, f.rec.count(text));
+    try t.expectEqual(1, std.mem.count(u8, try logText(&f), sent));
+    try t.expectEqual(1, std.mem.count(u8, try deskSays(&f, "main"), text));
 }
 
 test "an_item_closed_to_make_room_under_a_lock_changes_its_message_after_it" {
