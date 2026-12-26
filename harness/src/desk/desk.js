@@ -3249,10 +3249,10 @@ function handWords() {
 // Nor has it its answers there: the focus goes from one of them, or from the
 // field, to the same control under Needs you, or to the card's "Answer under
 // Needs you" where there is none. Wide again that link goes, and the focus
-// goes from it to the card. What came from the card goes back to it, words
-// and all, while the focus is still on it (`carried`: the control it went to,
-// which of its item's that is, whether words went with it, and where the side
-// panel stood).
+// goes from it to the card. What came from the card goes back to it while the
+// focus is still on it, and with it the words that stand in the field by then,
+// typed before or since (`carried`: the control it went to, which of its
+// item's that is, and where the side panel stood).
 let carried = null;
 let sideAt = 0;
 const controls = (box) => [...box.querySelectorAll(".choices button, .choices input, .said .away")];
@@ -3295,10 +3295,12 @@ narrow.addEventListener("change", (e) => {
     if (!came || came.to !== had) return;
     const card = boxesOf($("log"), box.it).find((x) => !x.classList.contains("gone"));
     const to = card && controls(card)[came.nth];
+    // (the card's own words are never written over)
     if (!to || typed(card)) return;
-    if (came.words) {
-      card.querySelector(".answer input").value = box.querySelector(".answer input").value;
-      box.querySelector(".answer input").value = "";
+    const [from, field] = [box, card].map((x) => x.querySelector(".answer input"));
+    if (from && field) {
+      field.value = from.value;
+      from.value = "";
       worded(card);
     }
     heldRows(() => { document.querySelector(".side").scrollTop = came.side; }, S.drawn);
@@ -3315,10 +3317,10 @@ narrow.addEventListener("change", (e) => {
     const link = boxesOf($("log"), box.it).map((x) => x.querySelector(".to-needs")).find((x) => x && x.getClientRects().length);
     return carry(link || $("needsH"));
   }
-  // (its words stand behind those that were in the field already)
-  const by = words && caret ? to.value.length - long : 0;
+  // (its words stand behind those that were in the field already, and so does the next letter)
+  const by = caret ? to.value.length - (words ? long : 0) : 0;
   carry(to, caret && [caret[0] + by, caret[1] + by, caret[2]]);
-  if (!shut && !own) carried = { to, nth, words, side: sideAt };
+  if (!shut && !own) carried = { to, nth, side: sideAt };
 });
 
 // The newest messages kept in the log (as many as harness gives of a

@@ -535,8 +535,9 @@ under `harness-vVERSION`.
   or "Needs you" out of view.
 - When the window is made narrow while you are at an answer or at the field
   of a question in the chat, the keyboard goes with the words to the same
-  one under Needs you, and back when it is wide again. It was at the top of
-  the page then, and the next letters went nowhere.
+  one under Needs you, and back with all you typed there when it is wide
+  again. It was at the top of the page then, and the next letters went
+  nowhere.
 - "Sending this denies the open question." stays in sight over the message
   field in a low window too. Another note there could push it out of view.
 - A title or name written from right to left keeps its first words where the
