@@ -22118,7 +22118,7 @@ pub const Core = struct {
         const src = snapshots_mod.sourceFor(a, c.io, &c.snaps, c.workspace, c.folderRoles(), folder) catch |e| return .{ .say = switch (e) {
             error.NoSuchEnv => try std.fmt.allocPrint(a, "No environment {s}.", .{folder["env:".len..]}),
             error.OutsideWorkspace => try std.fmt.allocPrint(a, "{s} is outside the workspace.", .{folder}),
-            else => try std.fmt.allocPrint(a, "Can't read {s}: {s}.", .{ folder, @errorName(e) }),
+            else => try std.fmt.allocPrint(a, "Can't read {s}: {s}.", .{ folder, snapshots_mod.whyNot(e) }),
         } };
         return .{ .src = src };
     }
@@ -22192,7 +22192,7 @@ pub const Core = struct {
         };
         const ch = c.snaps.changes(a, src.name, fi.id) catch |e| return switch (e) {
             error.NoSuchSnapshot => std.fmt.allocPrint(a, "No snapshot {d} of {s}.", .{ fi.id, src.name }),
-            else => std.fmt.allocPrint(a, "Can't read snapshot {d} of {s}: {s}.", .{ fi.id, src.name, @errorName(e) }),
+            else => std.fmt.allocPrint(a, "Can't read snapshot {d} of {s}: {s}.", .{ fi.id, src.name, snapshots_mod.whyNot(e) }),
         };
         if (ch.added.len + ch.changed.len + ch.removed.len == 0)
             return if (ch.before) |b| std.fmt.allocPrint(a, "No changes since {d}.", .{b}) else std.fmt.allocPrint(a, "Snapshot {d} is the first of {s}, and it has no files.", .{ fi.id, src.name });
@@ -22232,6 +22232,7 @@ pub const Core = struct {
             error.NotMountedThen => std.fmt.allocPrint(a, "Not restored: {s} was not mounted when snapshot {d} was taken; a restore would delete the files on it.", .{ src.name, fi.id }),
             else => std.fmt.allocPrint(a, "Not restored: {s}.", .{snapshots_mod.whyNot(e)}),
         };
+        if (r.refused) |why| return std.fmt.allocPrint(a, "Not restored: {s}.", .{why});
         _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // (it may have brought an undone run's changes back)
         c.undone = .{};
@@ -22258,7 +22259,7 @@ pub const Core = struct {
             try undo_mod.asItIs(&out, a, r.kept);
         }
         if (r.left_out > 0) try out.print(a, " {d} file{s} the snapshot had left out stay{s}.", .{ r.left_out, if (r.left_out == 1) "" else "s", if (r.left_out == 1) "s" else "" });
-        try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
+        if (r.written.len + r.deleted.len > 0) try out.print(a, " /restore {s} {d} undoes it.", .{ src.name, r.before_id });
         return out.items;
     }
 
@@ -34929,7 +34930,7 @@ test "restore_says_how_many_files_the_snapshot_had_left_out" {
     try t.expectEqualStrings("Restored notes to 1: deleted new.md. 2 files the snapshot had left out stay. /restore notes 2 undoes it.", try f.core.command(a, "/restore notes 1"));
     for ([_][]const u8{ "cache/one", "cache/deep/two", "old.md" }) |p| try t.expect(isIn(&f, notes, p));
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "cache/one" }));
-    try t.expectEqualStrings("Restored notes to 1: nothing differed. 1 file the snapshot had left out stays. /restore notes 3 undoes it.", try f.core.command(a, "/restore notes 1"));
+    try t.expectEqualStrings("Restored notes to 1: nothing differed. 1 file the snapshot had left out stays.", try f.core.command(a, "/restore notes 1"));
 }
 
 test "restore_and_undo_name_what_they_leave_as_it_is" {
@@ -34955,7 +34956,7 @@ test "restore_and_undo_name_what_they_leave_as_it_is" {
     _ = try withNotes(&f, "[notes]\nskip = cache\n");
     f.core.snaps.max_file = 7;
     try t.expectEqualStrings("Nothing of run 41 was undone.\nLeft as they are: notes/a.md (over 7 bytes now), notes/big.bin (over 7 bytes now), notes/cache/ (left out by skip now).", try f.core.command(a, "/undo 41"));
-    try t.expectEqualStrings("Restored notes to 1: nothing was written. Left as they are: a.md (over 7 bytes now), big.bin (over 7 bytes now), cache/ (left out by skip now). /restore notes 4 undoes it.", try f.core.command(a, "/restore notes 1"));
+    try t.expectEqualStrings("Restored notes to 1: nothing was written. Left as they are: a.md (over 7 bytes now), big.bin (over 7 bytes now), cache/ (left out by skip now).", try f.core.command(a, "/restore notes 1"));
     for ([_][]const u8{ "a.md", "big.bin", "cache/one" }) |p| try t.expectEqualStrings("of today", try Io.Dir.cwd().readFileAlloc(t.io, try std.fs.path.join(a, &.{ notes, p }), a, .unlimited));
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "a.md" }), .data = "short" });
     try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "big.bin" }));
@@ -34978,6 +34979,34 @@ test "a_folder_too_big_for_snapshots_is_said_in_status" {
 // ---- undo ----
 
 const undo_t = @import("undo.zig");
+
+test "a_folder_a_run_removed_whole_is_back_with_undo_and_with_restore" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const src = (try f.core.snapSource(a, "notes")).src;
+    const old = try std.fs.path.join(a, &.{ notes, "old.md" });
+    _ = try f.core.snaps.take(a, src, .{ .when = .before, .by = .{ .rid = 41, .conversation = "main" } });
+    try Io.Dir.cwd().deleteTree(t.io, notes);
+    _ = try f.core.snaps.take(a, src, .{ .when = .after, .by = .{ .rid = 41, .conversation = "main" } });
+    try t.expectEqualStrings("Undid run 41: put back notes/old.md.\n/restore notes 3 takes the undo back.", try f.core.command(a, "/undo 41"));
+    try t.expectEqualStrings("old", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
+    try Io.Dir.cwd().deleteTree(t.io, notes);
+    try t.expectEqualStrings("Restored notes to 1: wrote old.md. /restore notes 4 undoes it.", try f.core.command(a, "/restore notes 1"));
+    try t.expectEqualStrings("old", try Io.Dir.cwd().readFileAlloc(t.io, old, a, .unlimited));
+    // one that changed nothing has nothing to undo
+    try t.expectEqualStrings("Restored notes to 1: nothing differed.", try f.core.command(a, "/restore notes 1"));
+    // where it can't be made (Windows lets a program write in any folder)
+    if (builtin.os.tag == .windows) return;
+    try Io.Dir.cwd().deleteTree(t.io, notes);
+    var dir = try Io.Dir.cwd().openDir(t.io, f.core.workspace, .{ .iterate = true });
+    defer dir.close(t.io);
+    try dir.setPermissions(t.io, .fromMode(0o555));
+    defer dir.setPermissions(t.io, .fromMode(0o755)) catch {};
+    try t.expectEqualStrings("Not restored: the folder is gone and can't be made: not allowed.", try f.core.command(a, "/restore notes 1"));
+}
 
 /// folders.ini as `text`, applied, and the workspace's `notes` with one
 /// file; its path.

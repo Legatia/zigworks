@@ -175,6 +175,11 @@ under `harness-vVERSION`.
   goes back with its `-wal` file, or both stay.
 - `/undo`, `/restore` and `/snapshot` say "the disk is full", no longer
   "NoSpaceLeft".
+- Undo and `/restore` make a folder again that is gone, then put its files
+  back. They put none back and said "Not put back: a.md (FileNotFound)." Where
+  it can't be made: "the folder is gone and can't be made: not allowed".
+- A `/restore` that changed nothing no longer names a `/restore` that undoes
+  it.
 - Apply, for a run in a copy, names the files it wrote over or removed that
   the snapshot taken first doesn't hold ("Not in the snapshot taken first:
   big.txt."), and says so when no snapshot was taken, and why.
