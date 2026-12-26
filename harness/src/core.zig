@@ -53717,7 +53717,7 @@ test "the_state_follows_harness_facts" {
     f.core.fixed_now = day0 + 2 * 3600;
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"state\":\"quiet\"");
     // a run going
-    const id = Core.deskBegin(f.core, "owner", "main", "look");
+    const id = Core.deskBegin(f.core, "owner", "main", "look", false);
     try expectHas(deskCall(&f, .GET, "state", "", "").body, "\"state\":\"working\"");
     // an item open
     _ = try f.core.addItem(.{ .kind = "question", .by = "owner", .conversation = "main", .waiter = "harness", .title = "Order milk?", .body = "Order milk?", .choices = &.{.{ .key = "yes", .label = "Yes" }} });
