@@ -38,6 +38,9 @@ it** takes `/setup home leave NAME` (left out of home.ini), `/setup home
 ask NAME` (asked every time) and `/setup home allow NAME` (a switch it
 couldn't place, now a light or a plug; a lock, valve, alarm or opener
 stays asked), then shows the message again. A sensor is never switched.
+An answer writes only what its own message showed: a newer `/setup home`
+closes the older message, and an answer to that one writes nothing. The
+car, the calendar and the mailboxes alike.
 
 **`/setup car CLIENT_ID VEHICLE_ID USER_ID`**, after `harness secret add
 smartcar` (the Smartcar application's client secret), shows car.ini: start
@@ -56,7 +59,9 @@ shows the exact lines Turn on writes (the workflow file, its
 `triggers.ini` section and its `rules` lines), then offers it again; no
 rules syntax is shown unless you ask. Turn on writes them, marked
 `added by /setup routines DATE`; a routine your home has nothing for
-(no lock, no leak sensor, no car) is not offered. They are workflows like
+(no lock, no leak sensor, no car) is not offered. If its times or devices
+changed since the offer, Turn on writes nothing and offers it as it is
+now. They are workflows like
 any other ([Workflows](triggers-and-workflows.md#workflows)): `/workflows` lists them, `/workflow rm NAME`
 turns one off, and the files can be edited and `/reload`ed.
 

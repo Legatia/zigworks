@@ -7573,19 +7573,19 @@ pub const Core = struct {
             c.say(std.fmt.allocPrint(a, "Item {d}: the grant could not be written ({s}); nothing changed.", .{ id, @errorName(e) }) catch "The grant could not be written; nothing changed.");
             return .not_offered;
         };
-        // setup's answer: written and applied first (the words not kept: an
-        // address is in state/setup, a token never)
-        var setup_done: ?SetupDone = null;
-        if (setup) |s| setup_done = c.setupAnswer(a, s.run, s.conv, key, said) catch |e| {
-            c.unsettle(id);
-            // (a file may be written when a later one fails: tapping again
-            // writes them all again, the same)
-            c.sayIn(s.conv, std.fmt.allocPrint(a, "Not done: {s}.", .{setupWhy(e)}) catch "Not done.");
-            return .failed;
-        };
+        // setup's answer: written, applied and closed under setup's lock
+        if (setup) |s| {
+            const was_open = c.setupAnswer(a, id, s.run, s.conv, key, said, via) catch |e| {
+                c.unsettle(id);
+                // (a file may be written when a later one fails: tapping again
+                // writes them all again, the same)
+                c.sayIn(s.conv, std.fmt.allocPrint(a, "Not done: {s}.", .{setupWhy(e)}) catch "Not done.");
+                return .failed;
+            };
+            return if (was_open) .taken else .closed;
+        }
         // closing it ends `settling`: no other answer slips in before
-        if (!c.settle(id, .answered, .{ .key = key, .text = if (setup != null) null else said, .at = c.now(), .via = via })) return .closed;
-        if (setup_done) |d| c.setupFollow(a, setup.?.conv, d);
+        if (!c.settle(id, .answered, .{ .key = key, .text = said, .at = c.now(), .via = via })) return .closed;
         // closed first: a second tap makes nothing
         if (pay) |p| c.startPayment(p.call, if (c.isShared(p.conv)) "main" else p.conv, id);
         return .taken;
@@ -18275,8 +18275,8 @@ pub const Core = struct {
         Io.Dir.cwd().deleteFile(c.io, check_path) catch {};
         if (!checked.ok) return std.fmt.allocPrint(a, "The butler's mailbox didn't answer: {s}. Check the address and its app password (harness secret add mail-butler), then /setup mail again.", .{mailWords(if (checked.out.len > 0) checked.out else checked.err)});
         const joined = try std.mem.join(a, ", ", owners.items);
-        try util.writeReplace(c.io, try c.setupPath(a, "mail-own"), try std.fmt.allocPrint(a, "{s}\n{s}\n{s}\n{s}\n", .{ own.address, imap, smtp, try std.ascii.allocLowerString(a, joined) }));
         c.withdrawSetupItems(a, "mail setup");
+        try util.writeReplace(c.io, try c.setupPath(a, "mail-own"), try std.fmt.allocPrint(a, "{s}\n{s}\n{s}\n{s}\n", .{ own.address, imap, smtp, try std.ascii.allocLowerString(a, joined) }));
         _ = try c.addItem(.{ .kind = "setup", .run = "mail setup", .conversation = conv, .title = "The butler's mailbox answers", .body = try std.fmt.allocPrint(a, "{s} answers. Mail to it from {s} is a message to me, answered in the same thread from {s}; mail from anyone else is never a command, only one line a day.", .{ own.address, joined, own.address }), .choices = &.{ .{ .key = "yes", .label = "Looks right" }, .{ .key = "change", .label = "Change it" } }, .expires = c.now() + 7 * 86400 });
         return "";
     }
@@ -18488,8 +18488,8 @@ pub const Core = struct {
         const checked = c.runProgram(a, &.{ prog, "check", check_path }, .{ "MAIL_MINE", secret }, 120);
         Io.Dir.cwd().deleteFile(c.io, check_path) catch {};
         if (!checked.ok) return std.fmt.allocPrint(a, "Your mailbox didn't answer: {s}. Check the address and its app password (harness secret add mail-mine), then /setup mail mine again.", .{mailWords(if (checked.out.len > 0) checked.out else checked.err)});
-        try util.writeReplace(c.io, try c.setupPath(a, "mail-mine"), try std.fmt.allocPrint(a, "{s}\n{s}\n", .{ mine.address, imap }));
         c.withdrawSetupItems(a, "mail mine");
+        try util.writeReplace(c.io, try c.setupPath(a, "mail-mine"), try std.fmt.allocPrint(a, "{s}\n{s}\n", .{ mine.address, imap }));
         // what was found, in its words: "INBOX: 1204 mails, 12 unread"
         const found = blk: {
             const out = checked.out;
@@ -19738,27 +19738,29 @@ pub const Core = struct {
         // its log of changes in harness's state folder
         const log_line = try std.fmt.allocPrint(a, "log = {s}", .{try std.fs.path.join(a, &.{ c.paths.state, "calendar-changes.jsonl" })});
         const text = try std.mem.replaceOwned(u8, a, found.out, "log = calmcp.jsonl", log_line);
-        try util.writeReplace(c.io, try c.setupPath(a, "calendar-auth"), if (google) "token" else "password");
         return c.showCalendar(a, conv, text, prog, env);
     }
 
-    /// The pending calendar file `text`: written to state/setup/, checked
-    /// with `calmcp check`, shown with what mcp.ini and rules get, then the
+    /// The pending calendar file `text`: written to state/setup/ (the
+    /// question about the one before it withdrawn first), checked with
+    /// `calmcp check`, shown with what mcp.ini and rules get, then the
     /// summary item.
     fn showCalendar(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, prog: []const u8, env: [2][]const u8) ![]const u8 {
+        c.withdrawSetupItems(a, "setup calendar");
         const pending = try c.setupPath(a, "calendar.ini");
+        const token = std.mem.eql(u8, env[0], "CALDAV_TOKEN");
+        try util.writeReplace(c.io, try c.setupPath(a, "calendar-auth"), if (token) "token" else "password");
         try util.writeReplace(c.io, pending, text);
         const checked = c.runProgram(a, &.{ prog, "check", pending }, env, 90);
         if (!checked.ok) return std.fmt.allocPrint(a, "The calendar file doesn't work yet: {s}.", .{calmcpWords(checked.err)});
         c.sayIn(conv, try std.fmt.allocPrint(a, "calendar.ini, as Looks right writes it:\n\n{s}", .{text}));
         var o: std.ArrayList(u8) = .empty;
-        const section = try diary_mod.calendarSection(a, prog, try c.dataPath(a, "calendar.ini"), std.mem.eql(u8, env[0], "CALDAV_TOKEN"));
+        const section = try diary_mod.calendarSection(a, prog, try c.dataPath(a, "calendar.ini"), token);
         if (!std.mem.eql(u8, std.mem.trim(u8, (try butler.sectionOf(a, c.readOr(a, c.paths.mcp), "calendar")) orelse "", " \n"), std.mem.trim(u8, section, " \n")))
             try o.print(a, "mcp.ini gets:\n{s}\n", .{section});
         const lines = try diary_mod.calendarRules(a);
         if (!c.rulesHave(a, lines)) try o.print(a, "{s}rules gets:\n{s}\n", .{ if (o.items.len > 0) "\n" else "", lines });
         if (o.items.len > 0) c.sayIn(conv, o.items);
-        c.withdrawSetupItems(a, "setup calendar");
         const n = std.mem.count(u8, text, "\n[calendar ");
         _ = try c.addItem(.{ .kind = "setup", .run = "setup calendar", .conversation = conv, .title = try std.fmt.allocPrint(a, "I found {d} calendar{s}", .{ n, if (n == 1) "" else "s" }), .body = try diary_mod.calendarSummary(a, checked.out), .choices = &.{ .{ .key = "yes", .label = "Looks right" }, .{ .key = "change", .label = "Change it" } }, .expires = c.now() + 7 * 86400 });
         return "";
@@ -20124,10 +20126,11 @@ pub const Core = struct {
 
     const token_pasted = "That looks like a token, not an address: I kept nothing of it. Delete that message, and store the token in a terminal where harness runs: harness secret add ha.";
 
-    /// The pending home file `text`: written to state/setup/, checked with
-    /// `homemcp check`, shown with what mcp.ini and rules get, then the
-    /// summary item.
+    /// The pending home file `text`: written to state/setup/ (the question
+    /// about the one before it withdrawn first), checked with `homemcp
+    /// check`, shown with what mcp.ini and rules get, then the summary item.
     fn showHome(c: *Core, a: std.mem.Allocator, conv: []const u8, text: []const u8, prog: []const u8, secret: ?[2][]const u8) ![]const u8 {
+        c.withdrawSetupItems(a, "setup home");
         const pending = try c.setupPath(a, "home.ini");
         try util.writeReplace(c.io, pending, text);
         const checked = c.runProgram(a, &.{ prog, "check", pending }, secret, 60);
@@ -20139,7 +20142,6 @@ pub const Core = struct {
         c.sayIn(conv, try std.fmt.allocPrint(a, "home.ini, as Looks right writes it:\n\n{s}", .{text}));
         const adds = try c.homeAdditions(a, prog);
         if (adds.len > 0) c.sayIn(conv, adds);
-        c.withdrawSetupItems(a, "setup home");
         _ = try c.addItem(.{ .kind = "setup", .run = "setup home", .conversation = conv, .title = try std.fmt.allocPrint(a, "I found {d} devices", .{h.devices.len}), .body = try butler.homeSummary(a, h), .choices = &.{ .{ .key = "yes", .label = "Looks right" }, .{ .key = "change", .label = "Change it" } }, .expires = c.now() + 7 * 86400 });
         return "";
     }
@@ -20173,7 +20175,9 @@ pub const Core = struct {
         return std.mem.indexOf(u8, have, block.items) != null;
     }
 
-    /// Closes the open setup items of `run` (a newer one takes their place).
+    /// Closes the open setup items of `run` (a newer one takes their place):
+    /// before the newer one's file is written, so that no question ever
+    /// stands over a file it didn't show, nor after a kill between the two.
     fn withdrawSetupItems(c: *Core, a: std.mem.Allocator, run: []const u8) void {
         var ids: std.ArrayList(u64) = .empty;
         {
@@ -20208,6 +20212,7 @@ pub const Core = struct {
         const prog = c.findProgram(a, "carcloud", c.cfg.butler.carcloud) orelse
             return std.fmt.allocPrint(a, "carcloud isn't {s}: put it there (it comes with harness), or set [butler] carcloud = its path in config.ini and /reload; then /setup car again.", .{if (c.cfg.butler.carcloud.len > 0) "where [butler] carcloud says" else "next to harness or on PATH"});
         const text = try butler.carFile(a, client, vehicle, user, api, try c.setupDate(a), try std.fs.path.join(a, &.{ c.paths.state, "car-actions.jsonl" }));
+        c.withdrawSetupItems(a, "setup car");
         const pending = try c.setupPath(a, "car.ini");
         try util.writeReplace(c.io, pending, text);
         const checked = c.runProgram(a, &.{ prog, "check", pending }, .{ "SMARTCAR_CLIENT_SECRET", secret }, 120);
@@ -20218,7 +20223,6 @@ pub const Core = struct {
         const lines = try butler.setupRules(a, .car);
         if (!c.rulesHave(a, lines)) try o.print(a, "\nrules gets:\n{s}\n", .{lines});
         c.sayIn(conv, o.items);
-        c.withdrawSetupItems(a, "setup car");
         _ = try c.addItem(.{ .kind = "setup", .run = "setup car", .conversation = conv, .title = "The car answers", .body = try butler.carSummary(a, checked.out), .choices = &.{ .{ .key = "yes", .label = "Looks right" }, .{ .key = "change", .label = "Change it" } }, .expires = c.now() + 7 * 86400 });
         return "";
     }
@@ -20264,7 +20268,7 @@ pub const Core = struct {
         }
     }
 
-    /// What came of a setup answer: said after the item closes, and the
+    /// What came of a setup answer: said once the item closed, and the
     /// offer that follows.
     const SetupDone = struct { said: []const u8 = "", offer: Offer = .none, routine: ?butler.Routine = null };
 
@@ -20273,14 +20277,44 @@ pub const Core = struct {
     /// fallback.
     const Offer = enum { none, start, next, again, car, fallback };
 
-    /// An answer to a setup or routine item (`run` says which); written
-    /// and applied before the item closes. error: nothing written.
-    fn setupAnswer(c: *Core, a: std.mem.Allocator, run: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
+    /// The answer to setup or routine item `id` (`run` says which), all of
+    /// it under setup's lock: written and applied, the item closed, what
+    /// came of it said and the next offer made, so that no newer step comes
+    /// between. False, and nothing done, when one took the item's place
+    /// before (what state/setup/ holds is no longer what the item showed).
+    /// error: nothing written, the item stays open. (The words aren't kept:
+    /// an address is in state/setup, a token never.)
+    fn setupAnswer(c: *Core, a: std.mem.Allocator, id: u64, run: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8, via: inbox_mod.Via) !bool {
         var after: Held = .{ .arena = .init(c.gpa) };
         after.start();
         defer after.finish(c);
         c.setup_mutex.lockUncancelable(c.io);
         defer c.setup_mutex.unlock(c.io);
+        const shown = blk: {
+            c.inbox.mutex.lockUncancelable(c.io);
+            defer c.inbox.mutex.unlock(c.io);
+            const it = c.inbox.find(id) orelse return false;
+            if (it.status != .open) return false;
+            break :blk try a.dupe(u8, it.body);
+        };
+        if (std.mem.eql(u8, run, "setup address")) {
+            // the step it starts lets the lock go for a while: closed before
+            _ = c.settle(id, .answered, .{ .key = key, .at = c.now(), .via = via });
+            const w = std.mem.trim(u8, words orelse "", " \t\r\n<>");
+            const said = if (butler.looksLikeToken(w)) token_pasted else c.setupHome(a, conv, w) catch |e|
+                try std.fmt.allocPrint(a, "Not done: {s}.", .{setupWhy(e)});
+            c.setupFollow(a, conv, .{ .said = said });
+            return true;
+        }
+        const done = try c.setupCarryOut(a, run, shown, conv, key, words);
+        _ = c.settle(id, .answered, .{ .key = key, .at = c.now(), .via = via });
+        c.setupFollow(a, conv, done);
+        return true;
+    }
+
+    /// `setupAnswer`'s work: what `run`'s answer writes, applied. `shown`:
+    /// what the item says. The caller holds setup_mutex.
+    fn setupCarryOut(c: *Core, a: std.mem.Allocator, run: []const u8, shown: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
         const eql = std.mem.eql;
         if (std.mem.startsWith(u8, run, "mail ")) return c.mailAnswer(a, run, conv, key);
         if (std.mem.startsWith(u8, run, "habit ")) return Habits.answer(c, a, run["habit ".len..], conv, key);
@@ -20289,11 +20323,6 @@ pub const Core = struct {
         if (eql(u8, run, "manner") or eql(u8, run, "manner alone")) return Manner.answer(c, a, run, conv, key, words);
         if (eql(u8, run, "topics")) return Topics.answer(c, a, conv, key);
         if (eql(u8, run, "persona write") or eql(u8, run, "persona save")) return Persona.answer(c, a, run, conv, key, words);
-        if (eql(u8, run, "setup address")) {
-            const w = std.mem.trim(u8, words orelse "", " \t\r\n<>");
-            if (butler.looksLikeToken(w)) return .{ .said = token_pasted };
-            return .{ .said = try c.setupHome(a, conv, w) };
-        }
         if (eql(u8, run, "setup home")) {
             if (eql(u8, key, "change")) return .{ .said = change_help };
             const text = c.readOr(a, try c.setupPath(a, "home.ini"));
@@ -20334,7 +20363,7 @@ pub const Core = struct {
             if (!c.homeOn(a)) return .{ .said = "The car is connected. /setup home connects the home; its routines come then." };
             return .{ .said = "The car is connected.", .offer = .car };
         }
-        if (eql(u8, run, "routine leak-fallback")) return Emergency.fallbackAnswer(c, a, key);
+        if (eql(u8, run, "routine leak-fallback")) return Emergency.fallbackAnswer(c, a, shown, key);
         if (std.mem.startsWith(u8, run, "routine ")) {
             const r = std.meta.stringToEnum(butler.Routine, run["routine ".len..]) orelse return error.NoSuchRoutine;
             // a town for the morning summary's weather: shown again with it
@@ -20351,6 +20380,9 @@ pub const Core = struct {
             // the exact lines, then the same offer again
             if (eql(u8, key, "details")) return .{ .said = try c.routineDetails(a, r, try c.setupPicks(a)), .offer = .again, .routine = r };
             const p = try c.setupPicks(a);
+            if (!r.offered(p)) return .{ .said = try std.fmt.allocPrint(a, "{s} isn't on: what it needs isn't set up any more.", .{r.title()}), .offer = .next };
+            // the home, quiet hours or the town are others since: asked anew
+            if (!try c.stillSays(a, shown, try r.sentence(a, p))) return .{ .said = try std.fmt.allocPrint(a, changed_since, .{r.title()}), .offer = .again, .routine = r };
             // the leak with a valve: its fallback offered next
             const then: Offer = if (r == .leak and butler.fallbackOffered(p)) .fallback else .next;
             if (try c.writeRoutine(a, r, p)) |said| return .{ .said = said, .offer = then };
@@ -20358,6 +20390,13 @@ pub const Core = struct {
         }
         return error.NoSuchSetup;
     }
+
+    /// Whether an item that showed `shown` would say `body` now.
+    fn stillSays(c: *Core, a: std.mem.Allocator, shown: []const u8, body: []const u8) !bool {
+        return std.mem.eql(u8, shown, util.cut(try c.masks.scrubAlloc(a, body), inbox_mod.max_body));
+    }
+
+    const changed_since = "{s} isn't on: it changed since I asked. As it is now:";
 
     /// Routine `r`'s files for `p`, as setup's Turn on writes them: its
     /// workflow (a text it replaces kept in state/workflows/NAME/versions/),
@@ -20538,6 +20577,7 @@ pub const Core = struct {
     }
 
     /// After a setup answer closed its item: what it said, then the offer.
+    /// The caller holds setup_mutex.
     fn setupFollow(c: *Core, a: std.mem.Allocator, conv: []const u8, done: SetupDone) void {
         if (done.said.len > 0) c.sayIn(conv, done.said);
         const said: []const u8 = switch (done.offer) {
@@ -38922,6 +38962,244 @@ test "change_it_takes_edits_and_shows_the_summary_again" {
     try t.expect(std.mem.indexOf(u8, fileText(&f, try dataFile(&f, "home.ini")), "not identified at setup") == null);
 }
 
+/// harness-fake as a setup step's program, as a script: `discover` waits
+/// while the file `hold` is there (`held` says it does) and answers for the
+/// address it was given; `check` fails while the file `bad` is there.
+const SlowProgram = struct {
+    path: []const u8,
+    hold: []const u8,
+    held: []const u8,
+    bad: []const u8,
+
+    /// `from`: the address harness-fake answers for.
+    fn init(f: *Fix, from: []const u8) !SlowProgram {
+        const a = f.e.arena.allocator();
+        const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+        const p: SlowProgram = .{
+            .path = try std.fs.path.join(a, &.{ f.e.dir, "slow.sh" }),
+            .hold = try std.fs.path.join(a, &.{ f.e.dir, "slow-hold" }),
+            .held = try std.fs.path.join(a, &.{ f.e.dir, "slow-held" }),
+            .bad = try std.fs.path.join(a, &.{ f.e.dir, "slow-bad" }),
+        };
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = p.path, .data = try std.fmt.allocPrint(a,
+            \\#!/bin/sh
+            \\if [ "$1" = check ] && [ -e '{s}' ]; then echo "it does not answer" >&2; exit 1; fi
+            \\if [ "$1" != discover ]; then exec '{s}' "$@"; fi
+            \\while [ -e '{s}' ]; do : > '{s}'; sleep 0.02; done
+            \\'{s}' "$@" | sed "s#{s}#$2#"
+            \\
+        , .{ p.bad, fake, p.hold, p.held, fake, from }), .flags = .{ .permissions = .fromMode(0o755) } });
+        return p;
+    }
+
+    fn put(path: []const u8) !void {
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = "" });
+    }
+
+    fn drop(path: []const u8) void {
+        Io.Dir.cwd().deleteFile(t.io, path) catch {};
+    }
+
+    /// Until a `discover` waits (5 s).
+    fn waitHeld(p: SlowProgram) !void {
+        var ms: u32 = 0;
+        while (!exists(p.held)) : (ms += 5) {
+            if (ms > 5000) return error.TestTimedOut;
+            t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
+    }
+};
+
+/// The open item of setup step `run`.
+fn openRunId(f: *Fix, run: []const u8) ?u64 {
+    f.core.inbox.mutex.lockUncancelable(t.io);
+    defer f.core.inbox.mutex.unlock(t.io);
+    for (f.core.inbox.items.items) |it| if (it.status == .open and it.run != null and std.mem.eql(u8, it.run.?, run)) return it.id;
+    return null;
+}
+
+/// An answer to item `id`, on a thread of its own.
+const Pressing = struct {
+    f: *Fix,
+    id: u64,
+    key: []const u8 = "yes",
+    took: ?Core.Took = null,
+
+    fn run(p: *Pressing) void {
+        p.took = p.f.core.answerItem(p.id, p.key, null, .telegram);
+    }
+
+    /// Until harness is at it (5 s).
+    fn waitAtIt(p: *Pressing) !void {
+        var ms: u32 = 0;
+        while (ms < 5000) : (ms += 5) {
+            {
+                p.f.core.inbox.mutex.lockUncancelable(t.io);
+                defer p.f.core.inbox.mutex.unlock(t.io);
+                if (p.f.core.inbox.find(p.id).?.settling) return;
+            }
+            t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
+        return error.TestTimedOut;
+    }
+};
+
+/// Setup step `run`'s question is open, and `again` (the same step for
+/// another address) is still at its `discover` when the owner answers it:
+/// nothing is written, the answer finds it closed, and what `again` found is
+/// asked about and written on its own answer. `file` (in harness's folder)
+/// is what the step writes; `other` stands in the newer one only.
+fn answerWhileDiscovering(f: *Fix, p: SlowProgram, run: []const u8, again: []const u8, file: []const u8, other: []const u8) !void {
+    const a = f.e.arena.allocator();
+    const first = openRunId(f, run) orelse return error.NoSuchItem;
+    try SlowProgram.put(p.hold);
+    var w: Writing = .{ .f = f, .text = again };
+    var press: Pressing = .{ .f = f, .id = first };
+    const newer = try std.Thread.spawn(.{}, Writing.run, .{&w});
+    const got = blk: {
+        defer SlowProgram.drop(p.hold);
+        p.waitHeld() catch |e| break :blk e;
+        const answering = std.Thread.spawn(.{}, Pressing.run, .{&press}) catch |e| break :blk e;
+        const at_it = press.waitAtIt();
+        SlowProgram.drop(p.hold);
+        answering.join();
+        break :blk at_it;
+    };
+    newer.join();
+    outDone(f);
+    try got;
+    try t.expectEqual(Core.Took.closed, press.took.?);
+    try t.expectEqualStrings("Already closed: withdrawn, a newer one took its place.", f.core.tookText(a, first, .closed));
+    try t.expect(!exists(try dataFile(f, file)));
+    try t.expectEqualStrings("", fileText(f, f.core.paths.mcp));
+    const second = openRunId(f, run) orelse return error.NoSuchItem;
+    try t.expect(second != first);
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(second, "yes", null, .telegram));
+    try expectHas(fileText(f, try dataFile(f, file)), other);
+}
+
+test "looks_right_on_a_home_while_another_is_read_writes_neither" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a shell script plays the program
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const p = try SlowProgram.init(&f, "http://127.0.0.1:8123");
+    try withSetup(&f, true, false, p.path);
+    try t.expectEqualStrings("", try f.core.command(f.e.arena.allocator(), "/setup home http://127.0.0.1:8123"));
+    try answerWhileDiscovering(&f, p, "setup home", "/setup home http://127.0.0.2:8123", "home.ini", "\nurl = http://127.0.0.2:8123\n");
+}
+
+test "looks_right_on_a_calendar_while_another_is_read_writes_neither" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a shell script plays the program
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const p = try SlowProgram.init(&f, "https://caldav.example.com");
+    try withCalendarProgram(&f, p.path);
+    try f.core.store.?.put(t.io, "caldav", fake_cal_t.test_secret);
+    try t.expectEqualStrings("", try f.core.command(f.e.arena.allocator(), "/setup calendar https://caldav.example.com owner"));
+    try answerWhileDiscovering(&f, p, "setup calendar", "/setup calendar https://dav.example.org owner", "calendar.ini", "\nurl = https://dav.example.org\n");
+}
+
+/// The question of setup step `run` is open, and a newer one of the step
+/// found something that fails its check: the old question is closed, an
+/// answer to it writes nothing.
+fn failedCheckClosesTheOlder(f: *Fix, run: []const u8, first: u64, file: []const u8) !void {
+    try t.expectEqual(null, openRunId(f, run));
+    try t.expectEqual(Core.Took.closed, f.core.answerItem(first, "yes", null, .telegram));
+    try t.expect(!exists(try dataFile(f, file)));
+    try t.expectEqualStrings("", fileText(f, f.core.paths.mcp));
+}
+
+test "a_newer_file_that_fails_its_check_is_no_answer_to_the_older_question" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // a shell script plays the program
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const p = try SlowProgram.init(&f, "http://127.0.0.1:8123");
+    try withSetup(&f, true, true, p.path);
+    // the home
+    try t.expectEqualStrings("", try f.core.command(a, "/setup home http://127.0.0.1:8123"));
+    const home = openRunId(&f, "setup home").?;
+    try SlowProgram.put(p.bad);
+    try expectHas(try f.core.command(a, "/setup home http://127.0.0.2:8123"), "The home file doesn't work yet: ");
+    try failedCheckClosesTheOlder(&f, "setup home", home, "home.ini");
+    SlowProgram.drop(p.bad);
+    // the car: its secret is another one meanwhile
+    try t.expectEqualStrings("", try f.core.command(a, "/setup car client-1 vehicle-1 user-1"));
+    const car = openRunId(&f, "setup car").?;
+    try f.core.store.?.put(t.io, "smartcar", "another-secret-1");
+    try expectHas(try f.core.command(a, "/setup car client-1 vehicle-2 user-1"), "Smartcar didn't give the car's state: ");
+    try failedCheckClosesTheOlder(&f, "setup car", car, "car.ini");
+    // the calendar
+    const cal = try SlowProgram.init(&f, "https://caldav.example.com");
+    try withCalendarProgram(&f, cal.path);
+    try f.core.store.?.put(t.io, "caldav", fake_cal_t.test_secret);
+    try t.expectEqualStrings("", try f.core.command(a, "/setup calendar https://caldav.example.com owner"));
+    const calendar = openRunId(&f, "setup calendar").?;
+    try SlowProgram.put(cal.bad);
+    try expectHas(try f.core.command(a, "/setup calendar https://dav.example.org owner"), "The calendar file doesn't work yet: ");
+    try failedCheckClosesTheOlder(&f, "setup calendar", calendar, "calendar.ini");
+}
+
+test "an_answer_that_was_carried_out_is_not_withdrawn_and_says_what_came_of_it" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    try t.expectEqualStrings("", try f.core.command(f.e.arena.allocator(), "/setup butler"));
+    const first = openRunId(&f, "manner alone").?;
+    // the answer's own lines hang in Telegram; on the desk the same step anew
+    var hang: Recorder.Hang = .{ .text = "persona.md:" };
+    f.rec.hang = &hang;
+    var press: Pressing = .{ .f = &f, .id = first, .key = "plain" };
+    const th = try std.Thread.spawn(.{}, Pressing.run, .{&press});
+    const got = hang.waitHanging();
+    if (got) |_| _ = deskCallNow(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/setup butler\"}") else |_| {}
+    hang.letGo();
+    th.join();
+    outDone(&f);
+    try got;
+    try t.expectEqual(Core.Took.taken, press.took.?);
+    try t.expectEqual(.answered, f.core.inbox.find(first).?.status);
+    try t.expectEqual(1, f.rec.count("Very well. I answer as your butler from your next message"));
+    try t.expect(openRunId(&f, "manner alone").? != first);
+}
+
+test "turn_on_turns_on_what_the_offer_said" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    f.core.fixed_now = todayAt(6 * 60);
+    try withSetup(&f, true, false, null);
+    _ = try f.core.command(a, "/setup home http://127.0.0.1:8123");
+    try f.press("yes");
+    try f.rec.waitFor("BUTTONS Goodnight: when you say goodnight, or at 22:00,");
+    // quiet hours set since: goodnight's time is another
+    const cfg = fileText(&f, f.core.paths.config);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.mem.replaceOwned(u8, a, cfg, "[butler]\n", "[butler]\nquiet = 23:30-07:00\n") });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try f.press("on");
+    try f.rec.waitFor("Goodnight isn't on: it changed since I asked. As it is now:");
+    try f.rec.waitFor("BUTTONS Goodnight: when you say goodnight, or at 23:15,");
+    try t.expect(f.core.workflowText(a, "goodnight") == null);
+    // no home any more: nothing to offer
+    const home = try dataFile(&f, "home.ini");
+    const was = fileText(&f, home);
+    try Io.Dir.cwd().deleteFile(t.io, home);
+    const id = openRunId(&f, "routine goodnight").?;
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(id, "on", null, .telegram));
+    try f.rec.waitFor("Goodnight isn't on: what it needs isn't set up any more.");
+    try t.expect(openRunId(&f, "routine goodnight") == null);
+    try t.expect(f.core.workflowText(a, "goodnight") == null);
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = home, .data = was });
+    _ = try f.core.command(a, "/setup routines");
+    try t.expectEqual(Core.Took.taken, f.core.answerItem(openRunId(&f, "routine goodnight").?, "on", null, .telegram));
+    try f.rec.waitFor("Goodnight is on");
+    try expectHas(fileText(&f, f.core.paths.triggers), "23:15");
+}
+
 test "a_routine_is_shown_then_written_on_turn_on" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -44205,7 +44483,8 @@ const Emergency = struct {
 
     /// The answer to the fallback's offer: leak.wf written again with it,
     /// only while it is as setup wrote it (else the line is the owner's to add).
-    fn fallbackAnswer(c: *Core, a: std.mem.Allocator, key: []const u8) !Core.SetupDone {
+    /// `shown`: what the offer said.
+    fn fallbackAnswer(c: *Core, a: std.mem.Allocator, shown: []const u8, key: []const u8) !Core.SetupDone {
         if (std.mem.eql(u8, key, "later")) return .{ .offer = .next };
         // the line it adds, then the same offer again
         if (std.mem.eql(u8, key, "details")) return .{ .said = try std.fmt.allocPrint(a, "Leak: Turn on adds to workflows/leak.wf, in step ask:\n\n{s}", .{butler.fallback_line}), .offer = .fallback };
@@ -44214,6 +44493,7 @@ const Emergency = struct {
         const path = try std.fs.path.join(a, &.{ c.paths.workflows, "leak.wf" });
         const live = c.readOr(a, path);
         if (live.len == 0) return .{ .said = "Leak isn't on: /setup routines offers it.", .offer = .next };
+        if (!try c.stillSays(a, shown, try butler.fallbackSentence(a, p))) return .{ .said = try std.fmt.allocPrint(a, Core.changed_since, .{"The leak's fallback"}), .offer = .fallback };
         const date = try c.setupDate(a);
         p.fallback = false;
         const without = try butler.routineFiles(a, .leak, p, date);
@@ -45588,8 +45868,12 @@ test "a_move_is_proposed_and_asked" {
 
 /// config.ini whose [butler] names harness-fake as calmcp.
 fn withCalendarSetup(f: *Fix) !void {
+    return withCalendarProgram(f, try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, f.e.arena.allocator()));
+}
+
+/// `withCalendarSetup` with another program.
+fn withCalendarProgram(f: *Fix, fake: []const u8) !void {
     const a = f.e.arena.allocator();
-    const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
     const url = try f.e.url();
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "[model]\nurl = {s}\n[search]\nurl = {s}\n[butler]\ncalmcp = {s}\n", .{ url, url, fake }) });
     const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
@@ -54274,8 +54558,8 @@ const Persona = struct {
             const body = std.mem.trim(u8, words orelse "", " \t\r\n");
             if (body.len == 0) return .{ .said = "persona.md is as it was." };
             if (body.len > persona_mod.max_body) return .{ .said = "That's longer than persona.md holds (4 KB): shorten it, then /persona write again." };
-            try util.writeReplace(c.io, try draftPath(c, a), body);
             c.withdrawSetupItems(a, "persona save");
+            try util.writeReplace(c.io, try draftPath(c, a), body);
             _ = try c.addItem(.{
                 .kind = "setup",
                 .run = "persona save",

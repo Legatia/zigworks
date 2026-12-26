@@ -97,6 +97,10 @@ under `harness-vVERSION`.
   goal, or with the message of an item that closes to make room for a new
   one. Nor does a `/setup` wait while Telegram takes its time with what
   another one says, or a change of the settings with an upgrade's notice.
+- [Looks right] writes only what its own message showed. Tapped while a
+  second `/setup home` or `/setup calendar` was still being read, it wrote
+  that one's file, which you hadn't seen. Turn on of a routine whose times or
+  devices changed since it was offered writes nothing and offers it again.
 - A message that answered an open question (it denies the call, the agent
   goes on with your words) stays in the desk's chat after a restart, and
   `/history` finds it. It was gone. In a private conversation its words were
