@@ -4427,9 +4427,35 @@ function alsoOnDesk(at, text, what = "Not saved: ") {
   const own = $(at).hidden || !$(at).classList.contains("bad");
   unseen.delete(at);
   if (!own) unseen.set(at, { text, what, since: 0, told: false, behind: null });
+  const fold = $(at).closest("details");
+  if (!own && fold && !fold.open) unfold(fold);
   if (!$("settings").open) sayOnDesk(at, text, what, own);
   lookAgain();
 }
+
+// A photo refused with "Your own portrait" shut opens it: the last thing in
+// its pane, so nothing else moves. A press on its way then was meant for the
+// line that opens it, or for nothing: it does nothing for half a second.
+let unfolded = 0;
+function unfold(fold) {
+  fold.open = true;
+  unfolded = Date.now();
+}
+$("ownAvatar").addEventListener("click", (e) => {
+  if (!tooSoon(unfolded)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+// (shut at the pane's foot, the pane is shorter and what is in view moves
+// down once. The browser remembers where it was and would put it back there,
+// under the pointer, as the fold opens: a step of the page's own ends that)
+$("ownAvatar").addEventListener("toggle", () => {
+  const box = scroller();
+  const at = box.scrollTop;
+  if ($("ownAvatar").open || !at) return;
+  box.scrollTop = at - 1;
+  box.scrollTop = at;
+});
 
 /** What a pane shows its lines in: under the tabs, to the dialog's foot. */
 function paneView() {

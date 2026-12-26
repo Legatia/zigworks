@@ -4487,6 +4487,9 @@ test "the_desks_settings_say_whose_a_model_is_what_waits_and_what_an_upload_repl
     const own = html[std.mem.indexOf(u8, html, "id=\"settings\"").?..];
     try t.expect(std.mem.indexOf(u8, own, "maxlength") == null);
     try expectHas(js, "const most = { whoName: 40, whoAddress: 40 };");
+    // a photo refused in the shut fold opens it, and a press on its way then does nothing
+    try expectHas(js, "if (!own && fold && !fold.open) unfold(fold);");
+    try expectHas(js, "if (!tooSoon(unfolded)) return;\n  e.preventDefault();");
     // a portrait refused once Settings is closed is said under the chat
     try expectHas(js, "alsoOnDesk(at, refusal(e, \"\"), unless(e, \"Portrait not saved: \"));");
     try expectHas(js, "if (!$(\"settings\").open) sayOnDesk(at, text, what, own);");
