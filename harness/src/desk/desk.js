@@ -833,8 +833,24 @@ function overLog(change, line) {
   const end = logStood();
   settled(...logDrawn(change, () => end));
   // (in a low window its box may have room for one: the one that changed is in sight)
-  if (!line.hidden) $("logLines").scrollTop = line.offsetTop;
+  if (line.id === "denyNote" || !denyAway) denyShown();
+  if ($("denyNote").hidden && !line.hidden) $("logLines").scrollTop = line.offsetTop;
   logFoot();
+}
+
+// While Send would deny a question, the sentence that says so is the one in
+// sight, whichever changed last. The owner can scroll to the others
+// (`denyAway`): that holds until the next letter.
+let denyAway = false;
+function denyShown() {
+  denyAway = false;
+  if (!$("denyNote").hidden) $("logLines").scrollTop = $("denyNote").offsetTop;
+}
+/** Whether it is out of sight. */
+function denyOff() {
+  const box = $("logLines");
+  const p = $("denyNote");
+  return !p.hidden && p.offsetTop + Math.min(p.offsetHeight, box.clientHeight) > box.scrollTop + box.clientHeight + 1;
 }
 
 // What a press came to when harness wasn't there to take it, wherever it is
@@ -3065,7 +3081,10 @@ function newWords() {
 {
   const log = $("log");
   log.addEventListener("scroll", logFoot);
-  $("logLines").addEventListener("scroll", logFoot);
+  $("logLines").addEventListener("scroll", () => {
+    denyAway = denyOff();
+    logFoot();
+  });
   if (globalThis.ResizeObserver) {
     new ResizeObserver(() => {
       const was = logHeld && logHeld.width !== log.clientWidth ? logHeld : null;
@@ -3081,6 +3100,11 @@ function newWords() {
       if (was) logHeld = null;
       logFoot();
     }).observe(log);
+    // (a phone's keyboard comes: its box is lower)
+    new ResizeObserver(() => {
+      if (!denyAway) denyShown();
+      logFoot();
+    }).observe($("logLines"));
     new ResizeObserver(newWords).observe(document.querySelector(".chat-head"));
     const sizes = new ResizeObserver(itemTexts);
     for (const e of [".side", ".side > :first-child", ".chat", ".cols", ".top"]) sizes.observe(document.querySelector(e));
@@ -3797,6 +3821,7 @@ $("msg").addEventListener("input", () => {
   // typed at the end: to the very end, so the first line in view is a whole one
   if ($("msg").selectionStart === $("msg").value.length) $("msg").scrollTop = $("msg").scrollHeight;
   sendOff();
+  if (denyAway) denyShown();
 });
 $("msg").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || composing(e)) return;

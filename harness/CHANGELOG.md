@@ -535,6 +535,8 @@ under `harness-vVERSION`.
   of a question in the chat, the keyboard goes with the words to the same
   one under Needs you, and back when it is wide again. It was at the top of
   the page then, and the next letters went nowhere.
+- "Sending this denies the open question." stays in sight over the message
+  field in a low window too. Another note there could push it out of view.
 - The button for the avatar's size stays where it was pressed when the page
   is scrolled.
 - An avatar that loads during a live session has the pose of a harness at
