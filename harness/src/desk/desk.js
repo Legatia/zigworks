@@ -4602,7 +4602,8 @@ function settingsBack(asked = 0) {
     const li = p.closest("#chgList li");
     if (!p.firstChild || !only((li ? p.lastChild : p.firstChild).textContent)) continue;
     const photo = id === "upOutcome" || id === "fitOutcome";
-    const choice = !!p.closest(".setting") && !kept(id);
+    // (a field with no refused value in it shows what harness has: nothing is said there)
+    const choice = wanted.has(id) && !kept(id);
     if (id === "whoWordsOutcome") {
       wordsRefused = "Not saved.";
       wordsSaid();
@@ -4610,7 +4611,7 @@ function settingsBack(asked = 0) {
       // (whether that one was undone is being asked)
       if (!undoLost.has(Number(li.dataset.n))) notUndone(li);
       continue;
-    } else if (choice ? !brokeOff.has(id) && !(wanted.has(id) && wanted.get(id)()) : kept(id) || photo) tell(id, "Not saved.", true);
+    } else if (choice ? !brokeOff.has(id) && !wanted.get(id)() : kept(id) || photo) tell(id, "Not saved.", true);
     else {
       tell(id, "");
       continue;
