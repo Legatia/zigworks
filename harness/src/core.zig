@@ -12378,8 +12378,8 @@ pub const Core = struct {
         if (eql(u8, word, "add")) {
             if (arg.len == 0) return usage;
             const checked = try c.checkSection(a, arg);
-            if (checked.why) |why| return why;
-            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
+            if (checked.why) |why| return asSentence(a, why);
+            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return asSentence(a, why);
             return std.fmt.allocPrint(a, "Added {s}: {s}", .{ checked.name, checked.reading });
         }
         if (!(eql(u8, word, "rm") or eql(u8, word, "pause") or eql(u8, word, "resume") or eql(u8, word, "run") or eql(u8, word, "test"))) {
@@ -24158,7 +24158,10 @@ pub const Core = struct {
         // the briefs as they are now, by their sections' lines
         const Brief = struct { name: []const u8, last: usize, topics: []const config.Topic };
         if (std.mem.startsWith(u8, rest, "add ")) {
-            const topic = config.parseTopic(a, rest[4..]) catch return "Use /topic add NAME | feed URL | search: words";
+            const topic = config.parseTopic(a, rest[4..]) catch {
+                const odd = config.topicOdd(rest[4..]) orelse return "Use /topic add NAME | feed URL | search: words";
+                return std.fmt.allocPrint(a, "“{s}” is neither a feed's address nor a search. Use /topic add NAME | feed https://… | search: words", .{util.cut(odd, 80)});
+            };
             const line = try config.formatTopic(a, topic);
             c.trig_write_mutex.lockUncancelable(c.io);
             defer c.trig_write_mutex.unlock(c.io);
@@ -24247,15 +24250,25 @@ pub const Core = struct {
             else
                 return "Say when: every 15m, or at 07:00.";
             const section = try std.fmt.allocPrint(a, "[{s}]\n{s}\ndo = {s}", .{ name, when_line, std.mem.replaceOwned(u8, a, do, "\n", " ") catch do });
+            // a line that doesn't read is said in the words typed: they were
+            // not typed as a section
+            var d: triggers.Diag = .{};
+            _ = triggers.parse(a, section, .triggers, &d) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                error.BadTrigger => return if (std.mem.eql(u8, d.why, triggers.name_rule))
+                    std.fmt.allocPrint(a, "“{s}” can't be a task's name: {s}.", .{ util.cut(name, 80), d.why })
+                else
+                    std.fmt.allocPrint(a, "“{s}”: {s}.", .{ util.cut(if (d.line == 2) when else if (d.line == 3) do else name, 80), d.why }),
+            };
             const checked = try c.checkSection(a, section);
-            if (checked.why) |why| return why;
-            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
+            if (checked.why) |why| return asSentence(a, why);
+            if (try c.addTrigger(a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return asSentence(a, why);
             try c.log.write(.config, false, .{ .event = "task added", .name = name });
             return std.fmt.allocPrint(a, "Added {s} to triggers.ini: {s}", .{ checked.name, checked.reading });
         }
         if (std.mem.startsWith(u8, rest, "rm ")) {
             const name = std.mem.trim(u8, rest[3..], " ");
-            const tr = (try c.triggerCopy(a, name)) orelse return "No task with that name.";
+            const tr = (try c.triggerCopy(a, name)) orelse return noTask(a, name);
             if (tr.kind != .schedule) return std.fmt.allocPrint(a, "{s} is a {s} trigger: /trigger rm {s}", .{ name, @tagName(tr.kind), name });
             if (try c.removeTrigger(a, name, "owner")) |why| return why;
             try c.log.write(.config, false, .{ .event = "task removed", .name = name });
@@ -24263,15 +24276,33 @@ pub const Core = struct {
         }
         if (std.mem.startsWith(u8, rest, "resume ")) {
             const name = std.mem.trim(u8, rest[7..], " ");
+            const known = try c.triggerCopy(a, name);
             c.state_mutex.lockUncancelable(c.io);
             defer c.state_mutex.unlock(c.io);
-            if (!c.paused.contains(name)) return "That task is not paused.";
+            if (!c.paused.contains(name)) {
+                const tr = known orelse return noTask(a, name);
+                if (tr.kind != .schedule) return std.fmt.allocPrint(a, "{s} is a {s} trigger: /trigger resume {s}", .{ name, @tagName(tr.kind), name });
+                return std.fmt.allocPrint(a, "The task “{s}” is not paused.", .{name});
+            }
             removeKey(c.gpa, &c.paused, name);
             c.saveRan();
             try c.log.write(.task, false, .{ .name = name, .event = "resumed" });
             return "Resumed.";
         }
         return "Use /task add, /task rm NAME or /task resume NAME.";
+    }
+
+    fn noTask(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(a, "There is no task “{s}”.", .{util.cut(name, 80)});
+    }
+
+    /// Why something typed was refused, as an answer of its own: the
+    /// agent's tools say the same after "not added: ".
+    fn asSentence(a: std.mem.Allocator, why: []const u8) ![]const u8 {
+        // a setting's own name stays as it is typed: "until = …"
+        const sp = std.mem.indexOfScalar(u8, why, ' ') orelse why.len;
+        const s = if (std.mem.startsWith(u8, why[sp..], " = ")) why else try butler.capital(a, why);
+        return if (std.mem.endsWith(u8, s, ".")) s else std.fmt.allocPrint(a, "{s}.", .{s});
     }
 };
 
@@ -33442,7 +33473,7 @@ test "old_briefs_and_tasks_ini_move_into_triggers_ini_once" {
     try expectHas(try f.core.command(a, "/task add Bad Name | every 15m | y"), "a name takes 1 to 64 of a-z");
     try expectHas(try f.core.command(a, "/task add disk | every 15m | Check the disk."), "Added disk to triggers.ini: ");
     try t.expectEqual(3, f.core.tasks.len);
-    try expectHas(try f.core.command(a, "/task rm zig"), "No task with that name.");
+    try expectHas(try f.core.command(a, "/task rm zig"), "There is no task “zig”.");
     try t.expectEqualStrings("Added to the morning brief: Rust", try f.core.command(a, "/topic add Rust | https://r.org/f"));
     try t.expectEqual(2, f.core.briefs[0].topics.len);
     try t.expectEqualStrings("Removed.", try f.core.command(a, "/topic rm Rust"));
@@ -35661,11 +35692,11 @@ test "goal_commands_add_show_pause_resume_run_rm_and_goals_ini_is_guarded" {
     try t.expectEqualStrings("Added zig: A run of main every 1 day with tools search, fetch, until 2099-01-31, nobody watching. The goal: Keep me current on Zig 0.18; what breaks my code. #1\nThe first run is due now.", added);
     try t.expectEqual(0, f.rec.count("BUTTONS"));
     try t.expectEqualStrings("", changesRecord(&f));
-    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nevery = 5m\n"), "the section's line 3 has an error: every = 5m (every is at least 1h)");
-    try expectHas(try f.core.command(a, "/goal add\n" ++ zig_goal), "the name zig is taken (a goal in goals.ini)");
-    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nagent = nobody\n"), "agent nobody is not defined (no agents/nobody.md)");
-    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nuntil = 2020-01-01\n"), "until = 2020-01-01 is already past");
-    try expectHas(try f.core.command(a, "/goal add\n; added by agent:main 2026-12-08 (item 1)\n[x]\ngoal = y\n"), "leave the \"added by\" line out");
+    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nevery = 5m\n"), "The section's line 3 has an error: every = 5m (every is at least 1h)");
+    try expectHas(try f.core.command(a, "/goal add\n" ++ zig_goal), "The name zig is taken (a goal in goals.ini).");
+    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nagent = nobody\n"), "Agent nobody is not defined (no agents/nobody.md).");
+    try expectHas(try f.core.command(a, "/goal add\n[x]\ngoal = y\nuntil = 2020-01-01\n"), "until = 2020-01-01 is already past.");
+    try expectHas(try f.core.command(a, "/goal add\n; added by agent:main 2026-12-08 (item 1)\n[x]\ngoal = y\n"), "Leave the \"added by\" line out");
     const shown = try f.core.command(a, "/goal zig");
     try expectHas(shown, "[zig]\ngoal = Keep me current on Zig 0.18; what breaks my code. #1\nevery = 1d\nuntil = 2099-01-31\ntools = search, fetch\n\nHarness reads it as: A run of main every 1 day");
     try expectHas(shown, "It is active. 0 runs.\nNo notes yet.");
@@ -52337,9 +52368,9 @@ const Goals = struct {
         if (eql(u8, word, "add")) {
             if (arg.len == 0) return usage;
             const checked = try checkSection(c, a, arg);
-            if (checked.why) |why| return why;
+            if (checked.why) |why| return Core.asSentence(a, why);
             const at_once = startsNow(c, a, checked.goal.?);
-            if (try addSection(c, a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return why;
+            if (try addSection(c, a, checked.section, .{ .mark = "", .by = "owner", .agent = "", .item = 0 })) |why| return Core.asSentence(a, why);
             return std.fmt.allocPrint(a, "Added {s}: {s}{s}", .{ checked.name, checked.reading, if (at_once) "\nThe first run is due now." else "" });
         }
         if (!(eql(u8, word, "rm") or eql(u8, word, "pause") or eql(u8, word, "resume") or eql(u8, word, "run"))) {
@@ -56376,6 +56407,25 @@ test "commands_say_times_in_the_owners_form" {
             return error.TestUnexpectedResult;
         };
     }
+}
+
+test "a_refused_task_or_topic_says_what_is_wrong_in_the_words_typed" {
+    var f: Fix = undefined;
+    try f.init("", "", "[bins]\nevery = 15m\ndo = Say which bins go out.\n");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try t.expectEqualStrings("“Bins” can't be a task's name: a name takes 1 to 64 of a-z, 0-9, - and _, starting with a letter or digit, and is none of add, rm, pause, resume, run, test, list and show.", try f.core.command(a, "/task add Bins | every 15m | Say which bins go out"));
+    try expectHas(try f.core.command(a, "/task add out | every 5s | Say which bins go out"), "“every 5s”: ");
+    try expectHas(try f.core.command(a, "/task add out | at 27:00 | Say which bins go out"), "“at 27:00”: ");
+    try expectHas(try f.core.command(a, "/task add bins | every 15m | Say it"), "The name bins is taken");
+    try t.expectEqualStrings("There is no task “Bins”.", try f.core.command(a, "/task resume Bins"));
+    try t.expectEqualStrings("There is no task “Bins”.", try f.core.command(a, "/task rm Bins"));
+    try t.expectEqualStrings("The task “bins” is not paused.", try f.core.command(a, "/task resume bins"));
+    try expectHas(try f.core.command(a, "/trigger add [Bins]\nevery = 15m\ndo = X"), "The section's line 1 has an error: [Bins]");
+    // the word feed may be typed, as the line says it
+    try t.expectEqualStrings("Added to the morning brief: news", try f.core.command(a, "/topic add news | feed http://localhost:1/news"));
+    try expectHas(fileText(&f, f.core.paths.triggers), "topic = news | http://localhost:1/news\n");
+    try expectHas(try f.core.command(a, "/topic add news | localhost"), "“localhost” is neither a feed's address nor a search");
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

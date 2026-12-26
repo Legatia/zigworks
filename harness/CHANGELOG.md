@@ -181,6 +181,11 @@ under `harness-vVERSION`.
 - `/conversations`, `/memory`, `/session`, `/snapshots FOLDER`, `harness log
   runs` and `harness log session` give times by your clock, "2026-12-26
   09:47", as the other answers do. They gave UTC.
+- A refused `/task add` names what you typed: "“Bins” can't be a task's
+  name: a name takes 1 to 64 of a-z, 0-9, - and _ …". It spoke of a
+  section's line 1. A name nobody has is "There is no task “Bins”." for
+  `/task resume` too, which said that it is not paused. `/topic add news |
+  feed https://…` is taken as its own help writes it.
 - `/bedtime`, `/evening` and the answers to `/setup` are answered at once
   while a run goes on, in one sentence: "Bedtime 23:30 is written; it applies
   after /reload, when nothing is running." The answer took 20 seconds, and

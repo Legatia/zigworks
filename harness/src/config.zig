@@ -2169,7 +2169,8 @@ pub fn parseBriefs(arena: std.mem.Allocator, text: []const u8) Error![]Brief {
     return triggers.briefsOf(arena, list);
 }
 
-/// "Name | https://feed | search: words" → a topic.
+/// "Name | https://feed | search: words" → a topic. The word "feed" may
+/// stand before the address, as the usage lines write it.
 pub fn parseTopic(arena: std.mem.Allocator, v: []const u8) Error!Topic {
     var feeds: std.ArrayList([]const u8) = .empty;
     var searches: std.ArrayList([]const u8) = .empty;
@@ -2177,7 +2178,7 @@ pub fn parseTopic(arena: std.mem.Allocator, v: []const u8) Error!Topic {
     const name = std.mem.trim(u8, it.next() orelse "", " \t");
     if (name.len == 0) return error.BadConfig;
     while (it.next()) |part| {
-        const p = std.mem.trim(u8, part, " \t");
+        const p = topicPart(part);
         if (p.len == 0) continue;
         if (std.mem.startsWith(u8, p, "search:")) {
             const q = std.mem.trim(u8, p["search:".len..], " \t");
@@ -2189,6 +2190,27 @@ pub fn parseTopic(arena: std.mem.Allocator, v: []const u8) Error!Topic {
     }
     if (feeds.items.len + searches.items.len == 0) return error.BadConfig;
     return .{ .name = name, .feeds = feeds.items, .searches = searches.items };
+}
+
+/// A topic's part without the word "feed" in front.
+fn topicPart(part: []const u8) []const u8 {
+    const p = std.mem.trim(u8, part, " \t");
+    if (p.len < 5 or !std.ascii.eqlIgnoreCase(p[0..4], "feed") or std.mem.indexOfScalar(u8, " \t:", p[4]) == null) return p;
+    return std.mem.trim(u8, p[5..], " \t");
+}
+
+/// The part of `v` that is neither a feed's address nor a search, as
+/// typed; null: none (its name or its parts are missing).
+pub fn topicOdd(v: []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, v, '|');
+    _ = it.next();
+    while (it.next()) |part| {
+        const p = topicPart(part);
+        if (p.len == 0 or std.mem.startsWith(u8, p, "https://") or std.mem.startsWith(u8, p, "http://")) continue;
+        if (std.mem.startsWith(u8, p, "search:") and std.mem.trim(u8, p["search:".len..], " \t").len > 0) continue;
+        return std.mem.trim(u8, part, " \t");
+    }
+    return null;
 }
 
 /// The line `/topic add` appends to a brief section.
