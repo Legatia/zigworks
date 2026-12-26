@@ -7714,7 +7714,8 @@ addEventListener("focus", () => listAgain());
 // (`at`), or how much of it has gone over the top (`gone`). That is the place
 // as well when the side panel was the last thing scrolled or touched
 // (`handInSide`) and what has the focus is outside it: a press on Settings or
-// in the message field made before is not where one reads. When the window
+// in the message field made before is not where one reads. (A focus that
+// comes since, by Tab or by the page itself, is.) When the window
 // changes its size (a phone turned, an edge dragged, one column for two) the
 // page is laid out anew, and what scrolls keeps only its number of pixels:
 // that comes back here, as near as the window has room. It holds through a
@@ -7851,10 +7852,15 @@ function spotBack(s) {
     if (!runs) requestAnimationFrame(next);
     runs = true;
   });
+  // whether the focus was in the side panel last (null: a Tab is about to move it)
+  let focusInSide = false;
   // the owner's own hand on it, meanwhile: theirs holds
   for (const on of ["wheel", "touchmove", "pointerdown", "keydown"]) addEventListener(on, (e) => {
     if (e.target !== document.body && e.target.closest) handInSide = !!e.target.closest(".side");
-    if (e.key === "Tab") stepAt = performance.now();
+    if (e.key === "Tab") {
+      stepAt = performance.now();
+      focusInSide = null;
+    }
     if (performance.now() >= spotEnd) return;
     spotEnd = 0;
     spotSize = windowSize();
@@ -7864,6 +7870,13 @@ function spotBack(s) {
   addEventListener("input", (e) => {
     handInSide = !!e.target.closest(".side");
     stepAt = performance.now();
+  }, true);
+  // (not where the key was pressed counts, but where the focus went. The one
+  // the window has back as it is shown again has gone nowhere.)
+  addEventListener("focusin", (e) => {
+    const now = !!e.target.closest?.(".side");
+    if (now !== focusInSide) handInSide = now;
+    focusInSide = now;
   }, true);
   for (const on of ["focusin", "input", "scroll"]) addEventListener(on, noteSpot, true);
 }
