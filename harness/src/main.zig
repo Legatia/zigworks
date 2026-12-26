@@ -5056,6 +5056,7 @@ test "log_runs_and_log_session_read_runs_back" {
     _ = try l.writeRun(.model, false, .{ .rid = h, .run = "chat/h1", .conversation = hs }, .{ .result = "ok", .input_tokens = 7, .output_tokens = 3 });
     _ = try l.writeRun(.turn, false, .{ .rid = h, .run = "chat/h1", .conversation = hs }, .{ .answer = "site a: 2 flats", .steps = 1, .ended_by = @as(?[]const u8, null) });
     _ = try l.writeRun(.send, false, .{ .rid = rid, .run = "chat", .conversation = hs }, .{ .to = hs, .event = "sent", .bytes = 18, .text = "Three flats match.", .final = true, .implicit = false, .delivered = true });
+    _ = try l.writeRun(.send, false, .{ .rid = rid, .run = "chat", .conversation = hs }, .{ .to = hs, .event = "sent", .bytes = 80, .after = "Stopped at the step limit (2). Say continue to go on.\n\nChanged 1 file in notes/.", .delivered = true });
     _ = try l.writeRun(.turn, false, .{ .rid = rid, .run = "chat", .conversation = hs }, .{ .answer = "", .steps = 2, .ended_by = @as(?[]const u8, null) });
     try l.write(.config, false, .{ .event = "not a run's" });
     const task = try l.writeRun(.turn, false, .{ .run = "task check", .by = "schedule:check", .agent = "main", .conversation = "main" }, .{ .text = "Check the price." });
@@ -5083,6 +5084,7 @@ test "log_runs_and_log_session_read_runs_back" {
         "fetch https://x.example/: deny (denied by the owner)\n",
         "Helper chat/h1: look at site a (1 model calls, 0 tool calls; answered)\n",
         "Posted to house-search: Three flats match. (final)\n",
+        "Posted to house-search: Stopped at the step limit (2). Say continue to go on. Changed 1 file in notes/. (harness's own line)\n",
         "Ended: answered in 2 steps\n",
     }) |want| {
         if (std.mem.indexOf(u8, shown, want) == null) std.debug.print("missing {s} in:\n{s}\n", .{ want, shown });
@@ -5095,7 +5097,7 @@ test "log_runs_and_log_session_read_runs_back" {
     try t.expect(std.mem.endsWith(u8, short, try std.fmt.allocPrint(a, "harness log session {d} shows all", .{rid})));
     // --json: the lines as they are, the helper's too
     const raw = try session.raw(a, text, rid);
-    try t.expectEqual(10, std.mem.count(u8, raw, "\n"));
+    try t.expectEqual(11, std.mem.count(u8, raw, "\n"));
     try t.expect(std.mem.indexOf(u8, raw, "not a run's") == null);
     try t.expectEqual(null, try session.render(a, text, 9999, 0));
     // the session view's choice of run

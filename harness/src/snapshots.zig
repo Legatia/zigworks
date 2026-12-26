@@ -557,25 +557,36 @@ pub const Store = struct {
         };
         const rids = try arena.dupe(u64, runs.keys());
         std.mem.sort(u64, rids, {}, std.sort.desc(u64));
-        for (rids) |rid| for (try pairsIn(arena, table, rid)) |p| {
-            const after = p.after orelse continue;
-            // its "after" counted what changed since the snapshot just
-            // before it: the run's own "before", or one gone or between
-            const before = p.before orelse {
-                if (p.changed > 0) return rid;
-                continue;
-            };
-            if (before + 1 == after) {
-                if (p.changed > 0) return rid;
-                continue;
-            }
-            const fdir = try s.folderDir(arena, p.name);
-            const b = s.load(arena, fdir, before) catch continue;
-            const af = s.load(arena, fdir, after) catch continue;
-            const ch = try changesBetween(arena, null, b.files, af.files);
-            if (ch.added.len + ch.changed.len + ch.removed.len > 0) return rid;
-        };
+        for (rids) |rid| for (try pairsIn(arena, table, rid)) |p| if (try s.changedIn(arena, p)) return rid;
         return null;
+    }
+
+    /// Those of `rids` that can still be undone: a folder they changed
+    /// files in has their "before" and "after".
+    pub fn undoable(s: *Store, arena: std.mem.Allocator, rids: []const u64) ![]const u64 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const table = try s.headsLocked(arena);
+        var out: std.ArrayList(u64) = .empty;
+        for (rids) |rid| for (try pairsIn(arena, table, rid)) |p| if (p.before != null and try s.changedIn(arena, p)) {
+            try out.append(arena, rid);
+            break;
+        };
+        return out.items;
+    }
+
+    /// Whether the run of `p` changed files in its folder.
+    fn changedIn(s: *Store, arena: std.mem.Allocator, p: Pair) !bool {
+        const after = p.after orelse return false;
+        // its "after" counted what changed since the snapshot just before
+        // it: the run's own "before", or one gone or between
+        const before = p.before orelse return p.changed > 0;
+        if (before + 1 == after) return p.changed > 0;
+        const fdir = try s.folderDir(arena, p.name);
+        const b = s.load(arena, fdir, before) catch return false;
+        const af = s.load(arena, fdir, after) catch return false;
+        const ch = try changesBetween(arena, null, b.files, af.files);
+        return ch.added.len + ch.changed.len + ch.removed.len > 0;
     }
 
     /// The folders run `rid` snapshotted, by name: its "before" (its own,

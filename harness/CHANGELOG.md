@@ -84,7 +84,16 @@ under `harness-vVERSION`.
 - What harness answered itself is still in the desk's chat after a restart:
   an error, "Stopped at the step limit (20). Say continue to go on.", "The
   model gave an empty answer.", or that a rule stopped the answer. The
-  message stood there without a word.
+  message stood there without a word. "Changed 1 file in notes/." stands
+  behind it, and so does a schedule's or trigger's "[check] Step limit
+  reached for this turn.". In the log it is a line of kind `send` with
+  `after` and no `text`; `harness log session` shows it.
+- A schedule's or trigger's line at a limit or an error that is sent later
+  still says what the run changed.
+- After a restart the desk's chat says how to undo a run ("Changed 1 file in
+  notes/. /undo 4186"), while it can still be undone. Its Undo button was
+  gone without a word. In the log a post has the number of files its run
+  changed, `changed`.
 - A message you edited while it was answered is still in the desk's chat when
   harness stops before it answers it again. It was gone.
 - A waiting message you changed keeps its place in the desk's chat after a

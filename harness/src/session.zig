@@ -515,7 +515,10 @@ pub fn render(a: std.mem.Allocator, text: []const u8, rid: u64, max: usize) !?[]
             if (std.mem.eql(u8, event, "sent")) {
                 const final = jv.boolean(jv.get(v, "final")) orelse false;
                 const implicit = jv.boolean(jv.get(v, "implicit")) orelse false;
-                try out.print(a, "Posted to {s}: {s} ({s})\n", .{ to, util.cut(field(a, v, "text"), 80), if (implicit) "the reply, posted by harness" else if (final) "final" else "a note" });
+                // harness's own line at a run's end has no text of the agent's
+                const own = jv.get(v, "text") == null and jv.get(v, "after") != null;
+                const words = if (own) try std.mem.replaceOwned(u8, a, field(a, v, "after"), "\n\n", " ") else field(a, v, "text");
+                try out.print(a, "Posted to {s}: {s} ({s})\n", .{ to, util.cut(words, 80), if (own) "harness's own line" else if (implicit) "the reply, posted by harness" else if (final) "final" else "a note" });
             } else try out.print(a, "Not posted to {s} ({s}): {s}\n", .{ to, event, field(a, v, "why") });
         } else if (std.mem.eql(u8, l.kind, "turn")) {
             if (jv.get(v, "steps")) |_| {

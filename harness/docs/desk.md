@@ -192,8 +192,10 @@ while harness still sends it again, and "The answer was not delivered." where
 it does not: dropped, run out, or waiting for you in the inbox. Once it got
 through, the answer stands where it came. What
 you stopped yourself has no such line. What harness answered itself (an
-error, a limit, an empty answer) stands there again, without what the run
-changed and its Undo. An open
+error, a limit, an empty answer) stands there again, with what the run
+changed. A message's Undo button is gone after a restart; while the run can
+still be undone, `/undo RUN` stands behind it ("Changed 1 file in notes/.
+/undo 4186"). Send it to undo the run. An open
 page keeps up to 200 while you read further up; where older ones are left
 out it says "Earlier messages aren't shown." The
 microphone ("Record a message") shows when `[voice]` is set: what you say
