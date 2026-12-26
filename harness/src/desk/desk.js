@@ -6615,9 +6615,10 @@ function undoButton(c, what) {
     // a press on a button is answered at once
     undoing.add(c.n);
     undoLost.delete(c.n);
-    // (what a reading under way will bring is older than this press)
+    // (what a reading under way will bring is older than this press, and so
+    // is a list that waits to be drawn: it is read again)
     changesAsked++;
-    listStale = listAsks > 0;
+    listStale = listWaits.delete($("chgList")) || listAsks > 0;
     listAsks++;
     ask(false, true);
     let outcome = null;

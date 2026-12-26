@@ -3709,6 +3709,10 @@ test "the_desk_takes_no_press_on_answers_that_were_just_made_or_moved" {
     try expectHas(js, "  heldRows(() => {\n    if (up) box ? (box.scrollTop = rest.home)");
     try expectHas(js, "midSeen(s.a))) spotBack(s);\n    if (free) rest.far = sideView().far;\n  }, S.drawn);");
     try expectHas(js, "  toSpot();\n  if (row) holdMoved(row, S.drawn);");
+    // (words handed back to the chat are never written over the ones there)
+    try expectHas(js, "if (!to || typed(card)) return;");
+    // (nor is a list older than an Undo drawn after it)
+    try expectHas(js, "listStale = listWaits.delete($(\"chgList\")) || listAsks > 0;");
     try expectHas(js, "addEventListener(\"beforeinput\", shows, true);");
     // (so is a script's focus; the pointer's own scrolls nothing)
     try expectHas(js, "if (!pressing.has(\"pointer\") || begun.get(\"pointer\")?.over) twoFrames(); }, true);");

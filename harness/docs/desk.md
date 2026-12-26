@@ -103,7 +103,8 @@ column an item is answered under Needs you: the focus goes from its answer
 or its field in the chat to the same one there, the words and the caret with
 it, or to "Answer under Needs you". When the window is wide again it goes
 back to the chat's copy with all that stands in the field by then, unless
-the chat's copy has words of its own. The answers take no press for the
+the chat's copy has words of its own or the field under Needs you had some
+before. The answers take no press for the
 first half second there either.
 
 **What allows is read first.** An answer that allows something ("Allow
