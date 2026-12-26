@@ -242,7 +242,8 @@ is open again.
 **Needs you** lists every open item, urgent ones first, then the oldest;
 **Conversations** lists a new one as soon as it begins, on whatever channel.
 It has a dot for news since you last opened one on the desk
-(`state/desk-seen`); **Lately** is the topics' cards' own lines.
+(`state/desk-seen`); **Lately** is the topics' cards' own lines, kept over
+a restart except those of a private conversation.
 
 **Settings** (the sliders) has six tabs:
 

@@ -3143,11 +3143,23 @@ pub const Core = struct {
     /// topic that files a subject keeps the last three for its card's
     /// Lately (never a run's reply, which the model wrote).
     fn noteSent(c: *Core, conv: []const u8, text: []const u8) void {
+        c.noteSentOf(conv, text, false);
+    }
+
+    /// `noteSent`; `private`: a private run's, kept in memory alone, as a
+    /// private conversation's is.
+    fn noteSentOf(c: *Core, conv: []const u8, text: []const u8, private: bool) void {
+        const masked = c.masks.scrubAlloc(c.gpa, text) catch return;
+        defer c.gpa.free(masked);
         c.convs.mutex.lockUncancelable(c.io);
         defer c.convs.mutex.unlock(c.io);
         const e = c.convs.find(conv) orelse return;
         if (e.subject.len == 0 or std.mem.eql(u8, e.subject, "work")) return;
-        e.noteLately(text, c.now());
+        e.noteLately(masked, c.now(), private);
+        // written, the desk is told; else told here
+        if (!private and !e.isPrivate()) {
+            if (c.convs.save()) |_| return else |err| c.log.write(.chat, false, .{ .event = "lately not written", .conversation = conv, .why = @errorName(err) }) catch {};
+        }
         c.desk_feed.push("topics", "");
     }
 
@@ -10422,7 +10434,7 @@ pub const Core = struct {
             return .{ .status = if (worthRetry(e)) .kept else .failed, .why = whyUndelivered(e), .item = id };
         };
         c.touch(p.to);
-        if (o.lately) c.noteSent(p.to, p.text);
+        if (o.lately) c.noteSentOf(p.to, p.text, if (o.run) |x| x.isPrivate() else false);
         if (alert) |al| {
             Emergency.sent(c, a, al.id, p.to, sent);
             // its subject's topic keeps a line for the record
@@ -53879,6 +53891,55 @@ test "a_card_is_built_from_state_and_edited_at_most_once_a_minute" {
     f.core.fixed_now = t0 + 300;
     f.core.tick();
     try t.expectEqual(edits, f.rec.countIn("errands", "EDIT"));
+}
+
+test "a_card_keeps_its_lately_over_a_restart" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try butlerTopics(&f);
+    const t0 = util.nowSeconds(t.io);
+    f.core.fixed_now = t0;
+    f.core.tick();
+    try f.rec.waitIn("errands", "Lately: none.");
+    const card = cardOf(&f, "errands");
+    try f.core.handleIncoming(inTopic(f.core.convs.find("travel").?.thread, null, "/private on"));
+    Errands.post(f.core, a, "harness:lists", "lists", "Milk is on the list.");
+    Errands.post(f.core, a, "harness:lists", "lists", "The PIN search-key-123 is on the list.\nMore of it.");
+    f.core.noteSent("travel", "The flight is on time.");
+    f.core.fixed_now = t0 + 61;
+    f.core.tick();
+    try f.rec.waitIn("errands", try std.fmt.allocPrint(a, "EDIT {d}: Errands\nPending: none.\nNext: none.\nLately: Milk is on the list at ", .{card}));
+    const before = deskCall(&f, .GET, "state", "", "").body;
+    try expectHas(before, "The flight is on time.");
+    // kept without a private conversation's, and without a secret's value
+    const kept = try conversationsText(&f);
+    try expectHas(kept, "\"text\":\"Milk is on the list.\"");
+    try expectLacks(kept, "on time");
+    try expectLacks(kept, "search-key-123");
+    try expectLacks(kept, "More of it");
+    try restart(&f);
+    f.core.fixed_now = t0 + 130;
+    f.core.tick();
+    try t.expectEqual(1, f.rec.countIn("errands", "Lately: none."));
+    const v = jv.parse(a, deskCall(&f, .GET, "state", "", "").body).?;
+    const late = jv.arr(jv.get(v, "lately")).?;
+    try t.expectEqual(2, late.len);
+    for (late) |x| {
+        try t.expectEqualStrings("errands", jv.str(jv.get(x, "conv")).?);
+        try t.expectEqual(t0, jv.int(jv.get(x, "at")).?);
+    }
+    // a topic made private: its lines go from the file
+    try f.core.handleIncoming(inTopic(f.core.convs.find("errands").?.thread, null, "/private on"));
+    try expectLacks(try conversationsText(&f), "Milk");
+    Errands.post(f.core, a, "harness:lists", "lists", "Bread is on the list.");
+    // and private off again: what was said meanwhile is not written
+    try f.core.handleIncoming(inTopic(f.core.convs.find("errands").?.thread, null, "/private off"));
+    Errands.post(f.core, a, "harness:lists", "lists", "Eggs are on the list.");
+    const again = try conversationsText(&f);
+    try expectHas(again, "Eggs are on the list.");
+    try expectLacks(again, "Bread");
 }
 
 test "a_gone_card_is_posted_again_and_pinned" {

@@ -561,6 +561,9 @@ under `harness-vVERSION`.
   deny does.
 - Every line of Lately has its own words. With two or more, the older ones
   showed the beginning of another line, with broken letters behind it.
+- Lately keeps its lines over a restart, on the desk and on the topics'
+  cards in Telegram, which said "Lately: none." then. A private
+  conversation's lines are not kept.
 - In the Log every line says what it is about: an item by its number, title
   and answer, a model call by its model, a command as you typed it, a message
   with the "[check]" in front of it. Many said only their kind.

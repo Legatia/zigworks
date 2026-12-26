@@ -105,6 +105,11 @@ pub const Entry = struct {
     /// /deep on: the agent is offered the research tool here; in the file
     /// only while on. Read and changed under the list's mutex.
     deep: bool = false,
+    /// The last three lines posted here (a topic that files a subject),
+    /// for its card's Lately; oldest first. In the file while the
+    /// conversation isn't private, but for `private` ones.
+    lately: [3]Late = @splat(.{}),
+    lately_n: u8 = 0,
 
     // in memory only
 
@@ -112,11 +117,6 @@ pub const Entry = struct {
     card_s: i64 = 0,
     /// The card's text as last posted or edited (its SHA-256).
     card_hash: [32]u8 = @splat(0),
-    /// The last three lines posted here (a topic that files a subject),
-    /// for its card's Lately; oldest first.
-    lately: [3]Late = @splat(.{}),
-    lately_n: u8 = 0,
-
 
     /// Telegram refused its topic: its posts go to main with its name in
     /// front; `told` once the owner heard why.
@@ -137,10 +137,12 @@ pub const Entry = struct {
 
     pub const Dropped = struct { agent: []u8, turns: usize };
 
-    pub const Late = struct { buf: [160]u8 = undefined, len: u8 = 0, at: i64 = 0 };
+    /// `private`: said while the conversation, or the run it is from, was
+    /// private; never in the file.
+    pub const Late = struct { buf: [160]u8 = undefined, len: u8 = 0, at: i64 = 0, private: bool = false };
 
     /// Notes `text`'s first line as posted here at `at`.
-    pub fn noteLately(e: *Entry, text: []const u8, at: i64) void {
+    pub fn noteLately(e: *Entry, text: []const u8, at: i64, private: bool) void {
         const line = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], " \t\r");
         if (line.len == 0) return;
         if (e.lately_n == e.lately.len) {
@@ -149,7 +151,7 @@ pub const Entry = struct {
             e.lately_n -= 1;
         }
         const cut = util.cut(line, 160);
-        var l: Late = .{ .len = @intCast(cut.len), .at = at };
+        var l: Late = .{ .len = @intCast(cut.len), .at = at, .private = private or e.isPrivate() };
         @memcpy(l.buf[0..cut.len], cut);
         e.lately[e.lately_n] = l;
         e.lately_n += 1;
@@ -284,7 +286,7 @@ pub const List = struct {
             const channel = std.meta.stringToEnum(Kind, jv.str(jv.get(v, "channel")) orelse "") orelse continue;
             const audience = std.meta.stringToEnum(Audience, jv.str(jv.get(v, "audience")) orelse "") orelse continue;
             const chat = jv.int(jv.get(v, "chat")) orelse continue;
-            _ = try l.append(.{
+            const e = try l.append(.{
                 .name = name,
                 .channel = channel,
                 .chat = chat,
@@ -300,6 +302,8 @@ pub const List = struct {
                 .card = jv.int(jv.get(v, "card")) orelse 0,
                 .deep = jv.boolean(jv.get(v, "deep")) orelse false,
             });
+            if (!e.isPrivate()) for (jv.arr(jv.get(v, "lately")) orelse &.{}) |x|
+                e.noteLately(jv.str(jv.get(x, "text")) orelse "", util.parseIso(jv.str(jv.get(x, "at")) orelse "") orelse 0, false);
         }
     }
 
@@ -329,6 +333,14 @@ pub const List = struct {
             };
             if (e.card != 0) try out.print(l.gpa, ",\"card\":{d}", .{e.card});
             if (e.deep) try out.appendSlice(l.gpa, ",\"deep\":true");
+            var said: usize = 0;
+            if (!e.isPrivate()) for (e.lately[0..e.lately_n]) |*x| if (!x.private) {
+                try out.print(l.gpa, "{s}{{\"at\":\"{s}\",\"text\":", .{ if (said == 0) ",\"lately\":[" else ",", util.isoTime(&tb, x.at) });
+                try util.jsonString(&out, l.gpa, x.buf[0..x.len]);
+                try out.append(l.gpa, '}');
+                said += 1;
+            };
+            if (said > 0) try out.append(l.gpa, ']');
             try out.appendSlice(l.gpa, "}\n");
         }
         try util.writeReplace(l.io, l.path, out.items);
@@ -605,6 +617,43 @@ test "the_list_is_written_whole_and_read_back" {
     const after = try tmp.dir.readFileAlloc(t.io, "conversations", a, .unlimited);
     try t.expect(std.mem.indexOf(u8, after, "\"name\":\"flats\"") != null);
     try t.expect(std.mem.indexOf(u8, after, "family") == null);
+}
+
+test "lately_is_kept_and_a_private_conversation_s_never" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var l = try tmpList(&tmp, a);
+    defer l.deinit();
+    const t0 = util.parseIso("2026-11-22T09:00:00Z").?;
+    const e = try l.add(.{ .name = "house", .chat = 42, .thread = 7, .subject = "house", .created = t0 });
+    e.noteLately("Boiler: 1.2 bar.\nMore.", t0, false);
+    e.noteLately("Said by a private run.", t0 + 1, true);
+    e.noteLately("The \"back\" door is open.", t0 + 60, false);
+    try l.save();
+    const line = try tmp.dir.readFileAlloc(t.io, "conversations", a, .unlimited);
+    try t.expectEqualStrings(
+        \\{"name":"house","channel":"telegram","chat":42,"thread":7,"audience":"own","private":false,"created":"2026-11-22T09:00:00Z","subject":"house","lately":[{"at":"2026-11-22T09:00:00Z","text":"Boiler: 1.2 bar."},{"at":"2026-11-22T09:01:00Z","text":"The \"back\" door is open."}]}
+        \\
+    , line);
+    var again: List = .init(t.allocator, t.io, l.path);
+    defer again.deinit();
+    try again.load();
+    const h = again.find("house").?;
+    try t.expectEqual(2, h.lately_n);
+    try t.expectEqual(t0 + 60, h.lately[1].at);
+    try t.expectEqualStrings("The \"back\" door is open.", h.lately[1].buf[0..h.lately[1].len]);
+    // private: none in the file, and none read
+    e.private.store(true, .release);
+    try l.save();
+    try t.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(t.io, "conversations", a, .unlimited), "lately") == null);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "conversations", .data = try std.mem.replaceOwned(u8, a, line, "\"private\":false", "\"private\":true") });
+    var third: List = .init(t.allocator, t.io, l.path);
+    defer third.deinit();
+    try third.load();
+    try t.expectEqual(0, third.find("house").?.lately_n);
 }
 
 test "names_from_topics_follow_the_name_rule" {

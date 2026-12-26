@@ -568,8 +568,12 @@ topic in a private chat, and whether pins there are limited. If a pin
 doesn't show, the card is still the topic's first message, edited in
 place.
 
-`state/conversations` keeps a topic's `title`, `focus`, `subject` and its
-card's message (`card`), each only where set: older lines read as before.
+`state/conversations` keeps a topic's `title`, `focus`, `subject`, its
+card's message (`card`) and the lines of `Lately:` (`lately`, each with
+its time, masked as the log is), each only where set: older lines read as
+before. So the card and the desk's Lately stand after a restart as they
+did. Lines posted while the topic was private are never written, and
+`/private on` takes the others out of the file.
 A conversation's `agent` stays as it was; nothing harness writes sets it.
 
 ## Inbox
