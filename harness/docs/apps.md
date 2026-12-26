@@ -37,8 +37,8 @@ on it lays the list over the page: every open item,
 urgent ones first, then the oldest, each whole and none folded: its text,
 and the draft an answer would send, with its choices and a text box where
 the item takes text. An answer that allows something is taken only once the
-first and the last line of the item's title, its text and its draft have
-been in view, and while the answer itself is; "Show all" leads to the lines
+item's title, its text and its draft have been in view from the first line to
+the last, and while the answer itself is; "Show all" leads to the lines
 not seen yet. "Deny" and its like answer at once. The list never opens by
 itself and pushes nothing, so the app keeps its place. Escape closes it
 and keeps the words; a press in the app doesn't close it while a field

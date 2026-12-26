@@ -502,9 +502,11 @@ function judge() {
   if (!ended()) fade(box);
 }
 
-// Nothing is allowed on a text that wasn't in view. For the title, the text
-// and the draft an answer sends, the first line and the last must each have
-// been in view since the item, with these words, was first drawn here. Until then
+// Nothing is allowed on a text that wasn't in view. The title, the text and
+// the draft an answer sends must each have been in view from the first line
+// to the last since the item, with these words, was first drawn here. What
+// the owner scrolls over counts, however fast; what the page or the browser
+// scrolls over (the Tab key, another size of the window) doesn't. Until then
 // the answers that allow something take no press, dimmed, and say why;
 // "Deny" and the like are always on. The last of the lines seen, the row is
 // held as a new one. And an answer that allows is itself in view when it is
@@ -516,14 +518,14 @@ const MOVED = "The answers moved. Press again.";
 // own list, desk.js). Any other one, also one this page doesn't know,
 // allows something.
 const REFUSING = ["deny", "drop", "later", "no", "never", "dismiss", "skip", "cancel", "stop"];
-// each text with its first and its last letter; whether one of them is still
-// to come; and what a press that sent nothing was told
-let ends = [];
+// the texts of the item in the box (textOf); whether one of them is still to
+// be read; and what a press that sent nothing was told
+let readings = [];
 let unseen = false;
 let told = "";
 // What was read of an item, and where its texts stand, is kept while harness
 // lists it with these words (take): another one that has the box meanwhile
-// takes none of it away. By number: { item, seen, tops }; and the entry of
+// takes none of it away. By number: { item, notes, tops }; and the entry of
 // the item in the box.
 const kept = new Map();
 let read = null;
@@ -531,28 +533,51 @@ let read = null;
 // A letter is what is drawn: no blank, and none of the characters that hide
 // or reorder text (harness writes those as codes, and a code is letters: put).
 const LETTER = /[^\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
-/** The first and the last letter of `d`, as ranges to be measured; of a text without any, its box. */
-function letters(d) {
-  const walk = document.createTreeWalker(d, NodeFilter.SHOW_TEXT), out = [];
-  let end = null;
+/**
+ * One of the item's texts, as in the bar over an app (shell.js): its `words`
+ * as they stand in the page's `nodes` (each from which letter on), and the
+ * first and the last letter that shows something (-1: there is none, and its
+ * box is its line). `seen`: the stretches of letters that were in view, in
+ * letters, not in pixels: another width breaks the lines elsewhere. `was`:
+ * the one in view when it was last looked at. `head`, `foot`: whether its
+ * first and its last letter were, sideways too. A text drawn again keeps
+ * what was read of it.
+ */
+function textOf(d) {
+  const walk = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+  const x = { d, words: "", nodes: [], was: null, seen: [], head: false, foot: false, read: false };
   while (walk.nextNode()) {
-    const t = walk.currentNode, at = t.data.search(LETTER);
-    if (at < 0) continue;
-    if (!out.length) out.push(letter(t, at));
-    end = t;
+    x.nodes.push({ t: walk.currentNode, from: x.words.length });
+    x.words += walk.currentNode.data;
   }
-  if (!end) return [d];
-  let at = end.data.length - 1;
-  while (!LETTER.test(letter(end, at).toString())) at--;
-  out.push(letter(end, at));
-  return out;
+  x.first = x.words.search(LETTER);
+  x.last = x.words.length - 1;
+  while (x.last > x.first && !LETTER.test(x.words.slice(whole(x, x.last), x.last + 1))) x.last = whole(x, x.last) - 1;
+  x.last = x.first < 0 ? -1 : whole(x, x.last);
+  const { seen, head, foot, read: all } = read.notes.get(d.dataset.k) || x;
+  read.notes.set(d.dataset.k, Object.assign(x, { seen, head, foot, read: all }));
+  return x;
 }
-function letter(t, at) {
-  const r = document.createRange(), half = t.data.charCodeAt(at) >> 10;
-  // (one written as a pair is taken whole)
-  r.setStart(t, half === 0x37 ? Math.max(0, at - 1) : at);
-  r.setEnd(t, half === 0x36 ? Math.min(t.data.length, at + 2) : at + 1);
-  return r;
+/** Where the letter with the half `i` begins (one written as a pair is taken whole). */
+const whole = (x, i) => (i > 0 && x.words.charCodeAt(i) >> 10 === 0x37 && x.words.charCodeAt(i - 1) >> 10 === 0x36 ? i - 1 : i);
+const letter = document.createRange();
+/** Where the letter `i` of the text stands on screen; one that takes no room (a line's end): the next that does. */
+function placeOf(x, i) {
+  for (i = whole(x, i); ; i++) {
+    const long = x.words.codePointAt(i) > 0xffff ? 2 : 1;
+    let lo = 0;
+    for (let hi = x.nodes.length - 1; lo < hi; ) {
+      const half = (lo + hi + 1) >> 1;
+      if (x.nodes[half].from <= i) lo = half;
+      else hi = half - 1;
+    }
+    const { t, from } = x.nodes[lo];
+    letter.setStart(t, i - from);
+    letter.setEnd(t, i - from + long);
+    const b = letter.getBoundingClientRect();
+    if (b.height > 0 || i >= x.last) return b;
+    i += long - 1;
+  }
 }
 
 /** What is in view inside `boxes`: from where to where down the page (in the window, inside every one of them and not under a faded foot), and across it. Nothing is while the page isn't shown. */
@@ -568,12 +593,68 @@ function view(...boxes) {
   }
   return [top, foot, v.offsetLeft, v.offsetLeft + v.width];
 }
-/** `r`, a letter of `d`, is in view. */
-function inView(r, d) {
-  const b = r.getBoundingClientRect(), [top, foot, left, right] = view(d, part, $("need"));
+/** Up and down alone: a letter that stands at `b` is in view (0), over what is (-1) or under it (1). */
+function sideOf(b, [top, foot]) {
   // (a letter of another font may reach out of its line: its middle counts)
-  const mid = (b.top + b.bottom) / 2, half = Math.min(b.height, 18) / 2, x = (b.left + b.right) / 2;
-  return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;
+  const mid = (b.top + b.bottom) / 2, half = Math.min(b.height, 18) / 2;
+  if (b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1) return 0;
+  return mid < (top + foot) / 2 ? -1 : 1;
+}
+/** Sideways alone it is in view. */
+function across(b, v) {
+  const x = (b.left + b.right) / 2;
+  return x >= v[2] - 1 && x <= v[3] + 1;
+}
+const inView = (b, v) => !sideOf(b, v) && across(b, v);
+/** From which letter of the text to which is in view. With none in view the second is the one before the first: what is over it was scrolled past, what is under it is still to come. */
+function sight(x, v) {
+  // the first letter that isn't over what is in view (0), or is under it (1)
+  const from = (side) => {
+    let lo = x.first;
+    for (let hi = x.last + 1; lo < hi; ) {
+      const i = (lo + hi) >> 1;
+      if (sideOf(placeOf(x, i), v) < side) lo = i + 1;
+      else hi = i;
+    }
+    return lo;
+  };
+  return [from(0), from(1) - 1];
+}
+// How often the page or the browser has moved the texts, rather than the
+// owner: what lies between two looks was scrolled over by the owner only
+// where this is the same in both.
+let jumps = 0;
+/** How far the box, what is over its answers and the texts in it are scrolled. */
+const rolls = () => [$("need"), part, ...texts].map((d) => (d ? d.scrollTop : 0)).join();
+function readText(x) {
+  if (x.read) return;
+  const v = view(x.d, part, $("need"));
+  // (a box that takes no room shows nothing)
+  if (x.first < 0) return void (x.read = !x.d.offsetHeight || inView(x.d.getBoundingClientRect(), v));
+  // (nothing goes by the eye in a page that isn't shown or in less room than a
+  // line needs; nor in a text out of view that scrolls in itself)
+  const [top, foot] = view(part, $("need"));
+  if (foot - top < 18 || (v[1] <= v[0] && past(x.d) > 1)) return void (x.was = null);
+  const was = x.was && x.was.jumps === jumps ? x.was : null;
+  let now = sight(x, v);
+  x.was = { from: now[0], to: now[1], jumps };
+  // (its first or last letter was in view, or the owner scrolled over it since the last look; sideways too)
+  const met = (i) => {
+    const b = placeOf(x, i), over = was && ((was.to < i && now[0] > i) || (was.from > i && now[1] < i));
+    return inView(b, v) || (!!over && across(b, v));
+  };
+  x.head ||= met(x.first);
+  x.foot ||= met(x.last);
+  if (was) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];
+  if (now[0] > now[1]) return;
+  x.seen = x.seen.filter((s) => {
+    // (with nothing to read between them two stretches are one)
+    if (LETTER.test(s[0] > now[0] ? x.words.slice(now[1] + 1, s[0]) : x.words.slice(s[1] + 1, now[0]))) return true;
+    now = [Math.min(s[0], now[0]), Math.max(s[1], now[1])];
+    return false;
+  });
+  x.seen.push(now);
+  x.read = x.head && x.foot && now[0] <= x.first && now[1] >= x.last;
 }
 /** At least half of an answer is in view (where the answers alone are taller than the window, the box scrolls). */
 function inSight(b) {
@@ -599,12 +680,10 @@ function look() {
 function reads() {
   const box = $("need");
   if (!unseen || box.hidden || lowTimer) return;
-  let missing = 0;
-  for (const [d, two] of ends) two.forEach((r, i) => {
-    if (inView(r, d)) read.seen.add(d.dataset.k + i);
-    if (!read.seen.has(d.dataset.k + i)) missing++;
-  });
-  if (missing) return;
+  // (what the browser scrolls to where a key or a script puts the focus isn't the owner's)
+  if (showing) jumps++;
+  readings.forEach(readText);
+  if (readings.some((x) => !x.read)) return;
   unseen = false;
   settle();
   if (answering || hold) return;
@@ -636,7 +715,9 @@ function focusOn(e) {
   e.focus({ preventScroll: true });
   if (!e.matches(":focus-visible")) return;
   e.scrollIntoView({ block: "nearest" });
-  if (at() !== was) settle();
+  if (at() === was) return;
+  jumps++;
+  settle();
 }
 
 // Zoomed into with two fingers, only a part of the window is seen: where in
@@ -744,7 +825,7 @@ function renderNeed() {
   }
   if (it && !same) {
     read = kept.get(it.id);
-    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });
+    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, notes: new Map(), tops: {} });
     told = "";
   }
   refocus = "";
@@ -800,8 +881,8 @@ function renderNeed() {
       row.append(b);
     });
     if (row.childNodes.length) box.append(row);
-    ends = [title, ...texts].map((d) => [d, letters(d)]);
-    unseen = !!row.querySelector(".allows") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));
+    readings = [title, ...texts].map(textOf);
+    unseen = !!row.querySelector(".allows") && readings.some((x) => !x.read);
     // what an answer came to: the line is always there, so its words move nothing
     box.append(said(""));
   }
@@ -1055,6 +1136,7 @@ function fitHeight() {
   const box = $("need"), body = document.body;
   // (measured as in a window as high as the page asks for)
   const stood = place.box === undefined ? stands() : place;
+  const from = rolls();
   const onAll = !!showAll && document.activeElement === showAll, onText = [part, ...texts].includes(document.activeElement);
   if (part) {
     part.classList.remove("one");
@@ -1079,6 +1161,7 @@ function fitHeight() {
   } else if (low) {
     if (dropSaid()) {
       place = stood;
+      jumps++;
       return fitHeight();
     }
     if (!box.hidden) {
@@ -1115,6 +1198,7 @@ function fitHeight() {
     movedAt = drawnAt;
   }
   rowWas = { id: c ? shownId : null, up, top: box.scrollTop };
+  if (rolls() !== from) jumps++;
   look();
   if (h === S.lastHeight) return;
   S.lastHeight = h;
@@ -1248,6 +1332,8 @@ $("saidBtn").addEventListener("click", () => bridge({ open: true }));
 $("close").addEventListener("click", () => bridge({ float: false }));
 // the window's size changed: what scrolls and what is cut are judged again
 window.addEventListener("resize", () => {
+  // (its lines break elsewhere, and the browser moves them)
+  jumps++;
   const name = $("name"), line = $("line");
   name.title = name.scrollWidth > name.clientWidth ? bidi.line(name.textContent, "name") : "";
   line.title = !line.hidden && line.scrollHeight > line.clientHeight + 1 ? bidi.line(line.textContent, "label", named()) : "";

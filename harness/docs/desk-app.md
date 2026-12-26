@@ -201,11 +201,14 @@ draft an answer would send, show eight lines and scroll in themselves past
 that. While any of it is out of view, "Show all" stands over the choices
 and opens the desk. As on the desk, nothing is allowed on a text that
 wasn't in view: the choices that allow something take no press until the
-first and the last line of the title, the text and the draft have each
-been in view, and half a second longer; they are dimmed, and a press says
-"Its text isn't in view." What has to come into view is the letter a text
-begins or ends with, in a frame that was drawn and in the part of the window
-the owner sees (zoomed with two fingers, a part of the page); blanks and
+title, the text and the draft have each been in view from the first line
+to the last, and half a second longer; they are dimmed, and a press says
+"Its text isn't in view." What you scroll over counts, however fast (End
+too); what the Tab key or another size of the window scrolls over doesn't.
+Which letters were in view is kept, so the same words stay read when their
+lines break elsewhere. A line is in view in a frame that was drawn and in
+the part of the window the owner sees (zoomed with two fingers, a part of
+the page; sideways the letter a text begins and ends with counts); blanks and
 characters that aren't drawn are no letters. Such a choice is also itself in view when it is
 pressed, at least half of it: else it is brought there first and nothing
 is sent. "Deny", "Drop" and the like are always on. What was read of an

@@ -252,6 +252,10 @@ under `harness-vVERSION`.
 - In the floating window what was read of an item, and the place in its
   text, stays while another item has the box. An item that comes or goes
   behind the one shown takes no press away.
+- In the floating window an answer that allows something stays off until
+  every line of the item was in view. Making the window wider could bring
+  the last line into view and turn the answer on, though lines between had
+  never been. What was read stays read in a window of another size.
 - There a press counts from where it began too, whatever other key is
   pressed meanwhile, a held key presses once, and text counts as read only
   in the part of the window in view, zoomed with two fingers too.

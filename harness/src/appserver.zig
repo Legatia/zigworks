@@ -3904,14 +3904,28 @@ test "the_desk_allows_nothing_unread_and_by_no_answer_that_is_out_of_sight" {
 test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_view" {
     const js = deskFile("float.js").?;
     const css = deskFile("float.css").?;
-    // the first and the last line of the title, the text and the draft must
-    // each have been in view, in every box that clips them and not under a
+    // the title, the text and the draft must each have been in view from the
+    // first line to the last, in every box that clips them and not under a
     // faded foot, before an answer that allows something takes a press
-    try expectHas(js, "ends = [title, ...texts].map((d) => [d, letters(d)]);");
-    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && ends.some(([d, two]) => two.some((r, i) => !read.seen.has(d.dataset.k + i)));");
+    try expectHas(js, "readings = [title, ...texts].map(textOf);");
+    try expectHas(js, "unseen = !!row.querySelector(\".allows\") && readings.some((x) => !x.read);");
     try expectHas(js, "  for (const p of boxes) {");
-    try expectHas(js, "[top, foot, left, right] = view(d, part, $(\"need\"));");
-    try expectHas(js, "return b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1 && x >= left - 1 && x <= right + 1;");
+    try expectHas(js, "const v = view(x.d, part, $(\"need\"));");
+    try expectHas(js, "if (b.height > 0 && mid - half >= top - 1 && mid + half <= foot + 1) return 0;");
+    try expectHas(js, "return x >= v[2] - 1 && x <= v[3] + 1;");
+    try expectHas(js, "const inView = (b, v) => !sideOf(b, v) && across(b, v);");
+    // as in the bar over an app: which letters were in view is kept, not how
+    // far down; what lies between two looks was read only where the owner
+    // scrolled over it, not where the page, the Tab key or another size of
+    // the window did
+    try expectHas(js, "const was = x.was && x.was.jumps === jumps ? x.was : null;");
+    try expectHas(js, "if (was) now = [Math.min(was.from, now[0]), Math.max(was.to, now[1])];");
+    try expectHas(js, "x.read = x.head && x.foot && now[0] <= x.first && now[1] >= x.last;");
+    try expectHas(js, "window.addEventListener(\"resize\", () => {\n  // (its lines break elsewhere, and the browser moves them)\n  jumps++;");
+    try expectHas(js, "  if (showing) jumps++;\n  readings.forEach(readText);");
+    try expectHas(js, "  if (rolls() !== from) jumps++;\n  look();");
+    // (nothing goes by the eye in less room than a line needs)
+    try expectHas(js, "if (foot - top < 18 || (v[1] <= v[0] && past(x.d) > 1)) return void (x.was = null);");
     // a line is judged once per frame, where it is drawn; what stood in view
     // between two steps of a drawing was seen by nobody
     const look = std.mem.indexOf(u8, js, "function look() {").?;
@@ -3923,7 +3937,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js, "for (const on of [\"resize\", \"scroll\"]) visualViewport.addEventListener(on, () => { ownRoll(); look(); });");
     // a character that isn't drawn is no letter; a text without any is its box
     try expectHas(js, "const LETTER = /[^\\s\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]/u;");
-    try expectHas(js, "  if (!end) return [d];");
+    try expectHas(js, "if (x.first < 0) return void (x.read = !x.d.offsetHeight || inView(x.d.getBoundingClientRect(), v));");
     // nothing is in view while the page isn't shown; shown again, it is asked
     try expectHas(js, "foot = document.visibilityState === \"visible\" ? Math.min(innerHeight, v.offsetTop + v.height) : -9;");
     try expectHas(js, "document.addEventListener(\"visibilitychange\", look);");
@@ -3942,7 +3956,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js[hid..][0..260], "    settle();");
     try expectHas(js[hid..][0..260], "    return tell(UNSIGHTED);");
     try expectHas(js, "return high > 0 && wide > 0 && high * wide >= r.height * r.width / 2;");
-    try expectHas(js, "  if (missing) return;");
+    try expectHas(js, "  if (readings.some((x) => !x.read)) return;");
     try expectHas(js, "  unseen = false;");
     // one meaning in both windows: the desk's own list and its sentence
     for ([_][]const u8{
@@ -3958,7 +3972,8 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     try expectHas(js, "const wordsOf = (it) => JSON.stringify([it.title, it.body, it.draft, it.choices]);");
     // what was read of an item is its own, and kept only while harness lists
     // it with these words
-    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, seen: new Set(), tops: {} });");
+    try expectHas(js, "    if (!read || !sameWords(read.item, it)) kept.set(it.id, read = { item: it, notes: new Map(), tops: {} });");
+    try expectHas(js, "read.notes.set(d.dataset.k, Object.assign(x, { seen, head, foot, read: all }));");
     try expectHas(js, "  for (const [id, k] of kept) if (!S.items.some((it) => sameWords(it, k.item))) kept.delete(id);");
     // "Show all" stands outside what scrolls, and lies over its foot; a
     // reply that leaves the item no room goes
@@ -3974,7 +3989,7 @@ test "the_floating_window_allows_nothing_while_a_line_of_its_text_was_not_in_vie
     const focus_end = std.mem.indexOfPos(u8, js, focus, "\n}").?;
     try expectHas(js[focus..focus_end], "e.focus({ preventScroll: true });");
     try expectHas(js[focus..focus_end], "if (!e.matches(\":focus-visible\")) return;");
-    try expectHas(js[focus..focus_end], "if (at() !== was) settle();");
+    try expectHas(js[focus..focus_end], "if (at() === was) return;\n  jumps++;\n  settle();");
     try t.expectEqual(1, std.mem.count(u8, js, ".focus("));
 }
 
