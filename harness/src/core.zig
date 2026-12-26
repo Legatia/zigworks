@@ -21731,7 +21731,11 @@ pub const Core = struct {
                 else => return appErr(a, .internal_server_error, @errorName(e)),
             };
             const missing = v.broken_at == null and !v.has;
-            return .{ .body = try std.fmt.allocPrint(a, "{{\"ok\":{},\"lines\":{d},\"broken_at\":{d},\"missing\":{},\"wrote\":{d}}}", .{ v.broken_at == null and !missing, v.lines, v.broken_at orelse 0, missing, end.seq }) };
+            var out: std.ArrayList(u8) = .empty;
+            try out.print(a, "{{\"ok\":{},\"lines\":{d},\"broken_at\":{d},\"missing\":{},\"wrote\":{d}", .{ v.broken_at == null and !missing, v.lines, v.broken_at orelse 0, missing, end.seq });
+            if (v.broken_at) |n| if (try c.brokenLine(a, n)) |line| try out.print(a, ",\"line\":{s}", .{line});
+            try out.append(a, '}');
+            return .{ .body = try c.masks.scrubAlloc(a, out.items) };
         }
         if (std.mem.eql(u8, p, "log/runs")) {
             const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.log, a, .limited(256 << 20)) catch "";
@@ -21787,6 +21791,17 @@ pub const Core = struct {
         // the log's end: what a viewer asks for is its newest lines
         const text = session.tail(c.io, a, c.paths.log, 4 << 20) catch "";
         return .{ .body = try c.masks.scrubAlloc(a, try c.linesJson(a, text, after, limit)) };
+    }
+
+    /// The line in the log file's place `n` (from 1) as the pages get it;
+    /// null when what stands there is none of the log's.
+    fn brokenLine(c: *Core, a: std.mem.Allocator, n: u64) !?[]const u8 {
+        const text = Io.Dir.cwd().readFileAlloc(c.io, c.paths.log, a, .limited(256 << 20)) catch return null;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        for (1..n) |_| _ = it.next() orelse return null;
+        const line = std.mem.trimEnd(u8, it.next() orelse return null, "\r");
+        if (log_mod.seqOf(line) == null or jv.parse(a, line) == null) return null;
+        return (try session.titled(a, text, &.{line}, &c.masks))[0];
     }
 
     /// `,"utc_offset":MIN,"utc_changes":[[UTC,MIN],...]`: the owner's
@@ -40213,6 +40228,31 @@ test "the_log_apps_check_finds_lines_cut_from_the_end_and_a_log_that_is_gone" {
         try std.fmt.allocPrint(a, "{{\"ok\":false,\"lines\":0,\"broken_at\":0,\"missing\":true,\"wrote\":{d}}}", .{wrote}),
         appCall(&f, "log", .GET, "log/verify", "", "").body,
     );
+}
+
+test "the_log_apps_check_names_the_line_the_chain_breaks_at" {
+    var f: Fix = undefined;
+    try f.open("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const path = f.core.paths.log;
+    for ([_][]const u8{ "first", "second", "third" }) |x| try f.core.log.write(.tool, false, .{ .tool = "shell", .arg = x });
+    const whole = try logText(&f);
+    const second = std.mem.indexOf(u8, whole, "\"second\"").?;
+    const from = std.mem.lastIndexOfScalar(u8, whole[0..second], '\n').? + 1;
+    const to = std.mem.indexOfScalarPos(u8, whole, second, '\n').? + 1;
+    const at = countOf(whole[0..from], "\n") + 1;
+    const end = std.mem.indexOfScalarPos(u8, whole, to, '\n').?;
+    // the second one removed: the line in its place is the third, with its own number and time
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..from], whole[to..] }) });
+    const gone = appCall(&f, "log", .GET, "log/verify", "", "").body;
+    try expectHas(gone, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
+    try expectHas(gone, try std.fmt.allocPrint(a, ",\"line\":{s}}}", .{whole[to..end]}));
+    // what stands there is no line of the log's: no line is named
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ whole[0..from], "{\"seq\":2,\"time\n", whole[to..] }) });
+    const cut = appCall(&f, "log", .GET, "log/verify", "", "").body;
+    try expectHas(cut, try std.fmt.allocPrint(a, "\"broken_at\":{d},", .{at}));
+    try t.expect(std.mem.indexOf(u8, cut, "\"line\"") == null);
 }
 
 test "app_answers_carry_harnesss_zone_and_the_conversations_titles" {

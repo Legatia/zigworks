@@ -157,7 +157,10 @@ run of a schedule is
 "Schedule: NAME", of a goal "Goal: NAME", of a trigger "Trigger: NAME"; one
 you started by hand says "started by you". A run's title stands in quotation
 marks where it is the words of your own message. The filter looks at these
-words, without the marks, and at the log's own kind and event.
+words, without the marks, and at the log's own kind and event; `line 51` is the
+log's line 51 (and what says "line 51" itself). Where "Verify the log" finds the
+chain broken it names the line by its number and time, and `line N` finds that
+one also when it is older than the lines the page has read.
 
 These pages and the built-in apps are set in the desk's fonts, served
 beside their stylesheets (`/s/TOKEN/fonts/NAME.woff2`,
@@ -177,7 +180,7 @@ secrets masked):
 | `GET api/memory` | every memory: id, in_prompt, created, touched, body |
 | `GET api/inbox?state=open\|all` | the inbox's items (never their tokens), with `utc_offset`, `conversations` and `alerts`, how many urgent alerts nobody is on yet |
 | `GET api/log?after=SEQ&limit=N&wait=S` | log lines after SEQ, the newest N, with `utc_offset`; `wait` holds up to 25 s for a new line. A run's lines have its title as `run` ("Schedule: morning"), its first has `by` "owner" when you started it with `/trigger run` |
-| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the check as `ok`, `lines`, `broken_at` (the first line that doesn't fit, or 0), `missing` (the last line harness wrote is not in the file) and `wrote` (that line's number); the runs with `utc_offset`, `conversations`, which are `running` now and whose title (`label`) is the message's own words (`said`), a session's lines with `utc_offset` |
+| `GET api/log/runs`, `api/log/session/RID`, `api/log/verify` | as `harness log runs`, `log session` and `log verify`; the check as `ok`, `lines`, `broken_at` (the first line that doesn't fit, or 0), `missing` (the last line harness wrote is not in the file), `wrote` (that line's number) and, with `broken_at`, the `line` that stands there, if it is still one of the log's; the runs with `utc_offset`, `conversations`, which are `running` now and whose title (`label`) is the message's own words (`said`), a session's lines with `utc_offset` |
 | `GET api/files?path=P` | a folder's entries (2000 at most; `"more":true` when it has more; `"links":N` when it holds links, which are never followed), a text file up to 1 MiB, or an image |
 | `GET api/data`, `GET\|PUT\|DELETE api/data/KEY` | its own data: 1000 keys of 256 KiB, in `apps/NAME/data/` |
 | `POST api/act {"tool","input"}`, `GET api/act/ID?wait=S` | one tool call; `running`, `asked`, `done` or `refused`, with its output |

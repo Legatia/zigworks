@@ -3291,6 +3291,36 @@ await check('log/app.js: a run that ends holds the rows only where one of them m
   eq(await says(), true, 'half a second later:');
 });
 
+await check('log/app.js: the check names the line it found with its time, and "line N" in the filter finds it', async () => {
+  const p = await log();
+  const says = () => p.el('verified').textContent.replace(/^Checked at \d\d:\d\d: /, '');
+  const shown = () => p.rows().map((r) => r.querySelector('.what').textContent);
+  const check = async (verify) => { p.st.verify = { ok: false, lines: 9, missing: false, wrote: 9, ...verify }; p.press(p.el('verify')); await p.settle(); return says(); };
+  const words = p.rows().map((r) => r.textContent);
+  const one = p.st.lines[2];
+  // one of those read
+  eq((await check({ broken_at: one.seq, line: one })).replace(/\u00a0/g, ' '), 'line ' + one.seq + ' (' + p.rows().find((r, i) => p.st.lines[p.st.lines.length - 1 - i] === one).querySelector('.meta').textContent.replace(/\u00a0/g, ' ').split(' · ')[0] + '), or one before it, was changed, removed or reordered.', 'its time as in its row:');
+  p.type('line ' + one.seq);
+  eq(p.rows().length + ' ' + p.el('state').textContent, '1 1 of 7 lines', 'found by its number:');
+  p.type('Line ' + one.seq + ' nothing');
+  eq(p.el('state').textContent, 'No line matches.', 'with another word:');
+  // a line that says "line 2" itself is found by it as before
+  p.type('');
+  eq(p.rows().map((r) => r.textContent).join('|'), words.join('|'), 'all again:');
+  // the line in the place of a removed one: by its own number; one older than those read comes with the check
+  p.type('line 4711');
+  eq(p.el('state').textContent, 'No line matches.', 'not read:');
+  const old = L(4711, { kind: 'workflow', event: 'start', instance: 'trips-3', time: '2026-12-19T08:23:36Z' });
+  eq(/^line 4711 \(19.Dec.*\d\d:\d\d:36\), or one before it, was changed, removed or reordered\.$/.test(await check({ broken_at: 4710, line: old })), true, 'its own number: ' + says());
+  eq(shown().join('|') + ' ' + p.el('state').textContent, 'Workflow started: trips-3 1 line', 'and it is there:');
+  p.type('');
+  eq(p.rows().length + ' ' + p.el('state').textContent, '7 7 lines', 'only when asked for:');
+  // what stands there is no line of the log's
+  eq(await check({ broken_at: 5 }), 'line 5, or one before it, was changed, removed or reordered.', 'its number alone:');
+  p.type('line 4711');
+  eq(p.el('state').textContent, 'No line matches.', 'gone with the check that named it:');
+});
+
 await check('log/app.js: with harness gone before anything was read it says so once, as Files does, and then what it reads', async () => {
   const p = await log({ down: true });
   const says = () => [p.el('runsState'), p.el('state'), p.el('lost')].map((x) => x.textContent).join('|');

@@ -584,13 +584,15 @@
   }
 
   // The filter's words. "run 9", two words in a row, is that run alone
-  // (not run 19 or 90); every other word must be in the row.
+  // (not run 19 or 90), "line 9" the log's line of that number and what
+  // names a line 9 itself; every other word must be in the row.
   function query() {
     var typed = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
-    var q = { rids: [], words: [], any: typed.length > 0 };
+    var q = { rids: [], nos: [], words: [], any: typed.length > 0 };
     for (var i = 0; i < typed.length; i++) {
-      if (typed[i] === "run" && /^\d+$/.test(typed[i + 1] || "")) {
-        q.rids.push(Number(typed[i + 1]));
+      var no = /^\d+$/.test(typed[i + 1] || "") ? { run: q.rids, line: q.nos }[typed[i]] : null;
+      if (no) {
+        no.push(Number(typed[i + 1]));
         i += 1;
       } else q.words.push(typed[i]);
     }
@@ -599,6 +601,7 @@
 
   function matches(d, q) {
     for (var i = 0; i < q.rids.length; i++) if (about(d.l) !== q.rids[i]) return false;
+    for (i = 0; i < q.nos.length; i++) if (d.l.seq !== q.nos[i] && !new RegExp("\\bline " + q.nos[i] + "\\b").test(d.hay)) return false;
     return q.words.every(function (w) {
       return d.hay.indexOf(w) !== -1;
     });
@@ -669,10 +672,16 @@
     var q = query();
     var all = run ? run.lines : live;
     var hit = [];
-    all.forEach(function (l) {
+    function look(l) {
       var d = drawn(l);
       if (matches(d, q)) hit.push(d);
-    });
+    }
+    // the line the check named, asked for by its number and older than those
+    // read here: it came with the check
+    var named = !run && found && found.d.line;
+    if (named && q.nos.indexOf(named.seq) >= 0 && all.every(function (l) { return l.seq !== named.seq; })) look(named);
+    named = hit.length > 0;
+    all.forEach(look);
     lines.textContent = "";
     made = hit
       .slice(-ROWS)
@@ -694,6 +703,7 @@
       else if (total > ROWS) counted = "The newest " + ROWS + (part ? "" : " of " + total) + " lines";
       else counted = (part ? "The newest " : "") + total + (total === 1 ? " line" : " lines");
     } else if (n === 0) counted = "No line matches.";
+    else if (named) counted = n === 1 ? "1 line" : n + " lines";
     else counted = n + " of " + (part ? "the newest " : "") + total + (total === 1 ? " line" : " lines") + (n > ROWS ? SEP + "the newest " + ROWS + " shown" : "");
     status();
   }
@@ -741,7 +751,8 @@
     verified.className = d.ok ? "" : "bad";
     // (the lines left have whole chains: what is gone was cut off their end)
     if (d.missing) verified.textContent = at + (d.lines === 0 ? "all " + d.wrote + " lines harness wrote are missing." : "lines are missing from the end of the log." + (d.lines < d.wrote ? " It has " + d.lines + (d.lines === 1 ? " line" : " lines") + ", harness wrote " + d.wrote + "." : ""));
-    else if (!d.ok) verified.textContent = at + "line " + d.broken_at + ", or one before it, was changed, removed or reordered.";
+    // (by its own number: in the place of a line that was removed stands the next one)
+    else if (!d.ok) verified.textContent = at + "line " + (d.line ? d.line.seq : d.broken_at) + (d.line && !isNaN(Date.parse(d.line.time)) ? " (" + when(d.line.time, true) + ")" : "") + ", or one before it, was changed, removed or reordered.";
     else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
   }
 
@@ -1622,8 +1633,10 @@
     uncheckedGone = false;
     get("api/log/verify", checked)
       .then(function (d) {
+        if (d.line) mended(d.line);
         found = { at: new Date(Date.now()).toISOString(), d: d };
         sayFound();
+        if (!run && query().nos.length) held(draw);
       })
       .catch(function (e) {
         uncheckedGone = !!e.gone;

@@ -571,6 +571,8 @@ under `harness-vVERSION`.
   message whose file didn't arrive is "Sent without its file", not "Failed".
 - A message kept to be sent again is "Not sent yet" in the Log, with the number
   of its item, which failed ones have too. It said "Kept", without the item.
+- "Verify the log" names the line it found by its time too, "line 51 (08:23:36)",
+  and `line 51` in the Log's filter shows it, however old it is.
 - Files reads the open folder or file again when you come back to it, and
   every 20 seconds while you see it. What you read stays in its place, and a
   screen reader is told only of what you opened yourself.
