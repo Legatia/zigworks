@@ -273,11 +273,14 @@ under `harness-vVERSION`.
   One renewed while a turn went on never did: mail stopped for up to an
   hour, and the next change made to a settings file by hand wasn't told.
   Nor did any once harness had been started again after the sign-in: its
-  MCP servers were given the secrets read at harness's start. A key or an
-  app password stored anew with `harness secret add` counts after
+  MCP servers were given the secrets read at harness's start. A server's
+  key or app password stored anew with `harness secret add` counts after
   `/reload` now; it took a restart. A `/stop` while the servers start
   again for a renewed token no longer leaves mail down: they start again
   once nothing runs.
+- A `/reload` reads a provider's new key before it holds anything up: while
+  macOS asks whether harness may read it, messages, `/stop` and the desk
+  go on.
 - `/Pair CODE` with a capital pairs, as a phone's keyboard writes it.
 - The text a private workflow is started with stays out of the log however
   the start is typed: `/workflow run`, `/workflows start` and `/workflows

@@ -1753,7 +1753,7 @@ pub const Core = struct {
         // rules learned from answers of before: their comments no longer
         // name /learned rm (once, the old file kept)
         const learned_line = migrateLearned(io, sa, c.paths);
-        try c.loadSettings(sa, c.secret_list);
+        try c.loadSettings(sa, c.secret_list, .{ .at_start = secrets });
         c.masks = .init(gpa, io);
         errdefer c.masks.deinit();
         for (c.secret_list) |x| try c.masks.add(x.name, x.value);
@@ -1957,7 +1957,8 @@ pub const Core = struct {
         // main sets the store after open; the providers' keys are the ones
         // read at start until then
         c.store = null;
-        c.providers = try model.Providers.resolve(sa, config.providerSettings(c.cfg), c.keyLookup());
+        const keys: Keys = .{ .at_start = c.secrets };
+        c.providers = try model.Providers.resolve(sa, config.providerSettings(c.cfg), keys.lookup());
         c.guardProviders(&c.providers);
         c.chat_client = try c.modelClient(c.cfg.model.model, c.cfg.model.max_tokens);
         c.contexts = .empty;
@@ -2377,7 +2378,7 @@ pub const Core = struct {
         return out;
     }
 
-    fn loadSettings(c: *Core, a: std.mem.Allocator, secrets: []const scrub.Secret) !void {
+    fn loadSettings(c: *Core, a: std.mem.Allocator, secrets: []const scrub.Secret, keys: Keys) !void {
         if (builtin.os.tag != .windows) {
             for (guardedFiles(c.paths)) |p| {
                 const st = Io.Dir.cwd().statFile(c.io, p, .{}) catch continue;
@@ -2391,7 +2392,7 @@ pub const Core = struct {
         c.cfg = config.parse(a, texts[0]) catch return error.BadSettings;
         // no provider set up and a key at hand (stored, or from the
         // environment at start): that provider
-        _ = config.autoProvider(&c.cfg, .{ .anthropic = c.keyAt(a, "anthropic"), .openai = c.keyAt(a, "openai") });
+        _ = config.autoProvider(&c.cfg, .{ .anthropic = keys.get("anthropic") != null, .openai = keys.get("openai") != null });
         c.refreshLocalTime(util.nowSeconds(c.io));
         c.rule_list = rules.parse(a, texts[1]) catch return error.BadSettings;
         var login_skipped: std.ArrayList([]const u8) = .empty;
@@ -2557,11 +2558,23 @@ pub const Core = struct {
             c.notice(upgrade_by, "triggers", moved, false);
         }
         // nothing may start while the settings are replaced: the scheduler
-        // waits on settings_mutex, the chat worker on queue_mutex
-        c.settings_mutex.lockUncancelable(c.io);
+        // waits on settings_mutex, the chat worker on queue_mutex. A key
+        // stored since start is read before: the system's store may ask the
+        // owner first, and that question must not hold up messages or /stop
+        var keys_arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer keys_arena.deinit();
+        const keys: Keys = while (true) {
+            const text = c.readOr(keys_arena.allocator(), c.paths.config);
+            const added = c.keysAdded(keys_arena.allocator(), text);
+            c.settings_mutex.lockUncancelable(c.io);
+            c.queue_mutex.lockUncancelable(c.io);
+            // (config.ini changed meanwhile may name others)
+            if (std.mem.eql(u8, text, c.readOr(keys_arena.allocator(), c.paths.config))) break .{ .at_start = c.secrets, .added = added };
+            c.queue_mutex.unlock(c.io);
+            c.settings_mutex.unlock(c.io);
+        };
         var settings_locked = true;
         defer if (settings_locked) c.settings_mutex.unlock(c.io);
-        c.queue_mutex.lockUncancelable(c.io);
         var queue_locked = true;
         defer if (queue_locked) c.queue_mutex.unlock(c.io);
         if (c.somethingRuns()) return "Busy; send /reload again when nothing is running.";
@@ -2580,7 +2593,7 @@ pub const Core = struct {
         const saved_goals = .{ c.goal_list, c.goals_hash };
         // the values masked now, a secret stored since start too
         const secrets = c.masks.snapshot(fresh.allocator()) catch c.secret_list;
-        c.loadSettings(fresh.allocator(), secrets) catch {
+        c.loadSettings(fresh.allocator(), secrets, keys) catch {
             fresh.deinit();
             c.cfg = saved_cfg;
             c.rule_list = saved_rules;
@@ -2598,7 +2611,7 @@ pub const Core = struct {
         };
         // the providers and the chat's client point into the old settings:
         // made again (a key stored since is read now)
-        var providers = model.Providers.resolve(fresh.allocator(), config.providerSettings(c.cfg), c.keyLookup()) catch null;
+        var providers = model.Providers.resolve(fresh.allocator(), config.providerSettings(c.cfg), keys.lookup()) catch null;
         if (providers) |*ps| c.guardProviders(ps);
         const client = if (providers) |*ps| ps.client(c.gpa, c.io, c.cfg.model.model, c.cfg.model.max_tokens) catch null else null;
         if (client == null) {
@@ -9752,23 +9765,47 @@ pub const Core = struct {
         return c.providers.client(c.gpa, c.io, value, max_tokens);
     }
 
-    /// Where the providers' keys come from: omnigate's read at start (as
-    /// in 0.3), the others from the store, at start and at a /reload.
-    fn keyLookup(c: *Core) model.KeyLookup {
-        return .{ .ctx = c, .get = providerKey };
-    }
+    /// Where the providers' keys come from: the ones read at start
+    /// (omnigate's only so, as in 0.3), else `added`. Never the store: this
+    /// is asked while /reload holds its locks.
+    const Keys = struct {
+        at_start: Secrets,
+        /// Stored since start (`keysAdded`).
+        added: []const Secrets.Named = &.{},
 
-    /// Whether a key named `name` was read at start or is stored now.
-    fn keyAt(c: *Core, a: std.mem.Allocator, name: []const u8) bool {
-        if (c.secrets.get(name) != null) return true;
-        const st = c.store orelse return false;
-        return (st.get(c.io, a, name) catch null) != null;
-    }
+        fn get(k: Keys, name: []const u8) ?[]const u8 {
+            return k.at_start.get(name) orelse (Secrets{ .named = k.added }).get(name);
+        }
 
-    fn providerKey(ctx: ?*anyopaque, a: std.mem.Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
-        const c: *Core = @ptrCast(@alignCast(ctx.?));
-        if (std.mem.eql(u8, provider, "omnigate")) return c.secrets.omnigate;
-        return c.secretValue(a, secret);
+        fn lookup(k: *const Keys) model.KeyLookup {
+            return .{ .ctx = @constCast(k), .get = of };
+        }
+
+        fn of(ctx: ?*anyopaque, a: std.mem.Allocator, provider: []const u8, secret: []const u8) ?[]const u8 {
+            const k: *const Keys = @ptrCast(@alignCast(ctx.?));
+            if (std.mem.eql(u8, provider, "omnigate")) return k.at_start.omnigate;
+            return a.dupe(u8, k.get(secret) orelse return null) catch null;
+        }
+    };
+
+    /// The keys the providers in `text` (config.ini) name that harness
+    /// didn't have at its start, from the store now. Called without a lock.
+    fn keysAdded(c: *Core, a: std.mem.Allocator, text: []const u8) []const Secrets.Named {
+        // (one that doesn't read is refused below)
+        const cfg = config.parse(a, text) catch return &.{};
+        const set = model.Providers.resolve(a, config.providerSettings(cfg), model.no_keys) catch return &.{};
+        var out: std.ArrayList(Secrets.Named) = .empty;
+        // (the first two: whether one of them is used with no provider set up)
+        const auto = [_][]const u8{ "anthropic", "openai" };
+        for (0..auto.len + set.list.len) |i| {
+            const p = if (i < auto.len) null else &set.list[i - auto.len];
+            if (p) |x| if (x.auth == .none or std.mem.eql(u8, x.name, "omnigate")) continue;
+            const name = if (p) |x| x.key_name else auto[i];
+            if (c.secrets.get(name) != null or (Secrets{ .named = out.items }).get(name) != null) continue;
+            const v = c.secretValue(a, name) orelse continue;
+            out.append(a, .{ .name = name, .value = v }) catch return out.items;
+        }
+        return out.items;
     }
 
     /// A stored secret for an MCP server or a provider: from the store
@@ -32593,6 +32630,86 @@ test "reload_takes_a_secret_stored_since_start_and_masks_it" {
     const req2 = try f.e.request(2);
     try t.expect(std.mem.indexOf(u8, req2, "secret=[secret:fresh-key]") != null);
     try t.expect(std.mem.indexOf(u8, req2, "fresh-mcp-value-4711") == null);
+}
+
+/// Looks at each read of the store: its name, and whether settings_mutex or
+/// queue_mutex is held then (a question of the system's store would hold up
+/// messages, /stop and the desk).
+const ReadLook = struct {
+    core: *Core,
+    a: std.mem.Allocator,
+    names: std.ArrayList([]const u8) = .empty,
+    held: usize = 0,
+    /// Written into config.ini at the read of `at`, as the owner might while the question stands.
+    at: []const u8 = "",
+    config: []const u8 = "",
+
+    fn before(ctx: *anyopaque, name: []const u8) void {
+        const l: *ReadLook = @ptrCast(@alignCast(ctx));
+        l.names.append(l.a, l.a.dupe(u8, name) catch "?") catch {};
+        for ([_]*Io.Mutex{ &l.core.settings_mutex, &l.core.queue_mutex }) |m| {
+            // (another thread has one for a moment)
+            const free = for (0..200) |_| {
+                if (m.tryLock()) break true;
+                t.io.sleep(.fromMilliseconds(1), .awake) catch {};
+            } else false;
+            if (free) m.unlock(t.io) else l.held += 1;
+        }
+        if (l.config.len > 0 and std.mem.eql(u8, name, l.at)) {
+            Io.Dir.cwd().writeFile(t.io, .{ .sub_path = l.core.paths.config, .data = l.config }) catch {};
+            l.config = "";
+        }
+    }
+
+    fn times(l: *const ReadLook, name: []const u8) usize {
+        var n: usize = 0;
+        for (l.names.items) |x| n += @intFromBool(std.mem.eql(u8, x, name));
+        return n;
+    }
+};
+
+test "a_reload_reads_no_key_while_it_holds_its_locks" {
+    var f: Fix = undefined;
+    try f.init("[provider one]\napi = openai\nurl = http://127.0.0.1:1\n[provider two]\napi = openai\nurl = http://127.0.0.1:1\n[provider three]\napi = openai\nurl = http://127.0.0.1:1\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    for ([_][]const u8{ "one", "two", "three" }) |n| try st.put(t.io, n, try std.fmt.allocPrint(a, "key-of-now-{s}", .{n}));
+    f.core.close();
+    f.core = try Core.open(t.allocator, t.io, f.home, .{ .omnigate = "og-key-for-tests", .named = &.{
+        .{ .name = "one", .value = "key-at-start-one" },
+        .{ .name = "two", .value = "key-at-start-two" },
+        .{ .name = "three", .value = "key-at-start-three" },
+    } });
+    f.core.attach(f.rec.channel());
+    f.core.store = st;
+    var look: ReadLook = .{ .core = f.core, .a = a };
+    store_mod.test_read = .{ .ctx = &look, .before = ReadLook.before };
+    defer store_mod.test_read = null;
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    // the ones read at start are not asked for again
+    for ([_][]const u8{ "one", "two", "three" }) |n| try t.expectEqual(0, look.times(n));
+    try t.expectEqual(0, look.held);
+    try t.expectEqualStrings("key-at-start-two", f.core.providers.find("two").?.key);
+    // a provider added since, with its key: read, but before the locks
+    const old = try Io.Dir.cwd().readFileAlloc(t.io, f.core.paths.config, a, .unlimited);
+    const four = try std.mem.concat(a, u8, &.{ old, "[provider four]\napi = openai\nurl = http://127.0.0.1:1\n" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = four });
+    try st.put(t.io, "four", "key-added-since-four");
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expect(look.times("four") > 0);
+    try t.expectEqual(0, look.held);
+    try t.expectEqualStrings("key-added-since-four", f.core.providers.find("four").?.key);
+    // (masked from now on)
+    try t.expectEqualStrings("x [secret:four]", try f.core.masks.scrubAlloc(a, "x key-added-since-four"));
+    // config.ini changed while a read waited for the owner: its new
+    // provider has its key too
+    try st.put(t.io, "five", "key-added-since-five");
+    look.at = "four";
+    look.config = try std.mem.concat(a, u8, &.{ four, "[provider five]\napi = openai\nurl = http://127.0.0.1:1\n" });
+    try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+    try t.expectEqual(0, look.held);
+    try t.expectEqualStrings("key-added-since-five", f.core.providers.find("five").?.key);
 }
 
 test "folders_ini_is_guarded_watched_and_applied_on_reload" {
