@@ -22225,6 +22225,7 @@ pub const Core = struct {
             error.NoSuchSnapshot => std.fmt.allocPrint(a, "No snapshot {d} of {s}.", .{ fi.id, src.name }),
             error.CannotUndo => std.fmt.allocPrint(a, "Not restored: {s} is too big to snapshot first, so a restore could not be undone.", .{src.name}),
             error.LinkOnTheWay => std.fmt.allocPrint(a, "Not restored: {s} is a symbolic link.", .{src.name}),
+            error.NotMountedThen => std.fmt.allocPrint(a, "Not restored: {s} was not mounted when snapshot {d} was taken; a restore would delete the files on it.", .{ src.name, fi.id }),
             else => std.fmt.allocPrint(a, "Not restored: {s}.", .{@errorName(e)}),
         };
         _ = c.snaps.prune(a, c.folderRoles()) catch {};

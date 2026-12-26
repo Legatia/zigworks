@@ -158,6 +158,16 @@ under `harness-vVERSION`.
 - `/restore` keeps the files in a folder that `skip` left out when the
   snapshot was taken, also where `skip` doesn't name it any more, and says how
   many: "2 files the snapshot had left out stay." It deleted them.
+- `/undo` and `/restore` no longer delete the files on a drive that was mounted
+  after the snapshot was taken, at the folder, over it or inside it. Undo says
+  "it was not mounted before the run". A folder whose drive is gone is not
+  written to either: "it is not mounted now".
+- `/undo` takes back a rename that only changed capitals (`Foo.txt` to
+  `foo.txt`) on macOS and Windows; the file was gone afterwards. The folder's
+  old spelling comes back too, unless other files are in it.
+- `/undo` takes back a file that became a folder, and a folder that became a
+  file. It said those had changed since and left them. What you put into such a
+  folder since stays.
 - `/restore` no longer writes over a file that snapshots leave out now (a `skip`
   line added since, a file grown over 100 MiB): "Left as it is: cache/ (left out
   by skip now)." Its content of today was in no snapshot, so the restore
