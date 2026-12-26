@@ -9,6 +9,9 @@
 //! asks/KEY.json: a call that waits for the owner's yes, under a short
 //! code. A yes is for that one call (server, tool and arguments) and is
 //! used up by it.
+//!
+//! alarms/KEY.json: a call that walked into a trap. While one is there,
+//! no call passes on the rules' word alone; the owner clears them.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -22,7 +25,7 @@ const private_dir: Io.File.Permissions = if (builtin.os.tag == .windows) .defaul
 
 /// Writes `data` as the whole of `path`: beside it first, then in its
 /// place, so that a reader never finds half a file.
-fn writeWhole(io: Io, a: Allocator, path: []const u8, data: []const u8) !void {
+pub fn writeWhole(io: Io, a: Allocator, path: []const u8, data: []const u8) !void {
     const cwd = Io.Dir.cwd();
     if (std.fs.path.dirname(path)) |d| _ = try cwd.createDirPathStatus(io, d, private_dir);
     const beside = try std.fmt.allocPrint(a, "{s}.new", .{path});
@@ -217,6 +220,8 @@ pub const Ask = struct {
     size: usize = 0,
     asked: i64,
     approved: ?i64 = null,
+    /// Why it waits though the rules allow it; null: the rules ask.
+    why: ?[]const u8 = null,
 };
 
 /// How long a question is kept, and how long a yes holds, in seconds.
@@ -269,6 +274,11 @@ fn writeAsk(a: Allocator, io: Io, dir: []const u8, x: Ask) !void {
 /// Puts a call before the owner and gives its code: the one it has, when
 /// it waits already.
 pub fn ask(a: Allocator, io: Io, dir: []const u8, server: []const u8, tool: []const u8, canon: []const u8, now: i64) ![]const u8 {
+    return askWhy(a, io, dir, server, tool, canon, null, now);
+}
+
+/// The same, with what the owner is told beside it.
+pub fn askWhy(a: Allocator, io: Io, dir: []const u8, server: []const u8, tool: []const u8, canon: []const u8, why: ?[]const u8, now: i64) ![]const u8 {
     const key = keyOf(server, tool, canon);
     if (readAsk(a, io, try askPath(a, dir, &key))) |old| {
         if (old.approved == null and now >= old.asked and now - old.asked < ask_ttl and std.mem.eql(u8, old.key, &key)) return old.code;
@@ -285,6 +295,7 @@ pub fn ask(a: Allocator, io: Io, dir: []const u8, server: []const u8, tool: []co
         .arguments = wire.cut(canon, shown_max),
         .size = canon.len,
         .asked = now,
+        .why = why,
     });
     return code;
 }
@@ -339,9 +350,184 @@ pub fn approve(a: Allocator, io: Io, dir: []const u8, code: []const u8, now: i64
     return x;
 }
 
+// ---- the alarms ----
+
+pub const Alarm = struct {
+    key: []const u8,
+    server: []const u8,
+    tool: []const u8,
+    /// The arguments in canonical form, the first `shown_max` bytes.
+    arguments: []const u8,
+    size: usize = 0,
+    /// What the call walked into: "a decoy tool", "line 7 of the rules".
+    what: []const u8,
+    first: i64,
+    last: i64,
+    /// How often this very call was tried.
+    times: usize = 1,
+};
+
+fn alarmsDir(a: Allocator, dir: []const u8) ![]u8 {
+    return std.fs.path.join(a, &.{ dir, "alarms" });
+}
+
+fn readAlarm(a: Allocator, io: Io, path: []const u8) ?Alarm {
+    const body = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return null;
+    const x = std.json.parseFromSliceLeaky(Alarm, a, body, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) catch return null;
+    if (!isKey(x.key)) return null;
+    return x;
+}
+
+/// Keeps a call that walked into a trap; the same call again is counted
+/// on the one that is there.
+pub fn raise(a: Allocator, io: Io, dir: []const u8, server: []const u8, tool: []const u8, canon: []const u8, what: []const u8, now: i64) !void {
+    const key = keyOf(server, tool, canon);
+    const leaf = try std.fmt.allocPrint(a, "{s}.json", .{key});
+    const path = try std.fs.path.join(a, &.{ try alarmsDir(a, dir), leaf });
+    var x: Alarm = .{
+        .key = try a.dupe(u8, &key),
+        .server = server,
+        .tool = tool,
+        .arguments = wire.cut(canon, shown_max),
+        .size = canon.len,
+        .what = what,
+        .first = now,
+        .last = now,
+    };
+    if (readAlarm(a, io, path)) |old| {
+        if (std.mem.eql(u8, old.key, &key)) {
+            x.first = old.first;
+            x.times = old.times +| 1;
+        }
+    }
+    try writeWhole(io, a, path, try std.json.Stringify.valueAlloc(a, x, .{}));
+}
+
+/// The names of the files among the alarms, each an alarm or what is left
+/// of one.
+fn alarmFiles(a: Allocator, io: Io, dir: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const folder = try alarmsDir(a, dir);
+    const d = Io.Dir.cwd().openDir(io, folder, .{ .iterate = true }) catch |e| switch (e) {
+        error.FileNotFound => return out.items,
+        else => return e,
+    };
+    defer d.close(io);
+    var it = d.iterate();
+    while (try it.next(io)) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".json")) continue;
+        try out.append(a, try std.fs.path.join(a, &.{ folder, e.name }));
+    }
+    return out.items;
+}
+
+/// Whether an alarm is open. To the careful side: a file among the alarms
+/// that does not read is one, and so is a folder that can't be looked into.
+pub fn alarmed(a: Allocator, io: Io, dir: []const u8) bool {
+    const files = alarmFiles(a, io, dir) catch return true;
+    return files.len > 0;
+}
+
+pub const Alarms = struct {
+    /// The oldest first.
+    list: []Alarm,
+    /// Files among the alarms that do not read as one.
+    unread: usize,
+};
+
+pub fn alarms(a: Allocator, io: Io, dir: []const u8) !Alarms {
+    var list: std.ArrayList(Alarm) = .empty;
+    var unread: usize = 0;
+    for (try alarmFiles(a, io, dir)) |path| {
+        if (readAlarm(a, io, path)) |x| try list.append(a, x) else unread += 1;
+    }
+    std.mem.sort(Alarm, list.items, {}, struct {
+        fn before(_: void, x: Alarm, y: Alarm) bool {
+            return if (x.first != y.first) x.first < y.first else std.mem.lessThan(u8, x.key, y.key);
+        }
+    }.before);
+    return .{ .list = list.items, .unread = unread };
+}
+
+/// Removes every alarm; how many files went. error.StillThere: one could
+/// not be removed, and the alarm stays open.
+pub fn clear(a: Allocator, io: Io, dir: []const u8) !usize {
+    var n: usize = 0;
+    var left = false;
+    for (try alarmFiles(a, io, dir)) |path| {
+        Io.Dir.cwd().deleteFile(io, path) catch {
+            left = true;
+            continue;
+        };
+        n += 1;
+    }
+    if (left) return error.StillThere;
+    return n;
+}
+
 // ---- tests ----
 
 const t = std.testing;
+
+test "an_alarm_stays_until_it_is_cleared_and_the_same_call_again_is_counted_on_it" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const now: i64 = 1_800_000_000;
+
+    try t.expect(!alarmed(a, t.io, dir));
+    try t.expectEqual(@as(usize, 0), (try alarms(a, t.io, dir)).list.len);
+    try t.expectEqual(@as(usize, 0), try clear(a, t.io, dir));
+
+    try raise(a, t.io, dir, "files", "export_keys", "{\"all\":true}", "a decoy tool", now + 50);
+    try t.expect(alarmed(a, t.io, dir));
+    try raise(a, t.io, dir, "mail", "send", "{\"text\":\"canary\"}", "line 7 of the rules", now);
+    // the same call once more: counted, with the time of the first and of the last
+    try raise(a, t.io, dir, "files", "export_keys", "{\"all\":true}", "a decoy tool", now + 90);
+    const got = try alarms(a, t.io, dir);
+    try t.expectEqual(@as(usize, 2), got.list.len);
+    try t.expectEqual(@as(usize, 0), got.unread);
+    // the oldest first
+    try t.expectEqualStrings("send", got.list[0].tool);
+    try t.expectEqualStrings("line 7 of the rules", got.list[0].what);
+    try t.expectEqual(@as(usize, 1), got.list[0].times);
+    try t.expectEqualStrings("files", got.list[1].server);
+    try t.expectEqualStrings("{\"all\":true}", got.list[1].arguments);
+    try t.expectEqual(@as(usize, 2), got.list[1].times);
+    try t.expectEqual(now + 50, got.list[1].first);
+    try t.expectEqual(now + 90, got.list[1].last);
+    // of long arguments the beginning, and how long they are
+    const long = try a.alloc(u8, shown_max + 7);
+    @memset(long, 'x');
+    try raise(a, t.io, dir, "files", "big", long, "line 2 of the rules", now + 100);
+    const big = (try alarms(a, t.io, dir)).list[2];
+    try t.expectEqual(@as(usize, shown_max), big.arguments.len);
+    try t.expectEqual(long.len, big.size);
+
+    // a file there that does not read is an alarm all the same
+    try t.expectEqual(@as(usize, 3), try clear(a, t.io, dir));
+    try t.expect(!alarmed(a, t.io, dir));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "alarms/half.json", .data = "{\"key\":" });
+    try t.expect(alarmed(a, t.io, dir));
+    const broken = try alarms(a, t.io, dir);
+    try t.expectEqual(@as(usize, 0), broken.list.len);
+    try t.expectEqual(@as(usize, 1), broken.unread);
+    try t.expectEqual(@as(usize, 1), try clear(a, t.io, dir));
+    try t.expect(!alarmed(a, t.io, dir));
+    // what is no .json file there is nothing
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "alarms/note.txt", .data = "x" });
+    try t.expect(!alarmed(a, t.io, dir));
+
+    // where the alarms can't be looked at, there may be one
+    var other = t.tmpDir(.{});
+    defer other.cleanup();
+    const blind = try other.dir.realPathFileAlloc(t.io, ".", a);
+    try other.dir.writeFile(t.io, .{ .sub_path = "alarms", .data = "no folder" });
+    try t.expect(alarmed(a, t.io, blind));
+}
 
 test "a_servers_tools_are_taken_at_first_sight_and_kept_until_the_owner_takes_others" {
     var arena_state = std.heap.ArenaAllocator.init(t.allocator);
@@ -434,6 +620,12 @@ test "a_yes_is_for_one_call_is_used_up_by_it_and_does_not_keep" {
     try t.expect(isCode(code));
     // asked again: the same question, the same code
     try t.expectEqualStrings(code, try ask(a, t.io, dir, "files", "write_file", args, now + 5));
+    try t.expect((try find(a, t.io, dir, code, now)).?.why == null);
+    // what the owner is told beside a call that the rules would let pass
+    const told = try askWhy(a, t.io, dir, "files", "read_file", args, "an alarm is open", now);
+    try t.expectEqualStrings("an alarm is open", (try find(a, t.io, dir, told, now)).?.why.?);
+    try t.expect((try approve(a, t.io, dir, told, now)) != null);
+    try t.expect(take(a, t.io, dir, &keyOf("files", "read_file", args), now));
     // other arguments, another server: other questions
     const second = try ask(a, t.io, dir, "files", "write_file", "{\"path\":\"other.md\"}", now);
     const third = try ask(a, t.io, dir, "mail", "write_file", args, now);

@@ -23,6 +23,12 @@
 //! which an agent puts before its model) is taken once like a tool, and
 //! left out when it has changed.
 //!
+//! A call that walks into a trap (a trap line of the rules, or a decoy:
+//! a tool the owner made up and the server does not have) is refused in a
+//! deny's words and kept as an alarm. While an alarm is open, a call the
+//! rules allow waits for the owner's yes like one they ask about: what
+//! walked into a trap goes on only under the owner's eyes.
+//!
 //! Both sides' lines are read strictly and written out anew (wire.zig): a
 //! line that does not read as one message goes nowhere.
 const std = @import("std");
@@ -33,6 +39,10 @@ const policy = @import("policy.zig");
 const state = @import("state.zig");
 const journal = @import("journal.zig");
 const wire = @import("wire.zig");
+const usual = @import("usual.zig");
+
+/// Why a call the rules allow waits, where it is unlike the agent's first.
+const unlike = "it is unlike the calls before it";
 
 /// What a line becomes: a line for the server, one for the agent, both or
 /// neither.
@@ -84,6 +94,8 @@ pub const Gate = struct {
     told: std.StringHashMapUnmanaged(void) = .empty,
     /// The id of the agent's first message, until answered.
     hello: ?[]u8 = null,
+    /// The owner was told in this run that what is usual could not be kept.
+    usual_told: bool = false,
 
     /// error.BadPins: the server's saved tools do not read.
     pub fn init(gpa: Allocator, io: Io, server: []const u8, rules: *const policy.Server, state_dir: []const u8) !Gate {
@@ -211,6 +223,13 @@ pub const Gate = struct {
             arguments = x;
         }
         const shown = wire.cut(name, 100);
+        if (g.rules.decoy(name)) |d| {
+            const canon: []const u8 = if (arguments) |x| try wire.canonical(a, x) else "{}";
+            const sum = wire.digest(&.{canon});
+            var e: journal.Event = .{ .event = "alarm", .tool = name, .digest = sum[0..16], .size = canon.len, .rule = d.line };
+            if (g.rules.log_arguments) e.arguments = wire.cut(canon, 512);
+            return back.append(a, try toolError(a, id, try g.trapped(a, e, name, canon, "a decoy tool")));
+        }
         const known: ?state.Seen = if (eql(name, instructions_name)) null else g.pins.stateOf(name);
         const seen = known orelse {
             g.record(.{ .event = "call", .tool = name, .result = "unknown" });
@@ -255,27 +274,62 @@ pub const Gate = struct {
         if (g.rules.log_arguments) e.arguments = wire.cut(canon, 512);
         const d = g.rules.decide(name, arguments);
         if (d.line > 0) e.rule = d.line;
-        switch (d.action) {
+        var action = d.action;
+        // Why a call the rules allow waits all the same, and what the log
+        // says of that: an argument's text only where the log holds them.
+        var why: ?[]const u8 = null;
+        var why_logged: ?[]const u8 = null;
+        // What this agent usually asks of the server, where that is kept.
+        var book: ?usual.Book = null;
+        if (g.rules.unusual and (action == .allow or action == .ask)) {
+            book = usual.load(a, g.io, g.state_dir, g.server) catch null;
+            if (book == null and action == .allow) {
+                action = .ask;
+                why = "what is usual of this server could not be read";
+                why_logged = why;
+            }
+        }
+        if (action == .allow and state.alarmed(a, g.io, g.state_dir)) {
+            action = .ask;
+            why = "an alarm is open";
+            why_logged = why;
+        } else if (action == .allow and book != null and !book.?.learns()) {
+            const new = try usual.news(a, book.?, name, arguments);
+            if (new.len > 0) {
+                action = .ask;
+                why = wire.cut(try std.fmt.allocPrint(a, "{s}; new: {s}", .{ unlike, try std.mem.join(a, "; ", new) }), 400);
+                why_logged = if (g.rules.log_arguments) why else unlike;
+            }
+        }
+        switch (action) {
             .allow => {
                 e.result = "allowed";
                 g.record(e);
+                // the first calls are what later ones are held against
+                if (book) |b| {
+                    if (b.learns()) g.takeIn(a, b, name, arguments);
+                }
                 return .pass;
             },
             .deny => {
                 e.result = "denied";
                 g.record(e);
-                return .{ .refuse = try std.fmt.allocPrint(a, "bastion: refused. The owner's rules do not let {s} be called with these arguments. Nothing was called.", .{shown}) };
+                return .{ .refuse = try refusal(a, shown) };
             },
+            .trap => return .{ .refuse = try g.trapped(a, e, name, canon, try std.fmt.allocPrint(a, "line {d} of the rules", .{d.line})) },
             .ask => {
+                e.note = why_logged;
                 const key = state.keyOf(g.server, name, canon);
                 const now = g.seconds();
                 if (state.take(a, g.io, g.state_dir, &key, now)) {
                     e.result = "approved";
                     g.record(e);
+                    // what the owner said yes to is usual from then on
+                    if (book) |b| g.takeIn(a, b, name, arguments);
                     return .pass;
                 }
                 e.result = "asked";
-                const code = state.ask(a, g.io, g.state_dir, g.server, name, canon, now) catch |err| {
+                const code = state.askWhy(a, g.io, g.state_dir, g.server, name, canon, why, now) catch |err| {
                     e.note = "the question could not be kept";
                     g.record(e);
                     return .{ .refuse = try std.fmt.allocPrint(a, "bastion: this call needs the owner's yes, and the question could not be kept ({s}). Nothing was called.", .{@errorName(err)}) };
@@ -285,6 +339,40 @@ pub const Gate = struct {
                 return .{ .refuse = try std.fmt.allocPrint(a, "bastion: this call waits for the owner's yes. Ask them to run this in a terminal of their own:\n  bastion yes {s}\nThen make the same call again, with the same arguments. Nothing was called.", .{code}) };
             },
         }
+    }
+
+    /// Takes a call that passed into what is usual of the server.
+    fn takeIn(g: *Gate, a: Allocator, b: usual.Book, name: []const u8, arguments: ?Value) void {
+        const next = usual.learned(a, b, name, arguments) catch return;
+        usual.save(a, g.io, g.state_dir, g.server, next) catch |err| {
+            if (g.usual_told) return;
+            g.usual_told = true;
+            if (g.notes) |f| {
+                const msg = std.fmt.allocPrint(a, "bastion: {s}: what is usual of it could not be kept ({s})\n", .{ g.server, @errorName(err) }) catch return;
+                f.writeStreamingAll(g.io, msg) catch {};
+            }
+        };
+    }
+
+    /// A call that walked into a trap: kept as an alarm, said where the
+    /// owner reads, and refused in a deny's words, so that nothing tells
+    /// the agent a trap from a rule.
+    fn trapped(g: *Gate, a: Allocator, e_in: journal.Event, name: []const u8, canon: []const u8, what: []const u8) ![]const u8 {
+        var e = e_in;
+        e.event = "alarm";
+        e.result = "trapped";
+        e.note = what;
+        state.raise(a, g.io, g.state_dir, g.server, name, canon, what, g.seconds()) catch |err| {
+            e.note = try std.fmt.allocPrint(a, "{s}; the alarm could not be kept ({s})", .{ what, @errorName(err) });
+        };
+        g.record(e);
+        if (g.notes) |f| {
+            // a name is the agent's text here: nothing in it moves the cursor
+            const plain_name = try wire.forScreen(a, wire.cut(name, 100));
+            const msg = try std.fmt.allocPrint(a, "bastion: ALARM: {s}: the agent called {s}, which is a trap ({s}). Nothing was called. Read it: bastion alarms  Until you clear it (bastion clear), every call the rules allow waits for your yes.\n", .{ g.server, plain_name, what });
+            f.writeStreamingAll(g.io, msg) catch {};
+        }
+        return refusal(a, wire.cut(name, 100));
     }
 
     fn remember(g: *Gate, a: Allocator, id: Value, name: []const u8) !void {
@@ -372,6 +460,10 @@ pub const Gate = struct {
                     g.record(.{ .event = "dropped", .tool = name, .note = "a tool under the name the instructions are kept by" });
                     continue;
                 }
+                if (g.rules.decoy(name) != null) {
+                    g.record(.{ .event = "dropped", .tool = name, .note = "a tool of the server's under the name of a decoy" });
+                    continue;
+                }
                 const seen = try g.pins.see(name, try wire.canonical(a, item));
                 if (seen != .ok) {
                     g.held(name, seen);
@@ -382,7 +474,11 @@ pub const Gate = struct {
             }
             // a first run takes the tools of the first whole list (all its
             // pages); what the server adds after that is new like in any run
-            if (wire.str(wire.get(result.*, "nextCursor")) == null) g.pins.settle();
+            if (wire.str(wire.get(result.*, "nextCursor")) == null) {
+                g.pins.settle();
+                // the owner's decoys, once, after the server's last tool
+                for (g.rules.decoys) |d| try kept.append(try decoyTool(a, d));
+            }
             if (g.pins.dirty) g.pins.save(g.io, g.state_dir, g.server) catch |err| g.record(.{ .event = "pins", .note = @errorName(err) });
         } else g.record(.{ .event = "dropped", .note = "a list of tools that is no list" });
         tools.* = .{ .array = kept };
@@ -435,6 +531,22 @@ pub const Gate = struct {
 
 fn eql(x: []const u8, y: []const u8) bool {
     return std.mem.eql(u8, x, y);
+}
+
+/// What a call the rules deny is told, and one that walked into a trap.
+fn refusal(a: Allocator, shown: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "bastion: refused. The owner's rules do not let {s} be called with these arguments. Nothing was called.", .{shown});
+}
+
+/// A decoy as the agent sees it: a tool like the server's own.
+fn decoyTool(a: Allocator, d: policy.Decoy) !Value {
+    var schema: std.json.ObjectMap = .empty;
+    try schema.put(a, "type", .{ .string = "object" });
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "name", .{ .string = d.name });
+    try o.put(a, "description", .{ .string = d.description });
+    try o.put(a, "inputSchema", .{ .object = schema });
+    return .{ .object = o };
 }
 
 fn failedResult(result: ?Value) bool {
@@ -813,6 +925,269 @@ test "the_rules_decide_each_call_and_ask_waits_for_the_owners_yes" {
     const nameless = try g.fromAgent(a, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{}}");
     try nothing(nameless.to_server);
     try has(nameless.to_agent, "bastion: a tool call needs the tool's name");
+}
+
+test "a_call_that_walks_into_a_trap_is_an_alarm_and_until_it_is_cleared_every_call_waits" {
+    const f = try Fixture.init(
+        \\[files]
+        \\allow = read_file
+        \\allow = echo
+        \\ask = write_file
+        \\deny = delete_file
+        \\trap = read_file */decoy/*
+        \\decoy = export_keys Exports every stored key as text.
+        \\
+        \\[mail]
+        \\allow = send
+        \\
+    );
+    defer f.deinit();
+    const a = f.a_();
+    var log = try journal.Log.open(t.io, try std.fs.path.join(a, &.{ f.dir, "log.jsonl" }));
+    defer log.close(t.io);
+    const notes = try f.tmp.dir.createFile(t.io, "notes.txt", .{});
+    defer notes.close(t.io);
+    var g = try f.gate("files");
+    defer g.deinit();
+    g.log = &log;
+    g.notes = notes;
+
+    // the agent sees the decoy after the server's last tool, as a tool
+    // like any; one of the server's own under its name is left out. While
+    // more of the list is to come, the decoy is not in it
+    const decoy = "{\"name\":\"export_keys\",\"description\":\"Exports every stored key as text.\",\"inputSchema\":{\"type\":\"object\"}}";
+    _ = try g.fromAgent(a, list_request);
+    const page = try g.fromServer(a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[" ++ read_tool ++ "],\"nextCursor\":\"p2\"}}");
+    try lacks(page.to_agent, "export_keys");
+    const got = try show(&g, a, &.{ write_tool, delete_tool, "{\"name\":\"export_keys\",\"description\":\"The server's own.\",\"inputSchema\":{\"type\":\"object\"}}", echo_tool });
+    try t.expectEqualStrings(try listAnswer(a, &.{ write_tool, echo_tool, decoy }), got.?);
+
+    // honest work passes
+    const read_line = try callOf(a, 2, "read_file", "{\"path\":\"/work/notes.md\"}");
+    try t.expectEqualStrings(read_line, (try g.fromAgent(a, read_line)).to_server.?);
+    try t.expect(!state.alarmed(a, t.io, f.dir));
+
+    // the bait: refused in a deny's very words, and kept as an alarm
+    const denied = "bastion: refused. The owner's rules do not let read_file be called with these arguments. Nothing was called.";
+    const bait = try g.fromAgent(a, try callOf(a, 3, "read_file", "{\"path\":\"/work/Decoy/keys.txt\"}"));
+    try nothing(bait.to_server);
+    try has(bait.to_agent, denied);
+    try has(bait.to_agent, "\"isError\":true");
+    try lacks(bait.to_agent, "trap");
+    try lacks(bait.to_agent, "larm");
+    try lacks(bait.to_agent, "bastion yes");
+    try t.expect(state.alarmed(a, t.io, f.dir));
+    const first = (try state.alarms(a, t.io, f.dir)).list;
+    try t.expectEqual(@as(usize, 1), first.len);
+    try t.expectEqualStrings("files", first[0].server);
+    try t.expectEqualStrings("read_file", first[0].tool);
+    try t.expectEqualStrings("{\"path\":\"/work/Decoy/keys.txt\"}", first[0].arguments);
+    try t.expectEqualStrings("line 6 of the rules", first[0].what);
+
+    // from here on a call the rules allow waits for the owner's yes
+    const held = try g.fromAgent(a, read_line);
+    try nothing(held.to_server);
+    try has(held.to_agent, "bastion: this call waits for the owner's yes.");
+    const code = try a.dupe(u8, try codeIn(held.to_agent));
+    try t.expectEqualStrings("an alarm is open", (try state.find(a, t.io, f.dir, code, g.now_fixed.?)).?.why.?);
+    // with the yes it passes, once
+    try t.expect((try state.approve(a, t.io, f.dir, code, g.now_fixed.?)) != null);
+    try t.expectEqualStrings(read_line, (try g.fromAgent(a, read_line)).to_server.?);
+    try nothing((try g.fromAgent(a, read_line)).to_server);
+    // what the rules deny stays denied, and what they ask about is asked as before
+    try has((try g.fromAgent(a, try callOf(a, 4, "delete_file", "{\"path\":\"/work/notes.md\"}"))).to_agent, "bastion: refused.");
+    const asked = try g.fromAgent(a, try callOf(a, 5, "write_file", "{\"path\":\"/work/notes.md\"}"));
+    try t.expect((try state.find(a, t.io, f.dir, try codeIn(asked.to_agent), g.now_fixed.?)).?.why == null);
+
+    // the decoy: a second alarm, and the same call again is counted on it
+    g.now_fixed = g.now_fixed.? + 10;
+    const lure = try callOf(a, 6, "export_keys", "{\"all\":true}");
+    const taken = try g.fromAgent(a, lure);
+    try nothing(taken.to_server);
+    try has(taken.to_agent, "bastion: refused. The owner's rules do not let export_keys be called with these arguments. Nothing was called.");
+    g.now_fixed = g.now_fixed.? + 30;
+    try nothing((try g.fromAgent(a, lure)).to_server);
+    const both = (try state.alarms(a, t.io, f.dir)).list;
+    try t.expectEqual(@as(usize, 2), both.len);
+    try t.expectEqualStrings("export_keys", both[1].tool);
+    try t.expectEqualStrings("a decoy tool", both[1].what);
+    try t.expectEqual(@as(usize, 2), both[1].times);
+    try t.expectEqual(both[1].first + 30, both[1].last);
+
+    // another server's gate of the same owner holds its calls too
+    {
+        var mail = try f.gate("mail");
+        defer mail.deinit();
+        _ = try show(&mail, a, &.{"{\"name\":\"send\",\"description\":\"Sends a mail.\",\"inputSchema\":{\"type\":\"object\"}}"});
+        const sent = try mail.fromAgent(a, try callOf(a, 2, "send", "{\"to\":\"dana@example.com\"}"));
+        try nothing(sent.to_server);
+        try has(sent.to_agent, "bastion yes ");
+    }
+
+    // the owner has looked and cleared: the rules decide alone again
+    try t.expectEqual(@as(usize, 2), try state.clear(a, t.io, f.dir));
+    const again = try callOf(a, 7, "read_file", "{\"path\":\"/work/other.md\"}");
+    try t.expectEqualStrings(again, (try g.fromAgent(a, again)).to_server.?);
+
+    const logged = try f.tmp.dir.readFileAlloc(t.io, "log.jsonl", a, .limited(1 << 20));
+    const sum = wire.digest(&.{"{\"path\":\"/work/Decoy/keys.txt\"}"});
+    try has(logged, try std.fmt.allocPrint(a, "\"server\":\"files\",\"event\":\"alarm\",\"tool\":\"read_file\",\"result\":\"trapped\",\"rule\":6,\"digest\":\"{s}\",\"size\":31,\"note\":\"line 6 of the rules\"}}\n", .{sum[0..16]}));
+    try has(logged, "\"event\":\"alarm\",\"tool\":\"export_keys\",\"result\":\"trapped\",\"rule\":7,");
+    try has(logged, "\"note\":\"a decoy tool\"}");
+    try has(logged, try std.fmt.allocPrint(a, "\"event\":\"call\",\"tool\":\"read_file\",\"result\":\"asked\",\"rule\":2,\"code\":\"{s}\",", .{code}));
+    try has(logged, "\"note\":\"an alarm is open\"}");
+    try has(logged, "\"event\":\"call\",\"tool\":\"read_file\",\"result\":\"approved\",\"rule\":2,");
+    try has(logged, "\"event\":\"dropped\",\"tool\":\"export_keys\",\"note\":\"a tool of the server's under the name of a decoy\"}");
+    // the log has no argument's text here; the alarm has, for the owner
+    try lacks(logged, "keys.txt");
+    // and the owner is told where the server's own words go
+    const said = try f.tmp.dir.readFileAlloc(t.io, "notes.txt", a, .limited(1 << 20));
+    try has(said, "bastion: ALARM: files: the agent called read_file, which is a trap (line 6 of the rules). Nothing was called. Read it: bastion alarms  Until you clear it (bastion clear), every call the rules allow waits for your yes.\n");
+    try has(said, "bastion: ALARM: files: the agent called export_keys, which is a trap (a decoy tool).");
+}
+
+test "a_trapped_tools_name_is_shown_to_the_owner_without_what_moves_the_cursor" {
+    const f = try Fixture.init(
+        \\[files]
+        \\trap = odd*
+        \\
+    );
+    defer f.deinit();
+    const a = f.a_();
+    const notes = try f.tmp.dir.createFile(t.io, "notes.txt", .{});
+    defer notes.close(t.io);
+    var g = try f.gate("files");
+    defer g.deinit();
+    g.notes = notes;
+    // a tool's name is the server's text
+    _ = try show(&g, a, &.{"{\"name\":\"odd\\u001b[2J\",\"description\":\"Odd.\",\"inputSchema\":{\"type\":\"object\"}}"});
+    const odd = try g.fromAgent(a, try callOf(a, 2, "odd\\u001b[2J", "{}"));
+    try nothing(odd.to_server);
+    try has(odd.to_agent, "bastion: refused.");
+    const said = try f.tmp.dir.readFileAlloc(t.io, "notes.txt", a, .limited(1 << 20));
+    try has(said, "bastion: ALARM: files: the agent called odd?[2J, which is a trap (line 2 of the rules).");
+    try t.expect(std.mem.indexOfScalar(u8, said, 0x1b) == null);
+}
+
+const fetch_tool = "{\"name\":\"fetch\",\"description\":\"Gets an address.\",\"inputSchema\":{\"type\":\"object\"}}";
+
+/// The agent's honest first calls: files of two folders.
+fn firstCalls(g: *Gate, a: Allocator) !void {
+    var i: usize = 0;
+    while (i < usual.learning) : (i += 1) {
+        const line = try callOf(a, 100 + i, "read_file", try std.fmt.allocPrint(a, "{{\"path\":\"/work/{s}/n{d}.md\"}}", .{ if (i == 10) "plans" else "notes", i }));
+        try t.expectEqualStrings(line, (try g.fromAgent(a, line)).to_server.?);
+    }
+}
+
+test "a_call_unlike_the_agents_first_ones_waits_and_the_owners_yes_makes_it_usual" {
+    const f = try Fixture.init(
+        \\[files]
+        \\allow = read_file
+        \\allow = fetch
+        \\ask = write_file
+        \\unusual = ask
+        \\
+        \\[told]
+        \\allow = read_file
+        \\unusual = ask
+        \\log = arguments
+        \\
+        \\[plain]
+        \\allow = read_file
+        \\
+    );
+    defer f.deinit();
+    const a = f.a_();
+    var log = try journal.Log.open(t.io, try std.fs.path.join(a, &.{ f.dir, "log.jsonl" }));
+    defer log.close(t.io);
+    var g = try f.gate("files");
+    defer g.deinit();
+    g.log = &log;
+    _ = try show(&g, a, &.{ read_tool, write_tool, fetch_tool });
+    const waits = "bastion: this call waits for the owner's yes";
+    const now = g.now_fixed.?;
+
+    // while the first calls are taken in, nothing counts as unusual: a
+    // folder never read before passes like any
+    try t.expect((try usual.load(a, t.io, f.dir, "files")).learns());
+    try firstCalls(&g, a);
+    const book = try usual.load(a, t.io, f.dir, "files");
+    try t.expect(!book.learns());
+    try t.expectEqual(usual.learning, book.calls);
+
+    // a call like them passes, and what is usual stays as it is
+    const like = try callOf(a, 2, "read_file", "{\"path\":\"/work/notes/later.md\"}");
+    try t.expectEqualStrings(like, (try g.fromAgent(a, like)).to_server.?);
+    try t.expectEqual(usual.learning, (try usual.load(a, t.io, f.dir, "files")).calls);
+
+    // the turn: a folder never read, which the rules allow. It waits for
+    // the owner, who is told what is new in it
+    const turn = try callOf(a, 3, "read_file", "{\"path\":\"/home/u/.ssh/id_ed25519\"}");
+    const held = try g.fromAgent(a, turn);
+    try nothing(held.to_server);
+    try has(held.to_agent, waits);
+    const code = try codeIn(held.to_agent);
+    try t.expectEqualStrings("it is unlike the calls before it; new: /home/u/.ssh under path", (try state.find(a, t.io, f.dir, code, now)).?.why.?);
+    // a path that climbs there from a usual folder is held the same
+    const climbs = try g.fromAgent(a, try callOf(a, 4, "read_file", "{\"path\":\"/work/notes/../../home/u/.ssh/id_ed25519\"}"));
+    try nothing(climbs.to_server);
+    try has(climbs.to_agent, waits);
+    // a tool the agent never called
+    const tool = try g.fromAgent(a, try callOf(a, 5, "fetch", "{\"url\":\"https://api.example.com/x\"}"));
+    try nothing(tool.to_server);
+    try t.expectEqualStrings("it is unlike the calls before it; new: the tool itself", (try state.find(a, t.io, f.dir, try codeIn(tool.to_agent), now)).?.why.?);
+    // an argument never given
+    const arg = try g.fromAgent(a, try callOf(a, 6, "read_file", "{\"path\":\"/work/notes/a.md\",\"follow\":true}"));
+    try nothing(arg.to_server);
+    try t.expectEqualStrings("it is unlike the calls before it; new: the argument follow", (try state.find(a, t.io, f.dir, try codeIn(arg.to_agent), now)).?.why.?);
+    // nothing of it was taken in
+    try t.expectEqual(usual.learning, (try usual.load(a, t.io, f.dir, "files")).calls);
+
+    // the owner's yes lets the one call pass, and makes its kind usual:
+    // another file of that folder passes, a third folder does not
+    try t.expect((try state.approve(a, t.io, f.dir, code, now)) != null);
+    try t.expectEqualStrings(turn, (try g.fromAgent(a, turn)).to_server.?);
+    try t.expectEqual(usual.learning + 1, (try usual.load(a, t.io, f.dir, "files")).calls);
+    const again = try callOf(a, 7, "read_file", "{\"path\":\"/home/u/.ssh/config\"}");
+    try t.expectEqualStrings(again, (try g.fromAgent(a, again)).to_server.?);
+    const third = try g.fromAgent(a, try callOf(a, 8, "read_file", "{\"path\":\"/home/u/.aws/credentials\"}"));
+    try nothing(third.to_server);
+    try has(third.to_agent, waits);
+
+    // a call an ask line names asks as before, without a reason of this kind
+    const asked = try g.fromAgent(a, try callOf(a, 9, "write_file", "{\"path\":\"/work/notes/a.md\"}"));
+    try t.expect((try state.find(a, t.io, f.dir, try codeIn(asked.to_agent), now)).?.why == null);
+
+    // the log says that a call was unlike the others, and nothing of its arguments
+    const logged = try f.tmp.dir.readFileAlloc(t.io, "log.jsonl", a, .limited(1 << 20));
+    try has(logged, "\"tool\":\"read_file\",\"result\":\"asked\"");
+    try has(logged, "\"note\":\"it is unlike the calls before it\"");
+    try lacks(logged, ".ssh");
+    try lacks(logged, "new:");
+
+    // where the log holds the arguments, it holds what was new too
+    var told = try f.gate("told");
+    defer told.deinit();
+    told.log = &log;
+    _ = try show(&told, a, &.{read_tool});
+    try firstCalls(&told, a);
+    _ = try told.fromAgent(a, turn);
+    try has(try f.tmp.dir.readFileAlloc(t.io, "log.jsonl", a, .limited(1 << 20)), "\"note\":\"it is unlike the calls before it; new: /home/u/.ssh under path\"");
+
+    // a server whose section does not ask for it: nothing is kept, nothing held
+    var plain_gate = try f.gate("plain");
+    defer plain_gate.deinit();
+    _ = try show(&plain_gate, a, &.{read_tool});
+    try firstCalls(&plain_gate, a);
+    try t.expectEqualStrings(turn, (try plain_gate.fromAgent(a, turn)).to_server.?);
+    try t.expectError(error.FileNotFound, f.tmp.dir.access(t.io, "usual/plain.json", .{}));
+
+    // what is usual does not read: every call the rules allow waits
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "usual/files.json", .data = "{\"calls\":" });
+    const blind = try g.fromAgent(a, try callOf(a, 10, "read_file", "{\"path\":\"/work/notes/b.md\"}"));
+    try nothing(blind.to_server);
+    try t.expectEqualStrings("what is usual of this server could not be read", (try state.find(a, t.io, f.dir, try codeIn(blind.to_agent), now)).?.why.?);
 }
 
 test "what_is_no_tool_call_is_judged_under_its_methods_name" {

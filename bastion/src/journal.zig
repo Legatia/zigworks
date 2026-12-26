@@ -10,12 +10,14 @@ const Allocator = std.mem.Allocator;
 pub const Event = struct {
     time: []const u8 = "",
     server: []const u8 = "",
-    /// "call", "answer", "held", "dropped", "refused", "start", "pins".
+    /// "call", "answer", "held", "dropped", "refused", "start", "pins",
+    /// "alarm" (a call that walked into a trap), "cleared".
     event: []const u8,
     /// A tool's name, or a method's for what is no tool call.
     tool: ?[]const u8 = null,
     /// Of a call: allowed, approved (by the owner's yes), asked, denied,
-    /// held (its tool is), unknown (no tool of that name was shown).
+    /// held (its tool is), unknown (no tool of that name was shown),
+    /// trapped.
     result: ?[]const u8 = null,
     /// The line of the rules file that decided; none: the default did.
     rule: ?usize = null,

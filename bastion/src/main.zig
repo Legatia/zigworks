@@ -8,6 +8,7 @@ const state = @import("state.zig");
 const journal = @import("journal.zig");
 const gates = @import("gate.zig");
 const wire = @import("wire.zig");
+const usual = @import("usual.zig");
 const Io = std.Io;
 
 const is_windows = builtin.os.tag == .windows;
@@ -24,6 +25,12 @@ const usage =
     \\  bastion pin NAME [TOOL...]
     \\                         At a terminal: take NAME's changed and new tools as they
     \\                         are now (all of them, or the named ones)
+    \\  bastion usual NAME     What the agent usually asks of a server, where the
+    \\                         rules keep that (unusual = ask)
+    \\  bastion alarms         The calls that walked into a trap you set
+    \\  bastion clear          At a terminal: clear the alarms, once you have looked
+    \\  bastion watch          Stay and say what needs you as it happens: an alarm,
+    \\                         a call that waits, a tool held back (Ctrl-C ends it)
     \\  bastion check          Read the rules file: what each server gets, or what is
     \\                         wrong in it
     \\  bastion version
@@ -31,7 +38,8 @@ const usage =
     \\Files (another place with the variable in brackets):
     \\  rules  ~/.config/bastion/rules; on Windows %APPDATA%\bastion\rules [BASTION_RULES]
     \\  state  ~/.local/state/bastion; on Windows %LOCALAPPDATA%\bastion [BASTION_STATE]:
-    \\         log.jsonl, each server's tools as you took them, the calls that wait
+    \\         log.jsonl, each server's tools as you took them, the calls that wait,
+    \\         the alarms, what is usual
     \\
 ;
 
@@ -153,6 +161,10 @@ fn run(app: *App, args: []const []const u8) !Exit {
     if (eql(cmd, "pending")) return pendingCmd(app, rest);
     if (eql(cmd, "tools")) return toolsCmd(app, rest);
     if (eql(cmd, "pin")) return pinCmd(app, rest);
+    if (eql(cmd, "usual")) return usualCmd(app, rest);
+    if (eql(cmd, "alarms")) return alarmsCmd(app, rest);
+    if (eql(cmd, "clear")) return clearCmd(app, rest);
+    if (eql(cmd, "watch")) return watchCmd(app, rest);
     if (eql(cmd, "check")) return checkCmd(app, rest);
     complain("unknown command: {s}\nSee `bastion help`.", .{cmd});
     return .usage;
@@ -199,6 +211,12 @@ fn mcpCmd(app: *App, args: []const []const u8) !Exit {
     };
     g.log = &log;
     g.notes = Io.File.stderr();
+    if (section.unusual) {
+        _ = usual.load(app.arena, app.io, dir, name) catch |e| {
+            complain("what is usual of {s} does not read ({s}: {s}). Remove that file to begin anew.", .{ name, usual.pathOf(app.arena, dir, name) catch "", @errorName(e) });
+            return .failed;
+        };
+    }
 
     if (!ownPipesKept()) {
         complain("can't keep this program's own input and output from the server, so it is not started", .{});
@@ -478,6 +496,8 @@ fn yesCmd(app: *App, args: []const []const u8) !Exit {
         try app.out("It has your yes already.\n", .{});
         return .ok;
     }
+    if (x.why) |why| try app.out("The rules allow this call. It waits here because {s}.\n", .{try app.plain(why)});
+    if (state.alarmed(app.arena, app.io, dir)) try app.out("An alarm is open: read it first (bastion alarms).\n", .{});
     try app.out("Allow this one call? Type yes: ", .{});
     const answer = readLine(app, Io.File.stdin()) catch "";
     if (!eql(std.mem.trim(u8, answer, " \t\r\n"), "yes")) {
@@ -497,21 +517,222 @@ fn pendingCmd(app: *App, args: []const []const u8) !Exit {
         complain("usage: bastion pending", .{});
         return .usage;
     }
-    const list = try state.all(app.arena, app.io, try app.stateDir(), app.seconds());
+    const dir = try app.stateDir();
+    if (state.alarmed(app.arena, app.io, dir)) try app.out("An alarm is open (bastion alarms). Until you clear it, every call the rules allow waits for your yes.\n", .{});
+    const list = try state.all(app.arena, app.io, dir, app.seconds());
     if (list.len == 0) {
         try app.out("No call waits for your yes.\n", .{});
         return .ok;
     }
     for (list) |x| {
-        try app.out("{s}  {s}  {s}: {s}  {s}\n", .{
+        try app.out("{s}  {s}  {s}: {s}  {s}{s}\n", .{
             x.code,
             if (x.approved != null) "has your yes" else "waits",
             try app.plain(x.server),
             try app.plain(x.tool),
             try app.plain(wire.cut(x.arguments, 200)),
+            if (x.why) |why| try std.fmt.allocPrint(app.arena, "  ({s})", .{try app.plain(why)}) else "",
         });
     }
     return .ok;
+}
+
+// ---- what is usual ----
+
+fn usualCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len != 1) {
+        complain("usage: bastion usual NAME", .{});
+        return .usage;
+    }
+    const name = args[0];
+    if (!policy.validName(name)) {
+        complain("a server's name is made of a-z, 0-9, - and _, up to 32", .{});
+        return .usage;
+    }
+    const dir = try app.stateDir();
+    const path = try usual.pathOf(app.arena, dir, name);
+    const book = usual.load(app.arena, app.io, dir, name) catch |e| {
+        complain("what is usual of {s} does not read ({s}: {s}). Remove that file to begin anew.", .{ name, path, @errorName(e) });
+        return .failed;
+    };
+    if (book.calls == 0) {
+        try app.out("bastion has kept nothing of what the agent asks of {s}. It does where the server's section says unusual = ask.\n", .{name});
+        return .ok;
+    }
+    if (book.learns()) {
+        try app.out("{s}: {d} of the first {d} calls are taken in. Until all are, no call counts as unusual.\n", .{ name, book.calls, usual.learning });
+    } else {
+        try app.out("{s}: {d} calls are taken in. A call the rules allow that is unlike them waits for your yes, and with it is taken in too.\n", .{ name, book.calls });
+    }
+    for (book.tools) |tl| {
+        try app.out("{s}\n", .{try app.plain(tl.name)});
+        for (tl.keys) |k| {
+            try app.out("  {s}: ", .{try app.plain(k.name)});
+            if (k.free()) {
+                try app.out("anything (its values kept differing, so a new one says nothing)\n", .{});
+            } else if (k.shapes.len == 0) {
+                try app.out("any number\n", .{});
+            } else {
+                for (k.shapes, 0..) |s, i| try app.out("{s}{s}", .{ if (i == 0) "" else ", ", if (s.len == 0) "(empty)" else try app.plain(s) });
+                try app.out("\n", .{});
+            }
+        }
+    }
+    try app.out("Kept in {s}. Remove that file to begin anew.\n", .{path});
+    return .ok;
+}
+
+// ---- the alarms ----
+
+/// The open alarms as the owner reads them; how many there are, with the
+/// files that do not read.
+fn showAlarms(app: *App, dir: []const u8) !usize {
+    const got = try state.alarms(app.arena, app.io, dir);
+    var tb: [20]u8 = undefined;
+    for (got.list) |x| {
+        try app.out("ALARM  {s}  {s}: {s}  ({s})", .{ journal.isoTime(&tb, x.first), try app.plain(x.server), try app.plain(wire.cut(x.tool, 100)), try app.plain(x.what) });
+        if (x.times > 1) try app.out(", tried {d} times, last {s}", .{ x.times, journal.isoTime(&tb, x.last) });
+        try app.out("\n  {s}\n", .{try app.plain(x.arguments)});
+        if (x.size > x.arguments.len) try app.out("  (the arguments are {d} bytes long; this is their beginning)\n", .{x.size});
+    }
+    if (got.unread > 0) try app.out("{d} {s} among the alarms {s} not read as one: it counts as an alarm all the same.\n", .{ got.unread, word(got.unread == 1, "file", "files"), word(got.unread == 1, "does", "do") });
+    return got.list.len + got.unread;
+}
+
+fn alarmsCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len != 0) {
+        complain("usage: bastion alarms", .{});
+        return .usage;
+    }
+    const n = try showAlarms(app, try app.stateDir());
+    if (n == 0) {
+        try app.out("No alarm is open.\n", .{});
+        return .ok;
+    }
+    try app.out("Nothing was called. Until you clear {s} (bastion clear), every call the rules allow waits for your yes.\n", .{word(n == 1, "it", "them")});
+    return .ok;
+}
+
+fn clearCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len != 0) {
+        complain("usage: bastion clear", .{});
+        return .usage;
+    }
+    if (!app.atTerminal()) {
+        complain("bastion clear is answered by you, at a terminal. Here its input is no terminal, so nothing was cleared.", .{});
+        return .usage;
+    }
+    const dir = try app.stateDir();
+    const n = try showAlarms(app, dir);
+    if (n == 0) {
+        try app.out("No alarm is open.\n", .{});
+        return .ok;
+    }
+    try app.out("Clear {s}? Type yes: ", .{word(n == 1, "it", "them")});
+    const answer = readLine(app, Io.File.stdin()) catch "";
+    if (!eql(std.mem.trim(u8, answer, " \t\r\n"), "yes")) {
+        try app.out("Not cleared.\n", .{});
+        return .failed;
+    }
+    const gone = state.clear(app.arena, app.io, dir) catch |e| {
+        complain("an alarm could not be removed ({s}): it stays open", .{@errorName(e)});
+        return .failed;
+    };
+    // in the log, so that what was cleared when can be read later
+    if (journal.Log.open(app.io, try std.fs.path.join(app.arena, &.{ dir, "log.jsonl" }))) |opened| {
+        var log = opened;
+        defer log.close(app.io);
+        var tb: [20]u8 = undefined;
+        log.write(app.io, app.gpa, .{ .time = journal.isoTime(&tb, app.seconds()), .event = "cleared", .note = try std.fmt.allocPrint(app.arena, "{d} {s}", .{ gone, word(gone == 1, "alarm", "alarms") }) });
+    } else |_| {}
+    try app.out("Cleared. The rules decide alone again.\n", .{});
+    return .ok;
+}
+
+// ---- bastion watch ----
+
+/// The most of the log that is read at a time.
+const watch_chunk = 1 << 20;
+
+/// Stays and says what needs the owner as it happens. An agent that
+/// walked into a trap has no reason to pass the word on, so the word
+/// comes from here: this reads the log as the gates write it.
+fn watchCmd(app: *App, args: []const []const u8) !Exit {
+    if (args.len != 0) {
+        complain("usage: bastion watch", .{});
+        return .usage;
+    }
+    const dir = try app.stateDir();
+    const path = try std.fs.path.join(app.arena, &.{ dir, "log.jsonl" });
+    // what is open already
+    _ = try showAlarms(app, dir);
+    for (try state.all(app.arena, app.io, dir, app.seconds())) |x| {
+        if (x.approved == null) try app.out("waits  {s}  {s}: {s}   bastion yes {s}\n", .{ x.code, try app.plain(x.server), try app.plain(wire.cut(x.tool, 100)), x.code });
+    }
+    try app.out("Watching {s}. Ctrl-C ends it.\n", .{path});
+    var at: u64 = logLength(app.io, path);
+    var poll_state = std.heap.ArenaAllocator.init(app.gpa);
+    defer poll_state.deinit();
+    // a line that has begun and not ended yet
+    var carry: std.ArrayList(u8) = .empty;
+    defer carry.deinit(app.gpa);
+    while (true) {
+        app.io.sleep(.fromMilliseconds(300), .awake) catch return .ok;
+        _ = poll_state.reset(.retain_capacity);
+        const a = poll_state.allocator();
+        const f = Io.Dir.cwd().openFile(app.io, path, .{}) catch continue;
+        defer f.close(app.io);
+        const len = f.length(app.io) catch continue;
+        if (len < at) {
+            // begun anew
+            at = 0;
+            carry.clearRetainingCapacity();
+        }
+        if (len == at) continue;
+        const buf = try a.alloc(u8, @intCast(@min(len - at, watch_chunk)));
+        const got = f.readPositionalAll(app.io, buf, at) catch continue;
+        at += got;
+        try carry.appendSlice(app.gpa, buf[0..got]);
+        var rest: []const u8 = carry.items;
+        while (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
+            if (try watched(a, rest[0..nl])) |line| Io.File.stdout().writeStreamingAll(app.io, line) catch return .ok;
+            rest = rest[nl + 1 ..];
+        }
+        // a line longer than this is no line of the log
+        if (rest.len > watch_chunk) rest = rest[rest.len..];
+        const left = try a.dupe(u8, rest);
+        carry.clearRetainingCapacity();
+        try carry.appendSlice(app.gpa, left);
+    }
+}
+
+fn logLength(io: Io, path: []const u8) u64 {
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch return 0;
+    defer f.close(io);
+    return f.length(io) catch 0;
+}
+
+/// What a line of the log says to the owner who watches; null: nothing.
+fn watched(a: std.mem.Allocator, line: []const u8) !?[]const u8 {
+    const v = wire.parse(a, line) orelse return null;
+    const event = wire.str(wire.get(v, "event")) orelse return null;
+    const server = try wire.forScreen(a, wire.str(wire.get(v, "server")) orelse "");
+    const tool = try wire.forScreen(a, wire.cut(wire.str(wire.get(v, "tool")) orelse "", 100));
+    const time = try wire.forScreen(a, wire.str(wire.get(v, "time")) orelse "");
+    const result = wire.str(wire.get(v, "result")) orelse "";
+    const note: ?[]const u8 = if (wire.str(wire.get(v, "note"))) |n| try wire.forScreen(a, n) else null;
+    if (eql(event, "alarm")) {
+        return try std.fmt.allocPrint(a, "ALARM  {s}  {s}: {s}  ({s})   bastion alarms\n", .{ time, server, tool, note orelse "a trap" });
+    }
+    if (eql(event, "call") and eql(result, "asked")) {
+        const code = try wire.forScreen(a, wire.str(wire.get(v, "code")) orelse return null);
+        const why = if (note) |n| try std.fmt.allocPrint(a, "  ({s})", .{n}) else "";
+        return try std.fmt.allocPrint(a, "waits  {s}  {s}: {s}{s}   bastion yes {s}\n", .{ code, server, tool, why, code });
+    }
+    if (eql(event, "held")) {
+        return try std.fmt.allocPrint(a, "held   {s}: {s}  ({s})   bastion tools {s}\n", .{ server, tool, result, server });
+    }
+    return null;
 }
 
 /// What the owner reads of a tool: its description, or all of it when the
@@ -635,8 +856,50 @@ fn checkCmd(app: *App, args: []const []const u8) !Exit {
             word(s.elicitation, "passed", "refused"),
             word(s.log_arguments, "text", "size and digest"),
         });
+        var traps: usize = 0;
+        for (s.lines) |l| traps += @intFromBool(l.action == .trap);
+        if (s.unusual) try app.out("{s}: after its first {d} calls, a call the rules allow that is unlike them waits for your yes\n", .{ s.name, usual.learning });
+        if (traps + s.decoys.len > 0) try app.out("{s}: {d} trap {s} and {d} {s}: a call that walks into one is refused and kept as an alarm\n", .{
+            s.name,
+            traps,
+            word(traps == 1, "line", "lines"),
+            s.decoys.len,
+            word(s.decoys.len == 1, "decoy", "decoys"),
+        });
     }
     return .ok;
+}
+
+test "what_the_log_says_to_the_owner_who_watches" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const t = std.testing;
+    try t.expectEqualStrings(
+        "ALARM  2027-01-15T08:00:00Z  files: read_file  (line 6 of the rules)   bastion alarms\n",
+        (try watched(a, "{\"time\":\"2027-01-15T08:00:00Z\",\"server\":\"files\",\"event\":\"alarm\",\"tool\":\"read_file\",\"result\":\"trapped\",\"rule\":6,\"note\":\"line 6 of the rules\"}")).?,
+    );
+    try t.expectEqualStrings(
+        "waits  ABCDEF  files: write_file   bastion yes ABCDEF\n",
+        (try watched(a, "{\"server\":\"files\",\"event\":\"call\",\"tool\":\"write_file\",\"result\":\"asked\",\"rule\":4,\"code\":\"ABCDEF\"}")).?,
+    );
+    try t.expectEqualStrings(
+        "waits  ABCDEF  files: read_file  (an alarm is open)   bastion yes ABCDEF\n",
+        (try watched(a, "{\"server\":\"files\",\"event\":\"call\",\"tool\":\"read_file\",\"result\":\"asked\",\"code\":\"ABCDEF\",\"note\":\"an alarm is open\"}")).?,
+    );
+    try t.expectEqualStrings(
+        "held   files: echo  (changed)   bastion tools files\n",
+        (try watched(a, "{\"server\":\"files\",\"event\":\"held\",\"tool\":\"echo\",\"result\":\"changed\"}")).?,
+    );
+    // what needs nobody, and what is no line of the log
+    try t.expect((try watched(a, "{\"server\":\"files\",\"event\":\"call\",\"tool\":\"read_file\",\"result\":\"allowed\"}")) == null);
+    try t.expect((try watched(a, "{\"server\":\"files\",\"event\":\"call\",\"tool\":\"x\",\"result\":\"asked\"}")) == null);
+    try t.expect((try watched(a, "{\"server\":\"files\",\"event\":\"answer\",\"tool\":\"read_file\"}")) == null);
+    try t.expect((try watched(a, "{\"cut")) == null);
+    try t.expect((try watched(a, "[1,2]")) == null);
+    // a name is another's text: what would move the cursor is shown, not done
+    const moved = (try watched(a, "{\"server\":\"files\",\"event\":\"alarm\",\"tool\":\"x\\u001b[2Jy\",\"note\":\"a decoy tool\"}")).?;
+    try t.expect(std.mem.indexOfScalar(u8, moved, 0x1b) == null);
 }
 
 fn readLine(app: *App, f: Io.File) ![]u8 {
@@ -674,4 +937,5 @@ test {
     _ = @import("state.zig");
     _ = @import("journal.zig");
     _ = @import("gate.zig");
+    _ = @import("usual.zig");
 }
