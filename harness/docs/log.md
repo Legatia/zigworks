@@ -18,6 +18,8 @@ A message that waits in line has a line of kind `chat` of its own,
 first line of its turn has its words again and names that line's `seq` as
 `queued`, as does the line it is changed in, and `dropped`, written when
 you stop it first, or `turn failed` (`why`), when its turn could not begin.
+A message of yours that didn't come from the desk has `via` (`telegram`,
+`whatsapp`, `imessage`, `terminal`) in the first of these lines.
 A message that answered a question has no turn of its own: it is a line
 `answered in words` (`item`, `text`) of the run that asked, and `/history`
 finds it with that run. In a private conversation the gate's line says that

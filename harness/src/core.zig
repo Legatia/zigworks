@@ -953,6 +953,8 @@ const Queued = struct {
     acp: ?*acpserve.Wait = null,
     /// The log's line that has it while it waits (`traceQueued`); 0: none.
     traced: u64 = 0,
+    /// Where the owner wrote it, when not on the desk ("telegram").
+    via: []const u8 = "",
 
     fn deinit(q: Queued, gpa: std.mem.Allocator) void {
         if (q.acp) |w| w.finish();
@@ -5534,7 +5536,15 @@ pub const Core = struct {
         // the message is recent
         if (!recent) return c.sayIn(conv, "That edit was not run: an edit runs as a new message only within 10 minutes of the message it changes. Send it as a new message instead.");
         c.deskOwner(conv, text, "telegram");
-        return c.queueItemAt(conv, agent_name, try std.fmt.allocPrint(a, "(An edit of an earlier message of mine.)\n{s}", .{text}), null, null, false, false, m.chat, m.message_id, was_private);
+        return c.queueItemAt(conv, agent_name, try std.mem.concat(a, u8, &.{ edit_head, text }), null, null, false, false, m.chat, m.message_id, was_private);
+    }
+
+    /// What the turn of an edited message is told before its words.
+    const edit_head = "(An edit of an earlier message of mine.)\n";
+
+    /// A turn's words as the owner typed them, for the chat.
+    fn typedWords(words: []const u8) []const u8 {
+        return if (std.mem.startsWith(u8, words, edit_head)) words[edit_head.len..] else words;
     }
 
     /// How long after a message was sent an edit of it, once its turn
@@ -5653,7 +5663,7 @@ pub const Core = struct {
         errdefer if (note_owned) |n| c.gpa.free(n);
         const voice_owned = if (voice) |v| try v.clone(c.gpa) else null;
         errdefer if (voice_owned) |v| v.deinit(c.gpa);
-        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .own = own, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg };
+        const item: Queued = .{ .conv = conv_owned, .agent = agent_owned, .text = text_owned, .note = note_owned, .voice = voice_owned, .forwarded = forwarded, .own = own, .private = said_private or c.convPrivate(conv), .msg_chat = chat, .msg = msg, .via = logVia(takeWordsVia()) };
         const queued_behind = try c.enqueue(item);
         if (queued_behind) c.sayIn(conv, "Queued; /stop cancels the current turn.");
     }
@@ -5716,12 +5726,12 @@ pub const Core = struct {
         const text = heard orelse return;
         if (flag.load(.acquire)) return;
         // someone else's voice the owner forwarded: their words, a turn
-        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null, false, 0);
+        if (forwarded) return c.chatTurnWith(conv, agent_name, text, voice_context, true, said_private, false, null, false, 0, "");
         // a phrase said aloud starts its workflow, as typed (Ruling 2)
         if (c.phraseStart(conv, text)) return;
         // and a plain command of a live session is done at once, as typed
         if (c.liveInstant(conv, text)) return;
-        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null, true, 0);
+        c.chatTurnWith(conv, agent_name, text, voice_context, false, said_private, false, null, true, 0, "");
     }
 
     /// Fetches voice note `note` and transcribes it for `conv`: the
@@ -6400,7 +6410,7 @@ pub const Core = struct {
         const from = logVia(via);
         if (it.rid) |rid| {
             _ = c.log.writeRun(.turn, it.private, .{ .rid = rid, .conversation = it.conversation, .run = it.run orelse "chat", .via = from }, .{ .event = event, .item = it.id, .text = words }) catch {};
-        } else c.log.write(.chat, it.private, .{ .event = event, .conversation = it.conversation, .item = it.id, .via = if (from.len > 0) @as(?[]const u8, from) else null, .text = words }) catch {};
+        } else c.log.write(.chat, it.private, .{ .event = event, .conversation = it.conversation, .item = it.id, .text = words, .via = if (from.len > 0) @as(?[]const u8, from) else null }) catch {};
     }
 
     /// The run's reply once its item closed (a private item's texts go once
@@ -8307,7 +8317,7 @@ pub const Core = struct {
             if (c.popQueue()) |item| {
                 defer item.deinit(c.gpa);
                 defer c.turnDone(item.conv);
-                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private, item.own) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp, item.own, item.traced);
+                if (item.mail != null) c.mailTurn(item) else if (item.member) |name| c.memberTurn(item.conv, name, item.text, item.private, item.own) else if (item.voice) |note| c.voiceTurn(item.conv, item.agent, note, item.forwarded, item.private) else c.chatTurnWith(item.conv, item.agent, item.text, item.note, item.forwarded, item.private, item.job, item.acp, item.own, item.traced, item.via);
                 continue;
             }
             c.idleWait();
@@ -8340,10 +8350,11 @@ pub const Core = struct {
     /// its text is changed.
     fn traceQueued(c: *Core, q: *Queued) void {
         const was = q.traced;
+        const via = if (q.via.len > 0) @as(?[]const u8, q.via) else null;
         q.traced = (if (was == 0)
-            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .text = q.text })
+            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .text = q.text, .via = via })
         else
-            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .queued = was, .text = q.text })) catch was;
+            c.log.writeSeq(.chat, false, .{ .event = "queued", .conversation = q.conv, .queued = was, .text = q.text, .via = via })) catch was;
     }
 
     /// Under queue_mutex: `q`, taken off the queue, never runs. The log says
@@ -9931,7 +9942,7 @@ pub const Core = struct {
     /// block. Its posts carry `[NAME]` when another definition answers in
     /// that conversation (`/ask NAME`).
     fn chatTurnAs(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8) void {
-        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null, false, 0);
+        c.chatTurnWith(conv, agent_name, text, note, false, false, false, null, false, 0, "");
     }
 
     /// `chatTurnAs`; `forwarded`: the message is someone else's words the
@@ -9941,7 +9952,7 @@ pub const Core = struct {
     /// `editor`: an editor's prompt, whose stop flag the turn takes.
     /// `own_words`: what the owner typed or said to harness, nothing added.
     /// `queued`: the log's line it had while it waited in line (0: none).
-    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait, own_words: bool, queued: u64) void {
+    fn chatTurnWith(c: *Core, conv: []const u8, agent_name: []const u8, text: []const u8, note: ?[]const u8, forwarded: bool, said_private: bool, from_job: bool, editor: ?*acpserve.Wait, own_words: bool, queued: u64, via: []const u8) void {
         if (editor) |w| w.started.store(true, .release);
         const was_to_owner = to_owner;
         to_owner = !from_job;
@@ -9978,6 +9989,7 @@ pub const Core = struct {
         run.private = run.private or said_private;
         run.own_words = own_words;
         run.queued = queued;
+        run.via = via;
         run.made = &made;
         run.useDefinition(def);
         run.holds_place = true;
@@ -22995,7 +23007,7 @@ pub const Core = struct {
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
                 going.begin(v, conv, when);
-                _ = c.desk_history.add(conv, .{ .from = .you, .text = words, .at = when }) catch {};
+                _ = c.desk_history.add(conv, .{ .from = .you, .text = typedWords(words), .at = when, .via = jv.str(jv.get(v, "via")) orelse "" }) catch {};
             } else {
                 const to = jv.str(jv.get(v, "to")) orelse "";
                 const note = going.noteOf(v, ev, to);
@@ -23065,7 +23077,7 @@ pub const Core = struct {
             line: []const u8 = "",
         };
 
-        const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64 };
+        const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64, via: []const u8 };
 
         /// The inbox item closed with log line `seq`; `got`: its post got
         /// through.
@@ -23143,7 +23155,7 @@ pub const Core = struct {
             }
             const never = std.mem.eql(u8, ev, "turn failed");
             if (std.mem.eql(u8, ev, "dropped") or never) if (was) |w| {
-                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
+                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
                 if (never) u.say(w.conv, u.wrong(v), when);
             };
         }
@@ -23156,12 +23168,12 @@ pub const Core = struct {
                 if (w.seq == old) break i;
             } else u.waiting.items.len;
             const conv = jv.str(jv.get(v, "conversation")) orelse return;
-            const words = jv.str(jv.get(v, "text")) orelse return;
+            const words = typedWords(jv.str(jv.get(v, "text")) orelse return);
             if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
             if (at < u.waiting.items.len) {
                 u.waiting.items[at].seq = num(v, "seq");
                 u.waiting.items[at].text = words;
-            } else u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = when }) catch {};
+            } else u.waiting.append(u.a, .{ .seq = num(v, "seq"), .conv = conv, .text = words, .at = when, .via = jv.str(jv.get(v, "via")) orelse "" }) catch {};
         }
 
         /// The waiting message line `v` names (its turn began, or it was
@@ -23374,7 +23386,7 @@ pub const Core = struct {
         fn stopped(u: *Unanswered) void {
             for (u.list.items) |m| u.say(m.conv, if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.", m.at);
             for (u.waiting.items) |w| {
-                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at }) catch {};
+                _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
                 u.say(w.conv, "Not answered: harness stopped.", w.at);
             }
             u.list.clearRetainingCapacity();
@@ -56516,6 +56528,61 @@ test "desk_alone_words_that_answer_a_question_stay_in_the_chat" {
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"Leave my umbrella alone\"}");
     _ = try waitDesk(&f, "history", "conv=main", "Fine.");
     try expectLacks(try logText(&f), "umbrella");
+}
+
+test "desk_says_where_the_owner_wrote_after_a_restart_too" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    try f.e.script(1, model.toolReply("tu_1", "shell", "{\"command\":\"uname\"}"));
+    try f.e.script(2, model.textReply("Then not."));
+    try f.e.script(3, model.textReply("Second."));
+    try f.core.startWorker();
+    try f.core.handleTextIn("main", "What is this machine called?");
+    _ = try waitDesk(&f, "state", "", "{\"key\":\"once\"");
+    try f.core.handleTextIn("main", "Leave it");
+    try waitLog(&f, "\"text\":\"Then not.\"");
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"And now from the desk\"}");
+    try waitLog(&f, "\"text\":\"Second.\"");
+    const before = try deskVias(&f, "main");
+    try t.expectEqualStrings("What is this machine called? [telegram]\nLeave it [telegram]\nAnd now from the desk []\n", before);
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(before, try deskVias(&f, "main"));
+    // one that waited in line and had its turn, and one that never had
+    const late = "{\"delay_ms\":1500," ++ (comptime model.textReply("Late."))[1..];
+    try f.core.startWorker();
+    try f.e.script(4, late);
+    try f.core.handleTextIn("main", "M1");
+    try waitAsked(&f, 4);
+    try f.e.script(5, "{\"delay_ms\":4000," ++ (comptime model.textReply("Later."))[1..]);
+    try f.core.handleTextIn("main", "M2");
+    try waitAsked(&f, 5);
+    try f.core.handleTextIn("main", "M3");
+    try reopenAlone(&f, null);
+    // an edit whose message's turn is over: its words, as it stood there
+    try f.core.startWorker();
+    f.core.owner = 42;
+    try f.e.script(6, model.textReply("Changed."));
+    try f.core.handleIncoming(.{ .from = 42, .chat = 42, .text = "M4", .message_id = 9, .edited = true, .date = f.core.now() });
+    try waitLog(&f, "\"text\":\"Changed.\"");
+    try expectHas(try deskVias(&f, "main"), "\nM4 [telegram]\n");
+    try reopenAlone(&f, null);
+    const all = try deskVias(&f, "main");
+    try t.expectEqualStrings("M1 [telegram]\nM2 [telegram]\nM3 [telegram]\nM4 [telegram]\n", all[std.mem.indexOf(u8, all, "M1").?..]);
+}
+
+/// The owner's messages in `conv` on the desk, each with where it was
+/// written in brackets when not on the desk.
+fn deskVias(f: *Fix, conv: []const u8) ![]const u8 {
+    const a = f.e.arena.allocator();
+    const v = jv.parse(a, try deskHistory(f, conv)) orelse return error.TestUnexpectedResult;
+    var out: std.ArrayList(u8) = .empty;
+    for (jv.arr(jv.get(v, "messages")) orelse return error.TestUnexpectedResult) |m| {
+        if (!std.mem.eql(u8, jv.str(jv.get(m, "from")).?, "you")) continue;
+        const via = jv.str(jv.get(m, "via")) orelse "";
+        try out.print(a, "{s} [{s}]\n", .{ jv.str(jv.get(m, "text")).?, if (std.mem.eql(u8, via, "desk")) "" else via });
+    }
+    return out.items;
 }
 
 /// The id of the desk's last message in `conv` with buttons (5 s).

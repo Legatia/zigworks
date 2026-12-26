@@ -1374,6 +1374,9 @@ pub const Run = struct {
     /// The log's line that had its message while it waited in line, for the
     /// next first line; 0: none.
     queued: u64 = 0,
+    /// Where the owner wrote the message, when not on the desk
+    /// ("telegram"): said in the run's first line.
+    via: []const u8 = "",
     extra_instructions: []const u8 = "",
     /// How the agent talks (persona.zig's block): after the definition's
     /// body, before harness's own lines; "": none (helpers never get one).
@@ -1732,6 +1735,7 @@ pub const Run = struct {
             .agent = if (first or kind == .gate or kind == .tool) r.who.agent else null,
             .parent = if (first) r.parent_rid else null,
             .queued = if (first) r.queued else 0,
+            .via = if (first) r.via else "",
             .outside = sp.shown,
             .outside_more = sp.more,
         }, fields);

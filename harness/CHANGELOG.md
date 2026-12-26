@@ -87,6 +87,8 @@ under `harness-vVERSION`.
   goes on with your words) stays in the desk's chat after a restart, and
   `/history` finds it. It was gone. In a private conversation its words were
   in the log, in the line of the denied call; they are not any more.
+- "You in Telegram" and "You in the terminal" over a message on the desk
+  stay after a restart; they became "You".
 - An answer that got through later, sent again by harness or with "Send
   again", is still in the desk's chat after a restart. It was gone.
 - What harness answered itself is still in the desk's chat after a restart:
