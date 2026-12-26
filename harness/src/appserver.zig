@@ -4790,6 +4790,8 @@ test "the_desk_page_reads_a_replys_forms_into_elements_and_an_item_never" {
     // (an option is whole, what stands round it runs on: one rule on the desk and in the floating window)
     const float_js = deskFile("float.js").?;
     for ([_][]const u8{ js, float_js }) |page| try expectHas(page, "\nconst paths = bidi.paths;\n");
+    // the title of a run stands in quotation marks where it is the owner's own words
+    for ([_][]const u8{ js, float_js }) |page| try expectHas(page, "const label = r.said ? \"“\" + r.label + \"”\" : r.label;");
     try expectHas(deskFile("float.css").?, "\n.need .opt { display: inline-block; max-width: 100%; }\n.need .dash { white-space: nowrap; }");
     try expectHas(float_js, "const title = bidi.text(paths(put(el(\"div\", \"title\"), name || kindOf(it))), bidi.call(name));");
     try expectHas(deskFile("float.css").?, "white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: balance; }");

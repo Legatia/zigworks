@@ -1053,7 +1053,8 @@ function renderCard() {
     one = avatarSize() === "small" ? "Until " + clock(S.live.until) : S.live.app + " until " + clock(S.live.until) + (S.live.paused ? ", paused" : "") + (S.live.dry ? ", dry run" : "");
   } else if (st === "working") {
     const r = S.runs[0];
-    const label = r.by === "owner" ? "“" + r.label + "”" : r.label;
+    // (`said`: the title is the owner's own words; "Private message" and harness's own titles stand bare)
+    const label = r.said ? "“" + r.label + "”" : r.label;
     // (the state above it says "Working"): how long this one has run, how many more there are, and the helpers of them all
     one = label;
     names = [r.label];

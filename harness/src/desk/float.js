@@ -141,7 +141,8 @@ function lineNow(st) {
   if (st === "working") {
     // how many first: the line is cut after two rows, and the count must not be what goes
     const r = S.runs[0];
-    const label = r.by === "owner" ? "“" + r.label + "”" : r.label;
+    // (`said`: the title is the owner's own words; "Private message" and harness's own titles stand bare)
+    const label = r.said ? "“" + r.label + "”" : r.label;
     // (the dot stays with what follows it when the line wraps)
     return S.runs.length > 1 ? S.runs.length + " running ·\u00a0" + label : label;
   }
