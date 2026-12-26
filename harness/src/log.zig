@@ -352,8 +352,11 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
         }
         return line.append(gpa, ']');
     }
-    // nor do words the owner said in private
+    // nor do words the owner said in private: a reason is whole without
+    // them; in any other field what stood after them is gone too, and
+    // marked
     const said = askshow.withoutWordsFor(v, ctx.private_items);
+    const withheld: usize = if (comptime std.mem.eql(u8, name, "why")) 0 else v.len - said.len;
     const raw: []const u8 = if (ctx.private and comptime std.mem.eql(u8, name, "why")) askshow.withoutWords(said) else said;
     // a value the owner typed or a tool read never reaches the file
     const masked: ?[]u8 = if (ctx.scrubber) |x| try x.scrubAlloc(gpa, raw) else null;
@@ -369,12 +372,13 @@ fn value(line: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime name: []cons
         std.crypto.auth.hmac.sha2.HmacSha256.create(&d, s, key);
         return line.print(gpa, "{{\"bytes\":{d},\"hmac\":\"{x}\"}}", .{ s.len, &d });
     }
-    if (s.len > max_field) {
-        try util.jsonString(line, gpa, util.cut(s, max_field));
-        line.items.len -= 1; // reopen the string to add the mark
-        return line.appendSlice(gpa, "…\"");
-    }
-    return util.jsonString(line, gpa, s);
+    const long = s.len > max_field;
+    try util.jsonString(line, gpa, if (long) util.cut(s, max_field) else s);
+    if (!long and withheld == 0) return;
+    line.items.len -= 1; // reopen the string to add the marks
+    if (long) try line.appendSlice(gpa, "…");
+    if (withheld > 0) try line.print(gpa, " ({d} bytes withheld)", .{withheld});
+    return line.append(gpa, '"');
 }
 
 /// A line's hash, as the next line carries it in `prev` (hex).
@@ -615,6 +619,27 @@ test "labels_stay_readable_in_private_lines" {
     }
     try t.expect(std.mem.indexOf(u8, text, "private words") == null);
     try t.expect(std.mem.indexOf(u8, text, "secret post") == null);
+}
+
+test "what_goes_with_words_said_in_private_is_marked" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try tmpPath(&tmp, a);
+    var l = try Log.open(t.allocator, t.io, path);
+    const asked = try askshow.ownerWords(a, "use staging", 41);
+    try l.saidInPrivate(41);
+    const arg = try std.fmt.allocPrint(a, "echo '{s}' && make release", .{asked});
+    try l.write(.tool, false, .{ .arg = arg, .why = asked });
+    l.close();
+    const text = try Io.Dir.cwd().readFileAlloc(t.io, path, a, .limited(1 << 20));
+    const kept = "echo 'denied by the owner (item 41)";
+    try t.expect(std.mem.indexOf(u8, text, "use staging") == null);
+    try t.expect(std.mem.indexOf(u8, text, try std.fmt.allocPrint(a, "\"arg\":\"{s} ({d} bytes withheld)\"", .{ kept, arg.len - kept.len })) != null);
+    // a reason is harness's own sentence, whole without them
+    try t.expect(std.mem.indexOf(u8, text, "\"why\":\"denied by the owner (item 41)\"") != null);
 }
 
 test "edited_line_is_found_by_verify" {

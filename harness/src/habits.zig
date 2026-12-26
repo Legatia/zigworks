@@ -465,8 +465,14 @@ pub const Data = struct {
         return .{ .pass = d.pass, .offers = offers };
     }
 
+    /// The newest offer of that name: one suggested again may have another
+    /// time.
     pub fn byName(d: Data, a: Allocator, name: []const u8) !?*Offer {
-        for (d.offers) |*o| if (std.mem.eql(u8, try o.pattern.name(a), name)) return o;
+        var i = d.offers.len;
+        while (i > 0) {
+            i -= 1;
+            if (std.mem.eql(u8, try d.offers[i].pattern.name(a), name)) return &d.offers[i];
+        }
         return null;
     }
 
@@ -848,6 +854,9 @@ test "habits_state_round_trips" {
     try t.expectEqual(1, (try d.skip(a, 20417 + again_days)).len);
     try t.expect(d.waiting(20420) and !d.waiting(20424));
     try t.expectEqualStrings("hall_thermostat", (try d.byName(a, "habit-hall-thermostat-temperature-21")).?.pattern.device);
+    // suggested again at another time: the name is the newer one's
+    const later = try d.with(a, .{ .pattern = .{ .server = "home", .device = "hall_thermostat", .action = "temperature", .value = "21", .minute = 1200, .days = .every, .count = 4 }, .day = 20460 });
+    try t.expectEqual(1200, (try later.byName(a, "habit-hall-thermostat-temperature-21")).?.pattern.minute);
     // the pass: from 10:00, a week after the last
     try t.expect(!passDue(0, monday + 9 * 3600 + 59 * 60, .{ .fixed = 0 }));
     try t.expect(passDue(0, monday + 10 * 3600, .{ .fixed = 0 }));

@@ -6654,7 +6654,8 @@ pub const Core = struct {
 
     /// Takes back run `rid_in`'s changes, or (null) those of the newest
     /// run of `conv` with changes, unless a newer one can't be taken back
-    /// (`cutAfter`); refused while a run is going, as /restore is. `pressed`: from the run's Undo button.
+    /// (`cutAfter`); refused while a run is going, as /restore is.
+    /// `pressed`: from the run's Undo button.
     fn undoRun(c: *Core, a: std.mem.Allocator, conv: []const u8, rid_in: ?u64, pressed: bool) !UndoSaid {
         // no run may start meanwhile: the scheduler waits on
         // settings_mutex, the chat worker on queue_mutex (as for /restore)
@@ -18937,14 +18938,14 @@ pub const Core = struct {
             var it = std.mem.splitScalar(u8, c.readOr(a, try c.setupPath(a, "mail-own")), '\n');
             const addr = std.mem.trim(u8, it.next() orelse "", " \r");
             if (addr.len == 0) return error.NothingPending;
-            own = .{ .address = addr, .imap = std.mem.trim(u8, it.next() orelse "", " \r"), .smtp = std.mem.trim(u8, it.next() orelse "", " \r") };
+            own = .{ .address = addr, .imap = std.mem.trim(u8, it.next() orelse "", " \r"), .smtp = std.mem.trim(u8, it.next() orelse "", " \r"), .xoauth2 = c.mailSignedIn(a, "butler") };
             owner_line = std.mem.trim(u8, it.next() orelse "", " \r");
         } else if (eql(u8, run, "mail mine")) {
             if (eql(u8, key, "later")) return .{ .said = "Not now: nothing of your mailbox is read. /setup mail mine when you want it." };
             var it = std.mem.splitScalar(u8, c.readOr(a, try c.setupPath(a, "mail-mine")), '\n');
             const addr = std.mem.trim(u8, it.next() orelse "", " \r");
             if (addr.len == 0) return error.NothingPending;
-            mine = .{ .address = addr, .imap = std.mem.trim(u8, it.next() orelse "", " \r") };
+            mine = .{ .address = addr, .imap = std.mem.trim(u8, it.next() orelse "", " \r"), .xoauth2 = c.mailSignedIn(a, "mine") };
             // the owner's own address is the owner's for the email conversation too
             const owners = try mail_mod.ownerAddresses(a, owner_line);
             if (!mail_mod.isOwner(owners, addr)) owner_line = if (owner_line.len > 0) try std.fmt.allocPrint(a, "{s}, {s}", .{ owner_line, addr }) else addr;
@@ -20733,8 +20734,13 @@ pub const Core = struct {
             // the step it starts lets the lock go for a while: closed before
             _ = c.settle(id, .answered, .{ .key = key, .at = c.now(), .via = via });
             const w = std.mem.trim(u8, words orelse "", " \t\r\n<>");
-            const said = if (butler.looksLikeToken(w)) token_pasted else c.setupHome(a, conv, w) catch |e|
-                try std.fmt.allocPrint(a, "Not done: {s}.", .{setupWhy(e)});
+            const said = if (butler.looksLikeToken(w)) token_pasted else c.setupHome(a, conv, w) catch |e| blk: {
+                // (the question is closed: nothing is left to tap)
+                const tap = "then tap again";
+                const why = setupWhy(e);
+                const cut = std.mem.endsWith(u8, why, tap);
+                break :blk try std.fmt.allocPrint(a, "Not done: {s}{s}.", .{ if (cut) why[0 .. why.len - tap.len] else why, if (cut) "then send /setup home again" else "" });
+            };
             c.setupFollow(a, conv, .{ .said = said });
             return true;
         }
@@ -20749,7 +20755,7 @@ pub const Core = struct {
     fn setupCarryOut(c: *Core, a: std.mem.Allocator, run: []const u8, shown: []const u8, conv: []const u8, key: []const u8, words: ?[]const u8) !Core.SetupDone {
         const eql = std.mem.eql;
         if (std.mem.startsWith(u8, run, "mail ")) return c.mailAnswer(a, run, conv, key);
-        if (std.mem.startsWith(u8, run, "habit ")) return Habits.answer(c, a, run["habit ".len..], conv, key);
+        if (std.mem.startsWith(u8, run, "habit ")) return Habits.answer(c, a, run["habit ".len..], shown, conv, key);
         if (eql(u8, run, "escalate")) return c.escalateAnswer(a, key);
         if (eql(u8, run, "evening")) return Evening.answer(c, a, key);
         if (eql(u8, run, "manner") or eql(u8, run, "manner alone")) return Manner.answer(c, a, run, conv, key, words);
@@ -21045,6 +21051,7 @@ pub const Core = struct {
             error.NoHomemcp => "homemcp isn't next to harness or on PATH any more: put it back, then tap again",
             error.NoCarcloud => "carcloud isn't next to harness or on PATH any more: put it back, then tap again",
             error.NoCalmcp => "calmcp isn't next to harness or on PATH any more: put it back, then tap again",
+            error.NoMailmcp => "mailmcp isn't next to harness or on PATH any more: put it back, then tap again",
             error.RoutineDoesNotRead => "the routine's files didn't read as harness reads them (a bug: please send harness report)",
             error.NotAName => "that isn't a name I can use: reply with a name (like Alex), or tap Plainly",
             error.NotABudget => "that isn't an amount I can use: reply like 50 a day, 300 a month, or tap a button",
@@ -24244,11 +24251,19 @@ pub const Core = struct {
             return if (parent > 0) parent else Unanswered.num(v, "rid");
         }
 
+        /// Whether the undo of line `v` put something back and left nothing
+        /// that a further one could.
+        fn wholly(v: std.json.Value) bool {
+            var rest: i64 = 0;
+            for ([_][]const u8{ "left", "kept", "failed", "refused" }) |k| rest += Unanswered.num(v, k);
+            return Unanswered.num(v, "undone") > 0 and rest == 0;
+        }
+
         /// A line of kind `files`, or harness's start.
         fn read(u: *RunSnaps, v: std.json.Value, ev: []const u8) void {
             const eql = std.mem.eql;
             if (eql(u8, ev, "start")) u.old = u.list.items.len;
-            if (eql(u8, ev, "undo") and Unanswered.num(v, "undone") > 0 and Unanswered.num(v, "left") + Unanswered.num(v, "kept") + Unanswered.num(v, "failed") == 0) u.gone.append(u.a, std.math.cast(u64, Unanswered.num(v, "run")) orelse return) catch {};
+            if (eql(u8, ev, "undo") and wholly(v)) u.gone.append(u.a, std.math.cast(u64, Unanswered.num(v, "run")) orelse return) catch {};
             const folder = jv.str(jv.get(v, "folder")) orelse return;
             if (eql(u8, ev, "snapshot")) {
                 const when = jv.str(jv.get(v, "when")) orelse return;
@@ -24726,7 +24741,7 @@ pub const Core = struct {
             const v = jv.parse(u.a, line) orelse return;
             const ev = jv.str(jv.get(v, "event")) orelse return;
             if (of_files) {
-                if (eql(u8, ev, "undo")) while (std.mem.indexOfScalar(u64, u.changed.items, std.math.cast(u64, num(v, "run")) orelse 0)) |i| {
+                if (eql(u8, ev, "undo") and RunSnaps.wholly(v)) while (std.mem.indexOfScalar(u64, u.changed.items, std.math.cast(u64, num(v, "run")) orelse 0)) |i| {
                     _ = u.changed.swapRemove(i);
                 };
                 u.snaps.read(v, ev);
@@ -24794,7 +24809,7 @@ pub const Core = struct {
             } else if (eql(u8, ev, "refused") and yes(v, "implicit")) {
                 const m = u.list.items[i];
                 const plain = "The answer was not posted.";
-                u.answered(i, if (jv.str(jv.get(v, "why"))) |why| std.fmt.allocPrint(u.a, "The answer was not posted: {s}.", .{why}) catch plain else plain);
+                u.answered(i, if (jv.str(jv.get(v, "why"))) |why| std.fmt.allocPrint(u.a, "The answer was not posted: {s}.", .{askshow.withoutWords(why)}) catch plain else plain);
                 if (m.line.len > 0) u.say(m.conv, m.line, m.at);
             } else if (note) |n| {
                 // it stands there itself, unless its words aren't in the log
@@ -25463,8 +25478,8 @@ pub const Core = struct {
                 switch (c.answerItem(it.id, "", text, .bar)) {
                     .taken => {},
                     // (it closed in the moment since it was looked at)
-                    .closed, .unknown => c.sayIn(conv, "Not sent: " ++ question_closed ++ "."),
-                    else => |took| c.sayIn(conv, c.tookText(a, it.id, took)),
+                    .closed, .unknown => c.notTaken(conv, text, "Not sent: " ++ question_closed ++ "."),
+                    else => |took| c.notTaken(conv, text, c.tookText(a, it.id, took)),
                 }
             },
         }
@@ -40061,6 +40076,26 @@ test "setup_home_says_what_is_missing" {
     try t.expect(!exists(try dataFile(&f, "home.ini")));
 }
 
+test "setup_home_s_answered_question_says_what_to_send_next" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // no such permissions there
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withSetup(&f, true, false, "/no/such/homemcp");
+    try t.expectEqualStrings("", try f.core.command(a, "/setup home"));
+    try f.rec.waitFor("What is your Home Assistant's address?");
+    var shut = try Io.Dir.cwd().openDir(t.io, try std.fs.path.join(a, &.{ f.core.paths.state, "setup" }), .{ .iterate = true });
+    defer shut.close(t.io);
+    try shut.setPermissions(t.io, .fromMode(0o555));
+    defer shut.setPermissions(t.io, .fromMode(0o755)) catch {};
+    // (as root the folder isn't closed)
+    if (shut.writeFile(t.io, .{ .sub_path = "root", .data = "" })) return error.SkipZigTest else |_| {}
+    _ = f.core.answerItem(1, "", "http://127.0.0.1:8123", .telegram);
+    // the question is closed: there is nothing left to tap
+    try f.rec.waitFor("Not done: harness may not write in its data folder: fix that, then send /setup home again.");
+}
+
 test "setup_home_from_discover_to_looks_right" {
     var f: Fix = undefined;
     try f.init("", "", "");
@@ -47212,6 +47247,47 @@ test "setup_mail_stores_nothing_in_chat_and_asks_before_reading_the_owners_mailb
     try expectHas(try f.core.command(a, "/setup"), "Mail: the butler's address butler@fastmail.com is on (conversation email). Your mailbox me@gmail.com is read");
 }
 
+test "a_mailbox_signed_in_to_is_written_with_its_sign_in" {
+    const oauth = @import("oauth.zig");
+    for ([_]struct { secret: []const u8, signed: []const u8, command: []const u8, asked: []const u8, key: []const u8, done: []const u8, wrote: []const u8 }{
+        .{
+            .secret = "mail-mine",
+            .signed = "oauth-mail-mine",
+            .command = "/setup mail mine me@gmail.com",
+            .asked = "BUTTONS Read your mailbox me@gmail.com?",
+            .key = "on",
+            .done = "Your mailbox is on: read without marking anything, drafts when you ask.",
+            .wrote = "secret = MAIL_MINE\nauth = xoauth2\nrole = mine\n",
+        },
+        .{
+            .secret = "mail-butler",
+            .signed = "oauth-mail-butler",
+            .command = "/setup mail butler@fastmail.com me@example.com",
+            .asked = "BUTTONS butler@fastmail.com answers.",
+            .key = "yes",
+            .done = "The butler's address is on.",
+            .wrote = "secret = MAIL_BUTLER\nauth = xoauth2\nrole = own\n",
+        },
+    }) |x| {
+        var f: Fix = undefined;
+        try f.init("", "", "");
+        defer f.deinit();
+        const a = f.e.arena.allocator();
+        try withSetup(&f, false, false, null);
+        const fake = try Io.Dir.cwd().realPathFileAlloc(t.io, @import("build_options").fake_path, a);
+        try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.config, .data = try std.fmt.allocPrint(a, "{s}[mail]\nmailmcp = {s}\n", .{ fileText(&f, f.core.paths.config), fake }) });
+        try t.expectEqualStrings("Settings reloaded.", try f.core.reload());
+        const st = f.core.store.?;
+        try st.put(t.io, x.secret, fake_mcp_t.mail_test_pass);
+        try oauth.save(t.io, t.allocator, st, x.signed, .{ .access_token = "at-1", .refresh_token = "rt-1", .expires_at = util.nowSeconds(t.io) + 3600, .client_id = "harness", .token_endpoint = "http://127.0.0.1:9/token", .resource = "" });
+        try t.expectEqualStrings("", try f.core.command(a, x.command));
+        try f.rec.waitFor(x.asked);
+        try f.press(x.key);
+        try f.rec.waitFor(x.done);
+        try expectHas(fileText(&f, try dataFile(&f, "mail.ini")), x.wrote);
+    }
+}
+
 // ---- the diary: calmcp's events, leave-by, preparation, busy means quiet, changes asked ----
 
 const fake_cal_t = @import("fake_cal.zig");
@@ -50914,8 +50990,9 @@ const Habits = struct {
 
     /// The owner's answer to suggestion `name` (setupAnswer's `habit
     /// NAME`): No, remembered; Yes, the device checked again, the files
-    /// shown, then written and applied.
-    fn answer(c: *Core, a: std.mem.Allocator, name: []const u8, conv: []const u8, key: []const u8) !Core.SetupDone {
+    /// shown, then written and applied. `shown`: what the item says; a Yes
+    /// to anything else than the suggestion as it is now writes nothing.
+    fn answer(c: *Core, a: std.mem.Allocator, name: []const u8, shown: []const u8, conv: []const u8, key: []const u8) !Core.SetupDone {
         c.habits.mutex.lockUncancelable(c.io);
         defer c.habits.mutex.unlock(c.io);
         var d = try c.habits.data.clone(a);
@@ -50927,6 +51004,7 @@ const Habits = struct {
             c.log.write(.config, false, .{ .event = "habit declined", .name = name }) catch {};
             return .{ .said = "I won't suggest that again." };
         }
+        if (!try c.stillSays(a, shown, try habits_mod.question(a, p))) return .{ .said = "Not switched on: that suggestion has changed since." };
         // as home.ini has it now: never a device guarded since
         const home = try butler.parseHome(a, c.readOr(a, try c.dataPath(a, "home.ini")));
         const dev = home.find(p.device);
@@ -51033,6 +51111,32 @@ test "a_habit_is_suggested_and_written_only_on_yes" {
     try expectHas(fileText(&f, f.core.paths.triggers), "[habit-living-room-light-on]\nat = 06:45\ndays = mon, tue, wed, thu, fri\nstart = workflow habit-living-room-light-on\n");
     try expectHas(fileText(&f, f.core.paths.rules), "[workflow:habit-living-room-light-on/act]\nallow mcp home/home_set {\"action\":\"on\",\"device\":\"living_room_light\"}\n[all]\n");
     try t.expect(f.core.workflowText(a, "habit-living-room-light-on") != null);
+}
+
+test "a_habit_s_yes_switches_on_the_time_it_shows_not_an_older_one" {
+    var f: Fix = undefined;
+    try f.init("[chat]\nutc_offset = +01:00\n", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try withHabitsHome(&f);
+    var w = habitWeek();
+    f.core.fixed_now = w.now;
+    Habits.pass(f.core, try habitLog(&f, w, "owner", true, false, false));
+    try f.rec.waitFor("BUTTONS " ++ habit_q ++ " [i");
+    // never answered; five weeks later the light goes on in the evening
+    w.now += 35 * 86400;
+    w.monday += 35;
+    var log: std.ArrayList(u8) = .empty;
+    var seq: u64 = 0;
+    for (0..5) |i| try habits_mod.runLines(a, &log, &seq, (w.monday - 7 + @as(i64, @intCast(i))) * 86400 + 19 * 3600 + 30 * 60, "owner", "home", "{\"device\": \"Living room light\", \"action\": \"on\"}", true, false);
+    const path = try std.fs.path.join(a, &.{ f.e.dir, "habits-log" });
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = path, .data = log.items });
+    f.core.fixed_now = w.now;
+    Habits.pass(f.core, path);
+    try f.rec.waitFor("BUTTONS You switch the living room light on at about 20:30 on weekdays. Shall I do that?");
+    try f.press("yes");
+    try f.rec.waitFor("Done: I'll switch the living room light on at 20:30 on weekdays.");
+    try expectHas(fileText(&f, f.core.paths.triggers), "[habit-living-room-light-on]\nat = 20:30\n");
 }
 
 test "habits_count_only_the_owners_own_requests" {
@@ -59249,6 +59353,29 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
 }
 
+test "desk_alone_a_run_not_wholly_undone_still_says_how_to_undo_it_after_a_restart" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, try writesNote(&f, "b"));
+    try f.e.script(3, model.textReply("Did both."));
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    _ = try waitDesk(&f, "history", "conv=main", "Did both.");
+    turnsDone(&f);
+    const rid = (try sentRuns(&f))[0];
+    // since then, by hand: one is gone, one has another text
+    try Io.Dir.cwd().deleteFile(t.io, try std.fs.path.join(a, &.{ notes, "a.md" }));
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fs.path.join(a, &.{ notes, "b.md" }), .data = "mine" });
+    _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"/undo {d}\"}}", .{rid}));
+    _ = try waitDesk(&f, "history", "conv=main", "changed since; left as it is.");
+    try reopenAlone(&f, null);
+    try expectHas(try deskSays(&f, "main"), try std.fmt.allocPrint(a, "||Changed 2 files in notes/. /undo {d}\n", .{rid}));
+}
+
 /// The newest run of `conv` that its snapshots say changed files.
 fn changedRun(f: *Fix, conv: []const u8) !u64 {
     return (try f.core.snaps.newestRun(f.e.arena.allocator(), conv)) orelse error.TestUnexpectedResult;
@@ -62362,6 +62489,29 @@ test "words_said_in_private_to_another_chat_s_question_stay_private" {
         }
         // the conversation's own file, that main goes on with, among them
         try inNoFile(&f, &said);
+    }
+}
+
+test "a_reply_denied_in_private_words_is_told_without_them" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.rules, .data = "ask send main\n" });
+    _ = try f.core.reload();
+    try addTopic(&f, "diary", 5013);
+    try f.e.script(1, model.textReply("Here it is."));
+    try f.core.startWorker();
+    try f.core.handleTextIn("diary", "/private on");
+    try f.core.handleText("hello");
+    try f.rec.waitFor("[1]\n");
+    try f.core.handleTextIn("diary", "/answer 1 not now, my umbrella, please");
+    try f.rec.waitIn("main", "The answer was not posted: denied by the owner (item 1).");
+    turnsDone(&f);
+    try t.expectEqual(0, f.rec.count("umbrella"));
+    for (0..2) |n| {
+        if (n > 0) try restart(&f);
+        try expectLacks(try deskHistory(&f, "main"), "umbrella");
+        try inNoFile(&f, &.{"umbrella"});
     }
 }
 

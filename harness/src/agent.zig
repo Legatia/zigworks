@@ -7429,7 +7429,10 @@ pub fn postReplyWith(r: *Run, a: std.mem.Allocator, text: []const u8, line: []co
     const own = if (line.len > 0) std.mem.trimEnd(u8, text, " \t\r\n") else text;
     const whole = if (line.len > 0) try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ own, line }) else text;
     const post: Post = .{ .to = target.name, .text = whole, .own = own.len, .final = true, .implicit = true };
-    return postThrough(r, a, &post, target, null);
+    var got = try postThrough(r, a, &post, target, null);
+    // told in this conversation, which the owner's words may not be from
+    if (got.refused) |why| got.refused = askshow.withoutWords(why);
+    return got;
 }
 
 /// A workflow's tool step: one call of `name` (a built-in tool, or an MCP

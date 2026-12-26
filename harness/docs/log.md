@@ -29,7 +29,8 @@ the owner denied the call, without their words, and `answered in words` has
 their size and hash, also when the question was asked before `/private on`.
 Said in a private conversation about another conversation's call, those words
 are in no line either: every field that would hold them (`why`, a tool line's
-`output`) ends at "denied by the owner (item N)".
+`output`) ends at "denied by the owner (item N)". In a field other than `why`
+"(N bytes withheld)" follows: the words, and what stood after them.
 Words that harness took for neither, as several questions waited, are a line
 of kind `chat`, `words not taken` (`conversation`, `text`, `via`, and `said`,
 what harness said to them; in a private conversation sizes and hashes).
@@ -99,8 +100,8 @@ and the run's rid; both have the run's `conversation`, and a helper's the
 deleted), `undo` (the `run`, its `folders`, and how many files were put back:
 `undone`; were changed since: `left`; have content no snapshot keeps: `kept`;
 were as before the run `already`; could not be put back: `failed`; `why` names
-the folders nothing was undone in, each with the reason; what is 0 isn't
-there), `cut off` (at the
+the folders nothing was undone in, each with the reason, and `refused` counts
+them; what is 0 isn't there), `cut off` (at the
 first start after harness was killed, or the first that finds files in the
 folder: the run it cut off, the folder, the
 run's "before" there, whether the files `differ` from it, are the `same`, or

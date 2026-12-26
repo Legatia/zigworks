@@ -221,7 +221,7 @@ pub const Runs = struct {
     /// What a further undo of run `rid` says when only pruned snapshots are
     /// left of it; null: it wasn't undone here, or `res` tells more.
     pub fn said(r: *const Runs, a: std.mem.Allocator, rid: u64, res: snapshots.Undone) !?[]const u8 {
-        if (res.found and res.pruned.len == 0 or res.cut.len > 0) return null;
+        if (res.cut.len > 0 or (res.found and res.pruned.len == 0 and res.already > 0)) return null;
         for (res.folders) |uf| if (uf.undone.len + uf.left.len + uf.kept.len + uf.failed.len > 0 or uf.refused != null) return null;
         const all = for (r.list) |x| {
             if (x.rid == rid and rid != 0) break x.whole;
@@ -559,6 +559,8 @@ test "a_run_undone_before_is_not_too_old_once_its_snapshots_are_gone" {
     try t.expectEqualStrings(already, (try r.said(a, 41, gone)).?);
     try t.expectEqualStrings(already, (try r.said(a, 41, .{})).?);
     try t.expectEqualStrings(already, (try r.said(a, 41, .{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} })).?);
+    // what is still kept of its snapshots shows no change
+    try t.expectEqualStrings(already, (try r.said(a, 41, .{ .found = true })).?);
     try t.expectEqualStrings("The rest of run 42 is too old to undo: its snapshots were pruned.", (try r.said(a, 42, gone)).?);
     // what is still kept tells more
     try t.expectEqual(null, try r.said(a, 41, .{ .found = true, .folders = &.{.{ .name = "work", .left = &.{"work/b.md"} }}, .pruned = &.{"notes"} }));

@@ -509,6 +509,7 @@ pub const Store = struct {
         var left: usize = 0;
         var kept: usize = 0;
         var failed: usize = 0;
+        var refused: usize = 0;
         var why: std.ArrayList(u8) = .empty;
         for (pairs) |p| {
             const fdir = try s.folderDir(arena, p.name);
@@ -525,7 +526,10 @@ pub const Store = struct {
             left += uf.left.len;
             kept += keptFiles(uf.kept);
             failed += uf.failed.len;
-            if (uf.refused) |w| try notUndone(&why, arena, p.name, w);
+            if (uf.refused) |w| {
+                refused += 1;
+                try notUndone(&why, arena, p.name, w);
+            }
             try done.append(arena, uf);
             try seen.append(arena, p.name);
         }
@@ -537,7 +541,7 @@ pub const Store = struct {
         for (cut.items) |x| try notUndone(&why, arena, x.name, "no snapshot was taken after the run");
         const where = if (into.items.len > 0) into.items else seen.items;
         if (where.len > 0) line.folders = try std.mem.join(arena, ", ", where);
-        for ([_]*?usize{ &line.undone, &line.left, &line.kept, &line.already, &line.failed }, [_]usize{ undone, left, kept, out.already, failed }) |to, n| {
+        for ([_]*?usize{ &line.undone, &line.left, &line.kept, &line.already, &line.failed, &line.refused }, [_]usize{ undone, left, kept, out.already, failed, refused }) |to, n| {
             if (n > 0) to.* = n;
         }
         if (why.items.len > 0) line.why = why.items;
@@ -560,6 +564,9 @@ pub const Store = struct {
         kept: ?usize = null,
         already: ?usize = null,
         failed: ?usize = null,
+        /// The folders harness undid nothing in though it could be tried
+        /// again (`UndoFolder.refused`).
+        refused: ?usize = null,
         /// The folders nothing was undone in, each with harness's reason.
         why: ?[]const u8 = null,
 
@@ -2550,7 +2557,7 @@ test "an_undo_s_line_says_what_was_not_undone_and_why" {
     for ([_][]const u8{ "site/a.md", "site/d/b.md" }) |p| try f.tmp.dir.writeFile(t.io, .{ .sub_path = p, .data = "1" });
     const u = try f.store.undo(a, 41, f.root, null);
     try expectNames(&.{"src/a.md"}, u.folders[u.folders.len - 1].undone);
-    if (posix) try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":1,\"already\":2,\"failed\":1,\"why\":\"link: it is a symbolic link; old: its snapshots were pruned; cut: no snapshot was taken after the run\",\"prev\":");
+    if (posix) try expectHas(try f.logText(), "\"event\":\"undo\",\"run\":41,\"folders\":\"src\",\"undone\":1,\"already\":2,\"failed\":1,\"refused\":1,\"why\":\"link: it is a symbolic link; old: its snapshots were pruned; cut: no snapshot was taken after the run\",\"prev\":");
     // a folder too big to be snapshotted first; the workspace by its name
     try f.put("a.md", "2");
     f.store.max_files = 0;
