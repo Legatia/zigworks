@@ -6201,6 +6201,8 @@ async function loadConnectors(quiet) {
   }
   // (asked for again meanwhile: that answer is the newer one)
   const old = mine !== connAsked || (quiet && (failed || (same(read, connectors) && $("connFailed").hidden)));
+  // (nothing new: an older answer that waits to be drawn is let go)
+  if (old && !failed && mine === connAsked) listWaits.delete($("connList"));
   if (!old) drawList($("connList"), quiet, () => {
     if (!failed) connectors = read;
     if (read) note("connNote", failed || !read.note ? "" : ended(read.note), true);
@@ -6296,6 +6298,7 @@ async function loadChanges(quiet) {
   }
   // (asked for again meanwhile, or an Undo pressed: that answer is the newer one)
   const old = mine !== changesAsked || (quiet && (failed || (same(got, changes) && $("chgFailed").hidden)));
+  if (old && !failed && mine === changesAsked) listWaits.delete($("chgList"));
   if (!old) drawList($("chgList"), quiet, () => {
     // (undone elsewhere: its row says so as after its own Undo, at the height it has)
     if (quiet) for (const c of (changes && changes.changes) || []) {
@@ -6316,7 +6319,7 @@ let changesAsked = 0;
 // and while an Undo asks in a list too short to scroll: no row moves from
 // under the hand. A row that moved all the same, or is new in the list, takes
 // no press for half a second (`cameAt`: from when).
-let listWaits = null;
+const listWaits = new Map();
 let listPressed = false;
 const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
 
@@ -6331,8 +6334,9 @@ const chgRow = (n) => $("chgList").querySelector('li[data-n="' + n + '"]');
 function drawList(list, quiet, draw) {
   const pane = scroller();
   const asks = list.querySelector(".armed");
-  listWaits = list.getClientRects().length && (listPressed || (asks && pane.scrollHeight <= pane.clientHeight)) ? () => drawList(list, quiet, draw) : null;
-  if (listWaits) return;
+  const waits = listPressed || (asks && pane.scrollHeight <= pane.clientHeight);
+  if (waits && list.getClientRects().length) return listWaits.set(list, () => drawList(list, quiet, draw));
+  listWaits.delete(list);
   const view = paneView();
   const were = new Map([...list.children].map((li) => [li, li.getBoundingClientRect().top]));
   const seen = [...were.keys()].filter((li) => li.getBoundingClientRect().bottom > view.top);
@@ -6366,7 +6370,7 @@ function putRows(list, all, key, from, make) {
   }
 }
 function listStill() {
-  if (listWaits) setTimeout(() => { if (listWaits) listWaits(); }, 0);
+  setTimeout(() => { for (const draw of [...listWaits.values()]) draw(); }, 0);
 }
 for (const id of ["connList", "chgList"]) $(id).addEventListener("pointerdown", () => { listPressed = true; });
 for (const on of ["pointerup", "pointercancel"]) addEventListener(on, () => {
