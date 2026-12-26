@@ -185,7 +185,8 @@ under `harness-vVERSION`.
 - `/conversations`, `/memory`, `/session`, `/snapshots FOLDER`, `harness log
   runs` and `harness log session` give times by your clock, "2026-12-26
   09:47", as the other answers do. They gave UTC. So did the steps of
-  `/workflow NAME#N`, who saved a helper in `/agents`, and the day until
+  `/workflow NAME#N`, who saved a helper in `/agents` or a workflow in
+  `/workflows`, and the day until
   which something was so in `/memory ID`.
 - A refused `/task add` names what you typed: "“Bins” can't be a task's
   name: a name takes 1 to 64 of a-z, 0-9, - and _ …". It spoke of a

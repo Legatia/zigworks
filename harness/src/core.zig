@@ -16980,7 +16980,9 @@ pub const Core = struct {
         var out: std.ArrayList(u8) = .empty;
         for (heads.items) |h| {
             try out.print(a, "{s} (started by {s}){s}{s}", .{ h.name, h.start, if (h.about.len > 0) ": " else "", util.cut(h.about, 200) });
-            if (h.saved.len > 0) try out.print(a, "; {s}", .{h.saved});
+            // (the file's "saved by WHO TIME …": its time as /agents says it)
+            const by = "saved by ";
+            if (std.mem.startsWith(u8, h.saved, by)) try out.print(a, "; " ++ by ++ "{s}", .{try savedText(a, h.saved[by.len..], c.zone())}) else if (h.saved.len > 0) try out.print(a, "; {s}", .{h.saved});
             try out.append(a, '\n');
             for (going.items) |g| if (std.mem.eql(u8, g.name, h.name)) try out.print(a, "  #{d} {s}\n", .{ g.n, g.line });
             const line = (try c.wfDir(a, h.name)).loadLine(a) catch &.{};
@@ -57311,6 +57313,8 @@ test "commands_say_times_in_the_owners_form" {
     try expectHas(try f.core.command(a, "/agents"), "; saved by agent:main 2026-12-26 00:05\n");
     try f.core.defs.save("researcher", "---\nname: researcher\ndescription: Searches.\nsaved: agent:main 2026-12-25T22:05:00Z (item 57)\n---\nSearch.\n");
     try expectHas(try f.core.command(a, "/agents"), "; saved by agent:main 2026-12-26 00:05 (item 57)");
+    try setWorkflow(&f, "tidy", "# saved by agent:main 2026-12-25T22:05:00Z (item 57)\nworkflow tidy\nstep tell\nsay tidy\n");
+    try expectHas(try f.core.command(a, "/workflows"), "; saved by agent:main 2026-12-26 00:05 (item 57)");
 }
 
 test "a_refused_task_or_topic_says_what_is_wrong_in_the_words_typed" {
