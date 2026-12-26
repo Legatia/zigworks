@@ -134,7 +134,12 @@ not delivered to Telegram yet." while harness still sends it again, and
 "The answer was not delivered to Telegram." where it does not: dropped, run
 out, or waiting for you in the inbox. Its card under Needs you says the
 same. Once it got through, the line goes. The answer to a command is not
-sent again.
+sent again. Each chat gets what the desk left for it in its order; one that
+hangs holds up no other, and an urgent trigger's alert goes ahead of what
+waits. When harness stops, only the message that is being sent is waited
+for: the rest is not sent, and each has a line `not delivered` in the log
+(`why`: "harness stopped"). A stop by a signal gives them 2 seconds.
+
 A question Telegram didn't take says "Not delivered to Telegram.". With a
 desk page open it waits for your answer there, as long as any other
 question; with none open its call is not allowed, at once. An answer given

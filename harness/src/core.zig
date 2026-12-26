@@ -372,6 +372,11 @@ pub const Place = struct {
 const Outgoing = struct {
     arena: std.heap.ArenaAllocator,
     what: What,
+    /// The chat it goes to: one after the other there, in the order of `n`.
+    chat: i64,
+    n: u64,
+    /// The channel has it now.
+    going: bool = false,
 
     const What = union(enum) {
         /// Harness's line in `conv`, the desk's message `drawn`.
@@ -401,6 +406,14 @@ const Outgoing = struct {
                 },
                 .clear => |x| return .{ .clear = .{ .place = try placed(a, x.place), .id = x.id } },
             }
+        }
+
+        /// The conversation it is for.
+        fn conv(w: What) []const u8 {
+            return switch (w) {
+                inline .say, .list => |x| x.conv,
+                inline .echo, .edit, .clear => |x| x.place.name,
+            };
         }
 
         /// Where it goes; what the desk keeps of it is there already.
@@ -697,7 +710,7 @@ const DeskTee = struct {
 
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const d = of(ctx);
-        d.core.outWait();
+        d.core.outWait(place.chat);
         const sent = d.inner.send(d.inner.ctx, place, text) catch |e| return d.unpaired(e, place, text);
         d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
         return sent;
@@ -733,7 +746,7 @@ const DeskTee = struct {
 
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity) anyerror!Sent {
         const d = of(ctx);
-        d.core.outWait();
+        d.core.outWait(place.chat);
         const sent = d.inner.rich.?(d.inner.ctx, place, text, entities) catch |e| return d.unpaired(e, place, text);
         d.keep(place, text, 0, false, d.chanOf(sent.first), &.{});
         return sent;
@@ -741,7 +754,7 @@ const DeskTee = struct {
 
     fn buttons(ctx: *anyopaque, place: Place, text: []const u8, bs: []const [2][]const u8) ?i64 {
         const d = of(ctx);
-        d.core.outWait();
+        if (!marks(bs).urgent) d.core.outWait(place.chat);
         const id = d.inner.buttons(d.inner.ctx, place, text, bs) orelse return null;
         d.noted(place, text, bs, id);
         return id;
@@ -749,7 +762,7 @@ const DeskTee = struct {
 
     fn buttonsRich(ctx: *anyopaque, place: Place, text: []const u8, entities: []const topics_mod.Entity, bs: []const [2][]const u8) ?i64 {
         const d = of(ctx);
-        d.core.outWait();
+        if (!marks(bs).urgent) d.core.outWait(place.chat);
         const id = d.inner.buttons_rich.?(d.inner.ctx, place, text, entities, bs) orelse return null;
         d.noted(place, text, bs, id);
         return id;
@@ -766,7 +779,7 @@ const DeskTee = struct {
 
     fn document(ctx: *anyopaque, place: Place, name: []const u8, data: []const u8) anyerror!i64 {
         const d = of(ctx);
-        d.core.outWait();
+        d.core.outWait(place.chat);
         const id = try d.inner.document.?(d.inner.ctx, place, name, data);
         var buf: [400]u8 = undefined;
         var arena: std.heap.ArenaAllocator = .init(d.core.gpa);
@@ -799,13 +812,13 @@ const DeskTee = struct {
     fn clear(ctx: *anyopaque, place: Place, id: i64) void {
         const d = of(ctx);
         d.changed(place, id, null);
-        if (d.core.afterDesk(.{ .clear = .{ .place = place, .id = id } })) return;
+        if (d.core.afterDesk(place.chat, .{ .clear = .{ .place = place, .id = id } })) return;
         d.inner.clear(d.inner.ctx, place, id);
     }
     fn edit(ctx: *anyopaque, place: Place, id: i64, text: []const u8) void {
         const d = of(ctx);
         d.changed(place, id, text);
-        if (d.core.afterDesk(.{ .edit = .{ .place = place, .id = id, .text = text } })) return;
+        if (d.core.afterDesk(place.chat, .{ .edit = .{ .place = place, .id = id, .text = text } })) return;
         d.inner.edit.?(d.inner.ctx, place, id, text);
     }
     /// The channel's message `id` changed: on the desk alone, the message
@@ -828,7 +841,7 @@ const DeskTee = struct {
     }
     fn replace(ctx: *anyopaque, place: Place, id: i64, text: []const u8, entities: []const topics_mod.Entity) anyerror!void {
         const d = of(ctx);
-        if (d.core.afterDesk(.{ .edit = .{ .place = place, .id = id, .text = text, .links = entities } })) return;
+        if (d.core.afterDesk(place.chat, .{ .edit = .{ .place = place, .id = id, .text = text, .links = entities } })) return;
         return d.inner.replace.?(d.inner.ctx, place, id, text, entities);
     }
     fn pin(ctx: *anyopaque, place: Place, id: i64) anyerror!void {
@@ -1378,11 +1391,14 @@ pub const Core = struct {
     /// Clients' listings and calls that go or wait for an approval: they
     /// read the MCP servers' tool lists, so /reload is Busy meanwhile.
     proxy_active: std.atomic.Value(u32),
-    /// What the desk shows and the channel hasn't had yet, in order
-    /// (`later`); the thread that sends it, while there is any.
+    /// What the desk shows and a channel hasn't had yet, in order
+    /// (`later`), `out_n` the last one's number; the threads that send it,
+    /// one for each chat that has some. `out_stop`: harness is ending, no
+    /// more of it is sent.
     out_mutex: Io.Mutex,
     out_jobs: std.ArrayList(*Outgoing),
-    out_running: bool,
+    out_n: u64,
+    out_stop: bool,
     out_active: std.atomic.Value(u32),
     /// What it runs with (SHA-256 over its address and each served
     /// client's name, token, servers and money), for /reload.
@@ -1971,7 +1987,8 @@ pub const Core = struct {
         c.proxy_active = .init(0);
         c.out_mutex = .init;
         c.out_jobs = .empty;
-        c.out_running = false;
+        c.out_n = 0;
+        c.out_stop = false;
         c.out_active = .init(0);
         c.proxy_key = @splat(0);
         c.proxy_mutex = .init;
@@ -2254,6 +2271,8 @@ pub const Core = struct {
 
     pub fn close(c: *Core) void {
         c.beginQuit();
+        // of what the desk left for the channels, the one going is waited for
+        c.outStop(false);
         // before a run going stops, as at a signal
         if (c.busy.load(.acquire) or c.runsGoing()) c.log.write(.config, false, .{ .event = "ending" }) catch {};
         c.stop.store(true, .release);
@@ -2994,6 +3013,8 @@ pub const Core = struct {
     threadlocal var at_desk: bool = false;
     /// This thread is `outRun`'s.
     threadlocal var on_out: bool = false;
+    /// What this thread posts is urgent: it waits for nothing the desk left.
+    threadlocal var urgent_now: bool = false;
     /// The desk's message this thread wrote last, and the last one it drew
     /// that the channel then did not take (`keepDelivery`); 0: none.
     threadlocal var drew: u64 = 0;
@@ -3061,53 +3082,101 @@ pub const Core = struct {
         const r = c.placeOf(a, conv) catch return false;
         const msg = c.asSent(a, r.prefix, text) catch return false;
         const drawn = c.deskFirst(r.place, msg, &.{}) orelse return false;
-        if (!c.afterDesk(.{ .say = .{ .conv = conv, .text = text, .drawn = drawn } })) _ = c.sendTextDrawn(conv, text, null, false, drawn) catch {};
+        if (!c.afterDesk(r.place.chat, .{ .say = .{ .conv = conv, .text = text, .drawn = drawn } })) _ = c.sendTextDrawn(conv, text, null, false, drawn) catch {};
         return true;
     }
 
-    /// Sends `what` after the desk's request this thread serves; false:
-    /// this thread serves none, or it can't be kept (send it now).
-    fn afterDesk(c: *Core, what: Outgoing.What) bool {
+    /// Sends `what` to `chat` after the desk's request this thread serves;
+    /// false: this thread serves none, or it can't be kept (send it now).
+    fn afterDesk(c: *Core, chat: i64, what: Outgoing.What) bool {
         if (!at_desk or c.alone) return false;
-        c.later(what) catch return false;
+        c.later(chat, what) catch return false;
         return true;
     }
 
-    fn later(c: *Core, what: Outgoing.What) !void {
+    fn later(c: *Core, chat: i64, what: Outgoing.What) !void {
         const j = try c.gpa.create(Outgoing);
         errdefer c.gpa.destroy(j);
-        j.arena = .init(c.gpa);
+        j.* = .{ .arena = .init(c.gpa), .what = undefined, .chat = chat, .n = 0 };
         errdefer j.arena.deinit();
         j.what = try what.copy(j.arena.allocator());
-        c.out_mutex.lockUncancelable(c.io);
-        defer c.out_mutex.unlock(c.io);
-        try c.out_jobs.append(c.gpa, j);
-        errdefer _ = c.out_jobs.pop();
-        if (c.out_running) return;
-        const th = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, outRun, .{c});
-        th.detach();
-        c.out_running = true;
-        _ = c.out_active.fetchAdd(1, .acq_rel);
+        const stopped = blk: {
+            c.out_mutex.lockUncancelable(c.io);
+            defer c.out_mutex.unlock(c.io);
+            if (c.out_stop) break :blk true;
+            const has = for (c.out_jobs.items) |x| {
+                if (x.chat == chat) break true;
+            } else false;
+            c.out_n += 1;
+            j.n = c.out_n;
+            try c.out_jobs.append(c.gpa, j);
+            if (has) break :blk false;
+            errdefer _ = c.out_jobs.pop();
+            const th = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, outRun, .{ c, chat });
+            th.detach();
+            _ = c.out_active.fetchAdd(1, .acq_rel);
+            break :blk false;
+        };
+        if (stopped) c.outLeft(j);
     }
 
-    /// Sends what waits, one after the other, until nothing does.
-    fn outRun(c: *Core) void {
+    /// Sends what waits for `chat`, one after the other, until nothing does.
+    fn outRun(c: *Core, chat: i64) void {
         to_owner = true;
         on_out = true;
+        var last: ?*Outgoing = null;
+        while (c.outNext(chat, last)) |j| {
+            c.outSend(j.what);
+            last = j;
+        }
+        // (the last thing done with the core)
+        _ = c.out_active.fetchSub(1, .acq_rel);
+    }
+
+    /// `last` was sent; what goes to `chat` next, if anything does.
+    fn outNext(c: *Core, chat: i64, last: ?*Outgoing) ?*Outgoing {
+        defer if (last) |j| c.outFree(j);
+        c.out_mutex.lockUncancelable(c.io);
+        defer c.out_mutex.unlock(c.io);
+        if (last) |j| _ = c.out_jobs.orderedRemove(std.mem.indexOfScalar(*Outgoing, c.out_jobs.items, j).?);
+        for (c.out_jobs.items) |j| if (j.chat == chat) {
+            j.going = true;
+            return j;
+        };
+        return null;
+    }
+
+    fn outFree(c: *Core, j: *Outgoing) void {
+        j.arena.deinit();
+        c.gpa.destroy(j);
+    }
+
+    /// Harness is ending: what still waits isn't sent. `cut`: nor is the
+    /// end of what is going waited for.
+    fn outStop(c: *Core, cut: bool) void {
         while (true) {
             const j = blk: {
                 c.out_mutex.lockUncancelable(c.io);
                 defer c.out_mutex.unlock(c.io);
-                if (c.out_jobs.items.len > 0) break :blk c.out_jobs.orderedRemove(0);
-                c.out_running = false;
-                break;
+                c.out_stop = true;
+                for (c.out_jobs.items, 0..) |j, i| if (!j.going) break :blk c.out_jobs.orderedRemove(i);
+                if (cut) for (c.out_jobs.items) |j| c.log.write(.chat, false, .{ .event = "not delivered", .why = "harness stopped while it was sent", .conversation = j.what.conv(), .what = @tagName(j.what) }) catch {};
+                return;
             };
-            c.outSend(j.what);
-            j.arena.deinit();
-            c.gpa.destroy(j);
+            c.outLeft(j);
         }
-        // (the last thing done with the core)
-        _ = c.out_active.fetchSub(1, .acq_rel);
+    }
+
+    /// `j` isn't sent any more: in the log, and under the desk's message.
+    fn outLeft(c: *Core, j: *Outgoing) void {
+        defer c.outFree(j);
+        const conv = j.what.conv();
+        c.log.write(.chat, false, .{ .event = "not delivered", .why = "harness stopped", .conversation = conv, .what = @tagName(j.what) }) catch {};
+        const drawn = switch (j.what) {
+            inline .say, .list => |x| x.drawn,
+            .echo, .edit, .clear => 0,
+        };
+        if (drawn != 0) c.deskWent(.{ .id = drawn }, .{ .lost = .{ .to = c.channelName(conv), .answer = true } });
     }
 
     fn outSend(c: *Core, what: Outgoing.What) void {
@@ -3131,11 +3200,23 @@ pub const Core = struct {
         }
     }
 
-    /// Before a post goes to the channel: what the desk showed before it
-    /// goes there first.
-    fn outWait(c: *Core) void {
-        if (on_out) return;
-        while (c.out_active.load(.acquire) > 0) c.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    /// Before a post goes to `chat`: what the desk showed before it for
+    /// that chat goes there first. An urgent one waits for nothing.
+    fn outWait(c: *Core, chat: i64) void {
+        if (on_out or urgent_now) return;
+        var upto: ?u64 = null;
+        while (true) {
+            {
+                c.out_mutex.lockUncancelable(c.io);
+                defer c.out_mutex.unlock(c.io);
+                const n = upto orelse c.out_n;
+                upto = n;
+                for (c.out_jobs.items) |j| {
+                    if (j.chat == chat and j.n <= n) break;
+                } else return;
+            }
+            c.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
     }
 
     /// Sends `text` to `main`; an error (logged) when it did not get there.
@@ -6734,6 +6815,8 @@ pub const Core = struct {
         const ch = c.chan orelse return false;
         // a pointer goes to main: the topic's copy is silent (it rings once)
         const pointer = at == null and c.wantsPointer(id);
+        const was_urgent = urgent_now;
+        defer urgent_now = was_urgent;
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -6768,6 +6851,7 @@ pub const Core = struct {
             bs = list;
             conv = a.dupe(u8, at orelse it.conversation) catch return false;
             quiet = hush or pointer or std.mem.eql(u8, it.waiter, "harness");
+            if (it.urgent) urgent_now = true;
             it.showing = true;
         }
         const where = c.placeOf(a, if (c.isShared(conv)) "main" else conv) catch return c.notShown(id);
@@ -8168,7 +8252,7 @@ pub const Core = struct {
         const r = try c.placeOf(a, conv);
         var place = r.place;
         place.drawn = c.deskFirst(place, text, bs.items);
-        if (place.drawn) |id| if (c.afterDesk(.{ .list = .{ .conv = conv, .place = place, .text = text, .buttons = bs.items, .drawn = id } })) return "";
+        if (place.drawn) |id| if (c.afterDesk(place.chat, .{ .list = .{ .conv = conv, .place = place, .text = text, .buttons = bs.items, .drawn = id } })) return "";
         // the buttons could not go: the list alone
         if (ch.buttons(ch.ctx, place, text, bs.items) == null) {
             const id = place.drawn orelse return text;
@@ -10472,6 +10556,9 @@ pub const Core = struct {
         c.ensureTopic(a, p.to);
         // an urgent alert's first post: its escalation, and [I'm on it]
         const alert = Emergency.post(c, a, o, p, text);
+        const was_urgent = urgent_now;
+        defer urgent_now = was_urgent;
+        if (alert != null or (o.run != null and c.quiet.isUrgent(o.run.?.who.by))) urgent_now = true;
         const extra = undo.button orelse if (alert) |al| al.button else null;
         if (c.overHourly(a, p.to)) |why| return .{ .status = .held, .why = why };
         // a routine's {topics}: harness's links, moved past the tag
@@ -11464,6 +11551,7 @@ pub const Core = struct {
     /// this process — the log, the status, the MCP servers' processes and
     /// the lock. Nothing is freed: the caller ends the process right after.
     pub fn endBySignal(c: *Core, what: []const u8) void {
+        const out_until = util.nowMs(c.io) + 2000;
         c.quitting.store(true, .release);
         // no lock taken here (wakeWorker's): the process ends right after
         c.quit_event.set(c.io);
@@ -11478,6 +11566,9 @@ pub const Core = struct {
         var waited: u32 = 0;
         while ((c.mcp_starting.load(.acquire) or c.polling.load(.acquire)) and waited < 3000) : (waited += 20) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
         c.killMcp();
+        // what the desk left for the channels has 2 s to get there
+        while (c.out_active.load(.acquire) > 0 and util.nowMs(c.io) < out_until) c.io.sleep(.fromMilliseconds(20), .awake) catch {};
+        c.outStop(true);
         c.log.write(.config, false, .{ .event = "stop" }) catch {};
         c.writeStatus() catch {};
         c.releaseFolder();
@@ -24299,7 +24390,7 @@ pub const Core = struct {
         var place = r.place;
         place.quiet = true;
         const msg = if (r.prefix) |pfx| std.fmt.allocPrint(a, "[{s}] {s}", .{ pfx, line }) catch line else line;
-        if (!c.afterDesk(.{ .echo = .{ .place = place, .text = msg } })) c.outSend(.{ .echo = .{ .place = place, .text = msg } });
+        if (!c.afterDesk(place.chat, .{ .echo = .{ .place = place, .text = msg } })) c.outSend(.{ .echo = .{ .place = place, .text = msg } });
     }
 
     /// `GET history?conv=NAME`: its last 50 messages, and for a private
@@ -27224,6 +27315,40 @@ const Recorder = struct {
     /// Called with each text sent (send and rich), once it is recorded and
     /// the mutex is let go: an owner who acts the moment a post arrives.
     after: ?After = null,
+    /// While set, the posts it means hang: a channel that takes a call and
+    /// doesn't answer.
+    hang: ?*Hang = null,
+
+    /// The posts to conversation `in` ("": any) with `text` in them.
+    const Hang = struct {
+        in: []const u8 = "",
+        text: []const u8 = "",
+        held: std.atomic.Value(bool) = .init(true),
+        hanging: std.atomic.Value(u32) = .init(0),
+
+        fn letGo(h: *Hang) void {
+            h.held.store(false, .release);
+        }
+
+        /// Until one hangs (5 s).
+        fn waitHanging(h: *Hang) !void {
+            var ms: u32 = 0;
+            while (h.hanging.load(.acquire) == 0) : (ms += 5) {
+                if (ms > 5000) return error.TestTimedOut;
+                t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+            }
+        }
+    };
+
+    /// Where a post comes in, before anything is recorded.
+    fn mayHang(r: *Recorder, place: Place, text: []const u8) void {
+        const h = r.hang orelse return;
+        if (h.in.len > 0 and !std.mem.eql(u8, h.in, place.name)) return;
+        if (std.mem.indexOf(u8, text, h.text) == null) return;
+        _ = h.hanging.fetchAdd(1, .acq_rel);
+        while (h.held.load(.acquire)) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        _ = h.hanging.fetchSub(1, .acq_rel);
+    }
 
     const Ent = struct { line: usize, desc: []u8 };
 
@@ -27301,6 +27426,7 @@ const Recorder = struct {
     // other line can come between the two.
     fn rich(ctx: *anyopaque, place: Place, text: []const u8, ents: []const topics_mod.Entity) anyerror!Sent {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
+        r.mayHang(place, text);
         const sent = blk: {
             r.mutex.lockUncancelable(t.io);
             defer r.mutex.unlock(t.io);
@@ -27314,6 +27440,7 @@ const Recorder = struct {
 
     fn buttonsRich(ctx: *anyopaque, place: Place, text: []const u8, ents: []const topics_mod.Entity, bs: []const [2][]const u8) ?i64 {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
+        r.mayHang(place, text);
         const shown = blk: {
             r.mutex.lockUncancelable(t.io);
             defer r.mutex.unlock(t.io);
@@ -27494,6 +27621,7 @@ const Recorder = struct {
 
     fn send(ctx: *anyopaque, place: Place, text: []const u8) anyerror!Sent {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
+        r.mayHang(place, text);
         const sent = blk: {
             r.mutex.lockUncancelable(t.io);
             defer r.mutex.unlock(t.io);
@@ -27519,6 +27647,7 @@ const Recorder = struct {
 
     fn buttons(ctx: *anyopaque, place: Place, text: []const u8, bs: []const [2][]const u8) ?i64 {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
+        r.mayHang(place, text);
         const shown = blk: {
             r.mutex.lockUncancelable(t.io);
             defer r.mutex.unlock(t.io);
@@ -40726,15 +40855,27 @@ fn barCall(f: *Fix, method: std.http.Method, path: []const u8, body: []const u8)
 
 /// One call of the desk's API, as the app server hands it over.
 fn deskCall(f: *Fix, method: std.http.Method, path: []const u8, query: []const u8, body: []const u8) appserver.Answer {
-    // (with what it left for the channel, unless a test holds that)
-    defer if (method == .POST) f.core.outWait();
+    defer if (method == .POST) outDone(f);
     return deskCallNow(f, method, path, query, body);
+}
+
+/// What the desk left for its channels is with them (10 s).
+fn outDone(f: *Fix) void {
+    var ms: u32 = 0;
+    while (f.core.out_active.load(.acquire) > 0 and ms < 10_000) : (ms += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
 }
 
 /// `deskCall` as a page makes it: what is left for the channel is not
 /// waited for (a test about its order, or of a channel that hangs).
 fn deskCallNow(f: *Fix, method: std.http.Method, path: []const u8, query: []const u8, body: []const u8) appserver.Answer {
     return Core.deskApi(f.core, f.e.arena.allocator(), .{ .method = method, .path = path, .query = query, .body = body, .stop = &app_never_stops });
+}
+
+/// The chat's turns are over (10 s): their last words stand on the desk
+/// a moment before their lines in the log do.
+fn turnsDone(f: *Fix) void {
+    var ms: u32 = 0;
+    while ((f.core.busy.load(.acquire) or f.core.bg_active.load(.acquire) > 0) and ms < 10_000) : (ms += 5) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
 }
 
 /// `GET state` until it has `needle` (5 s).
@@ -56498,8 +56639,8 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     for ([_][2][]const u8{ .{ "M1", "Did A." }, .{ "M2", "Did B." }, .{ "M3", "Did none." } }) |m| {
         _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{m[0]}));
         _ = try waitDesk(&f, "history", "conv=main", m[1]);
+        turnsDone(&f);
     }
-    waitIdle(f.core);
     const changed = "||Changed 1 file in notes/.";
     try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
     const rids = try sentRuns(&f);
@@ -56674,7 +56815,7 @@ test "desk_alone_the_way_to_undo_stands_once_where_the_post_had_it" {
     try f.core.startWorker();
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
     _ = try waitDesk(&f, "history", "conv=main", "/undo ");
-    waitIdle(f.core);
+    turnsDone(&f);
     try expectHas((try sendLines(&f))[0], "\"changed\":1");
     const want = try std.fmt.allocPrint(a, "you: M1\nharness: Did A.||Changed 1 file in notes/. /undo {d}\n", .{(try sentRuns(&f))[0]});
     try t.expectEqualStrings(want, try deskSays(&f, "main"));
@@ -56956,6 +57097,149 @@ fn deskPosts(f: *Fix, body: []const u8) void {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     _ = Core.deskApi(f.core, arena.allocator(), .{ .method = .POST, .path = "send", .query = "", .body = body, .stop = &app_never_stops });
+}
+
+/// Harness's line in `conv`, said on a thread of its own.
+fn saysIn(f: *Fix, conv: []const u8, text: []const u8) void {
+    f.core.sayIn(conv, text);
+}
+
+fn leakWets(f: *Fix) void {
+    leakReads(f, "wet") catch {};
+}
+
+test "a_post_waits_only_for_what_the_desk_left_for_its_own_chat" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    const wa = try f.core.whatsappConv(f.e.arena.allocator(), (1 << 60) | 5, "whatsapp");
+    try t.expectEqualStrings("whatsapp", wa);
+    // WhatsApp takes a call and doesn't answer
+    var hang: Recorder.Hang = .{ .in = "whatsapp" };
+    f.rec.hang = &hang;
+    for ([_][]const u8{ "/help inbox", "/inbox" }) |x| _ = deskCallNow(&f, .POST, "send", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"whatsapp\",\"text\":\"{s}\"}}", .{x}));
+    var threads: [2]?std.Thread = @splat(null);
+    const got: anyerror!void = blk: {
+        defer hang.letGo();
+        hang.waitHanging() catch |e| break :blk e;
+        // Telegram gets what the desk and harness have for it meanwhile
+        _ = deskCallNow(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"/help grants\"}");
+        threads[0] = try std.Thread.spawn(.{}, saysIn, .{ &f, "main", "The tide is out." });
+        threads[1] = try std.Thread.spawn(.{}, saysIn, .{ &f, "whatsapp", "The tide is in." });
+        f.rec.waitIn("main", "/grants") catch |e| break :blk e;
+        f.rec.waitIn("main", "The tide is out.") catch |e| break :blk e;
+        break :blk if (f.rec.countIn("whatsapp", "") > 0) error.TestUnexpectedResult;
+    };
+    for (threads) |th| if (th) |x| x.join();
+    try got;
+    // the order inside one chat stays
+    try f.rec.waitIn("whatsapp", "The tide is in.");
+    try t.expect(f.rec.indexOf("Nothing is waiting for you.") < f.rec.indexOf("The tide is in."));
+    try t.expectEqual(1, f.rec.countIn("whatsapp", "/inbox: what waits for you"));
+}
+
+test "an_urgent_alert_waits_for_nothing_the_desk_left" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    _ = try leakAlert(&f, "urgent = yes\n");
+    var hang: Recorder.Hang = .{ .text = "what waits for you" };
+    f.rec.hang = &hang;
+    for ([_][]const u8{ "/help inbox", "/inbox" }) |x| _ = deskCallNow(&f, .POST, "send", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{x}));
+    var threads: [2]?std.Thread = @splat(null);
+    var before: usize = 0;
+    const got: anyerror!void = blk: {
+        defer hang.letGo();
+        hang.waitHanging() catch |e| break :blk e;
+        threads[0] = try std.Thread.spawn(.{}, saysIn, .{ &f, "main", "The tide is out." });
+        threads[1] = try std.Thread.spawn(.{}, leakWets, .{&f});
+        const alert = f.rec.waitFor("Water under the kitchen sink.");
+        before = f.rec.count("The tide is out.") + f.rec.count("Nothing is waiting for you.");
+        break :blk alert;
+    };
+    for (threads) |th| if (th) |x| x.join();
+    try got;
+    // what isn't urgent waited, and went in its order
+    try t.expectEqual(0, before);
+    try f.rec.waitFor("The tide is out.");
+    try t.expect(f.rec.indexOf("/inbox: what waits for you") < f.rec.indexOf("Nothing is waiting for you."));
+    try t.expect(f.rec.indexOf("Nothing is waiting for you.") < f.rec.indexOf("The tide is out."));
+}
+
+/// Four posts of the desk's, the first of which hangs in Telegram.
+fn hangingQueue(f: *Fix, hang: *Recorder.Hang) !void {
+    hang.* = .{ .text = "what waits for you" };
+    f.rec.hang = hang;
+    for ([_][]const u8{ "/help inbox", "/inbox", "/help grants", "/help overview" }) |x| _ = deskCallNow(f, .POST, "send", "", try std.fmt.allocPrint(f.e.arena.allocator(), "{{\"conv\":\"main\",\"text\":\"{s}\"}}", .{x}));
+    try hang.waitHanging();
+}
+
+/// Until the log has `needle` `n` times (5 s).
+fn waitLogs(f: *Fix, needle: []const u8, n: usize) !void {
+    var ms: u32 = 0;
+    while (std.mem.count(u8, try logText(f), needle) < n) : (ms += 20) {
+        if (ms > 5000) return error.TestTimedOut;
+        t.io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+}
+
+test "a_stop_waits_for_the_one_call_that_is_going_and_logs_the_rest" {
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    const log_path = try f.e.arena.allocator().dupe(u8, f.core.paths.log);
+    var hang: Recorder.Hang = .{};
+    try hangingQueue(&f, &hang);
+    const th = try std.Thread.spawn(.{}, Core.close, .{f.core});
+    const left = "\"event\":\"not delivered\",\"why\":\"harness stopped\",\"conversation\":\"main\"";
+    const got = waitLogs(&f, left, 3);
+    hang.letGo();
+    th.join();
+    const lt = try Io.Dir.cwd().readFileAlloc(t.io, log_path, f.e.arena.allocator(), .unlimited);
+    f.core = try Core.open(t.allocator, t.io, f.home, .{});
+    try got;
+    try t.expectEqual(3, std.mem.count(u8, lt, left));
+    try t.expectEqual(1, f.rec.count("/inbox: what waits for you"));
+    try t.expectEqual(1, f.rec.lines.items.len);
+}
+
+/// `h` let go after `ms`.
+fn letGoAfter(h: *Recorder.Hang, ms: i64) void {
+    t.io.sleep(.fromMilliseconds(ms), .awake) catch {};
+    h.letGo();
+}
+
+test "a_signal_gives_what_the_desk_left_two_seconds" {
+    // the channel answers in time: all of it goes
+    {
+        var f: Fix = undefined;
+        try f.init("[desk]\necho = off\n", "", "");
+        defer f.deinit();
+        var hang: Recorder.Hang = .{};
+        try hangingQueue(&f, &hang);
+        const th = try std.Thread.spawn(.{}, letGoAfter, .{ &hang, 300 });
+        f.core.endBySignal("SIGTERM");
+        const sent = f.rec.countIn("main", "");
+        th.join();
+        try t.expectEqual(4, sent);
+        try t.expect(std.mem.indexOf(u8, try logText(&f), "\"why\":\"harness stopped") == null);
+    }
+    // it doesn't: the log has what is left, and the process can end
+    var f: Fix = undefined;
+    try f.init("[desk]\necho = off\n", "", "");
+    defer f.deinit();
+    var hang: Recorder.Hang = .{};
+    try hangingQueue(&f, &hang);
+    const from = util.nowMs(t.io);
+    f.core.endBySignal("SIGTERM");
+    const took = util.nowMs(t.io) - from;
+    const lt = try logText(&f);
+    hang.letGo();
+    try t.expect(took >= 1800 and took < 6000);
+    try t.expectEqual(3, std.mem.count(u8, lt, "\"event\":\"not delivered\",\"why\":\"harness stopped\",\"conversation\":\"main\""));
+    try t.expectEqual(1, std.mem.count(u8, lt, "\"why\":\"harness stopped while it was sent\""));
+    outDone(&f);
+    try t.expectEqual(1, f.rec.lines.items.len);
 }
 
 test "the_desk_answers_at_once_whatever_a_channel_does" {
