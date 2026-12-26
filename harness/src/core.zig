@@ -44434,7 +44434,7 @@ test "a_flight_in_the_mail_goes_to_the_calendar_through_calmcps_cal_create_asked
     runWorkflows(&f);
     // calmcp's cal_create, with its own field names, asked first (no money
     // tool: a day's grant may cover it)
-    try f.rec.waitFor("BUTTONS Allow this? [1]\n[flight#1 diary] Use a connected service (calendar__cal_create): calendar/cal_create\ntitle: Flight LO 3921 Kraków – Warszawa\nend: 2026-12-04 08:10\nplace: Kraków Airport (KRK)\nstart: 2026-12-04 07:15");
+    try f.rec.waitFor("BUTTONS Allow this? [1]\nWorkflow flight: Use a connected service (calendar__cal_create): calendar/cal_create\ntitle: Flight LO 3921 Kraków – Warszawa\nend: 2026-12-04 08:10\nplace: Kraków Airport (KRK)\nstart: 2026-12-04 07:15");
     try t.expect(f.rec.buttonsWith("Allow this? [1]").?.get("day") != null);
     try t.expect(!exists(changes));
     try f.press("once");
