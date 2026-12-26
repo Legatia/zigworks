@@ -1992,6 +1992,7 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
         // a changed log, or a check that was not made, is not in the grey of one that is as it was
         try expectHas(css, "#verified.bad { color: var(--bad); }");
         try expectHas(css, "ul.lines li.bad > .what { color: var(--bad); }");
+        try expectHas(css, "ul.lines .whole { white-space: pre-line; }");
         // a character that hides or reorders text looks as on the review page; code has no ligatures
         try expectHas(css, ".spelled { color: var(--bad); box-shadow: inset 0 0 0 1px currentColor; padding: 0 3px; margin: 0 1px; }");
         try expectHas(css, "code, pre, pre.body, pre.draft, .text, .what { font-variant-ligatures: none; }");
@@ -2001,7 +2002,7 @@ test "the_built_in_apps_say_what_failed_in_its_colour_and_what_hides_text_as_its
             try expectHas(js, "put(el(\"span\", \"name\"), e.name)");
             try expectHas(js, "put(el(\"span\", \"here\"), label)");
             try expectHas(js, "put(el(\"span\"), line)");
-            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path))");
+            try expectHas(js, "fetch(\"api/files?path=\" + encodeURIComponent(path), { signal: stop.signal })");
             try expectHas(js, "c.setAttribute(\"data-is\", hidden);");
             try expectHas(js, "(e.gone ? \" Trying again…\" : \"\")");
         } else if (std.mem.eql(u8, b.name, "log")) {
@@ -2056,8 +2057,14 @@ test "what_comes_from_outside_is_spelled_out_in_the_log_the_inbox_and_needs_you"
     // the Log: what a line says, its second row, a run's name in the list and over its lines
     try expectHas(log_js, "say(el(\"div\", \"what\"), d.what, l.arg == null && l.output == null ? \"\" : \"code\", d.of)");
     try expectHas(log_js, "say(el(\"div\", \"meta\"), d.meta, \"label\", d.names)");
-    try expectHas(log_js, "put(el(\"span\", \"name\"), named(r.label, r.by) || \"Run \" + r.rid)");
-    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [label]);");
+    try expectHas(log_js, "put(el(\"span\", \"name\"), titled(r) || \"Run \" + r.rid)");
+    // harness's own lines behind a message, `after`: said to be harness's, in a paragraph of their own once it is opened
+    try expectHas(log_js, "      own = take(\"after\");\n      if (!of) {\n        of = own;\n        own = \"\";\n");
+    try expectHas(log_js, "    if (own) add(\"added by harness: \" + own, true, BELOW);\n");
+    try expectHas(log_js, "      m.what.classList.toggle(\"clamp\", !all);\n      m.what.classList.toggle(\"whole\", all);\n");
+    try expectHas(log_js, "say(title, \"Run \" + rid + (label ? \": \" + label : \"\"), \"label\", [named(of.label, of.by)]);");
+    // (in quotation marks where it is the words of the owner's own message)
+    try expectHas(log_js, "    var name = named(r.label, r.by);\n    return name && r.said === true ? \"“\" + name + \"”\" : name;\n");
     // an item's words carry the codes already: every one of them is marked
     for ([_][]const u8{ inbox_js, shell_js }) |js| {
         try expectHas(js, ".split(/(\\\\[ux]\\{[0-9A-Fa-f]+\\})/)");
@@ -2418,7 +2425,9 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     }
     // a list that comes late takes the keyboard from no other part of the window
     try expectHas(log_js, "if (document.hasFocus()) title.focus(");
-    try expectHas(log_js, "if (!early(e)) openRun(r.rid, \"press\");");
+    try expectHas(log_js, "if (!early(e)) press(r.rid);");
+    // a run that opens by itself moves the buttons: they wait too
+    try expectHas(log_js, "if (again) hold(true);");
     // the half second is of other rows than before; what is no row waits only where the page was moved
     try expectHas(log_js, "if (rows !== rowsWere) hold(false);");
     // it counts from the first frame that shows them (a hidden window draws none), and anew where the window was hidden
@@ -2441,11 +2450,13 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
         try expectHas(js, "!e.matches(\":focus-visible\")) return;");
     }
     for ([_][]const u8{ log_js, files_js }) |js| try expectHas(js, "e.scrollIntoView({ block: \"nearest\" });\n    if (win.scrollY !== y) hold(true);");
-    try expectHas(log_js, "    go(b || filter);");
+    try expectHas(log_js, "    else go(b || filter);");
     try expectHas(files_js, "if (!document.hasFocus()) return;");
     // what is open is read again, but not a path that is refused: each such call is a line of the log
     try expectHas(files_js, "if (here === null || waits || barred || rereads === asked || document.hidden) return;");
     try expectHas(files_js, "setInterval(reread, 20000);");
+    // rows that moved because the line over them wraps wait as well
+    try expectHas(files_js, "if (page || other || entries.getBoundingClientRect().top !== first) hold(page);");
     // runs that started since are offered, and the open run's row is among those shown
     try expectHas(log_js, "since.length === 1 ? \"1 new run\" : since.length + \" new runs\"");
     try expectHas(log_js, "return runsAll || i < 5 || (run && r.rid === run.rid) || r.rid === opening;");
@@ -2457,8 +2468,15 @@ test "the_built_in_apps_take_no_second_press_and_draw_the_day_and_the_theme_anew
     // "Show less" stays under the pointer, and the head of what it folds in view
     try expectHas(inbox_js, "win.scrollBy(0, topOf(more) - at);");
     try expectHas(log_js, "folded(b, top, m.li.firstElementChild);");
-    // Back or Forward to what the page shows lets go of a run asked for meanwhile
-    try expectHas(log_js, "        asked += 1;\n        opening = 0;\n        busy(false);\n        trouble.run = \"\";\n        tell();");
+    // Back or Forward to what the page shows lets go of a run asked for meanwhile, and so does the reader who goes elsewhere
+    try expectHas(log_js, "  function forget() {\n    asked += 1;\n    opening = 0;\n    trouble.run = \"\";\n    tell();\n    busy(false);\n  }");
+    try t.expectEqual(3, std.mem.count(u8, log_js, "forget()"));
+    try expectHas(log_js, "filter.addEventListener(\"input\", function () {\n    elsewhere(); // (words may come without a key: pasted from a menu, dictated)\n    letGo();");
+    // (not by what scrolls nothing: Shift alone, a sideways wheel)
+    try expectHas(log_js, "if (e && (e.type === \"keydown\" ? !SCROLLS[e.key] : e.type === \"wheel\" && !e.deltaY)) return;\n    owed = false;");
+    try expectHas(log_js, "    if (!on) letGo();\n    openRun(rid, on ? \"back\" : \"press\");");
+    // the page put back to where it was left holds what moved with it
+    try expectHas(log_js, "    if (win.scrollY !== y) hold(true);\n    return true;");
     try expectHas(log_js, "folded(runsMore, top, runsTitle);");
     // only a row that was in view is held in its place; with none, the answered one is shown where it went
     try expectHas(inbox_js, "return a.seen && made[a.id] && made[a.id].li.parentNode === a.ul;");

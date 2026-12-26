@@ -280,16 +280,22 @@
 
   /** Where the names `names` (a conversation's title, a run's label) stand in the line `t`, as [from, to]: whole words only, and not in quotation marks, which hold a name together already. */
   function named(t, names) {
-    var out = [];
+    var out = [], seen = Object.create(null), far = 0;
     (names || []).forEach(function (n) {
       n = String(n == null ? "" : n);
-      if (!ANY.test(n)) return;
+      if (seen[n] || !ANY.test(n)) return;
+      seen[n] = true;
       for (var i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + n.length)) {
         if (!EDGE.test(t.charAt(i - 1)) && !EDGE.test(t.charAt(i + n.length))) out.push([i, i + n.length]);
       }
     });
     out.sort(function (x, y) { return x[0] - y[0] || y[1] - x[1]; });
-    return out.filter(function (r, i) { return !out.slice(0, i).some(function (o) { return o[1] > r[0]; }); });
+    // (one that begins before all those before it have ended is none; in one pass, for a text can have hundreds)
+    return out.filter(function (r) {
+      var free = far <= r[0];
+      far = Math.max(far, r[1]);
+      return free;
+    });
   }
 
   /** What stands apart in the lines of `s`, from the first to the last, the outer before the inner. `plain`: `s` with what doesn't count for a line's direction as blanks; `turned(from, to)` is told each line that runs from the right. */

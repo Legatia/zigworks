@@ -53,8 +53,8 @@
   var offset = null;
   // the changes of its clocks, in order: [from this second on, minutes] (none: `offset` always)
   var changes = [];
-  // the conversations' titles, by name
-  var titles = {};
+  // the conversations' titles, by name (any word may be one: "constructor" too)
+  var titles = Object.create(null);
   // the lines shown whole, by seq; the rows as drawn
   var whole = {};
   var made = [];
@@ -70,7 +70,7 @@
   var whose = {};
   // the filter over all lines, while a run is open (which has its own)
   var typed = "";
-  // the run the page's address asks for, while it is on its way
+  // the run asked for and not opened yet, by a press or by the page's address
   var opening = 0;
   // why the runs, the lines or a run could not be read ("": they could)
   // `away`: harness gave no answer while nothing at all had been read yet
@@ -83,6 +83,8 @@
 
   // between the facts of a line: the dot stays with what follows it when the line wraps
   var SEP = " ·\u00a0";
+  // the same before a paragraph of its own: folded, its line break is a blank
+  var BELOW = "\n·\u00a0";
   // inside a fact that is read as one (a date, a count and its word, "Run 9"): it goes on to the next line whole
   var TIE = "\u00a0";
   var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -286,6 +288,12 @@
     var of = m && RUNS_OF[m[1]];
     return of && by === of[0] + m[2] ? of[1] + m[2] : text(label);
   }
+  // A run's title: in quotation marks where harness says it is the words of
+  // the owner's own message, as the desk has them.
+  function titled(r) {
+    var name = named(r.label, r.by);
+    return name && r.said === true ? "“" + name + "”" : name;
+  }
 
   // What a kind of line is about, where its events don't say it themselves,
   // and the field that has its number.
@@ -349,7 +357,8 @@
 
   // A line of an event: what happened and to what ("Schedule done: check",
   // "Item 3 answered: Call Anna"), then all else the log has of it, by the
-  // log's names. Each part goes to `add`; the names in them come back.
+  // log's names. Each part goes to `add`; the names in them come back, with
+  // the texts that are somebody's own words.
   function told(l, add) {
     var event = String((l.kind === "job" && l.event == null ? l.state : l.event) || "");
     var id = l.kind + " " + event;
@@ -386,6 +395,7 @@
       return { imessage: "iMessage", mcp: "MCP", whatsapp: "WhatsApp" }[w.toLowerCase()];
     });
     var of = "";
+    var own = "";
     var sentence = false;
     var rest = [];
     var names = [];
@@ -427,6 +437,12 @@
       // (what stood in front of it, "[check]")
       if (left.tag != null) head += ": " + take("tag");
       of = take("text");
+      // (harness's own lines behind it, or their size)
+      own = take("after");
+      if (!of) {
+        of = own;
+        own = "";
+      }
       sentence = true;
       // (how a message was cut and handed over says nothing of it)
       left = { why: left.why, files: left.files, to: left.to === "main" ? null : left.to };
@@ -447,6 +463,7 @@
       if (id === "app read" && left.read === of) delete left.read;
     }
     add(head + (of ? (l.kind === "send" && l.tag ? " " : ": ") + of : ""), sentence);
+    if (own) add("added by harness: " + own, true, BELOW);
     rest.forEach(function (s) {
       add(s, false);
     });
@@ -456,8 +473,11 @@
         if (left[k] !== "main") add("in " + place(left[k]), false);
       } else add((k === "is_error" ? "error" : spaced(k)) + ": " + value(k), !!SENTENCE[k]);
     });
-    // (its last full stop may have gone with what came after it)
-    return names.concat(of.split("\n"), of.replace(/\.\s*$/, "").split("\n"));
+    // (their last full stop may have gone with what came after it)
+    [of, own].forEach(function (s) {
+      names = names.concat(s.split("\n"), s.replace(/\.\s*$/, "").split("\n"));
+    });
+    return names;
   }
 
   // What a log line's row says: its first line (what happened) and its
@@ -470,9 +490,9 @@
     // (a sentence before more of the line loses its full stop, for " · " ends
     // it; an ellipsis, "?" and "!" stay, and so does all that a command, a path
     // or an output ends with)
-    function add(s, words) {
+    function add(s, words, sep) {
       if (sentence) what.push(what.pop().replace(/([^.\s])\.\s*$/, "$1"));
-      what.push(s);
+      what.push((what.length ? sep || SEP : "") + s);
       sentence = words;
     }
     var of;
@@ -491,7 +511,7 @@
     // (a schedule's own run that was started by hand names both)
     var by = l.started_by || l.by;
     var meta = [when(l.time, true), l.kind === "task" ? NOUN.task : cap(l.kind), l.rid ? "Run" + TIE + l.rid : "", label, by ? (l.rid ? "started by " : "by ") + starter(by) : ""].filter(Boolean);
-    var d = { l: l, what: what.join(SEP) || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
+    var d = { l: l, what: what.join("") || cap(l.kind), of: of, meta: meta.join(SEP), names: [label] };
     var hay = [d.what, d.meta, l.kind, l.event || "", l.state || "", text(l.run)].join(" ");
     var read = plain(hay);
     d.hay = (read === hay ? hay : hay + " " + read).toLowerCase();
@@ -539,6 +559,7 @@
     b.type = "button";
     function show(all) {
       m.what.classList.toggle("clamp", !all);
+      m.what.classList.toggle("whole", all);
       b.textContent = all ? "Show less" : "Show all";
       b.setAttribute("aria-expanded", String(all));
     }
@@ -657,25 +678,43 @@
     else verified.textContent = at + (d.lines === 0 ? "the log has no lines yet." : d.lines === 1 ? "its 1 line is as harness wrote it." : "all " + d.lines + " lines are as harness wrote them.");
   }
 
-  // The row the reader is at (under the pointer, with the focus, else the
-  // first in view under the bar with the count) stays where it is in the
-  // window, whatever `change` does to the others.
-  function held(change) {
-    var at = null;
-    if (win) {
-      at = document.querySelector("#runs li:hover, #lines li:hover, #runs button:focus") || null;
-      var top = fresh.parentNode.getBoundingClientRect().bottom;
-      if (!at && document.activeElement && lines.contains(document.activeElement) && document.activeElement !== lines) at = document.activeElement;
-      if (!at && win.scrollY > 0)
-        Array.prototype.forEach.call(document.querySelectorAll("#runs li, #lines li"), function (li) {
-          var box = li.getBoundingClientRect();
-          if (!at && box.bottom > (lines.contains(li) ? top : 0)) at = li;
-        });
+  // The lines are in view under the bar with their count, the runs from the
+  // window's top on.
+  function under(list) {
+    return list === lines ? fresh.parentNode.getBoundingClientRect().bottom : 0;
+  }
+  // the first row in view, a run or a line
+  function first() {
+    function of(list) {
+      var top = under(list);
+      for (var i = 0; i < list.children.length; i++) if (list.children[i].getBoundingClientRect().bottom > top) return list.children[i];
+      return null;
     }
+    return of(runs) || of(lines);
+  }
+  // the focus in `list`, where it is in view: one left behind out of view is not where the reader is
+  function focused(list) {
+    var on = document.activeElement;
+    if (!on || on === list || !list.contains(on)) return null;
+    var box = on.getBoundingClientRect();
+    return box.bottom > under(list) && box.top < win.innerHeight ? on : null;
+  }
+  // The page moves itself, for something in it to stay where it is in the
+  // window. (`stoodAt`: a scroll that is not the page's own is the reader's.)
+  function shift(by) {
+    var y = win.scrollY;
+    win.scrollBy(0, by);
+    stoodAt += win.scrollY - y;
+  }
+  // The row the reader is at (under the pointer, with the focus in view, else
+  // the first in view) stays where it is in the window, whatever `change` does
+  // to the others.
+  function held(change) {
+    var at = win && (runs.querySelector("li:hover") || lines.querySelector("li:hover") || focused(runs) || focused(lines) || (win.scrollY > 0 ? first() : null));
     var was = at ? at.getBoundingClientRect().top : 0;
     var stood = places();
     change();
-    if (at) win.scrollBy(0, at.getBoundingClientRect().top - was);
+    if (at) shift(at.getBoundingClientRect().top - was);
     moved(stood);
   }
   // Where the runs and the page's buttons stand in the window, and the hold
@@ -925,7 +964,7 @@
   // read stays where it is should another grow by a line. `now`: runs as they
   // are; one that has an end keeps it.
   function turned(now) {
-    var at = win && (runs.querySelector("button:hover") || runs.querySelector("button:focus") || (title.getBoundingClientRect().top < win.innerHeight ? title : null));
+    var at = win && (runs.querySelector("button:hover") || focused(runs) || (title.getBoundingClientRect().top < win.innerHeight ? title : win.scrollY > 0 ? first() : null));
     var top = at ? at.getBoundingClientRect().top : 0;
     var stood = places();
     now.forEach(function (n) {
@@ -938,7 +977,7 @@
       if (b) b.querySelector(".meta").replaceWith(facts(r));
     });
     mark();
-    if (at) win.scrollBy(0, at.getBoundingClientRect().top - top);
+    if (at) shift(at.getBoundingClientRect().top - top);
     moved(stood);
   }
   function endings() {
@@ -956,7 +995,7 @@
   // itself, so what is under it stays where it is in the window.
   function drawRuns(keep) {
     var list = runList;
-    var under = keep && win ? title.getBoundingClientRect().top : 0;
+    var top = keep && win ? title.getBoundingClientRect().top : 0;
     // the focus on a run stays on that run
     var at = document.activeElement && runs.contains(document.activeElement) ? document.activeElement.getAttribute("data-run") : null;
     runsTitle.textContent = list.length >= RUNS ? "The newest " + RUNS + " runs" : list.length ? "Runs (" + list.length + ")" : "Runs";
@@ -973,10 +1012,10 @@
       var b = el("button", "open");
       b.type = "button";
       b.setAttribute("data-run", String(r.rid));
-      b.append(bidi.name(put(el("span", "name"), named(r.label, r.by) || "Run " + r.rid)));
+      b.append(bidi.name(put(el("span", "name"), titled(r) || "Run " + r.rid)));
       b.append(facts(r));
       b.addEventListener("click", function (e) {
-        if (!early(e)) openRun(r.rid, "press");
+        if (!early(e)) press(r.rid);
       });
       li.append(b);
       runs.append(li);
@@ -993,7 +1032,7 @@
     mark();
     var again = at == null ? null : button(at);
     if (again) again.focus({ preventScroll: true });
-    if (keep && win) win.scrollBy(0, title.getBoundingClientRect().top - under);
+    if (keep && win) shift(title.getBoundingClientRect().top - top);
   }
 
   // `wanted`: the reader pressed "N new runs"; the list's top stays where it is
@@ -1062,30 +1101,141 @@
 
   // The place in the page is kept with its address in the frame's history, as
   // in Files: a page that is come back to from another one is loaded anew, and
-  // the browser puts back only what was drawn before the load was over.
-  var entry = win && win.history && win.history.state;
-  var left = entry && typeof entry.y === "number" ? entry.y : null;
+  // the browser puts back only what was drawn before the load was over. It is
+  // the number of the first row in view, and how far under the window's top
+  // that stands (what was written since stands over it: pixels say nothing);
+  // with it the filter's words, and whether all runs are shown.
+  // `entry`: what was kept with the address the page is at (null: nothing, or
+  // it is the reader's no more); `owed`: its place is still to be gone back to.
+  var entry = null;
+  var owed = false;
+  var stoodAt = 0;
   var keeping = 0;
-  // the first drawing is whole: back to where the reader was
+  function come(kept) {
+    clearTimeout(keeping);
+    entry = kept && typeof kept.words === "string" ? kept : null;
+    owed = !!entry;
+    stoodAt = win.scrollY;
+  }
+  // The reader's own key, press or scroll ends the going back (the page's own
+  // moves are in `stoodAt`), but not what scrolls nothing: Shift alone, or a
+  // sideways wheel, which may be the end of the swipe that went back.
+  var SCROLLS = { ArrowUp: 1, ArrowDown: 1, PageUp: 1, PageDown: 1, Home: 1, End: 1, " ": 1, Tab: 1 };
+  function elsewhere(e) {
+    if (e && (e.type === "keydown" ? !SCROLLS[e.key] : e.type === "wheel" && !e.deltaY)) return;
+    owed = false;
+  }
+  function still() {
+    if (Math.abs(win.scrollY - stoodAt) > 1) owed = false;
+    return owed;
+  }
+  if (win) {
+    // (the browser's own place, in pixels, stays out of it)
+    try {
+      win.history.scrollRestoration = "manual";
+    } catch (_) {}
+    ["keydown", "pointerdown", "click", "wheel", "touchmove"].forEach(function (kind) {
+      document.addEventListener(kind, elsewhere, { capture: true, passive: true });
+    });
+    come(win.history && win.history.state);
+    if (entry) {
+      runsAll = entry.all === true;
+      // (a run opens over the filter of all lines)
+      filter.value = String((asksFor() ? entry.typed : entry.words) || "");
+    }
+  }
+  // the page as it stands, to be come back to
+  function stands() {
+    var s = { words: filter.value, typed: run ? typed : "", all: runsAll };
+    var at = !owed && win.scrollY > 0 ? first() : null;
+    if (owed) {
+      // (not gone back to yet: it stays the one that was kept)
+      ["run", "line", "top"].forEach(function (k) {
+        if (k in entry) s[k] = entry[k];
+      });
+    } else if (at) {
+      if (runs.contains(at)) s.run = Number(at.querySelector("button").getAttribute("data-run"));
+      else s.line = made[Array.prototype.indexOf.call(lines.children, at)].d.l.seq;
+      s.top = Math.round(at.getBoundingClientRect().top * 10) / 10;
+    }
+    return s;
+  }
+  // `at`: the address, where it is to be another one
+  function keep(at) {
+    clearTimeout(keeping);
+    if (!win || (at == null && asksFor() !== (run ? run.rid : 0))) return;
+    var s = stands();
+    try {
+      if (at == null) win.history.replaceState(s, "");
+      else win.history.replaceState(s, "", at);
+    } catch (_) {}
+  }
+  function soon() {
+    clearTimeout(keeping);
+    keeping = setTimeout(keep, 200);
+  }
+  if (win) {
+    win.addEventListener("scroll", soon);
+    // (left within those 200 ms)
+    win.addEventListener("pagehide", function () {
+      keep();
+    });
+  }
+  // What the address was left with is drawn: back to that row. Where it is not
+  // among those drawn, to the nearest newer one. False: there is no place to
+  // go back to, or the reader is elsewhere by now.
   function putBack() {
-    var y = left;
-    left = null;
-    if (y === null) return false;
-    var was = win.scrollY;
-    win.scrollTo(0, y);
-    if (win.scrollY !== was) hold(true);
+    if (!owed) return false;
+    owed = false;
+    var y = win.scrollY;
+    var list = entry.run ? runs : lines;
+    var wanted = entry.run || entry.line;
+    var at = null;
+    // (newest first: the last one that is not older)
+    if (wanted)
+      Array.prototype.forEach.call(list.children, function (li, i) {
+        var no = entry.run ? Number(li.querySelector("button").getAttribute("data-run")) : made[i].d.l.seq;
+        if (!at || no >= wanted) at = li;
+      });
+    if (!at) win.scrollTo(0, 0);
+    else {
+      var box = at.getBoundingClientRect();
+      var bar = fresh.parentNode.getBoundingClientRect();
+      var top = list === lines ? bar.bottom - bar.top : 0;
+      // (a row that was higher then is not left out of view)
+      win.scrollBy(0, box.top - (entry.top + box.bottom - box.top > top ? entry.top : top));
+    }
+    if (win.scrollY !== y) hold(true);
     return true;
   }
-  if (win)
-    win.addEventListener("scroll", function () {
-      clearTimeout(keeping);
-      keeping = setTimeout(function () {
-        if (!loaded || asksFor() !== (run ? run.rid : 0)) return;
-        try {
-          win.history.replaceState({ y: win.scrollY }, "");
-        } catch (_) {}
-      }, 200);
-    });
+
+  // The run asked for is let go of, and what was said about it with it.
+  function forget() {
+    asked += 1;
+    opening = 0;
+    trouble.run = "";
+    tell();
+    busy(false);
+  }
+  // So it is as soon as the reader goes elsewhere, by a word in the filter or
+  // a press that leads away: nothing opens over what they do now. The address
+  // says what the page shows.
+  function letGo() {
+    var on = run ? run.rid : 0;
+    var other = asksFor() !== on;
+    if (!opening && !other) return;
+    forget();
+    entry = null;
+    owed = false;
+    if (other) keep(on ? "#run-" + on : "#");
+  }
+  // A press on a run's row. (The one the address asks for already is asked for
+  // at once, and on as before.)
+  function press(rid) {
+    var on = asksFor() === rid && !(run && run.rid === rid);
+    if (!on) letGo();
+    openRun(rid, on ? "back" : "press");
+  }
 
   // A run opened from further down the list than the window is high: its
   // title and lines come into view, and the focus with them (one that opened
@@ -1106,6 +1256,12 @@
     var slow = setTimeout(function () {
       if (mine === asked && !again) busy(true);
     }, 300);
+    // (it is opened anew: at its title, with all its lines)
+    if (how === "press") {
+      entry = null;
+      owed = false;
+    }
+    opening = rid;
     if (!again) {
       trouble.run = "";
       tell();
@@ -1114,6 +1270,9 @@
       .then(function (d) {
         if (mine !== asked) return;
         clearTimeout(slow);
+        // the page as it is left; or the reader has scrolled since they came
+        if (how === "press") keep();
+        else if (win) still();
         clocks(d);
         var got = d.lines || [];
         learn(got);
@@ -1123,9 +1282,10 @@
         got.forEach(function (l) {
           if (l.rid != null) members[l.rid] = true;
         });
-        // the filter over all lines waits for them: a run opens with all of its own
+        // the filter over all lines waits for them: a run opens with all of its
+        // own, or as it was left
         if (!run) typed = filter.value;
-        filter.value = "";
+        filter.value = entry ? entry.words : "";
         // it follows while it runs: its lines written from now on wait behind "N new lines"
         run = { rid: rid, lines: got, late: [], members: members, last: d.last || 0 };
         opening = 0;
@@ -1136,8 +1296,8 @@
         // (a run older than the list has its label from its first line)
         var first = got[0] || {};
         var of = listed(rid) || { label: first.run, by: first.by };
-        var label = named(of.label, of.by);
-        say(title, "Run " + rid + (label ? ": " + label : ""), "label", [label]);
+        var label = titled(of);
+        say(title, "Run " + rid + (label ? ": " + label : ""), "label", [named(of.label, of.by)]);
         back.hidden = false;
         if (how === "press") step("#run-" + rid);
         take();
@@ -1146,18 +1306,17 @@
         mark();
         draw();
         busy(false);
-        if (how !== "load" || again) left = null;
         if (!putBack()) reveal(!!again);
       })
       .catch(function (e) {
         if (mine !== asked) return;
         clearTimeout(slow);
-        opening = 0;
         busy(false);
         // What is shown stays as it is. The run the address names is asked for
         // until harness answers, or the reader goes elsewhere; a row is there
         // to be pressed again.
         var on = how !== "press" && (e.gone || e.failed) && asksFor() === rid;
+        if (!on) opening = 0;
         unopenedGone = !!e.gone && !on;
         trouble.run = because("Not opened", e.message) + (on ? " Trying again…" : "");
         tell();
@@ -1199,6 +1358,7 @@
           older = got.length > 0 && got[0].seq > 1;
           loaded = true;
           if (!run) {
+            if (win) still();
             draw();
             if (!asksFor()) putBack();
           }
@@ -1230,11 +1390,13 @@
       });
   }
 
-  // all lines again, by "All lines" or by Back
-  function close() {
+  // all lines again, by "All lines" or by Back (`there`: as they were left)
+  function close(there) {
     var was = run ? run.rid : null;
     asked += 1;
-    if (run) filter.value = typed;
+    opening = 0;
+    if (there && entry) filter.value = entry.words;
+    else if (run) filter.value = typed;
     run = null;
     back.hidden = true;
     title.textContent = "Lines, newest first";
@@ -1247,12 +1409,18 @@
     // the button is gone: the focus to the run that was open, else to the filter
     var b = was == null ? null : button(was);
     if (b) stop(b);
-    go(b || filter);
+    // (the page stands where it was left: nothing is scrolled for the focus)
+    var known = there && owed;
+    if (known && loaded) putBack();
+    if (known) (b || filter).focus({ preventScroll: true });
+    else go(b || filter);
   }
   back.addEventListener("click", function (e) {
     if (stray(e)) return;
+    letGo();
+    keep();
     step("");
-    close();
+    close(false);
   });
   fresh.addEventListener("click", function () {
     take();
@@ -1269,8 +1437,11 @@
     lines.focus({ preventScroll: true });
   });
   filter.addEventListener("input", function () {
+    elsewhere(); // (words may come without a key: pasted from a menu, dictated)
+    letGo();
     take();
     draw();
+    soon();
   });
   runsMore.addEventListener("click", function (e) {
     if (early(e)) return;
@@ -1278,6 +1449,7 @@
     runsAll = !runsAll;
     drawRuns(false);
     if (!runsAll) folded(runsMore, top, runsTitle);
+    soon();
   });
   runsFresh.addEventListener("click", function () {
     showRuns(true);
@@ -1298,17 +1470,25 @@
   });
   if (win) win.addEventListener("resize", fit);
   if (win)
-    win.addEventListener("popstate", function () {
+    win.addEventListener("popstate", function (e) {
       var rid = asksFor();
+      come(e.state);
+      // (the list of runs is the same over every run and over all lines)
+      if (entry && runsAll !== (entry.all === true)) {
+        runsAll = entry.all === true;
+        if (runsRead) drawRuns(true);
+      }
       if (rid && !(run && run.rid === rid)) openRun(rid, "back");
-      else if (!rid && run) close();
+      else if (!rid && run) close(true);
       else {
         // (it shows that: a run asked for meanwhile is let go, and why another didn't open goes with it)
-        asked += 1;
-        opening = 0;
-        busy(false);
-        trouble.run = "";
-        tell();
+        forget();
+        if (entry && filter.value !== entry.words) {
+          filter.value = entry.words;
+          take();
+          draw();
+        }
+        if (run || loaded) putBack();
       }
     });
   // The button keeps its name and the focus while it checks; what the check

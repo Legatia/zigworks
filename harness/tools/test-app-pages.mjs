@@ -63,8 +63,9 @@ function node(doc, tag) {
     // (`scrolled`: what the page scrolled to, in turn: a focus that may scroll does too)
     focus(o) { doc.activeElement = this; if (!(o && o.preventScroll)) doc.scrolled.push(this); },
     scrollIntoView() { doc.scrolled.push(this); },
-    // descendants by tag name or by one class (all the scripts ask for)
-    querySelectorAll(sel) { const out = []; const walk = (x) => { for (const c of x.children) { if (sel[0] === '.' ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c); walk(c); } }; walk(this); return out; },
+    // descendants by tag name or by one class (all the scripts ask for), a tag
+    // also as "li:hover" (doc.hovered: what the pointer is over)
+    querySelectorAll(sel) { const out = [], over = sel.endsWith(':hover'), tag = sel.replace(':hover', '').toUpperCase(); const walk = (x) => { for (const c of x.children) { if (sel[0] === '.' ? c.classList.contains(sel.slice(1)) : c.tagName === tag && (!over || c.contains(doc.hovered))) out.push(c); walk(c); } }; walk(this); return out; },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
     // one of the tag names, or all of the classes of ".a.b"; the focus shows once a key was used (doc.keyboard)
     matches(sel) { return sel.split(', ').some((one) => one === ':focus-visible' ? doc.activeElement === this && !!doc.keyboard : one[0] === '.' ? one.slice(1).split('.').every((c) => this.classList.contains(c)) : one.toUpperCase() === this.tagName); },
@@ -93,6 +94,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
   const byId = {};
   const document = {
     activeElement: null,
+    hovered: null,
     scrolled: [],
     // where every element is that a check gives no place of its own
     // (`placeOf(e)`: a check that lays the page out itself)
@@ -142,7 +144,7 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
     const status = got && got.status ? got.status : 200;
     // (a plain line, as harness sends one, isn't JSON)
     const body = got && got.status ? got.body : got, text = typeof body === 'string' ? body : JSON.stringify(body);
-    return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
+    return Promise.resolve({ never: !!(got && got.never), ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(text)), text: () => Promise.resolve(text) });
   };
   const ctx = {
     document,
@@ -156,8 +158,11 @@ function page(file, hidden = false, answer = () => ({ items: [] }), search = '',
         p.posted.push(JSON.parse(opts.body));
         if (p.held) return new Promise((ok) => p.waiting.push(() => ok(respond(url, opts))));
       }
-      return respond(url, opts);
+      const got = respond(url, opts);
+      // (`never`: an answer that never comes; the page can give it up)
+      return got.then((r) => (r.never ? new Promise((ok, no) => { if (opts && opts.signal) opts.signal.addEventListener('abort', () => no(new Error('given up'))); }) : r));
     },
+    AbortController,
     setInterval(fn, ms) { p.timers.push({ fn, ms }); return p.timers.length; },
     clearInterval() {},
     // (each frame is drawn at once; none in a hidden window, nor while a check holds them back)
@@ -1465,6 +1470,7 @@ async function files(tree, win) {
     const e = tree[path];
     if (!e) return { status: 404, body: { error: 'no such file or folder' } };
     if (e.gone) throw new Error('gone');
+    if (e.never) return e;
     if (e.failing) return { status: 500, body: { error: 'harness could not answer (OutOfMemory).' } };
     if ('raw' in e) return e.raw;
     if (e.error) return { status: 403, body: { error: e.error } };
@@ -1482,18 +1488,20 @@ async function files(tree, win) {
 function framed(past = [{ url: '', state: null }]) {
   const list = past.map((e) => ({ ...e })), ears = {};
   let at = list.length - 1;
-  const go = () => { win.location.hash = list[at].url; (ears.popstate || []).forEach((fn) => fn({ state: list[at].state })); };
+  let y = 0;
+  const hash = (url) => (url === '#' ? '' : url), go = () => { win.location.hash = list[at].url; (ears.popstate || []).forEach((fn) => fn({ state: list[at].state })); };
   const win = {
-    scrollY: 0, innerHeight: 700, moves: 0, list,
-    scrollTo(x, y) { this.moves += 1; if (y !== this.scrollY) { this.scrollY = y; this.fire('scroll'); } },
+    // (no further than what is laid out goes: `end`, the most it can be scrolled)
+    get scrollY() { return Math.min(y, win.end()); }, set scrollY(v) { y = v; }, end: () => Infinity, innerHeight: 700, moves: 0, list,
+    scrollTo(x, to) { this.moves += 1; to = Math.max(0, Math.min(to, this.end())); if (to !== this.scrollY) { this.scrollY = to; this.fire('scroll'); } },
     scrollBy(x, y) { if (y) this.scrollTo(0, this.scrollY + y); },
     addEventListener(kind, fn) { (ears[kind] = ears[kind] || []).push(fn); },
     fire(kind) { (ears[kind] || []).forEach((fn) => fn({})); },
     location: { hash: list[at].url },
     history: {
       get state() { return list[at].state; },
-      pushState(state, title, url) { list.splice(at + 1, list.length, { url, state }); at += 1; win.location.hash = url; },
-      replaceState(state) { list[at].state = JSON.parse(JSON.stringify(state)); },
+      pushState(state, title, url) { url = hash(url); list.splice(at + 1, list.length, { url, state }); at += 1; win.location.hash = url; },
+      replaceState(state, title, url) { list[at].state = JSON.parse(JSON.stringify(state)); if (url != null) win.location.hash = list[at].url = hash(url); },
       back() { at -= 1; go(); },
       forward() { at += 1; go(); },
     },
@@ -1828,6 +1836,14 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   again.history.back();
   await q.settle();
   eq(again.location.hash + ' ' + again.scrollY, ' 300', 'and the one before it:');
+  // left before the scroll was written
+  again.history.forward();
+  await q.settle();
+  again.scrollTo(0, 75);
+  again.fire('pagehide');
+  eq(JSON.stringify(again.list[1].state), '{"y":75}', 'left at once:');
+  again.history.back();
+  await q.settle();
   // a path that was not read has no place of its own
   tree['b.txt'] = { gone: true };
   await q.open('b.txt');
@@ -1836,13 +1852,14 @@ await check('files/app.js: the place in the page is kept with its address, so a 
   eq(JSON.stringify(again.list[1]), '{"url":"#b.txt","state":null}', 'not read:');
 });
 
-// Files laid out as in a window: the trail, then rows or lines of 40 px from 80 px on
+// Files laid out as in a window: the trail, the line under it, then rows or lines of 40 px from 80 px on (`p.head()`)
 function laid(p, win) {
+  p.head = () => 80;
   const box = (top, height) => ({ top, bottom: top + height, left: 0, right: 800 });
   p.document.placeOf = (e) => {
     for (const id of ['entries', 'text']) {
-      if (e === p.el(id)) return box(80 - win.scrollY, 40 * e.children.length);
-      for (let x = e; x; x = x.parentNode) if (x.parentNode === p.el(id)) return box(80 + 40 * x.parentNode.children.indexOf(x) - win.scrollY, 40);
+      if (e === p.el(id)) return box(p.head() - win.scrollY, 40 * e.children.length);
+      for (let x = e; x; x = x.parentNode) if (x.parentNode === p.el(id)) return box(p.head() + 40 * x.parentNode.children.indexOf(x) - win.scrollY, 40);
     }
     return box(-win.scrollY, 30);
   };
@@ -2037,6 +2054,146 @@ await check('files/app.js: the folder that is open is read again: its rows come 
   eq(p.el('state').textContent + ' ' + (names() === rows), 'Not shown: no such file or folder. true', 'gone, over its rows:');
 });
 
+await check("files/app.js: a folder read again keeps the pointer's row in its place, else the focused one while it is in view, else the first in view", async () => {
+  const start = async (more = {}) => {
+    const win = framed(), tree = { '': many(40), ...more }, p = await files(tree, win);
+    laid(p, win);
+    p.row = (name) => p.rows().find((b) => b.getAttribute('data-name') === name);
+    p.again = async () => { p.tick(); await p.settle(); };
+    // one more row after the one called `name`
+    p.add = (name) => { const e = tree[''].entries.slice(); e.splice(e.findIndex((x) => x.name === name) + 1, 0, { name: name + '+', kind: 'file', size: 1 }); tree[''] = { ...tree[''], entries: e }; };
+    win.scrollTo(0, 400);
+    p.later(600);
+    return [p, win, tree];
+  };
+  // the first in view is f-08, and the row comes under it
+  let [p, win, tree] = await start();
+  p.document.hovered = p.row('f-15');
+  p.row('f-09').focus({ preventScroll: true });
+  p.add('f-10');
+  await p.again();
+  eq(win.scrollY, 440, "the pointer's row, whatever has the focus:");
+  [p, win, tree] = await start();
+  p.row('f-15').focus({ preventScroll: true });
+  p.add('f-10');
+  await p.again();
+  eq(win.scrollY, 440, 'the focused row, in view:');
+  // the focus was left further up, as after Back: what is read stays
+  for (const keyboard of [false, true]) {
+    [p, win, tree] = await start();
+    p.document.keyboard = keyboard;
+    p.row('f-03').focus({ preventScroll: true });
+    p.add('f-05');
+    await p.again();
+    eq(win.scrollY + ' ' + p.document.activeElement.getAttribute('data-name'), '440 f-03', 'the focus out of view, the first row in view:');
+    // that row goes: its neighbour has the focus, and nothing is scrolled for it
+    p.document.scrolled.length = 0;
+    tree[''] = without(tree[''], 'f-03');
+    await p.again();
+    eq([win.scrollY, p.document.activeElement.getAttribute('data-name'), p.document.scrolled.length].join(' '), '400 f-04 0', 'gone:');
+    // (in view, the one in its place comes into view with it)
+    p.row('f-10').focus({ preventScroll: true });
+    tree[''] = without(tree[''], 'f-10');
+    await p.again();
+    eq(p.document.activeElement.getAttribute('data-name') + ' ' + p.document.scrolled.length, 'f-11 ' + (keyboard ? 1 : 0), 'gone in view:');
+  }
+});
+
+await check('files/app.js: rows moved by the line over them take no press for half a second', async () => {
+  const tree = { '': many(5), 'f-02': { kind: 'file', size: 1, text: 'x\n' } }, win = framed(), p = await files(tree, win);
+  laid(p, win);
+  // the line under the trail wraps once it has the links too
+  p.head = () => (p.el('state').textContent.includes('link') ? 100 : 80);
+  p.later(600);
+  tree[''] = { ...tree[''], links: 2 };
+  p.tick();
+  await p.settle();
+  const press = async () => { p.rows()[2].fire('click', { detail: 1 }); await p.settle(); return p.trail(); };
+  eq(plain(p.el('state').textContent) + ' ' + win.moves, '5 files · 2 links, not shown 0', 'read again, the same rows:');
+  eq(await press(), 'Workspace', 'a press at once:');
+  p.later(600);
+  eq(await press(), 'Workspace /f-02', 'half a second later:');
+});
+
+await check('files/app.js: a page that came by itself takes the focus only from the trail', async () => {
+  for (const [from, to] of [['trail', 'the trail'], ['text', 'where it was']]) {
+    const tree = { '': folder(['b.txt', 1]), 'b.txt': { gone: true } }, win = framed(), p = await files(tree, win);
+    await p.open('b.txt');
+    eq(p.document.activeElement === p.last(), true, 'pressed, and no answer: the trail has it:');
+    // (a press on the page's text takes it away)
+    if (from === 'text') p.document.activeElement = p.document.body;
+    tree['b.txt'] = { kind: 'file', size: 1, text: 'x\n' };
+    await p.elapse();
+    eq(p.trail() + ' ' + p.el('text').children.length, 'Workspace /b.txt 1', 'then it is shown:');
+    eq(p.document.activeElement === p.last() ? 'the trail' : p.document.activeElement === p.document.body ? 'where it was' : 'elsewhere', to, 'the focus from the ' + from + ':');
+  }
+});
+
+await check("files/app.js: what a reading of its own finds is written, not announced; what the reader's press brought is", async () => {
+  const tree = { '': folder(['a.txt', 1], ['p.png', 4]), 'a.txt': { kind: 'file', size: 1, text: 'x\n' }, 'p.png': { kind: 'image', size: 4, mime: 'image/png', data: 'AAAA' } };
+  const win = framed(), p = await files(tree, win), heard = [], state = p.el('state');
+  // what a screen reader is given: the line's words where they change, unless its announcements are off
+  const say = () => { const live = state.getAttribute('aria-live') !== 'off', words = plain(state.textContent); if (live && words !== say.was) heard.push(words); say.was = words; };
+  const again = async () => { p.tick(); await p.settle(); say(); };
+  say();
+  await p.open('a.txt');
+  say();
+  tree['a.txt'] = { kind: 'file', size: 3, text: 'x\ny\n' };
+  await again();
+  eq(plain(state.textContent), '3 B · 2 lines', 'the file grew:');
+  const up = async () => { p.press(p.el('crumbs').children[0].querySelector('button')); await p.settle(); say(); };
+  await up();
+  await p.open('a.txt');
+  say();
+  delete tree['a.txt'];
+  await again();
+  eq(state.textContent, 'Not shown: no such file or folder.', 'it went:');
+  await up();
+  eq(heard.join(' | '), '2 files | 1 B · 1 line | 2 files | 3 B · 2 lines | 2 files', 'announced:');
+  // a picture that can't be drawn, and then can: nothing is left of what was said under it
+  await p.open('p.png');
+  p.el('image').fire('error');
+  eq(plain(state.textContent) + ' ' + p.el('note').hidden + ' ' + p.el('image').hidden, "Not shown: the image can't be drawn (4 B). false true", 'a broken picture:');
+  tree['p.png'] = { ...tree['p.png'], data: 'BBBB' };
+  await again();
+  eq(plain(state.textContent) + ' ' + p.el('note').hidden + ' ' + p.el('image').hidden, '4 B true false', 'whole again:');
+});
+
+await check('files/app.js: a request that never ends holds up no later one', async () => {
+  const tree = { '': folder(['a.txt', 1], ['b.txt', 1]), 'a.txt': { kind: 'file', size: 1, text: 'x\n' } };
+  const win = framed(), p = await files(tree, win), lines = () => p.el('text').children.length;
+  await p.open('a.txt');
+  const minute = async () => { for (const t of p.timeouts.filter((t) => t.ms === 60000)) { const fn = t.fn; t.fn = null; if (fn) fn(); } await p.settle(); };
+  const whole = tree['a.txt'];
+  tree['a.txt'] = { never: true };
+  p.tick();
+  await p.settle();
+  tree['a.txt'] = { ...whole, text: 'x\ny\n' };
+  p.tick();
+  await p.settle();
+  eq(lines(), 1, 'one is out:');
+  await minute();
+  eq(lines() + ' ' + p.el('state').className, '1 state', 'after a minute it is given up, and nothing said:');
+  p.tick();
+  await p.settle();
+  eq(lines(), 2, 'the next one reads:');
+  // one the reader asked for is asked again, as where harness gives no answer
+  tree['b.txt'] = { never: true };
+  p.press(p.el('crumbs').children[0].querySelector('button'));
+  await p.settle();
+  await p.open('b.txt');
+  await minute();
+  eq(p.el('state').textContent, "Not shown: harness isn't answering. Trying again…", 'an opening:');
+  tree['b.txt'] = whole;
+  await p.elapse();
+  eq(p.trail() + ' ' + lines(), 'Workspace /b.txt 1', 'and then it is there:');
+});
+
+await check('files/app.js: a folder with the name of something every object has is come back to as any other', async () => {
+  const tree = { '': folder(['constructor']), constructor: folder(['x']) }, win = framed([{ url: '', state: null }, { url: '#constructor', state: { y: 90 } }]), p = await files(tree, win);
+  eq(p.trail() + ' ' + win.scrollY, 'Workspace /constructor 90', 'where it was left:');
+});
+
 await check("log, inbox and shell.js know the same characters as Files, and write their codes the same", () => {
   const of = (file, from, to) => { const s = readFileSync(here(file), 'utf8'), i = s.indexOf(from), j = s.indexOf(to, i); if (i < 0 || j < 0) throw new Error(file + ' has no ' + from); return s.slice(i, j); };
   const plainly = (file) => of(file, '  function plain(s) {', '\n  }\n');
@@ -2052,6 +2209,27 @@ await check("log, inbox and shell.js know the same characters as Files, and writ
 // ---- the Log app: what the filter looks at, and what waits ----
 
 const L = (seq, o) => ({ seq, time: '2026-12-20T19:34:' + String(seq % 60).padStart(2, '0') + 'Z', ...o });
+// The Log laid out as in a window: the runs' heading, their rows of 60 px, "Show all", the title's row, the filter's,
+// the bar with the count, which stays at the window's top, and the lines of 50 px. (`p.high(li)`: the height of a row that has another)
+function logLaid(p, win) {
+  const runs = p.el('runs'), lines = p.el('lines'), bar = p.el('countBar'), head = p.el('titleRow');
+  bar.append(p.el('fresh'));
+  head.append(p.el('title'));
+  p.high = () => 0;
+  const height = (li, usual) => p.high(li) || usual;
+  const sum = (list, n, usual) => list.children.slice(0, n).reduce((all, li) => all + height(li, usual), 0);
+  const at = () => { const more = 40 + sum(runs, runs.children.length, 60), title = more + 30; return { more, title, tools: title + 40, bar: title + 90, lines: title + 135 }; };
+  win.end = () => Math.max(0, at().lines + sum(lines, lines.children.length, 50) + 60 - win.innerHeight);
+  p.document.placeOf = (e) => {
+    const box = (top, h) => ({ top: top - win.scrollY, bottom: top - win.scrollY + h, left: 0, right: 800 }), y = at();
+    for (const [list, from, usual] of [[runs, 40, 60], [lines, y.lines, 50]]) {
+      if (e === list) return box(from, sum(list, list.children.length, usual));
+      for (let x = e; x; x = x.parentNode) if (x.parentNode === list) { const i = list.children.indexOf(x); return box(from + sum(list, i, usual), height(x, usual)); }
+    }
+    if (e === bar) { const top = Math.max(y.bar - win.scrollY, 0); return { top, bottom: top + 45, left: 0, right: 800 }; }
+    return e === p.el('runsMore') ? box(y.more, 20) : e === head || e === p.el('title') || e === p.el('back') ? box(y.title, 30) : e === p.el('filter') || e === p.el('verify') ? box(y.tools, 40) : box(0, 0);
+  };
+}
 async function log(more = {}, hash = '', win = null) {
   const st = {
     down: false, error: '', verify: { ok: true, lines: 9, broken_at: 0 },
@@ -2071,7 +2249,7 @@ async function log(more = {}, hash = '', win = null) {
     ...more,
   };
   const p = page(LOG, false, (url) => {
-    if (st.down) throw new Error('gone');
+    if (st.down || (st.off && st.off.test(url))) throw new Error('gone');
     if (st.error) return { status: 500, body: { error: st.error } };
     if (url.startsWith('api/log/runs')) return { runs: st.runs, utc_offset: 0, utc_changes: st.changes, conversations: [{ name: 'main', title: 'Main' }, { name: 'house-search', title: 'House search' }] };
     if (url.startsWith('api/log/verify')) return st.verify;
@@ -2084,7 +2262,7 @@ async function log(more = {}, hash = '', win = null) {
     const after = Number(/after=(\d+)/.exec(url)[1]);
     const lines = st.lines.filter((l) => l.seq > after);
     return { lines, last: lines.length ? lines[lines.length - 1].seq : after, utc_offset: 0, utc_changes: st.changes };
-  }, '', win ? { window: win, location: win.location } : { location: { hash } });
+  }, '', win ? { window: win, location: win.location, ready: (p) => logLaid(p, win) } : { location: { hash } });
   await p.settle();
   p.st = st;
   p.rows = () => p.el('lines').children;
@@ -2121,7 +2299,7 @@ await check('log/app.js: the filter looks at what a row says, a run\'s number fi
   eq(long.querySelector('.more').textContent, 'Show all', 'folded:');
   eq(long.children.map((c) => c.className).join(' | '), 'what clamp | link more | meta', 'the link under the text:');
   p.press(long.querySelector('.more'));
-  eq(long.children[0].className + ' ' + long.querySelector('.more').textContent, 'what Show less', 'opened:');
+  eq(long.children[0].className + ' ' + long.querySelector('.more').textContent, 'what whole Show less', 'opened:');
   for (const [typed, rows, count] of [['started by you', 3, '3 of 7 lines'], ['private', 1, '1 of 7 lines'], ['kind', 0, 'No line matches.'], ['false', 0, 'No line matches.'], ['run 1', 4, '4 of 7 lines'], ['RUN 19 read_file', 1, '1 of 7 lines'], ['the trigger “mail”', 2, '2 of 7 lines'], ['20 dec', 7, '7 of 7 lines'], ['', 7, '7 lines']]) {
     p.type(typed);
     eq(p.rows().length, rows, JSON.stringify(typed) + ' rows:');
@@ -2204,20 +2382,345 @@ await check('log/app.js: a run that ended says so in its row and in the bar over
   eq(p.el('going').hidden, true, 'nor over one that ended before:');
 });
 
-await check('log/app.js: the place in the page is kept with its address, as in Files', async () => {
-  const win = framed(), p = await log({}, '', win);
+// a log long enough to be scrolled: runs 100, 110 and so on up to `last`, each with nine lines of its own, "step 101" to "step 109"
+const longLog = (last = 190) => {
+  const runs = [], lines = [];
+  for (let rid = 100; rid <= last; rid += 10) {
+    runs.unshift({ rid, time: '2026-12-20T19:34:19Z', label: 'Task ' + rid, by: 'owner', conversation: 'main', parent: null, steps: 9, end: 'answered' });
+    lines.push(L(rid, { kind: 'turn', rid, run: 'Task ' + rid, by: 'owner', conversation: 'main', agent: 'main', text: 'begin ' + rid }));
+    for (let i = 1; i < 9; i++) lines.push(L(rid + i, { kind: 'tool', rid, run: 'Task ' + rid, by: 'owner', tool: 'read_file', arg: 'step ' + (rid + i) }));
+    lines.push(L(rid + 9, { kind: 'turn', rid, run: 'Task ' + rid, answer: 'step ' + (rid + 9), steps: 9 }));
+  }
+  return { runs, lines };
+};
+// where the row with these words stands in the window, a line or ("Run 120") a run (null: it isn't there), and what the page shows
+const topOf = (p, words) => { const li = (/^Run/.test(words) ? p.el('runs').children : p.rows()).find((x) => plain(x.textContent).includes(words.replace(/^Run/, 'Task'))); return li ? li.getBoundingClientRect().top : null; };
+const page1 = (p) => plain(p.el('title').textContent).replace(/^$|^Lines, newest first$/, 'All').replace(/:.*/, '');
+// so that the row stands `top` px under the window's top
+const bring = (p, win, words, top) => win.scrollBy(0, topOf(p, words) - top);
+// what the reader does, as the page's document hears of it first
+const does = (p, kind, e = {}) => (p.listeners[kind] || []).forEach((fn) => fn({ type: kind, key: 'Tab', deltaX: 0, deltaY: 100, target: p.document.body, ...e }));
+
+await check('log/app.js: the place in the page is kept with its address: the row at the top by its number, not in pixels', async () => {
+  const win = framed(), p = await log(longLog(), '', win);
   eq(win.moves, 0, 'loaded for the first time, nothing is scrolled:');
-  win.scrollTo(0, 200);
-  p.press(p.runs()[1]);
-  await p.settle();
-  win.scrollTo(0, 90);
+  bring(p, win, 'step 175', 40);
+  eq(win.list[0].state, null, 'not at every scroll:');
   await p.elapse();
-  eq(JSON.stringify(win.list), '[{"url":"","state":null},{"url":"#run-1","state":{"y":90}}]', 'kept, and only with the address it was at:');
-  const again = framed(win.list), q = await log({}, '', again);
-  eq(plain(q.el('title').textContent).slice(0, 5) + ' ' + again.scrollY + ' ' + again.moves, 'Run 1 90 1', 'loaded anew, the same run at the same place, in one step:');
-  const all = framed([{ url: '', state: { y: 60 } }]);
-  await log({}, '', all);
-  eq(all.scrollY + ' ' + all.moves, '60 1', 'all lines:');
+  eq(JSON.stringify(win.list), '[{"url":"","state":{"words":"","typed":"","all":false,"line":175,"top":40}}]', 'kept:');
+  // left before that is written
+  bring(p, win, 'step 165', 32.5);
+  win.fire('pagehide');
+  // loaded anew: two runs came meanwhile, twenty lines over that one
+  const again = framed(win.list), q = await log(longLog(210), '', again);
+  eq(topOf(q, 'step 165') + ' ' + again.moves, '32.5 1', 'the same line in its place, in one step:');
+  // a run, opened there and left further down
+  q.press(q.runs().find((x) => x.getAttribute('data-run') === '180'));
+  await q.settle();
+  eq(page1(q) + ' ' + again.location.hash, 'Run 180 #run-180', 'opened:');
+  eq(again.list[0].state.line + ' ' + again.list[0].state.top, '165 32.5', 'all lines as they were left:');
+  q.high = (li) => (plain(li.textContent).includes('Task 180') && !li.querySelector('button') ? 400 : 0);
+  bring(q, again, 'step 184', 40);
+  await q.elapse();
+  const third = framed(again.list), r = await log(longLog(230), '', third);
+  eq(page1(r) + ' ' + JSON.stringify(third.list[1].state), 'Run 180 {"words":"","typed":"","all":false,"line":184,"top":40}', 'the run, and what is kept of it:');
+  // (its rows are of 50 px here: the page is too short to be scrolled so far)
+  eq(topOf(r, 'step 184') >= 40, true, 'as near as the page goes:');
+  // at the page's top it stays there, whatever was written
+  const top = framed([{ url: '', state: { words: '', typed: '', all: false } }]);
+  await log(longLog(210), '', top);
+  eq(top.scrollY, 0, 'its top:');
+  // what an earlier harness kept there says nothing now
+  const old = framed([{ url: '', state: { y: 900 } }]);
+  await log(longLog(), '', old);
+  eq(old.scrollY, 0, 'pixels:');
+});
+
+await check('log/app.js: come back to where the row read is gone or lower, the page stands at the nearest newer one, in view', async () => {
+  const at = (line, more = {}) => framed([{ url: '', state: { words: '', typed: '', all: false, line, top: 60, ...more } }]);
+  const without = (...seqs) => { const l = longLog(); l.lines = l.lines.filter((x) => !seqs.includes(x.seq)); return l; };
+  let win = at(165), p = await log(without(165, 166), '', win);
+  eq(topOf(p, 'step 167'), 60, 'the next one written after it:');
+  win = at(999);
+  p = await log(longLog(), '', win);
+  eq(topOf(p, 'step 199'), 60, 'none newer: the newest:');
+  win = at(3);
+  p = await log(longLog(), '', win);
+  eq(win.scrollY, win.end(), 'older than all of them: the end:');
+  // it was open to its last line, and is folded again: not left under the bar
+  win = at(165, { top: -300 });
+  p = await log(longLog(), '', win);
+  eq(topOf(p, 'step 165'), 45, 'a row lower than it was:');
+  // a run's row
+  win = framed([{ url: '', state: { words: '', typed: '', all: false, run: 170, top: -10 } }]);
+  p = await log(longLog(260), '', win);
+  eq(p.runs().length + ' ' + topOf(p, 'Run 220'), '5 -10', 'a run no longer among the five shown:');
+});
+
+await check("log/app.js: with the place the filter's words are kept, a run's and those over all lines, and whether all runs are shown", async () => {
+  const win = framed(), p = await log(longLog(), '', win);
+  p.type('step 1');
+  p.press(p.el('runsMore'));
+  eq(p.runs().length, 10, 'all runs:');
+  bring(p, win, 'Run 120', -10);
+  await p.elapse();
+  eq(JSON.stringify(win.list[0].state), '{"words":"step 1","typed":"","all":true,"run":120,"top":-10}', 'kept:');
+  p.press(p.runs()[7]);
+  await p.settle();
+  p.type('step 12');
+  // (typed, and gone before the page has written it)
+  win.fire('pagehide');
+  eq(win.list[1].state.words + ' | ' + win.list[1].state.typed, 'step 12 | step 1', "the run's own, and those under it:");
+  const again = framed(win.list), q = await log(longLog(210), '', again);
+  eq([page1(q), q.el('filter').value, q.count(), q.runs().length].join(' | '), 'Run 120 | step 12 | 9 of 10 lines | 12', 'loaded anew:');
+  again.history.back();
+  await q.settle();
+  eq([page1(q), q.el('filter').value, q.runs().length, topOf(q, 'Run 120')].join(' | '), 'All | step 1 | 12 | -10', 'and Back:');
+  again.history.forward();
+  await q.settle();
+  eq([page1(q), q.el('filter').value, q.count()].join(' | '), 'Run 120 | step 12 | 9 of 10 lines', 'and Forward:');
+  q.press(q.el('back'));
+  eq(q.el('filter').value, 'step 1', 'and "All lines":');
+  // (folded again, and gone at once)
+  const less = framed(win.list.slice(0, 1)), r = await log(longLog(), '', less);
+  r.press(r.el('runsMore'));
+  await r.elapse();
+  eq(less.list[0].state.all, false, '"Show less" is kept too:');
+});
+
+await check("log/app.js: Back and Forward lead to each entry's own place", async () => {
+  const win = framed(), p = await log(longLog(), '', win);
+  p.high = (li) => (li.querySelector('button') ? 0 : 200);
+  const open = async (rid) => { p.press(p.runs().find((x) => x.getAttribute('data-run') === rid)); await p.settle(); };
+  await open('190');
+  bring(p, win, 'step 194', 70);
+  await p.elapse();
+  const read = win.scrollY;
+  win.history.back();
+  await p.settle();
+  eq(page1(p) + ' ' + win.scrollY, 'All 0', 'all lines, at the top as they were left:');
+  win.history.forward();
+  await p.settle();
+  eq(page1(p) + ' ' + topOf(p, 'step 194') + ' ' + win.scrollY, 'Run 190 70 ' + read, 'the run, where it was read:');
+  // a run that is pressed opens at its title, whatever was kept with another address
+  await open('180');
+  eq(page1(p) + ' ' + (p.el('title').getBoundingClientRect().top < 60), 'Run 180 true', 'pressed:');
+  eq(p.el('title').getBoundingClientRect().top >= 0, true, 'its title in view:');
+  // Back while harness doesn't answer, and then it does: also there
+  p.st.off = /session/;
+  win.history.back();
+  await p.settle();
+  eq(page1(p) + ' ' + p.el('lost').textContent, "Run 180 Not opened: harness isn't answering. Trying again…", 'asked for:');
+  p.st.off = null;
+  await p.elapse();
+  eq(page1(p) + ' ' + topOf(p, 'step 194'), 'Run 190 70', 'opened by itself, where it was read:');
+});
+
+await check("log/app.js: a key, a press or a scroll of the reader's ends the going back", async () => {
+  const state = { words: '', typed: '', all: false, line: 165, top: 60 };
+  const late = async (then) => {
+    const win = framed([{ url: '', state }]), p = await log({ ...longLog(), off: /log\?after/ }, '', win);
+    eq(p.rows().length + ' ' + win.scrollY, '0 0', 'no lines yet:');
+    then(p, win);
+    p.st.off = null;
+    await p.elapse();
+    eq(p.rows().length > 0, true, 'the lines came:');
+    return win.scrollY > 0 ? topOf(p, 'step 165') : 'the top';
+  };
+  eq(await late(() => {}), 60, 'nothing done:');
+  for (const kind of ['keydown', 'pointerdown', 'click', 'wheel', 'touchmove']) eq(await late((p) => does(p, kind)), 'the top', kind + ':');
+  for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']) eq(await late((p) => does(p, 'keydown', { key })), 'the top', 'the key ' + key + ':');
+  eq(await late((p) => does(p, 'wheel', { deltaY: -1 })), 'the top', 'a wheel upwards:');
+  // what scrolls nothing doesn't end it
+  for (const key of ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Escape', 'ArrowLeft', 'F5']) eq(await late((p) => does(p, 'keydown', { key })), 60, 'the key ' + key + ':');
+  eq(await late((p) => does(p, 'wheel', { deltaX: -120, deltaY: 0 })), 60, 'a sideways wheel:');
+  eq(await late((p) => p.type('step')), 'the top', 'words that come without a key (pasted from a menu, dictated):');
+  eq((await late((p, win) => { p.high = (li) => (li.querySelector('button') ? 300 : 0); win.scrollTo(0, 40); })) > 1000, true, 'scrolled by the bar at its side:');
+  // a run its address names, slow to come
+  const opens = async (then) => {
+    const win = framed([{ url: '', state: null }, { url: '#run-190', state: { ...state, line: 194 } }]), p = await log({ ...longLog(), off: /session/ }, '', win);
+    p.high = (li) => (li.querySelector('button') ? 0 : 200);
+    then(p, win);
+    p.st.off = null;
+    await p.elapse();
+    return page1(p) + ' ' + (topOf(p, 'step 194') === 60 ? 'its place' : 'title at ' + p.el('title').getBoundingClientRect().top);
+  };
+  eq(await opens(() => {}), 'Run 190 its place', 'nothing done:');
+  eq(await opens((p, win) => win.scrollTo(0, 1500)), 'Run 190 title at 12', 'scrolled meanwhile:');
+  // left before it was gone back to, the place is still the one that was kept; so is that of a run not open yet
+  const win = framed([{ url: '', state }]), p = await log({ ...longLog(), off: /log\?after/ }, '', win);
+  win.fire('pagehide');
+  eq(JSON.stringify(win.list[0].state), JSON.stringify(state), 'left while the lines were on their way:');
+  const run = { words: 'step', typed: 'one', all: false, line: 184, top: 45 }, there = framed([{ url: '', state: null }, { url: '#run-180', state: run }]), q = await log({ ...longLog(), off: /session/ }, '', there);
+  there.scrollTo(0, 300);
+  await q.elapse();
+  there.fire('pagehide');
+  eq(JSON.stringify(there.list[1].state), JSON.stringify(run), 'left while the run was asked for:');
+});
+
+await check('log/app.js: a run still asked for is let go as soon as the reader goes elsewhere: nothing opens over typed words', async () => {
+  const row = (p, rid) => p.runs().find((x) => x.getAttribute('data-run') === String(rid));
+  const says = (p, win) => [page1(p), p.el('filter').value, win.location.hash, plain(p.el('lost').textContent)].join(' | ');
+  const TRYING = "Not opened: harness isn't answering. Trying again…";
+  // come by Forward to a run harness doesn't give now
+  const asks = async (list = [{ url: '', state: null }, { url: '#run-170', state: null }]) => {
+    const win = framed(list), p = await log({ ...longLog(), off: /session/ }, '', win);
+    eq(says(p, win), 'All |  | #run-170 | ' + TRYING, 'asked for:');
+    return [win, p];
+  };
+  const answered = async (p) => { p.st.off = null; for (let i = 0; i < 3; i++) await p.elapse(); };
+  // reading on is not going elsewhere, nor are the page's other buttons
+  let [win, p] = await asks();
+  win.scrollTo(0, 900);
+  does(p, 'wheel');
+  p.press(p.el('runsMore'));
+  p.press(p.el('verify'));
+  await p.elapse();
+  eq(says(p, win), 'All |  | #run-170 | ' + TRYING, 'scrolled, and other buttons pressed:');
+  await answered(p);
+  eq(says(p, win), 'Run 170 |  | #run-170 | ', 'it opens by itself:');
+  // a word in the filter
+  [win, p] = await asks();
+  p.type('step 18');
+  eq(says(p, win), 'All | step 18 |  | ', 'typed: its sentence goes, the address is that of all lines:');
+  const asked = p.fetched.filter((u) => u.includes('session')).length;
+  await answered(p);
+  eq(says(p, win) + ' ' + p.count(), 'All | step 18 |  |  12 of the newest 100 lines', 'harness answers: nothing opens:');
+  eq(p.fetched.filter((u) => u.includes('session')).length, asked, 'nor is it asked for:');
+  eq(win.list.map((x) => x.url).join(), ',', 'put right in its place, no step more:');
+  // a word while a pressed run is on its way
+  p.press(row(p, 180));
+  p.type('step 19');
+  await p.settle();
+  eq(says(p, win), 'All | step 19 |  | ', 'typed before the run came:');
+  // another row, which doesn't open either: it says so, and that is all
+  [win, p] = await asks();
+  p.press(row(p, 180));
+  await p.settle();
+  eq(says(p, win), "All |  |  | Not opened: harness isn't answering.", 'another row, not given either:');
+  await answered(p);
+  eq(says(p, win), 'All |  |  | ', 'harness answers: nothing by itself, and its sentence goes:');
+  // another row, which opens: Back leads to what the page showed
+  [win, p] = await asks();
+  p.st.off = null;
+  p.press(row(p, 180));
+  await p.settle();
+  eq(says(p, win) + win.list.map((x) => x.url).join(), 'Run 180 |  | #run-180 | ,,#run-180', 'another row, given:');
+  win.history.back();
+  await p.settle();
+  eq(says(p, win), 'All |  |  | ', 'and Back:');
+  // the row of the run that is asked for: at once, and on as before
+  [win, p] = await asks();
+  p.press(row(p, 170));
+  await p.settle();
+  eq(says(p, win), 'All |  | #run-170 | ' + TRYING, 'its own row:');
+  p.st.off = null;
+  p.press(row(p, 170));
+  await p.settle();
+  eq(says(p, win) + win.list.map((x) => x.url).join(), 'Run 170 |  | #run-170 | ,#run-170', 'opened, no step more:');
+  // over an open run: the address is that run's again, and "All lines" leads on from there
+  for (const [goes, then] of [[(p) => p.type('step 17'), 'Run 170 | step 17 | #run-170 | ,#run-170,#run-170'], [(p) => p.press(p.el('back')), 'All |  |  | ,#run-170,#run-170,']]) {
+    [win, p] = await asks([{ url: '', state: null }, { url: '#run-170', state: null }]);
+    await answered(p);
+    p.press(row(p, 180));
+    await p.settle();
+    win.history.back();
+    await p.settle();
+    p.st.off = /session/;
+    win.history.forward();
+    await p.settle();
+    eq(says(p, win), 'Run 170 |  | #run-180 | ' + TRYING, 'over an open run:');
+    goes(p);
+    eq(says(p, win) + win.list.map((x) => x.url).join(), then, 'gone elsewhere:');
+  }
+  // before the runs themselves were read
+  win = framed([{ url: '#run-170', state: null }]);
+  p = await log({ ...longLog(), off: /./ }, '', win);
+  p.type('step 18');
+  await answered(p);
+  eq(says(p, win), 'All | step 18 |  | ', 'typed before anything was read:');
+});
+
+await check("log/app.js: what is read stays in its place; the focus counts only where its row is in view, the pointer's row before it", async () => {
+  // a run ends, and its row, the newest, is a line higher then
+  const ends = async (then) => {
+    const l = longLog();
+    delete l.runs[0].end;
+    Object.assign(l.runs[0], { end: '', steps: null, running: true });
+    l.lines.pop();
+    const win = framed(), p = await log(l, '', win);
+    let ended = false;
+    p.high = (li) => (ended && li === p.el('runs').children[0] ? 90 : 0);
+    const facts = p.runs()[0].querySelector('.meta'), swap = facts.replaceWith.bind(facts);
+    facts.replaceWith = (e) => { swap(e); ended = true; };
+    const e = then(p, win), top = e.getBoundingClientRect().top;
+    p.later(600);
+    p.st.lines.push(L(199, { kind: 'turn', rid: 190, run: 'Task 190', answer: 'step 199', steps: 9 }));
+    await p.next();
+    eq(ended, true, 'the run ended:');
+    return e.getBoundingClientRect().top - top;
+  };
+  eq(await ends((p, win) => { p.runs()[1].focus({ preventScroll: true }); win.scrollTo(0, 1500); return p.rows().find((x) => x.getBoundingClientRect().bottom > 45); }), 0, 'the focus out of view, the first line in view:');
+  eq(await ends((p) => { p.runs()[1].focus({ preventScroll: true }); return p.runs()[1]; }), 0, 'the focus in view, its row:');
+  eq(await ends((p) => { p.runs()[3].focus({ preventScroll: true }); p.document.hovered = p.runs()[0]; return p.runs()[0]; }), 0, "the pointer's row:");
+  // the times are written anew at midnight, and the rows are higher with their dates
+  const dated = async (then) => {
+    const win = framed(), p = await log(longLog(), '', win);
+    let day = false;
+    const first = p.runs()[0].querySelector('.meta'), swap = first.replaceWith.bind(first);
+    first.replaceWith = (e) => { swap(e); day = true; };
+    p.high = (li) => (day ? (li.querySelector('button') ? 80 : 70) : 0);
+    const e = then(p, win), top = e.getBoundingClientRect().top;
+    p.later(86400000);
+    await p.next();
+    eq(day, true, 'the day changed:');
+    return e.getBoundingClientRect().top - top;
+  };
+  eq(await dated((p, win) => { p.runs()[1].focus({ preventScroll: true }); win.scrollTo(0, 1500); return p.rows().find((x) => x.getBoundingClientRect().bottom > 45); }), 0, 'at midnight, the focus out of view:');
+  eq(await dated((p, win) => { win.scrollTo(0, 60); p.runs()[3].focus({ preventScroll: true }); return p.runs()[3]; }), 0, 'at midnight, the focus in view:');
+});
+
+await check('log/app.js: a run that opens by itself holds the buttons it moved, and takes the focus from nothing that has it', async () => {
+  // the check button and "All lines" stand where the page put them just now
+  const opens = async (then) => {
+    const win = framed([{ url: '', state: null }, { url: '#run-170', state: null }]), p = await log({ ...longLog(), off: /session/ }, '', win);
+    p.later(600);
+    then(p, win);
+    p.st.off = null;
+    await p.elapse();
+    eq(page1(p), 'Run 170', 'opened by itself:');
+    return [p, win];
+  };
+  const checks = async (p) => { p.el('verify').fire('click', { detail: 1 }); await p.settle(); return p.el('verified').textContent !== ''; };
+  // (nothing is scrolled for it: its title and lines are in view)
+  let [p, win] = await opens(() => {});
+  eq(win.moves + ' ' + (await checks(p)), '0 false', 'the check button at once:');
+  p.el('back').fire('click', { detail: 1 });
+  eq(page1(p), 'Run 170', '"All lines" at once:');
+  p.later(300);
+  eq(await checks(p), false, 'before its half second is over:');
+  p.later(200);
+  eq(await checks(p), true, 'and after it:');
+  // the title out of view (its lines are high): it comes into view, the focus only from the page itself
+  const far = (p, win) => { p.high = (li) => (li.querySelector('button') ? 0 : 200); win.scrollTo(0, 1500); };
+  [p, win] = await opens((p, win) => { p.el('verify').focus({ preventScroll: true }); far(p, win); });
+  eq(win.moves + ' ' + p.el('title').getBoundingClientRect().top + ' ' + (p.document.activeElement === p.el('verify')), '2 12 true', 'the focus on a button:');
+  [p, win] = await opens((p, win) => { p.document.activeElement = p.document.body; far(p, win); });
+  eq(p.document.activeElement === p.el('title'), true, 'on nothing:');
+  // a run pressed while its address's place is still to come back opens at its title
+  const state = { words: 'step 17', typed: '', all: false, line: 173, top: 45 };
+  win = framed([{ url: '', state }]);
+  p = await log({ ...longLog(), off: /log\?after/ }, '', win);
+  p.runs()[2].fire('click', { detail: 1 });
+  p.later(600);
+  p.runs()[2].fire('click', { detail: 1 });
+  await p.settle();
+  eq([page1(p), p.el('filter').value, win.scrollY].join(' | '), 'Run 170 |  | 0', 'pressed:');
+});
+
+await check('log/app.js: a conversation or a value with the name of something every object has is said as it is', async () => {
+  const p = await log({ runs: [{ rid: 1, time: '2026-12-20T19:34:01Z', label: 'x', by: 'owner', conversation: 'constructor', parent: null, steps: 2, end: 'answered' }] });
+  eq(plain(p.runs()[0].querySelector('.meta').textContent).includes('in constructor'), true, 'its own name:');
 });
 
 await check('log/app.js: every line says what it is about, by the names the desk has', async () => {
@@ -2242,6 +2745,15 @@ await check('log/app.js: every line says what it is about, by the names the desk
     // (what stood in front of a message; its text keeps its own direction)
     [{ kind: 'send', rid: 19, run: 'task quotes', event: 'sent', tag: '[quotes]', text: 'All is well.', bytes: 12, to: 'main', final: true }, 'Sent: [quotes] All is well. | Send · Run 19 · task quotes'],
     [{ kind: 'send', event: 'sent', tag: '[quotes]', text: { bytes: 44 }, to: 'main' }, 'Sent: [quotes] Private, 44 bytes | Send'],
+    // (harness's own lines behind a message: said to be harness's, the same way for words and for sizes)
+    [{ kind: 'send', event: 'sent', tag: '[quotes]', text: 'All is well.', after: 'Skipped: 2 mails.\nThe reply was cut at the output limit.', to: 'main' }, 'Sent: [quotes] All is well\n· added by harness: Skipped: 2 mails.\nThe reply was cut at the output limit. | Send'],
+    [{ kind: 'send', event: 'refused', text: 'All is well.', after: 'Skipped: 3 mails.', to: 'main', why: 'no answer in time' }, 'Not sent: All is well\n· added by harness: Skipped: 3 mails · why: no answer in time | Send'],
+    [{ kind: 'send', event: 'sent', text: 'Here is the list', after: 'Changed 2 files in notes/.', to: 'main' }, 'Sent: Here is the list\n· added by harness: Changed 2 files in notes/. | Send'],
+    [{ kind: 'send', event: 'sent', text: 'הנה הרשימה', after: 'Changed 3 files in notes/.', to: 'main', files: ['a.md'] }, 'Sent: הנה הרשימה\n· added by harness: Changed 3 files in notes/ · files: a.md | Send'],
+    [{ kind: 'send', event: 'sent', text: 'All is well.', after: null, to: 'main' }, 'Sent: All is well. | Send'],
+    [{ kind: 'send', event: 'sent', after: 'Skipped: 4 mails.', to: 'main' }, 'Sent: Skipped: 4 mails. | Send'],
+    [{ kind: 'send', event: 'sent', text: '', after: 'Skipped: 5 mails.', to: 'main' }, 'Sent: Skipped: 5 mails. | Send'],
+    [{ kind: 'send', event: 'sent', text: { bytes: 44 }, after: { bytes: 40 }, to: 'main' }, 'Sent: Private, 44 bytes\n· added by harness: Private, 40 bytes | Send'],
     [{ kind: 'inbox', event: 'answered', item: 3, title: title, answer: 'denied with your reason', key: 'text', via: 'bar', bytes: 9 }, 'Item 3 answered: ' + title + ' · answer: denied with your reason · via: bar | Inbox'],
     [{ kind: 'config', event: 'ending' }, 'Harness stopping | Config'],
     [{ kind: 'config', event: 'goal added', name: 'garden', by: 'owner', agent: 'main', sha256: 'd6' }, 'Goal added: garden | Config · by you'],
@@ -2263,7 +2775,7 @@ await check('log/app.js: every line says what it is about, by the names the desk
   eq(plain(p.runs().find((b) => b.textContent.includes('Compare the quotes')).textContent).includes('Running'), true, 'its run is still going:');
   p.type('');
   eq(p.rows().length, all + lines.length + 1, 'no line is left out:');
-  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
+  for (const [typed, n] of [['item answered', 3], ['task done', 1], ['schedule done', 1], ['house search', 1], ['skipped mails', 4], ['reply output limit', 1], ['added by harness:', 5], ['list changed', 1]]) { p.type(typed); eq(p.rows().length, n, 'the filter, ' + typed + ':'); }
   // the runs by the same names
   const own = (rid, label, by) => ({ rid, time: '2026-12-20T19:37:00Z', label, by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
   const q = await log({ runs: [own(9, 'task check', 'schedule:check'), own(8, 'goal garden', 'goal:garden'), own(7, 'poll news', 'trigger:news'), own(6, 'task check', 'owner'), own(5, 'Schedule: check', 'owner')], lines: [L(9, { kind: 'turn', rid: 9, run: 'task check', by: 'schedule:check', text: 'go' })] });
@@ -2271,6 +2783,41 @@ await check('log/app.js: every line says what it is about, by the names the desk
   q.press(q.runs()[0]);
   await q.settle();
   eq(plain(q.el('title').textContent), 'Run 9: Schedule: check', 'the title:');
+});
+
+await check("log/app.js: a long text opened out keeps its paragraphs, harness's own lines one of them; folded it is one with them", async () => {
+  const long = 'All is well. '.repeat(30).trim() + '\n\n' + 'Nothing is due. '.repeat(30).trim(), own = { rid: 1, run: 'chat', by: 'owner' };
+  const p = await log({ lines: [L(1, { kind: 'send', event: 'sent', ...own, text: long, after: 'Skipped: 2 mails.' }), L(2, { kind: 'send', event: 'sent', ...own, text: long }), L(3, { kind: 'turn', ...own, answer: long, steps: 1 })] });
+  const broken = () => p.rows().map((li) => li.children[0].classList.contains('whole')).join(' ');
+  const link = (i) => p.rows()[i].children.find((x) => x.tagName === 'BUTTON');
+  eq(plain(p.rows()[2].children[0].textContent).endsWith('is due\n· added by harness: Skipped: 2 mails.'), true, 'its words:');
+  eq(broken(), 'false false false', 'folded:');
+  for (let i = 0; i < 3; i++) p.press(link(i));
+  eq([0, 1, 2].map((i) => link(i).textContent).join(' ') + ' ' + broken(), 'Show less Show less Show less true true true', 'opened:');
+  p.press(link(1));
+  eq(broken(), 'true false true', 'folded again:');
+});
+
+await check("log/app.js: a run's title stands in quotation marks where it is the words of the owner's own message, and nowhere else", async () => {
+  const own = (rid, label, said, by = 'owner') => ({ rid, time: '2026-12-20T19:37:00Z', label, ...(said === undefined ? {} : { said }), by, conversation: 'main', parent: null, steps: 1, end: 'answered' });
+  const runs = [own(9, 'Book the train', true), own(8, 'Private message', false), own(7, 'task check', false, 'schedule:check'), own(6, 'An older harness', undefined), own(5, '', true), own(4, 'להזמין רכבת ל-Lviv', true)];
+  const shown = ['“Book the train”', 'Private message', 'Schedule: check', 'An older harness', 'Run 5', '“להזמין רכבת ל-Lviv”'];
+  const p = await log({ runs, lines: runs.map((r) => L(r.rid, { kind: 'turn', rid: r.rid, run: r.label, by: r.by, text: 'x' })).concat([L(2, { kind: 'turn', rid: 2, run: 'Older than the list', by: 'owner', text: 'x' })]).reverse() });
+  p.press(p.el('runsMore'));
+  const name = (i) => p.runs()[i].children[0];
+  eq(runs.map((r, i) => name(i).textContent).join(' | '), shown.join(' | '), 'the runs:');
+  eq([name(0).dir || '', name(5).dir].join(' '), ' rtl', 'each runs its own way, whole:');
+  for (let i = 0; i < runs.length; i++) {
+    p.later(600);
+    p.press(p.runs()[i]);
+    await p.settle();
+    eq(plain(p.el('title').textContent), 'Run ' + runs[i].rid + (i === 4 ? '' : ': ' + shown[i]), 'the title of ' + runs[i].rid + ':');
+  }
+  // a line's details name the run as its line has it
+  const line = p.rows()[0].querySelector('.meta').textContent;
+  eq(line.includes('“'), false, "a line's details, " + line + ':');
+  const q = await log({ runs, lines: p.st.lines }, '#run-2');
+  eq(plain(q.el('title').textContent), 'Run 2: Older than the list', 'what does not say so:');
 });
 
 await check("log/app.js: the run its address names is asked for again once harness answers", async () => {
@@ -2522,8 +3069,8 @@ await check('log/app.js: a run that ends holds the rows only where one of them m
   };
   eq(await ends(60), 'Run 1:', 'each row where it was, a press on one:');
   eq(await ends(80), '', 'the first row a line higher, a press on the next:');
-  const win = framed([{ url: '', state: { y: 90 } }]), p = await log({}, '', win);
-  eq(win.scrollY, 90, 'back to its place:');
+  const win = framed([{ url: '', state: { words: '', typed: '', all: false, line: 165, top: 60 } }]), p = await log(longLog(), '', win);
+  eq(topOf(p, 'step 165'), 60, 'back to its place:');
   const says = async () => { p.el('verify').fire('click', { detail: 1 }); await p.settle(); return p.el('verified').textContent !== ''; };
   eq(await says(), false, 'a press on what moved with it:');
   p.later(600);
@@ -2789,6 +3336,11 @@ await check('bidi.js: a name someone gave runs in a line of the page\'s words as
   eq(line('In שלום Safari', [undefined, '', null]), 'In {2067}שלום{2069} Safari', 'no name given:');
 });
 
+await check('bidi.js: a title in quotation marks runs its own way between them, whole', () => {
+  eq(apart('Run 4: “להזמין רכבת ל-Lviv”', 'label'), 'להזמין רכבת ל-Lviv < | Lviv >', 'from the right:');
+  eq(apart('Run 4: “Book להזמין 5”', 'label'), 'להזמין <', 'from the left:');
+});
+
 await check('bidi.js: a bracket whose other half stands outside a word of Latin letters is the sentence\'s, not the word\'s', () => {
   eq(apart('לשלם 120 PLN (פעם אחת)'), '120 PLN >', 'after an amount:');
   eq(apart('5% (מתוך 100 PLN)'), '5% > | 100 PLN >', 'an amount in them:');
@@ -2837,6 +3389,25 @@ await check('bidi.js: a long text of brackets, quotes, dashes or blanks takes no
     bidi.all('א x' + c.repeat(40000 / c.length) + 'ב', as);
     const ms = performance.now() - at;
     if (ms > 2000) throw new Error(JSON.stringify(c) + ' took ' + Math.round(ms) + ' ms');
+  }
+});
+
+// (2 KB of a text is what a line of the log has at most: some 400 short lines, each one a name to look for)
+await check('bidi.js, log/app.js: a text of 400 short Hebrew lines takes no time, equal ones or each its own', async () => {
+  const letter = (i) => String.fromCharCode(0x5d0 + i % 22);
+  for (const [what, all] of [['equal', Array.from({ length: 400 }, () => '- \u05db\u05df')], ['different', Array.from({ length: 400 }, (_, i) => '- ' + letter(i) + letter(i / 22) + letter(i / 484) + '\u05db')]]) {
+    const text = all.join('\n');
+    let at = performance.now();
+    const said = bidi.line('Sent \u00b7 ' + text, 'label', all.concat(all));
+    let ms = performance.now() - at;
+    if (ms > 1000) throw new Error(what + ' ones took ' + Math.round(ms) + ' ms');
+    eq(said.split('\u2067').length - 1, 400, what + ' ones, each set apart:');
+    const p = await log({ lines: [L(1, { kind: 'send', event: 'sent', rid: 1, run: 'chat', by: 'owner', text })] });
+    at = performance.now();
+    p.type('s');
+    ms = performance.now() - at;
+    if (ms > 1000) throw new Error('the Log, a letter typed over ' + what + ' ones, took ' + Math.round(ms) + ' ms');
+    eq(p.rows().length, 1, 'the row, ' + what + ' ones:');
   }
 });
 

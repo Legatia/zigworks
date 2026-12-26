@@ -100,6 +100,8 @@ pre.draft { border-left: 2px solid var(--line-hi); padding-left: 12px; }
    under Needs you; "Show all" is one press away */
 .clamp { max-height: 168px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 ul.lines .clamp { max-height: 84px; }
+/* (opened: with its paragraphs, harness's own lines behind a message one of them) */
+ul.lines .whole { white-space: pre-line; }
 
 /* An action that reads as a link, as the desk's: a real button, 44 px to
    press (13 px of room above and below its 18 px rows, however many it
