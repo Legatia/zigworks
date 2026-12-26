@@ -1,6 +1,7 @@
 //! One-time notices owed to the owner: what an upgrade moved or could not
 //! move (briefs and tasks, medication reminders, the evening message,
-//! people's notes, memory pins, `[route]`, learned rules). Each is kept in
+//! people's notes, memory pins, `[route]`, learned rules), and lines the
+//! log lost while harness was stopped. Each is kept in
 //! `state/notices` until it has been delivered to main, so a stop before
 //! the chat is attached, or a send that fails, loses none; and each text is
 //! said once: `state/notices-told` keeps a digest of every one delivered.
@@ -11,7 +12,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 pub const Notice = struct {
-    /// Who it is from, as a run's `by` ("harness:upgrade").
+    /// Who it is from, as a run's `by` ("harness:upgrade", "harness:log").
     by: []const u8,
     /// What it is about, for the log ("triggers", "meds").
     label: []const u8,

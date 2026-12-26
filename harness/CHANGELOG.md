@@ -605,8 +605,10 @@ under `harness-vVERSION`.
   ("undone: 3 files"). `run 15` in the filter finds it, and the page of that
   run and `harness log session 15` say that its changes were put back.
 - A log whose last lines are gone when harness starts gets a line that says so,
-  and harness says it in main. Before, the notice sent you to
-  `harness log verify`, which found nothing by then.
+  and harness says in main which line that is. The message waits until it gets
+  through, also where the first start is a single command such as
+  `harness memory list`. Before, it sent you to `harness log verify`, which
+  found nothing by then.
 - Changes of Settings that weren't saved: the line under the chat names one
   that is still open and how many more there are, until none is left. It
   went on naming one that was saved since, or none at all.
