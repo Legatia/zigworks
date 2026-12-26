@@ -5631,7 +5631,7 @@ pub const Core = struct {
         if (rest.len == 0) return c.quietText(a);
         const usage = "Use /quiet, /quiet on, /quiet off, or /quiet 22:00-07:00 for other hours.";
         const on = !std.mem.eql(u8, rest, "off");
-        const hours: ?config.Quiet = if (!on or std.mem.eql(u8, rest, "on")) null else config.parseQuiet(rest) catch return usage;
+        const hours: ?config.Quiet = if (!on or std.mem.eql(u8, rest, "on")) null else config.parseQuiet(rest) catch |e| return if (e == error.SameTimes) config.same_times else usage;
         c.quiet.setSwitch(on, hours) catch |e| return std.fmt.allocPrint(a, "Not changed: state/quiet could not be written ({s}).", .{@errorName(e)});
         var hb: [24]u8 = undefined;
         const now_hours = c.quiet.effective(c.cfg.butler.quiet);
@@ -22965,14 +22965,14 @@ pub const Core = struct {
                 // gemini's is for speech only
                 const there = c.providers.find(w) orelse return deskErr(a, .bad_request, "No such provider.");
                 if (there.api == .gemini) return deskErr(a, .bad_request, "No such provider.");
-            } else if (!speakName(w)) return deskErr(a, .bad_request, "A model's name uses letters, digits and . _ - : / @ +, up to 100.");
+            } else if (!speakName(w)) return deskErr(a, .bad_request, if (nameLetters(w)) "A model's name is up to 100 characters." else "A model's name uses letters, digits and . _ - : / @ +, up to 100.");
             try pairs.append(a, .{ .key = .{ .section = "model", .key = key }, .value = w });
         };
         const Hours = struct { on: bool, hours: ?config.Quiet };
         var quiet: ?Hours = null;
         if (jv.get(v, "quiet")) |x| {
             const w = std.mem.trim(u8, jv.str(x) orelse return deskErr(a, .bad_request, shape), " \t\r\n");
-            quiet = if (w.len == 0 or std.ascii.eqlIgnoreCase(w, "off")) .{ .on = false, .hours = null } else .{ .on = true, .hours = config.parseQuiet(w) catch return deskErr(a, .bad_request, "Quiet hours are two times, like 22:00-07:00.") };
+            quiet = if (w.len == 0 or std.ascii.eqlIgnoreCase(w, "off")) .{ .on = false, .hours = null } else .{ .on = true, .hours = config.parseQuiet(w) catch |e| return deskErr(a, .bad_request, if (e == error.SameTimes) config.same_times else "Quiet hours are two times, like 22:00-07:00.") };
         }
         if (pairs.items.len == 0 and quiet == null) return deskErr(a, .bad_request, shape);
         if (pairs.items.len > 0) {
@@ -23052,7 +23052,7 @@ pub const Core = struct {
                     text = try mail_mod.unsetKey(a, text, "desk", "speak_voice");
                 }
             }
-        } else if (value.len > 0 and !speakName(value)) return deskErr(a, .bad_request, "Model and voice use letters, digits and . _ - : / @ +, up to 100.");
+        } else if (value.len > 0 and !speakName(value)) return deskErr(a, .bad_request, if (nameLetters(value)) "Model and voice are up to 100 characters." else "Model and voice use letters, digits and . _ - : / @ +, up to 100.");
         text = if (value.len == 0) try mail_mod.unsetKey(a, text, "desk", key) else try mail_mod.setKey(a, text, "desk", key, value);
         c.writeSetting(c.paths.config, text) catch |e| return deskErr(a, .internal_server_error, try std.fmt.allocPrint(a, "Not changed: config.ini could not be written ({s}).", .{@errorName(e)}));
         try c.useDeskSetting(a, old, text, key, value);
@@ -23073,7 +23073,13 @@ pub const Core = struct {
     /// A speech model's or voice's name as the desk takes it: 1 to 100 of
     /// A-Z a-z 0-9 . _ - : / @ +, nothing config.ini would read otherwise.
     fn speakName(s: []const u8) bool {
-        if (s.len == 0 or s.len > 100) return false;
+        return s.len <= 100 and nameLetters(s);
+    }
+
+    /// Some characters, each one that such a name may hold: only its
+    /// length can be wrong.
+    fn nameLetters(s: []const u8) bool {
+        if (s.len == 0) return false;
         for (s) |ch| if (!(std.ascii.isAlphanumeric(ch) or std.mem.indexOfScalar(u8, "._-:/@+", ch) != null)) return false;
         return true;
     }
@@ -23541,6 +23547,8 @@ pub const Core = struct {
         const m = if (waits) (if (config.parse(a, c.readOr(a, c.paths.config))) |file| file.model else |_| c.cfg.model) else c.cfg.model;
         try out.appendSlice(a, ",\"system\":{\"home\":");
         try util.jsonString(out, a, c.paths.home);
+        try out.appendSlice(a, ",\"workspace\":");
+        try util.jsonString(out, a, c.paths.workspace);
         try out.appendSlice(a, ",\"provider\":");
         try util.jsonString(out, a, m.provider);
         inline for (.{ "model", "worker_model", "memory_model" }) |k| {
@@ -38377,6 +38385,8 @@ test "quiet_on_and_off_and_other_hours" {
     try f.rec.waitFor("Quiet hours: 23:30–06:30, not quiet now.");
     try f.core.handleText("/quiet sometimes");
     try f.rec.waitFor("Use /quiet, /quiet on, /quiet off, or /quiet 22:00-07:00 for other hours.");
+    try f.core.handleText("/quiet 07:00-07:00");
+    try f.rec.waitFor("The two times are the same.");
     try t.expect(std.mem.indexOf(u8, try logText(&f), "\"event\":\"quiet\"") != null);
 }
 
@@ -54194,8 +54204,25 @@ test "the_desk_changes_the_models_the_provider_and_quiet_hours" {
         if (got.status != .bad_request) std.debug.print("{s}: {d}\n", .{ body, @backingInt(got.status) });
         try t.expectEqual(std.http.Status.bad_request, got.status);
     }
+    // too long, and two times that are one, are said as that
+    const long = try a.alloc(u8, 140);
+    @memset(long, 'a');
+    for ([_][2][]const u8{
+        .{ try std.fmt.allocPrint(a, "{{\"model\":\"{s}\"}}", .{long}), "A model's name is up to 100 characters." },
+        .{ "{\"model\":\"a b\"}", "A model's name uses letters, digits and . _ - : / @ +, up to 100." },
+        .{ "{\"quiet\":\"07:00-07:00\"}", "The two times are the same." },
+        .{ "{\"quiet\":\"late\"}", "Quiet hours are two times, like 22:00-07:00." },
+    }) |x| {
+        const got = deskCall(&f, .POST, "system", "", x[0]);
+        try t.expectEqual(std.http.Status.bad_request, got.status);
+        try expectHas(got.body, x[1]);
+    }
     try t.expectEqualStrings(before, f.core.readOr(a, p.config));
     try t.expectEqualStrings("llama3.1:8b", f.core.cfg.model.model);
+    // the folders of this install
+    const sys = jv.at(jv.parse(a, deskCall(&f, .GET, "state", "", "").body).?, &.{ "settings", "system" }).?;
+    try t.expectEqualStrings(p.home, jv.str(jv.get(sys, "home")).?);
+    try t.expectEqualStrings(p.workspace, jv.str(jv.get(sys, "workspace")).?);
 }
 
 test "the_desks_model_waits_for_a_run_and_is_applied_by_itself" {
@@ -54299,7 +54326,7 @@ test "desk_model_and_voice_are_checked_then_written" {
         const got = deskCall(&f, .POST, "settings", "", try std.fmt.allocPrint(a, "{{\"speak_model\":\"{s}\"}}", .{bad}));
         if (got.status != .bad_request) std.debug.print("{s}: {d}\n", .{ bad, @backingInt(got.status) });
         try t.expectEqual(std.http.Status.bad_request, got.status);
-        try expectHas(got.body, "Model and voice use letters, digits and . _ - : / @ +, up to 100.");
+        try expectHas(got.body, if (bad.ptr == long.ptr) "Model and voice are up to 100 characters." else "Model and voice use letters, digits and . _ - : / @ +, up to 100.");
     }
     try t.expectEqualStrings(before, f.core.readOr(a, p.config));
     try t.expectEqual(std.http.Status.bad_request, deskCall(&f, .POST, "settings", "", "{\"speak_voice\":5}").status);

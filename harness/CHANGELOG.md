@@ -76,6 +76,9 @@ under `harness-vVERSION`.
   under it in the desk's chat after the restart: "Not answered: harness
   stopped.", or "Not answered: harness stopped before you answered." where a
   question was open. It stood there without a word.
+- Quiet hours like 07:00-07:00 are refused with "The two times are the
+  same.", in Settings and with `/quiet`. A model's name that is too long says
+  that: "A model's name is up to 100 characters."
 - What a schedule posted keeps its name in front ("[check] …") in the desk's
   chat after a restart.
 - A one-time schedule is shown with its weekday: "At 13:30 on 2026-12-25
