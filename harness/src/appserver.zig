@@ -4575,7 +4575,7 @@ test "the_other_pages_read_an_answer_in_one_place_too" {
     // said: never "no items", nor a line of the log that was changed
     const js = [_]struct { []const u8, []const u8, []const u8 }{
         .{ @embedFile("apps/inbox/app.js"), "    if (r.ok && d && objects(d.items)) return d;", "        }, away);\n      }, away)" },
-        .{ @embedFile("apps/files/app.js"), "    if (r.ok && shows(d)) return d;", "        }, away);\n      }, away)" },
+        .{ @embedFile("apps/files/app.js"), "    if (r.ok && shows(d)) return d;", "      }, away);\n    }, away);" },
         .{ @embedFile("apps/log/app.js"), "        if (r.ok && d && fits(d)) return d;", "      }, away);\n    }, away);" },
         .{ @embedFile("apps/common/shell.js"), "      if (r.ok && d && fits(d)) return d;", "    }, unanswered);" },
         .{ deskFile("float.js").?, "  if (r.ok && fits(body, ANSWERS[path.split(\"?\")[0]])) return body;", "    text = await r.text();\n  } catch (_) {\n    throw new BrokeOff(AWAY);" },
