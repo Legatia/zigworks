@@ -173,6 +173,13 @@ under `harness-vVERSION`.
   by skip now)." Its content of today was in no snapshot, so the restore
   couldn't be undone for it. Undo leaves such a file as it is too. A database
   goes back with its `-wal` file, or both stay.
+- `/undo`, `/restore` and `/snapshot` say "the disk is full", no longer
+  "NoSpaceLeft".
+- Apply, for a run in a copy, names the files it wrote over or removed that
+  the snapshot taken first doesn't hold ("Not in the snapshot taken first:
+  big.txt."), and says so when no snapshot was taken, and why.
+- A command gets the value its folder's `vars` secret has now: one changed
+  with `harness secret add` counted only after a restart.
 - An undo's line in the log says too how many files were undone already, have no
   copy kept or could not be put back, how many folders were not undone and
   why. A number that is 0 isn't in it.
@@ -417,6 +424,12 @@ under `harness-vVERSION`.
   words. So the agent asks again after a restart; and where it types the
   password into a command, that command is logged as any other. The Inbox app
   wrote "Answered: text" before any answer in words.
+- An agent's question asks for a password or a code also in capitals with
+  accents ("CONTRASEÑA", "WLAN-SCHLÜSSEL"), without accents ("codigo"), and
+  with a hyphen that doesn't break ("Wi‑Fi"). Its answer was written down.
+- The words a call is denied with in a private conversation are no longer
+  kept for 30 days in the record of a workflow or a job. An "Always" given
+  there no longer puts its rule in clear in the log.
 - The desk's list of changes is read anew after `/change undo` too.
 - The floating window you close stays closed when harness can't save that;
   the desk says "Not changed" instead of nothing.

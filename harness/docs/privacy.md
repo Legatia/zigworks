@@ -46,13 +46,13 @@ memory and leaves only sizes and keyed hashes of it in the log. It holds
 for what is sent after it: a message sent before it, even one that still
 waits in line, is in the log with its words. The words you deny a call
 with there are in no file, a workflow's or a job's own record included;
-of an "Always" the log keeps that it was given, and the line itself is in
-`rules`. What is said there
-still goes to your model provider, unless you set `private_model`: then
-every model call of that conversation goes to that model alone, with no
-fallback. Transcription, speech and tool calls are not rerouted by it.
-[Models](models.md#private-conversations) has the exact rules, and `hide`,
-which swaps names you list for placeholders before a call leaves.
+of an "Always" the log keeps that it was given, and the line itself is
+in `rules`. What is said there still goes to your model provider, unless
+you set `private_model`: then every model call of that conversation goes
+to that model alone, with no fallback. Transcription, speech and tool
+calls are not rerouted by it. [Models](models.md#private-conversations)
+has the exact rules, and `hide`, which swaps names you list for
+placeholders before a call leaves.
 
 **What the gate has to do with it.** A page or a mail the agent reads can
 ask it to send your data somewhere. The gate is what stands in the way:

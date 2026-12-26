@@ -7659,12 +7659,16 @@ pub fn folderVars(r: *Run, a: std.mem.Allocator, env: []const u8, dir: []const u
     return .{ .vars = vars, .secrets = secrets };
 }
 
-/// A stored secret's value: one read at start (they are all masked), else
-/// from the key store now, masked from then on in every run.
+/// A stored secret's value: from the key store now, masked from then on in
+/// every run; when it can't be read, the newest one harness has had; the
+/// one read at start (those are all masked) when the store has none.
 fn secretValue(r: *Run, a: std.mem.Allocator, name: []const u8) ?[]const u8 {
-    for (r.env.secrets) |sec| if (std.mem.eql(u8, sec.name, name)) return sec.value;
-    const st = r.store orelse return null;
-    const v = (st.get(r.io, a, name) catch null) orelse return null;
+    const at_start: ?[]const u8 = for (r.env.secrets) |sec| {
+        if (std.mem.eql(u8, sec.name, name)) break sec.value;
+    } else null;
+    const st = r.store orelse return at_start;
+    const read = st.get(r.io, a, name) catch return (if (r.masks) |m| m.newest(name) else null) orelse at_start;
+    const v = read orelse return at_start;
     if (r.masks) |m| m.add(name, v) catch return null;
     return v;
 }
@@ -12701,6 +12705,39 @@ test "folder_vars_reach_a_host_command_masked" {
     try t.expect(std.mem.indexOf(u8, try f.logText(), value) == null);
     // no secret crosses into a sandbox
     try t.expectEqual(0, (try folderVars(&f.run, a, "box", "work")).vars.len);
+}
+
+test "folder_vars_get_the_secret_stored_now_not_the_one_of_the_start" {
+    var f: Fix = undefined;
+    try f.init("");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const old = "sk_test_51Hq3vY2eZvKYlo2C";
+    const new = "sk_test_77Zr9wX4bTnQPao8D";
+    const st: store_mod.Store = .{ .dir = try std.fs.path.join(a, &.{ f.e.dir, "secrets" }) };
+    var masks: masks_mod.List = .init(t.allocator, t.io);
+    defer masks.deinit();
+    try masks.add("stripe-test", old);
+    f.run.masks = &masks;
+    f.run.env.secrets = &.{.{ .name = "stripe-test", .value = old }};
+    const fs = try folders_t.parse(a, "[work]\nvars = STRIPE_KEY:stripe-test\n");
+    f.g.folders = &fs;
+    const now = struct {
+        fn of(r: *Run, al: std.mem.Allocator) ![]const u8 {
+            return (try folderVars(r, al, "host", "work")).vars[0].value;
+        }
+    }.of;
+    // no store, or none stored: what harness had at its start
+    try t.expectEqualStrings(old, try now(&f.run, a));
+    f.run.store = st;
+    try t.expectEqualStrings(old, try now(&f.run, a));
+    // changed since (harness secret add): the new one, masked from now on
+    try st.put(t.io, "stripe-test", new);
+    try t.expectEqualStrings(new, try now(&f.run, a));
+    try t.expectEqualStrings(new, masks.newest("stripe-test").?);
+    // a store that can't be read: the newest harness has had
+    try st.put(t.io, "stripe-test", "#parts 2");
+    try t.expectEqualStrings(new, try now(&f.run, a));
 }
 
 test "written_entries_name_who_wrote_them" {

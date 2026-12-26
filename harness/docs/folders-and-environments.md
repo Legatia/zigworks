@@ -69,7 +69,8 @@ tool lines carry `dir`.
 those variables, from stored secrets (`harness secret add stripe-test`);
 a nearer folder's variable of the same name wins. The values are masked
 in all output like any stored secret, and never written to the
-workspace. A variable whose secret isn't stored refuses the command
+workspace. A command gets the value stored when it starts, so one you
+change counts without a restart. A variable whose secret isn't stored refuses the command
 before you are asked. `PATH`, `HOME`, `LANG`, `TERM` and Windows's system
 variables can't be set, in any letter case. Only commands on this machine
 get them.
