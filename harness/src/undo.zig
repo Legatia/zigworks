@@ -131,7 +131,7 @@ pub fn outcomeFor(a: std.mem.Allocator, rid: u64, res: snapshots.Undone, pressed
         }
         try out.append(a, '.');
     } else if (whollyDone(res)) {
-        if (res.already > 0) return std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{rid});
+        if (res.already > 0) return std.fmt.allocPrint(a, already_text, .{rid});
         return std.fmt.allocPrint(a, "Run {d} changed no files in folders that keep snapshots.", .{rid});
     } else try out.print(a, "Nothing{s} of run {d} was undone.", .{ if (res.already > 0) " more" else "", rid });
     if (left.items.len > 0 and shared) {
@@ -167,10 +167,45 @@ pub fn did(res: snapshots.Undone) Did {
 }
 
 /// Nothing of the run was left, failed, refused or pruned.
-fn whollyDone(res: snapshots.Undone) bool {
+pub fn whollyDone(res: snapshots.Undone) bool {
     for (res.folders) |uf| if (uf.left.len + uf.failed.len > 0) return false;
     return res.pruned.len == 0 and !refusedAny(res);
 }
+
+/// The runs undone since harness started, the last 64. An undo snapshots
+/// first, so its own snapshots may push the run's out: a second one has
+/// nothing left to go by.
+pub const Runs = struct {
+    list: [64]Run = @splat(.{}),
+    next: usize = 0,
+
+    const Run = struct { rid: u64 = 0, whole: bool = false };
+
+    /// Run `rid` was undone; `all`: the whole of it.
+    pub fn note(r: *Runs, rid: u64, all: bool) void {
+        for (&r.list) |*x| if (x.rid == rid) {
+            x.whole = all;
+            return;
+        };
+        r.list[r.next] = .{ .rid = rid, .whole = all };
+        r.next = (r.next + 1) % r.list.len;
+    }
+
+    /// What a further undo of run `rid` says when only pruned snapshots are
+    /// left of it; null: it wasn't undone here, or `res` tells more.
+    pub fn said(r: *const Runs, a: std.mem.Allocator, rid: u64, res: snapshots.Undone) !?[]const u8 {
+        if (res.found and res.pruned.len == 0) return null;
+        for (res.folders) |uf| if (uf.undone.len + uf.left.len + uf.failed.len > 0 or uf.refused != null) return null;
+        const all = for (r.list) |x| {
+            if (x.rid == rid and rid != 0) break x.whole;
+        } else return null;
+        if (all) return try std.fmt.allocPrint(a, already_text, .{rid});
+        if (res.already > 0) return null;
+        return try std.fmt.allocPrint(a, "The rest of run {d} is too old to undo: its snapshots were pruned.", .{rid});
+    }
+};
+
+const already_text = "Run {d}'s changes are undone already.";
 
 fn refusedAny(res: snapshots.Undone) bool {
     for (res.folders) |uf| if (uf.refused != null) return true;
@@ -328,6 +363,34 @@ test "an_undo_did_all_of_it_the_rest_of_it_or_nothing" {
     try t.expectEqual(.nothing, did(.{}));
     try t.expectEqualStrings("Nothing more of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .already = 1, .folders = &.{left} }, true));
     try t.expectEqualStrings("Nothing of run 41 was undone.\nnotes/b.md changed since; left as it is.", try outcome(a, 41, .{ .found = true, .folders = &.{left} }, true));
+}
+
+test "a_run_undone_before_is_not_too_old_once_its_snapshots_are_gone" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const gone: snapshots.Undone = .{ .found = true, .pruned = &.{"notes"} };
+    const same: snapshots.UndoFolder = .{ .name = "work" };
+    var r: Runs = .{};
+    try t.expectEqual(null, try r.said(a, 41, gone));
+    r.note(41, true);
+    r.note(42, false);
+    const already = "Run 41's changes are undone already.";
+    try t.expectEqualStrings(already, (try r.said(a, 41, gone)).?);
+    try t.expectEqualStrings(already, (try r.said(a, 41, .{})).?);
+    try t.expectEqualStrings(already, (try r.said(a, 41, .{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} })).?);
+    try t.expectEqualStrings("The rest of run 42 is too old to undo: its snapshots were pruned.", (try r.said(a, 42, gone)).?);
+    // what is still kept tells more
+    try t.expectEqual(null, try r.said(a, 41, .{ .found = true, .folders = &.{.{ .name = "work", .left = &.{"work/b.md"} }}, .pruned = &.{"notes"} }));
+    try t.expectEqual(null, try r.said(a, 42, .{ .found = true, .already = 1, .folders = &.{same}, .pruned = &.{"notes"} }));
+    try t.expectEqual(null, try r.said(a, 41, .{ .found = true, .already = 1, .folders = &.{same} }));
+    try t.expectEqual(null, try r.said(a, 0, .{}));
+    // the rest of it undone too; the oldest goes past 64
+    r.note(42, true);
+    try t.expectEqualStrings("Run 42's changes are undone already.", (try r.said(a, 42, gone)).?);
+    for (100..163) |n| r.note(n, true);
+    try t.expectEqual(null, try r.said(a, 41, gone));
+    try t.expect(try r.said(a, 42, gone) != null);
 }
 
 test "an_edited_message_keeps_the_outcome_whole" {

@@ -1399,6 +1399,8 @@ pub const Core = struct {
     /// when it is pressed on the desk; the oldest goes past `max_undos`.
     undos_mutex: Io.Mutex = .init,
     undos: std.ArrayList(UndoShown) = .empty,
+    /// The runs undone, for a second undo of one; guarded by settings_mutex.
+    undone: undo_mod.Runs = .{},
     quick_seq: u32 = 0,
     /// /dryrun, /private: runs read them when they use them.
     switches: agent.Switches = .{},
@@ -1949,6 +1951,7 @@ pub const Core = struct {
         c.quick_mutex = .init;
         c.undos_mutex = .init;
         c.undos = .empty;
+        c.undone = .{};
         c.quick = .empty;
         c.quick_seq = 0;
         // main sets the store after open; the providers' keys are the ones
@@ -6102,6 +6105,10 @@ pub const Core = struct {
         if (res.folders.len > 0) _ = c.snaps.prune(a, c.folderRoles()) catch {};
         // a group reads the outcome too: counts and folders, not file names
         var said: UndoSaid = .{ .text = try undo_mod.outcomeFor(a, rid, res, pressed, c.isShared(conv)), .pressed = pressed, .did = undo_mod.did(res) };
+        if (try c.undone.said(a, rid, res)) |text| {
+            said.text = text;
+            said.did = .before;
+        } else if (said.did == .now or said.did == .before) c.undone.note(rid, undo_mod.whollyDone(res));
         // nothing more now: the messages and their button stay as they are
         if (said.did == .rest) {
             said.done = false;
@@ -21119,6 +21126,8 @@ pub const Core = struct {
             else => std.fmt.allocPrint(a, "Not restored: {s}.", .{@errorName(e)}),
         };
         _ = c.snaps.prune(a, c.folderRoles()) catch {};
+        // (it may have brought an undone run's changes back)
+        c.undone = .{};
         var out: std.ArrayList(u8) = .empty;
         try out.print(a, "Restored {s} to {d}: ", .{ src.name, fi.id });
         if (r.written.len + r.deleted.len == 0) try out.appendSlice(a, "nothing differed");
@@ -33072,6 +33081,37 @@ test "undo_is_refused_while_a_run_goes_and_when_too_old" {
     f.core.handleCallbackText(42, 42, 0, o.msg, o.data, "Wrote o.\n\nChanged 1 file in notes/.");
     try t.expectEqual(1, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: Wrote o.\n\nChanged 1 file in notes/.\n\nToo old to undo: its snapshots were pruned.", .{o.msg})));
     try t.expect(isIn(&f, notes, "o.md"));
+}
+
+test "an_undo_whose_own_snapshots_pushed_the_runs_out_is_undone_already_not_too_old" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = 2\n");
+    try f.e.script(1, model.toolReply("tu_1", "write_file", "{\"path\":\"notes/a.md\",\"content\":\"a\"}"));
+    try f.e.script(2, model.textReply("Wrote a."));
+    f.core.chatTurn("write a");
+    const u = try undoButtonOf(&f, "Wrote a.");
+    const shown = "Wrote a.\n\nChanged 1 file in notes/.";
+    const already = try std.fmt.allocPrint(a, "Run {d}'s changes are undone already.", .{u.rid});
+    // two presses, the second from before the first one's edit
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
+    try f.rec.waitFor(try std.fmt.allocPrint(a, "EDIT {d}: {s}\n\nUndid run {d}: removed notes/a.md.", .{ u.msg, shown, u.rid }));
+    try t.expect(!isIn(&f, notes, "a.md"));
+    const edits = f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg}));
+    f.core.handleCallbackText(42, 42, 0, u.msg, u.data, shown);
+    try f.rec.waitFor(already);
+    try t.expectEqual(edits, f.rec.count(try std.fmt.allocPrint(a, "EDIT {d}: ", .{u.msg})));
+    try t.expectEqual(0, f.rec.count("Too old to undo"));
+    const cmd = try std.fmt.allocPrint(a, "/undo {d}", .{u.rid});
+    try t.expectEqualStrings(already, try f.core.command(a, cmd));
+    // taken back by /restore: that run's changes are there again
+    const back = try lineWith(&f, " takes the undo back.");
+    const restore = back[std.mem.indexOf(u8, back, "/restore notes ").?..std.mem.indexOf(u8, back, " takes the undo back.").?];
+    try expectHas(try f.core.command(a, restore), "Restored notes to ");
+    try t.expect(isIn(&f, notes, "a.md"));
+    try expectNot(try f.core.command(a, cmd), "undone already");
 }
 
 test "a_secret_typed_into_a_snapshots_label_is_masked" {

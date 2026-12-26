@@ -146,7 +146,9 @@ is kept for it; a press whose HMAC doesn't match is out of date. Pressed,
 the message is edited with the outcome, in Telegram and on the desk,
 wherever you pressed; while a run is going, it says so and the button
 stays. A second press ("Run 41's changes are undone already.") is told so
-and edits nothing; the desk says it under the message. While a part of the
+and edits nothing, also when the undo's own snapshots pushed the run's
+out (harness knows the last 64 runs undone since it started, until a
+`/restore`); the desk says it under the message. While a part of the
 run can't be put back (a file changed since, say), the next press says
 "Nothing more of run 41 was undone." with the reason, and the button
 stays. `/undo` undoes the newest run with changes in the

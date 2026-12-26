@@ -258,7 +258,8 @@ under `harness-vVERSION`.
   too, and the outcome stands in both. Undo pressed on the desk while a run
   goes says so beside the button, which can be pressed again; it stayed off.
 - Undo pressed twice at once, on the desk and in Telegram, leaves the first
-  press's outcome in both messages; "undone already" was written under it.
+  press's outcome in both messages; "undone already" was written under it,
+  or "Too old to undo" where the folder keeps few snapshots.
   After `/undo` the run's button is gone too.
 - The desk says why a second Undo did nothing, under its message; the row
   was drawn anew without it. A run of which only a part was undone keeps
