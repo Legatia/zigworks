@@ -98,6 +98,8 @@ under `harness-vVERSION`.
   behind it, and so does a schedule's or trigger's "[check] Step limit
   reached for this turn.". In the log it is a line of kind `send` with
   `after` and no `text`; `harness log session` shows it.
+- "Stopped." stands under a message you stopped after a restart too. It had
+  nothing under it.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in

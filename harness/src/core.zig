@@ -23142,6 +23142,7 @@ pub const Core = struct {
 
         /// A waiting message's line, or that the owner stopped it or its
         /// turn could not begin: it stays in the chat where it was sent.
+        /// Stopped behind one at work, that run's end says it for both.
         fn chat(u: *Unanswered, v: std.json.Value, ev: []const u8, when: i64) void {
             if (std.mem.eql(u8, ev, "queued")) return u.waits(v, when);
             const was = u.begun(v);
@@ -23156,7 +23157,9 @@ pub const Core = struct {
             const never = std.mem.eql(u8, ev, "turn failed");
             if (std.mem.eql(u8, ev, "dropped") or never) if (was) |w| {
                 _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
-                if (never) u.say(w.conv, u.wrong(v), when);
+                if (never) return u.say(w.conv, u.wrong(v), when);
+                for (u.list.items) |m| if (std.mem.eql(u8, m.conv, w.conv)) return;
+                u.say(w.conv, "Stopped.", when);
             };
         }
 
@@ -23359,7 +23362,7 @@ pub const Core = struct {
             };
             const why = jv.str(ended) orelse "Stopped.";
             if (std.mem.eql(u8, why, "Stopped.")) {
-                if (!u.ending) _ = u.list.orderedRemove(i);
+                if (!u.ending) u.answered(i, why);
                 return;
             }
             const limit = for (std.enums.values(agent.Limit)) |l| {
@@ -55630,7 +55633,7 @@ test "desk_alone_a_message_the_stop_left_unanswered_says_so_after_the_restart" {
     const ask = comptime model.toolReply("tu_1", "shell", "{\"command\":\"echo hi\"}");
     const stopped = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped.\"";
     const asked = "\"from\":\"harness\",\"text\":\"Not answered: harness stopped before you answered.\"";
-    // answered, and stopped by the owner: neither has the line
+    // answered, and stopped by the owner, which it says
     try f.e.script(1, model.textReply("Here."));
     try f.core.startWorker();
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
@@ -55642,8 +55645,8 @@ test "desk_alone_a_message_the_stop_left_unanswered_says_so_after_the_restart" {
     try waitLog(&f, "\"ended_by\":\"Stopped.\"");
     try reopenAlone(&f, null);
     var h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ "\"text\":\"M1\"", "\"text\":\"Here.\"", "\"text\":\"M2\"" });
-    try t.expectEqual(0, std.mem.count(u8, h, "Not answered"));
+    try t.expectEqualStrings("you: M1\nharness: Here.\nyou: M2\nharness: Stopped.\n", try deskSays(&f, "main"));
+    try expectHas(h[std.mem.indexOf(u8, h, "\"text\":\"Stopped.\"").?..], "\"plain\":true");
     // the model at work when harness stops
     try f.core.startWorker();
     try f.e.script(3, "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..]);
@@ -55758,7 +55761,7 @@ test "desk_alone_a_message_waiting_in_line_is_kept_over_the_stop" {
     h = try deskHistory(&f, "main");
     try expectOrder(h, &.{ "\"text\":\"M3\"", stopped, "\"text\":\"M4\"", stopped, "\"text\":\"M5\"", stopped });
     try t.expectEqual(5, std.mem.count(u8, h, "\"text\":\"Not answered"));
-    // the owner's own stop: the message stays, with no line under it
+    // the owner's own stop: the messages stay, and it is said once
     try f.core.startWorker();
     try f.e.script(3, late);
     _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M6\"}");
@@ -55768,7 +55771,8 @@ test "desk_alone_a_message_waiting_in_line_is_kept_over_the_stop" {
     try waitLog(&f, "\"ended_by\":\"Stopped.\"");
     try reopenAlone(&f, null);
     h = try deskHistory(&f, "main");
-    try expectOrder(h, &.{ "\"text\":\"M5\"", stopped, "\"text\":\"M6\"", "\"text\":\"M7\"" });
+    try expectOrder(h, &.{ "\"text\":\"M5\"", stopped, "\"text\":\"M6\"", "\"text\":\"M7\"", "\"from\":\"harness\",\"text\":\"Stopped.\"" });
+    try t.expectEqual(1, std.mem.count(u8, h, "\"text\":\"Stopped.\""));
     try t.expectEqual(5, std.mem.count(u8, h, "\"text\":\"Not answered"));
     try expectHas(appCall(&f, "log", .GET, "log", "", "").body, "\"text\":\"M7\"");
 }

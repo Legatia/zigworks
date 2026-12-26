@@ -195,8 +195,8 @@ that harness never answered, because it stopped or was ended, has a line
 under it after the restart: "Not answered: harness stopped.", or "Not
 answered: harness stopped before you answered." where a question was open.
 A message that still waited in line is there too, with the first line under
-it; only a voice note that waited is not, since it has no words yet. What
-you stopped yourself has no such line. What harness answered itself (an
+it; only a voice note that waited is not, since it has no words yet. Under
+what you stopped yourself it says "Stopped." What harness answered itself (an
 error, a limit, an empty answer) stands there again, with what the run
 changed. A message's Undo button is gone after a restart; while the run can
 still be undone, `/undo RUN` stands behind it ("Changed 1 file in notes/.
