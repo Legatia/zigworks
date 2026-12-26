@@ -117,11 +117,12 @@ and for a file made unchangeable (`chflags uchg`), it is a copy.
 A run that changed files in folders that keep snapshots ends its message
 with a line like "Changed 3 files in notes/ and site/." and an **Undo**
 button: the chat reply, a task's or trigger's post, or harness's own line
-when the run ended on a limit or an error. In the terminal `/undo RUN` is
+when the run ended on a limit or an error, or you stopped it. In the terminal `/undo RUN` is
 printed under it instead (RUN is the run's number in the log), and so it is
 in the desk's chat after a restart, while the run can still be undone. A run that
-posts nothing (a task's NOTHING, a workflow's agent step, a stopped run)
-gets no button; `/undo RUN` still undoes it.
+posts nothing (a task's NOTHING, a workflow's agent step) gets no button;
+`/undo RUN` still undoes it. A run that harness's own stop ended says what it
+changed in the desk's chat after the next start.
 
 Undo undoes that run's changes file by file, from its "before" and
 "after" snapshots (a helper's changes are its run's): a file as the run

@@ -2244,7 +2244,7 @@ pub const Core = struct {
     pub fn close(c: *Core) void {
         c.beginQuit();
         // before a run going stops, as at a signal
-        if (c.busy.load(.acquire)) c.log.write(.config, false, .{ .event = "ending" }) catch {};
+        if (c.busy.load(.acquire) or c.runsGoing()) c.log.write(.config, false, .{ .event = "ending" }) catch {};
         c.stop.store(true, .release);
         // a sign-in waiting for the browser ends
         c.signin_stop.store(true, .release);
@@ -6133,6 +6133,14 @@ pub const Core = struct {
         run.logRun(.send, run.isPrivate() or c.convPrivate(conv), .{ .to = conv, .event = "sent", .bytes = u.text.len, .after = u.text, .delivered = true, .changed = changed }) catch {};
     }
 
+    /// What a run the owner stopped had changed says so as every other end
+    /// does, with Undo; one that changed nothing has the stop's own answer.
+    /// (One that stops as harness ends says it after the next start:
+    /// deskFill.)
+    fn stoppedSays(c: *Core, run: *const agent.Run) bool {
+        return run.changed.files > 0 and !c.quitting.load(.acquire);
+    }
+
     /// `text`, harness's own line at `run`'s end, with what the run
     /// changed, if it did.
     fn runEnd(c: *Core, a: std.mem.Allocator, run: *const agent.Run, text: []const u8) !UndoParts {
@@ -8429,6 +8437,12 @@ pub const Core = struct {
         };
     }
 
+    fn runsGoing(c: *Core) bool {
+        c.runs_mutex.lockUncancelable(c.io);
+        defer c.runs_mutex.unlock(c.io);
+        return c.run_flags.items.len > 0;
+    }
+
     fn stopRuns(c: *Core) void {
         c.runs_mutex.lockUncancelable(c.io);
         defer c.runs_mutex.unlock(c.io);
@@ -10092,6 +10106,7 @@ pub const Core = struct {
         // harness's words, never with working text; a limit after the
         // model's last text; else that text is the reply, through the same
         // path as a send
+        if (res.stopped and !res.replied and c.stoppedSays(&run)) c.sendRunEnd(&run, conv, "Stopped.") catch {};
         if (!res.stopped and !res.replied) {
             // ended here: an edit from now on comes after it; one that
             // came since its last look at its stop flag runs instead
@@ -12134,7 +12149,7 @@ pub const Core = struct {
         try c.log.write(.task, false, .{ .name = tk.name, .event = "start" });
         const res = try agent.turn(&run, &conv, tk.do);
         defer agent.freeResult(&run, res);
-        if (res.stopped) return .done;
+        if (res.stopped) return if (!res.replied and c.stoppedSays(&run)) c.taskMessage(&run, tk, keep, try std.fmt.allocPrint(a, "[{s}] Stopped.", .{tk.name})) else .done;
         // any provider's 402 ("Model budget used up at openrouter.")
         if (res.ended_by) |why| if (std.mem.startsWith(u8, why, "Model budget used up")) {
             // a goal pauses in its own state, and says so itself
@@ -13744,6 +13759,7 @@ pub const Core = struct {
         var why: ?[]const u8 = null;
         if (res.stopped) {
             why = "stopped by the owner";
+            if (!res.replied and c.stoppedSays(&run)) c.triggerMessage(&run, tr, try std.fmt.allocPrint(a, "[{s}] Stopped.", .{tr.name}));
         } else if (!res.replied) {
             if (res.ended_by) |ended| {
                 // a limit or an error: harness's line, with what it skipped
@@ -17553,6 +17569,7 @@ pub const Core = struct {
         if (run.isPrivate()) if (x.conv.turns.getLastOrNull()) |tn| {
             tn.private = true;
         };
+        if (res.stopped and !res.replied and c.stoppedSays(&run)) c.sendRunEnd(&run, conv, "Stopped.") catch {};
         if (!res.stopped and !res.replied) {
             if (res.limit != null) c.limitEnd(&run, a, conv, res) else if (res.ended_by) |why| c.sendRunEnd(&run, conv, why) catch {} else c.implicitReply(&run, a, conv, res, "");
         }
@@ -22945,7 +22962,8 @@ pub const Core = struct {
     /// the log's last 4 MB (the owner's turns, and the posts: one that did
     /// not get through says so under it). A private conversation's words are
     /// never in the log. A message harness never answered, since it stopped,
-    /// says so; one harness answered itself has that line again. A post's Undo button is not made again: `/undo RUN`
+    /// says so, with what its run had changed; one harness answered itself
+    /// has that line again. A post's Undo button is not made again: `/undo RUN`
     /// stands behind what the run changed, while it can be undone.
     fn deskFill(c: *Core) void {
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
@@ -23002,7 +23020,10 @@ pub const Core = struct {
                 if (going.helper(v)) continue;
                 // a job's report is harness's note, not the owner's message
                 if (outside_mod.ofJob(a, v)) continue;
-                if (!std.mem.eql(u8, jv.str(jv.get(v, "by")) orelse "", "owner")) continue;
+                if (!std.mem.eql(u8, jv.str(jv.get(v, "by")) orelse "", "owner")) {
+                    going.routine(v, when);
+                    continue;
+                }
                 const conv = jv.str(jv.get(v, "conversation")) orelse continue;
                 const words = jv.str(jv.get(v, "text")) orelse continue;
                 if (c.convPrivate(conv) or !c.deskShows(conv)) continue;
@@ -23058,6 +23079,12 @@ pub const Core = struct {
         /// read ahead too; and those of them that can still be undone.
         changed: std.ArrayList(u64) = .empty,
         undoable: []const u64 = &.{},
+        /// The snapshots of runs, read ahead too: what a stopped one
+        /// changed is in no post.
+        snaps: std.ArrayList(Snapped) = .empty,
+        /// The schedules' and triggers' runs at work, whose messages have
+        /// their name in front.
+        routines: std.ArrayList(Routine) = .empty,
         /// Harness is ending: the runs that stop now didn't end by
         /// themselves or by the owner.
         ending: bool = false,
@@ -23079,6 +23106,12 @@ pub const Core = struct {
 
         const Waiting = struct { seq: i64, conv: []const u8, text: []const u8, at: i64, via: []const u8 };
 
+        /// The snapshot run `rid` took of `folder`: its "before" (`after`
+        /// false) or its "after", with the files changed since the one
+        /// before it.
+        const Snapped = struct { rid: i64, folder: []const u8, id: i64, after: bool, files: usize };
+        const Routine = struct { rid: i64, conv: []const u8, name: []const u8, at: i64 };
+
         /// The inbox item closed with log line `seq`; `got`: its post got
         /// through.
         const KeptEnd = struct { item: i64, seq: i64, got: bool };
@@ -23092,6 +23125,65 @@ pub const Core = struct {
             if (rid == 0) return null;
             for (u.list.items, 0..) |m, i| if (std.mem.indexOfScalar(i64, m.rids.items, rid) != null) return i;
             return null;
+        }
+
+        /// What stopped run `rid` had changed, behind harness's line about
+        /// it as a post of its would have said it, with its way to undo it
+        /// while it has one; "": nothing.
+        fn left(u: *Unanswered, rid: i64) []const u8 {
+            var files: usize = 0;
+            var names: std.ArrayList([]const u8) = .empty;
+            for (u.snaps.items) |x| {
+                if (!x.after or x.rid != rid) continue;
+                const n = u.filesIn(x);
+                if (n == 0) continue;
+                files += n;
+                names.append(u.a, x.folder) catch continue;
+            }
+            if (files == 0) return "";
+            std.mem.sort([]const u8, names.items, {}, struct {
+                fn lt(_: void, x: []const u8, y: []const u8) bool {
+                    return std.mem.lessThan(u8, x, y);
+                }
+            }.lt);
+            var buf: [256]u8 = undefined;
+            const says = undo_mod.line(&buf, files, names.items);
+            const id = std.math.cast(u64, rid) orelse return "";
+            const got = if (std.mem.indexOfScalar(u64, u.undoable, id) != null)
+                std.fmt.allocPrint(u.a, "\n\n{s} /undo {d}", .{ says, id })
+            else
+                std.fmt.allocPrint(u.a, "\n\n{s}", .{says});
+            return got catch "";
+        }
+
+        /// How many files the run of "after" `x` changed there: what it
+        /// counted since the run's own "before", just before it; with
+        /// another run's between, what the two say.
+        fn filesIn(u: *Unanswered, x: Snapped) usize {
+            for (u.snaps.items) |b| if (!b.after and b.rid == x.rid and b.id + 1 == x.id and std.mem.eql(u8, b.folder, x.folder)) return x.files;
+            const rid = std.math.cast(u64, x.rid) orelse return x.files;
+            return (u.c.snaps.filesChanged(u.a, rid, x.folder) catch null) orelse x.files;
+        }
+
+        /// A schedule's or trigger's run begins (its first line): stopped as
+        /// harness ends, its line says what it had changed.
+        fn routine(u: *Unanswered, v: std.json.Value, when: i64) void {
+            const by = jv.str(jv.get(v, "by")) orelse return;
+            const name = for ([_][]const u8{ "schedule:", "trigger:" }) |k| {
+                if (std.mem.startsWith(u8, by, k)) break by[k.len..];
+            } else return;
+            const to = jv.str(jv.get(v, "conversation")) orelse return;
+            const conv = if (u.c.isShared(to)) "main" else to;
+            if (u.c.convPrivate(conv) or !u.c.deskShows(conv)) return;
+            u.routines.append(u.a, .{ .rid = num(v, "rid"), .conv = conv, .name = name, .at = when }) catch {};
+        }
+
+        /// Run `rid` said its end, or ended with nothing to say.
+        fn routineOver(u: *Unanswered, rid: i64) void {
+            for (u.routines.items, 0..) |r, i| if (r.rid == rid) {
+                _ = u.routines.orderedRemove(i);
+                return;
+            };
         }
 
         /// Any line: its run was still at work then.
@@ -23278,6 +23370,7 @@ pub const Core = struct {
                 if (eql(u8, ev, "undo")) while (std.mem.indexOfScalar(u64, u.changed.items, std.math.cast(u64, num(v, "run")) orelse 0)) |i| {
                     _ = u.changed.swapRemove(i);
                 };
+                if (eql(u8, ev, "snapshot")) u.snapped(v);
                 return;
             }
             if (num(v, "changed") > 0) if (std.math.cast(u64, num(v, "rid"))) |rid| u.changed.append(u.a, rid) catch {};
@@ -23302,6 +23395,17 @@ pub const Core = struct {
                 true
             else if (eql(u8, ev, "expired") or eql(u8, ev, "void") or eql(u8, ev, "withdrawn")) false else return;
             u.outcomes.append(u.a, .{ .item = num(v, "item"), .seq = num(v, "seq"), .got = got }) catch {};
+        }
+
+        /// A snapshot (one by a run: the owner's have no `rid`).
+        fn snapped(u: *Unanswered, v: std.json.Value) void {
+            const rid = num(v, "rid");
+            const when = jv.str(jv.get(v, "when")) orelse return;
+            const after = std.mem.eql(u8, when, "after");
+            if (rid <= 0 or !(after or std.mem.eql(u8, when, "before"))) return;
+            const files = std.math.cast(usize, num(v, "changed")) orelse 0;
+            u.snaps.append(u.a, .{ .rid = rid, .folder = jv.str(jv.get(v, "folder")) orelse return, .id = num(v, "id"), .after = after, .files = files }) catch {};
+            if (after) u.changed.append(u.a, @intCast(rid)) catch {};
         }
 
         /// What post `v` to `to` says under it, as its channel did not take
@@ -23333,7 +23437,7 @@ pub const Core = struct {
         fn sent(u: *Unanswered, v: std.json.Value, ev: []const u8, note: ?deskwin.Note) void {
             const eql = std.mem.eql;
             if (!yes(v, "final") and ownLine(v) == null) return;
-            const i = u.mainOf(v) orelse return;
+            const i = u.mainOf(v) orelse return u.routineOver(num(v, "rid"));
             if (through(v, ev)) {
                 _ = u.list.orderedRemove(i);
             } else if (eql(u8, ev, "refused") and yes(v, "implicit")) {
@@ -23351,7 +23455,11 @@ pub const Core = struct {
         /// A run's last line: its reply is posted after it; else harness
         /// said there why it ended, or the owner or harness stopped it.
         fn end(u: *Unanswered, v: std.json.Value) void {
-            const i = u.mainOf(v) orelse return;
+            const i = u.mainOf(v) orelse {
+                const cut = u.ending and std.mem.eql(u8, jv.str(jv.get(v, "ended_by")) orelse "", "Stopped.");
+                if (!cut) u.routineOver(num(v, "rid"));
+                return;
+            };
             // harness's own line comes after it, and answers the message
             if (std.mem.indexOfScalar(i64, u.told.items, num(v, "rid")) != null) return;
             // (null: it is not in the log, as the run was private)
@@ -23362,7 +23470,7 @@ pub const Core = struct {
             };
             const why = jv.str(ended) orelse "Stopped.";
             if (std.mem.eql(u8, why, "Stopped.")) {
-                if (!u.ending) u.answered(i, why);
+                if (!u.ending) u.answered(i, std.fmt.allocPrint(u.a, "{s}{s}", .{ why, u.left(num(v, "rid")) }) catch why);
                 return;
             }
             const limit = for (std.enums.values(agent.Limit)) |l| {
@@ -23387,13 +23495,21 @@ pub const Core = struct {
         }
 
         fn stopped(u: *Unanswered) void {
-            for (u.list.items) |m| u.say(m.conv, if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.", m.at);
+            for (u.list.items) |*m| {
+                const says = if (m.asked) "Not answered: harness stopped before you answered." else "Not answered: harness stopped.";
+                u.say(m.conv, std.fmt.allocPrint(u.a, "{s}{s}", .{ says, u.left(m.rids.items[0]) }) catch says, m.at);
+            }
+            for (u.routines.items) |r| {
+                const what = u.left(r.rid);
+                if (what.len > 0) u.say(r.conv, std.fmt.allocPrint(u.a, "[{s}] Not finished: harness stopped.{s}", .{ r.name, what }) catch continue, r.at);
+            }
             for (u.waiting.items) |w| {
                 _ = u.c.desk_history.add(w.conv, .{ .from = .you, .text = w.text, .at = w.at, .via = w.via }) catch {};
                 u.say(w.conv, "Not answered: harness stopped.", w.at);
             }
             u.list.clearRetainingCapacity();
             u.waiting.clearRetainingCapacity();
+            u.routines.clearRetainingCapacity();
             u.ending = false;
         }
     };
@@ -56039,6 +56155,91 @@ test "desk_alone_a_run_that_changed_files_says_how_to_undo_it_after_a_restart" {
     try Io.Dir.cwd().writeFile(t.io, .{ .sub_path = f.core.paths.folders, .data = "[notes]\nsnapshots = 1\n" });
     try reopenAlone(&f, null);
     try t.expectEqualStrings("you: M1\nharness: Did A." ++ changed ++ "\nyou: M2\nharness: Did B." ++ changed ++ "\nyou: M3\nharness: Did none.\n", try deskSays(&f, "main"));
+}
+
+/// The newest run of `conv` that its snapshots say changed files.
+fn changedRun(f: *Fix, conv: []const u8) !u64 {
+    return (try f.core.snaps.newestRun(f.e.arena.allocator(), conv)) orelse error.TestUnexpectedResult;
+}
+
+test "desk_alone_a_stopped_run_says_what_it_changed_and_so_does_the_restart" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    const notes = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const slow = "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..];
+    const changed = "||Changed 1 file in notes/.";
+    // the owner's Stop once it had written: with its Undo
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, slow);
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M1\"}");
+    try waitAsked(&f, 2);
+    try t.expectEqualStrings("Stopped everything that was running.", f.core.stopAll());
+    try t.expectEqualStrings("you: M1\nharness: Stopped." ++ changed ++ "\n", try deskSays(&f, "main"));
+    try expectHas(try deskHistory(&f, "main"), "\"Undo\"");
+    const one = try changedRun(&f, "main");
+    // before it had written anything: the Stop's own answer is enough
+    try f.e.script(3, slow);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M2\"}");
+    try waitAsked(&f, 3);
+    try t.expectEqualStrings("Stopped everything that was running.", f.core.stopAll());
+    const live = "you: M1\nharness: Stopped." ++ changed ++ "\nyou: M2\n";
+    try t.expectEqualStrings(live, try deskSays(&f, "main"));
+    // harness's own stop, once it had written
+    try f.e.script(4, try writesNote(&f, "b"));
+    try f.e.script(5, slow);
+    _ = deskCall(&f, .POST, "send", "", "{\"conv\":\"main\",\"text\":\"M3\"}");
+    try waitAsked(&f, 5);
+    try reopenAlone(&f, null);
+    const two = try changedRun(&f, "main");
+    try t.expect(two != one);
+    const after = try std.fmt.allocPrint(a, "you: M1\nharness: Stopped." ++ changed ++ " /undo {d}\nyou: M2\nharness: Stopped.\nyou: M3\nharness: Not answered: harness stopped." ++ changed ++ " /undo {d}\n", .{ one, two });
+    try t.expectEqualStrings(after, try deskSays(&f, "main"));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(after, try deskSays(&f, "main"));
+    // those words, sent there, undo it; undone, they are gone
+    try f.core.startWorker();
+    _ = deskCall(&f, .POST, "send", "", try std.fmt.allocPrint(a, "{{\"conv\":\"main\",\"text\":\"/undo {d}\"}}", .{two}));
+    _ = try waitDesk(&f, "history", "conv=main", "removed notes/b.md");
+    try t.expect(!isIn(&f, notes, "b.md") and isIn(&f, notes, "a.md"));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(try std.fmt.allocPrint(a, "you: M1\nharness: Stopped." ++ changed ++ " /undo {d}\nyou: M2\nharness: Stopped.\nyou: M3\nharness: Not answered: harness stopped." ++ changed ++ "\n", .{one}), try deskSays(&f, "main"));
+}
+
+test "desk_alone_a_trigger_s_stopped_run_says_what_it_changed" {
+    var f: Fix = undefined;
+    try f.initAlone("", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    _ = try withNotes(&f, "[notes]\nsnapshots = on\n");
+    const slow = "{\"delay_ms\":4000," ++ (comptime model.textReply("Late."))[1..];
+    const changed = "||Changed 1 file in notes/.";
+    try writeTriggers(&f, "[watch]\nevery = 5m\ndo = Note the news.\n");
+    try t.expectEqualStrings("Settings reloaded.", try reloadWhenIdle(f.core));
+    try f.core.startWorker();
+    f.core.poller_on = true;
+    // the owner's Stop
+    try f.e.script(1, try writesNote(&f, "a"));
+    try f.e.script(2, slow);
+    f.core.tick();
+    try waitAsked(&f, 2);
+    try t.expectEqualStrings("Stopped everything that was running.", f.core.stopAll());
+    try t.expectEqualStrings("harness: [watch] Stopped." ++ changed ++ "\n", try deskSays(&f, "main"));
+    const one = try changedRun(&f, "main");
+    // harness's own
+    try f.e.script(3, try writesNote(&f, "b"));
+    try f.e.script(4, slow);
+    _ = try f.core.command(a, "/trigger run watch");
+    try waitAsked(&f, 4);
+    try reopenAlone(&f, null);
+    const two = try changedRun(&f, "main");
+    try t.expect(two != one);
+    const after = try std.fmt.allocPrint(a, "harness: [watch] Stopped." ++ changed ++ " /undo {d}\nharness: [watch] Not finished: harness stopped." ++ changed ++ " /undo {d}\n", .{ one, two });
+    try t.expectEqualStrings(after, try deskSays(&f, "main"));
+    try reopenAlone(&f, null);
+    try t.expectEqualStrings(after, try deskSays(&f, "main"));
 }
 
 test "desk_alone_the_way_to_undo_stands_once_where_the_post_had_it" {

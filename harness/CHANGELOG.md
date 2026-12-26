@@ -100,6 +100,11 @@ under `harness-vVERSION`.
   `after` and no `text`; `harness log session` shows it.
 - "Stopped." stands under a message you stopped after a restart too. It had
   nothing under it.
+- A run you stop says what it had changed, as every other end does: "Stopped."
+  with "Changed 1 file in notes/." and its Undo button. One that harness's own
+  stop ended says it in the desk's chat after the next start, behind "Not
+  answered: harness stopped."; a task's or trigger's run has the line
+  "[check] Not finished: harness stopped." there. They said nothing of it.
 - A schedule's or trigger's line at a limit or an error that is sent later
   still says what the run changed.
 - After a restart the desk's chat says how to undo a run ("Changed 1 file in

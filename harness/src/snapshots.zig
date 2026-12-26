@@ -561,6 +561,22 @@ pub const Store = struct {
         return null;
     }
 
+    /// How many files run `rid` changed in the folder `name`; null when
+    /// its "before" or "after" of it is gone.
+    pub fn filesChanged(s: *Store, arena: std.mem.Allocator, rid: u64, name: []const u8) !?usize {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        for (try s.pairsLocked(arena, rid)) |p| {
+            if (!std.mem.eql(u8, p.name, name)) continue;
+            const fdir = try s.folderDir(arena, p.name);
+            const b = try s.load(arena, fdir, p.before orelse return null);
+            const af = try s.load(arena, fdir, p.after orelse return null);
+            const ch = try changesBetween(arena, null, b.files, af.files);
+            return ch.added.len + ch.changed.len + ch.removed.len;
+        }
+        return null;
+    }
+
     /// Those of `rids` that can still be undone: a folder they changed
     /// files in has their "before" and "after".
     pub fn undoable(s: *Store, arena: std.mem.Allocator, rids: []const u64) ![]const u64 {
