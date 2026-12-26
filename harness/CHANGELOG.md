@@ -115,7 +115,8 @@ under `harness-vVERSION`.
   longer starts with "Allow this? [15]". With Telegram connected the desk's
   chat shows how it closed as well.
 - A reply that stops at the model's output limit says so after it: "The
-  reply was cut at the model's output limit." It read like a whole answer.
+  reply was cut at the model's output limit." It read like a whole answer. An
+  app's run and a workflow's agent step say so too.
 - The question about a new goal says "The first run is due now." when it is,
   and the agent is told the same. `/goal add` says it too.
 - The language of the personality is a real code (ISO 639-1, or three

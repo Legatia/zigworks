@@ -76,7 +76,9 @@ Anthropic-compatible gateways that take a bearer token. The `openai`
 preset sends `max_completion_tokens`, the others `max_tokens`
 (`[model] max_tokens`, default 32000: the most one reply may be, so a long
 file fits in one `write_file`). A reply that ends the turn at that limit is
-posted with "The reply was cut at the model's output limit." after it.
+posted with "The reply was cut at the model's output limit." after it; so
+is what an app's run and a workflow's agent step answer (`answer json`
+aside).
 
 Keys are stored like every secret: `harness secret add openrouter`. They
 are masked in all output and never logged. A provider whose key is not

@@ -22190,7 +22190,7 @@ pub const Core = struct {
             } else if (res.ended_by) |why| {
                 out_text = ja.dupe(u8, c.masks.scrubAlloc(a, why) catch "") catch "";
                 refused = true;
-            } else out_text = ja.dupe(u8, c.masks.scrubAlloc(a, res.text) catch "") catch "";
+            } else out_text = ja.dupe(u8, c.masks.scrubAlloc(a, agent.replyText(a, res) catch res.text) catch "") catch "";
         }
         job.output = out_text;
         job.refused = refused;
@@ -25130,8 +25130,8 @@ const InstRun = struct {
         try r.values.object.put(r.a, try std.fmt.allocPrint(r.a, "{s}.skipped", .{s.name}), .{ .string = try skipped.text(r.c.io, r.a) });
         if (res.stopped) return .stopped;
         if (res.ended_by) |why| return .{ .failed = .{ .why = try r.a.dupe(u8, why) } };
+        if (!s.answer_json) return .{ .ok = .{ .string = try r.a.dupe(u8, try agent.replyText(r.a, res)) } };
         const text = try r.a.dupe(u8, res.text);
-        if (!s.answer_json) return .{ .ok = .{ .string = text } };
         const v = jsonAnswer(r.a, text) orelse return .{ .failed = .{ .why = try std.fmt.allocPrint(r.a, "the answer is not JSON: {s}", .{util.cut(text, 300)}) } };
         return .{ .ok = v };
     }
@@ -37364,6 +37364,24 @@ test "an_answer_that_is_not_json_fails_the_step" {
     try f.rec.waitFor("[j#2] 7");
 }
 
+test "an_agent_steps_answer_cut_at_the_output_limit_says_so" {
+    var f: Fix = undefined;
+    try f.init("", "", "");
+    defer f.deinit();
+    const a = f.e.arena.allocator();
+    try setWorkflow(&f, "think", "workflow think\nstep a\ndo Think.\nstep tell\nsay {a}\n");
+    try f.e.script(1, "{\"content\":[{\"type\":\"text\",\"text\":\"The first half of\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
+    _ = try f.core.command(a, "/workflow start think");
+    runWorkflows(&f);
+    try f.rec.waitFor("[think#1] The first half of\n\nThe reply was cut at the model's output limit.");
+    // one to be read as JSON is read as it came
+    try setWorkflow(&f, "j", "workflow j\nstep draft\nanswer json\ndo Answer in JSON.\nstep tell\nsay {draft.x}\n");
+    try f.e.script(2, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"x\\\":\\\"whole\\\"}\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
+    _ = try f.core.command(a, "/workflow start j");
+    runWorkflows(&f);
+    try f.rec.waitFor("[j#1] whole");
+}
+
 test "agent_steps_past_the_day_cap_wait" {
     var f: Fix = undefined;
     try f.init("[workflows]\nagent_steps_per_day = 1\n", "", "");
@@ -40211,9 +40229,10 @@ test "app_run_within_limits" {
     const lt = try logText(&f);
     try expectHas(lt, "\"run\":\"app notes\",\"by\":\"app:notes\",\"agent\":\"main\"");
     // the hour's runs: two, then 429
-    try f.e.script(3, model.textReply("second"));
+    try f.e.script(3, "{\"content\":[{\"type\":\"text\",\"text\":\"The first half of\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4096}}");
     const id2 = try jobId(&f, appCall(&f, "notes", .POST, "run", "", "{\"agent\":\"main\",\"text\":\"two\"}"));
-    _ = try waitJob(&f, "notes", "run", id2, "done");
+    // (an answer cut at the model's output limit says so)
+    try expectHas(try waitJob(&f, "notes", "run", id2, "done"), "\"output\":\"The first half of\\n\\nThe reply was cut at the model's output limit.\"");
     const third = appCall(&f, "notes", .POST, "run", "", "{\"agent\":\"main\",\"text\":\"three\"}");
     try t.expectEqual(.too_many_requests, third.status);
     try expectHas(third.body, "runs_per_hour");
